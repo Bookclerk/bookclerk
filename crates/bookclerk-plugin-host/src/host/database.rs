@@ -4557,6 +4557,54 @@ mode = "deny"
             .await
             .expect("binding seed");
         let bhandles = ext.binding_unit_handles(format!("{owner}/{binding}"), bcaps);
+        // A full round trip with plugin databases: the binding (with an
+        // index, whose catalog row the guest records on CREATE) is captured
+        // and restored through the registry, read view and staged unit.
+        bdb.execute_raw(run("CREATE INDEX notes_body ON notes (body)"))
+            .await
+            .expect("binding index");
+        let store = bookclerk_library::LibraryStore::from_connection(db.clone());
+        store
+            .record_plugin_database(
+                owner,
+                binding,
+                ext.adapter_plugin_key(),
+                "sqlite",
+                &unit_ref,
+            )
+            .await
+            .expect("register binding");
+        let units = crate::host::export_registered_plugin_units(&ext, &config, &db)
+            .await
+            .expect("prepare plugin units");
+        assert_eq!(units.len(), 1);
+        let req = bookclerk_library::BackupRequest {
+            include_plugin_databases: true,
+            plugin_units: units,
+            schema_state: bookclerk_library::current_schema_state(&db)
+                .await
+                .expect("schema state"),
+            adapter: Some(ext.library_backup_ops()),
+            handles: Some(handles.clone()),
+            ..req
+        };
+        let full = bookclerk_library::backup_library(&db, &req)
+            .await
+            .expect("capture with plugin databases")
+            .expect("initialized library");
+        bdb.execute_raw(run("DELETE FROM notes"))
+            .await
+            .expect("clear binding");
+        let plan = bookclerk_library::restore_backup(&db, &files_dir, &full.manifest.id, &opts)
+            .await
+            .expect("restore library");
+        assert_eq!(plan.plugin_units.len(), 1);
+        let repo = bookclerk_library::BackupRepository::open(&files_dir).expect("repo");
+        crate::host::restore_plugin_backup_units(&ext, &config, &db, &repo, &plan.plugin_units)
+            .await
+            .expect("restore plugin databases");
+        assert_eq!(bodies(bdb.clone()).await, ["live"]);
+
         let bview = bookclerk_library::AdapterUnitHandles::open_read_view(bhandles.as_ref())
             .await
             .expect("binding read view");
@@ -4605,6 +4653,8 @@ mode = "deny"
             .await
             .expect("constraints hold");
         bstaged.control.commit().await.expect("swap the binding");
+        assert_eq!(bodies(bdb.clone()).await, ["restored"]);
+
         assert_eq!(bodies(bdb.clone()).await, ["restored"]);
     }
 

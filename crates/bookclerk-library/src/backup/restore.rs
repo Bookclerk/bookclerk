@@ -221,14 +221,14 @@ where
     C: ConnectionTrait + StreamTrait,
 {
     for table in &schema.tables {
-        apply_canonical_ddl(conn, &table.create_sql, kind, opts.in_process).await?;
+        apply_canonical_ddl(conn, &table.create_sql, kind, opts).await?;
     }
     let ordered = sort_tables_by_foreign_keys(schema.tables.clone())?;
     for table in &ordered {
         restore_table_rows(conn, repo, unit, table, opts).await?;
     }
     for index in &schema.indexes {
-        apply_canonical_ddl(conn, &index.canonical_sql, kind, opts.in_process).await?;
+        apply_canonical_ddl(conn, &index.canonical_sql, kind, opts).await?;
     }
     restore_identity(conn, identity, opts).await
 }
@@ -380,7 +380,7 @@ where
         if preserve_registry && is_registry_table(&table.parsed.table) {
             continue;
         }
-        apply_canonical_ddl(conn, &table.create_sql, kind, opts.in_process).await?;
+        apply_canonical_ddl(conn, &table.create_sql, kind, opts).await?;
     }
     let ordered = sort_tables_by_foreign_keys(schema.tables.clone())?;
     for table in &ordered {
@@ -393,7 +393,7 @@ where
         if preserve_registry && is_registry_table(&index.table) {
             continue;
         }
-        apply_canonical_ddl(conn, &index.canonical_sql, kind, opts.in_process).await?;
+        apply_canonical_ddl(conn, &index.canonical_sql, kind, opts).await?;
     }
     restore_identity(conn, identity, opts).await?;
     Ok(())
@@ -516,7 +516,7 @@ async fn apply_canonical_ddl<C>(
     conn: &C,
     canonical: &str,
     kind: CanonicalRestoreKind,
-    in_process: bool,
+    opts: &CanonicalRestoreOpts,
 ) -> Result<()>
 where
     C: ConnectionTrait + StreamTrait,
@@ -527,14 +527,18 @@ where
         )));
     }
     crate::sql_plan::execute_sql_on(
-        in_process,
+        opts.in_process,
         conn,
         canonical,
         std::iter::empty::<sea_orm::Value>(),
         crate::migrations::host_sql_type_env(),
     )
     .await?;
-    if kind == CanonicalRestoreKind::PluginBinding {
+    if kind == CanonicalRestoreKind::PluginBinding && opts.adapter.is_none() {
+        // Only a connection without an adapter replays catalog companions:
+        // it runs the DDL without them. An adapter writes them itself while
+        // running the DDL, so replaying them there would insert the catalog
+        // rows twice.
         // SeaQuery catalog DML uses quoted identifiers that typed typecheck
         // rejects. Host-canonical transport skips typecheck; the CREATE/INDEX
         // itself still lowers through `execute_sql_on` so AUTOINCREMENT works.
@@ -630,7 +634,7 @@ pub async fn apply_admitted_sql(
     kind: CanonicalRestoreKind,
 ) -> Result<()> {
     for sql in statements {
-        apply_canonical_ddl(db, sql, kind, false).await?;
+        apply_canonical_ddl(db, sql, kind, &CanonicalRestoreOpts::default()).await?;
     }
     Ok(())
 }

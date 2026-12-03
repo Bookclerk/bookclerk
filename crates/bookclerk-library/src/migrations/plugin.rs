@@ -20,7 +20,7 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, StreamTrait};
 use super::plan::sql_string_literal;
 use super::prove_plan_sql_op;
 use crate::error::{LibraryError, Result};
-use crate::sql_plan::{execute_typed_on_binding, execute_typed_on_open};
+use crate::sql_plan::execute_typed_on_binding;
 
 /// Timing label for plugin journal apply (not an adapter identity).
 const PLUGIN_TXN_TIMING: &str = "plugin_migrate_txn";
@@ -383,18 +383,62 @@ pub async fn load_plugin_migration_history_on<C>(conn: &C) -> Result<PluginMigra
 where
     C: ConnectionTrait + StreamTrait,
 {
-    let req = plugin_journal_select_request("plugin-journal-select", 0);
-    let reply = execute_typed_on_open(
-        conn,
-        &req,
-        super::binding_bootstrap_type_env(),
-        MAX_LIST_PAGE,
-    )
-    .await
-    .map_err(|err| {
-        LibraryError::Schema(format!("cannot read bookclerk_plugin_migrations: {err}"))
-    })?;
-    history_from_execute_reply(&reply)
+    // A canonical read rather than the host-side typed executor: on an
+    // adapter-backed connection (a read view or binding proxy) the typed
+    // executor's catalog snapshot cannot be loaded host-side.
+    let rows = conn
+        .query_all_raw(bookclerk_db_exec::canonical_statement(
+            format!(
+                "SELECT ordinal, migration_id, checksum FROM {PLUGIN_MIGRATIONS_TABLE} \
+                 ORDER BY ordinal"
+            ),
+            [],
+        ))
+        .await
+        .map_err(|err| {
+            LibraryError::Schema(format!("cannot read bookclerk_plugin_migrations: {err}"))
+        })?;
+    let mut parsed = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let read = |col: &str| {
+            LibraryError::Schema(format!("bookclerk_plugin_migrations.{col} is unreadable"))
+        };
+        parsed.push((
+            row.try_get::<i64>("", "ordinal")
+                .map_err(|_| read("ordinal"))?,
+            row.try_get::<String>("", "migration_id")
+                .map_err(|_| read("migration_id"))?,
+            row.try_get::<String>("", "checksum")
+                .map_err(|_| read("checksum"))?,
+        ));
+    }
+    history_from_rows(parsed)
+}
+
+/// Builds a history from `(ordinal, migration_id, checksum)` rows in
+/// ordinal order, checking that ordinals run `0..n` without gaps.
+///
+/// # Errors
+///
+/// Returns when an ordinal is out of sequence.
+fn history_from_rows(
+    rows: impl IntoIterator<Item = (i64, String, String)>,
+) -> Result<PluginMigrationHistory> {
+    let mut entries = Vec::new();
+    for (i, (ordinal, migration_id, checksum)) in rows.into_iter().enumerate() {
+        let expect = i64::try_from(i).unwrap_or(i64::MAX);
+        if ordinal != expect {
+            return Err(LibraryError::Schema(format!(
+                "bookclerk_plugin_migrations ordinal {ordinal} is not contiguous (expected {expect})"
+            )));
+        }
+        entries.push(PluginJournalEntry {
+            ordinal,
+            migration_id,
+            checksum,
+        });
+    }
+    Ok(PluginMigrationHistory { entries })
 }
 
 /// Parses journal rows from a typed select reply.
@@ -407,7 +451,7 @@ pub fn history_from_execute_reply(reply: &ExecuteReply) -> Result<PluginMigratio
         return Ok(PluginMigrationHistory::default());
     };
     let mut entries = Vec::with_capacity(stmt.rows.len());
-    for (i, row) in stmt.rows.iter().enumerate() {
+    for row in &stmt.rows {
         if row.values.len() < 3 {
             return Err(LibraryError::Schema(
                 "bookclerk_plugin_migrations row is missing ordinal, migration_id, or checksum"
@@ -438,19 +482,9 @@ pub fn history_from_execute_reply(reply: &ExecuteReply) -> Result<PluginMigratio
                 )))
             }
         };
-        let expect = i64::try_from(i).unwrap_or(i64::MAX);
-        if ordinal != expect {
-            return Err(LibraryError::Schema(format!(
-                "bookclerk_plugin_migrations ordinal {ordinal} is not contiguous (expected {expect})"
-            )));
-        }
-        entries.push(PluginJournalEntry {
-            ordinal,
-            migration_id,
-            checksum,
-        });
+        entries.push((ordinal, migration_id, checksum));
     }
-    Ok(PluginMigrationHistory { entries })
+    history_from_rows(entries)
 }
 
 /// Host-authored journal insert for one applied migration.
