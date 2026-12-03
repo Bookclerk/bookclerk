@@ -593,7 +593,11 @@ async fn login_verify(
     }
     let library = state.library_snapshot().await;
     let Some((Some(uid), _)) = library
-        .take_webauthn_challenge(&body.challenge_id, TOTP_LOGIN_KIND)
+        .take_webauthn_challenge(
+            &body.challenge_id,
+            TOTP_LOGIN_KIND,
+            &bookclerk_library::ConsumeCallId::new(),
+        )
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     else {

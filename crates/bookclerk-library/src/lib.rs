@@ -95,7 +95,8 @@ pub use bookclerk_storefront::text::{
     decode_html_entities_opt, decode_html_entities_opt_in_place, str_maybe_html_entity,
 };
 pub use db_atomic::{
-    db_atomic_operation_id, db_atomic_request_hash, execute_db_atomic, execute_named_atomic,
+    db_atomic_operation_id, db_atomic_request_hash, db_consume_operation_id, execute_db_atomic,
+    execute_named_atomic, ConsumeCallId,
 };
 pub use email::gravatar_hash;
 pub use error::{EntityKind, LibraryError, Missing, Result};

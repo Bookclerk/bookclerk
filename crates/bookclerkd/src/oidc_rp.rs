@@ -1449,7 +1449,10 @@ async fn finish_callback(
     }
     let library = state.library_snapshot().await;
     let Some((provider_id, verifier, nonce, purpose, elevate_user_id)) = library
-        .take_oidc_rp_state(&hash_token(state_raw))
+        .take_oidc_rp_state(
+            &hash_token(state_raw),
+            &bookclerk_library::ConsumeCallId::new(),
+        )
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     else {

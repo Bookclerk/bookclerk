@@ -55,21 +55,29 @@ pub trait AtomicTxnBackend: Send + Sync {
         password_fingerprint: Option<&str>,
     ) -> Result<PortalIdentity>;
 
-    /// Consume a one-time OIDC RP state. `Ok(None)` if missing or expired.
+    /// Consume a one-time OIDC RP state. `Ok(None)` if missing, expired or
+    /// consumed by another request.
     ///
+    /// `call` is the request's id: a retry with the same id replays the
+    /// first attempt's payload (see [`crate::db_consume_operation_id`]).
     /// Tuple is `(provider_id, pkce_verifier, nonce, purpose, user_id)`.
     async fn take_oidc_rp_state(
         &self,
         state_hash: &str,
+        call: &crate::ConsumeCallId,
     ) -> Result<Option<(String, String, String, String, Option<i64>)>>;
 
-    /// Consume a one-time WebAuthn challenge. `Ok(None)` if missing or expired.
+    /// Consume a one-time WebAuthn challenge. `Ok(None)` if missing,
+    /// expired or consumed by another request.
     ///
+    /// `call` is the request's id: a retry with the same id replays the
+    /// first attempt's payload (see [`crate::db_consume_operation_id`]).
     /// Tuple is `(user_id, state_json)`.
     async fn take_webauthn_challenge(
         &self,
         challenge_id: &str,
         kind: &str,
+        call: &crate::ConsumeCallId,
     ) -> Result<Option<(Option<i64>, String)>>;
 
     /// Admit a durable job in one atomic transaction.

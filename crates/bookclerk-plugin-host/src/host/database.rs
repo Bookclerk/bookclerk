@@ -3105,12 +3105,13 @@ impl bookclerk_library::AtomicTxnBackend for RpcAtomicBackend {
     async fn take_oidc_rp_state(
         &self,
         state_hash: &str,
+        call: &bookclerk_library::ConsumeCallId,
     ) -> bookclerk_library::Result<Option<(String, String, String, String, Option<i64>)>> {
-        let result = self
-            .call(DbAtomicParams::TakeOidcRpState {
-                state_hash: state_hash.to_string(),
-            })
-            .await?;
+        let params = DbAtomicParams::TakeOidcRpState {
+            state_hash: state_hash.to_string(),
+        };
+        let operation_id = bookclerk_library::db_consume_operation_id(&params, call);
+        let result = self.call_with_id(operation_id, params).await?;
         if result.status == atomic_status::EMPTY {
             return Ok(None);
         }
@@ -3134,13 +3135,14 @@ impl bookclerk_library::AtomicTxnBackend for RpcAtomicBackend {
         &self,
         challenge_id: &str,
         kind: &str,
+        call: &bookclerk_library::ConsumeCallId,
     ) -> bookclerk_library::Result<Option<(Option<i64>, String)>> {
-        let result = self
-            .call(DbAtomicParams::TakeWebauthnChallenge {
-                challenge_id: challenge_id.to_string(),
-                kind: kind.to_string(),
-            })
-            .await?;
+        let params = DbAtomicParams::TakeWebauthnChallenge {
+            challenge_id: challenge_id.to_string(),
+            kind: kind.to_string(),
+        };
+        let operation_id = bookclerk_library::db_consume_operation_id(&params, call);
+        let result = self.call_with_id(operation_id, params).await?;
         if result.status == atomic_status::EMPTY {
             return Ok(None);
         }
@@ -4231,14 +4233,20 @@ mode = "deny"
     }
 
     #[test]
-    fn consume_once_rpc_payload_reuses_stable_operation_id() {
+    fn consume_once_rpc_payload_keys_on_the_request_call_id() {
         let params = DbAtomicParams::TakeOidcRpState {
             state_hash: "abc".into(),
         };
-        let first = bookclerk_library::db_atomic_operation_id(&params);
-        let second = bookclerk_library::db_atomic_operation_id(&params);
-        assert_eq!(first, second);
-        assert_eq!(first, "takeOidcRpState:abc");
+        let call = bookclerk_library::ConsumeCallId::new();
+        let first = bookclerk_library::db_consume_operation_id(&params, &call);
+        let second = bookclerk_library::db_consume_operation_id(&params, &call);
+        assert_eq!(first, second, "a retry of one request reuses its receipt");
+        assert_eq!(first, format!("takeOidcRpState:abc:{call}"));
+        let other = bookclerk_library::db_consume_operation_id(
+            &params,
+            &bookclerk_library::ConsumeCallId::new(),
+        );
+        assert_ne!(first, other, "another request gets its own receipt");
     }
 
     #[test]
