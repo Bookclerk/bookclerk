@@ -29,7 +29,6 @@ import {
   type PurchaseHint,
   type PurchaseHintAnswer,
   type PurchaseHintParams,
-  type PurchaseHintsParams,
   type ScanPage,
   type ScanParams,
   type SearchCatalogParams,
@@ -98,20 +97,11 @@ export class Storefront extends StorefrontEntrypoint<Env> {
   override purchaseHint(params: PurchaseHintParams): Promise<PurchaseHintAnswer> {
     return this.#catalog.purchaseAnswer(params);
   }
-  /**
-   * A page of purchase answers, looked up one title after another.
-   *
-   * @param params - The titles to price, in order.
-   * @returns One answer per title.
-   */
-  override async purchaseHints(
-    params: PurchaseHintsParams,
-  ): Promise<Array<PurchaseHint | PurchaseHintAnswer | null>> {
-    const catalog = this.#catalog;
-    const answers: PurchaseHintAnswer[] = [];
-    for (const query of params.queries) answers.push(await catalog.purchaseAnswer(query));
-    return answers;
-  }
+  // A page of purchase answers comes from the SDK's default
+  // `purchaseHints`: four lookups at a time, known product ids first, and
+  // none started past its budget. Each title costs a search and a product
+  // page here, so one after another let a page of cards outrun the host's
+  // batch deadline and show no prices.
   /**
    * GraphicAudio lists no deals.
    *

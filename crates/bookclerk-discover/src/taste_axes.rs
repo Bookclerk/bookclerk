@@ -709,11 +709,27 @@ fn description_words(description: &str) -> Vec<String> {
         .collect()
 }
 
-/// `phrase` as an axis shows it: as written, but a phrase written all in
-/// capitals ("NEW YORK TIMES") with only each word's first letter so.
+/// `phrase` as an axis shows it: in title case, as genre labels are shown
+/// beside it, so "science fiction" and "NEW YORK TIMES" read "Science
+/// Fiction" and "New York Times". A phrase that already capitalizes a word
+/// is kept as written, since its own capitals ("McCarthy", "iPhone") say
+/// how it is spelled.
 fn phrase_display(phrase: &str) -> String {
     let shouted =
         phrase.chars().any(char::is_alphabetic) && !phrase.chars().any(char::is_lowercase);
+    let quiet = !phrase.chars().any(char::is_uppercase);
+    if quiet {
+        return phrase
+            .split(' ')
+            .map(|word| {
+                let mut letters = word.chars();
+                letters.next().map_or_else(String::new, |first| {
+                    first.to_uppercase().collect::<String>() + letters.as_str()
+                })
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
     if !shouted {
         return phrase.to_string();
     }
@@ -779,7 +795,7 @@ fn description_phrases(description: &str) -> Vec<(String, String)> {
 }
 
 /// The genre labels of one work as an axis may be named, each once, as
-/// (label as written, lowercase key), without the empty ones and those in
+/// (label as shown by [`phrase_display`], lowercase key), without the empty ones and those in
 /// [`BROAD_GENRES`].
 ///
 /// A line that lists its labels with `;` or `>` is split on those alone,
@@ -800,7 +816,9 @@ fn axis_labels(genres: &str) -> Vec<(String, String)> {
         {
             continue;
         }
-        labels.push((label.to_string(), key));
+        // A store that writes its labels in lower case ("science fiction")
+        // is shown in the title case the others use.
+        labels.push((phrase_display(label), key));
     }
     labels
 }
@@ -1521,6 +1539,9 @@ mod tests {
         assert_eq!(phrase_display("NEW YORK TIMES"), "New York Times");
         assert_eq!(phrase_display("New York Times"), "New York Times");
         assert_eq!(phrase_display("FBI agent"), "FBI agent");
+        // A phrase in lower case reads like the genre labels beside it.
+        assert_eq!(phrase_display("science fiction"), "Science Fiction");
+        assert_eq!(phrase_display("space opera"), "Space Opera");
         let phrases = description_phrases("A GENERATION SHIP STORY");
         assert!(
             phrases
@@ -1607,7 +1628,7 @@ mod tests {
             [
                 "Science Fiction",
                 "Discworld",
-                "mountain childhood",
+                "Mountain Childhood",
                 "Like Loner"
             ],
             "a genre; a series before the genre beside it by name; the longest \
@@ -1661,12 +1682,13 @@ mod tests {
 
     #[test]
     fn praise_and_reviewers_are_not_phrases() {
+        // Compared by key: a phrase is shown in title case.
         let phrases: Vec<String> = description_phrases(
             "One of the best books of the year. Library Journal starred review. \
              A New York Times bestseller about a generation ship.",
         )
         .into_iter()
-        .map(|(phrase, _)| phrase)
+        .map(|(_, key)| key)
         .collect();
         for dull in [
             "best books",
@@ -1678,7 +1700,7 @@ mod tests {
             "New York Times bestseller",
             "New York Times",
         ] {
-            assert!(!phrases.iter().any(|p| p == dull), "{dull}");
+            assert!(!phrases.iter().any(|p| *p == dull.to_lowercase()), "{dull}");
         }
         // Nor is how a book sold or what it won.
         let sales: Vec<String> = description_phrases(
@@ -1686,14 +1708,14 @@ mod tests {
              A Reese's Book Club pick about a lighthouse keeper.",
         )
         .into_iter()
-        .map(|(phrase, _)| phrase)
+        .map(|(_, key)| key)
         .collect();
         for dull in [
             "million copies sold",
             "National Book Award",
             "Book Club pick",
         ] {
-            assert!(!sales.iter().any(|p| p == dull), "{dull}");
+            assert!(!sales.iter().any(|p| *p == dull.to_lowercase()), "{dull}");
         }
         assert!(sales.contains(&"lighthouse keeper".to_string()));
         // A phrase with a word of its own stays.

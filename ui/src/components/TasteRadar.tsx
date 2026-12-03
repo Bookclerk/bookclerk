@@ -421,6 +421,12 @@ export function TasteAxisRows({ axes }: TasteAxisRowsProps) {
 export interface TasteRadarProps {
   /** The library work shown, when the dialog shows one. */
   workId?: string | null;
+  /**
+   * The work a store title the viewer wished for is, from their wish: the
+   * radar measures the title as that work, without itself, and falls back
+   * to the title's own text while the work has no vector.
+   */
+  wishWorkId?: string | null;
   /** Display title; a store title is read from this and the fields below. */
   title: string;
   /** Authors, as one comma-separated line. */
@@ -444,16 +450,18 @@ export interface TasteRadarProps {
  */
 export function TasteRadar({
   workId,
+  wishWorkId,
   title,
   authors,
   series,
   genres,
   description,
 }: TasteRadarProps) {
-  // What to ask about: the work alone when there is one.
+  // What to ask about: the work alone when there is one; a wished store
+  // title as its wish's work, with its text for while that has no vector.
   const query: TasteRadarQuery = workId
     ? { work_id: workId }
-    : { title, authors, series, genres, description };
+    : { work_id: wishWorkId ?? null, title, authors, series, genres, description };
   const key = JSON.stringify(query);
   // The book, whatever is known of it so far.
   const book = workId ?? title;

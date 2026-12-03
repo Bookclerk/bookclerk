@@ -4330,7 +4330,10 @@ export interface TasteRadar {
 
 /** The book a radar is asked for: a library work, or a store title. */
 export interface TasteRadarQuery {
-  /** The library work; when set, the other fields are not read. */
+  /**
+   * The library work; when set, the other fields are read only while it has
+   * no vector yet (a wished store title sends its wish's work and its text).
+   */
   work_id?: string | null;
   /** Display title of a store title. */
   title?: string | null;

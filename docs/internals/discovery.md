@@ -876,8 +876,10 @@ read with the genres, series and description its wish holds.
 
 No two axes of a taste share a name.
 
-A phrase written all in capitals is shown with only each word's first
-letter so ("GENERATION SHIP" becomes "Generation Ship").
+A phrase or genre label written all in lower case or all in capitals is
+shown in title case, like the labels beside it ("science fiction" becomes
+"Science Fiction", "GENERATION SHIP" becomes "Generation Ship"). One that
+already has a capital of its own ("FBI agent") is shown as written.
 A phrase made only of praise or of a reviewer's name ("Best Books",
 "Library Journal", "Starred Review") names no axis: it says how the books
 were received, not what they are about. Nor does a phrase that says how
@@ -1476,7 +1478,12 @@ one fit however it was reached; a card that carries a work id sends it.
 A work that is one of the taste's own is measured against its
 axis without itself, and one embedded again since the profile was built
 answers `rebuilding`
-([a taste's own works](#the-taste-profile)). A store title is sent as its title, authors,
+([a taste's own works](#the-taste-profile)). A store title the caller
+wished for is sent as the work their wish names, with its text as well:
+it is placed as that work, without itself on its axis and never among its
+own nearest books. The caller may see a work they wished for whatever
+their scope hides, and while the work has no vector yet its text is
+measured instead, still without the work among the examples. A store title is sent as its title, authors,
 series, genres and description (at most 16 KiB together). Its text is
 the one a candidate is embedded from (authors and series only when it
 has neither genres nor a description), and the vector is looked for in
@@ -2107,7 +2114,7 @@ queue order; Discover personalizes the feed (including wishlist items).
 | Similar to your books and wishes | `similar_taste` | Titles that fit the taste by meaning, in order of that fit alone (a liked author or narrator does not move a title up this shelf), at most two by one author. One taste axis takes at most half of the row while titles of another axis fit at least 85% as well |
 | Popular in {Genre} | `starter_genre` (`starter_genre:fantasy`, …; a label in a non-Latin script also carries eight hex digits of its hash, so two such genres never share an id) | Genre browse: the genres the taste leans to, and the starter genres while it is thin |
 | Chirp deals right now | `chirp_deals` | Chirp top + free deals |
-| Picked for you on {Store} | `from_store` (`from_audible`, …) | Titles no personal shelf took, ranked by taste, under the store where they cost the person least |
+| Picked for you on {Store} | `from_store` (`from_audible`, …) | Titles no personal shelf took, under the store where they cost the person least, ordered by their fit to the taste by meaning (the fit the radar shows), equal fits in ranking order |
 | Top picks for you | `top_picks` | Fallback when every other shelf is empty |
 
 Shelf **titles** stay dynamic (`More from {Author}`, …). Prefs filter on stable

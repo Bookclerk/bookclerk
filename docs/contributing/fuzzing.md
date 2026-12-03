@@ -2458,6 +2458,15 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   has trimmed lines and no runs of blank lines. Reader
   `parseProductDetail` in `source-graphicaudio/src/detail.ts`; corpus
   `fuzz/graphicaudio_catalog/`.
+- **`graphicaudio_grid`**: one catalog grid (a search answer, a series page
+  or a related block), read the same way; its products reach Discover cards
+  with the price the grid shows. Reading never throws and gives the same
+  products twice. A grid with no `data-price-amount` attribute (in any
+  case) prices nothing; a price is a whole number of cents from 0 to
+  10,000,000 labelled `FREE` at 0 and in dollars otherwise, and the
+  product's catalog hit carries exactly it, in USD. Reader
+  `parseCatalogGrid` in `source-graphicaudio/src/catalog.ts`; corpus
+  `fuzz/graphicaudio_grid/`.
 
 ### Metadata provider guests
 
