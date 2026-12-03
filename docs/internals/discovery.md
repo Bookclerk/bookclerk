@@ -91,7 +91,10 @@ operator, a household user, or a portal identity) has a **subject key**
    (see [Shared listing pool](#shared-listing-pool)), and the person's
    `discover_candidates` rows are references to those listings plus what
    is personal to them: the seed that found the title, how the store found
-   it and the starter genre.
+   it and the starter genre. Rows are kept per storefront plugin instance
+   (a source that runs no instance uses its plugin id), so two instances of
+   one storefront, such as two accounts or two marketplaces, keep their own
+   rows instead of replacing each other's.
    A storefront deployed only on other nodes is asked there: the subject's
    job asks the stores this node runs, then queues one `discover_candidates`
    job pinned to each other store's plugin instance, which routing sends to
@@ -268,8 +271,9 @@ operator, a household user, or a portal identity) has a **subject key**
 > only on other nodes are not asked yet.
 
 Storefront answers are cached for 24 hours in `discover_store_calls`, keyed by
-a hash of the store and the request, so people whose seeds overlap share one
-call. The cache stores the parsed answer, not the store's raw reply: the
+a hash of the storefront plugin instance (or the plugin id of a source that
+runs no instance) and the request, so people whose seeds overlap share one
+call, and two instances of one storefront never share an answer. The cache stores the parsed answer, not the store's raw reply: the
 listings it returned, in order, in `discover_store_call_hits`, each with how
 the store found it and its rank. Failed and empty answers, and answers none of whose titles could be stored,
 are not cached. The fetch time is written after the hits, so an answer cut

@@ -659,6 +659,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         r"CREATE TABLE IF NOT EXISTS discover_candidates (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         subject_key TEXT NOT NULL,
+        store_key TEXT NOT NULL,
         source TEXT NOT NULL,
         listing_id TEXT NOT NULL REFERENCES store_listings(id) ON DELETE CASCADE,
         seed_scope TEXT NOT NULL,
@@ -667,11 +668,11 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         seed_categories TEXT,
         starter_genre TEXT,
         fetched_at TEXT NOT NULL,
-        UNIQUE(subject_key, listing_id)
+        UNIQUE(subject_key, store_key, listing_id)
     )",
     ),
     MigrationOp::Schema(
-        r"CREATE INDEX IF NOT EXISTS idx_discover_candidates_subject ON discover_candidates(subject_key, source)",
+        r"CREATE INDEX IF NOT EXISTS idx_discover_candidates_subject ON discover_candidates(subject_key, store_key)",
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_discover_candidates_listing ON discover_candidates(listing_id)",

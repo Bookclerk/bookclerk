@@ -559,11 +559,12 @@ async fn run_pinned_candidates(
     ))
 }
 
-/// Drops `subject`'s stored candidates of storefronts no node deploys any
-/// more, so a retired store's titles leave the shelves.
+/// Drops `subject`'s stored candidates of storefront instances no node
+/// deploys any more, so a retired store's titles leave the shelves.
 ///
-/// A row stays when its listing's plugin is a deployed storefront or one of
-/// this node's sources.
+/// A row stays when its store key is a deployed storefront instance or one
+/// of this node's sources (its instance id, or its plugin id when it runs
+/// no instance).
 ///
 /// # Returns
 ///
@@ -580,20 +581,27 @@ async fn drop_undeployed_stores(
 ) -> anyhow::Result<usize> {
     let mut live: std::collections::BTreeSet<&str> = deployed
         .iter()
-        .map(|store| store.plugin_key.as_str())
+        .map(|store| store.instance_id.as_str())
         .collect();
     let local_sources = local.all();
-    live.extend(local_sources.iter().map(|source| source.plugin_key()));
-    let mut stale: std::collections::BTreeMap<String, bookclerk_library::SeedScope> =
+    live.extend(
+        local_sources
+            .iter()
+            .map(|source| bookclerk_discover::store_key(source.as_ref())),
+    );
+    let mut stale: std::collections::BTreeMap<String, (String, bookclerk_library::SeedScope)> =
         std::collections::BTreeMap::new();
     for row in library.list_discover_candidates(subject).await? {
-        if !live.contains(row.listing.plugin_key.as_str()) {
-            stale.entry(row.source).or_insert(row.seed_scope);
+        if !live.contains(row.store_key.as_str()) {
+            stale
+                .entry(row.store_key)
+                .or_insert((row.source, row.seed_scope));
         }
     }
-    for (source, scope) in &stale {
+    for (key, (source, scope)) in &stale {
+        let store = bookclerk_library::CandidateStore { key, source };
         library
-            .replace_discover_candidates(subject, source, *scope, &[])
+            .replace_discover_candidates(subject, store, *scope, &[])
             .await?;
     }
     Ok(stale.len())
@@ -1129,11 +1137,13 @@ mod tests {
         );
     }
 
-    /// Stores `product` as `plugin_key`'s one candidate for `subject`.
+    /// Stores `product` as the one candidate of `plugin_key`'s instance
+    /// `instance` for `subject`.
     async fn store_candidate(
         store: &bookclerk_library::LibraryStore,
         subject: &DiscoverSubject,
         plugin_key: &str,
+        instance: &str,
         product: &str,
     ) {
         let listing = bookclerk_library::CatalogListing {
@@ -1166,7 +1176,15 @@ mod tests {
             })
             .collect();
         store
-            .replace_discover_candidates(subject, plugin_key, SeedScope::Own, &rows)
+            .replace_discover_candidates(
+                subject,
+                bookclerk_library::CandidateStore {
+                    key: instance,
+                    source: plugin_key,
+                },
+                SeedScope::Own,
+                &rows,
+            )
             .await
             .unwrap();
     }
@@ -1179,8 +1197,10 @@ mod tests {
                 .unwrap(),
         );
         let subject = DiscoverSubject::User(3);
-        store_candidate(&store, &subject, "audible", "kept").await;
-        store_candidate(&store, &subject, "libro", "retired").await;
+        store_candidate(&store, &subject, "audible", "i-audible", "kept").await;
+        store_candidate(&store, &subject, "libro", "i-libro", "retired").await;
+        // A retired instance of a plugin that another instance still runs.
+        store_candidate(&store, &subject, "audible", "i-audible-uk", "old-uk").await;
         let deployed = [DeployedStorefront {
             instance_id: String::from("i-audible"),
             plugin_key: String::from("audible"),
@@ -1189,7 +1209,7 @@ mod tests {
         let dropped = drop_undeployed_stores(&store, &subject, &local, &deployed)
             .await
             .unwrap();
-        assert_eq!(dropped, 1);
+        assert_eq!(dropped, 2);
         let left: Vec<String> = store
             .list_discover_candidates(&subject)
             .await

@@ -532,6 +532,7 @@ mod tests {
     fn row(c: &StorefrontCandidate) -> StoredCandidate {
         let now = chrono::Utc::now();
         StoredCandidate {
+            store_key: c.source.clone(),
             source: c.source.clone(),
             listing: bookclerk_library::CatalogListingRecord {
                 id: format!("{}:{}", c.source, c.product_id),

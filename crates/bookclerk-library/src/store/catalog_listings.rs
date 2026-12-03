@@ -1722,7 +1722,7 @@ mod tests {
         store
             .replace_discover_candidates(
                 &DiscoverSubject::User(1),
-                "libro",
+                crate::CandidateStore::standalone("libro"),
                 SeedScope::Own,
                 &[CandidateRef {
                     listing_id: ids[0].clone(),

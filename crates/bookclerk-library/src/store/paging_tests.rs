@@ -338,7 +338,12 @@ async fn discover_candidates_are_read_whole_under_every_profile() {
             })
             .collect();
         store
-            .replace_discover_candidates(&subject, "audible", SeedScope::Own, &rows)
+            .replace_discover_candidates(
+                &subject,
+                CandidateStore::standalone("audible"),
+                SeedScope::Own,
+                &rows,
+            )
             .await
             .unwrap();
         let listed = store.list_discover_candidates(&subject).await.unwrap();
