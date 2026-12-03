@@ -623,6 +623,17 @@ as long as it holds a vector for at least 9 in 10 works; the works
 without one score no similarity. A library the model has not embedded
 that far is left to the job, and the stand-in serves meanwhile.
 
+When the model already holds vectors for part of the library and at most
+256 works lack one, the ranking job does not rank on the stand-in at all:
+it queues the `discover_embed` job and leaves the stored shelves as they
+are (a page with none keeps its placeholders and asks again on its next
+read). The embedding job ranks every stored feed again when it ends.
+Ranking on the stand-in there gave poor shelves for a minute that then
+reshuffled; the hosted demo's first shelves did both, since a session's
+first fetch adds store works the baked vectors do not cover. A new
+library, or one a new model has hardly started on, still ranks on the
+stand-in.
+
 A candidate fetch itself embeds nothing. It builds the taste's profile
 from the stored vectors of the space that serves (or of a model's space
 holding at least 9 in 10 works), so the profile people
