@@ -270,7 +270,7 @@ const D1_EXPORT_POLL: Duration = Duration::from_secs(1);
 /// D1 reads the export at one bookmark and blocks other queries on the
 /// database while it runs, so the dump is one consistent view. The call
 /// polls (`output_format: "polling"`) until the export completes, fails or
-/// passes [`D1_EXPORT_DEADLINE`]. Replies are read by
+/// runs for 15 minutes. Replies are read by
 /// [`bookclerk_storage::cloudflare_api::parse_d1_export`], which only
 /// accepts an `https` link on the R2 export host.
 ///
