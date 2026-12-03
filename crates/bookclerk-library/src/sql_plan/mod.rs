@@ -26,7 +26,7 @@ mod vectors_typed;
 pub(crate) const CONTRACT_VECTOR_ROW_CAP: u32 = 5;
 
 use bookclerk_plugin_abi::{
-    encoded_execute_request_bytes, DbCapabilities, ExecuteRequest, LimitExceeded,
+    encoded_execute_request_bytes, DbCapabilities, ExecuteRequest, LimitExceeded, TypedDbStatement,
 };
 
 pub use bookclerk_plugin_abi::DbPlanStatementKind;
@@ -40,6 +40,47 @@ pub(crate) use exec::{execute_sql_on, execute_typed_on_open, query_sql_on};
 pub(crate) use guest_receipt::{unwrap_guest_typed_reply, wrap_guest_typed_request};
 pub use interpret::{interpret_typed_exec, PlanStmtResult};
 pub use named::{compile_claim_event_delivery, compile_named_request};
+
+/// The statements of one listing's link batch (the `linkListing`
+/// operation's plan without its receipt), for a host batch that links
+/// several listings of one store answer. Every write carries its own guard,
+/// so the statements of several listings can share a transaction; the last
+/// statement is the listing's outcome `SELECT`, whose one row reads
+/// [`crate::atomic_status::OK`] when the listing sells the planned edition
+/// and [`crate::atomic_status::RETRY`] otherwise.
+///
+/// # Arguments
+///
+/// * `p` - The listing's link parameters.
+/// * `now` - RFC 3339 time the rows are stamped with.
+pub(crate) fn link_listing_statements(
+    p: &crate::library_link::ListingLinkParams,
+    now: &str,
+) -> Vec<TypedDbStatement> {
+    link::plan_link_listing(p, now)
+        .into_iter()
+        .map(named::typed)
+        .collect()
+}
+
+/// The statements of one credit batch (the `writeCredits` operation's plan
+/// without its receipt and outcome), for a host batch that writes the
+/// credits of several listings: idempotent inserts, each guarded on the
+/// rows it references.
+///
+/// # Arguments
+///
+/// * `p` - The credit batch.
+/// * `now` - RFC 3339 time the rows are stamped with.
+pub(crate) fn write_credits_statements(
+    p: &crate::library_link::CreditBatchParams,
+    now: &str,
+) -> Vec<TypedDbStatement> {
+    let mut statements = link::plan_write_credits(p, now);
+    // The last is the constant outcome `SELECT`.
+    statements.pop();
+    statements.into_iter().map(named::typed).collect()
+}
 pub use reply::{validate_execute_reply, validate_streamed_execute_reply};
 pub use slots::{event_inflight_slot, lock_serialization_slot, JOB_QUEUE_SLOT};
 #[cfg(any(test, feature = "test-support"))]

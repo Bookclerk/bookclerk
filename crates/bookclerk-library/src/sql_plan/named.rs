@@ -611,25 +611,26 @@ fn plan_inner(op: &DbAtomicParams, now: &str) -> AtomicPlan {
 /// The wire `requestHash` stays empty so host authorization stamps the
 /// canonical Cap'n digest; a non-empty one is a guest retry token and must
 /// equal that digest, which a domain hash never does.
+/// The wire statement of a planned one.
+pub(super) fn typed(stmt: SqlStmt) -> TypedDbStatement {
+    TypedDbStatement {
+        sql: stmt.sql,
+        parameters: stmt.binds,
+        kind: stmt.kind,
+        max_rows: stmt.max_rows,
+        result_selection: match stmt.kind {
+            DbPlanStatementKind::Execute => DbResultSelection::AffectedRows,
+            _ => DbResultSelection::Rows,
+        },
+    }
+}
+
 fn compiled_from_inner(
     operation_id: &str,
     inner: AtomicPlan,
     expected_hash: String,
 ) -> CompiledAtomic {
-    let statements = inner
-        .statements
-        .into_iter()
-        .map(|stmt| TypedDbStatement {
-            sql: stmt.sql,
-            parameters: stmt.binds,
-            kind: stmt.kind,
-            max_rows: stmt.max_rows,
-            result_selection: match stmt.kind {
-                DbPlanStatementKind::Execute => DbResultSelection::AffectedRows,
-                _ => DbResultSelection::Rows,
-            },
-        })
-        .collect();
+    let statements = inner.statements.into_iter().map(typed).collect();
     CompiledAtomic {
         request: ExecuteRequest {
             operation_id: operation_id.to_string(),

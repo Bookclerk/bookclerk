@@ -460,7 +460,7 @@ impl LibraryStore {
     }
 
     /// Refreshes the taste rows of works a write marked
-    /// ([`taste_mark_of_listing`]) no later than `cutoff` and no refresh
+    /// (`taste_row_marks`) no later than `cutoff` and no refresh
     /// has caught up with since: the refresh that followed the write
     /// failed after the write committed. The heartbeat runs it with a
     /// cutoff a minute back, so a refresh still on its way is not

@@ -310,9 +310,18 @@ the answer, instead of once per title. A title is resolved from those rows
 unless an earlier title of the same answer wrote something that bears on
 it: the same product, a shared identifier, the same work-level match, or a
 work, expression or edition the earlier write touched. Such a title reads
-its own rows, as every title did before. Each title is still written on its
-own, under the guards that make a write answer `retry` when another writer
-changed its rows first; a title that is retried reads its own rows too.
+its own rows, as every title did before.
+
+The titles' writes share batches too. Each title planned from the answer's
+rows keeps the guarded statements of its own link (the guards that make a
+write answer `retry` when another writer changed its rows first), and the
+statements of many titles go to the database plugin together, in batches
+sized from its limits, followed by their credits; the reply's outcome row
+for each title says whether its link took. Before a title that reads its
+own rows, the links planned so far are written, so that read sees them. A
+title whose guards held its link back is linked again on its own, reading
+its own rows. An answer of 60 new titles costs about 10 write batches,
+where each title once cost two.
 
 The store's own text for the listing is stored on the row as parsed
 columns: subtitle, authors and narrators as the store prints them, series,
