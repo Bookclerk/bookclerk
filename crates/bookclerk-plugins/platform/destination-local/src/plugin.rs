@@ -177,25 +177,32 @@ impl Destination for LocalDestination {
             key.to_string()
         };
         let meta = write_meta(&options)?;
-        let written = match &condition {
+        // A condition the backend could only check before writing (not
+        // atomically with the write) is reported, so the host never calls
+        // the write atomic.
+        let (written, condition_checked_first) = match &condition {
             Some(condition) => {
-                self.backend
+                let result = self
+                    .backend
                     .put_stream_conditional(&dest_key, body, meta, condition)
                     .await
-                    .map_err(map_storage)?
-                    .put
+                    .map_err(map_storage)?;
+                (result.put, !result.atomic)
             }
-            None => self
-                .backend
-                .put_stream(&dest_key, body, meta)
-                .await
-                .map_err(map_storage)?,
+            None => (
+                self.backend
+                    .put_stream(&dest_key, body, meta)
+                    .await
+                    .map_err(map_storage)?,
+                false,
+            ),
         };
         Ok(PutResult {
             key: key.into(),
             bytes_written: written.bytes_written,
             etag: options.commit_token.clone().or(written.etag),
             sha256: put_sha(written.sha256_hex.as_deref()),
+            condition_checked_first,
             ..Default::default()
         })
     }
