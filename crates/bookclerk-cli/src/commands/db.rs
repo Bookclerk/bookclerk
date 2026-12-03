@@ -486,9 +486,10 @@ impl LibraryRebind {
     fn new(config: &Config, d1: bool) -> Self {
         // The baseline is the selector the adapter was opened with, not a
         // fresh read: the file may already have changed since it was loaded.
-        let file_plugin = std::env::var_os(DATABASE_PLUGIN_ENV)
-            .is_none()
-            .then(|| config.database.plugin.clone());
+        // As in `apply_env_overrides`, only a non-blank value overrides.
+        let overridden =
+            std::env::var(DATABASE_PLUGIN_ENV).is_ok_and(|value| !value.trim().is_empty());
+        let file_plugin = (!overridden).then(|| config.database.plugin.clone());
         Self {
             config: config.clone(),
             d1,
