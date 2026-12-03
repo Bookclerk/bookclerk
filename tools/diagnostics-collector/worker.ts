@@ -12,11 +12,17 @@
  * POST /triage  — GitHub Action sends the sanitized batch; Workers AI returns
  *                 an issue plan, under a daily neuron budget (secret key; see
  *                 triage.ts)
+ * POST /ci/sealed/<kind> — a security workflow job uploads a private
+ *                 report, authenticated by its GitHub Actions identity
+ *                 token; GET /ci/sealed/<id> reads it back within the same
+ *                 run (see sealed-reports.ts)
  * GET  /health  — liveness
  *
  * With the dashboard configured (see dashboard/routes.ts), `/` is the
  * GitHub sign-in page and `/dash`, `/reports`, `/reports/<id>` and `/issues`
- * serve organization members; without it `/` answers like `/health`.
+ * serve organization members, and `/sealed` lists sealed CI reports for
+ * repository maintainers (dashboard/sealed.ts); without it `/` answers like
+ * `/health`.
  *
  * Object layout: diagnostics/<version>/<report_id>.json
  *
@@ -30,6 +36,9 @@
  *                             /issues/notify, /issues/attach,
  *                             /issues/summaries and /issues/summary
  *   GITHUB_TOKEN            — optional; higher GitHub API rate limits
+ *   SEALED_REPORTS_KEY      — optional; the AES-256 key sealed CI reports are
+ *                             encrypted with (created by the deploy workflow,
+ *                             never held anywhere else)
  *   GITHUB_APP_CLIENT_ID, GITHUB_APP_CLIENT_SECRET, GITHUB_APP_PRIVATE_KEY
  *                           — optional; the automation App, for dashboard
  *                             sign-in, read-only issue sync and the owner's
@@ -84,6 +93,8 @@ import {
 } from "./checkin.ts";
 import { sweepDemoRuns } from "./demo-runs.ts";
 import { lookupFetch } from "./lookup.ts";
+import { sealedFetch } from "./dashboard/sealed.ts";
+import { parseSealKey, sealedCiFetch, sweepSealed, type SealedStore } from "./sealed-reports.ts";
 import { newAccessCode, pruneAccess, storeAccess } from "./report-access.ts";
 import {
   acknowledge,
@@ -409,6 +420,13 @@ export default {
           }),
         );
       }
+      if (parseSealKey(env.SEALED_REPORTS_KEY) && env.B2_BUCKET_ID) {
+        ctx.waitUntil(
+          sweepSealed(db, b2SealedStore(env), now).catch((err: unknown) => {
+            console.error(`sealed report sweep failed: ${errorText(err)}`);
+          }),
+        );
+      }
       ctx.waitUntil(
         sweepDemoRuns(db, Math.floor(now / 1000))
           .then(async (closed) => {
@@ -452,6 +470,12 @@ async function respond(request: Request, env: Env, ctx: Background): Promise<Res
 
     const lookup = await lookupFetch(request, env, path, b2Access(env));
     if (lookup) return lookup;
+
+    const sealedCi = await sealedCiFetch(request, env, path, b2SealedStore(env));
+    if (sealedCi) return sealedCi;
+
+    const sealed = await sealedFetch(request, env, path, b2SealedStore(env));
+    if (sealed) return sealed;
 
     if (request.method === "GET" && (path === "/" || path === "/health")) {
       const origin = new URL(request.url).origin;
@@ -562,6 +586,26 @@ function b2Access(env: Env): B2Access {
     downloadById: (auth, fileId) => b2DownloadById(auth, fileId),
     deleteObject: (auth, objectKey) => b2DeleteObject(auth, env.B2_BUCKET_ID ?? "", objectKey),
     bucketId: env.B2_BUCKET_ID ?? "",
+  };
+}
+
+/**
+ * The sealed CI reports' object storage: this Worker's B2 bucket, under
+ * `sealed/`, which the report ingest never lists.
+ *
+ * @param env - Worker bindings.
+ * @returns A store that authorizes with B2 on first use.
+ */
+export function b2SealedStore(env: Env): SealedStore {
+  let auth: Promise<B2Auth> | null = null;
+  const authorized = (): Promise<B2Auth> => (auth ??= b2Authorize(env));
+  return {
+    put: async (key, bytes) => {
+      const upload = await b2GetUploadUrl(await authorized(), env.B2_BUCKET_ID ?? "");
+      return (await b2Upload(upload, key, bytes, {}, "application/octet-stream")).fileId;
+    },
+    get: async (fileId) => b2DownloadBytesById(await authorized(), fileId),
+    remove: async (key) => b2DeleteObject(await authorized(), env.B2_BUCKET_ID ?? "", key),
   };
 }
 
@@ -1342,17 +1386,20 @@ async function b2GetUploadUrl(auth: B2Auth, bucketId: string): Promise<B2Upload>
  *
  * @param upload - From `b2GetUploadUrl`.
  * @param fileName - Object key.
- * @param bodyText - Content (JSON).
+ * @param body - Content: JSON text, or bytes.
  * @param info - B2 file info, sent as `X-Bz-Info-*` headers.
+ * @param contentType - The object's media type.
+ * @returns The stored object's file ID and size.
  * @throws {UpstreamError} When B2 refuses.
  */
 async function b2Upload(
   upload: B2Upload,
   fileName: string,
-  bodyText: string,
+  body: string | Uint8Array,
   info: Record<string, string> = {},
+  contentType = "application/json",
 ): Promise<{ fileId: string; contentLength: number }> {
-  const bytes = new TextEncoder().encode(bodyText);
+  const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;
   const hashBuffer = await crypto.subtle.digest("SHA-1", bytes);
   const sha1 = [...new Uint8Array(hashBuffer)].map((b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -1360,7 +1407,7 @@ async function b2Upload(
     Authorization: upload.authorizationToken,
     // B2: percent-encode UTF-8 but leave `/` as the path delimiter.
     "X-Bz-File-Name": b2EncodeFileName(fileName),
-    "Content-Type": "application/json",
+    "Content-Type": contentType,
     "Content-Length": String(bytes.byteLength),
     "X-Bz-Content-Sha1": sha1,
   };
@@ -1476,6 +1523,30 @@ export async function reconcileQueue(env: Env, db: D1Database): Promise<void> {
  * @throws {UpstreamError} When B2 refuses.
  */
 async function b2DownloadById(auth: B2Auth, fileId: string): Promise<string> {
+  return (await b2Download(auth, fileId)).text();
+}
+
+/**
+ * Downloads one object's bytes.
+ *
+ * @param auth - Authorization.
+ * @param fileId - B2 file ID.
+ * @returns The content.
+ * @throws {UpstreamError} When B2 refuses.
+ */
+async function b2DownloadBytesById(auth: B2Auth, fileId: string): Promise<Uint8Array> {
+  return new Uint8Array(await (await b2Download(auth, fileId)).arrayBuffer());
+}
+
+/**
+ * Starts one object's download.
+ *
+ * @param auth - Authorization.
+ * @param fileId - B2 file ID.
+ * @returns B2's successful answer, body unread.
+ * @throws {UpstreamError} When B2 refuses.
+ */
+async function b2Download(auth: B2Auth, fileId: string): Promise<Response> {
   const res = await upstreamFetch(
     "b2 download",
     `${auth.downloadUrl}/b2api/v2/b2_download_file_by_id?fileId=${encodeURIComponent(fileId)}`,
@@ -1484,7 +1555,7 @@ async function b2DownloadById(auth: B2Auth, fileId: string): Promise<string> {
     },
   );
   if (!res.ok) throw await b2Error("b2 download", res);
-  return res.text();
+  return res;
 }
 
 /**

@@ -17,6 +17,8 @@
 //   the dashboard's own pages.
 // - membershipDecision reads GitHub's organization membership answer; its
 //   result decides whether sign-in grants member or owner access.
+// - repoRoleDecision reads GitHub's repository permission answer; its
+//   result decides whether a member may open sealed CI reports.
 // - decodeIssuePage reads GitHub's issue listing; its result moves the
 //   sync cursor and is what storeIssue writes.
 // - decodeInstallationId, decodeInstallationToken, decodeAccessToken,
@@ -82,6 +84,7 @@ import {
   decodePullRequests,
   decodeUser,
   membershipDecision,
+  repoRoleDecision,
 } from "./dashboard/github.ts";
 import {
   LINK_ACTIONS,
@@ -598,10 +601,11 @@ function isDashboardPage(next: string): boolean {
   } catch {
     return false;
   }
-  const pages = new Set(["/dash", "/reports", "/issues"]);
+  const pages = new Set(["/dash", "/reports", "/issues", "/sealed"]);
   const page =
     pages.has(url.pathname) ||
     (url.pathname.startsWith("/reports/") && UUID.test(url.pathname.slice(9))) ||
+    (url.pathname.startsWith("/sealed/") && UUID.test(url.pathname.slice(8))) ||
     (url.pathname.startsWith("/issues/") && /^[1-9][0-9]{0,8}$/.test(url.pathname.slice(8)));
   return (
     url.origin === ORACLE_ORIGIN &&
@@ -659,6 +663,7 @@ const NEXT_FRAGMENTS = [
   "dash",
   "reports",
   "issues",
+  "sealed",
   "auth",
   "@",
   "/:",
@@ -1027,6 +1032,119 @@ describe("membership decision", () => {
         input.owner = mutate(rand, base.owner, MEMBERSHIP_FRAGMENTS);
       }
       checkMembership(input, `iteration ${n}: ${JSON.stringify(input).slice(0, 300)}`);
+    }
+  });
+});
+
+/** One repoRoleDecision input: GitHub's answer and the signed-in user. */
+type RepoRoleInput = { status: number; body: string; user: unknown };
+
+/**
+ * Oracle for repoRoleDecision: a 404 is "not a maintainer", another non-2xx
+ * throws, and a 2xx passes only a JSON object whose `user.id` is the
+ * signed-in user's positive integer id, as exactly its `role_name` when that
+ * is "admin" or "maintain". `permission` never counts: a custom role can
+ * carry "admin" or "write" there without being a maintainer.
+ *
+ * @param input - Decision inputs.
+ * @param label - Input name for failure messages.
+ */
+function checkRepoRole(input: RepoRoleInput, label: string) {
+  const { status, body, user } = input;
+  const id = isObj(user) ? user.id : undefined;
+  if (status === 404) {
+    assert.equal(repoRoleDecision(status, body, asUser(user)), null, label);
+    return;
+  }
+  if (typeof status !== "number" || !(status >= 200 && status <= 299)) {
+    assert.throws(() => repoRoleDecision(status, body, asUser(user)), label);
+    return;
+  }
+  let m: unknown = null;
+  try {
+    m = JSON.parse(body);
+  } catch {
+    m = null;
+  }
+  const ok =
+    isObj(m) &&
+    typeof id === "number" &&
+    Number.isInteger(id) &&
+    id > 0 &&
+    id <= Number.MAX_SAFE_INTEGER &&
+    isObj(m.user) &&
+    m.user.id === id;
+  const role = ok && isObj(m) ? m.role_name : undefined;
+  const expected = role === "admin" || role === "maintain" ? role : null;
+  assert.equal(repoRoleDecision(status, body, asUser(user)), expected, label);
+}
+
+const REPO_ROLE_FRAGMENTS = [
+  '"admin"',
+  '"maintain"',
+  '"write"',
+  '"triage"',
+  '"read"',
+  '"role_name":',
+  '"permission":',
+  '"user":',
+  '"id":',
+  '"__proto__":',
+  "7",
+  "8",
+  "-7",
+  "0",
+  "7.5",
+  "1e400",
+  "null",
+  "{}",
+  "[]",
+  ",",
+  ":",
+  '"',
+  "{",
+  "}",
+  "é",
+  " ",
+];
+
+describe("repository role decision", () => {
+  it("replays the seed corpus", () => {
+    const all = seeds("repo_role");
+    assert.ok(all.length > 0);
+    for (const [name, raw] of all) checkRepoRole(parseSeed<RepoRoleInput>(raw), name);
+    for (const [name, want] of [
+      ["admin.json", "admin"],
+      ["maintain.json", "maintain"],
+      ["write.json", null],
+      ["permission_admin_role_write.json", null],
+    ] as const) {
+      const s = parseSeed<RepoRoleInput>(seedNamed(all, name));
+      assert.equal(repoRoleDecision(s.status, s.body, asUser(s.user)), want, name);
+    }
+  });
+
+  it("holds the oracle under seeded mutation", () => {
+    const all = seeds("repo_role").map(([, raw]) => parseSeed<RepoRoleInput>(raw));
+    const rand = rng(20261203);
+    const statuses = [200, 201, 204, 299, 300, 301, 401, 403, 404, 422, 500, 0, -1, 404.5];
+    for (let n = 0; n < 4000; n++) {
+      const base = choose(rand, all);
+      const input = { ...base };
+      const pick = rand();
+      if (pick < 0.6) {
+        input.body = mutate(rand, base.body, REPO_ROLE_FRAGMENTS);
+      } else if (pick < 0.85) {
+        const text = mutate(rand, JSON.stringify(base.user), REPO_ROLE_FRAGMENTS);
+        try {
+          input.user = JSON.parse(text);
+        } catch {
+          input.user = text;
+        }
+      } else {
+        input.status = choose(rand, statuses);
+      }
+      checkRepoRole(input, `iteration ${n}: ${JSON.stringify(input).slice(0, 300)}`);
     }
   });
 });
