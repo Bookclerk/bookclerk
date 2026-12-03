@@ -731,7 +731,32 @@ async fn prepare_catalog_batch(
             // read above: the link wrote no holding.
             return Ok(Err(CatalogAccept::Lost));
         };
-        linked.insert(reference.clone(), holding.id.clone());
+        if let Some((other, _)) = linked
+            .iter()
+            .find(|(other, id)| **id == holding.id && **other != reference)
+        {
+            // Two references in this batch resolved to one holding (#1373).
+            // The holding keeps the first reference's share state rather
+            // than taking the last one's, so neither title is recorded or
+            // asked for under the other's digest.
+            tracing::warn!(
+                node_id,
+                reference = %reference,
+                kept = %other,
+                holding = %holding.id,
+                "a shared title links to a holding another title in the batch took; skipped"
+            );
+            skipped += 1;
+            continue;
+        }
+        if linked
+            .insert(reference.clone(), holding.id.clone())
+            .is_some()
+        {
+            // The same reference twice in one batch: recorded once.
+            skipped += 1;
+            continue;
+        }
         let digest = title.manifest_digest();
         let shared = serde_json::to_string(title)
             .map_err(|err| LibraryError::Other(anyhow::anyhow!("catalog title: {err}")))?;
