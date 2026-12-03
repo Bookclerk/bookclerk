@@ -764,17 +764,9 @@ async fn a_catalog_upload_commits_only_under_the_live_fence() {
     assert_eq!(upload.job_id, CATALOG_ITEM);
     assert!(upload_fence_live(&store, &upload).await.unwrap());
     assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
-    let limits = JobClaimLimits {
-        class: 1,
-        plugin_instance: 1,
-    };
     assert_eq!(
-        commit_upload(&store, &upload_id, None, limits)
-            .await
-            .unwrap(),
-        UploadCommit::Committed {
-            job_completed: false
-        }
+        commit_upload(&store, &upload_id).await.unwrap(),
+        UploadCommit::Committed
     );
     let rows = list_branch_titles(&store, None, 10).await.unwrap();
     assert!(rows[0].delivered, "the files arrived");
@@ -793,9 +785,7 @@ async fn a_catalog_upload_commits_only_under_the_live_fence() {
     let reopened = open(&store, true, true).await;
     assert_eq!(reopened.wanted, vec![reference("p1")]);
     assert_eq!(
-        commit_upload(&store, &upload_id, None, limits)
-            .await
-            .unwrap(),
+        commit_upload(&store, &upload_id).await.unwrap(),
         UploadCommit::Lost
     );
     assert!(!list_branch_titles(&store, None, 10).await.unwrap()[0].delivered);
@@ -1334,17 +1324,9 @@ async fn deliver_local(
     for index in 0..keys.len() {
         assert!(record_upload_file(store, &upload_id, index).await.unwrap());
     }
-    let limits = JobClaimLimits {
-        class: 1,
-        plugin_instance: 1,
-    };
     assert_eq!(
-        commit_upload(store, &upload_id, None, limits)
-            .await
-            .unwrap(),
-        UploadCommit::Committed {
-            job_completed: false
-        }
+        commit_upload(store, &upload_id).await.unwrap(),
+        UploadCommit::Committed
     );
 }
 
@@ -1608,14 +1590,8 @@ async fn a_shared_titles_keys_stay_its_own() {
     // upload no longer holds it and is refused at commit.
     assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
     record_for_book(&store, "local", key, &same).await.unwrap();
-    let limits = JobClaimLimits {
-        class: 1,
-        plugin_instance: 1,
-    };
     assert_eq!(
-        commit_upload(&store, &upload_id, None, limits)
-            .await
-            .unwrap(),
+        commit_upload(&store, &upload_id).await.unwrap(),
         UploadCommit::Refused("key_taken")
     );
     assert!(!list_branch_titles(&store, None, 10).await.unwrap()[0].delivered);
@@ -1742,23 +1718,13 @@ async fn a_duplicate_catalog_commit_answers_committed() {
     assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
     // Read while still open, as a racing commit would have read it.
     let stale = load_upload(&store, &upload_id).await.unwrap().unwrap();
-    let limits = JobClaimLimits {
-        class: 1,
-        plugin_instance: 1,
-    };
     assert_eq!(
-        commit_upload(&store, &upload_id, None, limits)
-            .await
-            .unwrap(),
-        UploadCommit::Committed {
-            job_completed: false
-        }
+        commit_upload(&store, &upload_id).await.unwrap(),
+        UploadCommit::Committed
     );
     assert_eq!(
         commit_catalog_upload(&store, &stale).await.unwrap(),
-        UploadCommit::Committed {
-            job_completed: false
-        }
+        UploadCommit::Committed
     );
 }
 
@@ -2348,14 +2314,8 @@ async fn a_catalog_upload_is_refused_once_its_listing_sells_another_edition() {
         .exec(store.db())
         .await
         .unwrap();
-    let limits = JobClaimLimits {
-        class: 1,
-        plugin_instance: 1,
-    };
     assert_eq!(
-        commit_upload(&store, &upload_id, None, limits)
-            .await
-            .unwrap(),
+        commit_upload(&store, &upload_id).await.unwrap(),
         UploadCommit::Refused("edition_changed")
     );
     assert!(list_branch_titles(&store, None, 10)
@@ -2406,15 +2366,9 @@ async fn a_delivered_title_whose_listing_moves_is_asked_for_again() {
         panic!("expected a grant");
     };
     assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
-    let limits = JobClaimLimits {
-        class: 1,
-        plugin_instance: 1,
-    };
     assert!(matches!(
-        commit_upload(&store, &upload_id, None, limits)
-            .await
-            .unwrap(),
-        UploadCommit::Committed { .. }
+        commit_upload(&store, &upload_id).await.unwrap(),
+        UploadCommit::Committed
     ));
     let delivered = |product: &'static str| {
         let store = store.clone();

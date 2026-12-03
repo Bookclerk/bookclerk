@@ -380,9 +380,9 @@ pub use uploads::{
     abort_job_uploads, abort_upload, authorize_upload, commit_copy_offer, commit_upload,
     copy_offer_scope, extend_job_uploads, grant_copy_offer, grant_upload, job_titles, load_upload,
     mark_discarded, record_offer_download, record_upload_file, upload_fence_live, upload_owns_key,
-    uploads_to_sweep, GrantedDestination, TitleNames, UploadCommit, UploadDestination,
-    UploadFinish, UploadGrant, UploadGrantRequest, UploadSession, UPLOAD_NAME_WILDCARD,
-    UPLOAD_NUMBER_WILDCARD, UPLOAD_SWEEP_BATCH, UPLOAD_TOKEN_TTL_SECS,
+    uploads_to_sweep, GrantedDestination, TitleNames, UploadCommit, UploadDestination, UploadGrant,
+    UploadGrantRequest, UploadSession, UPLOAD_NAME_WILDCARD, UPLOAD_NUMBER_WILDCARD,
+    UPLOAD_SWEEP_BATCH, UPLOAD_TOKEN_TTL_SECS,
 };
 pub use versions::{
     activate_version, add_plugin_version, approve_version_grant, clear_install, list_installs,

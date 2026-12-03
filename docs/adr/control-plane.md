@@ -20,6 +20,11 @@
   The [scheduler](../server/plugins.md#one-scheduler) now fences deployment
   changes in the write transaction, superseding the temporary excess replica
   after a lease takeover described under resource-aware scheduling.
+  A branch's acquire delivers each title as a copy offer and ends with
+  `complete`, which the owner accepts only once every title of the job is
+  acquired (2026-12-03, see [Copy sources](copy-sources.md)), superseding
+  the per-title uploads and the closing upload under *Uploads* and
+  *Owner-decided success*.
 - **Date:** 2026-09-29 (Phase 2 and the Phase 3 decision: 2026-10-13; the
   library-install decision, the Phase 3 implementation, and the node and
   install/deploy terminology: 2026-10-14)

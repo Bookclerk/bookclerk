@@ -174,8 +174,15 @@ pub enum RemoteRenew {
 /// How a Host's job ended.
 #[derive(Debug, Clone, Copy)]
 pub enum RemoteOutcome<'a> {
-    /// The job succeeded; the text is recorded as its progress.
-    Complete(Option<&'a str>),
+    /// The job succeeded.
+    Complete {
+        /// Text recorded as the job's progress.
+        detail: Option<&'a str>,
+        /// Whether the reporting node acquires podcast episodes (its
+        /// `library.download_episodes`): for an acquire, an episode it
+        /// would skip does not keep the job from completing.
+        download_episodes: bool,
+    },
     /// The job failed.
     Fail {
         /// Stable error kind.
@@ -748,8 +755,8 @@ pub async fn renew_remote_job(
 ///
 /// A failure is always accepted under a live fence, so the job retries
 /// promptly. A completion also needs the node to still be trusted with the
-/// job, and is refused for an acquire, which completes only when its
-/// upload is committed.
+/// job, and is refused for an acquire while any title of it is not
+/// acquired here (`titles_remaining`).
 ///
 /// # Errors
 ///
@@ -767,12 +774,21 @@ pub async fn finish_remote_job(
         return Ok(RemoteFinish::Lost);
     };
     let finished = match outcome {
-        RemoteOutcome::Complete(detail) => {
-            if job.kind == JobKind::Acquire {
-                return Ok(RemoteFinish::Refused("acquire_completes_on_upload"));
-            }
+        RemoteOutcome::Complete {
+            detail,
+            download_episodes,
+        } => {
             if !node_may_claim_job(store, node_id, Claimant::Remote, &job).await? {
                 return Ok(RemoteFinish::Lost);
+            }
+            // The owner decides an acquire's success itself: it completes
+            // only once every title of it is acquired here.
+            if job.kind == JobKind::Acquire
+                && !job.cancel_requested
+                && super::uploads::job_titles_remaining(store, node_id, &job, download_episodes)
+                    .await?
+            {
+                return Ok(RemoteFinish::Refused("titles_remaining"));
             }
             if job.cancel_requested {
                 // A cancelled job never succeeds, whatever the Host

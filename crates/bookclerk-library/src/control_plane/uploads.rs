@@ -43,16 +43,15 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::batch::{self, exec, request, text};
-use super::job_routing::{job_plugin_keys, JobClaimLimits};
-use super::remote_work::{fenced_job, held_job_permits, remote_job_fence};
-use super::semaphore::release_permits;
+use super::job_routing::job_plugin_keys;
+use super::remote_work::{fenced_job, remote_job_fence};
 use super::trust::{
     accounts_named_as, accounts_owned_by, node_may_claim_job, node_trust, Claimant, NodeTrust,
 };
 use crate::entities::{edition_acquisitions, node_upload_sessions};
 use crate::error::{LibraryError, Result};
+use crate::models::JobKind;
 use crate::models::{is_downloadable, AcquireStatus, JobRecord};
-use crate::models::{JobKind, JobState};
 use crate::store::acquire_state_sql::{announced_key_binds, lock_edition_row, ANNOUNCED_KEY};
 use crate::store::event_outbox::{
     book_acquired_spec, prepare_publish_domain_event, AcquireEventTitle,
@@ -293,9 +292,7 @@ fn pattern_matches(pattern: &[char], text: &[char]) -> bool {
 #[derive(Debug, Clone, Copy)]
 pub struct UploadGrantRequest<'a> {
     /// The title's holding (`holdings.id`): an account holding for a job
-    /// upload, the node holding for a branch's catalog upload. Empty for the
-    /// job's closing upload, which carries no files and only completes the
-    /// job.
+    /// upload, the node holding for a branch's catalog upload.
     pub holding_id: &'a str,
     /// Storage key of the title's primary audio file on the primary
     /// destination (one of `files`' copies there).
@@ -308,8 +305,7 @@ pub struct UploadGrantRequest<'a> {
     /// The receiving shared node's output destinations, the primary first,
     /// each with the title's key scope there. Each must receive at least
     /// one file and every copy must name one of them and lie in its scope,
-    /// so each destination is written only under the title's own keys (a
-    /// closing upload passes none).
+    /// so each destination is written only under the title's own keys.
     pub destinations: &'a [UploadDestination],
 }
 
@@ -370,8 +366,8 @@ pub struct UploadSession {
     pub generation: i64,
     /// Shared node that receives the files.
     pub receiving_node_id: String,
-    /// The title's holding (`holdings.id`; empty for the job's closing
-    /// upload).
+    /// The title's holding (`holdings.id`; empty only on a closing upload
+    /// an older branch opened, which no commit accepts).
     pub holding_id: String,
     /// Storage key of the primary audio file.
     pub primary_key: String,
@@ -450,25 +446,11 @@ impl UploadSession {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UploadCommit {
     /// The title is committed (now or by an earlier identical commit).
-    Committed {
-        /// The job is finished.
-        job_completed: bool,
-    },
+    Committed,
     /// The fence was lost before the commit; nothing was written.
     Lost,
     /// Not allowed (the reason is stable).
     Refused(&'static str),
-}
-
-/// How the job's closing upload completes it.
-#[derive(Debug, Clone, Copy)]
-pub struct UploadFinish<'a> {
-    /// Outcome text recorded as the job's progress.
-    pub detail: &'a str,
-    /// Whether the receiving node acquires podcast episodes (its
-    /// `library.download_episodes`); an episode it would skip does not
-    /// keep the job open.
-    pub download_episodes: bool,
 }
 
 /// RFC 3339 text with nanoseconds (unique enough to mark one commit).
@@ -571,7 +553,7 @@ pub async fn job_titles(
 /// True when the acquire `job` still has a title whose audio is not
 /// acquired on its edition (an episode counts only with
 /// `download_episodes`).
-async fn job_titles_remaining(
+pub(super) async fn job_titles_remaining(
     store: &LibraryStore,
     node_id: &str,
     job: &JobRecord,
@@ -591,12 +573,9 @@ async fn job_titles_remaining(
 /// receiving node's destinations and inside the granted title's key scope
 /// there ([`UploadDestination::admits`]), unique keys per destination,
 /// every destination written, and the primary (and PDF) among the primary
-/// destination's copies. A closing upload (no title) declares none.
+/// destination's copies.
 pub(super) fn manifest_problem(req: &UploadGrantRequest<'_>) -> Option<&'static str> {
-    if req.holding_id.is_empty() {
-        return (!req.files.is_empty() || req.pdf_key.is_some()).then_some("invalid_manifest");
-    }
-    if req.files.is_empty() || req.files.len() > MAX_UPLOAD_FILES {
+    if req.holding_id.is_empty() || req.files.is_empty() || req.files.len() > MAX_UPLOAD_FILES {
         return Some("invalid_manifest");
     }
     let Some(primary) = req.destinations.first() else {
@@ -1063,7 +1042,6 @@ pub(super) fn granted_key_count(session: &UploadSession) -> u64 {
 
 /// True while `session` still holds every key it was granted: each is
 /// still recorded for its title with this upload as the latest writer.
-/// A closing upload holds none and always answers true.
 ///
 /// # Errors
 ///
@@ -1072,9 +1050,6 @@ pub(super) async fn upload_holds_its_keys(
     store: &LibraryStore,
     session: &UploadSession,
 ) -> Result<bool> {
-    if session.holding_id.is_empty() {
-        return Ok(true);
-    }
     Ok(store.count_edition_files_by(&session.upload_id).await? == granted_key_count(session))
 }
 
@@ -1179,46 +1154,28 @@ pub async fn grant_upload(
         Ok(job) => job,
         Err(refusal) => return Ok(refusal),
     };
-    if !req.holding_id.is_empty() {
-        let title = match grantable_title(store, node_id, &job, req.holding_id).await? {
-            Ok(title) => title,
-            Err(refusal) => return Ok(refusal),
-        };
-        // Only the title's own keys: the edition's files another account's
-        // holding acquired are not this node's to replace.
-        let upgrade = upload_upgrades_edition(store, &title.edition_id, req).await?;
-        // Another account's title of the edition was committed since the
-        // plan (two hosts, or two plans, raced for one edition): the files
-        // are in the library already, so the host counts this title as
-        // shared instead of failing it on the edition's keys (#689). A
-        // better copy still replaces them.
-        if title.status == AcquireStatus::Acquired && !title.acquired_here() && !upgrade {
-            return Ok(UploadGrant::Refused("edition_acquired"));
-        }
-        let own = OwnTitle {
-            edition_id: &title.edition_id,
-            holding_id: &title.holding_id,
-            upgrade,
-        };
-        if claims_another_titles_key(store, Some(own), req.files).await? {
-            return Ok(UploadGrant::Refused("key_of_another_title"));
-        }
-        return open_upload_session(
-            store,
-            node_id,
-            job_id,
-            generation,
-            receiving_node_id,
-            req,
-            OpenAs::Job {
-                copy: if upgrade {
-                    EditionCopy::Better
-                } else {
-                    EditionCopy::Shared
-                },
-            },
-        )
-        .await;
+    let title = match grantable_title(store, node_id, &job, req.holding_id).await? {
+        Ok(title) => title,
+        Err(refusal) => return Ok(refusal),
+    };
+    // Only the title's own keys: the edition's files another account's
+    // holding acquired are not this node's to replace.
+    let upgrade = upload_upgrades_edition(store, &title.edition_id, req).await?;
+    // Another account's title of the edition was committed since the
+    // plan (two hosts, or two plans, raced for one edition): the files
+    // are in the library already, so the host counts this title as
+    // shared instead of failing it on the edition's keys (#689). A
+    // better copy still replaces them.
+    if title.status == AcquireStatus::Acquired && !title.acquired_here() && !upgrade {
+        return Ok(UploadGrant::Refused("edition_acquired"));
+    }
+    let own = OwnTitle {
+        edition_id: &title.edition_id,
+        holding_id: &title.holding_id,
+        upgrade,
+    };
+    if claims_another_titles_key(store, Some(own), req.files).await? {
+        return Ok(UploadGrant::Refused("key_of_another_title"));
     }
     open_upload_session(
         store,
@@ -1228,7 +1185,11 @@ pub async fn grant_upload(
         receiving_node_id,
         req,
         OpenAs::Job {
-            copy: EditionCopy::Shared,
+            copy: if upgrade {
+                EditionCopy::Better
+            } else {
+                EditionCopy::Shared
+            },
         },
     )
     .await
@@ -1472,8 +1433,8 @@ pub async fn grant_copy_offer(
 ///
 /// # Returns
 ///
-/// [`UploadCommit::Committed`] (never completing the job: only the closing
-/// upload does), [`UploadCommit::Lost`] when the fence is gone, or
+/// [`UploadCommit::Committed`] (never completing the job),
+/// [`UploadCommit::Lost`] when the fence is gone, or
 /// [`UploadCommit::Refused`] when the upload is not an open offer.
 ///
 /// # Errors
@@ -1509,9 +1470,7 @@ pub async fn commit_copy_offer(store: &LibraryStore, upload_id: &str) -> Result<
         )
         .await?;
         if live && updated.is_some_and(|index| batch::rows_affected(&reply, index) == 1) {
-            return Ok(UploadCommit::Committed {
-                job_completed: false,
-            });
+            return Ok(UploadCommit::Committed);
         }
     }
     // Not committed by this call: answer as the session stands now.
@@ -1519,9 +1478,7 @@ pub async fn commit_copy_offer(store: &LibraryStore, upload_id: &str) -> Result<
         .await?
         .map(|again| again.state);
     Ok(match state.as_deref() {
-        Some(STATE_COMMITTED) => UploadCommit::Committed {
-            job_completed: false,
-        },
+        Some(STATE_COMMITTED) => UploadCommit::Committed,
         Some(STATE_OPEN) => UploadCommit::Lost,
         _ => UploadCommit::Refused("upload_aborted"),
     })
@@ -1595,7 +1552,7 @@ pub(super) enum EditionCopy {
 /// What [`open_upload_session`] opens.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum OpenAs<'a> {
-    /// A job's upload of one title (or its closing upload).
+    /// A job's upload of one title.
     Job {
         /// How its copy compares with the edition's.
         copy: EditionCopy,
@@ -2215,40 +2172,6 @@ pub async fn extend_job_uploads(
     Ok(updated.rows_affected)
 }
 
-/// The answer to a commit of an upload already committed (a repeat, or a
-/// concurrent identical commit that landed first), keeping that result.
-///
-/// When the job is finished, any semaphore permit `node_id` still holds
-/// for it is given back: the commit that completed it may have failed
-/// before its own release, and a repeat must not leave the slots held
-/// until they expire. Releasing is idempotent (a permit already given back
-/// matches no row).
-///
-/// # Errors
-///
-/// Returns an error when a read or a release fails.
-async fn already_committed(
-    store: &LibraryStore,
-    node_id: &str,
-    job_id: &str,
-    limits: JobClaimLimits,
-) -> Result<UploadCommit> {
-    let Some(job) = store
-        .get_job(job_id)
-        .await?
-        .filter(|job| job.state == JobState::Succeeded)
-    else {
-        return Ok(UploadCommit::Committed {
-            job_completed: false,
-        });
-    };
-    let (permits, _) = held_job_permits(store, node_id, &job, limits).await?;
-    release_permits(store, &permits).await?;
-    Ok(UploadCommit::Committed {
-        job_completed: true,
-    })
-}
-
 /// The trust half of a commit's gate, as SQL with its binds: the node is
 /// still trusted the way [`node_trust`] reads it, checked in the same
 /// statement that commits, so an owning user disabled or demoted, or an
@@ -2258,8 +2181,8 @@ async fn already_committed(
 /// The node is a shared node, or its owning user is active and either
 /// privileged (`owner`, `administrator`) or, for a title (`account`, its
 /// `(plugin_key, account_id)`), a `host` or `member` still linked to the
-/// title's store account. The closing upload (`account` is `None`) carries
-/// no title, so an active user of a known role suffices there.
+/// title's store account. Without `account`, an active user of a known
+/// role suffices.
 pub(super) fn commit_trust_gate(
     node_id: &str,
     account: Option<(&str, &str)>,
@@ -2289,13 +2212,9 @@ pub(super) fn commit_trust_gate(
 /// Commits an upload whose every file was received.
 ///
 /// A title's upload marks the title acquired under its primary key (and
-/// its PDF, when uploaded) and publishes `book_acquired`; it never
-/// completes the job, so `finish` must be `None`. The job's closing upload
-/// (no title) must carry `finish`, and completes the job with its detail
-/// as progress and gives its semaphore permits back, but only when no
-/// title of the job is left unacquired and the job's cancel was not
-/// requested; otherwise it is refused (`titles_remaining`,
-/// `job_cancelled`) and nothing is written.
+/// its PDF, when uploaded) and publishes `book_acquired`. It never
+/// completes the job: the branch reports that with `complete`
+/// ([`super::finish_remote_job`]).
 ///
 /// One canonical batch, every statement gated on the upload still being
 /// open, the job still running under this upload's unexpired fence, the node's
@@ -2312,12 +2231,7 @@ pub(super) fn commit_trust_gate(
 /// # Errors
 ///
 /// Returns an error when a read or the batch fails.
-pub async fn commit_upload(
-    store: &LibraryStore,
-    upload_id: &str,
-    finish: Option<UploadFinish<'_>>,
-    limits: JobClaimLimits,
-) -> Result<UploadCommit> {
+pub async fn commit_upload(store: &LibraryStore, upload_id: &str) -> Result<UploadCommit> {
     // An offered copy is taken by the receiving node's acquire and
     // committed by [`commit_copy_offer`]; its files name no key to commit.
     if load_upload(store, upload_id)
@@ -2326,8 +2240,8 @@ pub async fn commit_upload(
     {
         return Ok(UploadCommit::Refused("not_an_upload"));
     }
-    let outcome = commit_upload_checked(store, upload_id, finish, limits).await?;
-    if matches!(outcome, UploadCommit::Committed { .. }) {
+    let outcome = commit_upload_checked(store, upload_id).await?;
+    if matches!(outcome, UploadCommit::Committed) {
         store_committed_probes(store, upload_id).await?;
     }
     Ok(outcome)
@@ -2360,22 +2274,12 @@ fn primary_copies(session: &UploadSession) -> Vec<(&str, &str)> {
 /// # Errors
 ///
 /// As [`commit_upload`].
-async fn commit_upload_checked(
-    store: &LibraryStore,
-    upload_id: &str,
-    finish: Option<UploadFinish<'_>>,
-    limits: JobClaimLimits,
-) -> Result<UploadCommit> {
+async fn commit_upload_checked(store: &LibraryStore, upload_id: &str) -> Result<UploadCommit> {
     let Some(session) = load_upload(store, upload_id).await? else {
         return Ok(UploadCommit::Refused("unknown_upload"));
     };
     if session.state == STATE_COMMITTED {
-        if session.is_catalog() {
-            return Ok(UploadCommit::Committed {
-                job_completed: false,
-            });
-        }
-        return already_committed(store, &session.node_id, &session.job_id, limits).await;
+        return Ok(UploadCommit::Committed);
     }
     if session.state != STATE_OPEN {
         return Ok(UploadCommit::Refused("upload_aborted"));
@@ -2405,30 +2309,10 @@ async fn commit_upload_checked(
     if !session.holding_id.is_empty() && !upload_keys_follow_edition(store, &session).await? {
         return Ok(UploadCommit::Refused("edition_changed"));
     }
-    // The owner decides the job's success itself.
-    match (session.holding_id.is_empty(), finish) {
-        (false, Some(_)) => return Ok(UploadCommit::Refused("not_a_closing_upload")),
-        (true, None) => return Ok(UploadCommit::Refused("closing_upload_must_finish")),
-        (true, Some(_)) if job.cancel_requested => {
-            // A cancelled job never succeeds; the Host's failure report
-            // then ends it cancelled.
-            return Ok(UploadCommit::Refused("job_cancelled"));
-        }
-        (true, Some(finish)) => {
-            if job_titles_remaining(store, &session.node_id, &job, finish.download_episodes).await?
-            {
-                return Ok(UploadCommit::Refused("titles_remaining"));
-            }
-        }
-        (false, None) => {}
-    }
-    let title = if session.holding_id.is_empty() {
-        None
-    } else {
-        let Some(title) = store.acquire_title_of_holding(&session.holding_id).await? else {
-            return Ok(UploadCommit::Refused("unknown_title"));
-        };
-        Some(title)
+    // Every upload is of one title: a closing upload an older branch
+    // opened commits nothing, since jobs now complete with `complete`.
+    let Some(title) = store.acquire_title_of_holding(&session.holding_id).await? else {
+        return Ok(UploadCommit::Refused("unknown_title"));
     };
     let now = stamp(Utc::now());
     let gate_sql = "EXISTS (SELECT 1 FROM node_upload_sessions \
@@ -2436,9 +2320,7 @@ async fn commit_upload_checked(
     let gate = || vec![text(upload_id), text(&now)];
     let (trust_sql, trust_binds) = commit_trust_gate(
         &session.node_id,
-        title
-            .as_ref()
-            .map(|t| (t.plugin_key.as_str(), t.account_id.as_str())),
+        Some((title.plugin_key.as_str(), title.account_id.as_str())),
     );
     // The lease must not have run out (compared as the reclaim and the
     // job-secret handoff compare it), not only still name this fence.
@@ -2458,10 +2340,8 @@ async fn commit_upload_checked(
     // and an upload claims for its own title only, so the count says all
     // of them). Gated in the same
     // statement, so a key taken between the check above and the batch is
-    // never recorded as this title's. The closing upload holds none.
-    let keys_sql = if session.holding_id.is_empty() {
-        "1 = 1"
-    } else {
+    // never recorded as this title's.
+    let keys_sql = {
         let granted = i64::try_from(granted_key_count(&session)).unwrap_or(i64::MAX);
         binds.extend([
             text(upload_id),
@@ -2488,10 +2368,8 @@ async fn commit_upload_checked(
     // checks the job's fence after any wait on that lock and the title
     // writes decide against the last writer's commit.
     let mut statements = Vec::new();
-    if let Some(title) = &title {
-        let (lock_sql, lock_binds) = lock_edition_row(&title.edition_id);
-        statements.push(exec(&lock_sql, lock_binds));
-    }
+    let (lock_sql, lock_binds) = lock_edition_row(&title.edition_id);
+    statements.push(exec(&lock_sql, lock_binds));
     let commit_index = statements.len();
     statements.push(exec(
         &format!(
@@ -2507,59 +2385,89 @@ async fn commit_upload_checked(
         ),
         binds,
     ));
-    if let Some(title) = &title {
-        // The title's store download counts toward its account's pace, in
-        // the same batch as the commit so the two never part. Hosts never
-        // run paced acquires (`claimant_may_run`), so the row is a person's.
-        // The id is the upload's, and the gate holds only for the statement
-        // batch that committed it, so a repeated commit records nothing.
+    // The title's store download counts toward its account's pace, in
+    // the same batch as the commit so the two never part. Hosts never
+    // run paced acquires (`claimant_may_run`), so the row is a person's.
+    // The id is the upload's, and the gate holds only for the statement
+    // batch that committed it, so a repeated commit records nothing.
+    let mut binds = vec![
+        text(&format!("upload:{upload_id}")),
+        text(&title.plugin_key),
+        text(&title.account_id),
+        batch::int(Utc::now().timestamp_millis()),
+        text(&fence.job_id),
+        text(&title.plugin_key),
+        text(&title.account_id),
+    ];
+    binds.extend(gate());
+    statements.push(exec(
+        &format!(
+            "INSERT OR IGNORE INTO account_downloads \
+               (id, plugin_key, account_id, started_at_ms, job_id, paced) \
+             SELECT ?, ?, ?, ?, ?, 0 \
+              WHERE EXISTS (SELECT 1 FROM accounts WHERE plugin_key = ? AND account_id = ?) \
+                AND {gate_sql}"
+        ),
+        binds,
+    ));
+    {
+        let edition = title.edition_id.as_str();
+        let holding = title.holding_id.as_str();
         let mut binds = vec![
-            text(&format!("upload:{upload_id}")),
-            text(&title.plugin_key),
-            text(&title.account_id),
-            batch::int(Utc::now().timestamp_millis()),
-            text(&fence.job_id),
-            text(&title.plugin_key),
-            text(&title.account_id),
+            text(edition),
+            text(&session.primary_key),
+            text(holding),
+            text(&now),
+            text(edition),
+            text(holding),
+            text(edition),
         ];
         binds.extend(gate());
         statements.push(exec(
             &format!(
-                "INSERT OR IGNORE INTO account_downloads \
-                   (id, plugin_key, account_id, started_at_ms, job_id, paced) \
-                 SELECT ?, ?, ?, ?, ?, 0 \
-                  WHERE EXISTS (SELECT 1 FROM accounts WHERE plugin_key = ? AND account_id = ?) \
+                "INSERT OR IGNORE INTO edition_acquisitions (\
+                    edition_id, status, storage_key, error_message, holding_id, updated_at\
+                 ) SELECT ?, 'acquired', ?, NULL, ?, ? \
+                 WHERE EXISTS (SELECT 1 FROM editions WHERE id = ?) \
+                   AND EXISTS (SELECT 1 FROM holdings WHERE id = ? \
+                     AND listing_id IN (SELECT id FROM store_listings WHERE edition_id = ?)) \
+                   AND {gate_sql}"
+            ),
+            binds,
+        ));
+        let mut binds = vec![
+            text(&session.primary_key),
+            text(holding),
+            text(&now),
+            text(edition),
+            text(holding),
+            text(holding),
+            text(edition),
+        ];
+        binds.extend(gate());
+        // Another live holding that acquired this edition keeps it, and
+        // the uploading holding must still hold the edition, as in
+        // `plan_set_acquire_status`.
+        statements.push(exec(
+            &format!(
+                "UPDATE edition_acquisitions SET status = 'acquired', storage_key = ?, \
+                   error_message = NULL, holding_id = ?, updated_at = ? \
+                  WHERE edition_id = ? \
+                    AND (status != 'acquired' OR holding_id = ? \
+                         OR NOT EXISTS (SELECT 1 FROM holdings \
+                                        WHERE id = edition_acquisitions.holding_id)) \
+                    AND EXISTS (SELECT 1 FROM holdings WHERE id = ? \
+                      AND listing_id IN (SELECT id FROM store_listings WHERE edition_id = ?)) \
                     AND {gate_sql}"
             ),
             binds,
         ));
-        {
-            let edition = title.edition_id.as_str();
-            let holding = title.holding_id.as_str();
+        // The companion PDF, under the same rule for the holding that
+        // acquired it (`update_edition_pdf_on`); the row exists by now
+        // whenever the holding holds the edition.
+        if let Some(pdf_key) = session.pdf_key.as_deref() {
             let mut binds = vec![
-                text(edition),
-                text(&session.primary_key),
-                text(holding),
-                text(&now),
-                text(edition),
-                text(holding),
-                text(edition),
-            ];
-            binds.extend(gate());
-            statements.push(exec(
-                &format!(
-                    "INSERT OR IGNORE INTO edition_acquisitions (\
-                        edition_id, status, storage_key, error_message, holding_id, updated_at\
-                     ) SELECT ?, 'acquired', ?, NULL, ?, ? \
-                     WHERE EXISTS (SELECT 1 FROM editions WHERE id = ?) \
-                       AND EXISTS (SELECT 1 FROM holdings WHERE id = ? \
-                         AND listing_id IN (SELECT id FROM store_listings WHERE edition_id = ?)) \
-                       AND {gate_sql}"
-                ),
-                binds,
-            ));
-            let mut binds = vec![
-                text(&session.primary_key),
+                text(pdf_key),
                 text(holding),
                 text(&now),
                 text(edition),
@@ -2568,180 +2476,122 @@ async fn commit_upload_checked(
                 text(edition),
             ];
             binds.extend(gate());
-            // Another live holding that acquired this edition keeps it, and
-            // the uploading holding must still hold the edition, as in
-            // `plan_set_acquire_status`.
             statements.push(exec(
                 &format!(
-                    "UPDATE edition_acquisitions SET status = 'acquired', storage_key = ?, \
-                       error_message = NULL, holding_id = ?, updated_at = ? \
+                    "UPDATE edition_acquisitions SET pdf_status = 'acquired', \
+                       pdf_storage_key = ?, pdf_holding_id = ?, updated_at = ? \
                       WHERE edition_id = ? \
-                        AND (status != 'acquired' OR holding_id = ? \
+                        AND (pdf_status != 'acquired' OR pdf_holding_id IS NULL \
+                             OR pdf_holding_id = ? \
                              OR NOT EXISTS (SELECT 1 FROM holdings \
-                                            WHERE id = edition_acquisitions.holding_id)) \
+                                            WHERE id = edition_acquisitions.pdf_holding_id)) \
                         AND EXISTS (SELECT 1 FROM holdings WHERE id = ? \
                           AND listing_id IN (SELECT id FROM store_listings WHERE edition_id = ?)) \
                         AND {gate_sql}"
                 ),
                 binds,
             ));
-            // The companion PDF, under the same rule for the holding that
-            // acquired it (`update_edition_pdf_on`); the row exists by now
-            // whenever the holding holds the edition.
-            if let Some(pdf_key) = session.pdf_key.as_deref() {
-                let mut binds = vec![
-                    text(pdf_key),
-                    text(holding),
-                    text(&now),
-                    text(edition),
-                    text(holding),
-                    text(holding),
-                    text(edition),
-                ];
-                binds.extend(gate());
-                statements.push(exec(
-                    &format!(
-                        "UPDATE edition_acquisitions SET pdf_status = 'acquired', \
-                           pdf_storage_key = ?, pdf_holding_id = ?, updated_at = ? \
-                          WHERE edition_id = ? \
-                            AND (pdf_status != 'acquired' OR pdf_holding_id IS NULL \
-                                 OR pdf_holding_id = ? \
-                                 OR NOT EXISTS (SELECT 1 FROM holdings \
-                                                WHERE id = edition_acquisitions.pdf_holding_id)) \
-                            AND EXISTS (SELECT 1 FROM holdings WHERE id = ? \
-                              AND listing_id IN (SELECT id FROM store_listings WHERE edition_id = ?)) \
-                            AND {gate_sql}"
-                    ),
-                    binds,
-                ));
-            }
-        }
-        // Each destination the primary audio was written to now holds a
-        // stored copy of the edition (`edition_copies`), under its own key
-        // there, so acquire runs on the library see the copies the branch
-        // delivered.
-        for (destination, key) in primary_copies(&session) {
-            let edition = title.edition_id.as_str();
-            let mut binds = vec![
-                text(edition),
-                text(destination),
-                text(key),
-                text(&now),
-                text(&crate::store::edition_copies::new_write_id()),
-                text(edition),
-            ];
-            binds.extend(gate());
-            statements.push(exec(
-                &format!(
-                    "INSERT OR IGNORE INTO edition_copies (\
-                        edition_id, destination, state, storage_key, attempts, \
-                        next_attempt_at, last_error, updated_at, write_id\
-                     ) SELECT ?, ?, 'stored', ?, 0, NULL, NULL, ?, ? \
-                     WHERE EXISTS (SELECT 1 FROM editions WHERE id = ?) AND {gate_sql}"
-                ),
-                binds,
-            ));
-            let mut binds = vec![
-                text(key),
-                text(&now),
-                text(&crate::store::edition_copies::new_write_id()),
-                text(edition),
-                text(destination),
-            ];
-            binds.extend(gate());
-            statements.push(exec(
-                &format!(
-                    "UPDATE edition_copies SET state = 'stored', storage_key = ?, \
-                       attempts = 0, next_attempt_at = NULL, last_error = NULL, updated_at = ?, \
-                       write_id = ? \
-                      WHERE edition_id = ? AND destination = ? AND {gate_sql}"
-                ),
-                binds,
-            ));
-        }
-        // `book_acquired` names the uploading holding.
-        {
-            let event_title = AcquireEventTitle::of_title(title);
-            let spec = book_acquired_spec(
-                event_title,
-                Some(&session.primary_key),
-                Some(&title.edition_id),
-            );
-            let event = prepare_publish_domain_event(spec)?;
-            // An upload that only repeats an acquire already announced in
-            // the edition's current round finds its key taken and publishes
-            // nothing (`acquire_state_sql::ANNOUNCED_KEY`).
-            let key = announced_key_binds(&event.dedup_key, &title.edition_id);
-            let mut binds = vec![
-                text(&event.id),
-                text(&event.event_type),
-                batch::int(event.schema_version.max(1)),
-                text(&now),
-                text(&event.account_id),
-                text(&event.source),
-                text(&event.correlation_id),
-                text(&event.causation_id),
-            ];
-            binds.extend(key.iter().cloned());
-            binds.extend([
-                text(&event.payload),
-                text(&event.ordering_key),
-                text(&now),
-                text(&event.account_id),
-                text(&event.source),
-                text(&event.event_type),
-            ]);
-            binds.extend(key.iter().cloned());
-            binds.extend(gate());
-            statements.push(exec(
-                &format!(
-                    "INSERT INTO domain_events (\
-                        id, event_type, schema_version, occurred_at, account_id, source, \
-                        correlation_id, causation_id, dedup_key, payload, ordering_key, \
-                        dispatch_state, created_at, wake_pending\
-                     ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, {ANNOUNCED_KEY}, ?, ?, 'pending', ?, 1 \
-                     WHERE NOT EXISTS (\
-                        SELECT 1 FROM domain_events \
-                        WHERE queue_name = 'core.events' AND account_id = ? AND source = ? \
-                          AND event_type = ? AND dedup_key = {ANNOUNCED_KEY}\
-                     ) AND {gate_sql}"
-                ),
-                binds,
-            ));
         }
     }
-    let job_index = finish.map(|finish| {
+    // Each destination the primary audio was written to now holds a
+    // stored copy of the edition (`edition_copies`), under its own key
+    // there, so acquire runs on the library see the copies the branch
+    // delivered.
+    for (destination, key) in primary_copies(&session) {
+        let edition = title.edition_id.as_str();
         let mut binds = vec![
+            text(edition),
+            text(destination),
+            text(key),
             text(&now),
-            text(&now),
-            text(finish.detail),
-            text(&fence.job_id),
-            text(&fence.owner),
-            batch::int(fence.generation),
+            text(&crate::store::edition_copies::new_write_id()),
+            text(edition),
         ];
         binds.extend(gate());
         statements.push(exec(
             &format!(
-                "UPDATE jobs SET state = 'succeeded', lease_owner = NULL, \
-                   lease_expires_at = NULL, finished_at = ?, updated_at = ?, progress = ? \
-                  WHERE id = ? AND state = 'running' AND lease_owner = ? \
-                    AND lease_generation = ? AND cancel_requested = 0 AND {gate_sql}"
+                "INSERT OR IGNORE INTO edition_copies (\
+                    edition_id, destination, state, storage_key, attempts, \
+                    next_attempt_at, last_error, updated_at, write_id\
+                 ) SELECT ?, ?, 'stored', ?, 0, NULL, NULL, ?, ? \
+                 WHERE EXISTS (SELECT 1 FROM editions WHERE id = ?) AND {gate_sql}"
             ),
             binds,
         ));
-        statements.len() - 1
-    });
-    // Last, so no index above moves: each bump fires only when its rows
-    // took this commit's stamp.
-    if title.is_some() {
-        statements.push(super::bump_if_any(
-            super::LiveTopic::Library,
-            exec(&format!("SELECT 1 WHERE {gate_sql}"), gate()),
+        let mut binds = vec![
+            text(key),
+            text(&now),
+            text(&crate::store::edition_copies::new_write_id()),
+            text(edition),
+            text(destination),
+        ];
+        binds.extend(gate());
+        statements.push(exec(
+            &format!(
+                "UPDATE edition_copies SET state = 'stored', storage_key = ?, \
+                   attempts = 0, next_attempt_at = NULL, last_error = NULL, updated_at = ?, \
+                   write_id = ? \
+                  WHERE edition_id = ? AND destination = ? AND {gate_sql}"
+            ),
+            binds,
         ));
     }
-    if job_index.is_some() {
-        statements.push(super::bump_if_stamped(super::LiveTopic::Jobs, &now)?);
+    // `book_acquired` names the uploading holding.
+    {
+        let event_title = AcquireEventTitle::of_title(&title);
+        let spec = book_acquired_spec(
+            event_title,
+            Some(&session.primary_key),
+            Some(&title.edition_id),
+        );
+        let event = prepare_publish_domain_event(spec)?;
+        // An upload that only repeats an acquire already announced in
+        // the edition's current round finds its key taken and publishes
+        // nothing (`acquire_state_sql::ANNOUNCED_KEY`).
+        let key = announced_key_binds(&event.dedup_key, &title.edition_id);
+        let mut binds = vec![
+            text(&event.id),
+            text(&event.event_type),
+            batch::int(event.schema_version.max(1)),
+            text(&now),
+            text(&event.account_id),
+            text(&event.source),
+            text(&event.correlation_id),
+            text(&event.causation_id),
+        ];
+        binds.extend(key.iter().cloned());
+        binds.extend([
+            text(&event.payload),
+            text(&event.ordering_key),
+            text(&now),
+            text(&event.account_id),
+            text(&event.source),
+            text(&event.event_type),
+        ]);
+        binds.extend(key.iter().cloned());
+        binds.extend(gate());
+        statements.push(exec(
+            &format!(
+                "INSERT INTO domain_events (\
+                    id, event_type, schema_version, occurred_at, account_id, source, \
+                    correlation_id, causation_id, dedup_key, payload, ordering_key, \
+                    dispatch_state, created_at, wake_pending\
+                 ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, {ANNOUNCED_KEY}, ?, ?, 'pending', ?, 1 \
+                 WHERE NOT EXISTS (\
+                    SELECT 1 FROM domain_events \
+                    WHERE queue_name = 'core.events' AND account_id = ? AND source = ? \
+                      AND event_type = ? AND dedup_key = {ANNOUNCED_KEY}\
+                 ) AND {gate_sql}"
+            ),
+            binds,
+        ));
     }
+    // Last, so no index above moves: each bump fires only when its rows
+    // took this commit's stamp.
+    statements.push(super::bump_if_any(
+        super::LiveTopic::Library,
+        exec(&format!("SELECT 1 WHERE {gate_sql}"), gate()),
+    ));
     let reply = batch::execute_host_batch(
         store,
         request(&format!("node-upload-commit:{upload_id}:{now}"), statements),
@@ -2751,9 +2601,7 @@ async fn commit_upload_checked(
         // A concurrent identical commit may have landed in between.
         let again = load_upload(store, upload_id).await?;
         return match again {
-            Some(row) if row.state == STATE_COMMITTED => {
-                already_committed(store, &row.node_id, &row.job_id, limits).await
-            }
+            Some(row) if row.state == STATE_COMMITTED => Ok(UploadCommit::Committed),
             // The fence first, as before the batch: a lost fence is `Lost`.
             Some(row)
                 if upload_fence_live(store, &row).await?
@@ -2764,19 +2612,13 @@ async fn commit_upload_checked(
             _ => Ok(UploadCommit::Lost),
         };
     }
-    let job_completed = job_index.is_some_and(|index| batch::rows_affected(&reply, index) == 1);
-    if job_completed {
-        let (permits, _) = held_job_permits(store, &session.node_id, &job, limits).await?;
-        release_permits(store, &permits).await?;
-    }
     tracing::info!(
         node_id = %session.node_id,
         job_id = %session.job_id,
         fence = session.generation,
         upload_id,
         holding_id = %session.holding_id,
-        job_completed,
         "committed a host upload"
     );
-    Ok(UploadCommit::Committed { job_completed })
+    Ok(UploadCommit::Committed)
 }

@@ -16,7 +16,7 @@
 //! | `deployments.list` | `deployments {items}` |
 //! | `instance.config` | `instance_config {config, sealed_secrets}`, or `error {code: "not_found"}` |
 //! | `observation` | `ok`, or `error {code: "refused"}` |
-//! | `scan.results` / `acquire.plan` / `upload.grant` | see [`super::host_results`] |
+//! | `scan.results` / `acquire.plan` / `copy.offer` | see [`super::host_results`] |
 //! | `scan.request` / `job.status` | see [`super::host_requests`] |
 //!
 //! A claim's `filter` is the host's own narrowing (the kinds it runs and
@@ -296,7 +296,11 @@ pub(crate) async fn answer(library: &LibraryStore, host: &HostContext, frame: Fr
             fence,
             detail,
         } => {
-            let outcome = RemoteOutcome::Complete(detail.as_deref().map(bounded));
+            let download_episodes = host.state.config.read().await.library.download_episodes;
+            let outcome = RemoteOutcome::Complete {
+                detail: detail.as_deref().map(bounded),
+                download_episodes,
+            };
             finish(library, host, id.clone(), job_id, fence, outcome).await
         }
         Body::Fail {
@@ -511,30 +515,6 @@ pub(crate) async fn answer(library: &LibraryStore, host: &HostContext, frame: Fr
                 job_id,
                 fence,
                 after.as_deref(),
-            )
-            .await
-        }
-        Body::UploadGrant {
-            job_id,
-            fence,
-            holding_id,
-            primary_key,
-            pdf_key,
-            files,
-        } => {
-            super::host_results::upload_grant(
-                library,
-                host,
-                id.clone(),
-                job_id,
-                fence,
-                bookclerk_library::control_plane::UploadGrantRequest {
-                    holding_id: &holding_id,
-                    primary_key: &primary_key,
-                    pdf_key: pdf_key.as_deref(),
-                    files: &files,
-                    destinations: &[],
-                },
             )
             .await
         }

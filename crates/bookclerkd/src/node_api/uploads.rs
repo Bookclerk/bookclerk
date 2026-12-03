@@ -3,8 +3,8 @@
 //! A host that ran an acquire streams each title's files here, one HTTP
 //! request per declared file (or, for a file larger than
 //! [`bookclerk_node_proto::UPLOAD_PART_BYTES`], one per part, so a relay
-//! that caps request bodies passes it), after `upload.grant` opened the
-//! upload on the node socket:
+//! that caps request bodies passes it), after `copy.offer` (or, for a
+//! catalog title, `catalog.upload`) opened the upload on the node socket:
 //!
 //! | Request | Answer |
 //! |---|---|
@@ -38,14 +38,12 @@
 //! meanwhile, or a broken connection instead ends every destination's
 //! stream with an error, so each discards what it wrote (a local destination removes its
 //! temp file, S3 aborts its multipart upload). The commit then marks the
-//! title acquired in one fenced batch ([`commit_upload`]). Only the job's
-//! closing upload may set `finish`, and the owner completes the job only
-//! once no title of it is left unacquired (else 422 `titles_remaining`).
+//! title acquired in one fenced batch ([`commit_upload`]). No commit
+//! completes the job: the host reports `complete` on the node socket.
 //!
 //! An upload aborted after some of its files arrived (its fence lost, its
 //! commit refused for a lost fence, the destinations changed, a re-sent
-//! title superseding it, or the job finished without it, its closing
-//! commit included) has every copy this node received deleted again
+//! title superseding it, or the job finished without it) has every copy this node received deleted again
 //! ([`discard_received`]); a file that finished streaming just as its
 //! upload was aborted is deleted at once. A copy is deleted only while its
 //! key is still recorded as that upload's (`edition_files`): a later upload
@@ -104,8 +102,7 @@ use bookclerk_config::{DestinationFilter, PlacementFacts};
 use bookclerk_library::control_plane::{
     abort_job_uploads, abort_upload, authorize_upload, commit_upload, destination_filters,
     load_or_create_node_identity, load_upload, mark_discarded, record_upload_file,
-    upload_fence_live, upload_owns_key, uploads_to_sweep, JobClaimLimits, UploadCommit,
-    UploadFinish, UploadSession,
+    upload_fence_live, upload_owns_key, uploads_to_sweep, UploadCommit, UploadSession,
 };
 use bookclerk_library::{AcquireTitle, LibraryStore};
 use bookclerk_node_proto::{
@@ -144,9 +141,6 @@ const PART_IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// Largest commit body.
 const MAX_COMMIT_BODY: usize = 16 * 1024;
-
-/// Longest job outcome text a commit records.
-const MAX_DETAIL_BYTES: usize = 4 * 1024;
 
 /// One output destination deployed on this shared node.
 pub(crate) struct OwnerDestination {
@@ -441,19 +435,13 @@ async fn session_target_set(
 }
 
 /// An answer with `status`.
-pub(super) fn answer(
-    code: StatusCode,
-    status: &str,
-    reason: Option<&str>,
-    job_completed: bool,
-) -> Response {
+pub(super) fn answer(code: StatusCode, status: &str, reason: Option<&str>) -> Response {
     (
         code,
         Json(UploadAnswer {
             status: status.into(),
             reason: reason.map(str::to_string),
             offset: None,
-            job_completed,
         }),
     )
         .into_response()
@@ -461,27 +449,22 @@ pub(super) fn answer(
 
 /// 401 `unauthorized`.
 fn unauthorized() -> Response {
-    answer(StatusCode::UNAUTHORIZED, "unauthorized", None, false)
+    answer(StatusCode::UNAUTHORIZED, "unauthorized", None)
 }
 
 /// 409 `lost`.
 pub(super) fn lost() -> Response {
-    answer(StatusCode::CONFLICT, "lost", None, false)
+    answer(StatusCode::CONFLICT, "lost", None)
 }
 
 /// 422 `refused`.
 pub(super) fn refused(reason: &str) -> Response {
-    answer(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "refused",
-        Some(reason),
-        false,
-    )
+    answer(StatusCode::UNPROCESSABLE_ENTITY, "refused", Some(reason))
 }
 
 /// 503 `unavailable`.
 pub(super) fn unavailable() -> Response {
-    answer(StatusCode::SERVICE_UNAVAILABLE, "unavailable", None, false)
+    answer(StatusCode::SERVICE_UNAVAILABLE, "unavailable", None)
 }
 
 /// The bearer token of an upload request.
@@ -777,12 +760,7 @@ async fn authorized(
     };
     let files_dir = state.config.read().await.paths().files_dir.clone();
     if this_node(&files_dir).as_deref() != Some(session.receiving_node_id.as_str()) {
-        return Err(answer(
-            StatusCode::MISDIRECTED_REQUEST,
-            "misdirected",
-            None,
-            false,
-        ));
+        return Err(answer(StatusCode::MISDIRECTED_REQUEST, "misdirected", None));
     }
     Ok(session)
 }
@@ -1395,7 +1373,7 @@ async fn record_written(
                 destinations = count,
                 "a host's uploaded file reached every destination"
             );
-            answer(StatusCode::OK, "received", None, false)
+            answer(StatusCode::OK, "received", None)
         }
         Ok(false) => {
             // Not open any more. A committed upload already counts
@@ -1405,7 +1383,7 @@ async fn record_written(
             // not depend on it.
             match load_upload(library, &session.upload_id).await {
                 Ok(Some(current)) if current.state == "committed" => {
-                    return answer(StatusCode::OK, "received", None, false);
+                    return answer(StatusCode::OK, "received", None);
                 }
                 Ok(_) => {}
                 Err(err) => {
@@ -1510,25 +1488,25 @@ async fn publish_staged(
     request_body(content = crate::openapi::BinaryBody, content_type = "application/octet-stream"),
     responses(
         (status = 200, description = "The file was stored (`received`), or a part that is not the file's last was taken, or a status query was answered, with the offset the owner needs next (`partial`).", body = bookclerk_node_proto::UploadAnswer, examples(
-            ("received" = (summary = "The whole file was stored.", value = json!({"status": "received", "job_completed": false}))),
-            ("partial" = (summary = "Send the file from this offset.", value = json!({"status": "partial", "offset": 67_108_864, "job_completed": false}))),
+            ("received" = (summary = "The whole file was stored.", value = json!({"status": "received"}))),
+            ("partial" = (summary = "Send the file from this offset.", value = json!({"status": "partial", "offset": 67_108_864}))),
         )),
-        (status = 401, description = "The upload token is missing or wrong, or names no live upload (`unauthorized`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "unauthorized", "job_completed": false})),
+        (status = 401, description = "The upload token is missing or wrong, or names no live upload (`unauthorized`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "unauthorized"})),
         (status = 403, description = "The connection failed the transport policy (`transport_insecure`, with the check in `reason`).", body = crate::http_error::TransportRefused, example = json!({"error": "transport_insecure", "reason": "plain_http"})),
         (status = 404, description = "The node API is not mounted on this listener (`node_api_unmounted`).", body = crate::http_error::ErrorMessage, example = json!({"error": "node_api_unmounted"})),
-        (status = 409, description = "The upload lost its fence to a newer one (`lost`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "lost", "job_completed": false})),
-        (status = 421, description = "This node is not the upload's receiving node (`misdirected`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "misdirected", "job_completed": false})),
+        (status = 409, description = "The upload lost its fence to a newer one (`lost`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "lost"})),
+        (status = 421, description = "This node is not the upload's receiving node (`misdirected`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "misdirected"})),
         (status = 422, description = "The file was refused (`refused`): not in the upload (`unknown_file`), a `Content-Range` that is not exactly a part of the declared file (`invalid_range`), a size or content mismatch (`size_mismatch`, `content_mismatch`), the destinations or their configuration changed (`destinations_changed`), or a granted storage key now belongs to another title or writer (`key_taken`).", body = bookclerk_node_proto::UploadAnswer, examples(
-            ("unknown_file" = (summary = "The index names no file of the upload.", value = json!({"status": "refused", "reason": "unknown_file", "job_completed": false}))),
-            ("invalid_range" = (summary = "The range is not a part of the declared file.", value = json!({"status": "refused", "reason": "invalid_range", "job_completed": false}))),
-            ("size_mismatch" = (summary = "The body is not the granted size.", value = json!({"status": "refused", "reason": "size_mismatch", "job_completed": false}))),
-            ("content_mismatch" = (summary = "The body's digest is not the granted one.", value = json!({"status": "refused", "reason": "content_mismatch", "job_completed": false}))),
-            ("destinations_changed" = (summary = "The destinations changed since the grant.", value = json!({"status": "refused", "reason": "destinations_changed", "job_completed": false}))),
-            ("key_taken" = (summary = "The storage key now belongs to another title or writer.", value = json!({"status": "refused", "reason": "key_taken", "job_completed": false}))),
+            ("unknown_file" = (summary = "The index names no file of the upload.", value = json!({"status": "refused", "reason": "unknown_file"}))),
+            ("invalid_range" = (summary = "The range is not a part of the declared file.", value = json!({"status": "refused", "reason": "invalid_range"}))),
+            ("size_mismatch" = (summary = "The body is not the granted size.", value = json!({"status": "refused", "reason": "size_mismatch"}))),
+            ("content_mismatch" = (summary = "The body's digest is not the granted one.", value = json!({"status": "refused", "reason": "content_mismatch"}))),
+            ("destinations_changed" = (summary = "The destinations changed since the grant.", value = json!({"status": "refused", "reason": "destinations_changed"}))),
+            ("key_taken" = (summary = "The storage key now belongs to another title or writer.", value = json!({"status": "refused", "reason": "key_taken"}))),
         )),
         (status = 503, description = "Storage or the upload record is unavailable, or the file lock timed out; retry (`unavailable`). With reason `resume`, a part did not start where the open file stands, or broke part way: send the file from `offset` (0 when no write is open here).", body = bookclerk_node_proto::UploadAnswer, examples(
-            ("unavailable" = (summary = "Retry the request.", value = json!({"status": "unavailable", "job_completed": false}))),
-            ("resume" = (summary = "Send the file from this offset.", value = json!({"status": "unavailable", "reason": "resume", "offset": 67_108_864, "job_completed": false}))),
+            ("unavailable" = (summary = "Retry the request.", value = json!({"status": "unavailable"}))),
+            ("resume" = (summary = "Send the file from this offset.", value = json!({"status": "unavailable", "reason": "resume", "offset": 67_108_864}))),
         )),
     ),
 )]
@@ -1574,7 +1552,7 @@ pub async fn put_file(
         }
     };
     if session.received.contains(&index) {
-        return answer(StatusCode::OK, "received", None, false);
+        return answer(StatusCode::OK, "received", None);
     }
     let size = session.files[index].size;
     let range = match parts.headers.get(header::CONTENT_RANGE) {
@@ -1696,7 +1674,6 @@ fn partial(code: StatusCode, reason: Option<&str>, next: u64) -> Response {
             status: status.into(),
             reason: reason.map(str::to_string),
             offset: Some(next),
-            job_completed: false,
         }),
     )
         .into_response()
@@ -2109,14 +2086,14 @@ async fn settle_staged(
         Ok(()) => match record_upload_file(library, &session.upload_id, index).await {
             Ok(true) => {
                 tracing::info!(upload_id = %session.upload_id, job_id = %session.job_id, index, "a host's offered file is kept aside for the library's acquire");
-                answer(StatusCode::OK, "received", None, false)
+                answer(StatusCode::OK, "received", None)
             }
             Ok(false) => {
                 // No longer open: a committed offer already took its files;
                 // an aborted one keeps nothing.
                 match load_upload(library, &session.upload_id).await {
                     Ok(Some(current)) if current.state == "committed" => {
-                        answer(StatusCode::OK, "received", None, false)
+                        answer(StatusCode::OK, "received", None)
                     }
                     _ => {
                         let _ = tokio::fs::remove_file(path).await;
@@ -2187,27 +2164,24 @@ async fn settle_file(
     params(("upload_id" = String, Path, description = "Upload id.")),
     request_body = bookclerk_node_proto::UploadCommitRequest,
     responses(
-        (status = 200, description = "The upload was committed to the destinations (`committed`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "committed", "job_completed": true})),
-        (status = 202, description = "An offered copy is still being taken through this library's own acquire (`taking`): commit again to wait for it.", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "taking", "job_completed": false})),
-        (status = 401, description = "The upload token is missing or wrong, or names no live upload (`unauthorized`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "unauthorized", "job_completed": false})),
+        (status = 200, description = "The upload was committed to the destinations (`committed`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "committed"})),
+        (status = 202, description = "An offered copy is still being taken through this library's own acquire (`taking`): commit again to wait for it.", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "taking"})),
+        (status = 401, description = "The upload token is missing or wrong, or names no live upload (`unauthorized`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "unauthorized"})),
         (status = 403, description = "The connection failed the transport policy (`transport_insecure`, with the check in `reason`).", body = crate::http_error::TransportRefused, example = json!({"error": "transport_insecure", "reason": "plain_http"})),
         (status = 404, description = "The node API is not mounted on this listener (`node_api_unmounted`).", body = crate::http_error::ErrorMessage, example = json!({"error": "node_api_unmounted"})),
-        (status = 409, description = "The upload lost its fence to a newer one (`lost`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "lost", "job_completed": false})),
-        (status = 421, description = "This node is not the upload's receiving node (`misdirected`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "misdirected", "job_completed": false})),
-        (status = 422, description = "The commit was refused (`refused`), with the cause in `reason`: the body does not parse (`invalid_body`); the upload is unknown, aborted, or its job was cancelled (`unknown_upload`, `upload_aborted`, `job_cancelled`); not every granted file arrived (`files_missing`); the destinations or their configuration changed since the grant (`destinations_changed`); a storage key now belongs to another title or writer, or the title's holding is gone (`key_taken`, `unknown_title`); the title now resolves to another edition than the one its keys were granted under (`edition_changed`); or the closing upload is mismatched: an ordinary upload claims to finish the job (`not_a_closing_upload`), the closing upload does not (`closing_upload_must_finish`), or it arrives while titles are still pending (`titles_remaining`). For an offered copy, an offer commit that carries `finish` is refused `not_a_closing_upload`; the library's own acquire could not take the copy and nothing of it was written, so the title fails on the branch (`copy_not_taken`); the acquire failed after it took the copy, or whether it did is unknown (`take_failed`); no output destination is deployed here any more (`no_destination`); the library took the copy but could not record the commit (`commit_failed`); or an earlier take already acquired the title, so the branch shares its files (`edition_acquired`).", body = bookclerk_node_proto::UploadAnswer, examples(
-            ("invalid_body" = (summary = "The body does not parse as a commit request.", value = json!({"status": "refused", "reason": "invalid_body", "job_completed": false}))),
-            ("unknown_upload" = (summary = "No live upload has this id.", value = json!({"status": "refused", "reason": "unknown_upload", "job_completed": false}))),
-            ("upload_aborted" = (summary = "The upload was aborted before the commit.", value = json!({"status": "refused", "reason": "upload_aborted", "job_completed": false}))),
-            ("job_cancelled" = (summary = "The job was cancelled before the commit.", value = json!({"status": "refused", "reason": "job_cancelled", "job_completed": false}))),
-            ("files_missing" = (summary = "Not every granted file was received.", value = json!({"status": "refused", "reason": "files_missing", "job_completed": false}))),
-            ("destinations_changed" = (summary = "The destinations changed since the grant.", value = json!({"status": "refused", "reason": "destinations_changed", "job_completed": false}))),
-            ("key_taken" = (summary = "A storage key now belongs to another title or writer.", value = json!({"status": "refused", "reason": "key_taken", "job_completed": false}))),
-            ("unknown_title" = (summary = "The holding the upload was granted for no longer exists.", value = json!({"status": "refused", "reason": "unknown_title", "job_completed": false}))),
-            ("not_a_closing_upload" = (summary = "An ordinary upload claims to finish the job.", value = json!({"status": "refused", "reason": "not_a_closing_upload", "job_completed": false}))),
-            ("closing_upload_must_finish" = (summary = "The closing upload does not claim to finish the job.", value = json!({"status": "refused", "reason": "closing_upload_must_finish", "job_completed": false}))),
-            ("titles_remaining" = (summary = "The closing upload arrived while titles are still pending.", value = json!({"status": "refused", "reason": "titles_remaining", "job_completed": false}))),
+        (status = 409, description = "The upload lost its fence to a newer one (`lost`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "lost"})),
+        (status = 421, description = "This node is not the upload's receiving node (`misdirected`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "misdirected"})),
+        (status = 422, description = "The commit was refused (`refused`), with the cause in `reason`: the body does not parse (`invalid_body`); the upload is unknown, aborted, or its job was cancelled (`unknown_upload`, `upload_aborted`, `job_cancelled`); not every granted file arrived (`files_missing`); the destinations or their configuration changed since the grant (`destinations_changed`); a storage key now belongs to another title or writer, or the title's holding is gone (`key_taken`, `unknown_title`); the title now resolves to another edition than the one its keys were granted under (`edition_changed`). For an offered copy, the library's own acquire could not take the copy and nothing of it was written, so the title fails on the branch (`copy_not_taken`); the acquire failed after it took the copy, or whether it did is unknown (`take_failed`); no output destination is deployed here any more (`no_destination`); the library took the copy but could not record the commit (`commit_failed`); or an earlier take already acquired the title, so the branch shares its files (`edition_acquired`).", body = bookclerk_node_proto::UploadAnswer, examples(
+            ("invalid_body" = (summary = "The body does not parse as a commit request.", value = json!({"status": "refused", "reason": "invalid_body"}))),
+            ("unknown_upload" = (summary = "No live upload has this id.", value = json!({"status": "refused", "reason": "unknown_upload"}))),
+            ("upload_aborted" = (summary = "The upload was aborted before the commit.", value = json!({"status": "refused", "reason": "upload_aborted"}))),
+            ("job_cancelled" = (summary = "The job was cancelled before the commit.", value = json!({"status": "refused", "reason": "job_cancelled"}))),
+            ("files_missing" = (summary = "Not every granted file was received.", value = json!({"status": "refused", "reason": "files_missing"}))),
+            ("destinations_changed" = (summary = "The destinations changed since the grant.", value = json!({"status": "refused", "reason": "destinations_changed"}))),
+            ("key_taken" = (summary = "A storage key now belongs to another title or writer.", value = json!({"status": "refused", "reason": "key_taken"}))),
+            ("unknown_title" = (summary = "The holding the upload was granted for no longer exists.", value = json!({"status": "refused", "reason": "unknown_title"}))),
         )),
-        (status = 503, description = "Storage or the upload record is unavailable; retry (`unavailable`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "unavailable", "job_completed": false})),
+        (status = 503, description = "Storage or the upload record is unavailable; retry (`unavailable`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "unavailable"})),
     ),
 )]
 pub async fn post_commit(
@@ -2224,24 +2198,21 @@ pub async fn post_commit(
     let Ok(bytes) = axum::body::to_bytes(body, MAX_COMMIT_BODY).await else {
         return refused("invalid_body");
     };
-    let Ok(commit) = serde_json::from_slice::<UploadCommitRequest>(&bytes) else {
+    if serde_json::from_slice::<UploadCommitRequest>(&bytes).is_err() {
         return refused("invalid_body");
-    };
+    }
     // An offered copy is taken through this node's own acquire, which may
     // outlast one request: the commit starts it and answers `taking` until
     // it ends.
     if session.offer.is_some() {
-        if commit.finish {
-            return refused("not_a_closing_upload");
-        }
         return super::offers::commit(&state, &library, &session).await;
     }
     // A title's files reached only the destinations it was granted for
     // (its target set); one deployed or undeployed since its last file, or
     // a filter edited since, would leave a destination without the title
     // once it is marked acquired (later plans skip it), or holding it
-    // against its filter. The closing upload carries no files, and an
-    // already committed title is answered as committed again.
+    // against its filter. An already committed title is answered as
+    // committed again.
     if !session.holding_id.is_empty() && session.state != "committed" {
         match owner_destinations(&state).await {
             Ok(destinations) if !destinations.is_empty() => {
@@ -2273,49 +2244,8 @@ pub async fn post_commit(
             return unavailable();
         }
     }
-    let detail = commit.detail.as_deref().unwrap_or("");
-    let detail = if detail.len() > MAX_DETAIL_BYTES {
-        let mut end = MAX_DETAIL_BYTES;
-        while !detail.is_char_boundary(end) {
-            end -= 1;
-        }
-        &detail[..end]
-    } else {
-        detail
-    };
-    let (limits, download_episodes) = {
-        let cfg = state.config.read().await;
-        (
-            JobClaimLimits {
-                class: cfg.jobs.concurrency.network.max(1),
-                plugin_instance: cfg.jobs.concurrency.plugin_instance.max(1),
-            },
-            cfg.library.download_episodes,
-        )
-    };
-    // The host's `finish` only asks; the commit itself checks that this is
-    // the closing upload and that no title of the job remains.
-    let finish = commit.finish.then_some(UploadFinish {
-        detail,
-        download_episodes,
-    });
-    match commit_upload(&library, &session.upload_id, finish, limits).await {
-        Ok(UploadCommit::Committed { job_completed }) => {
-            if job_completed {
-                // The job is finished: an upload of it still open (a title
-                // re-sent but never committed) can no longer commit, so it
-                // is aborted and what it received is deleted.
-                discard_job_uploads(
-                    &state,
-                    &library,
-                    &session.node_id,
-                    &session.job_id,
-                    session.generation,
-                )
-                .await;
-            }
-            answer(StatusCode::OK, "committed", None, job_completed)
-        }
+    match commit_upload(&library, &session.upload_id).await {
+        Ok(UploadCommit::Committed) => answer(StatusCode::OK, "committed", None),
         Ok(UploadCommit::Lost) => {
             abort_and_discard(&state, &library, &session.upload_id).await;
             lost()
@@ -2338,7 +2268,7 @@ mod tests {
         let (feed, mut rx) = mpsc::channel::<io::Result<Bytes>>(CHANNEL_CHUNKS);
         let write = tokio::spawn(async move {
             while rx.recv().await.is_some() {}
-            answer(StatusCode::OK, "received", None, false)
+            answer(StatusCode::OK, "received", None)
         });
         PartStream {
             next: 0,
