@@ -60,9 +60,10 @@ released v1 schema yet either.
 - On Cloudflare D1, a backup reads a D1 export of the database. D1 blocks
   other queries on the database while the export runs, so take backups
   when the library is quiet. The guest downloads the export from the
-  R2 host Cloudflare serves D1 exports from, which its network grant
-  names. Cloudflare doesn't publish that host; if it ever serves exports
-  from another, the backup fails with a message naming the host.
+  Cloudflare-owned R2 bucket D1 links to. Cloudflare doesn't publish which
+  host serves it, so the plugin's network grant names the whole R2 domain
+  (`*.r2.cloudflarestorage.com`), and the guest follows only an `https`
+  link on it that D1's export reply returned.
 - On Cloudflare D1, a restore writes a new D1 database and points the
   library at it: `config.toml` gets the new `[database.d1].database_id`.
   The previous database is kept, and the restore names it so you can

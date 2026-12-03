@@ -323,10 +323,6 @@ pub async fn export_database(
     }
 }
 
-/// Hosts D1 export links may point at: the R2 hosts this plugin's network
-/// grant names (`plugin.toml`). Cloudflare does not publish them.
-pub const D1_EXPORT_HOSTS: &[&str] = &["1ad59b064bfa3690063414a9906129e4.r2.cloudflarestorage.com"];
-
 /// Largest D1 export dump downloaded, in bytes.
 pub const MAX_D1_EXPORT_BYTES: usize = 1024 * 1024 * 1024;
 
@@ -341,15 +337,8 @@ pub const MAX_D1_EXPORT_BYTES: usize = 1024 * 1024 * 1024;
 pub async fn download_export(signed_url: &str) -> std::result::Result<String, DbErr> {
     let url = Url::parse(signed_url).map_err(|e| DbErr::Custom(format!("d1 export link: {e}")))?;
     match url.scheme() {
-        "https" => {
-            let host = url.host_str().unwrap_or_default();
-            if !D1_EXPORT_HOSTS.contains(&host) {
-                return Err(DbErr::Custom(format!(
-                    "D1 served its export from `{host}`, which the d1 plugin's network grant \
-                     does not name; the plugin needs an update that grants it"
-                )));
-            }
-        }
+        "https" => bookclerk_storage::cloudflare_api::check_d1_export_url(signed_url)
+            .map_err(|e| DbErr::Custom(format!("d1 export link: {e}")))?,
         "http" if cfg!(test) && host_is_loopback(&url) => {}
         scheme => {
             return Err(DbErr::Custom(format!(
@@ -5095,16 +5084,15 @@ mod tests {
         conn
     }
 
-    /// Every export host the guest accepts is one its network grant names.
+    /// The network grant covers every link the export reply reader accepts.
     #[test]
-    fn export_hosts_match_the_network_grant() {
+    fn the_network_grant_covers_export_links() {
         let manifest = include_str!("../plugin.toml");
-        for host in D1_EXPORT_HOSTS {
-            assert!(
-                manifest.contains(&format!("{{ host = \"{host}\", ports = [443] }}")),
-                "plugin.toml does not grant {host}"
-            );
-        }
+        let suffix = bookclerk_storage::cloudflare_api::D1_EXPORT_HOST_SUFFIX;
+        assert!(
+            manifest.contains(&format!("{{ host = \"*{suffix}\", ports = [443] }}")),
+            "plugin.toml does not grant *{suffix}"
+        );
     }
 
     /// An export polls with the bookmark D1 hands back until it completes,
@@ -5210,14 +5198,12 @@ mod tests {
             .unwrap_err();
         assert!(binary.to_string().contains("UTF-8"), "{binary}");
         assert!(download_export("ftp://x/y").await.is_err());
-        let other = download_export("https://other.r2.cloudflarestorage.com/x.sql")
+        let elsewhere = download_export("https://downloads.example.com/x.sql")
             .await
             .unwrap_err();
         assert!(
-            other
-                .to_string()
-                .contains("`other.r2.cloudflarestorage.com`"),
-            "{other}"
+            elsewhere.to_string().contains("R2 export host"),
+            "{elsewhere}"
         );
     }
 
