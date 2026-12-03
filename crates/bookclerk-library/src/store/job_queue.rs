@@ -1839,6 +1839,20 @@ where
         )));
     }
     let dedup_key = spec.kind.dedup_key(&spec.payload);
+    // A key admitted once counts an ended job too (`dedup_admits_once`).
+    if crate::models::dedup_admits_once(&dedup_key) {
+        if let Some(ended) = jobs::Entity::find()
+            .filter(jobs::Column::DedupKey.eq(&dedup_key))
+            .order_by_asc(jobs::Column::CreatedAt)
+            .one(db)
+            .await
+            .map_err(LibraryError::Orm)?
+        {
+            return Ok(EnqueueOutcome::Duplicate {
+                existing_id: ended.id,
+            });
+        }
+    }
     if let Some(existing) = find_active_job_by_dedup_on(db, &dedup_key).await? {
         return Ok(EnqueueOutcome::Duplicate {
             existing_id: existing.id,

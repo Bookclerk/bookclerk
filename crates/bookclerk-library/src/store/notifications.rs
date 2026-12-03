@@ -242,17 +242,6 @@ struct RouteTargets {
     staff_inbox: bool,
 }
 
-/// A patron's choice for one notification type, as routing reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum PatronPick {
-    /// No choice: the type's default-on notifiers apply.
-    Default,
-    /// The patron turned the type off: inbox only.
-    Off,
-    /// The patron picked these destination ids (none means inbox only).
-    Chosen(BTreeSet<String>),
-}
-
 /// How one listing read is sized under the database's result-row cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PageWindow {
@@ -383,6 +372,20 @@ impl LibraryStore {
         let now = super::now_str();
         let fields_json = serde_json::to_string(&new.fields)
             .map_err(|err| LibraryError::Other(anyhow::anyhow!("notification fields: {err}")))?;
+        // Every stored cell must read back on this database: a value wider
+        // than the advertised cell limit is refused here, with the typed
+        // limit, rather than stored and failing every later read of the
+        // inbox or the delivery log (#1271). The statement's own size is
+        // checked by the database when the batch is admitted.
+        self.check_notification_cells(&[
+            ("title", new.title.as_str()),
+            ("body_text", new.text.as_str()),
+            ("fields_json", fields_json.as_str()),
+            ("link_path", new.link_path.as_deref().unwrap_or_default()),
+            ("group_key", new.group_key.as_deref().unwrap_or_default()),
+            ("alert_key", new.alert_key.as_deref().unwrap_or_default()),
+            ("source", new.source.as_str()),
+        ])?;
         let mut statements = vec![batch::exec(
             "INSERT INTO notifications (id, notification_type, audience, severity, title, \
              body_text, link_path, fields_json, group_key, alert_action, alert_key, source, \
@@ -438,16 +441,24 @@ impl LibraryStore {
                 ),
             ));
         }
-        let mut deliveries = Vec::with_capacity(targets.destinations.len());
+        // Each delivery is written only while its destination still exists
+        // and is active: a patron removing or pausing one address while
+        // this notification is routed drops that delivery alone, not the
+        // inbox entry and the other deliveries (#1276). Only the rows
+        // written are enqueued.
+        let mut planned = Vec::with_capacity(targets.destinations.len());
         for target in &targets.destinations {
             let delivery = PendingDelivery {
                 id: uuid::Uuid::new_v4().to_string(),
                 plugin_instance_id: target.plugin_instance_id.clone(),
             };
+            planned.push((statements.len(), delivery.clone()));
             statements.push(batch::exec(
                 "INSERT INTO notify_deliveries (id, notification_id, destination_id, \
                  plugin_instance_id, state, attempts, created_at, updated_at) \
-                 VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)",
+                 SELECT ?, ?, ?, ?, 'pending', 0, ?, ? \
+                 WHERE EXISTS (SELECT 1 FROM notify_destinations \
+                   WHERE id = ? AND paused_at IS NULL)",
                 vec![
                     batch::text(&delivery.id),
                     batch::text(&id),
@@ -455,12 +466,18 @@ impl LibraryStore {
                     batch::text(&delivery.plugin_instance_id),
                     batch::text(&now),
                     batch::text(&now),
+                    batch::text(&target.id),
                 ],
             ));
-            deliveries.push(delivery);
         }
-        self.execute_host_batch(batch::request(&format!("notify-route-{id}"), statements))
+        let reply = self
+            .execute_host_batch(batch::request(&format!("notify-route-{id}"), statements))
             .await?;
+        let deliveries: Vec<PendingDelivery> = planned
+            .into_iter()
+            .filter(|(index, _)| batch::rows_affected(&reply, *index) == 1)
+            .map(|(_, delivery)| delivery)
+            .collect();
         for delivery in &deliveries {
             if let Err(err) = self.enqueue_notify_send(delivery, limits).await {
                 tracing::warn!(
@@ -477,55 +494,141 @@ impl LibraryStore {
         })
     }
 
-    /// What a patron chose for `notification_type`: the preference and its
-    /// targets are two reads, so the preference is read again after the
-    /// targets and the pair is read afresh (up to three times) when a
-    /// concurrent change or clear moved it, so routing follows one
-    /// complete configuration rather than an enabled preference with
-    /// another revision's targets.
+    /// Refuses a notification whose stored cells would not read back:
+    /// each `(column, value)` must fit the database's advertised cell
+    /// limit (no limit when it advertises none).
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::LimitExceeded`] (`maxCellBytes`) naming the first
+    /// value that is too wide.
+    fn check_notification_cells(&self, cells: &[(&str, &str)]) -> Result<()> {
+        let cap = self.db_capabilities().max_cell_bytes;
+        if cap == 0 {
+            return Ok(());
+        }
+        let room = usize::try_from(cap).unwrap_or(usize::MAX);
+        for (column, value) in cells {
+            if value.len() > room {
+                let used = u64::try_from(value.len()).unwrap_or(u64::MAX);
+                tracing::debug!(column, used, cap, "notification cell over the cell limit");
+                return Err(LibraryError::LimitExceeded(
+                    bookclerk_plugin_abi::LimitExceeded::new("maxCellBytes", u64::from(cap), used),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The ids of patron `patron`'s active personal addresses that a
+    /// notification of `notification_type` goes to: with no saved choice,
+    /// every address on a default-on notifier (`defaults`); with the type
+    /// turned off, none; otherwise the chosen addresses on an offered
+    /// notifier (`offered`).
+    ///
+    /// Each page of addresses carries the patron's preference and whether
+    /// each address is chosen, read in the same statement, so the choice
+    /// and the addresses it picks from are one snapshot. Pages are read by
+    /// id under the row cap; when the preference differs between pages (a
+    /// change landed between them), the read starts over, up to three
+    /// times, and then routes by the last page's preference.
     ///
     /// # Errors
     ///
     /// An error when a read fails.
-    async fn patron_pick(&self, patron: i64, notification_type: &str) -> Result<PatronPick> {
-        let read_pref = || {
-            notify_patron_prefs::Entity::find()
-                .filter(notify_patron_prefs::Column::UserId.eq(patron))
-                .filter(notify_patron_prefs::Column::NotificationType.eq(notification_type))
-                .one(&self.db)
-        };
-        let mut pref = read_pref().await.map_err(LibraryError::Orm)?;
+    async fn patron_picks(
+        &self,
+        patron: i64,
+        notification_type: &str,
+        offered: &BTreeSet<String>,
+        defaults: &BTreeSet<String>,
+    ) -> Result<Vec<String>> {
+        /// One active personal address with the patron's choice beside it.
+        #[derive(Debug, sea_orm::FromQueryResult)]
+        struct PickRow {
+            /// The address (`notify_destinations.id`).
+            id: String,
+            /// Its notifier instance.
+            plugin_instance_id: String,
+            /// The saved preference's `enabled`, `None` with no choice.
+            pref_enabled: Option<i64>,
+            /// 1 when the patron chose this address for the type.
+            chosen: i64,
+        }
+        use sea_orm::sea_query::Expr;
+        let page = self.result_row_cap().clamp(1, MAX_NOTIFY_PAGE);
         let mut attempt = 0;
-        loop {
+        'read: loop {
             attempt += 1;
-            let pick = match &pref {
-                None => PatronPick::Default,
-                Some(p) if p.enabled == 0 => PatronPick::Off,
-                Some(_) => PatronPick::Chosen(
-                    crate::store::keyset::read_keyset(
-                        self,
-                        notify_patron_targets::Entity::find()
-                            .filter(notify_patron_targets::Column::UserId.eq(patron))
-                            .filter(
-                                notify_patron_targets::Column::NotificationType
-                                    .eq(notification_type),
-                            ),
-                        &[notify_patron_targets::Column::DestinationId],
+            let mut picked = Vec::new();
+            let mut pref: Option<Option<i64>> = None;
+            let mut after: Option<String> = None;
+            loop {
+                let mut query = notify_destinations::Entity::find()
+                    .select_only()
+                    .column(notify_destinations::Column::Id)
+                    .column(notify_destinations::Column::PluginInstanceId)
+                    .column_as(
+                        Expr::cust_with_values(
+                            "(SELECT enabled FROM notify_patron_prefs \
+                              WHERE user_id = ? AND notification_type = ?)",
+                            [
+                                sea_orm::Value::from(patron),
+                                sea_orm::Value::from(notification_type),
+                            ],
+                        ),
+                        "pref_enabled",
                     )
-                    .await?
-                    .into_iter()
-                    .map(|t| t.destination_id)
-                    .collect(),
-                ),
-            };
-            if !matches!(pick, PatronPick::Chosen(_)) || attempt >= 3 {
-                return Ok(pick);
+                    .column_as(
+                        Expr::cust_with_values(
+                            "CASE WHEN EXISTS (SELECT 1 FROM notify_patron_targets \
+                              WHERE user_id = ? AND notification_type = ? \
+                                AND destination_id = notify_destinations.id) \
+                             THEN 1 ELSE 0 END",
+                            [
+                                sea_orm::Value::from(patron),
+                                sea_orm::Value::from(notification_type),
+                            ],
+                        ),
+                        "chosen",
+                    )
+                    .filter(notify_destinations::Column::UserId.eq(patron))
+                    .filter(notify_destinations::Column::Kind.eq("personal"))
+                    .filter(notify_destinations::Column::PausedAt.is_null())
+                    .order_by_asc(notify_destinations::Column::Id)
+                    .limit(page);
+                if let Some(after) = &after {
+                    query = query.filter(notify_destinations::Column::Id.gt(after.clone()));
+                }
+                let rows = query
+                    .into_model::<PickRow>()
+                    .all(&self.db)
+                    .await
+                    .map_err(LibraryError::Orm)?;
+                let full = u64::try_from(rows.len()).unwrap_or(u64::MAX) >= page;
+                after = rows.last().map(|row| row.id.clone());
+                for row in rows {
+                    match pref {
+                        None => pref = Some(row.pref_enabled),
+                        Some(seen) if seen != row.pref_enabled && attempt < 3 => continue 'read,
+                        Some(_) => {}
+                    }
+                    if !offered.contains(&row.plugin_instance_id) {
+                        continue;
+                    }
+                    let take = match row.pref_enabled {
+                        None => defaults.contains(&row.plugin_instance_id),
+                        Some(0) => false,
+                        Some(_) => row.chosen != 0,
+                    };
+                    if take {
+                        picked.push(row.id);
+                    }
+                }
+                if !full || after.is_none() {
+                    return Ok(picked);
+                }
             }
-            let again = read_pref().await.map_err(LibraryError::Orm)?;
-            if again == pref {
-                return Ok(pick);
-            }
-            pref = again;
         }
     }
 
@@ -630,32 +733,26 @@ impl LibraryStore {
                     .filter(|o| o.default_on != 0)
                     .map(|o| o.plugin_instance_id.clone())
                     .collect();
-                let personal = crate::store::keyset::read_keyset(
+                // The patron's choice and their eligible addresses come
+                // from one statement (#1280): a choice switched from one
+                // address to another mid-route then picks one of the two
+                // configurations, never the old choice over the new list.
+                let picked = self
+                    .patron_picks(patron, &new.notification_type, &offered, &defaults)
+                    .await?;
+                for row in super::library_model::find_chunked::<notify_destinations::Entity, _>(
                     self,
-                    notify_destinations::Entity::find()
-                        .filter(notify_destinations::Column::UserId.eq(patron))
-                        .filter(notify_destinations::Column::Kind.eq("personal"))
-                        .filter(notify_destinations::Column::PausedAt.is_null()),
-                    &[notify_destinations::Column::Id],
+                    &picked,
+                    |chunk| {
+                        notify_destinations::Entity::find()
+                            .filter(notify_destinations::Column::Id.is_in(chunk.to_vec()))
+                            .filter(notify_destinations::Column::PausedAt.is_null())
+                    },
                 )
-                .await?;
-                let picked = match self.patron_pick(patron, &new.notification_type).await? {
-                    PatronPick::Off => return Ok(RouteTargets::default()),
-                    PatronPick::Default => None,
-                    PatronPick::Chosen(picked) => Some(picked),
-                };
-                for row in personal {
+                .await?
+                {
                     let dest = destination(row)?;
-                    if !offered.contains(&dest.plugin_instance_id) {
-                        continue;
-                    }
-                    let take = match &picked {
-                        Some(picked) => picked.contains(&dest.id),
-                        None => defaults.contains(&dest.plugin_instance_id),
-                    };
-                    if take {
-                        out.insert(dest.id.clone(), dest);
-                    }
+                    out.insert(dest.id.clone(), dest);
                 }
             }
             // `check` refuses a patron audience without a patron; account
@@ -694,22 +791,21 @@ impl LibraryStore {
         plugin_key: &str,
         account_id: &str,
     ) -> Result<bool> {
-        let identities: Vec<i64> = crate::store::keyset::read_keyset(
-            self,
-            portal_identities::Entity::find().filter(portal_identities::Column::UserId.eq(user_id)),
-            &[portal_identities::Column::Id],
-        )
-        .await?
-        .into_iter()
-        .map(|i| i.id)
-        .collect();
-        if identities.is_empty() {
-            return Ok(false);
-        }
+        // One `EXISTS` over the patron's identities and their links, so
+        // the check reads one row however many identities the patron has
+        // (#1276).
         let link = account_links::Entity::find()
-            .filter(account_links::Column::IdentityId.is_in(identities))
             .filter(account_links::Column::PluginKey.eq(plugin_key))
             .filter(account_links::Column::AccountId.eq(account_id))
+            .filter(
+                account_links::Column::IdentityId.in_subquery(
+                    sea_orm::sea_query::Query::select()
+                        .column(portal_identities::Column::Id)
+                        .from(portal_identities::Entity)
+                        .and_where(portal_identities::Column::UserId.eq(user_id))
+                        .to_owned(),
+                ),
+            )
             .one(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
@@ -1536,32 +1632,46 @@ impl LibraryStore {
         // strictest database's statement limit. The count is part of the
         // insert, so two requests racing for the last slot cannot both
         // take it. A channel's owner is NULL, which no count matches.
-        let reply = self
-            .execute_host_batch(batch::request(
-                &format!("notify-destination-{id}"),
-                vec![batch::exec(
-                    "INSERT INTO notify_destinations (id, plugin_instance_id, kind, user_id, \
+        //
+        // Under PostgreSQL `READ COMMITTED` two inserts could still both
+        // count 31, so a personal address first takes its owner's `users`
+        // row lock with a no-op update: the second request's count then
+        // runs after the first committed (#1271).
+        let mut statements = Vec::new();
+        if let Some(user) = new.user_id {
+            statements.push(batch::exec(
+                "UPDATE users SET updated_at = updated_at WHERE id = ?",
+                vec![batch::int(user)],
+            ));
+        }
+        let insert_index = statements.len();
+        statements.push(batch::exec(
+            "INSERT INTO notify_destinations (id, plugin_instance_id, kind, user_id, \
                      label, address_json, failure_count, created_at, updated_at) \
                      SELECT ?, ?, ?, ?, ?, ?, 0, ?, ? WHERE ? = 'channel' OR \
                      (SELECT COUNT(*) FROM notify_destinations \
                      WHERE kind = 'personal' AND user_id = ?) < ?",
-                    vec![
-                        batch::text(&id),
-                        batch::text(&new.plugin_instance_id),
-                        batch::text(new.kind.as_str()),
-                        batch::int_opt(new.user_id),
-                        batch::text(new.label.trim()),
-                        batch::text(&new.address_json),
-                        batch::text(&now),
-                        batch::text(&now),
-                        batch::text(new.kind.as_str()),
-                        batch::int_opt(new.user_id),
-                        batch::int(i64::try_from(MAX_ROUTES_PER_TYPE).unwrap_or(i64::MAX)),
-                    ],
-                )],
+            vec![
+                batch::text(&id),
+                batch::text(&new.plugin_instance_id),
+                batch::text(new.kind.as_str()),
+                batch::int_opt(new.user_id),
+                batch::text(new.label.trim()),
+                batch::text(&new.address_json),
+                batch::text(&now),
+                batch::text(&now),
+                batch::text(new.kind.as_str()),
+                batch::int_opt(new.user_id),
+                batch::int(i64::try_from(MAX_ROUTES_PER_TYPE).unwrap_or(i64::MAX)),
+            ],
+        ));
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("notify-destination-{id}"),
+                statements,
             ))
             .await?;
-        if batch::rows_affected(&reply, 0) != 1 {
+        if batch::rows_affected(&reply, insert_index) != 1 {
             return Err(LibraryError::Invalid(format!(
                 "a patron keeps at most {MAX_ROUTES_PER_TYPE} notification addresses"
             )));
@@ -2197,8 +2307,53 @@ impl LibraryStore {
         before: Option<&NotifyCursor>,
         limit: u64,
     ) -> Result<NotifyPage<InboxEntry>> {
+        Ok(self.inbox_page(user_id, before, limit).await?.0)
+    }
+
+    /// One page of `user_id`'s inbox, as [`Self::inbox`], with the
+    /// patron's unread total read in the same statement as the page's
+    /// rows, so the count agrees with the read state the page shows
+    /// (#1280). An empty page reads the total on its own.
+    ///
+    /// # Returns
+    ///
+    /// The page and the unread total.
+    ///
+    /// # Errors
+    ///
+    /// An error when a read fails or a stored notification is malformed.
+    pub async fn inbox_page(
+        &self,
+        user_id: i64,
+        before: Option<&NotifyCursor>,
+        limit: u64,
+    ) -> Result<(NotifyPage<InboxEntry>, u64)> {
+        /// One inbox row with the patron's unread total beside it.
+        #[derive(Debug, sea_orm::FromQueryResult)]
+        struct InboxRow {
+            /// The notification (`notify_inbox.notification_id`).
+            notification_id: String,
+            /// When the row was written, the page's sort key.
+            created_at: String,
+            /// When the patron read it; `None` while unread.
+            read_at: Option<String>,
+            /// The patron's unread rows, counted in the same statement.
+            unread: i64,
+        }
         let read = |after: Option<&NotifyCursor>, rows: u64| {
             let mut query = notify_inbox::Entity::find()
+                .select_only()
+                .column(notify_inbox::Column::NotificationId)
+                .column(notify_inbox::Column::CreatedAt)
+                .column(notify_inbox::Column::ReadAt)
+                .column_as(
+                    sea_orm::sea_query::Expr::cust_with_values(
+                        "(SELECT COUNT(*) FROM notify_inbox unread_rows \
+                          WHERE unread_rows.user_id = ? AND unread_rows.read_at IS NULL)",
+                        [user_id],
+                    ),
+                    "unread",
+                )
                 .filter(notify_inbox::Column::UserId.eq(user_id))
                 .order_by_desc(notify_inbox::Column::CreatedAt)
                 .order_by_desc(notify_inbox::Column::NotificationId)
@@ -2210,13 +2365,17 @@ impl LibraryStore {
                     cursor,
                 ));
             }
-            query
+            query.into_model::<InboxRow>()
         };
         let window = self.page_window(limit);
         let rows = read(before, window.read)
             .all(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
+        let unread = match rows.first() {
+            Some(row) => u64::try_from(row.unread).unwrap_or_default(),
+            None => self.inbox_unread(user_id).await?,
+        };
         let (rows, mut more) = split_page(rows, window.size);
         if window.needs_probe(rows.len(), more) {
             if let Some(last) = rows.last() {
@@ -2247,7 +2406,7 @@ impl LibraryStore {
                 });
             }
         }
-        Ok(NotifyPage { items: out, more })
+        Ok((NotifyPage { items: out, more }, unread))
     }
 
     /// How many entries in a patron's inbox are unread.
