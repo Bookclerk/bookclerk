@@ -321,6 +321,7 @@ async fn run_backup_prune(config: &Config, format: OutputFormat) -> anyhow::Resu
 
 /// Restores schema and data from a recovery point.
 async fn run_restore(config: &Config, format: OutputFormat, from: String) -> anyhow::Result<()> {
+    refuse_pinned_d1_database(config, std::env::var_os(D1_DATABASE_ID_ENV).is_some())?;
     let files_dir = config.paths().files_dir.clone();
     let (repo_root, id, is_archive, _unpack) = resolve_for_use(&files_dir, &from)?;
 
@@ -388,6 +389,37 @@ async fn run_restore(config: &Config, format: OutputFormat, from: String) -> any
     })
 }
 
+/// Environment variable that overrides `[database.d1].database_id` on every
+/// load, so a restore cannot repoint the library through `config.toml`.
+const D1_DATABASE_ID_ENV: &str = "BOOKCLERK_D1_DATABASE_ID";
+
+/// Refuses a D1 restore while [`D1_DATABASE_ID_ENV`] pins the database.
+///
+/// A D1 restore lands in a new database and records its id in
+/// `config.toml`; the variable would win on the next load and point the
+/// library back at the old database.
+///
+/// # Arguments
+///
+/// * `config` - the library configuration the restore would run against.
+/// * `pinned` - whether [`D1_DATABASE_ID_ENV`] is set in the environment.
+///
+/// # Errors
+///
+/// When the library uses D1 and the variable is set.
+fn refuse_pinned_d1_database(config: &Config, pinned: bool) -> anyhow::Result<()> {
+    let d1 = bookclerk_config::DatabasePluginKind::parse(&config.database.plugin)
+        == Some(bookclerk_config::DatabasePluginKind::D1);
+    if d1 && pinned {
+        anyhow::bail!(
+            "{D1_DATABASE_ID_ENV} is set: a D1 restore writes into a new database and records \
+             its id in config.toml, which this variable would override. Unset it (keep \
+             [database.d1].database_id in config.toml) and run the restore again"
+        );
+    }
+    Ok(())
+}
+
 /// Repoints the library at the new unit a staged restore committed into.
 ///
 /// Only D1 restores into a new unit: the new database id is written to
@@ -432,6 +464,12 @@ impl bookclerk_library::UnitRebind for LibraryRebind {
                 "database plugin `{}` restored the library into a new unit `{unit_ref}`, \
                  which this host can repoint only for D1",
                 self.config.database.plugin
+            )));
+        }
+        if std::env::var_os(D1_DATABASE_ID_ENV).is_some() {
+            return Err(refuse(format!(
+                "the library was restored into D1 database {unit_ref}, but \
+                 {D1_DATABASE_ID_ENV} overrides config.toml; set it to \"{unit_ref}\""
             )));
         }
         let mut config = self.config.clone();
@@ -577,5 +615,16 @@ mod tests {
         assert_eq!(unreleased.display(), "unreleased@base0+abc");
         assert_ne!(unreleased.display(), "0");
         assert_eq!(SchemaState::Uninitialized.display(), "uninitialized");
+    }
+
+    #[test]
+    fn a_pinned_d1_database_id_refuses_restore() {
+        let mut config = Config::default();
+        config.database.plugin = "d1".into();
+        let err = refuse_pinned_d1_database(&config, true).unwrap_err();
+        assert!(err.to_string().contains(D1_DATABASE_ID_ENV), "{err}");
+        refuse_pinned_d1_database(&config, false).unwrap();
+        config.database.plugin = "sqlite".into();
+        refuse_pinned_d1_database(&config, true).unwrap();
     }
 }

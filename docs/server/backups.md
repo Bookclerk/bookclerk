@@ -67,7 +67,9 @@ released v1 schema yet either.
 - On Cloudflare D1, a restore writes a new D1 database and points the
   library at it: `config.toml` gets the new `[database.d1].database_id`.
   The previous database is kept, and the restore names it so you can
-  delete it once you no longer need it.
+  delete it once you no longer need it. The restore refuses to start while
+  `BOOKCLERK_D1_DATABASE_ID` is set, because that variable would override
+  the new id on the next start: unset it and keep the id in `config.toml`.
 
 ### Plugin databases
 
