@@ -101,12 +101,7 @@
 //!   `copy.granted`), each at most 8 GiB with a lowercase hex SHA-256,
 //!   exactly one of them the primary audio, numbered as `copy.granted`'s
 //!   are, since the library stages the files by those sizes and digests
-//!   and its acquire lays them end to end in that order. The files form
-//!   one such copy per destination they name (a destination id of 1 to 64
-//!   lowercase letters, digits, `_` or `-`) and the primary destination's,
-//!   which comes first, each led by its primary audio and with names
-//!   distinct within it, since the library takes each copy into its
-//!   destination on its own.
+//!   and its acquire lays them end to end in that order.
 //! - a `heartbeat`'s public origin that the library would keep
 //!   (`BranchOrigin::parse` accepts it) is `http://` or `https://` and a
 //!   non-empty authority of printable ASCII with no `/`, `?`, `#` or `@`,
@@ -444,46 +439,6 @@ fn check_copy_offer(body: &Body) {
         "an offer of {} files accepted",
         files.len()
     );
-    assert!(
-        files.first().is_some_and(|file| file.destination.is_none()),
-        "an offer not led by the primary destination's copy accepted"
-    );
-    // The files form one copy per destination they name, plus the primary
-    // destination's (no destination); each is checked on its own.
-    let mut copies: Vec<(Option<&str>, Vec<&bookclerk_node_proto::OfferedFile>)> = Vec::new();
-    for file in files {
-        if let Some(id) = file.destination.as_deref() {
-            assert!(
-                !id.is_empty()
-                    && id.len() <= 64
-                    && id.chars().all(|c| c.is_ascii_lowercase()
-                        || c.is_ascii_digit()
-                        || c == '_'
-                        || c == '-'),
-                "offered destination {id:?} accepted"
-            );
-        }
-        match copies
-            .iter_mut()
-            .find(|(destination, _)| *destination == file.destination.as_deref())
-        {
-            Some((_, copy)) => copy.push(file),
-            None => copies.push((file.destination.as_deref(), vec![file])),
-        }
-    }
-    for (_, copy) in copies {
-        check_offered_copy(&copy);
-    }
-}
-
-/// The rules one destination's copy in an accepted `copy.offer` keeps.
-fn check_offered_copy(files: &[&bookclerk_node_proto::OfferedFile]) {
-    assert!(
-        files
-            .first()
-            .is_some_and(|file| file.role == CopyRole::Audio),
-        "an offered copy not led by its primary audio accepted"
-    );
     let mut names = BTreeSet::new();
     let mut tracks = Vec::new();
     for file in files {
@@ -499,7 +454,7 @@ fn check_offered_copy(files: &[&bookclerk_node_proto::OfferedFile]) {
         );
         assert!(
             names.insert(name),
-            "an offered file named twice in one copy was accepted"
+            "an offered file named twice was accepted"
         );
         assert!(
             file.size <= 8 << 30,
@@ -537,7 +492,7 @@ fn check_offered_copy(files: &[&bookclerk_node_proto::OfferedFile]) {
             .filter(|file| file.role == CopyRole::Audio)
             .count(),
         1,
-        "an offered copy without exactly one primary audio file accepted"
+        "an offer without exactly one primary audio file accepted"
     );
     if tracks.len() > 1 {
         let mut numbers: Vec<u32> = tracks.iter().flatten().copied().collect();
@@ -545,7 +500,7 @@ fn check_offered_copy(files: &[&bookclerk_node_proto::OfferedFile]) {
         assert!(
             numbers.len() == tracks.len()
                 && numbers.iter().zip(1u32..).all(|(have, want)| *have == want),
-            "an offered copy with parts not numbered 1 to n accepted: {tracks:?}"
+            "an offer with parts not numbered 1 to n accepted: {tracks:?}"
         );
     }
 }

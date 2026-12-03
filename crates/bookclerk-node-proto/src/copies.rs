@@ -285,14 +285,6 @@ pub struct OfferedFile {
     /// [`CopyFile::track`] ([`copy_tracks_problem`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<u32>,
-    /// The library destination ([`crate::is_destination_id`]) whose own
-    /// copy this file belongs to, when the branch offers that destination
-    /// a copy of its own: one in a format the primary destination's copy
-    /// could not faithfully make, or with a store file only it keeps.
-    /// `None` for the primary destination's copy, which fills every
-    /// destination no other copy names.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub destination: Option<String>,
 }
 
 impl OfferedFile {
@@ -330,14 +322,10 @@ impl OfferedFile {
 
 /// Why a [`crate::Body::CopyOffer`] is malformed, or `None`: a non-empty
 /// holding id of at most 128 bytes with no control character, and 1 to
-/// [`crate::MAX_UPLOAD_FILES`] well-formed files ([`OfferedFile::is_well_formed`]).
-///
-/// The files form one copy per destination they name
-/// ([`OfferedFile::destination`], a well-formed destination id), and the
-/// primary destination's copy (no destination), which every offer holds.
-/// Each copy lists its files under distinct names, exactly one of them
-/// the primary audio ([`CopyRole::Audio`]), first among that copy's files,
-/// in a well-formed playing order ([`copy_tracks_problem`]).
+/// [`crate::MAX_UPLOAD_FILES`] well-formed files ([`OfferedFile::is_well_formed`])
+/// with distinct names, exactly one of them the primary audio
+/// ([`CopyRole::Audio`]), in a well-formed playing order
+/// ([`copy_tracks_problem`]).
 #[must_use]
 pub fn copy_offer_problem(holding_id: &str, files: &[OfferedFile]) -> Option<&'static str> {
     if holding_id.is_empty() || holding_id.len() > 128 || holding_id.chars().any(char::is_control) {
@@ -346,43 +334,19 @@ pub fn copy_offer_problem(holding_id: &str, files: &[OfferedFile]) -> Option<&'s
     if files.is_empty() || files.len() > crate::MAX_UPLOAD_FILES {
         return Some("invalid_files");
     }
-    if files.first().is_some_and(|file| file.destination.is_some()) {
+    let mut names = std::collections::BTreeSet::new();
+    let mut primaries = 0usize;
+    for file in files {
+        if !file.is_well_formed() || !names.insert(file.name.as_str()) {
+            return Some("invalid_files");
+        }
+        primaries += usize::from(file.role == CopyRole::Audio);
+    }
+    if primaries != 1 {
         return Some("invalid_files");
     }
-    let mut copies: std::collections::BTreeMap<Option<&str>, Vec<&OfferedFile>> =
-        std::collections::BTreeMap::new();
-    for file in files {
-        if !file.is_well_formed()
-            || file
-                .destination
-                .as_deref()
-                .is_some_and(|id| !crate::is_destination_id(id))
-        {
-            return Some("invalid_files");
-        }
-        copies
-            .entry(file.destination.as_deref())
-            .or_default()
-            .push(file);
-    }
-    for copy in copies.values() {
-        let mut names = std::collections::BTreeSet::new();
-        if copy.iter().any(|file| !names.insert(file.name.as_str()))
-            || copy.first().is_none_or(|file| file.role != CopyRole::Audio)
-            || copy
-                .iter()
-                .filter(|file| file.role == CopyRole::Audio)
-                .count()
-                != 1
-        {
-            return Some("invalid_files");
-        }
-        let listed: Vec<CopyFile> = copy.iter().map(|file| file.as_copy_file()).collect();
-        if let Some(problem) = copy_tracks_problem(&listed) {
-            return Some(problem);
-        }
-    }
-    None
+    let listed: Vec<CopyFile> = files.iter().map(OfferedFile::as_copy_file).collect();
+    copy_tracks_problem(&listed)
 }
 
 /// What a download's `Range` header asks for ([`parse_copy_range`]).
@@ -673,71 +637,7 @@ mod tests {
             content_type: None,
             probe: None,
             track,
-            destination: None,
         }
-    }
-
-    /// An offered file of destination `destination`'s own copy.
-    fn for_destination(file: OfferedFile, destination: &str) -> OfferedFile {
-        OfferedFile {
-            destination: Some(destination.into()),
-            ..file
-        }
-    }
-
-    /// Each destination's own copy is checked as a copy on its own, beside
-    /// the primary destination's, which comes first and every offer holds.
-    #[test]
-    fn each_destination_copy_in_an_offer_is_checked_on_its_own() {
-        let audio = offered("T.m4b", CopyRole::Audio, Some(1));
-        let mp3 = for_destination(offered("T.mp3", CopyRole::Audio, None), "s3");
-        let cover = for_destination(offered("T.jpg", CopyRole::Cover, None), "s3");
-        // The same name may appear in two copies, each one's own.
-        let same_name = for_destination(offered("T.m4b", CopyRole::Audio, None), "r2");
-        assert_eq!(
-            copy_offer_problem("h", &[audio.clone(), mp3.clone(), cover.clone(), same_name]),
-            None
-        );
-        // The primary destination's copy comes first and is always there.
-        assert_eq!(
-            copy_offer_problem("h", &[mp3.clone(), audio.clone()]),
-            Some("invalid_files")
-        );
-        assert_eq!(
-            copy_offer_problem("h", std::slice::from_ref(&mp3)),
-            Some("invalid_files")
-        );
-        // A destination's copy has its own primary audio, first.
-        assert_eq!(
-            copy_offer_problem("h", &[audio.clone(), cover.clone(), mp3.clone()]),
-            Some("invalid_files")
-        );
-        assert_eq!(
-            copy_offer_problem("h", &[audio.clone(), cover]),
-            Some("invalid_files")
-        );
-        assert_eq!(
-            copy_offer_problem("h", &[audio.clone(), mp3.clone(), mp3.clone()]),
-            Some("invalid_files")
-        );
-        // Its playing order is its own: its parts number from its audio.
-        let part = for_destination(offered("T - 02.mp3", CopyRole::Part, Some(2)), "s3");
-        let numbered = for_destination(offered("T.mp3", CopyRole::Audio, Some(1)), "s3");
-        assert_eq!(
-            copy_offer_problem("h", &[audio.clone(), numbered.clone(), part.clone()]),
-            None
-        );
-        let unnumbered = for_destination(offered("T - 02.mp3", CopyRole::Part, None), "s3");
-        assert_eq!(
-            copy_offer_problem("h", &[audio.clone(), numbered, unnumbered]),
-            Some("invalid_tracks")
-        );
-        // A destination is named by a destination id.
-        let bad = for_destination(offered("T.mp3", CopyRole::Audio, None), "S3!");
-        assert_eq!(
-            copy_offer_problem("h", &[audio, bad]),
-            Some("invalid_files")
-        );
     }
 
     /// An offer needs a holding, one primary audio, distinct well-formed

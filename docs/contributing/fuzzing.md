@@ -867,12 +867,8 @@ only that. The others check:
   primary audio, and only the primary audio (track 1) and parts carry a
   track, every one of them numbered 1 to n when the copy has parts. A
   `copy.offer` that passes its validator names a holding id of 1 to 128
-  bytes with no control character and 1 to 512 files, each at most 8 GiB
-  with a lowercase hex SHA-256. The first file names no destination; a
-  file that names one gives a destination id of 1 to 64 lowercase letters,
-  digits, `-` or `_`. The files of each copy (the primary destination's,
-  and each named destination's) follow the name and track rules on their
-  own, starting with that copy's primary audio. The
+  bytes with no control character and 1 to 512 files under the same name
+  and track rules, each at most 8 GiB with a lowercase hex SHA-256. The
   `copy_*` seeds' names say whether the receiver takes
   the frame, and the replay test checks each against its name. An
   `accounts.refresh_wanted` that passes its validator names at most 256
