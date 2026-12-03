@@ -349,7 +349,13 @@ async fn postgres_guest_describes_through_workerd() {
         staged.plugin.plugin_key().canonical(),
         staged.plugin.command.display()
     );
-    let config = guest_config(&staged, "postgres", None);
+    // Spawn needs a readable URL (its network grant is built from it); the
+    // describe never connects to it.
+    let config = guest_config(
+        &staged,
+        "postgres",
+        Some("postgres://describe:only@127.0.0.1:1/never".into()),
+    );
     approve_guest(&config, &staged.plugin);
     let _ext = ExternalDatabase::spawn(&staged.plugin, &config)
         .await

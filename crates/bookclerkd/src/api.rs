@@ -14,6 +14,7 @@ use axum::response::{ErrorResponse, IntoResponse, Response};
 use axum::routing::get;
 use axum::Json;
 use axum::Router;
+use bookclerk_config::trace_context::TraceParent;
 use bookclerk_config::{Config, ListenAddrs};
 use bookclerk_integrations::{portal_spa_routes, IntegrationRegistry, PortalState};
 use bookclerk_library::control_plane::{AdminControl, ScanRequester};
@@ -1968,12 +1969,18 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     // The document is built from the same route groups the router serves.
     let openapi_doc = crate::openapi::shared_document();
     let mut app: Router = Router::new();
+    let mut signed_in = SignedInRoutes::default();
     for group in route_groups() {
-        let (routes, _) = guarded(group.routes, group.access, &state)
+        let access = group.access;
+        let (routes, doc) = guarded(group.routes, access, &state)
             .with_state(state.clone())
             .split_for_parts();
+        if requires_credentials(access) {
+            signed_in.extend(doc.paths.paths.keys());
+        }
         app = app.merge(routes);
     }
+    let signed_in = Arc::new(signed_in);
     // Branch-node enrollment and socket: never behind the cookie/auth
     // layers; the transport policy runs first.
     app = app.merge(crate::node_api::node_router(state.clone()));
@@ -2088,17 +2095,10 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     let app = app.layer(middleware::from_fn(crate::openapi_contract::check));
     app.layer(NormalizePathLayer::trim_trailing_slash())
         .layer(middleware::from_fn(log_request_outcome))
+        .layer(middleware::from_fn(trace_response_header))
         .layer(
             TraceLayer::new_for_http()
-                .make_span_with(|request: &Request| {
-                    tracing::span!(
-                        Level::INFO,
-                        "http.request",
-                        method = %request.method(),
-                        path = %request.uri().path(),
-                        route = request_route(request),
-                    )
-                })
+                .make_span_with(move |request: &Request| request_span(request, &signed_in))
                 // `log_request_outcome` logs slow responses and server errors
                 // with the route; the trace layer adds nothing per response.
                 .on_response(())
@@ -2181,6 +2181,147 @@ impl RequestOutcome {
             noted: !slow && latency_ms >= NOTED_MS,
         }
     }
+}
+
+/// The root span of one web request: its method, path and route, and the
+/// caller's trace when [`trusted_traceparent`] allows continuing it.
+fn request_span(request: &Request, signed_in: &SignedInRoutes) -> tracing::Span {
+    let span = tracing::span!(
+        Level::INFO,
+        "http.request",
+        method = %request.method(),
+        path = %request.uri().path(),
+        route = request_route(request),
+    );
+    if signed_in.contains(request.uri().path()) {
+        if let Some(parent) = trusted_traceparent(request.headers()) {
+            bookclerk_config::trace_context::set_remote_parent(&span, &parent);
+        }
+    }
+    span
+}
+
+/// Whether a route group's layer refuses a request without valid
+/// credentials, so a caller it admits has signed in.
+///
+/// # Arguments
+///
+/// * `access` - The group's access rule.
+///
+/// # Returns
+///
+/// False only for [`Access::Public`], whose handlers check what they need
+/// themselves (webhooks, sign-in, health).
+fn requires_credentials(access: Access) -> bool {
+    match access {
+        Access::Public => false,
+        Access::Operator
+        | Access::OperatorOrAdministrator
+        | Access::OperatorOrOwner
+        | Access::OperatorOrNodeOwner
+        | Access::OperatorOrUser
+        | Access::OperatorOrPortal
+        | Access::Player => true,
+    }
+}
+
+/// The paths of every route behind an auth layer, matched before routing.
+///
+/// The trace layer runs before the router, so it cannot see which route a
+/// request reaches. Only a request to one of these may continue a caller's
+/// trace: its auth layer refuses forged credentials, while a public route
+/// (a webhook, sign-in, health) ignores an `Authorization` header it does
+/// not use.
+#[derive(Default)]
+struct SignedInRoutes(matchit::Router<()>);
+
+impl SignedInRoutes {
+    /// Adds route templates (`/api/jobs/{id}`), as the OpenAPI document
+    /// names them. A template already present is skipped.
+    ///
+    /// # Arguments
+    ///
+    /// * `paths` - Route templates.
+    fn extend<'a>(&mut self, paths: impl IntoIterator<Item = &'a String>) {
+        for path in paths {
+            // A second method on the same path is already covered.
+            let _ = self.0.insert(path.as_str(), ());
+        }
+    }
+
+    /// Whether a request path reaches a signed-in route, ignoring a
+    /// trailing slash as the router does.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The request's path.
+    ///
+    /// # Returns
+    ///
+    /// True when the path matches a template [`Self::extend`] added.
+    fn contains(&self, path: &str) -> bool {
+        let trimmed = path.trim_end_matches('/');
+        let path = if trimmed.is_empty() { "/" } else { trimmed };
+        self.0.at(path).is_ok()
+    }
+}
+
+/// The trace a request asks to continue, when it may.
+///
+/// Only a request that carries credentials (an `Authorization` header or a
+/// session cookie) to a route behind an auth layer may continue a caller's
+/// trace (see [`request_span`]); any other request, webhooks included,
+/// starts a fresh one, so an anonymous caller cannot file its requests
+/// under a trace it guessed. A request whose credentials then fail is
+/// refused, so its few lines are all that trace receives.
+///
+/// # Arguments
+///
+/// * `headers` - The request's headers.
+///
+/// # Returns
+///
+/// The parsed `traceparent`, or `None`.
+fn trusted_traceparent(headers: &axum::http::HeaderMap) -> Option<TraceParent> {
+    let has_session = headers
+        .get_all(axum::http::header::COOKIE)
+        .iter()
+        .any(|cookie| {
+            let cookie = cookie.as_bytes();
+            [
+                crate::auth::SESSION_COOKIE,
+                crate::auth::PORTAL_SESSION_COOKIE,
+            ]
+            .iter()
+            .any(|name| cookie.windows(name.len()).any(|w| w == name.as_bytes()))
+        });
+    if !has_session && !headers.contains_key(axum::http::header::AUTHORIZATION) {
+        return None;
+    }
+    let mut values = headers.get_all(TRACEPARENT).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        // W3C: more than one `traceparent` is invalid; start fresh.
+        return None;
+    }
+    TraceParent::parse(value.as_bytes())
+}
+
+/// Header name of the W3C trace context.
+const TRACEPARENT: &str = "traceparent";
+
+/// Names the request's trace on its response (`traceparent`), so the web
+/// app, a clerk or the CLI can quote it and an operator can find the
+/// request's lines in the log.
+async fn trace_response_header(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    if let Some(parent) = bookclerk_config::trace_context::traceparent_of(&tracing::Span::current())
+    {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&parent.to_string()) {
+            response.headers_mut().insert(TRACEPARENT, value);
+        }
+    }
+    response
 }
 
 /// Logs slow responses and server errors with their method, route template,
@@ -4727,7 +4868,7 @@ async fn get_settings(
         (status = 200, description = "The settings after the change.", body = SettingsResponse),
         (status = 400, description = "A key is unknown or a value is invalid.", body = crate::http_error::ErrorJson),
         (status = 409, description = "A stale or concurrent output update returns `revision_conflict` with the `current_revision` to retry. An update that would change the live database returns `migration_requires_exclusivity`. An eligible plugin enable that needs approval returns `consent_required`. An ambiguous plugin selection also returns a conflict."),
-        (status = 500, description = "The settings could not be written.", body = crate::http_error::ErrorJson),
+        (status = 500, description = "The settings could not be written, or the daemon could not apply them. A refused reload returns `settings_reload_failed` and puts the previous `config.toml` back unless it changed meanwhile.", body = crate::http_error::ErrorJson),
     ),
 )]
 async fn patch_settings(
@@ -4925,20 +5066,135 @@ async fn patch_settings(
         }
     }
 
+    // Keep the working file so a candidate the daemon refuses never stays on
+    // disk for the next restart to pick up.
+    let previous = PreviousConfigFile::read(&config_path).map_err(|err| {
+        tracing::error!(error = %err, "failed to read config before settings update");
+        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+    })?;
     cfg.write_toml_file(&config_path).map_err(|err| {
         tracing::error!(error = %err, "settings update write failed");
         StatusCode::INTERNAL_SERVER_ERROR.into_response()
     })?;
 
-    reload_daemon_config_held(&state).await.map_err(|err| {
+    if let Err(err) = reload_daemon_config_held(&state).await {
         tracing::error!(error = %err, "settings reload failed");
-        StatusCode::INTERNAL_SERVER_ERROR.into_response()
-    })?;
+        let restored = previous.restore_after_failed_reload(&config_path, &cfg);
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error": "settings_reload_failed",
+                "message": if restored {
+                    "the daemon could not apply these settings; the previous configuration was kept"
+                } else {
+                    "the daemon could not apply these settings, and config.toml changed while they were tried; it was left as found"
+                },
+            })),
+        )
+            .into_response());
+    }
     drop(_reload_guard);
 
     get_settings(State(state))
         .await
         .map_err(IntoResponse::into_response)
+}
+
+/// The bytes of `config.toml` as they were before a settings update wrote it.
+///
+/// `None` means the file did not exist yet.
+struct PreviousConfigFile(Option<Vec<u8>>);
+
+impl PreviousConfigFile {
+    /// Reads `path`, treating a missing file as "no previous file".
+    ///
+    /// # Errors
+    ///
+    /// Returns any read error other than the file being absent.
+    fn read(path: &std::path::Path) -> std::io::Result<Self> {
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(Self(Some(bytes))),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self(None)),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Puts the previous file back after the daemon refused `written`.
+    ///
+    /// The file is restored only while it still holds exactly what this
+    /// update wrote, so a change made by someone else in the meantime is
+    /// never overwritten.
+    ///
+    /// # Returns
+    ///
+    /// `true` when the previous file (or its absence) is in place again.
+    fn restore_after_failed_reload(&self, path: &std::path::Path, written: &Config) -> bool {
+        let ours = match written.to_toml_string() {
+            Ok(text) => text.into_bytes(),
+            Err(err) => {
+                tracing::error!(error = %err, "cannot compare config.toml after failed reload");
+                return false;
+            }
+        };
+        match std::fs::read(path) {
+            Ok(current) if current == ours => {}
+            Ok(_) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    "config.toml changed during a failed settings reload; leaving it as found"
+                );
+                return false;
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "cannot read config.toml after failed reload");
+                return false;
+            }
+        }
+        let outcome = match &self.0 {
+            Some(bytes) => write_config_bytes(path, bytes),
+            None => std::fs::remove_file(path),
+        };
+        match outcome {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::error!(error = %err, "cannot restore config.toml after failed reload");
+                false
+            }
+        }
+    }
+}
+
+/// Atomically replaces `path` with `bytes` through a sibling staging file.
+///
+/// # Errors
+///
+/// Returns when staging, syncing, or the final rename fails.
+fn write_config_bytes(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let dir = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "config.toml".to_string());
+    let tmp = dir.join(format!(".{name}.restore-{}", uuid::Uuid::new_v4().simple()));
+    let staged = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if let Err(err) = staged {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = bookclerk_config::replace_file(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// Reloads `config.toml` and republishes daemon runtime without a process restart.
@@ -4974,7 +5230,7 @@ async fn reload_config(
     request_body(content = DatabaseMigrateRequest, example = json!({"to": "postgres", "dry_run": true})),
     responses(
         (status = 200, description = "The preview counted source rows and resolved the destination adapter id. It did not open or validate the destination database.", body = ActionResponse, example = json!({"ok": true, "message": "Counted 1284 source rows in `sqlite`. The preview did not open or validate the destination database for `postgres`.", "job_id": ""})),
-        (status = 400, description = "The adapter selection is invalid or the source could not be counted.", body = crate::http_error::ErrorJson),
+        (status = 400, description = "The preview did not count the source. `error` is `invalid_adapter` (fix `from` or `to`), `source_missing` (the source database does not exist), or `source_unreadable` (it exists but cannot be opened read-only); `message` says what to change.", body = crate::http_error::ErrorJson, example = json!({"error": "source_missing", "message": "The `sqlite` source database does not exist. Check the source path or connection settings; the preview never creates a source.", "status": 400})),
         (status = 409, description = "The adapters cannot exclude every writer through cutover.", body = crate::http_error::ErrorDetail, example = json!({"error": "migration_requires_exclusivity", "detail": bookclerk_library::MIGRATION_REQUIRES_EXCLUSIVITY})),
     ),
 )]
@@ -5001,8 +5257,12 @@ async fn migrate_database(
         .unwrap_or(&cfg.database.plugin)
         .trim();
     let to = body.to.trim();
-    if to.is_empty() || from.eq_ignore_ascii_case(to) {
-        return Err(StatusCode::BAD_REQUEST.into_response());
+    if to.is_empty() {
+        return Err(migration_preview_error(
+            &bookclerk_plugin_host::MigrationPreviewError::InvalidAdapter(
+                "name a destination database adapter in `to`".into(),
+            ),
+        ));
     }
     let summary = bookclerk_plugin_host::migrate_database_plugin(
         &cfg,
@@ -5016,7 +5276,7 @@ async fn migrate_database(
     .await
     .map_err(|err| {
         tracing::warn!(error = %err, "database migration preview failed");
-        StatusCode::BAD_REQUEST.into_response()
+        migration_preview_error(&err)
     })?;
     Ok(Json(ActionResponse {
         ok: true,
@@ -5027,6 +5287,28 @@ async fn migrate_database(
         job_id: String::new(),
         error: None,
     }))
+}
+
+/// HTTP 400 body for a failed migration preview: a stable `error` slug and
+/// guidance with no adapter, engine, or credential detail.
+fn migration_preview_error(err: &bookclerk_plugin_host::MigrationPreviewError) -> Response {
+    let status = match err {
+        bookclerk_plugin_host::MigrationPreviewError::RequiresExclusivity => StatusCode::CONFLICT,
+        bookclerk_plugin_host::MigrationPreviewError::InvalidAdapter(_)
+        | bookclerk_plugin_host::MigrationPreviewError::SourceMissing { .. }
+        | bookclerk_plugin_host::MigrationPreviewError::SourceUnreadable { .. } => {
+            StatusCode::BAD_REQUEST
+        }
+    };
+    (
+        status,
+        Json(serde_json::json!({
+            "error": err.code(),
+            "message": err.public_message(),
+            "status": status.as_u16(),
+        })),
+    )
+        .into_response()
 }
 
 /// Reports an attempted cutover before a destination or bootstrap file is changed.
@@ -6679,6 +6961,11 @@ async fn discover_recommendations(
     .map_err(|(status, Json(body))| ErrorResponse::from((status, body.error)))?
     {
         feed.retain_in_scope(&scope);
+        // A heading named from works the scope now hides goes too, though
+        // the scope itself did not change.
+        bookclerk_discover::drop_hidden_seed_shelves(&library, &mut feed, &scope)
+            .await
+            .map_err(internal_err)?;
     }
     let files = crate::profile::files_dir(&state).await;
     for shelf in &mut feed.shelves {
@@ -9559,6 +9846,89 @@ default_port = 5432
         assert!(core.consumers.is_empty());
     }
 
+    /// A response names its request's trace; a request with credentials
+    /// continues the caller's trace, and one without starts its own.
+    #[tokio::test]
+    async fn a_response_names_the_trace_a_trusted_caller_continues() {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt;
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        const CALLER: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let subscriber = tracing_subscriber::registry()
+            .with(bookclerk_config::trace_context::otel_layer())
+            .with(bookclerk_config::trace_context::trace_id_layer());
+        let _default = tracing::subscriber::set_default(subscriber);
+        let mut signed_in = super::SignedInRoutes::default();
+        signed_in.extend(&["/ping".to_owned(), "/ping".to_owned()]);
+        let signed_in = std::sync::Arc::new(signed_in);
+        let no_content = || async { StatusCode::NO_CONTENT };
+        let app = axum::Router::new()
+            .route("/ping", axum::routing::get(no_content))
+            .route("/hooks/{token}", axum::routing::post(no_content))
+            .layer(axum::middleware::from_fn(super::trace_response_header))
+            .layer(
+                tower_http::trace::TraceLayer::new_for_http().make_span_with(
+                    move |request: &axum::extract::Request| {
+                        super::request_span(request, &signed_in)
+                    },
+                ),
+            );
+        let answer = |uri: &'static str, authorization: Option<&str>| {
+            let mut request = Request::builder()
+                .method(if uri == "/ping" { "GET" } else { "POST" })
+                .uri(uri)
+                .header("traceparent", CALLER);
+            if let Some(value) = authorization {
+                request = request.header(axum::http::header::AUTHORIZATION, value);
+            }
+            let app = app.clone();
+            async move {
+                let response = app
+                    .oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                let header = response
+                    .headers()
+                    .get("traceparent")
+                    .expect("named")
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                bookclerk_config::trace_context::TraceParent::parse(header.as_bytes())
+                    .expect("valid")
+            }
+        };
+        let trusted = answer("/ping", Some("Bearer t")).await;
+        assert_eq!(trusted.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_ne!(trusted.parent_id_hex(), "00f067aa0ba902b7");
+        let slash = answer("/ping/", Some("Bearer t")).await;
+        assert_eq!(slash.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
+        let anonymous = answer("/ping", None).await;
+        assert_ne!(anonymous.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
+        // A public route, such as a webhook, ignores an Authorization header
+        // it does not check, so it starts fresh whatever the caller sends.
+        let webhook = answer("/hooks/abc", Some("Bearer forged")).await;
+        assert_ne!(webhook.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
+
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::COOKIE,
+            "a=b; bookclerk_portal_session=x".parse().unwrap(),
+        );
+        headers.append("traceparent", CALLER.parse().unwrap());
+        assert!(
+            super::trusted_traceparent(&headers).is_some(),
+            "a session cookie counts"
+        );
+        headers.append("traceparent", CALLER.parse().unwrap());
+        assert!(
+            super::trusted_traceparent(&headers).is_none(),
+            "two headers are refused"
+        );
+    }
+
     #[tokio::test]
     async fn plugin_logo_http_route_serves_png() {
         use axum::body::Body;
@@ -10219,6 +10589,132 @@ default_port = 5432
         assert_eq!(live.events_revision, Some(session.events.revision));
         assert!(!live.daemon.listen.join_comma().contains("0.0.0.0"));
         assert!(live.daemon.auth.enabled);
+    }
+
+    /// A file-backed update the daemon refuses during reload answers
+    /// `settings_reload_failed` and leaves the previous `config.toml`, the
+    /// live settings, and what a restart would load unchanged; an accepted
+    /// update still reaches the file.
+    #[tokio::test]
+    async fn refused_settings_reload_keeps_the_previous_config() {
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        use axum::extract::State;
+        use axum::http::StatusCode;
+        use axum::Json;
+        use bookclerk_library::control_plane::{bootstrap_control_plane, overlay_events};
+        use bookclerk_library::LibraryStore;
+        use http_body_util::BodyExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        std::fs::write(
+            &config_path,
+            "[daemon]\nlisten = \"127.0.0.1:8787\"\n\n[daemon.auth]\nenabled = true\n",
+        )
+        .unwrap();
+        let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
+        let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
+            .await
+            .unwrap();
+        bookclerk_library::apply_host_schema(&db).await.unwrap();
+        let store = LibraryStore::from_connection(db);
+        let scratch = dir.path().join("cache");
+        let session = bootstrap_control_plane(&store, dir.path(), &scratch, None, &cfg)
+            .await
+            .unwrap();
+        overlay_events(&mut cfg, &session.events, &session.library_id);
+        let state = std::sync::Arc::new(crate::config_authority::control_plane_test_state(
+            store.clone(),
+            cfg,
+        ));
+        let toml_before = std::fs::read(&config_path).unwrap();
+        let listen_before = state.config.read().await.daemon.listen.clone();
+
+        // A valid address that is already taken fails the reload's bind preflight.
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken_addr = taken.local_addr().unwrap().to_string();
+        let err = super::patch_settings(
+            State(state.clone()),
+            Json(super::PatchSettingsRequest {
+                settings: vec![super::SettingsUpdate {
+                    key: "daemon.listen".into(),
+                    value: taken_addr.clone(),
+                }],
+                expected_output_revision: None,
+            }),
+        )
+        .await
+        .expect_err("held listen address");
+        assert_eq!(err.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let bytes = err.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "settings_reload_failed");
+        assert!(
+            body["message"].as_str().unwrap().contains("previous"),
+            "{body}"
+        );
+        assert_eq!(std::fs::read(&config_path).unwrap(), toml_before);
+        assert_eq!(state.config.read().await.daemon.listen, listen_before);
+        let on_restart =
+            bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
+        assert_eq!(on_restart.daemon.listen, listen_before);
+        assert!(!on_restart.daemon.listen.join_comma().contains(&taken_addr));
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains("restore"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        drop(taken);
+
+        let ok = super::patch_settings(
+            State(state.clone()),
+            Json(super::PatchSettingsRequest {
+                settings: vec![super::SettingsUpdate {
+                    key: "library.scan_interval_minutes".into(),
+                    value: "45".into(),
+                }],
+                expected_output_revision: None,
+            }),
+        )
+        .await
+        .expect("accepted file-backed update");
+        assert_eq!(
+            ok.0.settings
+                .get("library.scan_interval_minutes")
+                .map(String::as_str),
+            Some("45")
+        );
+        let saved = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
+        assert_eq!(saved.library.scan_interval_minutes, 45);
+        assert_eq!(saved.daemon.listen, listen_before);
+    }
+
+    /// When `config.toml` changes while a refused update is reloading, the
+    /// change is kept rather than overwritten with the older file.
+    #[test]
+    fn failed_reload_restore_leaves_a_concurrent_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "# working\n").unwrap();
+        let previous = super::PreviousConfigFile::read(&path).unwrap();
+        let written = bookclerk_config::Config::default();
+        written.write_toml_file(&path).unwrap();
+
+        std::fs::write(&path, "# edited meanwhile\n").unwrap();
+        assert!(!previous.restore_after_failed_reload(&path, &written));
+        assert_eq!(std::fs::read(&path).unwrap(), b"# edited meanwhile\n");
+
+        written.write_toml_file(&path).unwrap();
+        assert!(previous.restore_after_failed_reload(&path, &written));
+        assert_eq!(std::fs::read(&path).unwrap(), b"# working\n");
+
+        let fresh = dir.path().join("absent.toml");
+        let none = super::PreviousConfigFile::read(&fresh).unwrap();
+        written.write_toml_file(&fresh).unwrap();
+        assert!(none.restore_after_failed_reload(&fresh, &written));
+        assert!(!fresh.exists());
     }
 
     #[tokio::test]

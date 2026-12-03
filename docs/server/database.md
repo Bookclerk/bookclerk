@@ -240,6 +240,10 @@ The guest is native-behind-workerd.
   `[database].plugin` (a canonical PluginKey, or an unambiguous kind
   token such as `postgres` or `pg`). The overlay isn't persisted as
   invented structural authority.
+- The grant is built only at spawn, so the host refuses to start a
+  first-party Postgres guest whose URL it can't read yet. The command
+  fails with "the configured PostgreSQL connection could not be read";
+  make the credential readable and run it again.
 - A second install that reuses `id = "postgres"` doesn't receive the
   operator URL when `[database].plugin` names the other PluginKey.
 - On Windows the guest uses the same sibling Deny plus the inherited
@@ -278,6 +282,23 @@ discovers the bundled adapters. It opens an existing SQLite source read-only.
 If the source file or its parent directory is missing, the preview fails
 without creating either one. Counts can change as writers run.
 
+A preview that can't count the source answers HTTP 400 with an `error`
+code and a `message` that says what to change. Adapter and engine
+details stay in the daemon log:
+
+| `error` | Meaning |
+| --- | --- |
+| `invalid_adapter` | `from` or `to` doesn't name a distinct, installed database adapter. |
+| `source_missing` | The source database doesn't exist. Check its path or connection settings. |
+| `source_unreadable` | The source exists but can't be opened read-only. |
+
+The preview never changes the source or its directory. A SQLite file in
+WAL mode whose `-wal` and `-shm` files are missing can't be opened
+read-only without creating them, so the preview refuses it. Stop every
+writer, let SQLite close the database cleanly (or switch it to
+`journal_mode=TRUNCATE`), then preview again. Bookclerk's own SQLite
+library uses TRUNCATE mode.
+
 ```sh
 bookclerk config database migrate --from sqlite --to postgres --dry-run
 ```
@@ -288,10 +309,8 @@ PostgreSQL adapters advertise both capabilities. The bundled D1 adapter
 advertises neither, so keep an existing D1 library on its source.
 
 Proceed only after the source CLI creates and verifies the archive. If
-capture reports `database begin failed`, verification fails, or a later
-step fails, stop the cutover and keep all nodes on the original
-configuration, database and credential. The SQLite CLI capture failure
-is tracked in [#1591](https://github.com/Bookclerk/bookclerk/issues/1591).
+capture, verification or a later step fails, stop the cutover and keep
+all nodes on the original configuration, database and credential.
 
 In the commands below, `$source_files` and `$source_config` are the
 running installation's files directory and configuration file.
@@ -855,22 +874,36 @@ objects/ab/cdef…   # SHA-256 of uncompressed canonical JSON
   small enough for a small VPS's working set and for `maxResultRows`
   paging.
 
-**Capture** streams `ORDER BY` pages (`LIMIT`/`OFFSET`) inside one
-consistent read view (a SQLite transaction, or PostgreSQL
-`REPEATABLE READ`). Row order is the primary key, else a unique key, else
+**Capture** streams `ORDER BY` pages (`LIMIT`/`OFFSET`) through one
+consistent read view the adapter holds (a SQLite read transaction, or a
+PostgreSQL `REPEATABLE READ READ ONLY` transaction). The host never holds
+a transaction open across calls; it holds the view's handle. Row order is the primary key, else a unique key, else
 a full-row sort of declared columns. It is never physical, heap or
 `rowid` order.
 
 **Restore** verifies every referenced object (schema admission, typed
-`DbValue` cells, completeness) **before** the first `DROP`. It executes
-only admitted canonical DDL, then adapter lowering.
+`DbValue` cells, completeness) before it writes anything. It then loads
+the admitted canonical DDL, rows, indexes and identity into a fresh
+staging unit the adapter creates beside the live one, checks every
+constraint, and asks the adapter to swap it in atomically. A failure at
+any step discards the staging unit and leaves the live unit as it was.
+
+| Adapter | Staging unit | Swap |
+| --- | --- | --- |
+| SQLite | A new file in the guest's temporary directory. | SQLite's online backup copies it over `library.db` in one journaled write. |
+| PostgreSQL | A `bookclerk_restore_*` schema in the same database. | One transaction renames the live schema away, renames the staging schema into its place and drops the old one. |
+
+> [!NOTE]
+> A PostgreSQL restore needs a role with `CREATE` on the database that
+> owns the live schema. Restore fails before it changes anything when the
+> role lacks either.
 
 A recovery point captured through one supported SQL adapter restores
 through another compatible adapter. Native snapshots, PITR, Time Travel
 and D1 export don't define the portable format. First-party D1 does
-**not** advertise `consistentBackupRead` or `atomicUnitRestore`:
-sequential HTTP isn't a consistent image, and isn't a complete per-unit
-replacement.
+**not** advertise `consistentBackupRead` or `atomicUnitRestore` yet: its
+read view (a D1 export) and staging database are still to come (see the
+[SQL database contract ADR](../adr/sql-database-contract.md#backup-and-restore-through-unit-handles)).
 
 ### Inside a plugin database
 
@@ -1146,6 +1179,12 @@ library holds as works, expressions and editions:
   the rows changed since its last read. Derived data, written by
   the page index refresh and rebuilt with it; see
   [the held works' titles](../internals/discovery.md#the-held-works-titles).
+- `taste_row_marks`: held works whose taste row a write asked to refresh,
+  one row per work with the time and a fresh token of the latest marking
+  write. The write adds the mark in its own batch and the refresh removes
+  it, if it still carries the token the refresh read first, in the batch
+  that writes the row, so a mark left behind means that refresh failed;
+  the heartbeat refreshes those works. Derived data.
 - `user_title_state`: one user's finished flag, ratings and tags for a
   work, keyed `(user_id, work_id)`. Fields imported for an account reach
   every user linked to that account, and each user edits their own with

@@ -659,6 +659,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         r"CREATE TABLE IF NOT EXISTS discover_candidates (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         subject_key TEXT NOT NULL,
+        store_key TEXT NOT NULL,
         source TEXT NOT NULL,
         listing_id TEXT NOT NULL REFERENCES store_listings(id) ON DELETE CASCADE,
         seed_scope TEXT NOT NULL,
@@ -667,11 +668,11 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         seed_categories TEXT,
         starter_genre TEXT,
         fetched_at TEXT NOT NULL,
-        UNIQUE(subject_key, listing_id)
+        UNIQUE(subject_key, store_key, listing_id)
     )",
     ),
     MigrationOp::Schema(
-        r"CREATE INDEX IF NOT EXISTS idx_discover_candidates_subject ON discover_candidates(subject_key, source)",
+        r"CREATE INDEX IF NOT EXISTS idx_discover_candidates_subject ON discover_candidates(subject_key, store_key)",
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_discover_candidates_listing ON discover_candidates(listing_id)",
@@ -2029,6 +2030,24 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         body TEXT NOT NULL,
         PRIMARY KEY (work_id, seq)
     )",
+    ),
+    // Held works whose taste row a write asked to refresh, written in the
+    // batch of the write (`store::taste_rows`). A refresh of the work
+    // removes the mark in the batch that writes its row, so a refresh that
+    // failed after its write committed leaves the mark, and the heartbeat
+    // refreshes the works marked longer than a minute ago. `marked_at` is
+    // the latest marking write's time (the refresh stamp's format): a
+    // refresh only removes a mark no later than its own stamp, so a write
+    // made after the refresh started reading keeps its mark.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS taste_row_marks (
+        work_id TEXT PRIMARY KEY NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+        marked_at TEXT NOT NULL,
+        token TEXT NOT NULL
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_taste_row_marks_marked ON taste_row_marks(marked_at)",
     ),
     // Library tags: labels an Administrator sets on a top-level work for
     // everyone (`source = 'admin'`), or read from a sidecar file

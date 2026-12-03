@@ -13,6 +13,7 @@ use bookclerk_plugin_abi::{
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, StreamTrait};
 
 use super::encode::{chunk_would_overflow, CanonicalObject};
+use super::handles::UnitHandle;
 use super::repository::BackupRepository;
 use super::schema::{
     admit_canonical_statements, canonical_order_by_sql, library_canonical_schema_for_state,
@@ -91,12 +92,51 @@ pub async fn capture_plugin_unit(
                 .into(),
         ));
     }
-    let txn = bookclerk_db_exec::begin_consistent_snapshot(db)
-        .await
-        .map_err(LibraryError::from_db_err)?;
+    if let Some(handles) = &opts.handles {
+        let view = handles.open_read_view().await?;
+        let view_opts = opts_on_view(opts, &view);
+        let result = capture_plugin_on(
+            &view.conn,
+            repo,
+            &view_opts,
+            plugin_id,
+            binding,
+            backend_at_capture,
+        )
+        .await;
+        return finish_view(view, result).await;
+    }
+    let txn = begin_in_process_snapshot(db).await?;
     let result = capture_plugin_on(&txn, repo, opts, plugin_id, binding, backend_at_capture).await;
     finish_txn(txn, result.is_ok()).await?;
     result
+}
+
+/// `opts` with identity reads bound to the read view instead of the session.
+fn opts_on_view(opts: &CanonicalExportOpts, view: &UnitHandle) -> CanonicalExportOpts {
+    CanonicalExportOpts {
+        adapter: Some(view.ops.clone()),
+        handles: None,
+        ..opts.clone()
+    }
+}
+
+/// Releases a read view after capture, keeping the capture error first.
+async fn finish_view(view: UnitHandle, result: Result<BackupUnit>) -> Result<BackupUnit> {
+    let closed = view.control.close().await;
+    let unit = result?;
+    closed?;
+    Ok(unit)
+}
+
+/// Opens a consistent capture transaction on an in-process connection.
+///
+/// External adapters never get here: their options carry read-view
+/// handles, and the host does not hold a transaction across RPC calls.
+async fn begin_in_process_snapshot(db: &DatabaseConnection) -> Result<DatabaseTransaction> {
+    bookclerk_db_exec::begin_consistent_snapshot(db)
+        .await
+        .map_err(LibraryError::from_db_err)
 }
 
 /// Capture plugin schema, rows, and identity from an already-open view.
@@ -126,7 +166,8 @@ where
     .await
 }
 
-/// Open a consistent capture transaction, then export `schema` into `repo`.
+/// Export `schema` into `repo` from one adapter read view (one snapshot
+/// transaction for an in-process connection).
 #[allow(clippy::too_many_arguments)]
 async fn capture_unit(
     db: &DatabaseConnection,
@@ -146,9 +187,24 @@ async fn capture_unit(
                 .into(),
         ));
     }
-    let txn = bookclerk_db_exec::begin_consistent_snapshot(db)
-        .await
-        .map_err(LibraryError::from_db_err)?;
+    if let Some(handles) = &opts.handles {
+        let view = handles.open_read_view().await?;
+        let view_opts = opts_on_view(opts, &view);
+        let result = capture_unit_on(
+            &view.conn,
+            repo,
+            schema,
+            &view_opts,
+            kind,
+            plugin_id,
+            binding,
+            backend_at_capture,
+            expected_state,
+        )
+        .await;
+        return finish_view(view, result).await;
+    }
+    let txn = begin_in_process_snapshot(db).await?;
     let result = capture_unit_on(
         &txn,
         repo,
@@ -448,7 +504,7 @@ fn encoded_select_page_bytes(
 }
 
 /// True when an adapter error is a result-byte budget rejection.
-fn result_bytes_exceeded(err: &str) -> bool {
+pub(super) fn result_bytes_exceeded(err: &str) -> bool {
     let m = err.to_ascii_lowercase();
     m.contains("maxresultbytes") || m.contains("maxatomicresultbytes")
 }
@@ -586,7 +642,7 @@ fn catalog_type_env() -> SqlTypeEnv {
 
 /// Fetch one capture page: physically lowered SELECT on in-process postgres,
 /// otherwise canonical SeaORM transport.
-async fn capture_table_page<C>(
+pub(super) async fn capture_table_page<C>(
     conn: &C,
     sql: &str,
     env: &SqlTypeEnv,

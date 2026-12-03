@@ -31,6 +31,7 @@ import type {
   CatalogHit,
   DbBootstrap,
   DbCapabilities,
+  DbUnitHandle,
   EventResult,
   ExecuteReply,
   ExecuteStreamReply,
@@ -54,6 +55,7 @@ import type {
   QueueResult,
   SocketMessageOk,
   SourceAccount,
+  StagedUnitCommit,
 } from "./generated.js";
 import * as W from "./generated-wire.js";
 import type {
@@ -667,16 +669,40 @@ function sessionCall(method: string): AnySpec["call"] {
       );
     }
     const params = p as Record<string, unknown>;
-    const args =
-      method === "execute" || method === "executeStreamed"
-        ? [params.request as AdapterExecuteRequest]
-        : method === "importIdentity"
-          ? [params.rows as IdentityHighWater[]]
-          : method === "dropUserRelations"
-            ? [params.names as string[]]
-            : [];
+    const args = sessionArgs(method, params);
     return named(s, cx.host.bindContext(cx.ctx), "session", [cx.target, method, ...args]);
   };
+}
+
+/**
+ * Positional arguments of one `AdapterDatabaseSession` method, in the order
+ * the adapter's session method takes them.
+ *
+ * @param method - Session method name.
+ * @param params - Decoded params envelope.
+ * @returns The arguments to spread after the method name.
+ */
+function sessionArgs(method: string, params: Record<string, unknown>): unknown[] {
+  switch (method) {
+    case "execute":
+    case "executeStreamed":
+      return [params.request as AdapterExecuteRequest];
+    case "importIdentity":
+      return [params.rows as IdentityHighWater[]];
+    case "dropUserRelations":
+      return [params.names as string[]];
+    case "executeOnHandle":
+      return [String(params.handle ?? ""), params.request as AdapterExecuteRequest];
+    case "importHandleIdentity":
+      return [String(params.handle ?? ""), params.rows as IdentityHighWater[]];
+    case "exportHandleIdentity":
+    case "assertHandleConstraints":
+    case "commitStagedUnit":
+    case "closeHandle":
+      return [String(params.handle ?? "")];
+    default:
+      return [];
+  }
 }
 
 function session<P, R>(
@@ -1433,6 +1459,54 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.AdapterDatabaseSessionExecuteStreamedParamsCodec,
       W.AdapterDatabaseSessionExecuteStreamedResultsCodec,
       (value) => inlineStreamReply(value),
+    ),
+    openReadView: session(
+      "openReadView",
+      W.AdapterDatabaseSessionOpenReadViewParamsCodec,
+      W.AdapterDatabaseSessionOpenReadViewResultsCodec,
+      (value) => okValue(value as DbUnitHandle),
+    ),
+    openStagedUnit: session(
+      "openStagedUnit",
+      W.AdapterDatabaseSessionOpenStagedUnitParamsCodec,
+      W.AdapterDatabaseSessionOpenStagedUnitResultsCodec,
+      (value) => okValue(value as DbUnitHandle),
+    ),
+    executeOnHandle: session(
+      "executeOnHandle",
+      W.AdapterDatabaseSessionExecuteOnHandleParamsCodec,
+      W.AdapterDatabaseSessionExecuteOnHandleResultsCodec,
+      (value) => okValue(value as ExecuteReply),
+    ),
+    exportHandleIdentity: session(
+      "exportHandleIdentity",
+      W.AdapterDatabaseSessionExportHandleIdentityParamsCodec,
+      W.AdapterDatabaseSessionExportHandleIdentityResultsCodec,
+      (value) => okValue(asList<IdentityHighWater>(value)),
+    ),
+    importHandleIdentity: session(
+      "importHandleIdentity",
+      W.AdapterDatabaseSessionImportHandleIdentityParamsCodec,
+      W.AdapterDatabaseSessionImportHandleIdentityResultsCodec,
+      okEmpty,
+    ),
+    assertHandleConstraints: session(
+      "assertHandleConstraints",
+      W.AdapterDatabaseSessionAssertHandleConstraintsParamsCodec,
+      W.AdapterDatabaseSessionAssertHandleConstraintsResultsCodec,
+      okEmpty,
+    ),
+    commitStagedUnit: session(
+      "commitStagedUnit",
+      W.AdapterDatabaseSessionCommitStagedUnitParamsCodec,
+      W.AdapterDatabaseSessionCommitStagedUnitResultsCodec,
+      (value) => okValue(value as StagedUnitCommit),
+    ),
+    closeHandle: session(
+      "closeHandle",
+      W.AdapterDatabaseSessionCloseHandleParamsCodec,
+      W.AdapterDatabaseSessionCloseHandleResultsCodec,
+      okEmpty,
     ),
   },
 };

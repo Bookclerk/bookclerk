@@ -49,6 +49,7 @@ fn backup_req(files: &Path, state: SchemaState, reason: BackupReason) -> BackupR
         max_atomic_result_bytes: FIRST_PARTY_MAX_RESULT_BYTES,
         plugin_units: Vec::new(),
         adapter: None,
+        handles: None,
         in_process: false,
     }
 }
@@ -122,6 +123,7 @@ fn prepared_plugin(
         max_result_bytes: FIRST_PARTY_MAX_RESULT_BYTES,
         max_atomic_result_bytes: FIRST_PARTY_MAX_RESULT_BYTES,
         adapter: None,
+        handles: None,
     }
 }
 
@@ -659,6 +661,7 @@ async fn uninitialized_skips_even_with_include_plugin_databases() {
             max_atomic_result_bytes: FIRST_PARTY_MAX_RESULT_BYTES,
             plugin_units: Vec::new(),
             adapter: None,
+            handles: None,
             in_process: false,
         },
     )
@@ -2295,6 +2298,33 @@ async fn missing_host_table_aborts_backup() {
 }
 
 #[test]
+fn extract_creates_parents_for_nested_members_without_directory_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("nested.tar.gz");
+    {
+        let file = std::fs::File::create(&archive).unwrap();
+        let enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut builder = tar::Builder::new(enc);
+        for (path, body) in [
+            ("manifests/rp.json", b"{}".as_slice()),
+            ("objects/ab/cdef", b"data".as_slice()),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, path, body).unwrap();
+        }
+        builder.finish().unwrap();
+    }
+    let out = dir.path().join("out");
+    extract_backup_archive(&archive, &out).unwrap();
+    assert_eq!(std::fs::read(out.join("objects/ab/cdef")).unwrap(), b"data");
+    assert!(out.join("manifests/rp.json").is_file());
+}
+
+#[test]
 fn extract_rejects_parent_dir() {
     let dir = tempfile::tempdir().unwrap();
     let archive = dir.path().join("escape.tar.gz");
@@ -2784,4 +2814,355 @@ fn d1_does_not_advertise_backup_capabilities() {
     let pg = bookclerk_plugin_abi::DbCapabilities::advertised_postgres();
     assert!(pg.supports_consistent_backup_read());
     assert!(pg.supports_atomic_unit_restore());
+}
+
+/// Unit handles over in-process SQLite connections, recording each
+/// commit and release, so capture and restore take their handle paths.
+struct FakeHandles {
+    /// Connection a read view reads.
+    view: DatabaseConnection,
+    /// Connection a staged unit writes.
+    staged: DatabaseConnection,
+    /// Whether a staged unit keeps the live identity.
+    replaces_in_place: bool,
+    /// `commit` / `close` calls in order.
+    log: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+}
+
+/// Backup primitives and commit/release for one fake handle.
+struct FakeUnit {
+    conn: DatabaseConnection,
+    log: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+}
+
+fn fake_err(err: LibraryError) -> bookclerk_plugin_abi::PluginError {
+    bookclerk_plugin_abi::PluginError::internal(err.to_string())
+}
+
+#[async_trait::async_trait]
+impl bookclerk_plugin_abi::AdapterBackupOps for FakeUnit {
+    async fn export_identity(
+        &self,
+    ) -> bookclerk_plugin_abi::Result<Vec<bookclerk_plugin_abi::DbIdentityHighWater>> {
+        super::util::backup_export_identity(&self.conn, None)
+            .await
+            .map_err(fake_err)
+    }
+
+    async fn import_identity(
+        &self,
+        rows: &[bookclerk_plugin_abi::DbIdentityHighWater],
+    ) -> bookclerk_plugin_abi::Result<()> {
+        super::util::backup_import_identity(&self.conn, None, rows)
+            .await
+            .map_err(fake_err)
+    }
+
+    async fn list_user_relations(&self) -> bookclerk_plugin_abi::Result<Vec<String>> {
+        super::util::backup_list_user_relations(&self.conn, None)
+            .await
+            .map_err(fake_err)
+    }
+
+    async fn prepare_unit_restore(&self) -> bookclerk_plugin_abi::Result<()> {
+        Ok(())
+    }
+
+    async fn drop_user_relations(&self, names: &[String]) -> bookclerk_plugin_abi::Result<()> {
+        super::util::backup_drop_user_relations(&self.conn, None, names)
+            .await
+            .map_err(fake_err)
+    }
+
+    async fn assert_restore_constraints(&self) -> bookclerk_plugin_abi::Result<()> {
+        super::util::backup_assert_restore_constraints(&self.conn, None)
+            .await
+            .map_err(fake_err)
+    }
+}
+
+#[async_trait::async_trait]
+impl super::handles::UnitHandleControl for FakeUnit {
+    async fn commit(&self) -> Result<bookclerk_plugin_abi::StagedUnitCommit> {
+        self.log.lock().unwrap().push("commit");
+        Ok(bookclerk_plugin_abi::StagedUnitCommit::default())
+    }
+
+    async fn close(&self) -> Result<()> {
+        self.log.lock().unwrap().push("close");
+        Ok(())
+    }
+}
+
+impl FakeHandles {
+    fn handle(
+        &self,
+        conn: &DatabaseConnection,
+        replaces_in_place: bool,
+    ) -> super::handles::UnitHandle {
+        let unit = std::sync::Arc::new(FakeUnit {
+            conn: conn.clone(),
+            log: self.log.clone(),
+        });
+        super::handles::UnitHandle {
+            conn: conn.clone(),
+            ops: unit.clone(),
+            control: unit,
+            replaces_in_place,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl super::handles::AdapterUnitHandles for FakeHandles {
+    async fn open_read_view(&self) -> Result<super::handles::UnitHandle> {
+        Ok(self.handle(&self.view, false))
+    }
+
+    async fn open_staged_unit(&self) -> Result<super::handles::UnitHandle> {
+        Ok(self.handle(&self.staged, self.replaces_in_place))
+    }
+}
+
+/// A plugin unit with a `notes` table, captured through a fake read view.
+async fn capture_notes_through_a_view(
+    repo: &BackupRepository,
+    log: &std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+) -> BackupUnit {
+    let src = bookclerk_plugin_database_sqlite::open_memory_unmigrated()
+        .await
+        .unwrap();
+    apply_bootstrap(&src).await;
+    apply_admitted_sql(
+        &src,
+        &["CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)"],
+        CanonicalRestoreKind::PluginBinding,
+    )
+    .await
+    .unwrap();
+    src.execute_raw(Statement::from_string(
+        DbBackend::Sqlite,
+        "INSERT INTO notes (id, body) VALUES (1, 'keep')",
+    ))
+    .await
+    .unwrap();
+    let opts = CanonicalExportOpts {
+        handles: Some(std::sync::Arc::new(FakeHandles {
+            view: src.clone(),
+            staged: src.clone(),
+            replaces_in_place: true,
+            log: log.clone(),
+        })),
+        ..CanonicalExportOpts::default()
+    };
+    assert!(format!("{opts:?}").contains("handles"));
+    let unit = capture::capture_plugin_unit(&src, repo, &opts, "demo", "notes", "sqlite")
+        .await
+        .unwrap();
+    assert_eq!(*log.lock().unwrap(), ["close"], "the read view is released");
+    log.lock().unwrap().clear();
+    unit
+}
+
+#[tokio::test]
+async fn staged_restore_loads_a_fresh_unit_then_commits() {
+    let files = tempfile::tempdir().unwrap();
+    let repo = BackupRepository::open(files.path()).unwrap();
+    let log = std::sync::Arc::default();
+    let unit = capture_notes_through_a_view(&repo, &log).await;
+
+    let live = bookclerk_plugin_database_sqlite::open_memory_unmigrated()
+        .await
+        .unwrap();
+    let staged = bookclerk_plugin_database_sqlite::open_memory_unmigrated()
+        .await
+        .unwrap();
+    let opts = CanonicalRestoreOpts {
+        handles: Some(std::sync::Arc::new(FakeHandles {
+            view: live.clone(),
+            staged: staged.clone(),
+            replaces_in_place: true,
+            log: log.clone(),
+        })),
+        ..restore_ok()
+    };
+    assert!(format!("{opts:?}").contains("handles"));
+    restore_backup_unit(
+        &live,
+        &repo,
+        &unit,
+        CanonicalRestoreKind::PluginBinding,
+        &opts,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(*log.lock().unwrap(), ["commit"]);
+    assert_eq!(
+        count(
+            &staged,
+            "SELECT COUNT(*) AS count FROM notes WHERE body = 'keep'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &live,
+            "SELECT COUNT(*) AS count FROM sqlite_master WHERE name = 'notes'"
+        )
+        .await,
+        0,
+        "the live unit is only changed by the adapter's swap"
+    );
+}
+
+#[tokio::test]
+async fn staged_restore_discards_the_unit_on_failure_or_a_new_identity() {
+    let files = tempfile::tempdir().unwrap();
+    let repo = BackupRepository::open(files.path()).unwrap();
+    let log = std::sync::Arc::default();
+    let unit = capture_notes_through_a_view(&repo, &log).await;
+    let live = bookclerk_plugin_database_sqlite::open_memory_unmigrated()
+        .await
+        .unwrap();
+
+    // An adapter that would restore into a new unit is refused for now.
+    let opts = CanonicalRestoreOpts {
+        handles: Some(std::sync::Arc::new(FakeHandles {
+            view: live.clone(),
+            staged: live.clone(),
+            replaces_in_place: false,
+            log: log.clone(),
+        })),
+        ..restore_ok()
+    };
+    let err = restore_backup_unit(
+        &live,
+        &repo,
+        &unit,
+        CanonicalRestoreKind::PluginBinding,
+        &opts,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("rebind"), "{err}");
+    assert_eq!(*log.lock().unwrap(), ["close"]);
+    log.lock().unwrap().clear();
+
+    // A staging unit that is not empty fails to load and is discarded.
+    let dirty = bookclerk_plugin_database_sqlite::open_memory_unmigrated()
+        .await
+        .unwrap();
+    dirty
+        .execute_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "CREATE TABLE notes (id INTEGER PRIMARY KEY)",
+        ))
+        .await
+        .unwrap();
+    let opts = CanonicalRestoreOpts {
+        handles: Some(std::sync::Arc::new(FakeHandles {
+            view: live.clone(),
+            staged: dirty,
+            replaces_in_place: true,
+            log: log.clone(),
+        })),
+        ..restore_ok()
+    };
+    restore_backup_unit(
+        &live,
+        &repo,
+        &unit,
+        CanonicalRestoreKind::PluginBinding,
+        &opts,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(*log.lock().unwrap(), ["close"]);
+}
+
+#[test]
+fn backup_options_debug_names_their_handles() {
+    let files = tempfile::tempdir().unwrap();
+    for text in [
+        format!("{:?}", SchemaBackupOpts::default()),
+        format!(
+            "{:?}",
+            backup_req(
+                files.path(),
+                SchemaState::Uninitialized,
+                BackupReason::Manual
+            )
+        ),
+    ] {
+        assert!(text.contains("handles"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn staged_library_restore_pages_the_live_registry() {
+    let files = tempfile::tempdir().unwrap();
+    let live = bookclerk_plugin_database_sqlite::open_memory_unmigrated()
+        .await
+        .unwrap();
+    apply_host_schema(&live).await.unwrap();
+    let store = LibraryStore::from_connection(live.clone());
+    for binding in ["a", "b", "c", "d", "e"] {
+        store
+            .record_plugin_database(
+                "demoplug",
+                binding,
+                "platform:bookclerk/bookclerk-plugin-database-sqlite",
+                "sqlite",
+                &format!("/tmp/{binding}.db"),
+            )
+            .await
+            .unwrap();
+    }
+    let state = current_schema_state(&live).await.unwrap();
+    let outcome = backup_library(
+        &live,
+        &backup_req(files.path(), state, BackupReason::Manual),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let staged = bookclerk_plugin_database_sqlite::open_memory_unmigrated()
+        .await
+        .unwrap();
+    let log: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>> = std::sync::Arc::default();
+    // Two rows a read: the five live placements take three pages.
+    let opts = CanonicalRestoreOpts {
+        max_result_rows: 2,
+        handles: Some(std::sync::Arc::new(FakeHandles {
+            view: live.clone(),
+            staged: staged.clone(),
+            replaces_in_place: true,
+            log: log.clone(),
+        })),
+        ..restore_ok()
+    };
+    restore_backup(&live, files.path(), &outcome.manifest.id, &opts)
+        .await
+        .unwrap();
+    assert_eq!(*log.lock().unwrap(), ["commit"]);
+    let rows = LibraryStore::from_connection(staged)
+        .list_plugin_databases(None)
+        .await
+        .unwrap();
+    let mut refs: Vec<_> = rows.iter().map(|row| row.unit_ref.as_str()).collect();
+    refs.sort_unstable();
+    assert_eq!(
+        refs,
+        [
+            "/tmp/a.db",
+            "/tmp/b.db",
+            "/tmp/c.db",
+            "/tmp/d.db",
+            "/tmp/e.db"
+        ]
+    );
 }

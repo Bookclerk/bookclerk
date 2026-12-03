@@ -694,6 +694,16 @@ function acrossRpc(author) {
           ),
         }
       : arg;
+  // Like workerd below enhanced error serialization: a thrown error arrives
+  // as a plain `Error` with only its message, so typed failures must travel
+  // through `bookclerkSettle` as values.
+  const hop = async (value, obj, args) => {
+    try {
+      return await value.apply(obj, args);
+    } catch (err) {
+      throw new Error(err instanceof Error ? err.message : String(err));
+    }
+  };
   return new Proxy(author, {
     get(obj, prop) {
       const value = Reflect.get(obj, prop, obj);
@@ -704,7 +714,11 @@ function acrossRpc(author) {
       ) {
         return value;
       }
-      return (...args) => value.apply(obj, args.map(crossing));
+      if (prop === "bookclerkSettle") {
+        return (method, list) =>
+          hop(value, obj, [method, Array.isArray(list) ? list.map(crossing) : list]);
+      }
+      return (...args) => hop(value, obj, args.map(crossing));
     },
   });
 }
@@ -873,16 +887,16 @@ const granted = {
 const Adapter = wrapPluginFromBinding();
 const env = {
   PLUGIN: acrossRpc(new Plugin({}, {})),
-  PLUGIN_STOREFRONT: new Storefront({}, {}),
-  PLUGIN_STORAGE: new Storage({}, {}),
-  PLUGIN_DATABASE_ADAPTER: new DatabaseAdapter({}, {}),
-  PLUGIN_CLI: new Cli({}, {}),
-  PLUGIN_METADATA: new Metadata({}, {}),
-  PLUGIN_MEDIA_DOWNLOAD: new MediaDownload({}, {}),
-  PLUGIN_METADATA_FILES: new MetadataFiles({}, {}),
-  PLUGIN_NOTIFIER: new Notifier({}, {}),
-  PLUGIN_AI: new Ai({}, {}),
-  PLUGIN_PROVISIONING: new Provisioning({}, {}),
+  PLUGIN_STOREFRONT: acrossRpc(new Storefront({}, {})),
+  PLUGIN_STORAGE: acrossRpc(new Storage({}, {})),
+  PLUGIN_DATABASE_ADAPTER: acrossRpc(new DatabaseAdapter({}, {})),
+  PLUGIN_CLI: acrossRpc(new Cli({}, {})),
+  PLUGIN_METADATA: acrossRpc(new Metadata({}, {})),
+  PLUGIN_MEDIA_DOWNLOAD: acrossRpc(new MediaDownload({}, {})),
+  PLUGIN_METADATA_FILES: acrossRpc(new MetadataFiles({}, {})),
+  PLUGIN_NOTIFIER: acrossRpc(new Notifier({}, {})),
+  PLUGIN_AI: acrossRpc(new Ai({}, {})),
+  PLUGIN_PROVISIONING: acrossRpc(new Provisioning({}, {})),
   GRANTED: granted,
   BRIDGE_TOKEN: "t",
 };
@@ -2334,6 +2348,9 @@ const jobParams = (commandType) => ({
   const limited = await send("slow down");
   assert.equal(limited.kind, "err");
   assert.equal(limited.value.code, "rate_limited");
+  // Across an RPC hop that drops an error's own properties, the settled
+  // failure still carries its details.
+  assert.deepEqual(JSON.parse(limited.value.details), { retryAfterMs: 5000 });
 
   // The notify grant token becomes `env.NOTIFY`; the author never sees it.
   // (The shared context's `NOTIFY` queue producer is dropped: a manifest

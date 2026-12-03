@@ -53,6 +53,10 @@ fn fuzz_corpus_sql_parse_does_not_panic() {
 /// matches `HAND_WRITTEN` in `fuzz/fuzz_targets/abi_decode.rs`.
 const ABI_DECODE_HAND_WRITTEN: u8 = 6;
 
+/// Hand-written decoders `abi_decode` appends after the generated table;
+/// matches `TRAILING` in `fuzz/fuzz_targets/abi_decode.rs`.
+const ABI_DECODE_TRAILING: u8 = 2;
+
 /// Mirrors `fuzz/fuzz_targets/abi_decode.rs`: the first byte selects the
 /// decoder, the rest is the message.
 #[test]
@@ -63,7 +67,8 @@ fn fuzz_corpus_abi_decode_does_not_panic() {
         let Some((&selector, bytes)) = data.split_first() else {
             continue;
         };
-        match selector % (HAND_WRITTEN + bookclerk_plugin_abi::READ_ANY_COUNT) {
+        let total = HAND_WRITTEN + bookclerk_plugin_abi::READ_ANY_COUNT;
+        match selector % (total + ABI_DECODE_TRAILING) {
             0 => {
                 let _ = bookclerk_plugin_abi::decode_execute_request_bytes(bytes);
             }
@@ -96,10 +101,93 @@ fn fuzz_corpus_abi_decode_does_not_panic() {
                     }
                 }
             }
+            trailing if trailing == total => {
+                if let Ok(handle) = bookclerk_plugin_abi::decode_unit_handle_reply_bytes(bytes) {
+                    assert!(!handle.id.is_empty(), "{}: empty handle id", path.display());
+                }
+            }
+            trailing if trailing > total => {
+                let _ = bookclerk_plugin_abi::decode_staged_commit_reply_bytes(bytes);
+            }
             generated => {
                 let _ = bookclerk_plugin_abi::read_any_message(generated - HAND_WRITTEN, bytes);
             }
         }
+    }
+}
+
+/// Seeds for the unit-handle replies `abi_decode` appends after the
+/// generated table, and the decode invariants they pin.
+#[test]
+fn unit_handle_reply_seeds_are_current() {
+    use bookclerk_plugin_abi::{
+        decode_staged_commit_reply_bytes, decode_unit_handle_reply_bytes,
+        encoded_staged_commit_reply_bytes, encoded_unit_handle_reply_bytes, DbUnitHandle,
+        PluginError, PluginErrorCode, StagedUnitCommit,
+    };
+    let handle = DbUnitHandle {
+        id: "3f0c5e1a-handle".into(),
+        replaces_in_place: true,
+    };
+    let handle_ok = encoded_unit_handle_reply_bytes(Ok(handle.clone())).expect("encode");
+    let handle_empty =
+        encoded_unit_handle_reply_bytes(Ok(DbUnitHandle::default())).expect("encode");
+    let handle_err = encoded_unit_handle_reply_bytes(Err(PluginError::unsupported("no read view")))
+        .expect("encode");
+    let commit = StagedUnitCommit {
+        unit_ref: "library.db".into(),
+    };
+    let commit_ok = encoded_staged_commit_reply_bytes(Ok(commit.clone())).expect("encode");
+    let commit_err =
+        encoded_staged_commit_reply_bytes(Err(PluginError::unavailable("swap failed")))
+            .expect("encode");
+
+    assert_eq!(
+        decode_unit_handle_reply_bytes(&handle_ok).expect("ok"),
+        handle
+    );
+    assert!(
+        decode_unit_handle_reply_bytes(&handle_empty).is_err(),
+        "an empty handle id is refused"
+    );
+    assert_eq!(
+        decode_unit_handle_reply_bytes(&handle_err)
+            .expect_err("err member")
+            .code,
+        PluginErrorCode::Unsupported
+    );
+    assert_eq!(
+        decode_staged_commit_reply_bytes(&commit_ok).expect("ok"),
+        commit
+    );
+    assert_eq!(
+        decode_staged_commit_reply_bytes(&commit_err)
+            .expect_err("err member")
+            .code,
+        PluginErrorCode::Unavailable
+    );
+
+    let total = ABI_DECODE_HAND_WRITTEN + bookclerk_plugin_abi::READ_ANY_COUNT;
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/abi_decode");
+    for (name, selector, bytes) in [
+        ("unit_handle_reply_ok.bin", total, &handle_ok),
+        ("unit_handle_reply_empty_id.bin", total, &handle_empty),
+        ("unit_handle_reply_err.bin", total, &handle_err),
+        ("staged_commit_reply_ok.bin", total + 1, &commit_ok),
+        ("staged_commit_reply_err.bin", total + 1, &commit_err),
+    ] {
+        let path = corpus.join(name);
+        let mut seed = vec![selector];
+        seed.extend_from_slice(bytes);
+        if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+            std::fs::write(&path, &seed).expect("write seed");
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("read seed"),
+            seed,
+            "{} is stale; rerun with UPDATE_FUZZ_SEEDS=1",
+            path.display()
+        );
     }
 }
 

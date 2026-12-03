@@ -1,6 +1,6 @@
 {
   "generator": "tools/abi-layout",
-  "capnpVersion": "Cap'n Proto version 1.1.0",
+  "capnpVersion": "Cap'n Proto version 1.0.1",
   "files": [
     "plugin.capnp",
     "plugin_host.capnp"
@@ -38,6 +38,45 @@
           "discriminantValue": null,
           "type": {
             "kind": "bool"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "AdapterDatabaseSession.assertHandleConstraints$Params": {
+      "name": "AdapterDatabaseSession.assertHandleConstraints$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "handle",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "AdapterDatabaseSession.assertHandleConstraints$Results": {
+      "name": "AdapterDatabaseSession.assertHandleConstraints$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "EmptyReply"
           },
           "offset": 0
         }
@@ -159,6 +198,84 @@
         }
       ]
     },
+    "AdapterDatabaseSession.closeHandle$Params": {
+      "name": "AdapterDatabaseSession.closeHandle$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "handle",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "AdapterDatabaseSession.closeHandle$Results": {
+      "name": "AdapterDatabaseSession.closeHandle$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "EmptyReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "AdapterDatabaseSession.commitStagedUnit$Params": {
+      "name": "AdapterDatabaseSession.commitStagedUnit$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "handle",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "AdapterDatabaseSession.commitStagedUnit$Results": {
+      "name": "AdapterDatabaseSession.commitStagedUnit$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "StagedUnitCommitReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "AdapterDatabaseSession.dropUserRelations$Params": {
       "name": "AdapterDatabaseSession.dropUserRelations$Params",
       "file": "plugin.capnp",
@@ -241,6 +358,55 @@
         }
       ]
     },
+    "AdapterDatabaseSession.executeOnHandle$Params": {
+      "name": "AdapterDatabaseSession.executeOnHandle$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "handle",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "request",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "AdapterExecuteRequest"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "AdapterDatabaseSession.executeOnHandle$Results": {
+      "name": "AdapterDatabaseSession.executeOnHandle$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ExecuteResultReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "AdapterDatabaseSession.executeStreamed$Params": {
       "name": "AdapterDatabaseSession.executeStreamed$Params",
       "file": "plugin.capnp",
@@ -281,6 +447,45 @@
         }
       ]
     },
+    "AdapterDatabaseSession.exportHandleIdentity$Params": {
+      "name": "AdapterDatabaseSession.exportHandleIdentity$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "handle",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "AdapterDatabaseSession.exportHandleIdentity$Results": {
+      "name": "AdapterDatabaseSession.exportHandleIdentity$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "IdentityExportReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "AdapterDatabaseSession.exportIdentity$Params": {
       "name": "AdapterDatabaseSession.exportIdentity$Params",
       "file": "plugin.capnp",
@@ -305,6 +510,58 @@
           "type": {
             "kind": "struct",
             "name": "IdentityExportReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "AdapterDatabaseSession.importHandleIdentity$Params": {
+      "name": "AdapterDatabaseSession.importHandleIdentity$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "handle",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "rows",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "IdentityHighWater"
+            }
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "AdapterDatabaseSession.importHandleIdentity$Results": {
+      "name": "AdapterDatabaseSession.importHandleIdentity$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "EmptyReply"
           },
           "offset": 0
         }
@@ -377,6 +634,64 @@
           "type": {
             "kind": "struct",
             "name": "UserRelationsReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "AdapterDatabaseSession.openReadView$Params": {
+      "name": "AdapterDatabaseSession.openReadView$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 0,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": []
+    },
+    "AdapterDatabaseSession.openReadView$Results": {
+      "name": "AdapterDatabaseSession.openReadView$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "DbUnitHandleReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "AdapterDatabaseSession.openStagedUnit$Params": {
+      "name": "AdapterDatabaseSession.openStagedUnit$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 0,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": []
+    },
+    "AdapterDatabaseSession.openStagedUnit$Results": {
+      "name": "AdapterDatabaseSession.openStagedUnit$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "DbUnitHandleReply"
           },
           "offset": 0
         }
@@ -4329,6 +4644,64 @@
           "discriminantValue": null,
           "type": {
             "kind": "text"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "DbUnitHandle": {
+      "name": "DbUnitHandle",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "id",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "replacesInPlace",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "DbUnitHandleReply": {
+      "name": "DbUnitHandleReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "DbUnitHandle"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
           },
           "offset": 0
         }
@@ -18044,6 +18417,55 @@
         }
       ]
     },
+    "StagedUnitCommit": {
+      "name": "StagedUnitCommit",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "unitRef",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "StagedUnitCommitReply": {
+      "name": "StagedUnitCommitReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "StagedUnitCommit"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "StatementResult": {
       "name": "StatementResult",
       "file": "plugin.capnp",
@@ -19395,6 +19817,54 @@
           "ordinal": 10,
           "params": "AdapterDatabaseSession.executeStreamed$Params",
           "results": "AdapterDatabaseSession.executeStreamed$Results"
+        },
+        {
+          "name": "openReadView",
+          "ordinal": 11,
+          "params": "AdapterDatabaseSession.openReadView$Params",
+          "results": "AdapterDatabaseSession.openReadView$Results"
+        },
+        {
+          "name": "openStagedUnit",
+          "ordinal": 12,
+          "params": "AdapterDatabaseSession.openStagedUnit$Params",
+          "results": "AdapterDatabaseSession.openStagedUnit$Results"
+        },
+        {
+          "name": "executeOnHandle",
+          "ordinal": 13,
+          "params": "AdapterDatabaseSession.executeOnHandle$Params",
+          "results": "AdapterDatabaseSession.executeOnHandle$Results"
+        },
+        {
+          "name": "exportHandleIdentity",
+          "ordinal": 14,
+          "params": "AdapterDatabaseSession.exportHandleIdentity$Params",
+          "results": "AdapterDatabaseSession.exportHandleIdentity$Results"
+        },
+        {
+          "name": "importHandleIdentity",
+          "ordinal": 15,
+          "params": "AdapterDatabaseSession.importHandleIdentity$Params",
+          "results": "AdapterDatabaseSession.importHandleIdentity$Results"
+        },
+        {
+          "name": "assertHandleConstraints",
+          "ordinal": 16,
+          "params": "AdapterDatabaseSession.assertHandleConstraints$Params",
+          "results": "AdapterDatabaseSession.assertHandleConstraints$Results"
+        },
+        {
+          "name": "commitStagedUnit",
+          "ordinal": 17,
+          "params": "AdapterDatabaseSession.commitStagedUnit$Params",
+          "results": "AdapterDatabaseSession.commitStagedUnit$Results"
+        },
+        {
+          "name": "closeHandle",
+          "ordinal": 18,
+          "params": "AdapterDatabaseSession.closeHandle$Params",
+          "results": "AdapterDatabaseSession.closeHandle$Results"
         }
       ]
     },

@@ -420,6 +420,31 @@ pub struct DbIdentityHighWater {
     pub last: i64,
 }
 
+/// Adapter-held consistent read view or staged restore unit.
+///
+/// Opened by `AdapterDatabaseSession.openReadView` / `openStagedUnit`; the
+/// host passes [`Self::id`] back on every handle call of the same session.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbUnitHandle {
+    /// Opaque adapter-chosen id, valid only on the session that opened it.
+    pub id: String,
+    /// Staged units only: `true` when committing replaces the live unit under
+    /// its existing identity, `false` when the commit answers a new unit
+    /// reference the host must rebind to. Always `false` for read views.
+    pub replaces_in_place: bool,
+}
+
+/// Where a committed staged unit now lives.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedUnitCommit {
+    /// Empty when the staged unit replaced the live unit in place; otherwise
+    /// the adapter-native identity of the new unit. The old unit is left
+    /// untouched for the host to drop after it rebinds.
+    pub unit_ref: String,
+}
+
 /// Result of one statement in [`ExecuteReply`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]

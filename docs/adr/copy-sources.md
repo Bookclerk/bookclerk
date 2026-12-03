@@ -111,17 +111,30 @@ the fuzzed frame checks (`copy_granted_problem`, `copy_offer_problem`, the
   to the library's upload endpoint, where the receiving node keeps them
   aside, and the commit runs the library's own acquire on them, answering
   `taking` until it ends. A library that predates offers answers
-  `unsupported` and the branch uploads instead.
+  `unsupported`, and the branch's title fails until the library is
+  updated.
 - Format requests between a branch and its library come down to the
   source: the branch offers the best one it has, its packaged primary
-  copy when it is an M4B remuxed from the store's audio, else the store's audio as
-  delivered (tags fixed up) with the packaged copy's companion files, and
+  copy when it is an M4B remuxed from the store's audio (and, when the
+  primary does not fix up tags, no destination keeps a CUE sheet or flat
+  chapter list, which the library rebuilds from the audio's chapters),
+  else the store's audio as delivered (tags fixed up) with the packaged
+  copy's companion files, and
   the library's acquire makes every destination's format and copy from
   it. That acquire never encodes audio again when it is already the
   copy's encoding at or under the copy's bitrate, which also keeps files
   dropped in an upload folder as they are.
-- `upload.grant` and its key checks are removed in a later change; until
-  then a branch still writes every destination's copy into its outbox, so
-  it can fall back.
+- A branch delivers every title it acquires as a copy offer: no title
+  falls back to an upload. A cover, PDF or catalog record only a
+  secondary destination keeps is offered too, and the library's acquire
+  stores it for every destination that keeps it; clips and a nested
+  chapter tree are never offered, so a library destination that keeps
+  them gets them only from the library's own acquire. A library that
+  predates offers fails the branch's titles until it is updated: no
+  release shipped with uploads alone, so the window of one release that
+  kept them is not needed.
+- `upload.grant` still carries a branch's catalog files and a job's
+  closing commit; it and its key checks are removed when those move to
+  offers.
 - Uploaded multi-part books carry no recorded order beyond key order until
   uploads are replaced.

@@ -567,6 +567,45 @@ fn listing_needs_refresh(
         || stale
 }
 
+/// The holder a snapshot is read for: the holding's, or for a catalog
+/// listing a holder no row names (which finds no stored holding, and a
+/// catalog plan ignores it anyway).
+fn holder_of(holding: Option<&resolve::HoldingDraft>) -> resolve::Holder {
+    holding.map_or_else(
+        || resolve::Holder::Account(String::new()),
+        |h| h.holder.clone(),
+    )
+}
+
+/// One planned attempt at linking a listing
+/// ([`LibraryStore::plan_link_step`]).
+struct LinkStep {
+    /// The snapshot the plan was made from.
+    snapshot: resolve::Snapshot,
+    /// The plan.
+    plan: resolve::Plan,
+    /// The link batch, or `None` when the plan writes nothing.
+    params: Option<ListingLinkParams>,
+    /// Whether the write announces no library event, so the caller
+    /// refreshes the listing's taste row itself.
+    unannounced: bool,
+    /// The credit batches that follow a link that took.
+    credits: Vec<CreditBatchParams>,
+}
+
+/// A page's catalog listing planned from the page's rows, whose writes
+/// wait for [`LibraryStore::write_page_links`].
+pub(super) struct PageLink {
+    /// The listing.
+    listing: resolve::Listing,
+    /// The plan.
+    pub(super) plan: resolve::Plan,
+    /// The link batch, or `None` when the plan writes nothing.
+    params: Option<ListingLinkParams>,
+    /// The credit batches that follow a link that took.
+    credits: Vec<CreditBatchParams>,
+}
+
 /// The batch parameters for `plan`.
 fn link_params(
     listing: &resolve::Listing,
@@ -698,6 +737,7 @@ fn link_params(
             .iter()
             .map(|e| link_event(listing, e, &holding_id))
             .collect(),
+        taste_mark: None,
     }
 }
 
@@ -1516,108 +1556,305 @@ impl LibraryStore {
         holding: Option<&resolve::HoldingDraft>,
         mut page: Option<&mut ListingPage>,
     ) -> Result<Option<resolve::Plan>> {
-        // A catalog listing has no holder; a holder no row names finds no
-        // stored holding, which a catalog plan ignores anyway.
-        let holder = holding.map_or_else(
-            || resolve::Holder::Account(String::new()),
-            |h| h.holder.clone(),
-        );
-        let plan_for = |snapshot: &resolve::Snapshot, ids: &mut UuidIds| match holding {
-            Some(holding) => resolve::resolve(listing, holding, snapshot, ids),
-            None => resolve::resolve_catalog(listing, snapshot, ids),
-        };
         for attempt in 0..LINK_ATTEMPTS {
             // The page's rows serve the first attempt only: a write that
             // answered `retry` saw rows the page did not.
-            let ahead = page
-                .as_deref()
-                .filter(|page| attempt == 0 && page.keys_unwritten(listing));
-            let paged = match ahead {
-                Some(page) => {
-                    let reads = SnapshotReader {
-                        store: self,
-                        pool: Some(page.pool()),
-                    };
-                    let read = self.listing_snapshot_from(reads, listing, &holder).await?;
-                    // Rows another writer removed since the page was read
-                    // can leave its snapshot open; the listing then reads
-                    // its own.
-                    (page.rows_unwritten(&read.0) && read.0.is_closed().is_none()).then_some(read)
-                }
+            let paged = match page.as_deref().filter(|_| attempt == 0) {
+                Some(page) => self.page_snapshot(listing, page).await?,
                 None => None,
             };
             let from_page = paged.is_some();
-            let (snapshot, stored_row) = match paged {
+            let read = match paged {
                 Some(read) => read,
-                None => self.listing_snapshot_and_row(listing, &holder).await?,
-            };
-            if let Some(missing) = snapshot.is_closed() {
-                return Err(LibraryError::Other(anyhow::anyhow!(
-                    "library rows for listing {} reference a missing {missing}",
-                    listing.key.product_id
-                )));
-            }
-            let mut plan = plan_for(&snapshot, &mut UuidIds::default());
-            if let Some(edition) = &plan.new_edition {
-                let known = page
-                    .as_deref()
-                    .filter(|_| from_page)
-                    .and_then(|page| page.derived_edition_stored(&edition.id));
-                let taken = match known {
-                    Some(taken) => taken,
-                    None => self.edition_exists(&edition.id).await?,
-                };
-                if taken {
-                    plan = plan_for(
-                        &snapshot,
-                        &mut UuidIds {
-                            random_editions: true,
-                        },
-                    );
+                None => {
+                    let holder = holder_of(holding);
+                    self.listing_snapshot_and_row(listing, &holder).await?
                 }
-            }
-            let refresh = stored_row
-                .as_ref()
-                .is_some_and(|row| listing_needs_refresh(row, listing, Utc::now()));
-            // A taste reads a held listing's categories and its edition's
-            // identifiers, and a write that only corrects or attaches them
-            // announces no library event.
-            let recategorised = stored_row.as_ref().is_some_and(|row| {
-                listing
-                    .categories
-                    .as_ref()
-                    .is_some_and(|c| row.categories.as_ref() != Some(c))
-            });
+            };
+            let known = page.as_deref().filter(|_| from_page);
+            let step = self.plan_link_step(listing, holding, read, known).await?;
             let mut wrote = false;
-            if !plan.is_noop() || !plan.conflicts.is_empty() || refresh {
-                let params = link_params(listing, &plan, &snapshot);
+            if let Some(params) = step.params.clone() {
                 if self.run_link_listing(params).await? != atomic_status::OK {
                     continue;
                 }
                 wrote = true;
             }
-            // A plan that announces an event has its rows refreshed by the
-            // event's consumer, and a page refreshes its listings' rows
-            // together once it is resolved.
-            let unannounced = plan.events.is_empty() && (recategorised || !plan.is_noop());
-            if wrote && unannounced && page.is_none() {
-                self.refresh_taste_rows_of_listings(std::slice::from_ref(&plan.listing.id))
+            if wrote && step.unannounced && page.is_none() {
+                self.refresh_taste_rows_of_listings(std::slice::from_ref(&step.plan.listing.id))
                     .await?;
             }
-            let credits = announce_credits(credit_batches(&plan), listing, &plan);
             // Recorded before the credits are written: a credit write that
             // fails part-way has still changed rows.
-            if wrote || !credits.is_empty() {
+            if wrote || !step.credits.is_empty() {
                 if let Some(page) = page.as_deref_mut() {
-                    page.note_written(listing, &snapshot, &plan);
+                    page.note_written(listing, &step.snapshot, &step.plan);
                 }
             }
-            for batch in credits {
+            for batch in step.credits {
                 self.run_write_credits(batch).await?;
             }
-            return Ok(Some(plan));
+            return Ok(Some(step.plan));
         }
         Ok(None)
+    }
+
+    /// The snapshot of `listing` read from `page`'s rows, with its stored
+    /// listing row, or `None` when the page cannot stand for a read of its
+    /// own: something the page wrote bears on the listing, or rows another
+    /// writer removed since the page was read leave the snapshot open.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError`] when a read the page does not cover fails.
+    async fn page_snapshot(
+        &self,
+        listing: &resolve::Listing,
+        page: &ListingPage,
+    ) -> Result<Option<(resolve::Snapshot, Option<store_listings::Model>)>> {
+        if !page.keys_unwritten(listing) {
+            return Ok(None);
+        }
+        let reads = SnapshotReader {
+            store: self,
+            pool: Some(page.pool()),
+        };
+        let holder = holder_of(None);
+        let read = self.listing_snapshot_from(reads, listing, &holder).await?;
+        Ok((page.rows_unwritten(&read.0) && read.0.is_closed().is_none()).then_some(read))
+    }
+
+    /// Plans one attempt at linking `listing` from the snapshot `read`
+    /// (with its stored listing row): the plan, the link batch it needs
+    /// and the credit batches that follow it.
+    ///
+    /// # Arguments
+    ///
+    /// * `holding` - The holding to record, or `None` for a catalog
+    ///   listing.
+    /// * `read` - The snapshot and the stored listing row.
+    /// * `page` - The page the snapshot was read from, which also knows
+    ///   whether a derived edition id is taken; `None` for a snapshot read
+    ///   on its own.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Other`] when the snapshot references a
+    /// missing row, or the read error of the edition id check.
+    async fn plan_link_step(
+        &self,
+        listing: &resolve::Listing,
+        holding: Option<&resolve::HoldingDraft>,
+        read: (resolve::Snapshot, Option<store_listings::Model>),
+        page: Option<&ListingPage>,
+    ) -> Result<LinkStep> {
+        let (snapshot, stored_row) = read;
+        let plan_for = |snapshot: &resolve::Snapshot, ids: &mut UuidIds| match holding {
+            Some(holding) => resolve::resolve(listing, holding, snapshot, ids),
+            None => resolve::resolve_catalog(listing, snapshot, ids),
+        };
+        if let Some(missing) = snapshot.is_closed() {
+            return Err(LibraryError::Other(anyhow::anyhow!(
+                "library rows for listing {} reference a missing {missing}",
+                listing.key.product_id
+            )));
+        }
+        let mut plan = plan_for(&snapshot, &mut UuidIds::default());
+        if let Some(edition) = &plan.new_edition {
+            let known = page.and_then(|page| page.derived_edition_stored(&edition.id));
+            let taken = match known {
+                Some(taken) => taken,
+                None => self.edition_exists(&edition.id).await?,
+            };
+            if taken {
+                plan = plan_for(
+                    &snapshot,
+                    &mut UuidIds {
+                        random_editions: true,
+                    },
+                );
+            }
+        }
+        let refresh = stored_row
+            .as_ref()
+            .is_some_and(|row| listing_needs_refresh(row, listing, Utc::now()));
+        // A taste reads a held listing's categories and its edition's
+        // identifiers, and a write that only corrects or attaches them
+        // announces no library event.
+        let recategorised = stored_row.as_ref().is_some_and(|row| {
+            listing
+                .categories
+                .as_ref()
+                .is_some_and(|c| row.categories.as_ref() != Some(c))
+        });
+        // A plan that announces an event has its rows refreshed by the
+        // event's consumer, and a page refreshes its listings' rows
+        // together once it is resolved.
+        let unannounced = plan.events.is_empty() && (recategorised || !plan.is_noop());
+        let params = (!plan.is_noop() || !plan.conflicts.is_empty() || refresh).then(|| {
+            let mut params = link_params(listing, &plan, &snapshot);
+            // The row refresh follows the write; the mark has the
+            // heartbeat refresh the row when that refresh fails.
+            params.taste_mark = unannounced.then(super::taste_rows::mark_time);
+            params
+        });
+        let credits = announce_credits(credit_batches(&plan), listing, &plan);
+        Ok(LinkStep {
+            snapshot,
+            plan,
+            params,
+            unannounced,
+            credits,
+        })
+    }
+
+    /// Plans a catalog listing of a page from the page's rows, leaving its
+    /// writes to the caller's next [`Self::write_page_links`].
+    ///
+    /// The listing is recorded on `page` as written when it is planned, so
+    /// a later listing that bears on it reads its own rows, and the caller
+    /// writes the pending links before that read.
+    ///
+    /// # Returns
+    ///
+    /// `None` when the page cannot stand for a read of the listing's own
+    /// ([`Self::page_snapshot`]): the caller writes its pending links,
+    /// then links the listing through
+    /// [`Self::try_link_catalog_listing_of_page`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::plan_link_step`].
+    pub(super) async fn plan_catalog_listing_of_page(
+        &self,
+        listing: &resolve::Listing,
+        page: &mut ListingPage,
+    ) -> Result<Option<PageLink>> {
+        let Some(read) = self.page_snapshot(listing, page).await? else {
+            return Ok(None);
+        };
+        let step = self.plan_link_step(listing, None, read, Some(page)).await?;
+        if step.params.is_some() || !step.credits.is_empty() {
+            page.note_written(listing, &step.snapshot, &step.plan);
+        }
+        Ok(Some(PageLink {
+            listing: listing.clone(),
+            plan: step.plan,
+            params: step.params,
+            credits: step.credits,
+        }))
+    }
+
+    /// Writes the planned links of a page's listings
+    /// ([`Self::plan_catalog_listing_of_page`]) in shared host batches
+    /// sized from the database plugin's limits, then the credits of those
+    /// whose link took.
+    ///
+    /// Each listing's statements keep their own guards and land in one
+    /// batch; its outcome `SELECT` in the reply says whether the listing
+    /// now sells the planned edition. A listing whose guards held it back
+    /// (another writer changed its rows since the page was read) is linked
+    /// again on its own, reading its own rows, as a `retry` answer of its
+    /// own batch would be.
+    ///
+    /// # Returns
+    ///
+    /// One entry per link, in order: the plan that was written, or `None`
+    /// when other writers kept changing the listing's rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError`] when a batch, a credit batch or a retried
+    /// link fails; batches before it stay written.
+    pub(super) async fn write_page_links(
+        &self,
+        links: Vec<PageLink>,
+        page: &mut ListingPage,
+    ) -> Result<Vec<Option<resolve::Plan>>> {
+        let now = Utc::now().to_rfc3339();
+        let mut cut = super::write_batches::CountedBatches::new(
+            super::write_batches::WriteBatches::new(self.db_capabilities(), "catalog link"),
+        );
+        let writing: Vec<usize> = (0..links.len())
+            .filter(|&i| links[i].params.is_some())
+            .collect();
+        for &i in &writing {
+            if let Some(params) = &links[i].params {
+                let statements = crate::sql_plan::link_listing_statements(params, &now);
+                let outcome = statements.len().saturating_sub(1);
+                cut.push_group(statements, outcome)?;
+            }
+        }
+        let mut linked = Vec::with_capacity(writing.len());
+        for (statements, outcomes) in cut.finish() {
+            let reply = self
+                .execute_host_batch(crate::control_plane::batch::request(
+                    &format!("catalog-links-{}", Uuid::new_v4()),
+                    statements,
+                ))
+                .await?;
+            for index in outcomes {
+                let status = reply
+                    .statements
+                    .get(index)
+                    .and_then(|s| s.rows.first())
+                    .and_then(|row| row.values.first());
+                linked.push(matches!(
+                    status,
+                    Some(bookclerk_plugin_abi::DbValue::Text(text)) if text == atomic_status::OK
+                ));
+            }
+        }
+        let mut took = vec![true; links.len()];
+        for (&i, ok) in writing.iter().zip(linked) {
+            took[i] = ok;
+        }
+        let mut credits =
+            super::write_batches::WriteBatches::new(self.db_capabilities(), "catalog credits");
+        let mut out = Vec::with_capacity(links.len());
+        let mut retried = Vec::new();
+        for (link, took) in links.into_iter().zip(took) {
+            if !took {
+                retried.push(out.len());
+                out.push(Some(link));
+                continue;
+            }
+            for batch in &link.credits {
+                let statements = crate::sql_plan::write_credits_statements(batch, &now);
+                if let Some(full) = credits.push_group(statements)? {
+                    self.run_credit_statements(full).await?;
+                }
+            }
+            out.push(Some(link));
+        }
+        if let Some(last) = credits.finish() {
+            self.run_credit_statements(last).await?;
+        }
+        let mut plans: Vec<Option<resolve::Plan>> = out
+            .iter()
+            .map(|link| link.as_ref().map(|link| link.plan.clone()))
+            .collect();
+        for index in retried {
+            if let Some(link) = out.get_mut(index).and_then(Option::take) {
+                plans[index] = self
+                    .try_link_catalog_listing_of_page(&link.listing, page)
+                    .await?;
+            }
+        }
+        Ok(plans)
+    }
+
+    /// Sends one host batch of credit writes.
+    async fn run_credit_statements(
+        &self,
+        statements: Vec<bookclerk_plugin_abi::TypedDbStatement>,
+    ) -> Result<()> {
+        self.execute_host_batch(crate::control_plane::batch::request(
+            &format!("catalog-credits-{}", Uuid::new_v4()),
+            statements,
+        ))
+        .await?;
+        Ok(())
     }
 
     /// [`Self::record_listing_page_with_details`] with no store text, as

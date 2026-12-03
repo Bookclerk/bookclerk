@@ -9037,6 +9037,103 @@ IdentityExportReply = Union[
 """Result union of `AdapterDatabaseSession.exportIdentity`."""
 
 
+class DbUnitHandle(TypedDict):
+    """Handle to an adapter-held consistent read view or staged unit, from
+    `AdapterDatabaseSession.openReadView` / `openStagedUnit`.
+
+    Attributes:
+        id: Opaque adapter-chosen id, valid only on the session that opened it.
+        replacesInPlace: Staged units only: true when `commitStagedUnit` replaces the
+            live unit under its existing identity; false when it answers a new `unitRef`
+            the host must rebind to. Always false for read views.
+    """
+
+    id: str
+    replacesInPlace: bool
+
+
+class DbUnitHandleReplyOk(TypedDict):
+    """``DbUnitHandleReply`` member ``ok``.
+
+    Success: the opened handle.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: the opened handle.
+    """
+
+    kind: Literal["ok"]
+    value: DbUnitHandle
+
+
+class DbUnitHandleReplyErr(TypedDict):
+    """``DbUnitHandleReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+DbUnitHandleReply = Union[
+    DbUnitHandleReplyOk,
+    DbUnitHandleReplyErr,
+]
+"""Result union of `AdapterDatabaseSession.openReadView` / `openStagedUnit`."""
+
+
+class StagedUnitCommit(TypedDict):
+    """Outcome of `AdapterDatabaseSession.commitStagedUnit`.
+
+    Attributes:
+        unitRef: Empty when the staged unit replaced the live unit in place; otherwise
+            the adapter-native identity of the new unit (the old one is left untouched
+            for the host to drop after it rebinds).
+    """
+
+    unitRef: str
+
+
+class StagedUnitCommitReplyOk(TypedDict):
+    """``StagedUnitCommitReply`` member ``ok``.
+
+    Success: where the restored unit now lives.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: where the restored unit now lives.
+    """
+
+    kind: Literal["ok"]
+    value: StagedUnitCommit
+
+
+class StagedUnitCommitReplyErr(TypedDict):
+    """``StagedUnitCommitReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+StagedUnitCommitReply = Union[
+    StagedUnitCommitReplyOk,
+    StagedUnitCommitReplyErr,
+]
+"""Result union of `AdapterDatabaseSession.commitStagedUnit`."""
+
+
 class UserRelationsReplyOk(TypedDict):
     """``UserRelationsReply`` member ``ok``.
 
@@ -9175,6 +9272,99 @@ class AdapterDatabaseSession(Protocol):
 
         Returns:
             ``ExecuteStreamReply``
+        """
+        ...
+
+    async def open_read_view(self) -> DbUnitHandleReply:
+        """Open one consistent, read-only view of this unit for backup capture.
+        Every read through `executeOnHandle` and `exportHandleIdentity` sees the
+        same point in time; the adapter realizes it its own way (a read
+        transaction, an exported copy). `unsupported` unless the adapter
+        advertises `consistentBackupRead`.
+
+        Returns:
+            ``DbUnitHandleReply``
+        """
+        ...
+
+    async def open_staged_unit(self) -> DbUnitHandleReply:
+        """Open a fresh, empty staging unit beside the live one for restore. Writes
+        through `executeOnHandle` land only in the staging unit until
+        `commitStagedUnit`; the live unit is untouched until then. `unsupported`
+        unless the adapter advertises `atomicUnitRestore`.
+
+        Returns:
+            ``DbUnitHandleReply``
+        """
+        ...
+
+    async def execute_on_handle(self, handle: str, request: AdapterExecuteRequest) -> ExecuteResultReply:
+        """Run one atomic batch on a read view (reads only) or a staged unit.
+
+        Args:
+            handle: `DbUnitHandle.id` from this session.
+            request: Proven statements plus isolation and receipt.
+
+        Returns:
+            ``ExecuteResultReply``
+        """
+        ...
+
+    async def export_handle_identity(self, handle: str) -> IdentityExportReply:
+        """Identity high-water marks as the handle sees them.
+
+        Args:
+            handle: `DbUnitHandle.id` from this session.
+
+        Returns:
+            ``IdentityExportReply``
+        """
+        ...
+
+    async def import_handle_identity(self, handle: str, rows: list[IdentityHighWater]) -> EmptyReply:
+        """Apply identity high-water marks to a staged unit.
+
+        Args:
+            handle: Staged `DbUnitHandle.id` from this session.
+            rows: High-water rows to apply.
+
+        Returns:
+            ``EmptyReply``
+        """
+        ...
+
+    async def assert_handle_constraints(self, handle: str) -> EmptyReply:
+        """Fail unless every constraint of the staged unit holds.
+
+        Args:
+            handle: Staged `DbUnitHandle.id` from this session.
+
+        Returns:
+            ``EmptyReply``
+        """
+        ...
+
+    async def commit_staged_unit(self, handle: str) -> StagedUnitCommitReply:
+        """Atomically make the staged unit the live unit: afterwards either the
+        whole restored unit is live or the old one still is. Closes the handle.
+
+        Args:
+            handle: Staged `DbUnitHandle.id` from this session.
+
+        Returns:
+            ``StagedUnitCommitReply``
+        """
+        ...
+
+    async def close_handle(self, handle: str) -> EmptyReply:
+        """Release a read view, or discard an uncommitted staged unit. Unknown or
+        already-closed handles are success.
+
+        Args:
+            handle: `DbUnitHandle.id` from this session.
+
+        Returns:
+            ``EmptyReply``
         """
         ...
 
@@ -9949,6 +10139,14 @@ __all__ = [
     "IdentityExportReplyOk",
     "IdentityExportReplyErr",
     "IdentityExportReply",
+    "DbUnitHandle",
+    "DbUnitHandleReplyOk",
+    "DbUnitHandleReplyErr",
+    "DbUnitHandleReply",
+    "StagedUnitCommit",
+    "StagedUnitCommitReplyOk",
+    "StagedUnitCommitReplyErr",
+    "StagedUnitCommitReply",
     "UserRelationsReplyOk",
     "UserRelationsReplyErr",
     "UserRelationsReply",

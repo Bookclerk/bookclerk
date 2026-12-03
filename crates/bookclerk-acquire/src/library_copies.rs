@@ -328,7 +328,7 @@ pub(crate) fn is_catalog_record(name: &str) -> bool {
 
 /// The audio files of a copy in playing order, with what each is taken
 /// as; `None` when the copy cannot be taken (see [`plan_files`]).
-fn plan_audio(files: &[LibraryCopyFile], wants: CopyWants) -> Option<Vec<TakenFile>> {
+fn plan_audio(files: &[LibraryCopyFile]) -> Option<Vec<TakenFile>> {
     let first = files.first()?;
     if first.role != FileRole::Audio {
         return None;
@@ -353,9 +353,6 @@ fn plan_audio(files: &[LibraryCopyFile], wants: CopyWants) -> Option<Vec<TakenFi
         } else {
             Taken::OtherAudio
         };
-        if wants.mp4_audio_only && kind != Taken::Mp4Audio {
-            return None;
-        }
         return Some(vec![TakenFile {
             index: *index,
             kind,
@@ -409,11 +406,10 @@ fn plan_audio(files: &[LibraryCopyFile], wants: CopyWants) -> Option<Vec<TakenFi
 /// `None` when the copy cannot be taken: it lists no audio, its first
 /// file is not the primary audio, it lists chapter files, its parts are
 /// not numbered 1 to n, an audio file is of a kind the tag reader does
-/// not understand, or [`CopyWants::mp4_audio_only`] is set and its one
-/// audio file is in another container.
+/// not understand.
 #[must_use]
 pub(crate) fn plan_files(files: &[LibraryCopyFile], wants: CopyWants) -> Option<Vec<TakenFile>> {
-    let mut taken = plan_audio(files, wants)?;
+    let mut taken = plan_audio(files)?;
     let mut cover = None;
     let mut pdf = None;
     let mut metadata = None;
@@ -463,12 +459,6 @@ pub(crate) fn plan_files(files: &[LibraryCopyFile], wants: CopyWants) -> Option<
 pub(crate) struct CopyWants {
     /// The acquire keeps companion PDFs, so the copy's PDF is taken.
     pub pdf: bool,
-    /// The acquire splits its output by chapter. The splitter cuts MP4
-    /// audio only, and a single file in another container is not
-    /// repackaged first, so a copy held as one audio file is taken only
-    /// when that file is MP4. Parts are stored or packaged as a store's
-    /// parts are, so this does not limit a copy held in parts.
-    pub mp4_audio_only: bool,
     /// The acquire already has a cover (its own store download's), so
     /// the copy's cover is not taken.
     pub skip_cover: bool,
@@ -836,7 +826,6 @@ pub(crate) mod tests {
     /// An acquire that keeps companion PDFs.
     const PDF: CopyWants = CopyWants {
         pdf: true,
-        mp4_audio_only: false,
         skip_cover: false,
         metadata: false,
     };
@@ -935,27 +924,13 @@ pub(crate) mod tests {
             [(0, Taken::OtherAudio)]
         );
     }
-
     #[test]
-    fn an_acquire_that_splits_by_chapter_takes_mp4_audio_only() {
-        // The chapter splitter cuts MP4 audio; one MP3 or FLAC with
-        // chapters inside would reach it as it is and fail the acquire.
-        let split = CopyWants {
-            pdf: false,
-            mp4_audio_only: true,
-            skip_cover: false,
-            metadata: false,
-        };
-        for name in ["Book.mp3", "Book.flac"] {
+    fn one_audio_file_in_any_known_container_is_taken() {
+        // An acquire that splits by chapter packages one MP3 or FLAC into
+        // an M4B before it cuts it, as it does a store's file.
+        for name in ["Book.mp3", "Book.flac", "Book.m4b"] {
             let files = [listed(name, FileRole::Audio, 1)];
-            assert_eq!(plan_files(&files, split), None, "{name}");
             assert!(plan_files(&files, CopyWants::default()).is_some(), "{name}");
-        }
-        for name in ["Book.m4b", "Book.m4a", "Book.mp4"] {
-            assert!(
-                plan_files(&[listed(name, FileRole::Audio, 1)], split).is_some(),
-                "{name}"
-            );
         }
     }
 
@@ -988,13 +963,7 @@ pub(crate) mod tests {
                 (3, Taken::Cover, "jpg"),
             ]
         );
-        // A split by chapter stores or packages parts as a store's parts,
-        // so it does not need them to be MP4.
-        let split = CopyWants {
-            mp4_audio_only: true,
-            ..PDF
-        };
-        assert_eq!(plan_files(&files, split), Some(plan));
+        assert_eq!(plan_files(&files, PDF), Some(plan));
 
         // A part without a number, a gap, a repeat, a primary audio that
         // does not play first, or a part of a kind the reader does not know.

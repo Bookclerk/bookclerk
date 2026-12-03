@@ -413,8 +413,8 @@ impl GuestJail {
                 .sqlite_path(&config.paths().files_dir)
                 .is_file()
         {
-            return Err(PluginError::message(
-                "SQLite migration preview needs an existing source file",
+            return Err(PluginError::NotFound(
+                "SQLite migration preview needs an existing source file".into(),
             ));
         }
         let data = plugin_data_dir(config, plugin)?;

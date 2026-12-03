@@ -2050,6 +2050,150 @@ export interface AdapterDatabaseSessionExecuteStreamedResults {
 }
 
 /**
+ * Params envelope of `AdapterDatabaseSession.openReadView`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionOpenReadViewParams {
+}
+
+/**
+ * Results envelope of `AdapterDatabaseSession.openReadView`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionOpenReadViewResults {
+  result: T.DbUnitHandleReply;
+}
+
+/**
+ * Params envelope of `AdapterDatabaseSession.openStagedUnit`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionOpenStagedUnitParams {
+}
+
+/**
+ * Results envelope of `AdapterDatabaseSession.openStagedUnit`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionOpenStagedUnitResults {
+  result: T.DbUnitHandleReply;
+}
+
+/**
+ * Params envelope of `AdapterDatabaseSession.executeOnHandle`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionExecuteOnHandleParams {
+  handle: string;
+  request: T.AdapterExecuteRequest;
+}
+
+/**
+ * Results envelope of `AdapterDatabaseSession.executeOnHandle`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionExecuteOnHandleResults {
+  result: T.ExecuteResultReply;
+}
+
+/**
+ * Params envelope of `AdapterDatabaseSession.exportHandleIdentity`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionExportHandleIdentityParams {
+  handle: string;
+}
+
+/**
+ * Results envelope of `AdapterDatabaseSession.exportHandleIdentity`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionExportHandleIdentityResults {
+  result: T.IdentityExportReply;
+}
+
+/**
+ * Params envelope of `AdapterDatabaseSession.importHandleIdentity`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionImportHandleIdentityParams {
+  handle: string;
+  rows: T.IdentityHighWater[];
+}
+
+/**
+ * Results envelope of `AdapterDatabaseSession.importHandleIdentity`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionImportHandleIdentityResults {
+  result: T.EmptyReply;
+}
+
+/**
+ * Params envelope of `AdapterDatabaseSession.assertHandleConstraints`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionAssertHandleConstraintsParams {
+  handle: string;
+}
+
+/**
+ * Results envelope of `AdapterDatabaseSession.assertHandleConstraints`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionAssertHandleConstraintsResults {
+  result: T.EmptyReply;
+}
+
+/**
+ * Params envelope of `AdapterDatabaseSession.commitStagedUnit`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionCommitStagedUnitParams {
+  handle: string;
+}
+
+/**
+ * Results envelope of `AdapterDatabaseSession.commitStagedUnit`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionCommitStagedUnitResults {
+  result: T.StagedUnitCommitReply;
+}
+
+/**
+ * Params envelope of `AdapterDatabaseSession.closeHandle`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionCloseHandleParams {
+  handle: string;
+}
+
+/**
+ * Results envelope of `AdapterDatabaseSession.closeHandle`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionCloseHandleResults {
+  result: T.EmptyReply;
+}
+
+/**
  * Params envelope of `GuestDatabase.execute`.
  *
  * @internal
@@ -13045,6 +13189,126 @@ export const IdentityExportReplyCodec: StructCodec<T.IdentityExportReply> = {
 };
 
 /**
+ * Wire codec for `DbUnitHandle` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const DbUnitHandleCodec: StructCodec<T.DbUnitHandle> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.id ?? "");
+    s.setBool(0, v.replacesInPlace ?? false);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      id: s.getText(0),
+      replacesInPlace: s.getBool(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for `DbUnitHandleReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const DbUnitHandleReplyCodec: StructCodec<T.DbUnitHandleReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          DbUnitHandleCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("DbUnitHandleReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: DbUnitHandleCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("DbUnitHandleReply", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `StagedUnitCommit` (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const StagedUnitCommitCodec: StructCodec<T.StagedUnitCommit> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.unitRef ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      unitRef: s.getText(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for `StagedUnitCommitReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const StagedUnitCommitReplyCodec: StructCodec<T.StagedUnitCommitReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          StagedUnitCommitCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("StagedUnitCommitReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: StagedUnitCommitCodec.read(s.getStruct(0, 0, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("StagedUnitCommitReply", disc);
+    }
+  },
+};
+
+/**
  * Wire codec for `UserRelationsReply` (1 data words, 1 pointers).
  *
  * @internal
@@ -17637,6 +17901,334 @@ export const AdapterDatabaseSessionExecuteStreamedResultsCodec: StructCodec<Adap
   read(s, caps) {
     return {
       result: ExecuteStreamReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.openReadView` params envelope (0 data words, 0 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionOpenReadViewParamsCodec: StructCodec<AdapterDatabaseSessionOpenReadViewParams> = {
+  dataWords: 0,
+  pointerCount: 0,
+  write(s, v, caps) {
+    void s;
+    void v;
+    void caps;
+  },
+  read(s, caps) {
+    void caps;
+    void s;
+    return {};
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.openReadView` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionOpenReadViewResultsCodec: StructCodec<AdapterDatabaseSessionOpenReadViewResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      DbUnitHandleReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: DbUnitHandleReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.openStagedUnit` params envelope (0 data words, 0 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionOpenStagedUnitParamsCodec: StructCodec<AdapterDatabaseSessionOpenStagedUnitParams> = {
+  dataWords: 0,
+  pointerCount: 0,
+  write(s, v, caps) {
+    void s;
+    void v;
+    void caps;
+  },
+  read(s, caps) {
+    void caps;
+    void s;
+    return {};
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.openStagedUnit` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionOpenStagedUnitResultsCodec: StructCodec<AdapterDatabaseSessionOpenStagedUnitResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      DbUnitHandleReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: DbUnitHandleReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.executeOnHandle` params envelope (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionExecuteOnHandleParamsCodec: StructCodec<AdapterDatabaseSessionExecuteOnHandleParams> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    s.setText(0, v.handle ?? "");
+    if (v.request != null) {
+      AdapterExecuteRequestCodec.write(s.initStruct(1, 2, 4), v.request, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      handle: s.getText(0),
+      request: AdapterExecuteRequestCodec.read(s.getStruct(1, 2, 4), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.executeOnHandle` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionExecuteOnHandleResultsCodec: StructCodec<AdapterDatabaseSessionExecuteOnHandleResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ExecuteResultReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ExecuteResultReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.exportHandleIdentity` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionExportHandleIdentityParamsCodec: StructCodec<AdapterDatabaseSessionExportHandleIdentityParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.handle ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      handle: s.getText(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.exportHandleIdentity` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionExportHandleIdentityResultsCodec: StructCodec<AdapterDatabaseSessionExportHandleIdentityResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      IdentityExportReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: IdentityExportReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.importHandleIdentity` params envelope (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionImportHandleIdentityParamsCodec: StructCodec<AdapterDatabaseSessionImportHandleIdentityParams> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    s.setText(0, v.handle ?? "");
+    {
+      const list = v.rows ?? [];
+      const items = s.initStructList(1, list.length, 1, 1);
+      for (let i = 0; i < items.length; i++) {
+        IdentityHighWaterCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      handle: s.getText(0),
+      rows: s.getStructList(1, 1, 1).map((item) => IdentityHighWaterCodec.read(item, caps)),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.importHandleIdentity` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionImportHandleIdentityResultsCodec: StructCodec<AdapterDatabaseSessionImportHandleIdentityResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EmptyReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.assertHandleConstraints` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionAssertHandleConstraintsParamsCodec: StructCodec<AdapterDatabaseSessionAssertHandleConstraintsParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.handle ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      handle: s.getText(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.assertHandleConstraints` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionAssertHandleConstraintsResultsCodec: StructCodec<AdapterDatabaseSessionAssertHandleConstraintsResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EmptyReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.commitStagedUnit` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionCommitStagedUnitParamsCodec: StructCodec<AdapterDatabaseSessionCommitStagedUnitParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.handle ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      handle: s.getText(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.commitStagedUnit` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionCommitStagedUnitResultsCodec: StructCodec<AdapterDatabaseSessionCommitStagedUnitResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      StagedUnitCommitReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: StagedUnitCommitReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.closeHandle` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionCloseHandleParamsCodec: StructCodec<AdapterDatabaseSessionCloseHandleParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.handle ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      handle: s.getText(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.closeHandle` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionCloseHandleResultsCodec: StructCodec<AdapterDatabaseSessionCloseHandleResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EmptyReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

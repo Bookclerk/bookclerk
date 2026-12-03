@@ -257,6 +257,39 @@ async fn an_answer_of_new_titles_is_read_ahead_not_title_by_title() {
     assert_eq!(costs[0], costs[1], "reads grew with the answer: {costs:?}");
 }
 
+/// The writes of an answer of new titles share batches: each title's link
+/// rides in a batch with the others' instead of a batch of its own, so the
+/// batches an answer costs grow far slower than its titles.
+#[tokio::test]
+async fn an_answer_of_new_titles_shares_its_write_batches() {
+    for profile in Profile::ALL {
+        let mut costs = Vec::new();
+        for count in [20usize, 60] {
+            let library = crate::test_support::sqlite::memory(profile).await;
+            let before = library.batch_sizes().len();
+            let recorded = library
+                .store()
+                .record_catalog_listings(&plain_answer(count))
+                .await
+                .unwrap();
+            assert!(recorded.ids.iter().all(Option::is_some), "{profile:?}");
+            assert_eq!(recorded.unresolved, 0, "{profile:?}");
+            costs.push(library.batch_sizes().len() - before);
+        }
+        // Each title once cost its link and its credit batch: 122 batches
+        // for 60 titles under the first-party profile, against 10 now.
+        assert!(
+            costs[1] * 2 < 60,
+            "{profile:?}: 60 titles cost {} write batches",
+            costs[1]
+        );
+        assert!(
+            costs[1] < costs[0] * 3,
+            "{profile:?}: write batches grew with the answer: {costs:?}"
+        );
+    }
+}
+
 /// Mints ids `id-0`, `id-1`, … for a plan made in a test.
 #[derive(Default)]
 struct CountedIds(usize);

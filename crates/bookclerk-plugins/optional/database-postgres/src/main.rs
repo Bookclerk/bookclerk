@@ -11,7 +11,7 @@ use bookclerk_db_guest::{
     guest_export_identity, guest_export_identity_on, guest_import_identity,
     guest_import_identity_on, guest_list_user_relations, guest_list_user_relations_on,
     guest_prepare_unit_restore, guest_prepare_unit_restore_on, host_session, host_session_on,
-    set_connection,
+    set_connection, StagedUnit,
 };
 use bookclerk_plugin_abi::db::{connect_params_from_bindings, DbConnectParams};
 use bookclerk_plugin_abi::HostAdapterDatabaseSession;
@@ -22,8 +22,8 @@ use bookclerk_plugin_sdk::{
     PluginDescribe, PluginWorker, ScalarLimits, FEATURE_SCALAR_LIMITS, PRODUCT_API_VERSION,
 };
 use bookclerk_plugin_sdk::{
-    AdapterExecuteRequest, DbBootstrap, DbCapabilities, DbIdentityHighWater, ExecuteReply,
-    ExecuteStream, PluginError,
+    AdapterExecuteRequest, DbBootstrap, DbCapabilities, DbIdentityHighWater, DbUnitHandle,
+    ExecuteReply, ExecuteStream, PluginError, StagedUnitCommit,
 };
 
 async fn connect_from_bindings(values: &BindingValues) -> Result<(), PluginError> {
@@ -51,10 +51,11 @@ fn postgres_url_from_values(values: &BindingValues) -> Result<String, PluginErro
 }
 
 /// Opens a dedicated per-binding connection when the bindings target a named
-/// plugin database binding.
+/// plugin database binding; answers it with the URL that reaches the binding
+/// database.
 async fn binding_from_values(
     values: &BindingValues,
-) -> Result<Option<sea_orm::DatabaseConnection>, PluginError> {
+) -> Result<Option<(sea_orm::DatabaseConnection, String)>, PluginError> {
     let Ok(DbConnectParams::Postgres {
         url,
         binding: Some(binding),
@@ -76,7 +77,8 @@ async fn binding_from_values(
         bookclerk_plugin_database_postgres::open_binding_existing(&url, &database).await
     }
     .map_err(|e| PluginError::internal(format!("database binding `{binding}`: {e}")))?;
-    Ok(Some(db))
+    let unit_url = bookclerk_plugin_database_postgres::postgres_url_with_database(&url, &database);
+    Ok(Some((db, unit_url)))
 }
 
 /// Database guest that opens a Postgres URL and serves typed adapter RPC.
@@ -104,18 +106,21 @@ impl PluginWorker for PostgresRoot {
     ) -> Result<Entrypoints, PluginError> {
         let values = bindings.values();
         let admin_url = postgres_url_from_values(&values)?;
-        let database: Box<dyn Database> = if let Some(conn) = binding_from_values(&values).await? {
-            Box::new(PostgresDatabase {
-                dedicated: Some(conn),
-                admin_url,
-            })
-        } else {
-            connect_from_bindings(&values).await?;
-            Box::new(PostgresDatabase {
-                dedicated: None,
-                admin_url,
-            })
-        };
+        let database: Box<dyn Database> =
+            if let Some((conn, unit_url)) = binding_from_values(&values).await? {
+                Box::new(PostgresDatabase {
+                    dedicated: Some(conn),
+                    admin_url,
+                    unit_url,
+                })
+            } else {
+                connect_from_bindings(&values).await?;
+                Box::new(PostgresDatabase {
+                    dedicated: None,
+                    unit_url: admin_url.clone(),
+                    admin_url,
+                })
+            };
         Ok(Entrypoints {
             database_adapter: Some(database),
             ..Entrypoints::default()
@@ -128,6 +133,8 @@ impl PluginWorker for PostgresRoot {
 struct PostgresDatabase {
     dedicated: Option<sea_orm::DatabaseConnection>,
     admin_url: String,
+    /// URL that reaches this unit's database (library or binding).
+    unit_url: String,
 }
 
 #[async_trait(?Send)]
@@ -135,6 +142,7 @@ impl Database for PostgresDatabase {
     async fn open_session(&self) -> Result<Box<dyn AdapterDatabaseSession>, PluginError> {
         Ok(Box::new(PostgresSession {
             dedicated: self.dedicated.clone(),
+            unit_url: self.unit_url.clone(),
         }))
     }
 
@@ -154,6 +162,75 @@ impl Database for PostgresDatabase {
 
 struct PostgresSession {
     dedicated: Option<sea_orm::DatabaseConnection>,
+    /// URL that reaches this unit's database (library or binding).
+    unit_url: String,
+}
+
+impl PostgresSession {
+    /// The live connection of this unit: the binding's own, or the shared
+    /// library connection.
+    async fn live(&self) -> Result<sea_orm::DatabaseConnection, PluginError> {
+        match &self.dedicated {
+            Some(conn) => Ok(conn.clone()),
+            None => bookclerk_db_guest::guest_connection()
+                .await
+                .map_err(PluginError::internal),
+        }
+    }
+}
+
+/// A staged restore of one unit in its own schema of the same database,
+/// swapped in by renaming schemas inside one transaction.
+struct PostgresStagedUnit {
+    /// Live connection of the unit (runs the swap and the cleanup).
+    live: sea_orm::DatabaseConnection,
+    /// Connection whose search path is the staging schema only.
+    conn: sea_orm::DatabaseConnection,
+    /// Staging schema name.
+    schema: String,
+    /// Whether the unit is the host library.
+    library: bool,
+}
+
+#[async_trait]
+impl StagedUnit for PostgresStagedUnit {
+    fn connection(&self) -> &sea_orm::DatabaseConnection {
+        &self.conn
+    }
+
+    fn is_library(&self) -> bool {
+        self.library
+    }
+
+    async fn assert_constraints(&self) -> Result<(), PluginError> {
+        // Constraints are immediate: every batch that loaded rows was
+        // checked when it committed.
+        Ok(())
+    }
+
+    async fn commit(self: Box<Self>) -> Result<StagedUnitCommit, PluginError> {
+        let Self {
+            live, conn, schema, ..
+        } = *self;
+        let _ = conn.close().await;
+        if let Err(err) =
+            bookclerk_plugin_database_postgres::swap_in_staged_schema(&live, &schema).await
+        {
+            let _ = bookclerk_plugin_database_postgres::drop_staged_schema(&live, &schema).await;
+            return Err(plugin_error_from_engine(err.to_string()));
+        }
+        Ok(StagedUnitCommit::default())
+    }
+
+    async fn discard(self: Box<Self>) -> Result<(), PluginError> {
+        let Self {
+            live, conn, schema, ..
+        } = *self;
+        let _ = conn.close().await;
+        bookclerk_plugin_database_postgres::drop_staged_schema(&live, &schema)
+            .await
+            .map_err(|err| plugin_error_from_engine(err.to_string()))
+    }
 }
 
 #[async_trait(?Send)]
@@ -253,6 +330,60 @@ impl AdapterDatabaseSession for PostgresSession {
                 .await
                 .map_err(plugin_error_from_engine),
         }
+    }
+
+    async fn open_read_view(&self) -> Result<DbUnitHandle, PluginError> {
+        bookclerk_db_guest::guest_open_read_view(self.dedicated.clone()).await
+    }
+
+    async fn open_staged_unit(&self) -> Result<DbUnitHandle, PluginError> {
+        let live = self.live().await?;
+        let (schema, conn) =
+            bookclerk_plugin_database_postgres::open_staged_schema(&live, &self.unit_url)
+                .await
+                .map_err(|err| plugin_error_from_engine(err.to_string()))?;
+        let unit = PostgresStagedUnit {
+            live,
+            conn,
+            schema,
+            library: self.dedicated.is_none(),
+        };
+        Ok(bookclerk_db_guest::guest_register_staged_unit(Box::new(unit), true).await)
+    }
+
+    async fn execute_on_handle(
+        &self,
+        handle: &str,
+        request: AdapterExecuteRequest,
+    ) -> Result<ExecuteReply, PluginError> {
+        bookclerk_db_guest::guest_execute_on_handle(handle, request).await
+    }
+
+    async fn export_handle_identity(
+        &self,
+        handle: &str,
+    ) -> Result<Vec<DbIdentityHighWater>, PluginError> {
+        bookclerk_db_guest::guest_export_handle_identity(handle).await
+    }
+
+    async fn import_handle_identity(
+        &self,
+        handle: &str,
+        rows: &[DbIdentityHighWater],
+    ) -> Result<(), PluginError> {
+        bookclerk_db_guest::guest_import_handle_identity(handle, rows).await
+    }
+
+    async fn assert_handle_constraints(&self, handle: &str) -> Result<(), PluginError> {
+        bookclerk_db_guest::guest_assert_handle_constraints(handle).await
+    }
+
+    async fn commit_staged_unit(&self, handle: &str) -> Result<StagedUnitCommit, PluginError> {
+        bookclerk_db_guest::guest_commit_staged_unit(handle).await
+    }
+
+    async fn close_handle(&self, handle: &str) -> Result<(), PluginError> {
+        bookclerk_db_guest::guest_close_handle(handle).await
     }
 }
 

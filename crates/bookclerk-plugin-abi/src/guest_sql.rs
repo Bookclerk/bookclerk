@@ -3837,6 +3837,13 @@ fn collect_one_expr_atom(
     }
     if let Some(ident) = scan.read_ident() {
         if sql_keyword(&ident) {
+            // A keyword qualifier still makes a qualified call (`by.abs(1)`),
+            // refused below like any other.
+            let mark = scan.i;
+            if scan.take_byte(b'.') && scan.read_ident().is_some() && scan.peek_byte(b'(') {
+                return Err(unresolved("qualified function call"));
+            }
+            scan.i = mark;
             // `IN (`, `EXISTS (`, `NOT (`: the group that follows is a
             // subquery or expression, never a call, so leave it to the loop.
             return Ok(());
@@ -3859,11 +3866,10 @@ fn collect_one_expr_atom(
                 .read_ident()
                 .ok_or_else(|| unresolved("qualified column"))?;
             if scan.peek_byte(b'(') {
-                // As above: the loop walks the argument list as a group.
-                if !sql_keyword(&col) {
-                    refs.functions.push(col);
-                }
-                return Ok(());
+                // SQL has no schema-qualified calls (`o.by()`, `main.abs()`):
+                // SQLite refuses them as a syntax error, so admitting one
+                // would authorize a statement the engine never runs as read.
+                return Err(unresolved("qualified function call"));
             }
             let table = aliases.get(&ident).cloned().unwrap_or(ident);
             refs.columns.push((Some(table), col));
@@ -5423,14 +5429,20 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("secret"), "{err}");
-        let refs =
-            parse_guest_sql_refs("SELECT b.id FROM books b JOIN books c ON b.lower(c.x, c.y) = 1")
-                .unwrap();
-        assert!(
-            refs.columns.iter().any(|(_, c)| c == "y"),
-            "{:?}",
-            refs.columns
-        );
+        // SQL has no qualified calls; SQLite refuses them, so the host does too
+        // (fuzz/corpus/guest_sql_authz/regression_qualified_function_call).
+        for sql in [
+            "SELECT b.id FROM books b JOIN books c ON b.lower(c.x, c.y) = 1",
+            "SELECT o.by()",
+            "SELECT main.abs(id) FROM books",
+            "SELECT by.abs(1)",
+        ] {
+            let err = parse_guest_sql_refs(sql).unwrap_err();
+            assert!(
+                err.to_string().contains("qualified function call"),
+                "{sql}: {err}"
+            );
+        }
     }
 
     #[test]

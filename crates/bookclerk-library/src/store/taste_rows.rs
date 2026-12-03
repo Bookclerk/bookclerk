@@ -25,6 +25,13 @@
 //!   match its checksum or does not parse, the titles are read from the
 //!   library's model as before; the rows found wrong are refreshed.
 //!
+//! - **A refresh that fails after its write is done again.** A write that
+//!   no library event announces refreshes the rows itself, in a second
+//!   step. It marks the held works it touches (`taste_row_marks`) in its
+//!   own batch, and a refresh removes a work's mark in the batch that
+//!   writes the work's row. A mark a failed refresh left behind is picked
+//!   up by the heartbeat ([`LibraryStore::refresh_marked_taste_rows`]).
+//!
 //! Two refreshes of one work can race on different nodes. Each stamps the
 //! row with the time it started reading, and a write only replaces a row
 //! stamped no later, as the page index's rows do. A title wider than one
@@ -46,7 +53,7 @@ use super::write_batches::WriteBatches;
 use super::LibraryStore;
 use crate::control_plane::batch;
 use crate::entities::{
-    editions, expressions, store_listings, taste_work_row_parts, taste_work_rows,
+    editions, expressions, store_listings, taste_row_marks, taste_work_row_parts, taste_work_rows,
 };
 use crate::error::Result;
 use crate::models::TasteTitle;
@@ -76,6 +83,86 @@ const PIECE_FLOOR: usize = 64;
 /// Holds while the work's row carries the stamp bound after the work id.
 const STAMP_FENCE: &str =
     "EXISTS (SELECT 1 FROM taste_work_rows WHERE work_id = ? AND refreshed_at = ?)";
+
+/// Most marked works one heartbeat pass refreshes.
+const MARKS_PAGE: u64 = 200;
+
+/// The `FROM` and `WHERE` of a select of the held work a listing sells
+/// (`x.work_id`): binds the listing id.
+const HELD_WORK_OF_LISTING: &str = "FROM store_listings l \
+     JOIN editions e ON e.id = l.edition_id \
+     JOIN expressions x ON x.id = e.expression_id \
+     JOIN taste_work_rows t ON t.work_id = x.work_id \
+     WHERE l.id = ? AND t.held = 1";
+
+/// The `FROM` and `WHERE` of a select of a work (`x.work_id`) while
+/// somebody holds it: binds the work id.
+const HELD_WORK: &str = "FROM taste_work_rows x WHERE x.work_id = ? AND x.held = 1";
+
+/// The statements that mark the held work of `listing_id` for a taste row
+/// refresh at `marked_at` ([`mark_time`]), for the batch of a write to the
+/// listing, its edition or its store text that no library event
+/// announces. A listing whose work nobody holds marks nothing.
+///
+/// The mark is an upsert pair, and each write gives the mark a new token:
+/// a refresh that read the mark before this write committed holds an
+/// older token, so it leaves this mark for a later refresh.
+pub(crate) fn taste_mark_of_listing(
+    listing_id: &str,
+    marked_at: &str,
+) -> [bookclerk_plugin_abi::TypedDbStatement; 2] {
+    mark_statements(HELD_WORK_OF_LISTING, listing_id, marked_at)
+}
+
+/// The statements that mark `work_id` for a taste row refresh at
+/// `marked_at` ([`mark_time`]) when somebody holds it; as
+/// [`taste_mark_of_listing`].
+pub(crate) fn taste_mark_of_work(
+    work_id: &str,
+    marked_at: &str,
+) -> [bookclerk_plugin_abi::TypedDbStatement; 2] {
+    mark_statements(HELD_WORK, work_id, marked_at)
+}
+
+/// The mark upsert pair over the works `tail` selects (a `FROM` and
+/// `WHERE` naming `x.work_id`, binding `key`).
+fn mark_statements(
+    tail: &str,
+    key: &str,
+    marked_at: &str,
+) -> [bookclerk_plugin_abi::TypedDbStatement; 2] {
+    let token = Uuid::new_v4().simple().to_string();
+    [
+        batch::exec(
+            &format!(
+                "UPDATE taste_row_marks SET marked_at = ?, token = ? \
+                 WHERE work_id IN (SELECT x.work_id {tail})"
+            ),
+            vec![
+                batch::text(marked_at),
+                batch::text(&token),
+                batch::text(key),
+            ],
+        ),
+        batch::exec(
+            &format!(
+                "INSERT OR IGNORE INTO taste_row_marks (work_id, marked_at, token) \
+                 SELECT x.work_id, ?, ? {tail}"
+            ),
+            vec![
+                batch::text(marked_at),
+                batch::text(&token),
+                batch::text(key),
+            ],
+        ),
+    ]
+}
+
+/// The time a marking write records, in the refresh stamp's format so
+/// the two compare as text.
+pub(crate) fn mark_time() -> String {
+    super::library_index::stamp(Utc::now())
+}
 
 /// The stored JSON of `title` and its checksum.
 ///
@@ -240,12 +327,38 @@ impl LibraryStore {
         if ids.is_empty() {
             return Ok(0);
         }
+        // Read before the works: a mark this refresh removes is one whose
+        // write committed before the works were read.
+        let marks = self.taste_row_mark_tokens(&ids).await?;
+        self.refresh_taste_work_rows_seeing(&ids, &marks).await
+    }
+
+    /// The tokens of the marks on `work_ids`, by work id.
+    async fn taste_row_mark_tokens(&self, work_ids: &[String]) -> Result<BTreeMap<String, String>> {
+        Ok(find_chunked(self, work_ids, |part| {
+            taste_row_marks::Entity::find()
+                .filter(taste_row_marks::Column::WorkId.is_in(part.iter().cloned()))
+        })
+        .await?
+        .into_iter()
+        .map(|mark| (mark.work_id, mark.token))
+        .collect())
+    }
+
+    /// [`Self::refresh_taste_work_rows`] of the distinct, non-empty `ids`,
+    /// removing only the marks that still carry the tokens in `marks`,
+    /// which were read before the works.
+    async fn refresh_taste_work_rows_seeing(
+        &self,
+        ids: &[String],
+        marks: &BTreeMap<String, String>,
+    ) -> Result<u64> {
         // Stamped before anything is read, so a refresh that read the
         // works later always wins.
         let refreshed_at = super::library_index::stamp(Utc::now());
-        let stored = self.stored_taste_heads(&ids).await?;
+        let stored = self.stored_taste_heads(ids).await?;
         let mut titles: BTreeMap<String, TasteTitle> = self
-            .taste_titles_of(&ids)
+            .taste_titles_of(ids)
             .await?
             .into_iter()
             .map(|title| (title.work_id.clone(), title))
@@ -254,7 +367,7 @@ impl LibraryStore {
         let mut plan = WriteBatches::new(self.db_capabilities(), "taste row");
         let mut batches = Vec::new();
         let mut changed = 0_u64;
-        for work_id in &ids {
+        for work_id in ids {
             let write = titles.remove(work_id).as_ref().map(encode).transpose()?;
             let before = stored.get(work_id);
             let moves = match (&write, before) {
@@ -279,6 +392,14 @@ impl LibraryStore {
                     vec![batch::text(work_id)],
                 ),
             ];
+            // This refresh read the work after the write that left the
+            // mark it read; a later write has given the mark a new token.
+            if let Some(token) = marks.get(work_id) {
+                group.push(batch::exec(
+                    "DELETE FROM taste_row_marks WHERE work_id = ? AND token = ?",
+                    vec![batch::text(work_id), batch::text(token)],
+                ));
+            }
             let mut pieces = Vec::new();
             match &write {
                 None => {
@@ -370,6 +491,53 @@ impl LibraryStore {
                 .await?;
         }
         Ok(changed)
+    }
+
+    /// Refreshes the taste rows of works a write marked
+    /// (`taste_row_marks`) no later than `cutoff` and no refresh
+    /// has caught up with since: the refresh that followed the write
+    /// failed after the write committed. The heartbeat runs it with a
+    /// cutoff a minute back, so a refresh still on its way is not
+    /// repeated.
+    ///
+    /// Each refresh removes its works' marks in the batches that write
+    /// their rows, so a work refreshed here is not refreshed again.
+    ///
+    /// # Arguments
+    ///
+    /// * `cutoff` - Only marks written at or before this time.
+    ///
+    /// # Returns
+    ///
+    /// How many marked works were refreshed (at most a page of them per
+    /// call).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::refresh_taste_work_rows`].
+    pub async fn refresh_marked_taste_rows(&self, cutoff: chrono::DateTime<Utc>) -> Result<usize> {
+        use sea_orm::QueryOrder;
+        let cutoff = super::library_index::stamp(cutoff);
+        let page = MARKS_PAGE.min(super::keyset::result_page(self));
+        let marked: Vec<String> = taste_row_marks::Entity::find()
+            .filter(taste_row_marks::Column::MarkedAt.lte(cutoff))
+            .order_by_asc(taste_row_marks::Column::MarkedAt)
+            .limit(page)
+            .all(self.db())
+            .await
+            .map_err(crate::error::LibraryError::Orm)?
+            .into_iter()
+            .map(|row| row.work_id)
+            .collect();
+        if marked.is_empty() {
+            return Ok(0);
+        }
+        tracing::info!(
+            works = marked.len(),
+            "refreshing taste rows a failed refresh left behind"
+        );
+        self.refresh_taste_work_rows(&marked).await?;
+        Ok(marked.len())
     }
 
     /// The stored rows of `work_ids` without their bodies, by work id.

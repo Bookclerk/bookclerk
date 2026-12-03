@@ -24,6 +24,7 @@ use bookclerk_plugin_abi::TypedDbStatement;
 use bookclerk_resolve as resolve;
 
 use super::listing_reads::ListingPage;
+use super::taste_rows::{mark_time, taste_mark_of_listing};
 use super::write_batches::WriteBatches;
 use super::{now_str, parse_dt, LibraryStore};
 use crate::control_plane::batch;
@@ -381,7 +382,11 @@ fn real_opt(value: Option<f64>) -> bookclerk_plugin_abi::DbValue {
 }
 
 /// The statements that write a listing's store text: [`detail_update`],
-/// then, when the text carries a cover, [`edition_cover_fill`].
+/// then, when the text carries a cover, [`edition_cover_fill`], then the
+/// mark that has the listing's work's taste row refreshed when somebody
+/// holds it ([`taste_mark_of_listing`]): a taste reads the text and no
+/// library event announces it, so the caller refreshes the row next, and
+/// the mark has the heartbeat do it when that refresh fails.
 ///
 /// `max_cell_bytes` is the session's cell cap: text is bounded to it so the
 /// row always reads back.
@@ -401,6 +406,7 @@ fn detail_writes(
     {
         writes.push(edition_cover_fill(listing_id, cover, now));
     }
+    writes.extend(taste_mark_of_listing(listing_id, &mark_time()));
     writes
 }
 
@@ -544,6 +550,99 @@ fn record_of(m: store_listings::Model) -> CatalogListingRecord {
     }
 }
 
+/// Where one title of a catalog answer stands while its listing is
+/// resolved.
+enum Outcome {
+    /// Not a valid listing.
+    Skip,
+    /// Its listing is fresh and keeps its resolution.
+    Known(String),
+    /// Planned from the answer's rows; its link waits for the next shared
+    /// batch.
+    Pending,
+    /// Linked: the plan written, or `None` when other writers kept
+    /// changing its rows.
+    Linked(Option<Box<resolve::Plan>>),
+    /// A second copy of the title at this index.
+    SameAs(usize),
+}
+
+/// What a title's [`Outcome`] settled to, once every link was written.
+enum Settled<'a> {
+    /// Not a valid listing.
+    Skip,
+    /// A listing that was not linked by this title: fresh, or linked by an
+    /// earlier copy.
+    Known(String),
+    /// Linked by this title.
+    Linked(&'a resolve::Plan),
+    /// Other writers kept changing its rows.
+    Unresolved,
+}
+
+impl Outcome {
+    /// What this outcome settled to; `all` is every title's, which a
+    /// [`Outcome::SameAs`] reads its first copy's from.
+    fn settled<'a>(&'a self, all: &'a [Outcome]) -> Settled<'a> {
+        match self {
+            Self::Skip => Settled::Skip,
+            Self::Known(id) => Settled::Known(id.clone()),
+            Self::Linked(Some(plan)) => Settled::Linked(plan.as_ref()),
+            Self::Linked(None) | Self::Pending => Settled::Unresolved,
+            Self::SameAs(first) => match all.get(*first).map(|o| o.settled(all)) {
+                Some(Settled::Known(id)) => Settled::Known(id),
+                Some(Settled::Linked(plan)) => Settled::Known(plan.listing.id.clone()),
+                Some(Settled::Skip) | None => Settled::Skip,
+                Some(Settled::Unresolved) => Settled::Unresolved,
+            },
+        }
+    }
+}
+
+/// The titles of an answer planned from its rows whose links are not
+/// written yet.
+#[derive(Default)]
+struct PendingLinks {
+    /// Each link's title, by its index in the answer.
+    slots: Vec<usize>,
+    /// The links, in the same order.
+    links: Vec<super::library_model::PageLink>,
+}
+
+impl PendingLinks {
+    /// Adds the link of the title at `index`.
+    fn push(&mut self, index: usize, link: super::library_model::PageLink) {
+        self.slots.push(index);
+        self.links.push(link);
+    }
+
+    /// Writes the pending links ([`LibraryStore::write_page_links`]) and
+    /// records each title's [`Outcome::Linked`].
+    ///
+    /// # Errors
+    ///
+    /// As [`LibraryStore::write_page_links`].
+    async fn write(
+        &mut self,
+        store: &LibraryStore,
+        page: &mut ListingPage,
+        outcome: &mut [Outcome],
+    ) -> Result<()> {
+        if self.links.is_empty() {
+            return Ok(());
+        }
+        let plans = store
+            .write_page_links(std::mem::take(&mut self.links), page)
+            .await?;
+        for (index, plan) in std::mem::take(&mut self.slots).into_iter().zip(plans) {
+            if let Some(slot) = outcome.get_mut(index) {
+                *slot = Outcome::Linked(plan.map(Box::new));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// What [`LibraryStore::record_catalog_listings`] stored for one answer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecordedListings {
@@ -565,8 +664,11 @@ impl LibraryStore {
     /// its offers are written. Any other title is resolved into the book
     /// model as a catalog listing ([`Self::record_catalog_listing`]: work,
     /// expression, edition and listing row, no holding), then its store
-    /// text is filled. Text and offers go to the database plugin as atomic
-    /// host batches sized from its limits.
+    /// text is filled. The titles planned from the answer's rows read
+    /// ahead share their link and credit batches
+    /// (`write_page_links`); text and offers follow. Every write
+    /// goes to the database plugin as atomic host batches sized from its
+    /// limits.
     ///
     /// # Arguments
     ///
@@ -706,18 +808,16 @@ impl LibraryStore {
                 }
             }
         };
-        let mut ids = Vec::with_capacity(listings.len());
-        let mut batches = WriteBatches::new(self.db_capabilities(), "catalog listing");
-        let mut done: HashSet<String> = HashSet::new();
-        // Titles resolved earlier in this call, so a second copy in the
-        // same answer is not sent through the resolver again.
-        let mut resolved_now: HashMap<(String, String, String), String> = HashMap::new();
-        let mut unresolved = 0usize;
-        // Editions whose store text in this answer carries a cover.
-        let mut covered_editions: BTreeSet<String> = BTreeSet::new();
-        for (input, listing) in listings.iter().zip(&parsed) {
+        // First every title's listing: a title not fresh is resolved, those
+        // planned from the answer's rows sharing link batches.
+        let mut outcome: Vec<Outcome> = Vec::with_capacity(listings.len());
+        let mut pending = PendingLinks::default();
+        // The first title of each key resolved in this call, so a second
+        // copy in the same answer is not sent through the resolver again.
+        let mut first_of: HashMap<(String, String, String), usize> = HashMap::new();
+        for (index, listing) in parsed.iter().enumerate() {
             let Some(listing) = listing else {
-                ids.push(None);
+                outcome.push(Outcome::Skip);
                 continue;
             };
             let key = (
@@ -725,41 +825,74 @@ impl LibraryStore {
                 listing.key.marketplace.clone(),
                 listing.key.product_id.clone(),
             );
-            let known = resolved_now.get(&key).cloned().or_else(|| {
-                stored
-                    .get(&key)
-                    .filter(|row| is_fresh(row))
-                    .map(|row| row.id.clone())
-            });
-            let (id, resolved) = match known {
-                Some(id) => (id, false),
-                None => match self.link_catalog_listing(listing, page.as_mut()).await? {
-                    Some(plan) => {
-                        if input
-                            .detail
-                            .cover_url
-                            .as_deref()
-                            .is_some_and(|c| !c.trim().is_empty())
-                        {
-                            covered_editions.insert(plan.listing.edition_id.clone());
-                        }
-                        let id = plan.listing.id;
-                        resolved_now.insert(key.clone(), id.clone());
-                        (id, true)
+            if let Some(&first) = first_of.get(&key) {
+                outcome.push(Outcome::SameAs(first));
+                continue;
+            }
+            if let Some(row) = stored.get(&key).filter(|row| is_fresh(row)) {
+                outcome.push(Outcome::Known(row.id.clone()));
+                continue;
+            }
+            first_of.insert(key, index);
+            let Some(page) = page.as_mut() else {
+                let plan = self.try_link_listing(listing, None).await?;
+                outcome.push(Outcome::Linked(plan.map(Box::new)));
+                continue;
+            };
+            match self.plan_catalog_listing_of_page(listing, page).await? {
+                Some(link) => {
+                    pending.push(index, link);
+                    outcome.push(Outcome::Pending);
+                }
+                None => {
+                    // The listing reads its own rows, which must show the
+                    // links planned before it.
+                    pending.write(self, page, &mut outcome).await?;
+                    let plan = self.try_link_catalog_listing_of_page(listing, page).await?;
+                    outcome.push(Outcome::Linked(plan.map(Box::new)));
+                }
+            }
+        }
+        if let Some(page) = page.as_mut() {
+            pending.write(self, page, &mut outcome).await?;
+        }
+        // Then each title's store text and offers.
+        let mut ids = Vec::with_capacity(listings.len());
+        let mut batches = WriteBatches::new(self.db_capabilities(), "catalog listing");
+        let mut done: HashSet<String> = HashSet::new();
+        let mut unresolved = 0usize;
+        // Editions whose store text in this answer carries a cover.
+        let mut covered_editions: BTreeSet<String> = BTreeSet::new();
+        for (index, input) in listings.iter().enumerate() {
+            let (id, resolved) = match outcome.get(index).map(|o| o.settled(&outcome)) {
+                Some(Settled::Known(id)) => (id, false),
+                Some(Settled::Linked(plan)) => {
+                    if input
+                        .detail
+                        .cover_url
+                        .as_deref()
+                        .is_some_and(|c| !c.trim().is_empty())
+                    {
+                        covered_editions.insert(plan.listing.edition_id.clone());
                     }
-                    None => {
-                        // Other writers kept changing this title's rows; that
-                        // one title does not cost the answer. Any other
-                        // failure fails the call above.
-                        tracing::warn!(
-                            product = %listing.key.product_id,
-                            "a catalog title kept changing under other writers; it is tried again next time"
-                        );
-                        unresolved += 1;
-                        ids.push(None);
-                        continue;
-                    }
-                },
+                    (plan.listing.id.clone(), true)
+                }
+                Some(Settled::Unresolved) => {
+                    // Other writers kept changing this title's rows; that
+                    // one title does not cost the answer. Any other
+                    // failure fails the call above.
+                    tracing::warn!(
+                        product = %input.draft.product_id,
+                        "a catalog title kept changing under other writers; it is tried again next time"
+                    );
+                    unresolved += 1;
+                    ids.push(None);
+                    continue;
+                }
+                Some(Settled::Skip) | None => {
+                    ids.push(None);
+                    continue;
+                }
             };
             // A title an answer lists twice is written once, with the
             // first copy's text and every copy's offers.
@@ -792,27 +925,6 @@ impl LibraryStore {
         self.refresh_covered_works(&covered_editions.into_iter().collect::<Vec<_>>())
             .await?;
         Ok(RecordedListings { ids, unresolved })
-    }
-
-    /// Links one title of a catalog answer, through the answer's rows read
-    /// ahead when there are any.
-    ///
-    /// # Returns
-    ///
-    /// As [`Self::try_link_listing`].
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::try_link_listing`].
-    async fn link_catalog_listing(
-        &self,
-        listing: &resolve::Listing,
-        page: Option<&mut ListingPage>,
-    ) -> Result<Option<resolve::Plan>> {
-        match page {
-            Some(page) => self.try_link_catalog_listing_of_page(listing, page).await,
-            None => self.try_link_listing(listing, None).await,
-        }
     }
 
     /// Records `listing` on stored edition `edition_id`, chosen by the
@@ -1791,7 +1903,7 @@ mod tests {
         store
             .replace_discover_candidates(
                 &DiscoverSubject::User(1),
-                "libro",
+                crate::CandidateStore::standalone("libro"),
                 SeedScope::Own,
                 &[CandidateRef {
                     listing_id: ids[0].clone(),

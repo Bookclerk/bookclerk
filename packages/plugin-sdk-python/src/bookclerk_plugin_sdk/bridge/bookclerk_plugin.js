@@ -8626,6 +8626,102 @@ var IdentityExportReplyCodec = {
     }
   }
 };
+var DbUnitHandleCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.id ?? "");
+    s.setBool(0, v.replacesInPlace ?? false);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      id: s.getText(0),
+      replacesInPlace: s.getBool(0)
+    };
+  }
+};
+var DbUnitHandleReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          DbUnitHandleCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("DbUnitHandleReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: DbUnitHandleCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("DbUnitHandleReply", disc);
+    }
+  }
+};
+var StagedUnitCommitCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.unitRef ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      unitRef: s.getText(0)
+    };
+  }
+};
+var StagedUnitCommitReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          StagedUnitCommitCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("StagedUnitCommitReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: StagedUnitCommitCodec.read(s.getStruct(0, 0, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("StagedUnitCommitReply", disc);
+    }
+  }
+};
 var UserRelationsReplyCodec = {
   dataWords: 1,
   pointerCount: 1,
@@ -11115,6 +11211,238 @@ var AdapterDatabaseSessionExecuteStreamedResultsCodec = {
     };
   }
 };
+var AdapterDatabaseSessionOpenReadViewParamsCodec = {
+  dataWords: 0,
+  pointerCount: 0,
+  write(s, v, caps) {
+    void s;
+    void v;
+    void caps;
+  },
+  read(s, caps) {
+    void caps;
+    void s;
+    return {};
+  }
+};
+var AdapterDatabaseSessionOpenReadViewResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      DbUnitHandleReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: DbUnitHandleReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var AdapterDatabaseSessionOpenStagedUnitParamsCodec = {
+  dataWords: 0,
+  pointerCount: 0,
+  write(s, v, caps) {
+    void s;
+    void v;
+    void caps;
+  },
+  read(s, caps) {
+    void caps;
+    void s;
+    return {};
+  }
+};
+var AdapterDatabaseSessionOpenStagedUnitResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      DbUnitHandleReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: DbUnitHandleReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var AdapterDatabaseSessionExecuteOnHandleParamsCodec = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    s.setText(0, v.handle ?? "");
+    if (v.request != null) {
+      AdapterExecuteRequestCodec.write(s.initStruct(1, 2, 4), v.request, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      handle: s.getText(0),
+      request: AdapterExecuteRequestCodec.read(s.getStruct(1, 2, 4), caps)
+    };
+  }
+};
+var AdapterDatabaseSessionExecuteOnHandleResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ExecuteResultReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ExecuteResultReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var AdapterDatabaseSessionExportHandleIdentityParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.handle ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      handle: s.getText(0)
+    };
+  }
+};
+var AdapterDatabaseSessionExportHandleIdentityResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      IdentityExportReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: IdentityExportReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var AdapterDatabaseSessionImportHandleIdentityParamsCodec = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    s.setText(0, v.handle ?? "");
+    {
+      const list = v.rows ?? [];
+      const items = s.initStructList(1, list.length, 1, 1);
+      for (let i = 0; i < items.length; i++) {
+        IdentityHighWaterCodec.write(items[i], list[i], caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      handle: s.getText(0),
+      rows: s.getStructList(1, 1, 1).map((item) => IdentityHighWaterCodec.read(item, caps))
+    };
+  }
+};
+var AdapterDatabaseSessionImportHandleIdentityResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EmptyReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var AdapterDatabaseSessionAssertHandleConstraintsParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.handle ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      handle: s.getText(0)
+    };
+  }
+};
+var AdapterDatabaseSessionAssertHandleConstraintsResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EmptyReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var AdapterDatabaseSessionCommitStagedUnitParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.handle ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      handle: s.getText(0)
+    };
+  }
+};
+var AdapterDatabaseSessionCommitStagedUnitResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      StagedUnitCommitReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: StagedUnitCommitReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var AdapterDatabaseSessionCloseHandleParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.handle ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      handle: s.getText(0)
+    };
+  }
+};
+var AdapterDatabaseSessionCloseHandleResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EmptyReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
 var PluginWorkerDatabaseMigrationsParamsCodec = {
   dataWords: 0,
   pointerCount: 1,
@@ -12993,9 +13321,31 @@ function sessionCall(method) {
       throw new InvokeError(400, "invalid_params", `AdapterDatabaseSession.${method} requires X-Bookclerk-Target`);
     }
     const params = p;
-    const args = method === "execute" || method === "executeStreamed" ? [params.request] : method === "importIdentity" ? [params.rows] : method === "dropUserRelations" ? [params.names] : [];
+    const args = sessionArgs(method, params);
     return named(s, cx.host.bindContext(cx.ctx), "session", [cx.target, method, ...args]);
   };
+}
+function sessionArgs(method, params) {
+  switch (method) {
+    case "execute":
+    case "executeStreamed":
+      return [params.request];
+    case "importIdentity":
+      return [params.rows];
+    case "dropUserRelations":
+      return [params.names];
+    case "executeOnHandle":
+      return [String(params.handle ?? ""), params.request];
+    case "importHandleIdentity":
+      return [String(params.handle ?? ""), params.rows];
+    case "exportHandleIdentity":
+    case "assertHandleConstraints":
+    case "commitStagedUnit":
+    case "closeHandle":
+      return [String(params.handle ?? "")];
+    default:
+      return [];
+  }
 }
 function session(method, params, results, ok) {
   return spec({ params, results, stub: "databaseAdapter", call: sessionCall(method), ok });
@@ -13377,7 +13727,15 @@ var METHODS = {
     // the `inline` member of the invoke reply; frames past one scalar cannot
     // cross that reply, so they become a typed limit error instead of a
     // transport failure.
-    executeStreamed: session("executeStreamed", AdapterDatabaseSessionExecuteStreamedParamsCodec, AdapterDatabaseSessionExecuteStreamedResultsCodec, (value) => inlineStreamReply(value))
+    executeStreamed: session("executeStreamed", AdapterDatabaseSessionExecuteStreamedParamsCodec, AdapterDatabaseSessionExecuteStreamedResultsCodec, (value) => inlineStreamReply(value)),
+    openReadView: session("openReadView", AdapterDatabaseSessionOpenReadViewParamsCodec, AdapterDatabaseSessionOpenReadViewResultsCodec, (value) => okValue(value)),
+    openStagedUnit: session("openStagedUnit", AdapterDatabaseSessionOpenStagedUnitParamsCodec, AdapterDatabaseSessionOpenStagedUnitResultsCodec, (value) => okValue(value)),
+    executeOnHandle: session("executeOnHandle", AdapterDatabaseSessionExecuteOnHandleParamsCodec, AdapterDatabaseSessionExecuteOnHandleResultsCodec, (value) => okValue(value)),
+    exportHandleIdentity: session("exportHandleIdentity", AdapterDatabaseSessionExportHandleIdentityParamsCodec, AdapterDatabaseSessionExportHandleIdentityResultsCodec, (value) => okValue(asList(value))),
+    importHandleIdentity: session("importHandleIdentity", AdapterDatabaseSessionImportHandleIdentityParamsCodec, AdapterDatabaseSessionImportHandleIdentityResultsCodec, okEmpty),
+    assertHandleConstraints: session("assertHandleConstraints", AdapterDatabaseSessionAssertHandleConstraintsParamsCodec, AdapterDatabaseSessionAssertHandleConstraintsResultsCodec, okEmpty),
+    commitStagedUnit: session("commitStagedUnit", AdapterDatabaseSessionCommitStagedUnitParamsCodec, AdapterDatabaseSessionCommitStagedUnitResultsCodec, (value) => okValue(value)),
+    closeHandle: session("closeHandle", AdapterDatabaseSessionCloseHandleParamsCodec, AdapterDatabaseSessionCloseHandleResultsCodec, okEmpty)
   }
 };
 var CAP_KINDS = /* @__PURE__ */ new Set([
@@ -14104,6 +14462,19 @@ function webhooksBinding(transport) {
 function unsupported(method) {
   return PluginError.fromWire("unsupported", `${method} not implemented`);
 }
+async function settleAuthorCall(target, allowed, method, args) {
+  const fn = typeof method === "string" && allowed.includes(method) ? target[method] : void 0;
+  if (typeof fn !== "function") {
+    return { err: settledFailure(unsupported(String(method))) };
+  }
+  try {
+    return {
+      ok: await fn.apply(target, Array.isArray(args) ? args : [])
+    };
+  } catch (err) {
+    return { err: settledFailure(err) };
+  }
+}
 function utf8Bytes2(value) {
   return new TextEncoder().encode(String(value ?? "")).byteLength;
 }
@@ -14392,6 +14763,87 @@ var AdapterDatabaseSession = class extends RpcTarget {
    */
   assertRestoreConstraints() {
     return Promise.reject(unsupported("assertRestoreConstraints"));
+  }
+  /**
+   * Open one consistent, read-only view of this unit for backup capture;
+   * optional. Every read through {@link AdapterDatabaseSession.executeOnHandle}
+   * and {@link AdapterDatabaseSession.exportHandleIdentity} must see the same
+   * point in time. Adapters that advertise `consistentBackupRead` implement
+   * it their own way (a read transaction, an exported copy).
+   *
+   * @returns The opened view; `replacesInPlace` is `false`.
+   */
+  openReadView() {
+    return Promise.reject(unsupported("openReadView"));
+  }
+  /**
+   * Open a fresh, empty staging unit beside the live one for restore;
+   * optional. Writes land only in the staging unit until
+   * {@link AdapterDatabaseSession.commitStagedUnit}. Adapters that advertise
+   * `atomicUnitRestore` implement it.
+   *
+   * @returns The staging unit and whether committing replaces the live unit in place.
+   */
+  openStagedUnit() {
+    return Promise.reject(unsupported("openStagedUnit"));
+  }
+  /**
+   * Run one atomic batch on a read view (reads only) or a staged unit.
+   *
+   * @param _handle - `DbUnitHandle.id` from this session.
+   * @param _request - Proven statements plus isolation and receipt.
+   * @returns `ExecuteReply`.
+   */
+  executeOnHandle(_handle, _request) {
+    return Promise.reject(unsupported("executeOnHandle"));
+  }
+  /**
+   * Identity high-water marks as the handle sees them.
+   *
+   * @param _handle - `DbUnitHandle.id` from this session.
+   * @returns One row per identity column.
+   */
+  exportHandleIdentity(_handle) {
+    return Promise.reject(unsupported("exportHandleIdentity"));
+  }
+  /**
+   * Apply identity high-water marks to a staged unit.
+   *
+   * @param _handle - Staged `DbUnitHandle.id` from this session.
+   * @param _rows - High-water rows to apply.
+   * @returns Resolves when the marks are applied.
+   */
+  importHandleIdentity(_handle, _rows) {
+    return Promise.reject(unsupported("importHandleIdentity"));
+  }
+  /**
+   * Fail unless every constraint of the staged unit holds.
+   *
+   * @param _handle - Staged `DbUnitHandle.id` from this session.
+   * @returns Resolves when every constraint holds.
+   */
+  assertHandleConstraints(_handle) {
+    return Promise.reject(unsupported("assertHandleConstraints"));
+  }
+  /**
+   * Atomically make the staged unit the live unit and close the handle:
+   * afterwards either the whole restored unit is live or the old one still is.
+   *
+   * @param _handle - Staged `DbUnitHandle.id` from this session.
+   * @returns `unitRef` is empty for an in-place swap, else the new unit's identity.
+   */
+  commitStagedUnit(_handle) {
+    return Promise.reject(unsupported("commitStagedUnit"));
+  }
+  /**
+   * Release a read view, or discard an uncommitted staged unit. Unknown or
+   * already-closed handles are success.
+   *
+   * @param _handle - `DbUnitHandle.id` from this session.
+   * @returns Resolves when the handle is released.
+   */
+  closeHandle(_handle) {
+    return Promise.resolve();
   }
 };
 var EVENTS_METHODS = ["publish", "read"];
@@ -15043,6 +15495,19 @@ var BookclerkEntrypoint = class extends WorkerEntrypoint {
     return new Response(null, { status: 404 });
   }
   /**
+   * Adapter entry for every dispatch method below: runs `method` and settles
+   * its outcome, so a typed failure keeps its code and `details` across the
+   * Workers RPC hop whatever the plugin's compatibility date.
+   *
+   * @param method - A `bookclerk*` dispatch method of this class (`bookclerkEvent`, `bookclerkJob`, ...).
+   * @param args - That method's arguments.
+   * @returns `{ ok }` with the method's value, or `{ err }`; never throws.
+   * @internal
+   */
+  async bookclerkSettle(method, args) {
+    return await settleAuthorCall(this, AUTHOR_DISPATCH_METHODS, method, args);
+  }
+  /**
    * Adapter dispatch for `describe()`.
    *
    * @returns Author refinement or `null` when not implemented.
@@ -15229,6 +15694,19 @@ var NamedEntrypoint = class extends WorkerEntrypoint {
    */
   async fetch(_request) {
     return new Response(null, { status: 404 });
+  }
+  /**
+   * Adapter entry for {@link NamedEntrypoint.bookclerkInvoke}: runs it and
+   * settles its outcome, so a typed failure keeps its code and `details`
+   * across the Workers RPC hop whatever the plugin's compatibility date.
+   *
+   * @param method - `bookclerkInvoke`.
+   * @param args - Its arguments (granted context, method name, arguments).
+   * @returns `{ ok }` with the method's value, or `{ err }`; never throws.
+   * @internal
+   */
+  async bookclerkSettle(method, args) {
+    return await settleAuthorCall(this, NAMED_DISPATCH_METHODS, method, args);
   }
   /**
    * Adapter dispatch: install granted bindings, then call `method`.
@@ -15779,7 +16257,15 @@ var ADAPTER_SESSION_METHODS = /* @__PURE__ */ new Set([
   "prepareUnitRestore",
   "dropUserRelations",
   "assertRestoreConstraints",
-  "executeStreamed"
+  "executeStreamed",
+  "openReadView",
+  "openStagedUnit",
+  "executeOnHandle",
+  "exportHandleIdentity",
+  "importHandleIdentity",
+  "assertHandleConstraints",
+  "commitStagedUnit",
+  "closeHandle"
 ]);
 function freshSessionId() {
   const c = globalThis.crypto;
@@ -16175,6 +16661,34 @@ var ENTRYPOINT_CLASSES = Object.freeze({
   ai: "Ai",
   provisioning: "Provisioning"
 });
+var AUTHOR_DISPATCH_METHODS = Object.freeze([
+  "bookclerkDescribe",
+  "bookclerkEvent",
+  "bookclerkQueue",
+  "bookclerkScheduled",
+  "bookclerkSocketMessage",
+  "bookclerkSocketClosed",
+  "bookclerkWebhookDelivered",
+  "bookclerkJob",
+  "bookclerkDatabaseMigrations",
+  "bookclerkShutdown"
+]);
+var NAMED_DISPATCH_METHODS = Object.freeze([
+  "bookclerkInvoke"
+]);
+function settledStub(stub, methods) {
+  const wrapped = {};
+  for (const method of methods) {
+    wrapped[method] = async (...args) => unwrapGrantedReply(await stub.bookclerkSettle(method, args));
+  }
+  return Object.freeze(wrapped);
+}
+function settledAuthor(stub) {
+  return settledStub(stub, AUTHOR_DISPATCH_METHODS);
+}
+function settledNamed(stub) {
+  return settledStub(stub, NAMED_DISPATCH_METHODS);
+}
 function exactLengthBody(body, expected) {
   if (body == null || expected == null || !Number.isFinite(expected)) {
     return body;
@@ -17257,7 +17771,7 @@ function createInvocationAdapter() {
     }
     #author() {
       if (this.env.PLUGIN)
-        return this.env.PLUGIN;
+        return settledAuthor(this.env.PLUGIN);
       throw PluginError.fromWire("unavailable", "PLUGIN binding missing");
     }
     #named(name) {
@@ -17266,7 +17780,7 @@ function createInvocationAdapter() {
       if (!stub) {
         throw PluginError.fromWire("unsupported", `${name} entrypoint not exported`);
       }
-      return stub;
+      return settledNamed(stub);
     }
     /**
      * Turn the bridge context into the author-facing one: the host's events,
@@ -17517,10 +18031,11 @@ function createInvocationAdapter() {
      */
     async invoke(iface, method, contextJson, capsJson, target, body) {
       const host = {
-        author: () => this.env.PLUGIN,
+        author: () => this.env.PLUGIN ? settledAuthor(this.env.PLUGIN) : void 0,
         named: (name) => {
           const binding = ENTRYPOINT_BINDINGS[name];
-          return this.env[binding];
+          const stub = this.env[binding];
+          return stub ? settledNamed(stub) : void 0;
         },
         bindContext: (ctx) => this.#bindContext(ctx),
         importCap: (descriptor, stop) => this.#importCap(descriptor, stop)

@@ -9,24 +9,26 @@ use crate::plugin_capnp::{
     create_table_schema as create_table_schema_capnp, db_bootstrap as db_bootstrap_capnp,
     db_bootstrap_reply, db_capabilities as db_caps_capnp, db_capabilities_reply,
     db_column as db_column_capnp, db_row as db_row_capnp, db_statement as db_statement_capnp,
-    db_timing as db_timing_capnp, db_value as db_value_capnp, execute_reply as execute_reply_capnp,
-    execute_request as execute_request_capnp, execute_result_reply,
-    execute_stream_frame as execute_stream_frame_capnp, identity_export_reply,
-    identity_high_water as identity_high_water_capnp,
+    db_timing as db_timing_capnp, db_unit_handle_reply, db_value as db_value_capnp,
+    execute_reply as execute_reply_capnp, execute_request as execute_request_capnp,
+    execute_result_reply, execute_stream_frame as execute_stream_frame_capnp,
+    identity_export_reply, identity_high_water as identity_high_water_capnp,
     integer_arith_site as integer_arith_site_capnp, named_sql_type as named_sql_type_capnp,
     optional_column_reference as optional_column_reference_capnp,
     resolved_statement as resolved_statement_capnp, schema_action as schema_action_capnp,
-    sql_span as sql_span_capnp, statement_result as statement_result_capnp,
-    table_constraint as table_constraint_capnp, user_relations_reply,
-    DbResultSelection as CapnpDbResultSelection, DbStatementKind as CapnpDbStatementKind,
-    DbType as CapnpDbType, IntegerArithKind as CapnpIntegerArithKind,
-    IsolationReq as CapnpIsolationReq, ResolvedSqlType as CapnpResolvedSqlType,
+    sql_span as sql_span_capnp, staged_unit_commit_reply,
+    statement_result as statement_result_capnp, table_constraint as table_constraint_capnp,
+    user_relations_reply, DbResultSelection as CapnpDbResultSelection,
+    DbStatementKind as CapnpDbStatementKind, DbType as CapnpDbType,
+    IntegerArithKind as CapnpIntegerArithKind, IsolationReq as CapnpIsolationReq,
+    ResolvedSqlType as CapnpResolvedSqlType,
 };
 use crate::rpc::{from_capnp, read_error, text_of, write_error};
 use crate::{
     DbBootstrap, DbCapabilities, DbColumn, DbIdentityHighWater, DbPlanStatementKind,
-    DbResultSelection, DbRow, DbTiming, DbType, DbValue, ExecuteReply, ExecuteRequest,
-    IsolationReq, PluginError, Result, StatementResult, TypedDbStatement, MAX_SCALAR_BYTES,
+    DbResultSelection, DbRow, DbTiming, DbType, DbUnitHandle, DbValue, ExecuteReply,
+    ExecuteRequest, IsolationReq, PluginError, Result, StagedUnitCommit, StatementResult,
+    TypedDbStatement, MAX_SCALAR_BYTES,
 };
 
 pub(super) fn write_db_type(ty: DbType) -> CapnpDbType {
@@ -713,6 +715,49 @@ pub fn encoded_db_capabilities_reply_bytes(outcome: Result<DbCapabilities>) -> R
 pub fn decode_db_capabilities_reply_bytes(bytes: &[u8]) -> Result<DbCapabilities> {
     let reader = read_unpacked_message(bytes)?;
     read_db_capabilities_reply(reader.get_root().map_err(from_capnp)?)
+}
+
+/// Encodes a standalone Cap'n `DbUnitHandleReply` message (fuzz seeds and
+/// tests).
+///
+/// # Errors
+///
+/// Returns [`PluginError::internal`] when the message cannot be serialized.
+pub fn encoded_unit_handle_reply_bytes(outcome: Result<DbUnitHandle>) -> Result<Vec<u8>> {
+    encode_single_segment(|message| write_unit_handle_reply(message.init_root(), outcome.clone()))
+}
+
+/// Decodes a standalone Cap'n `DbUnitHandleReply` message, as the host reads
+/// a guest's `openReadView` / `openStagedUnit` answer.
+///
+/// # Errors
+///
+/// Returns the guest [`PluginError`] on `err`, or a decode failure (an empty
+/// handle id included) on `ok`.
+pub fn decode_unit_handle_reply_bytes(bytes: &[u8]) -> Result<DbUnitHandle> {
+    let reader = read_unpacked_message(bytes)?;
+    read_unit_handle_reply(reader.get_root().map_err(from_capnp)?)
+}
+
+/// Encodes a standalone Cap'n `StagedUnitCommitReply` message (fuzz seeds and
+/// tests).
+///
+/// # Errors
+///
+/// Returns [`PluginError::internal`] when the message cannot be serialized.
+pub fn encoded_staged_commit_reply_bytes(outcome: Result<StagedUnitCommit>) -> Result<Vec<u8>> {
+    encode_single_segment(|message| write_staged_commit_reply(message.init_root(), outcome.clone()))
+}
+
+/// Decodes a standalone Cap'n `StagedUnitCommitReply` message, as the host
+/// reads a guest's `commitStagedUnit` answer.
+///
+/// # Errors
+///
+/// Returns the guest [`PluginError`] on `err`, or a decode failure on `ok`.
+pub fn decode_staged_commit_reply_bytes(bytes: &[u8]) -> Result<StagedUnitCommit> {
+    let reader = read_unpacked_message(bytes)?;
+    read_staged_commit_reply(reader.get_root().map_err(from_capnp)?)
 }
 
 /// Reads one unpacked single-segment Cap'n message.
@@ -1467,6 +1512,62 @@ pub(super) fn read_user_relations_reply(
     match result.which().map_err(from_capnp)? {
         user_relations_reply::Ok(ok) => read_text_list(ok.map_err(from_capnp)?),
         user_relations_reply::Err(err) => Err(read_error(err.map_err(from_capnp)?)),
+    }
+}
+
+pub(super) fn write_unit_handle_reply(
+    result: db_unit_handle_reply::Builder<'_>,
+    outcome: Result<DbUnitHandle>,
+) {
+    match outcome {
+        Ok(handle) => {
+            let mut ok = result.init_ok();
+            ok.set_id(&handle.id);
+            ok.set_replaces_in_place(handle.replaces_in_place);
+        }
+        Err(err) => write_error(result.init_err(), &err),
+    }
+}
+
+pub(super) fn read_unit_handle_reply(
+    result: db_unit_handle_reply::Reader<'_>,
+) -> Result<DbUnitHandle> {
+    match result.which().map_err(from_capnp)? {
+        db_unit_handle_reply::Ok(ok) => {
+            let ok = ok.map_err(from_capnp)?;
+            let id = text_of(ok.get_id().map_err(from_capnp)?);
+            if id.is_empty() {
+                return Err(PluginError::internal(
+                    "adapter opened a unit handle without an id",
+                ));
+            }
+            Ok(DbUnitHandle {
+                id,
+                replaces_in_place: ok.get_replaces_in_place(),
+            })
+        }
+        db_unit_handle_reply::Err(err) => Err(read_error(err.map_err(from_capnp)?)),
+    }
+}
+
+pub(super) fn write_staged_commit_reply(
+    result: staged_unit_commit_reply::Builder<'_>,
+    outcome: Result<StagedUnitCommit>,
+) {
+    match outcome {
+        Ok(commit) => result.init_ok().set_unit_ref(&commit.unit_ref),
+        Err(err) => write_error(result.init_err(), &err),
+    }
+}
+
+pub(super) fn read_staged_commit_reply(
+    result: staged_unit_commit_reply::Reader<'_>,
+) -> Result<StagedUnitCommit> {
+    match result.which().map_err(from_capnp)? {
+        staged_unit_commit_reply::Ok(ok) => Ok(StagedUnitCommit {
+            unit_ref: text_of(ok.map_err(from_capnp)?.get_unit_ref().map_err(from_capnp)?),
+        }),
+        staged_unit_commit_reply::Err(err) => Err(read_error(err.map_err(from_capnp)?)),
     }
 }
 

@@ -1,6 +1,7 @@
 # Adapter-owned lowering over host-resolved SQL-v1
 
-- **Status:** Accepted
+- **Status:** Accepted (amended 2026-12-02: backup capture and restore go
+  through adapter-held unit handles)
 - **Date:** 2026-09-04
 - **Supersedes:** thin-adapter wording in this ADR (2026-08-21). Domain
   ownership is unchanged; physical SQL realization belongs to adapters
@@ -72,10 +73,45 @@ and `@23` `maxStreamedResultRows` are the budget of
 which answer the same atomic batch as single-segment `ExecuteStreamFrame`s
 so a result may exceed the scalar ceiling; `0` on both means the adapter
 does not stream, and when set each is at least its inline counterpart. Backup orchestration must not
-branch on sqlite/postgres/d1 plugin identity. First-party D1 advertises
-neither flag (sequential HTTP is not a consistent image and is not complete
-unit replacement). Native D1
-export/import is not a Bookclerk backup path.
+branch on sqlite/postgres/d1 plugin identity. An adapter advertises
+`consistentBackupRead` when it can open a read view and `atomicUnitRestore`
+when it can open and swap in a staged unit (see
+[Backup and restore through unit handles](#backup-and-restore-through-unit-handles)).
+First-party D1 does not advertise either flag yet; its export-based read
+view and staged-database swap are the next step of the same decision.
+
+### Backup and restore through unit handles
+
+Backup capture and restore never hold a host transaction across RPC calls.
+Each adapter keeps the state behind an opaque handle id and the host drives
+it through `AdapterDatabaseSession` `@11`–`@18`:
+
+| Method | Meaning |
+| --- | --- |
+| `openReadView` | Opens one consistent, read-only image of the unit, the adapter's way. |
+| `openStagedUnit` | Opens a fresh, empty unit beside the live one; `replacesInPlace` says whether committing keeps the live unit's identity. |
+| `executeOnHandle` | Runs one typed atomic batch on the handle (read views take `SELECT` only). |
+| `exportHandleIdentity` / `importHandleIdentity` | Identity high-water as the handle sees it, or applied to a staged unit. |
+| `assertHandleConstraints` | Fails unless every constraint of the staged unit holds. |
+| `commitStagedUnit` | Atomically makes the staged unit the live unit; on failure the live unit is unchanged. |
+| `closeHandle` | Releases a read view or discards an uncommitted staged unit. |
+
+Capture opens a read view, pages every table through it with ordinary
+typed batches, and closes it. Restore loads DDL, rows, indexes and identity
+into a staged unit, copies the live unit's preserved registry rows into it,
+asserts constraints, and commits. Any failure closes the staged unit, so a
+failed restore leaves the live unit as it was.
+
+First-party mechanisms:
+
+| Adapter | Read view | Staged unit and swap |
+| --- | --- | --- |
+| SQLite | A read transaction on the live file. | A new file in the guest's `TMPDIR`; the online backup API copies it over the live file in one journaled write, because the jailed guest cannot rename beside `library.db`. |
+| PostgreSQL | `REPEATABLE READ READ ONLY` transaction. | A `bookclerk_restore_*` schema; one transaction renames the live schema away, renames the staged schema into its place and drops the old one. The role needs `CREATE` on the database and must own the live schema. |
+| D1 (next step) | A D1 export downloaded to a local SQLite file. | A new D1 database (`replacesInPlace = false`); the host rebinds the unit to it after commit. |
+
+Until the host can rebind a unit, it refuses a staged unit with
+`replacesInPlace = false`.
 
 The host must not invent capabilities from the plugin id. Missing required
 fields, `atomicBatch: false`, `returning: false`, unspecified (`0`) limits,
