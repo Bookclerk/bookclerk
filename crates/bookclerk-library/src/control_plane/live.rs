@@ -886,7 +886,7 @@ mod tests {
         let store = store().await;
         let idle = live_revisions(&store).await.unwrap();
         assert!(store
-            .claim_next_job(JobResourceClass::Network, "node-a", 60, "op-empty")
+            .claim_next_job(JobResourceClass::Network, "node-a", 60)
             .await
             .unwrap()
             .is_none());
@@ -911,7 +911,7 @@ mod tests {
             .unwrap();
         let queued = live_revisions(&store).await.unwrap();
         let claimed_job = store
-            .claim_next_job(JobResourceClass::Network, "node-a", 60, "op-claim")
+            .claim_next_job(JobResourceClass::Network, "node-a", 60)
             .await
             .unwrap();
         assert!(claimed_job.is_some());

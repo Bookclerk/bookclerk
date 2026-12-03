@@ -2707,35 +2707,6 @@ impl bookclerk_library::AtomicTxnBackend for RpcAtomicBackend {
         }
     }
 
-    async fn claim_next_job(
-        &self,
-        resource_class: bookclerk_library::JobResourceClass,
-        owner: &str,
-        lease_secs: u64,
-        operation_id: &str,
-    ) -> bookclerk_library::Result<Option<bookclerk_library::JobRecord>> {
-        let result = self
-            .call_with_id(
-                operation_id.to_string(),
-                DbAtomicParams::ClaimNextJob {
-                    resource_class: resource_class.as_str().to_string(),
-                    owner: owner.to_string(),
-                    lease_secs: i64::try_from(lease_secs).unwrap_or(60),
-                },
-            )
-            .await?;
-        if result.status == atomic_status::EMPTY {
-            return Ok(None);
-        }
-        if let Some(err) = atomic_app_err(
-            &result.status,
-            bookclerk_library::LibraryError::missing(EntityKind::Job),
-        ) {
-            return Err(err);
-        }
-        decode_payload(result.payload, "job")
-    }
-
     async fn reserve_job_temp_path(
         &self,
         job_id: &str,

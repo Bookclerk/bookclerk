@@ -20,9 +20,9 @@ use crate::db_atomic::{
 };
 use crate::error::{LibraryError, Result};
 use crate::models::{
-    AcquireStatus, EnqueueJobSpec, EnqueueOutcome, EventDeliveryRecord, EventSubscriber, JobRecord,
-    JobResourceClass, PortalIdentity, PublishDomainEventOutcome, PublishDomainEventSpec,
-    UserRecord, UserRole, UserStatus,
+    AcquireStatus, EnqueueJobSpec, EnqueueOutcome, EventDeliveryRecord, EventSubscriber,
+    PortalIdentity, PublishDomainEventOutcome, PublishDomainEventSpec, UserRecord, UserRole,
+    UserStatus,
 };
 use crate::secrets::EncryptedSecretRecord;
 use crate::sql_plan::{compile_claim_event_delivery, compile_named_request, CompiledAtomic};
@@ -251,32 +251,6 @@ impl<R: NamedAtomicRunner> AtomicTxnBackend for NamedAtomicBackend<R> {
                 "enqueueJob failed: {other}"
             ))),
         }
-    }
-
-    async fn claim_next_job(
-        &self,
-        resource_class: JobResourceClass,
-        owner: &str,
-        lease_secs: u64,
-        operation_id: &str,
-    ) -> Result<Option<JobRecord>> {
-        let result = self
-            .call_with_id(
-                operation_id.to_string(),
-                DbAtomicParams::ClaimNextJob {
-                    resource_class: resource_class.as_str().to_string(),
-                    owner: owner.to_string(),
-                    lease_secs: i64::try_from(lease_secs).unwrap_or(60),
-                },
-            )
-            .await?;
-        if result.status == atomic_status::EMPTY {
-            return Ok(None);
-        }
-        if let Some(err) = app_err(&result.status, LibraryError::missing(EntityKind::Job)) {
-            return Err(err);
-        }
-        decode_payload(result.payload, "job").map(Some)
     }
 
     async fn reserve_job_temp_path(

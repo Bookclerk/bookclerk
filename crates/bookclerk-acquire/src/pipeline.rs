@@ -7983,7 +7983,6 @@ mod tests {
                     bookclerk_library::JobResourceClass::Network,
                     "worker-crash",
                     60,
-                    "op-crash-1",
                 )
                 .await
                 .unwrap()
@@ -8046,7 +8045,6 @@ mod tests {
                 bookclerk_library::JobResourceClass::Network,
                 "worker-retry",
                 60,
-                "op-crash-2",
             )
             .await
             .unwrap()

@@ -709,7 +709,7 @@ impl LibraryStore {
         copy: Option<&bookclerk_config::OutputCopy>,
     ) -> Result<bool> {
         let recorded = self
-            .record_file_as(destination, key, owner, role, copy, ACQUIRE_WRITER)
+            .record_file_as(destination, key, owner, role, copy, ACQUIRE_WRITER, true)
             .await?;
         Ok(recorded != RecordedFile::Refused)
     }
@@ -736,8 +736,28 @@ impl LibraryStore {
         copy: Option<&bookclerk_config::OutputCopy>,
         writer: &AcquireWriter,
     ) -> Result<RecordedFile> {
-        self.record_file_as(destination, key, owner, role, copy, writer.as_str())
-            .await
+        // Audio is recorded ahead of the write: incomplete until the
+        // acquire's probe step (or its clear) runs after the bytes are on
+        // the destination. Other roles are never probed, so nothing waits
+        // on them.
+        let probed = match role {
+            FileRole::Audio | FileRole::Part | FileRole::Chapter => true,
+            FileRole::Pdf
+            | FileRole::Cover
+            | FileRole::Sidecar
+            | FileRole::Transcript
+            | FileRole::Epub => false,
+        };
+        self.record_file_as(
+            destination,
+            key,
+            owner,
+            role,
+            copy,
+            writer.as_str(),
+            !probed,
+        )
+        .await
     }
 
     /// Releases the record an acquire run made of `key` on `destination`
@@ -771,7 +791,10 @@ impl LibraryStore {
     }
 
     /// Records `key` for `owner` under `writer`, as
-    /// [`Self::record_run_edition_file`] describes.
+    /// [`Self::record_run_edition_file`] describes. `complete` says whether
+    /// the bytes are already on the destination (false for a record made
+    /// ahead of the write).
+    #[allow(clippy::too_many_arguments)]
     async fn record_file_as(
         &self,
         destination: &str,
@@ -780,8 +803,10 @@ impl LibraryStore {
         role: FileRole,
         copy: Option<&bookclerk_config::OutputCopy>,
         writer: &str,
+        complete: bool,
     ) -> Result<RecordedFile> {
         let now = now_str();
+        let complete = i64::from(complete);
         let copy_format = copy.map(|copy| copy.format.as_str().to_string());
         let copy_quality = copy.map(|copy| copy.quality.to_string());
         let inserted = edition_files::Entity::insert(edition_files::ActiveModel {
@@ -805,6 +830,7 @@ impl LibraryStore {
             duration_ms: Set(None),
             writer: Set(writer.to_string()),
             written_at: Set(now.clone()),
+            write_complete: Set(complete),
         })
         .on_conflict(
             OnConflict::columns([
@@ -866,6 +892,7 @@ impl LibraryStore {
             )
             .col_expr(edition_files::Column::Writer, Expr::value(writer))
             .col_expr(edition_files::Column::WrittenAt, Expr::value(now))
+            .col_expr(edition_files::Column::WriteComplete, Expr::value(complete))
             .filter(edition_files::Column::Destination.eq(destination))
             .filter(edition_files::Column::StorageKey.eq(key))
             .filter(Condition::any().add(mine).add(live_edition.not()))
@@ -965,6 +992,7 @@ impl LibraryStore {
                 duration_ms: Set(None),
                 writer: Set(writer.to_string()),
                 written_at: Set(now.clone()),
+                write_complete: Set(1),
             })
             .on_conflict(
                 OnConflict::columns([
@@ -1414,6 +1442,8 @@ impl LibraryStore {
             // A new `written_at`, so a walk that read the row before the
             // clear cannot store its probe of the old bytes after it.
             .col_expr(edition_files::Column::WrittenAt, Expr::value(now_str()))
+            // Runs after the write, so the bytes the row names are there.
+            .col_expr(edition_files::Column::WriteComplete, Expr::value(1))
             .filter(edition_files::Column::Destination.eq(destination))
             .filter(edition_files::Column::StorageKey.eq(key))
             .filter(edition_files::Column::OwnerKind.eq(owner.kind()))
@@ -1525,7 +1555,9 @@ impl LibraryStore {
                 "a file probe has a malformed media type, store or bitrate".to_string(),
             ));
         }
+        // A probe is of the bytes just written, so the row is complete.
         let updated = probe_columns(edition_files::Entity::update_many(), probe)
+            .col_expr(edition_files::Column::WriteComplete, Expr::value(1))
             .filter(edition_files::Column::Destination.eq(destination))
             .filter(edition_files::Column::StorageKey.eq(key))
             .filter(holder)
@@ -1633,6 +1665,7 @@ impl LibraryStore {
         let mut query = edition_files::Entity::find()
             .filter(edition_files::Column::Destination.is_in(destinations.iter().cloned()))
             .filter(edition_files::Column::ProbedAt.is_null())
+            .filter(edition_files::Column::WriteComplete.eq(1))
             .filter(edition_files::Column::WrittenAt.lt(written_before))
             .filter(edition_files::Column::Role.is_in([
                 FileRole::Audio.as_str(),
@@ -1712,6 +1745,7 @@ impl LibraryStore {
             .filter(edition_files::Column::OwnerKind.eq(file.owner.kind()))
             .filter(edition_files::Column::OwnerId.eq(file.owner.id()))
             .filter(edition_files::Column::WrittenAt.eq(file.written_at.as_str()))
+            .filter(edition_files::Column::WriteComplete.eq(1))
             .filter(edition_files::Column::ProbedAt.is_null())
             .exec(self.db())
             .await

@@ -175,9 +175,7 @@ fn live_topic_of(op: &DbAtomicParams) -> Option<LiveTopic> {
         | DbAtomicParams::ConfirmTotpEnrollment { .. }
         | DbAtomicParams::DisableUserTotp { .. }
         | DbAtomicParams::RedeemClaimTicket { .. } => Some(LiveTopic::Users),
-        DbAtomicParams::EnqueueJob { .. } | DbAtomicParams::ClaimNextJob { .. } => {
-            Some(LiveTopic::Jobs)
-        }
+        DbAtomicParams::EnqueueJob { .. } => Some(LiveTopic::Jobs),
         DbAtomicParams::SetAcquireStatus { .. } => Some(LiveTopic::Library),
         DbAtomicParams::DispatchEventDeliveries { .. }
         | DbAtomicParams::ClaimNextEventDelivery { .. } => Some(LiveTopic::Deliveries),
@@ -286,7 +284,6 @@ fn operation_kind(op: &DbAtomicParams) -> &'static str {
         DbAtomicParams::TakeOidcRpState { .. } => "takeOidcRpState",
         DbAtomicParams::TakeWebauthnChallenge { .. } => "takeWebauthnChallenge",
         DbAtomicParams::EnqueueJob { .. } => "enqueueJob",
-        DbAtomicParams::ClaimNextJob { .. } => "claimNextJob",
         DbAtomicParams::ReserveJobTemp { .. } => "reserveJobTemp",
         DbAtomicParams::ConfirmTotpEnrollment { .. } => "confirmTotpEnrollment",
         DbAtomicParams::DisableUserTotp { .. } => "disableUserTotp",
@@ -384,7 +381,6 @@ fn plan_atomic(
             wrap_status_op(inner, &ctx, PayloadKind::Identity)
         }
         DbAtomicParams::EnqueueJob { .. }
-        | DbAtomicParams::ClaimNextJob { .. }
         | DbAtomicParams::ReserveJobTemp { .. }
         | DbAtomicParams::PublishDomainEvent { .. }
         | DbAtomicParams::SetAcquireStatus { .. }
@@ -466,11 +462,6 @@ fn plan_inner(op: &DbAtomicParams, now: &str) -> AtomicPlan {
             run_after.as_deref(),
             now,
         ),
-        DbAtomicParams::ClaimNextJob {
-            resource_class,
-            owner,
-            lease_secs,
-        } => plan_claim_next_job(resource_class, owner, *lease_secs, now),
         DbAtomicParams::ReserveJobTemp {
             job_id,
             path,
@@ -1174,29 +1165,6 @@ fn select_merged_json_object_payload(head: &str, tail: &str, from_and_rest: &str
             FROM {from_and_rest}\
          ) AS _bc_json_parts"
     )
-}
-
-/// First 16 pairs of a claimed `jobs` row (SQL-v1 `json_object` maximum).
-fn job_payload_json_object_head() -> &'static str {
-    "json_object(\
-        'id', id, 'kind', kind, 'state', state, 'priority', priority, \
-        'resource_class', resource_class, 'payload', json(payload), \
-        'progress', progress, 'attempt_count', attempt_count, \
-        'max_attempts', max_attempts, 'run_after', run_after, \
-        'lease_owner', lease_owner, 'lease_expires_at', lease_expires_at, \
-        'dedup_key', dedup_key, 'error_kind', error_kind, \
-        'error_message', error_message, \
-        'cancel_requested', json(CASE WHEN cancel_requested != 0 THEN 'true' ELSE 'false' END)\
-     )"
-}
-
-/// Remaining `jobs` pairs after [`job_payload_json_object_head`].
-fn job_payload_json_object_tail() -> &'static str {
-    "json_object(\
-        'created_at', created_at, 'updated_at', updated_at, \
-        'started_at', started_at, 'finished_at', finished_at, \
-        'lease_generation', lease_generation\
-     )"
 }
 
 /// First 16 pairs of a claimed `event_deliveries` row.
@@ -2173,59 +2141,6 @@ fn plan_lock_slot(slot_key: &str) -> Vec<SqlStmt> {
     ]
 }
 
-/// Every job kind a host decodes, quoted for a SQL `IN` list.
-///
-/// `invalid` is the terminal placeholder of a rejected row, never a
-/// claimable command.
-fn claimable_job_kinds_sql() -> String {
-    crate::models::JobKind::ALL
-        .iter()
-        .filter(|kind| **kind != crate::models::JobKind::Invalid)
-        .map(|kind| format!("'{}'", kind.as_str()))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// Marks pending rows that cannot be decoded as `invalid_job` before claim.
-///
-/// `json(payload)` aborts a D1 batch. Rewriting the envelope in the same
-/// transaction keeps a malformed highest-priority row from poisoning claim.
-/// Version is compared as TEXT (`json_extract || ''`) because SQLite
-/// `json_extract` of a JSON number is INTEGER (`1 = '1'` is false) while
-/// Postgres `#>>` is TEXT, and SQL v1 forbids CAST TEXT↔INTEGER.
-fn plan_mark_unreadable_pending_jobs(now: &str) -> SqlStmt {
-    let kinds = claimable_job_kinds_sql();
-    sql(
-        &format!(
-            "UPDATE jobs SET \
-            state = 'failed', \
-            kind = 'invalid', \
-            resource_class = 'network', \
-            payload = '{{\"v\":1}}', \
-            error_kind = 'invalid_job', \
-            error_message = CASE \
-                WHEN json_valid(payload) = 0 THEN 'malformed job payload JSON' \
-                WHEN IFNULL(json_extract(payload, '$.v') || '', '') != '1' \
-                    THEN 'unsupported job payload version' \
-                WHEN resource_class NOT IN ('network', 'media', 'transcription', 'indexing') \
-                    THEN 'unknown job resource class' \
-                ELSE 'unknown job kind' \
-            END, \
-            finished_at = ?, \
-            updated_at = ?, \
-            lease_owner = NULL, \
-            lease_expires_at = NULL \
-         WHERE state = 'pending' AND ( \
-            json_valid(payload) = 0 \
-            OR IFNULL(json_extract(payload, '$.v') || '', '') != '1' \
-            OR kind NOT IN ({kinds}) \
-            OR resource_class NOT IN ('network', 'media', 'transcription', 'indexing') \
-         )"
-        ),
-        vec![j_str(now), j_str(now)],
-    )
-}
-
 /// Dedup + cap + insert for a durable job row.
 fn plan_enqueue_job(
     kind: &str,
@@ -2292,80 +2207,6 @@ fn plan_enqueue_job(
         statements,
         outcome_index: 3,
         payload_index: Some(4),
-        consume_once: None,
-        receipt_select_index: None,
-        prior_receipt_index: None,
-        expected_hash: None,
-    }
-}
-
-/// Conditional claim of the next pending job in `resource_class`.
-fn plan_claim_next_job(
-    resource_class: &str,
-    owner: &str,
-    lease_secs: i64,
-    now: &str,
-) -> AtomicPlan {
-    let expires = chrono::DateTime::parse_from_rfc3339(now)
-        .map(|dt| (dt + chrono::Duration::seconds(lease_secs.max(5))).to_rfc3339())
-        .unwrap_or_else(|_| now.to_string());
-    let mut statements = plan_lock_job_queue();
-    statements.push(plan_mark_unreadable_pending_jobs(now));
-    let kinds = claimable_job_kinds_sql();
-    statements.push(sql(
-        &format!(
-            "UPDATE jobs SET \
-                    state = 'running', \
-                    attempt_count = attempt_count + 1, \
-                    lease_owner = ?, \
-                    lease_expires_at = ?, \
-                    lease_generation = lease_generation + 1, \
-                    started_at = COALESCE(started_at, ?), \
-                    updated_at = ?, \
-                    error_kind = NULL, \
-                    error_message = NULL \
-                 WHERE id = (\
-                    SELECT id FROM jobs \
-                     WHERE resource_class = ? AND state = 'pending' AND run_after <= ? \
-                       AND cancel_requested = 0 \
-                       AND json_valid(payload) = 1 \
-                       AND IFNULL(json_extract(payload, '$.v') || '', '') = '1' \
-                       AND json_extract(payload, '$.requires') IS NULL \
-                       AND json_extract(payload, '$.node_id') IS NULL \
-                       AND kind IN ({kinds}) \
-                       AND resource_class IN ('network', 'media', 'transcription', 'indexing') \
-                     ORDER BY priority DESC, created_at ASC LIMIT 1\
-                 ) AND state = 'pending'"
-        ),
-        vec![
-            j_str(owner),
-            j_str(&expires),
-            j_str(now),
-            j_str(now),
-            j_str(resource_class),
-            j_str(now),
-        ],
-    ));
-    statements.push(sql(
-                "SELECT CASE WHEN EXISTS (\
-                    SELECT 1 FROM jobs WHERE lease_owner = ? AND state = 'running' AND updated_at = ?\
-                 ) THEN 'ok' ELSE 'empty' END AS status",
-                vec![j_str(owner), j_str(now)],
-            ));
-    statements.push(sql(
-        &select_merged_json_object_payload(
-            job_payload_json_object_head(),
-            job_payload_json_object_tail(),
-            "jobs \
-                 WHERE lease_owner = ? AND state = 'running' AND updated_at = ? \
-                 ORDER BY started_at DESC LIMIT 1",
-        ),
-        vec![j_str(owner), j_str(now)],
-    ));
-    AtomicPlan {
-        statements,
-        outcome_index: 4,
-        payload_index: Some(5),
         consume_once: None,
         receipt_select_index: None,
         prior_receipt_index: None,
@@ -3476,21 +3317,6 @@ mod tests {
     }
 
     #[test]
-    fn claim_plan_typechecks_against_host_schema() {
-        let compiled = super::compile_named_request(
-            "claim-op",
-            &DbAtomicParams::ClaimNextJob {
-                resource_class: "network".into(),
-                owner: "worker-1".into(),
-                lease_secs: 60,
-            },
-            "2024-06-01T00:00:00Z",
-        )
-        .unwrap();
-        assert_host_plan_typechecks(&compiled);
-    }
-
-    #[test]
     fn wrapped_redeem_claim_typechecks_against_host_schema() {
         let compiled = super::compile_named_request(
             "redeem-op",
@@ -4288,139 +4114,6 @@ mod tests {
         assert_eq!(result.status, atomic_status::IDEMPOTENCY_CONFLICT);
     }
 
-    fn seed_pending_job(conn: &Connection, id: &str, kind: &str, payload: &str, priority: i64) {
-        seed_pending_job_class(conn, id, kind, "network", payload, priority);
-    }
-
-    fn seed_pending_job_class(
-        conn: &Connection,
-        id: &str,
-        kind: &str,
-        resource_class: &str,
-        payload: &str,
-        priority: i64,
-    ) {
-        conn.execute(
-            "INSERT INTO jobs (\
-                id, kind, state, priority, resource_class, payload, progress, \
-                attempt_count, max_attempts, run_after, lease_owner, lease_expires_at, \
-                dedup_key, error_kind, error_message, cancel_requested, \
-                created_at, updated_at, started_at, finished_at, lease_generation\
-             ) VALUES (?, ?, 'pending', ?, ?, ?, NULL, 0, 3, \
-                '2020-01-01T00:00:00Z', NULL, NULL, ?, NULL, NULL, 0, \
-                '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z', NULL, NULL, 0)",
-            rusqlite::params![id, kind, priority, resource_class, payload, id],
-        )
-        .unwrap();
-    }
-
-    fn claim_row(conn: &Connection, id: &str) -> (String, String, Option<String>, Option<String>) {
-        conn.query_row(
-            "SELECT state, kind, error_kind, payload FROM jobs WHERE id = ?",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn claim_marks_malformed_json_invalid_without_aborting_batch() {
-        let conn = Connection::open_in_memory().unwrap();
-        migrate(&conn);
-        seed_pending_job(&conn, "bad-json", "scan", "{not-json", 10);
-        seed_pending_job(&conn, "good", "scan", r#"{"v":1}"#, 0);
-        let result = run_plan(
-            &conn,
-            &plan_claim_next_job("network", "worker-1", 60, "2024-06-01T00:00:00Z"),
-        );
-        assert_eq!(result.status, atomic_status::OK);
-        let (state, kind, error, payload) = claim_row(&conn, "bad-json");
-        assert_eq!(state, "failed");
-        assert_eq!(kind, "invalid");
-        assert_eq!(error.as_deref(), Some("invalid_job"));
-        assert_eq!(payload.as_deref(), Some(r#"{"v":1}"#));
-        let claimed: String = conn
-            .query_row("SELECT id FROM jobs WHERE state = 'running'", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(claimed, "good");
-    }
-
-    #[test]
-    fn unrouted_claim_leaves_a_pinned_cache_sweep_pending() {
-        let conn = Connection::open_in_memory().unwrap();
-        migrate(&conn);
-        seed_pending_job(
-            &conn,
-            "sweep",
-            "cache_sweep",
-            r#"{"v":1,"node_id":"node-a"}"#,
-            100,
-        );
-        seed_pending_job(&conn, "free", "scan", r#"{"v":1}"#, 0);
-        let result = run_plan(
-            &conn,
-            &plan_claim_next_job("network", "worker-1", 60, "2024-06-01T00:00:00Z"),
-        );
-        assert_eq!(result.status, atomic_status::OK);
-        let claimed: String = conn
-            .query_row("SELECT id FROM jobs WHERE state = 'running'", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(claimed, "free");
-        let (state, kind, error, _) = claim_row(&conn, "sweep");
-        assert_eq!((state.as_str(), kind.as_str()), ("pending", "cache_sweep"));
-        assert_eq!(error, None);
-    }
-
-    #[test]
-    fn unrouted_claim_skips_a_job_that_requires_instances() {
-        let conn = Connection::open_in_memory().unwrap();
-        migrate(&conn);
-        seed_pending_job(
-            &conn,
-            "routed",
-            "acquire",
-            r#"{"v":1,"requires":["7d1f0f7e-4a8c-4d55-9d43-0b3a1b6f0c11"]}"#,
-            10,
-        );
-        seed_pending_job(&conn, "free", "scan", r#"{"v":1}"#, 0);
-        let result = run_plan(
-            &conn,
-            &plan_claim_next_job("network", "worker-1", 60, "2024-06-01T00:00:00Z"),
-        );
-        assert_eq!(result.status, atomic_status::OK);
-        let claimed: String = conn
-            .query_row("SELECT id FROM jobs WHERE state = 'running'", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(claimed, "free");
-        let (state, ..) = claim_row(&conn, "routed");
-        assert_eq!(state, "pending");
-    }
-
-    #[test]
-    fn claim_marks_unknown_kind_and_unsupported_version() {
-        let conn = Connection::open_in_memory().unwrap();
-        migrate(&conn);
-        seed_pending_job(&conn, "bad-kind", "nope", r#"{"v":1}"#, 5);
-        seed_pending_job(&conn, "bad-ver", "scan", r#"{"v":99}"#, 4);
-        let result = run_plan(
-            &conn,
-            &plan_claim_next_job("network", "worker-1", 60, "2024-06-01T00:00:00Z"),
-        );
-        assert_eq!(result.status, atomic_status::EMPTY);
-        for id in ["bad-kind", "bad-ver"] {
-            let (state, kind, error, _) = claim_row(&conn, id);
-            assert_eq!(state, "failed");
-            assert_eq!(kind, "invalid");
-            assert_eq!(error.as_deref(), Some("invalid_job"));
-        }
-    }
-
     /// `JobKind::ALL` names every variant, so the claim plan's kind list
     /// (derived from it) cannot miss one and fail its pending jobs as
     /// `invalid_job`.
@@ -4479,60 +4172,6 @@ mod tests {
             );
             assert_eq!(JobKind::parse(kind.as_str()), Some(kind));
         }
-    }
-
-    #[test]
-    fn claim_takes_every_job_kind_without_requirements() {
-        let conn = Connection::open_in_memory().unwrap();
-        migrate(&conn);
-        let kinds: Vec<_> = crate::models::JobKind::ALL
-            .iter()
-            .filter(|kind| **kind != crate::models::JobKind::Invalid)
-            .collect();
-        for (i, kind) in kinds.iter().enumerate() {
-            let priority = i64::try_from(kinds.len() - i).unwrap();
-            seed_pending_job(&conn, kind.as_str(), kind.as_str(), r#"{"v":1}"#, priority);
-        }
-        for (i, kind) in kinds.iter().enumerate() {
-            let now = format!("2024-06-01T00:00:{i:02}Z");
-            let result = run_plan(
-                &conn,
-                &plan_claim_next_job("network", &format!("worker-{i}"), 60, &now),
-            );
-            assert_eq!(result.status, atomic_status::OK, "{}", kind.as_str());
-            let (state, stored_kind, error, _) = claim_row(&conn, kind.as_str());
-            assert_eq!(state, "running", "{}", kind.as_str());
-            assert_eq!(stored_kind, kind.as_str());
-            assert_eq!(error, None, "{}", kind.as_str());
-        }
-        let left = run_plan(
-            &conn,
-            &plan_claim_next_job("network", "worker-last", 60, "2024-06-01T00:01:00Z"),
-        );
-        assert_eq!(left.status, atomic_status::EMPTY);
-    }
-
-    #[test]
-    fn claim_marks_unknown_resource_class_and_still_claims_valid() {
-        let conn = Connection::open_in_memory().unwrap();
-        migrate(&conn);
-        seed_pending_job_class(&conn, "bad-class", "scan", "not_a_class", r#"{"v":1}"#, 10);
-        seed_pending_job(&conn, "good", "scan", r#"{"v":1}"#, 0);
-        let result = run_plan(
-            &conn,
-            &plan_claim_next_job("network", "worker-1", 60, "2024-06-01T00:00:00Z"),
-        );
-        assert_eq!(result.status, atomic_status::OK);
-        let (state, kind, error, _) = claim_row(&conn, "bad-class");
-        assert_eq!(state, "failed");
-        assert_eq!(kind, "invalid");
-        assert_eq!(error.as_deref(), Some("invalid_job"));
-        let claimed: String = conn
-            .query_row("SELECT id FROM jobs WHERE state = 'running'", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(claimed, "good");
     }
 
     #[test]
@@ -5836,11 +5475,6 @@ mod tests {
                 max_attempts: 3,
                 max_pending: 10,
                 run_after: None,
-            },
-            DbAtomicParams::ClaimNextJob {
-                resource_class: "network".into(),
-                owner: "worker-1".into(),
-                lease_secs: 60,
             },
             DbAtomicParams::ReserveJobTemp {
                 job_id: "job-1".into(),
