@@ -821,7 +821,9 @@ async fn prepare_catalog_batch(
 
 /// The node's holdings that share a reference with a holding this batch
 /// linked (`linked` maps each reference to the holding kept for it) but
-/// are not that holding: ones a title's newer listing replaced. The
+/// are not that holding: ones a title's newer listing replaced. A holding
+/// this batch keeps for any reference is never one of them, even when it
+/// still carries a reference the batch skipped (#1373). The
 /// references are read in chunks that fit the backend's binds and
 /// statement size, and each chunk in keyset pages of at most one result
 /// page.
@@ -851,6 +853,7 @@ async fn replaced_holdings(
     let fits = |part: &[String]| {
         super::sea_exec(&query(part, "")).map_or(true, |stmt| store.admits_read(&stmt))
     };
+    let kept_here: std::collections::BTreeSet<&String> = linked.values().collect();
     let mut replaced = Vec::new();
     for chunk in crate::store::holdings::fitting_chunks(&refs, store.lookup_chunk(), fits) {
         let mut after = String::new();
@@ -867,7 +870,7 @@ async fn replaced_holdings(
             let full = u64::try_from(page.len()).unwrap_or(u64::MAX) >= page_rows;
             for row in page {
                 let kept = row.share_ref.as_ref().and_then(|r| linked.get(r));
-                if kept.is_some_and(|kept| *kept != row.id) {
+                if kept.is_some_and(|kept| *kept != row.id) && !kept_here.contains(&row.id) {
                     replaced.push(row.id);
                 }
             }

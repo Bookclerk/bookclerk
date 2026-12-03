@@ -598,6 +598,24 @@ impl Run<'_> {
                 }
                 if let Err(err) = self.write(destination, file, &evidence.title).await {
                     warn!(batch = %self.batch.id, destination = %destination.id, key = %file.key, error = %err, "storing an uploaded file failed");
+                    // A record the edition already had stays (the
+                    // destination may have kept its earlier bytes); it was
+                    // marked incomplete for this write, so complete it
+                    // again for the probe walk.
+                    if recorded == RecordedFile::TakenOver {
+                        if let Err(err) = self
+                            .library
+                            .clear_edition_file_probe(
+                                destination.id.as_str(),
+                                &file.key,
+                                &owner,
+                                &writer,
+                            )
+                            .await
+                        {
+                            warn!(batch = %self.batch.id, destination = %destination.id, key = %file.key, error = %err, "could not complete a failed upload's file record");
+                        }
+                    }
                     return Ok(all(
                         MemberOutcome::Failed,
                         Some("storage_write_failed"),
