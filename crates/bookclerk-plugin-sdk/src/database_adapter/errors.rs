@@ -77,6 +77,13 @@ fn classify_engine_message(message: &str) -> (PluginErrorCode, Option<String>) {
     if message.contains("invalid query cursor") {
         return (PluginErrorCode::InvalidCursor, None);
     }
+    if message.contains(bookclerk_plugin_abi::GUEST_RECEIPT_CLAIM_LOST)
+        || message.contains(bookclerk_plugin_abi::GUEST_RECEIPT_RESULT_LOST)
+    {
+        // A lost receipt claim or replay payload: the host retries the same
+        // operation id and replays (or reports) the committed receipt.
+        return (PluginErrorCode::Unavailable, None);
+    }
     if let Some(code) = first_sqlstate(message) {
         return classify_sqlstate(code, message);
     }
@@ -287,6 +294,17 @@ mod tests {
             "ORM / database plugin error: database commit failed: injected commit failure",
         );
         assert_eq!(err.code, PluginErrorCode::Unavailable, "{err}");
+    }
+
+    #[test]
+    fn lost_guest_receipts_are_unavailable() {
+        for text in [
+            bookclerk_plugin_abi::GUEST_RECEIPT_CLAIM_LOST,
+            bookclerk_plugin_abi::GUEST_RECEIPT_RESULT_LOST,
+        ] {
+            let err = plugin_error_from_db_err(&DbErr::Custom(text.into()));
+            assert_eq!(err.code, PluginErrorCode::Unavailable, "{err}");
+        }
     }
 
     #[test]

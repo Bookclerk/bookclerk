@@ -894,10 +894,12 @@ unexpired lease (same lease owner and generation), so a late handoff
 after a reclaim, completion or expiry unseals nothing. See
 *Per-item trust and the scan planner* in `docs/adr/control-plane.md`.
 
-The unrouted `claim_next_job` (and its guest atomic plan) never claims a job
-with requirements; it remains for tests and tools that run one process. It
-pages past routed rows the same way (the atomic plan filters them out before
-its `LIMIT 1`).
+The unrouted `claim_next_job` is the same routed claim without a node: it
+pages through the same candidates, skips any job with requirements or a
+pinned node, and claims with the same CAS (`claim_job_by_id`). A job
+resumed after a suspension therefore keeps its attempt count and has
+`resume_pending` cleared whichever claim takes it. It remains for tests and
+tools that run one process; there is no separate atomic claim plan.
 
 ## Library semaphores
 

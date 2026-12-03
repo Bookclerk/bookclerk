@@ -351,7 +351,7 @@ mod tests {
         };
         let _ = id;
         let job = store
-            .claim_next_job(JobResourceClass::Network, "worker-a", 60, "op-1")
+            .claim_next_job(JobResourceClass::Network, "worker-a", 60)
             .await
             .unwrap()
             .expect("claimed");

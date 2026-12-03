@@ -160,7 +160,10 @@ pub mod plugin_host_capnp {
 }
 
 pub use backup_ops::{AdapterBackupOps, SharedAdapterBackupOps};
-pub use db::{binding_values_from_adapter_config, database_adapter_config_from_bindings};
+pub use db::{
+    binding_values_from_adapter_config, database_adapter_config_from_bindings,
+    GUEST_RECEIPT_CLAIM_LOST, GUEST_RECEIPT_RESULT_LOST,
+};
 #[cfg(feature = "host")]
 pub use db::{
     binding_values_from_params, connect_params_from_bindings, DbConnectParams,

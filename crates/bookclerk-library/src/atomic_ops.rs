@@ -164,16 +164,6 @@ pub enum DbAtomicParams {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run_after: Option<String>,
     },
-    /// Claim the next ready job in `resource_class` for `owner`.
-    #[serde(rename_all = "camelCase")]
-    ClaimNextJob {
-        /// Resource class wire string (`network`, …).
-        resource_class: String,
-        /// Worker id stored as `lease_owner`.
-        owner: String,
-        /// Lease length in seconds.
-        lease_secs: i64,
-    },
     /// Reserve scratch-quota bytes for one job path.
     #[serde(rename_all = "camelCase")]
     ReserveJobTemp {

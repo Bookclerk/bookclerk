@@ -4,7 +4,8 @@
 //! the test kit, has no database plugin to send named operations to. This
 //! runner applies the same compiled plans on its own connection, as one
 //! native transaction each, and holds them to the shipped SQLite adapter's
-//! advertisement so a plan the adapter would refuse fails here too.
+//! advertisement so a plan the adapter would refuse fails here too, and a
+//! reply over its result budgets rolls back with the typed limit.
 
 use async_trait::async_trait;
 use bookclerk_plugin_abi::DbCapabilities;
@@ -29,8 +30,11 @@ impl NamedAtomicRunner for InProcessSqlite {
         compiled: CompiledAtomic,
         _operation_id: String,
     ) -> Result<DbAtomicResult> {
-        validate_plan(&compiled, &DbCapabilities::advertised_sqlite())?;
-        crate::db_atomic::execute_db_atomic(&self.db, compiled).await
+        let caps = DbCapabilities::advertised_sqlite();
+        validate_plan(&compiled, &caps)?;
+        // The adapter's result budgets too (#822): a reply it would refuse
+        // rolls back here instead of committing.
+        crate::sql_plan::execute_compiled_on_with_caps(&self.db, compiled, &caps).await
     }
 }
 
