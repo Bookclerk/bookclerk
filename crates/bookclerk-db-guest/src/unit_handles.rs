@@ -272,3 +272,208 @@ pub async fn guest_close_handle(id: &str) -> Result<()> {
         Some(HandleState::Staged(unit)) => unit.discard().await,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bookclerk_plugin_abi::{
+        DbResultSelection, ExecuteRequest, PluginErrorCode, TypedDbStatement,
+    };
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    /// Staged unit over an in-memory database that records the swap calls.
+    struct MemoryUnit {
+        /// The staged database.
+        conn: DatabaseConnection,
+        /// Whether statements type against the host library schema.
+        library: bool,
+        /// Calls made on the unit, in order.
+        log: Arc<StdMutex<Vec<&'static str>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl StagedUnit for MemoryUnit {
+        fn connection(&self) -> &DatabaseConnection {
+            &self.conn
+        }
+
+        fn is_library(&self) -> bool {
+            self.library
+        }
+
+        async fn assert_constraints(&self) -> Result<()> {
+            self.log.lock().expect("log").push("assert");
+            Ok(())
+        }
+
+        async fn commit(self: Box<Self>) -> Result<StagedUnitCommit> {
+            self.log.lock().expect("log").push("commit");
+            Ok(StagedUnitCommit::default())
+        }
+
+        async fn discard(self: Box<Self>) -> Result<()> {
+            self.log.lock().expect("log").push("discard");
+            Ok(())
+        }
+    }
+
+    /// A stamped one-statement request against the host schema.
+    fn request(op: &str, sql: &str, kind: DbPlanStatementKind) -> AdapterExecuteRequest {
+        let req = ExecuteRequest {
+            operation_id: op.into(),
+            request_hash: String::new(),
+            statements: vec![TypedDbStatement {
+                sql: sql.into(),
+                parameters: vec![],
+                kind,
+                max_rows: 8,
+                result_selection: if kind == DbPlanStatementKind::Select {
+                    DbResultSelection::Rows
+                } else {
+                    DbResultSelection::AffectedRows
+                },
+            }],
+            deadline_unix_ms: 0,
+        };
+        bookclerk_db_exec::stamp_adapter_execute(
+            req,
+            &bookclerk_library::migrations::host_sql_type_env(),
+        )
+        .expect("stamp host proofs")
+    }
+
+    /// An in-memory database with the host schema.
+    async fn memory() -> DatabaseConnection {
+        bookclerk_plugin_database_sqlite::open_memory()
+            .await
+            .expect("memory database")
+    }
+
+    #[tokio::test]
+    async fn unknown_handles_are_not_found_and_close_is_idempotent() {
+        let id = "no-such-handle";
+        let codes = [
+            guest_execute_on_handle(
+                id,
+                request("unknown", "SELECT 1 AS n", DbPlanStatementKind::Select),
+            )
+            .await
+            .map(|_| ())
+            .expect_err("execute"),
+            guest_export_handle_identity(id)
+                .await
+                .map(|_| ())
+                .expect_err("export"),
+            guest_import_handle_identity(id, &[])
+                .await
+                .expect_err("import"),
+            guest_assert_handle_constraints(id)
+                .await
+                .expect_err("assert"),
+            guest_commit_staged_unit(id)
+                .await
+                .map(|_| ())
+                .expect_err("commit"),
+        ]
+        .map(|err| err.code);
+        assert!(codes.iter().all(|code| *code == PluginErrorCode::NotFound));
+        guest_close_handle(id).await.expect("unknown ids close");
+    }
+
+    #[tokio::test]
+    async fn a_read_view_reads_and_refuses_every_write() {
+        let view = guest_open_read_view(Some(memory().await))
+            .await
+            .expect("open view");
+        assert!(!view.replaces_in_place);
+        let reply = guest_execute_on_handle(
+            &view.id,
+            request("view-read", "SELECT 7 AS n", DbPlanStatementKind::Select),
+        )
+        .await
+        .expect("select on a view");
+        assert_eq!(reply.statements.len(), 1);
+        let write = guest_execute_on_handle(
+            &view.id,
+            request(
+                "view-write",
+                "DELETE FROM bookclerk_slots",
+                DbPlanStatementKind::Execute,
+            ),
+        )
+        .await
+        .expect_err("writes are refused");
+        assert_eq!(write.code, PluginErrorCode::InvalidParams);
+        guest_export_handle_identity(&view.id)
+            .await
+            .expect("identity through the view");
+        for err in [
+            guest_import_handle_identity(&view.id, &[])
+                .await
+                .expect_err("import"),
+            guest_assert_handle_constraints(&view.id)
+                .await
+                .expect_err("assert"),
+            guest_commit_staged_unit(&view.id)
+                .await
+                .map(|_| ())
+                .expect_err("commit"),
+        ] {
+            assert_eq!(err.code, PluginErrorCode::InvalidParams);
+        }
+        guest_close_handle(&view.id).await.expect("close view");
+        assert_eq!(
+            guest_export_handle_identity(&view.id)
+                .await
+                .expect_err("closed")
+                .code,
+            PluginErrorCode::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn a_library_staged_unit_runs_batches_then_commits_or_discards() {
+        let log = Arc::new(StdMutex::new(Vec::new()));
+        let unit = MemoryUnit {
+            conn: memory().await,
+            library: true,
+            log: Arc::clone(&log),
+        };
+        let handle = guest_register_staged_unit(Box::new(unit), true).await;
+        assert!(handle.replaces_in_place);
+        guest_execute_on_handle(
+            &handle.id,
+            request(
+                "staged-write",
+                "INSERT INTO bookclerk_slots (slot_key, bump) VALUES ('staged', 1)",
+                DbPlanStatementKind::Execute,
+            ),
+        )
+        .await
+        .expect("write on the staged unit");
+        let marks = guest_export_handle_identity(&handle.id)
+            .await
+            .expect("export");
+        guest_import_handle_identity(&handle.id, &marks)
+            .await
+            .expect("import");
+        guest_assert_handle_constraints(&handle.id)
+            .await
+            .expect("assert");
+        let commit = guest_commit_staged_unit(&handle.id).await.expect("commit");
+        assert!(commit.unit_ref.is_empty());
+        assert_eq!(*log.lock().expect("log"), ["assert", "commit"]);
+
+        let discarded = guest_register_staged_unit(
+            Box::new(MemoryUnit {
+                conn: memory().await,
+                library: false,
+                log: Arc::clone(&log),
+            }),
+            true,
+        )
+        .await;
+        guest_close_handle(&discarded.id).await.expect("discard");
+        assert_eq!(*log.lock().expect("log"), ["assert", "commit", "discard"]);
+    }
+}

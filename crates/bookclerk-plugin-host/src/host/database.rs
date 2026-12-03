@@ -4357,11 +4357,8 @@ mode = "deny"
         approve_guest(&config, &staged.plugin);
         let ext = ExternalDatabase::spawn(&staged.plugin, &config)
             .await
-            .unwrap_or_else(|err| panic!("spawn sqlite: {err}"));
-        let (db, caps) = ext
-            .connect(&config)
-            .await
-            .unwrap_or_else(|err| panic!("connect: {err}"));
+            .expect("spawn sqlite");
+        let (db, caps) = ext.connect(&config).await.expect("connect");
         assert!(caps.supports_consistent_backup_read() && caps.supports_atomic_unit_restore());
 
         let put = |key: &'static str| {
@@ -4386,7 +4383,7 @@ mode = "deny"
                     vec![sea_orm::Value::from("pk-test")],
                 ))
                 .await
-                .unwrap_or_else(|err| panic!("read kv: {err}"));
+                .expect("read kv");
             rows.iter()
                 .map(|row| row.try_get::<String>("", "key").expect("key"))
                 .collect::<Vec<_>>()
@@ -4416,7 +4413,7 @@ mode = "deny"
         };
         let outcome = bookclerk_library::backup_library(&db, &req)
             .await
-            .unwrap_or_else(|err| panic!("capture through a read view: {err}"))
+            .expect("capture through a read view")
             .expect("initialized library");
 
         db.execute_raw(put("later"))
@@ -4431,7 +4428,7 @@ mode = "deny"
         };
         bookclerk_library::restore_backup(&db, &files_dir, &outcome.manifest.id, &opts)
             .await
-            .unwrap_or_else(|err| panic!("restore through a staged unit: {err}"));
+            .expect("restore through a staged unit");
         assert_eq!(
             keys(db.clone()).await,
             ["kept"],
@@ -4528,6 +4525,87 @@ mode = "deny"
             .expect("constraints hold");
         staged_unit.control.close().await.expect("discard");
         assert_eq!(keys(db.clone()).await, ["kept"]);
+
+        // A named binding opens its own read views and staged units.
+        let (owner, binding) = ("handle_owner", "DB");
+        let unit_ref =
+            plugin_binding_unit_ref(&config, Some(DatabasePluginKind::Sqlite), owner, binding);
+        let (bdb, bcaps) = ext
+            .open_binding_seaorm(&config, owner, binding, &unit_ref, true)
+            .await
+            .expect("open binding");
+        let run = |sql: &'static str| {
+            bookclerk_db_exec::canonical_statement(sql, Vec::<sea_orm::Value>::new())
+        };
+        let bodies = |db: DatabaseConnection| async move {
+            db.query_all_raw(bookclerk_db_exec::canonical_statement(
+                "SELECT body FROM notes ORDER BY id",
+                Vec::<sea_orm::Value>::new(),
+            ))
+            .await
+            .expect("read notes")
+            .iter()
+            .map(|row| row.try_get::<String>("", "body").expect("body"))
+            .collect::<Vec<_>>()
+        };
+        bdb.execute_raw(run(
+            "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
+        ))
+        .await
+        .expect("binding ddl");
+        bdb.execute_raw(run("INSERT INTO notes (id, body) VALUES (1, 'live')"))
+            .await
+            .expect("binding seed");
+        let bhandles = ext.binding_unit_handles(format!("{owner}/{binding}"), bcaps);
+        let bview = bookclerk_library::AdapterUnitHandles::open_read_view(bhandles.as_ref())
+            .await
+            .expect("binding read view");
+        assert_eq!(bodies(bview.conn.clone()).await, ["live"]);
+        bview.ops.export_identity().await.expect("view identity");
+        bview.control.close().await.expect("close binding view");
+
+        let bstaged = bookclerk_library::AdapterUnitHandles::open_staged_unit(bhandles.as_ref())
+            .await
+            .expect("binding staged unit");
+        bstaged
+            .ops
+            .list_user_relations()
+            .await
+            .expect_err("a staged unit has nothing to list");
+        bstaged
+            .ops
+            .drop_user_relations(&[])
+            .await
+            .expect_err("a staged unit has nothing to drop");
+        bstaged
+            .ops
+            .prepare_unit_restore()
+            .await
+            .expect("a staged unit needs no preparation");
+        bstaged
+            .conn
+            .execute_raw(run(
+                "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
+            ))
+            .await
+            .expect("staged ddl");
+        bstaged
+            .conn
+            .execute_raw(run("INSERT INTO notes (id, body) VALUES (1, 'restored')"))
+            .await
+            .expect("staged row");
+        bstaged
+            .ops
+            .import_identity(&[])
+            .await
+            .expect("identity import");
+        bstaged
+            .ops
+            .assert_restore_constraints()
+            .await
+            .expect("constraints hold");
+        bstaged.control.commit().await.expect("swap the binding");
+        assert_eq!(bodies(bdb.clone()).await, ["restored"]);
     }
 
     /// A named plugin database binding on the real sqlite guest answers
