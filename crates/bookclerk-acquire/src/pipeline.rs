@@ -4130,7 +4130,10 @@ async fn fixup_passthrough_parts(
     if !(req.options.fixup_passthrough && req.options.fixup_metadata) {
         return Vec::new();
     }
+    // Chapters that cannot be placed leave each part's own embedded
+    // chapters alone rather than replacing them.
     let slices = part_chapter_slices(&plain.parts, &plain.chapters);
+    let replace_chapters = slices.is_some();
     let mut paths = Vec::with_capacity(plain.parts.len());
     for (idx, part) in plain.parts.iter().enumerate() {
         let ext = part
@@ -4140,7 +4143,10 @@ async fn fixup_passthrough_parts(
             .unwrap_or("mp3")
             .to_string();
         let fixed = work_dir.join(format!("{}.delivered.{}.{ext}", status_key(req), idx + 1));
-        let chapters = slices.get(idx).cloned().unwrap_or_default();
+        let chapters = slices
+            .as_ref()
+            .and_then(|slices| slices.get(idx).cloned())
+            .unwrap_or_default();
         let request = build_fixup_request(
             library,
             req,
@@ -4149,7 +4155,7 @@ async fn fixup_passthrough_parts(
             plain.cover_path.clone(),
             chapters,
             None,
-            true,
+            replace_chapters,
             &PlainAudibleCatalog::default(),
         )
         .await;
@@ -4174,13 +4180,15 @@ async fn fixup_passthrough_parts(
 /// start. A part no chapter starts inside carries the chapter in progress
 /// at its start, at 0, so its successors' chapters keep their names.
 ///
-/// When the chapters cannot be placed (none known, or a part before the
-/// last has no running time), each part that has a title of its own is
-/// one chapter of that title, and a part without one has none.
+/// # Returns
+///
+/// One slice per part, or `None` when the chapters cannot be placed (none
+/// known, or a part before the last has no running time): each part then
+/// keeps the chapters embedded in it.
 fn part_chapter_slices(
     parts: &[bookclerk_source::PlainAudioPart],
     chapters: &[(String, u64)],
-) -> Vec<Vec<(String, u64)>> {
+) -> Option<Vec<Vec<(String, u64)>>> {
     let placeable = !chapters.is_empty()
         && parts
             .iter()
@@ -4188,10 +4196,7 @@ fn part_chapter_slices(
             .skip(1)
             .all(|part| part.duration_ms.is_some_and(|ms| ms > 0));
     if !placeable {
-        return parts
-            .iter()
-            .map(|part| part.title.iter().map(|title| (title.clone(), 0)).collect())
-            .collect();
+        return None;
     }
     let mut slices = Vec::with_capacity(parts.len());
     let mut start = 0u64;
@@ -4211,7 +4216,7 @@ fn part_chapter_slices(
         slices.push(slice);
         start = end;
     }
-    slices
+    Some(slices)
 }
 
 /// Stores a multi-part plain fetch as separate files and optional cover sidecars.
@@ -6910,6 +6915,28 @@ mod tests {
             [Some("Opening".to_string()), Some("Opening".to_string())],
             "the second part starts inside the first chapter"
         );
+
+        // Chapters that cannot be placed (no running times) leave each
+        // part's embedded chapters as they were.
+        let read_first = |path: PathBuf| async move {
+            bookclerk_media::pool()
+                .read_tags(
+                    std::fs::metadata(&path).unwrap().len(),
+                    &bookclerk_media::FileRange::new(&path),
+                )
+                .await
+                .unwrap()
+                .chapters
+                .first()
+                .map(|c| c.title.clone())
+        };
+        let embedded = read_first(parts[0].path.clone()).await;
+        let mut unplaced = plain.clone();
+        for part in &mut unplaced.parts {
+            part.duration_ms = None;
+        }
+        let tagged = fixup_passthrough_parts(&store, &req, tmp.path(), &unplaced).await;
+        assert_eq!(read_first(tagged[0].clone()).await, embedded);
     }
 
     #[test]
@@ -10024,7 +10051,7 @@ mod tests {
     /// The store's chapters split across its audio parts: each part gets
     /// the chapters that start inside it, relative to its own start, and a
     /// part none starts inside carries the chapter in progress. Without
-    /// running times, a titled part is one chapter of its title.
+    /// running times or chapters, nothing is placed.
     #[test]
     fn store_chapters_are_split_across_the_parts_that_hold_them() {
         let part = |title: Option<&str>, ms: Option<u64>| bookclerk_source::PlainAudioPart {
@@ -10045,7 +10072,7 @@ mod tests {
             part(None, None),
         ];
         assert_eq!(
-            part_chapter_slices(&parts, &chapters),
+            part_chapter_slices(&parts, &chapters).unwrap(),
             [
                 named(&[("One", 0), ("Two", 600)]),
                 named(&[("Two", 0)]),
@@ -10053,14 +10080,8 @@ mod tests {
             ]
         );
         let unplaced = [part(Some("Side A"), None), part(None, None)];
-        assert_eq!(
-            part_chapter_slices(&unplaced, &chapters),
-            [named(&[("Side A", 0)]), Vec::new()]
-        );
-        assert_eq!(
-            part_chapter_slices(&parts[..1], &[]),
-            [Vec::<(String, u64)>::new()]
-        );
+        assert_eq!(part_chapter_slices(&unplaced, &chapters), None);
+        assert_eq!(part_chapter_slices(&parts[..1], &[]), None);
     }
 
     /// A copy whose primary destination does not keep companion PDFs still
