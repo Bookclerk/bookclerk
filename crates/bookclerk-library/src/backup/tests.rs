@@ -3101,3 +3101,68 @@ fn backup_options_debug_names_their_handles() {
         assert!(text.contains("handles"), "{text}");
     }
 }
+
+#[tokio::test]
+async fn staged_library_restore_pages_the_live_registry() {
+    let files = tempfile::tempdir().unwrap();
+    let live = bookclerk_plugin_database_sqlite::open_memory_unmigrated()
+        .await
+        .unwrap();
+    apply_host_schema(&live).await.unwrap();
+    let store = LibraryStore::from_connection(live.clone());
+    for binding in ["a", "b", "c", "d", "e"] {
+        store
+            .record_plugin_database(
+                "demoplug",
+                binding,
+                "platform:bookclerk/bookclerk-plugin-database-sqlite",
+                "sqlite",
+                &format!("/tmp/{binding}.db"),
+            )
+            .await
+            .unwrap();
+    }
+    let state = current_schema_state(&live).await.unwrap();
+    let outcome = backup_library(
+        &live,
+        &backup_req(files.path(), state, BackupReason::Manual),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let staged = bookclerk_plugin_database_sqlite::open_memory_unmigrated()
+        .await
+        .unwrap();
+    let log: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>> = std::sync::Arc::default();
+    // Two rows a read: the five live placements take three pages.
+    let opts = CanonicalRestoreOpts {
+        max_result_rows: 2,
+        handles: Some(std::sync::Arc::new(FakeHandles {
+            view: live.clone(),
+            staged: staged.clone(),
+            replaces_in_place: true,
+            log: log.clone(),
+        })),
+        ..restore_ok()
+    };
+    restore_backup(&live, files.path(), &outcome.manifest.id, &opts)
+        .await
+        .unwrap();
+    assert_eq!(*log.lock().unwrap(), ["commit"]);
+    let rows = LibraryStore::from_connection(staged)
+        .list_plugin_databases(None)
+        .await
+        .unwrap();
+    let mut refs: Vec<_> = rows.iter().map(|row| row.unit_ref.as_str()).collect();
+    refs.sort_unstable();
+    assert_eq!(
+        refs,
+        [
+            "/tmp/a.db",
+            "/tmp/b.db",
+            "/tmp/c.db",
+            "/tmp/d.db",
+            "/tmp/e.db"
+        ]
+    );
+}

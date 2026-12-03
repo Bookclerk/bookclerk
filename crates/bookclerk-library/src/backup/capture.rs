@@ -504,7 +504,7 @@ fn encoded_select_page_bytes(
 }
 
 /// True when an adapter error is a result-byte budget rejection.
-fn result_bytes_exceeded(err: &str) -> bool {
+pub(super) fn result_bytes_exceeded(err: &str) -> bool {
     let m = err.to_ascii_lowercase();
     m.contains("maxresultbytes") || m.contains("maxatomicresultbytes")
 }

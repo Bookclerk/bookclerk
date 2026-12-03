@@ -253,6 +253,9 @@ pub struct CanonicalRestoreOpts {
     pub max_payload_bytes: u32,
     /// Maximum encoded bytes of one [`bookclerk_plugin_abi::ExecuteRequest`].
     pub max_request_bytes: u32,
+    /// Most rows one read may return (`maxResultRows`); restore pages its
+    /// reads of the live database within it.
+    pub max_result_rows: u32,
     /// Adapter restore hooks. `None` uses the in-process SDK (tests).
     pub adapter: Option<SharedAdapterBackupOps>,
     /// Adapter read-view / staged-unit handles. Set for every external
@@ -270,6 +273,7 @@ impl std::fmt::Debug for CanonicalRestoreOpts {
             .field("max_binds", &self.max_binds)
             .field("max_payload_bytes", &self.max_payload_bytes)
             .field("max_request_bytes", &self.max_request_bytes)
+            .field("max_result_rows", &self.max_result_rows)
             .field("adapter", &self.adapter.as_ref().map(|_| "Some"))
             .field("handles", &self.handles.as_ref().map(|_| "Some"))
             .field("in_process", &self.in_process)
@@ -302,6 +306,7 @@ impl CanonicalRestoreOpts {
             max_binds: caps.max_binds.max(1),
             max_payload_bytes: caps.max_payload_bytes.max(1),
             max_request_bytes: caps.max_request_bytes.max(1),
+            max_result_rows: caps.max_result_rows.max(1),
             adapter: None,
             handles: None,
             in_process: false,

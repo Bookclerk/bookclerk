@@ -163,7 +163,7 @@ async fn restore_staged(
         && preserve_plugin_registry
         && table_exists(db, "plugin_databases").await?
     {
-        Some(read_registry_rows(db, schema).await?)
+        Some(read_registry_rows(db, schema, opts).await?)
     } else {
         None
     };
@@ -251,6 +251,7 @@ type RegistryRows = (
 async fn read_registry_rows(
     db: &DatabaseConnection,
     schema: &CanonicalDatabaseSchema,
+    opts: &CanonicalRestoreOpts,
 ) -> Result<RegistryRows> {
     let table = schema
         .tables
@@ -281,32 +282,46 @@ async fn read_registry_rows(
         .iter()
         .map(|(_, ty)| super::schema::sql_type_to_db_type(*ty))
         .collect();
-    let sql = format!(
-        "SELECT {} FROM {} ORDER BY {} LIMIT {MAX_REGISTRY_ROWS}",
-        columns.join(", "),
-        table.parsed.table,
-        super::schema::canonical_order_by_sql(&table.parsed),
-    );
+    let order_sql = super::schema::canonical_order_by_sql(&table.parsed);
     let mut env = SqlTypeEnv::new();
     env.insert_table(
         table.parsed.table.clone(),
         table.parsed.columns.iter().cloned(),
     );
-    let rows = super::capture::capture_table_page(
-        db,
-        &sql,
-        &env,
-        MAX_REGISTRY_ROWS,
-        &columns,
-        &types,
-        false,
-    )
-    .await?;
-    if rows.len() >= usize::try_from(MAX_REGISTRY_ROWS).unwrap_or(usize::MAX) {
-        return Err(LibraryError::Schema(format!(
-            "plugin_databases has {MAX_REGISTRY_ROWS} or more rows; restore keeps at most \
-             {MAX_REGISTRY_ROWS} live placements"
-        )));
+    let cap = usize::try_from(MAX_REGISTRY_ROWS).unwrap_or(usize::MAX);
+    // Page within the adapter's negotiated row limit, halving on a page whose
+    // bytes overflow, so a large registry is read whole rather than refused.
+    let mut page = opts.max_result_rows.clamp(1, MAX_REGISTRY_ROWS);
+    let mut rows = Vec::new();
+    loop {
+        let sql = format!(
+            "SELECT {} FROM {} ORDER BY {order_sql} LIMIT {page} OFFSET {}",
+            columns.join(", "),
+            table.parsed.table,
+            rows.len(),
+        );
+        let batch =
+            match super::capture::capture_table_page(db, &sql, &env, page, &columns, &types, false)
+                .await
+            {
+                Ok(batch) => batch,
+                Err(err) if page > 1 && super::capture::result_bytes_exceeded(&err.to_string()) => {
+                    page = (page / 2).max(1);
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
+        let last = batch.len() < usize::try_from(page).unwrap_or(usize::MAX);
+        rows.extend(batch);
+        if rows.len() >= cap {
+            return Err(LibraryError::Schema(format!(
+                "plugin_databases has {MAX_REGISTRY_ROWS} or more rows; restore keeps at most \
+                 {MAX_REGISTRY_ROWS} live placements"
+            )));
+        }
+        if last {
+            break;
+        }
     }
     Ok((table, rows))
 }
