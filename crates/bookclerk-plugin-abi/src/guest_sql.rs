@@ -3837,6 +3837,13 @@ fn collect_one_expr_atom(
     }
     if let Some(ident) = scan.read_ident() {
         if sql_keyword(&ident) {
+            // A keyword qualifier still makes a qualified call (`by.abs(1)`),
+            // refused below like any other.
+            let mark = scan.i;
+            if scan.take_byte(b'.') && scan.read_ident().is_some() && scan.peek_byte(b'(') {
+                return Err(unresolved("qualified function call"));
+            }
+            scan.i = mark;
             // `IN (`, `EXISTS (`, `NOT (`: the group that follows is a
             // subquery or expression, never a call, so leave it to the loop.
             return Ok(());
@@ -5428,6 +5435,7 @@ mod tests {
             "SELECT b.id FROM books b JOIN books c ON b.lower(c.x, c.y) = 1",
             "SELECT o.by()",
             "SELECT main.abs(id) FROM books",
+            "SELECT by.abs(1)",
         ] {
             let err = parse_guest_sql_refs(sql).unwrap_err();
             assert!(
