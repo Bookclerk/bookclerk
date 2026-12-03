@@ -259,8 +259,10 @@ a local `library.db`. Each HTTP request is its own connection.
 > [!NOTE]
 > Cloudflare Time Travel isn't used. It is a **database-wide restore**,
 > not a per-request rollback: it can't exclude other writers, and a crash
-> before restore leaves partial writes committed. The bundled D1 adapter
-> cannot create or restore Bookclerk [recovery points](backups.md).
+> before restore leaves partial writes committed. Bookclerk
+> [recovery points](backups.md) on D1 use other means instead: a backup
+> reads a D1 export of the database, and a restore stages into a new D1
+> database that the library is then pointed at.
 
 How atomic operations work on D1 is described in
 [Atomic operations](#atomic-operations) below.
