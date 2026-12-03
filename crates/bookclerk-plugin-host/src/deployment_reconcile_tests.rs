@@ -3044,3 +3044,89 @@ async fn undoing_an_integration_side_stops_it_and_restores_what_it_replaced() {
     let registered = runtime.integrations.write().await.take_instance("inst");
     assert_eq!(registered.len(), 2, "both previous integrations are back");
 }
+
+/// A refresh sink that keeps the trait's defaults.
+struct DefaultSink;
+
+#[async_trait]
+impl crate::RefreshedCredentialSink for DefaultSink {
+    async fn refreshed(&self, _account_id: &str, _credentials: Vec<u8>) {}
+
+    fn latest(&self, _account_id: &str) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+#[test]
+fn a_sink_ignores_kept_elsewhere_refusals_by_default() {
+    let sink: &dyn crate::RefreshedCredentialSink = &DefaultSink;
+    sink.kept_elsewhere_refused("kept@example.com");
+    assert!(sink.latest("kept@example.com").is_none());
+}
+
+#[tokio::test]
+async fn a_shared_guest_that_fails_to_start_is_skipped_by_every_registry() {
+    let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path();
+    let install = stage_audible_tree(files);
+    let toml = install.join("plugin.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str("\n[[events.consumers]]\ntype = \"book_acquired\"\nschema_versions = [1]\n");
+    std::fs::write(&toml, text).unwrap();
+    // The guest's executable is not a program.
+    let binary = install.join(format!(
+        "bookclerk-plugin-source-audible{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    std::fs::remove_file(&binary).unwrap();
+    std::fs::write(&binary, b"not a program").unwrap();
+    std::fs::write(files.join("config.toml"), "").unwrap();
+    let mut config =
+        Config::load(Some(files.to_path_buf()), Some(files.join("config.toml"))).unwrap();
+    config.plugins.isolation = Isolation::Off;
+    let plugin = discover_plugins(&config)
+        .unwrap()
+        .into_iter()
+        .find(|plugin| plugin.manifest.id == "audible")
+        .expect("staged audible");
+    save_manifest_grant(files, &plugin).await;
+    let store = file_store(&files.join("library.db")).await;
+    let cp = crate::host_control_plane::open_host_control_plane_with_store(
+        &config,
+        crate::DatabaseRegistry::default(),
+        store,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cp.present.len(), 1);
+    let services = crate::SessionServices::default();
+    let sources = cp.load_sources(&services).await.unwrap();
+    assert!(sources.get("audible").is_none());
+    let integrations = cp.load_integrations(&services).await.unwrap();
+    assert!(integrations.get("audible").is_none());
+    assert!(cp.shared.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn the_cli_spawns_a_storage_plugin_in_one_family_on_its_own() {
+    let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path();
+    std::fs::write(files.join("config.toml"), "").unwrap();
+    let mut config =
+        Config::load(Some(files.to_path_buf()), Some(files.join("config.toml"))).unwrap();
+    config.plugins.isolation = Isolation::Off;
+    stage_platform_local_tree(files);
+    let store = file_store(&files.join("library.db")).await;
+    let cp = crate::host_control_plane::open_host_control_plane_with_store(
+        &config,
+        crate::DatabaseRegistry::default(),
+        store,
+    )
+    .await
+    .unwrap();
+    let destinations = cp.load_destinations().await.unwrap();
+    assert_eq!(destinations.destinations().len(), 1);
+    assert!(cp.shared.lock().await.is_empty(), "nothing to share");
+}

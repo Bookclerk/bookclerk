@@ -1262,6 +1262,12 @@ async fn a_keeping_branch_pushes_newer_sign_ins_to_the_library() {
         name: format!("{account}.libro"),
     };
     let handed = [job_ref(kept), job_ref("here@example.com")];
+    // A secret handed twice is flagged once.
+    let twice = [job_ref(kept), job_ref(kept)];
+    assert_eq!(
+        super::super::work::kept_elsewhere(&store, &state, "other-node", &twice).await,
+        [job_ref(kept)]
+    );
     let flagged = super::super::work::kept_elsewhere(&store, &state, "other-node", &handed).await;
     assert_eq!(flagged, [job_ref(kept)]);
     assert!(

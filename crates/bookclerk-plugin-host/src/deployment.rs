@@ -1624,21 +1624,7 @@ async fn register_integration_side(
     } else {
         None
     };
-    let replaced = runtime
-        .integrations
-        .write()
-        .await
-        .take_instance(&request.plugin_instance_id);
-    for previous in &replaced {
-        if let Err(err) = bookclerk_integrations::Integration::stop(previous.as_ref()).await {
-            tracing::warn!(
-                plugin_instance_id = %request.plugin_instance_id,
-                error = %err,
-                "retired integration stop failed"
-            );
-        }
-    }
-    let replaced = ReplacedIntegrations(replaced);
+    let replaced = take_integrations(runtime, &request.plugin_instance_id).await;
     let Some(side) = side else {
         return Ok(replaced);
     };
@@ -1658,12 +1644,22 @@ pub(crate) async fn undo_integration_side(
     instance_id: &str,
     replaced: ReplacedIntegrations,
 ) {
-    let added = runtime
+    drop(take_integrations(runtime, instance_id).await);
+    restore_integrations(runtime, instance_id, replaced).await;
+}
+
+/// Takes every integration registered for `instance_id` out of the registry
+/// and stops it. A failed stop is logged; the integration is still taken.
+pub(crate) async fn take_integrations(
+    runtime: &LiveDeploymentRuntime,
+    instance_id: &str,
+) -> ReplacedIntegrations {
+    let taken = runtime
         .integrations
         .write()
         .await
         .take_instance(instance_id);
-    for side in added {
+    for side in &taken {
         if let Err(err) = bookclerk_integrations::Integration::stop(side.as_ref()).await {
             tracing::warn!(
                 plugin_instance_id = %instance_id,
@@ -1672,7 +1668,7 @@ pub(crate) async fn undo_integration_side(
             );
         }
     }
-    restore_integrations(runtime, instance_id, replaced).await;
+    ReplacedIntegrations(taken)
 }
 
 /// Restarts and registers integrations a failed spawn had stopped.
