@@ -406,6 +406,11 @@ pub async fn activate_version(
         .ok_or_else(|| {
             LibraryError::not_found(EntityKind::PluginVersion, format!("{plugin_key} {version}"))
         })?;
+    // The families come from the version's own manifest; one that no
+    // longer parses provides none, so family-specific writes refuse it.
+    let families = bookclerk_plugin_manifest::PluginManifest::parse(&row.manifest_toml)
+        .map(|manifest| manifest.families())
+        .unwrap_or_default();
     let pinned = pin_version_schema(
         store,
         &SchemaPin {
@@ -413,6 +418,7 @@ pub async fn activate_version(
             manifest_id: &row.manifest_id,
             package_version: &row.version,
             schema: &row.settings,
+            families: &families,
             node_id,
         },
     )

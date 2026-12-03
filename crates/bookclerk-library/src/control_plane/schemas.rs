@@ -9,7 +9,10 @@
 //! different schema re-pins in place, and an older local package is
 //! [`SchemaPinChange::Stale`] and must not spawn. Equality is the
 //! fingerprint of the normalized schema, not the manifest bytes, so line
-//! endings or comments never flip the pin. Every write is a compare-and-swap
+//! endings or comments never flip the pin. The row also records the families
+//! the pinned version provides (a change of families re-pins too), so a
+//! write that only makes sense for storage can refuse an instance of a
+//! storefront. Every write is a compare-and-swap
 //! on the row that was read, so two nodes pinning at once cannot leave an
 //! older version on top of a newer one. The row records which node wrote it.
 
@@ -18,6 +21,7 @@ use std::cmp::Ordering;
 
 use bookclerk_plugin_abi::package_version::{package_version_order, parse_package_version};
 use bookclerk_plugin_abi::{SettingsSchema, SETTINGS_SCHEMA_VERSION};
+pub use bookclerk_plugin_manifest::PluginFamily;
 use chrono::Utc;
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
@@ -40,6 +44,10 @@ pub struct PinnedPluginSchema {
     pub package_version: String,
     /// Declared settings.
     pub schema: SettingsSchema,
+    /// Families the pinned version provides (storage is
+    /// [`PluginFamily::Output`]), so a write that only makes sense for one
+    /// family can refuse an instance of another.
+    pub families: Vec<PluginFamily>,
     /// RFC 3339 time of the last pin.
     pub recorded_at: String,
     /// Node that recorded the last pin.
@@ -57,6 +65,8 @@ pub struct SchemaPin<'a> {
     pub package_version: &'a str,
     /// Declared settings.
     pub schema: &'a SettingsSchema,
+    /// Families the version provides (`PluginManifest::families`).
+    pub families: &'a [PluginFamily],
     /// Node recording the pin.
     pub node_id: &'a str,
 }
@@ -163,6 +173,11 @@ async fn pin_schema(
     let fingerprint = schema_fingerprint(pin.schema)?;
     let settings_json = serde_json::to_string(pin.schema)
         .map_err(|err| LibraryError::Other(anyhow::anyhow!("encode settings schema: {err}")))?;
+    let mut families = pin.families.to_vec();
+    families.sort_unstable();
+    families.dedup();
+    let families_json = serde_json::to_string(&families)
+        .map_err(|err| LibraryError::Other(anyhow::anyhow!("encode plugin families: {err}")))?;
     for _ in 0..PIN_ATTEMPTS {
         let existing = load_plugin_schema(store, pin.plugin_key).await?;
         let Some(existing) = existing else {
@@ -173,6 +188,7 @@ async fn pin_schema(
                 package_version: Set(local_version.clone()),
                 schema_version: Set(i64::from(SETTINGS_SCHEMA_VERSION)),
                 settings_json: Set(settings_json.clone()),
+                families_json: Set(families_json.clone()),
                 recorded_at: Set(Utc::now().to_rfc3339()),
                 recorded_by_node: Set(pin.node_id.to_string()),
             };
@@ -215,6 +231,7 @@ async fn pin_schema(
                 if existing.schema_sha256 == fingerprint
                     && existing.manifest_id == pin.manifest_id
                     && existing.package_version == local_version
+                    && existing.families == families
                 {
                     return Ok(SchemaPinOutcome {
                         schema: existing,
@@ -231,6 +248,7 @@ async fn pin_schema(
             package_version: Set(local_version.clone()),
             schema_version: Set(i64::from(SETTINGS_SCHEMA_VERSION)),
             settings_json: Set(settings_json.clone()),
+            families_json: Set(families_json.clone()),
             recorded_at: Set(Utc::now().to_rfc3339()),
             recorded_by_node: Set(pin.node_id.to_string()),
         };
@@ -254,6 +272,50 @@ async fn pin_schema(
     Err(LibraryError::Conflict(format!(
         "plugin schema for `{}` kept changing while pinning; retry",
         pin.plugin_key
+    )))
+}
+
+/// Refuses a write that only makes sense for storage (drop folder
+/// settings) on an instance whose pinned plugin does
+/// not provide storage ([`PluginFamily::Output`]).
+///
+/// # Errors
+///
+/// Returns [`LibraryError::NotFound`] for an unknown instance, and
+/// [`LibraryError::Invalid`] when its plugin provides no storage or no node
+/// has pinned it yet (whether it does is then unknown, so the write fails
+/// closed), or the read error.
+pub async fn require_storage_instance(
+    store: &LibraryStore,
+    instance_id: &super::instances::PluginInstanceId,
+) -> Result<()> {
+    let instance = super::instances::load_plugin_instance(store, instance_id)
+        .await?
+        .ok_or_else(|| LibraryError::not_found(EntityKind::PluginInstance, instance_id))?;
+    let Some(pinned) = load_plugin_schema(store, &instance.plugin_key).await? else {
+        return Err(LibraryError::Invalid(format!(
+            "plugin instance {instance_id} runs `{}`, which no node has enrolled yet; \
+             whether it provides storage is not known",
+            instance.plugin_key
+        )));
+    };
+    if pinned.families.contains(&PluginFamily::Output) {
+        return Ok(());
+    }
+    let families: Vec<&str> = pinned
+        .families
+        .iter()
+        .map(|family| family.as_str())
+        .collect();
+    Err(LibraryError::Invalid(format!(
+        "plugin instance {instance_id} runs `{}`, which provides no storage (it provides: {}); \
+         only a storage instance can be a drop folder",
+        instance.plugin_key,
+        if families.is_empty() {
+            "nothing".to_string()
+        } else {
+            families.join(", ")
+        }
     )))
 }
 
@@ -338,12 +400,26 @@ fn schema_from_model(row: plugin_schemas::Model) -> Result<PinnedPluginSchema> {
             row.plugin_key
         ))
     })?;
+    // A family this binary does not know is dropped rather than failing
+    // the row: the families gate family-specific writes, and an unknown
+    // one only makes them refuse.
+    let families = serde_json::from_str::<Vec<String>>(&row.families_json)
+        .map_err(|err| {
+            LibraryError::Schema(format!(
+                "plugin families for `{}` are not decodable: {err}",
+                row.plugin_key
+            ))
+        })?
+        .iter()
+        .filter_map(|name| PluginFamily::parse(name))
+        .collect();
     Ok(PinnedPluginSchema {
         plugin_key: row.plugin_key,
         manifest_id: row.manifest_id,
         schema_sha256: row.schema_sha256,
         package_version: row.package_version,
         schema,
+        families,
         recorded_at: row.recorded_at,
         recorded_by_node: row.recorded_by_node,
     })

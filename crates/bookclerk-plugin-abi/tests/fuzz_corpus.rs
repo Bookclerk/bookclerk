@@ -2120,14 +2120,15 @@ fn an_unreadable_error_code_never_decodes_as_success() {
 /// Seeds for `storage_reply`: replies each validator accepts and one
 /// breaking each rule. Byte 0 is `0` for a `moveMany` page, `1` for
 /// `deleteMany`, `2` for `headMany`, `3` for `changes`, `4` for a hinted
-/// `list` page and `5` for `translateKeys`. Refresh with `UPDATE_FUZZ_SEEDS=1`.
+/// `list` page, `5` for `translateKeys` and `6` for a `put` result. Refresh
+/// with `UPDATE_FUZZ_SEEDS=1`.
 // Test code: failed I/O or encoding is the test failing.
 #[allow(clippy::expect_used)]
 #[test]
 fn storage_reply_seeds_are_current() {
     use bookclerk_plugin_abi::{
         encode_storage_reply_bytes, ChangesPage, KeyOutcome, ListPage, MoveManyPage, ObjectChange,
-        ObjectChangeKind, ObjectInfo, ObjectMetadata, PluginError, StorageReply,
+        ObjectChangeKind, ObjectInfo, ObjectMetadata, PluginError, PutResult, StorageReply,
     };
 
     let seed = |selector: u8, reply: StorageReply| {
@@ -2161,6 +2162,7 @@ fn storage_reply_seeds_are_current() {
         more,
         complete: true,
         live_watch: false,
+        feed_off: false,
     };
     let meta = |key: &str| ObjectMetadata {
         key: key.to_string(),
@@ -2244,6 +2246,17 @@ fn storage_reply_seeds_are_current() {
             ),
         ),
         (
+            "changes_feed_off.bin",
+            seed(
+                3,
+                StorageReply::Changes(ChangesPage {
+                    complete: false,
+                    feed_off: true,
+                    ..changes("none", false, &[])
+                }),
+            ),
+        ),
+        (
             "list_hinted.bin",
             seed(
                 4,
@@ -2279,6 +2292,34 @@ fn storage_reply_seeds_are_current() {
         (
             "translate_keys_short.bin",
             seed(5, StorageReply::TranslateKeys(vec!["a/1.m4b".into()])),
+        ),
+        (
+            "put_condition_checked_first.bin",
+            seed(
+                6,
+                StorageReply::Put(PutResult {
+                    key: "a/1.m4b".into(),
+                    bytes_written: 9,
+                    etag: Some("e1".into()),
+                    sha256: Some(vec![7; 32]),
+                    modified_at_ms: Some(1_700_000_000_000),
+                    version_id: Some("v1".into()),
+                    signature: Some("e1:9".into()),
+                    condition_checked_first: true,
+                }),
+            ),
+        ),
+        (
+            "put_enforced.bin",
+            seed(
+                6,
+                StorageReply::Put(PutResult {
+                    key: "a/1.m4b".into(),
+                    bytes_written: 9,
+                    etag: Some("e1".into()),
+                    ..PutResult::default()
+                }),
+            ),
         ),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/storage_reply");

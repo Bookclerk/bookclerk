@@ -1780,6 +1780,7 @@ async fn a_host_local_tree_older_than_the_pinned_schema_is_retired_and_not_spawn
             manifest_id: "fxdep",
             package_version: "0.9.0",
             schema: &fixture_schema(),
+            families: &[],
             node_id: "host-b",
         },
     )
@@ -1847,6 +1848,7 @@ async fn an_operator_package_older_than_the_pin_is_not_activated() {
             manifest_id: "fxdep",
             package_version: "0.9.0",
             schema: &fixture_schema(),
+            families: &[],
             node_id: "host-b",
         },
     )
@@ -2473,15 +2475,10 @@ async fn exercise_intent_operations(
         .await
         .expect("delete many");
     assert!(deleted.iter().all(|r| r.error.is_none()));
-    let feed = local
-        .changes(None, 10)
-        .await
-        .expect("changes")
-        .expect("the guest declares a feed");
-    assert!(
-        !feed.complete && !feed.live_watch && feed.changes.is_empty(),
-        "{feed:?}"
-    );
+    // Without `watch` the local guest has no feed: its page says so
+    // (`feedOff`), which reads as no feed rather than a gap.
+    let feed = local.changes(None, 10).await.expect("changes");
+    assert!(feed.is_none(), "{feed:?}");
 }
 
 /// An artifact for `target` (see [`pack_fixture_for`]) whose `plugin.toml` is the fixture manifest with

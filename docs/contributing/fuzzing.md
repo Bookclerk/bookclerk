@@ -69,7 +69,7 @@ boundary extends it.
 | `notify_cursor` | The `cursor` query parameter of the notification delivery log and a patron's inbox: a token the caller sends back | `bookclerk-library::NotifyCursor::decode` |
 | `event_read` | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds | `bookclerk-plugin-abi::validate_event_read_request` |
 | `delete_if_match` | The object key and provider identity in a `Destination.deleteIfMatch` RPC request | `bookclerk-plugin-abi::read_delete_if_match` |
-| `storage_reply` | A storage plugin's replies to intent operations: `moveMany`, `deleteMany`, `headMany`, `translateKeys` and `changes` replies and the hinted `list` page, checked against the request that asked for them | `bookclerk-plugin-abi::validate_move_many_page` and siblings |
+| `storage_reply` | A storage plugin's replies to intent operations: `moveMany`, `deleteMany`, `headMany`, `translateKeys` and `changes` replies, the hinted `list` page and the streamed `put` result, checked against the request that asked for them | `bookclerk-plugin-abi::validate_move_many_page` and siblings |
 | `cloudflare_api` | What the `d1` guest's guided setup reads from the Cloudflare API (the bucket readers are the ones the `r2` guest used before it moved to workerd): the v4 envelope and its errors, account lists, bucket create replies, D1 database lists and create replies, permission group lists and token create replies, and the bucket and database names they send, the D1 export replies the guest reads for a backup (state, bookmark, download link), and the live database's jurisdiction it reads to stage a restore beside it | `bookclerk-storage::cloudflare_api` |
 | `d1_export_dump` | The SQL dump of a D1 export, which the `d1` guest loads into a local SQLite file for a consistent backup read | `bookclerk-plugin-database-d1::dump::load_dump` |
 | `socket_request` | A plugin's host-brokered socket request (`Sockets.connect`): its URL (`ws://`, `wss://` or `tls://host:port`), headers, subprotocols or ALPN ids, heartbeat pairs, attachment, trust anchors' DER shape and `tls://` server name, and the `SocketMessage` the host delivers to a socket handler | `bookclerk-plugin-abi::sockets` |
@@ -684,9 +684,10 @@ only that. The others check:
   for nonempty UTF-8 and compares their exact values after a round trip.
   The ABI crate replays the seeds through a local RPC server and counts
   delegate calls. Empty or invalid UTF-8 fields must cause zero calls.
-- **`storage_reply`**: byte 0 modulo 6 picks a Cap'n Proto `moveMany`
+- **`storage_reply`**: byte 0 modulo 7 picks a Cap'n Proto `moveMany`
   page (0), `deleteMany` result (1), `headMany` result (2), `changes` page
-  (3), hinted `list` page (4) or `translateKeys` result (5). A decoded reply survives encode then
+  (3), hinted `list` page (4), `translateKeys` result (5) or streamed `put`
+  result (6). A decoded reply survives encode then
   decode unchanged, and each validator accepts the reply, against a fixed
   request, exactly when an independent restatement of its rules does: one
   outcome per sent key in order, prefix pages under the prefix with a
@@ -694,7 +695,9 @@ only that. The others check:
   and one translated key per host key, each relative, at most 4096 bytes,
   with no control characters and no empty, `.` or `..` segment. A
   per-key error whose code is unreadable decodes as an `unknown` failure,
-  never as success. The shared oracle is `fuzz/oracles/storage_reply.rs`,
+  never as success. A `put` result's `conditionCheckedFirst` decodes
+  exactly as the raw message carries it, so a probed write never reads as
+  atomic. The shared oracle is `fuzz/oracles/storage_reply.rs`,
   replayed from `bookclerk-plugin-abi`.
 - **`cloudflare_api`**: byte 0 modulo 12 picks the reader: the bare
   envelope (0), an account list (1), a bucket create reply (2), a

@@ -219,6 +219,8 @@ test("a store that enforces write conditions keeps them atomic after one probe",
   );
   const sent = s3.s3Requests().find((r) => r.method === "PUT");
   assert.equal(sent?.headers["if-none-match"], "*", "the service decides the condition");
+  const enforced = await dest.put("d", stream(bytes("one")), { ifNoneMatch: true });
+  assert.equal(enforced.conditionCheckedFirst, undefined, "an enforced condition is atomic");
 });
 
 test("a store that ignores write conditions gets checked writes", async () => {
@@ -240,6 +242,7 @@ test("a store that ignores write conditions gets checked writes", async () => {
   );
   const replaced = await dest.put("c", stream(bytes("two")), { ifMatch: etag });
   assert.equal(replaced.bytesWritten, 3);
+  assert.equal(replaced.conditionCheckedFirst, true, "the host is told it was not atomic");
   const written = s3
     .s3Requests()
     .filter((r) => r.method === "PUT")

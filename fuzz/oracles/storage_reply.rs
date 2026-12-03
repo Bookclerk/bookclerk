@@ -3,9 +3,10 @@
 //! (`docs/adr/untrusted-input-fuzzing.md`).
 //!
 //! The input is one storage guest's reply to an intent operation. Byte 0
-//! modulo 6 selects the reply: 0 a `moveMany` page, 1 a `deleteMany`
+//! modulo 7 selects the reply: 0 a `moveMany` page, 1 a `deleteMany`
 //! result, 2 a `headMany` result, 3 a `changes` page, 4 a hinted `list`
-//! page and 5 a `translateKeys` result; the rest is the Cap'n Proto message (unpacked). The invariants:
+//! page, 5 a `translateKeys` result and 6 a streamed `put` result; the rest
+//! is the Cap'n Proto message (unpacked). The invariants:
 //!
 //! - decoding and validation never panic;
 //! - a decoded reply survives encode then decode unchanged;
@@ -13,7 +14,10 @@
 //!   when the independent restatement below does;
 //! - a per-key outcome whose wire error code is anything but readable, empty
 //!   text decodes as a failure, read straight from the message below, so a
-//!   failure can never turn into a success (which a round trip cannot see).
+//!   failure can never turn into a success (which a round trip cannot see);
+//! - a `put` result reports `conditionCheckedFirst` exactly as the message
+//!   carries it, read straight from the message below, so a write whose
+//!   condition the guest only probed can never read as atomic.
 
 use bookclerk_plugin_abi::{
     decode_storage_reply_bytes, encode_storage_reply_bytes, validate_changes_page,
@@ -55,6 +59,23 @@ fn raw_failures(kind: StorageReplyKind, bytes: &[u8]) -> Option<Vec<bool>> {
         _ => return None,
     };
     list.iter().map(failed).collect()
+}
+
+/// The `conditionCheckedFirst` bit of a `put` result, read from the raw
+/// message. `None` when the message does not parse this far.
+fn raw_condition_checked_first(bytes: &[u8]) -> Option<bool> {
+    use bookclerk_plugin_abi::plugin_capnp::put_result;
+
+    let mut opts = capnp::message::ReaderOptions::new();
+    opts.traversal_limit_in_words(Some((bytes.len() / 8).saturating_add(16)));
+    opts.nesting_limit(32);
+    let message = capnp::serialize::read_message(&mut std::io::Cursor::new(bytes), opts).ok()?;
+    Some(
+        message
+            .get_root::<put_result::Reader<'_>>()
+            .ok()?
+            .get_condition_checked_first(),
+    )
 }
 
 /// Largest input worth decoding; a real reply page is well under 1 MiB.
@@ -155,13 +176,14 @@ pub fn check(data: &[u8]) {
     let Some((&selector, bytes)) = data.split_first() else {
         return;
     };
-    let kind = match selector % 6 {
+    let kind = match selector % 7 {
         0 => StorageReplyKind::MoveMany,
         1 => StorageReplyKind::DeleteMany,
         2 => StorageReplyKind::HeadMany,
         3 => StorageReplyKind::Changes,
         4 => StorageReplyKind::List,
-        _ => StorageReplyKind::TranslateKeys,
+        5 => StorageReplyKind::TranslateKeys,
+        _ => StorageReplyKind::Put,
     };
     let Ok(reply) = decode_storage_reply_bytes(kind, bytes) else {
         return;
@@ -250,6 +272,13 @@ pub fn check(data: &[u8]) {
             assert!(
                 page.objects.len() <= MAX_LIST_PAGE as usize,
                 "list page above its cap decoded"
+            );
+        }
+        StorageReply::Put(put) => {
+            assert_eq!(
+                Some(put.condition_checked_first),
+                raw_condition_checked_first(bytes),
+                "put result decoded with the wrong conditionCheckedFirst"
             );
         }
         StorageReply::TranslateKeys(keys) => {

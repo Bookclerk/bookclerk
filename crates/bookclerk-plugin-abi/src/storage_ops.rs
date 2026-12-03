@@ -214,6 +214,11 @@ pub struct ChangesPage {
     /// leave it false.
     #[serde(default)]
     pub live_watch: bool,
+    /// True when the destination has no change feed or its feed is off:
+    /// the page carries no changes, and the host lists on its regular
+    /// schedule instead of treating the page as a gap.
+    #[serde(default)]
+    pub feed_off: bool,
 }
 
 /// True when `key` can name an object: non-empty, without NUL, and at most
@@ -860,6 +865,7 @@ pub(crate) fn fill_changes_page(
     b.set_more(page.more);
     b.set_complete(page.complete);
     b.set_live_watch(page.live_watch);
+    b.set_feed_off(page.feed_off);
     Ok(())
 }
 
@@ -902,6 +908,7 @@ pub(crate) fn read_changes_page(r: changes_page::Reader<'_>) -> Result<ChangesPa
         more: r.get_more(),
         complete: r.get_complete(),
         live_watch: r.get_live_watch(),
+        feed_off: r.get_feed_off(),
     })
 }
 
@@ -920,6 +927,8 @@ pub enum StorageReply {
     List(crate::ListPage),
     /// `translateKeys` keys.
     TranslateKeys(Vec<String>),
+    /// A streamed `put` result.
+    Put(crate::PutResult),
 }
 
 /// Which reply [`decode_storage_reply_bytes`] reads.
@@ -937,6 +946,8 @@ pub enum StorageReplyKind {
     List,
     /// `TranslateKeysResult`.
     TranslateKeys,
+    /// `PutResult`.
+    Put,
 }
 
 /// Decodes one guest storage reply from an unpacked Cap'n Proto message,
@@ -981,6 +992,9 @@ pub fn decode_storage_reply_bytes(kind: StorageReplyKind, bytes: &[u8]) -> Resul
         StorageReplyKind::TranslateKeys => Ok(StorageReply::TranslateKeys(
             read_translate_keys_result(reader.get_root().map_err(from_capnp)?)?,
         )),
+        StorageReplyKind::Put => Ok(StorageReply::Put(crate::rpc::read_put_result(
+            reader.get_root().map_err(from_capnp)?,
+        )?)),
     }
 }
 
@@ -1003,6 +1017,7 @@ pub fn encode_storage_reply_bytes(reply: &StorageReply) -> Result<Vec<u8>> {
         StorageReply::TranslateKeys(keys) => {
             fill_translate_keys_result(message.init_root(), keys)?;
         }
+        StorageReply::Put(put) => crate::rpc::fill_put_result(message.init_root(), put),
     }
     Ok(capnp::serialize::write_message_to_words(&message))
 }
@@ -1146,6 +1161,7 @@ mod tests {
             more: true,
             complete: true,
             live_watch: false,
+            feed_off: false,
         };
         assert!(validate_changes_page(Some("c1"), &page).is_ok());
         assert!(validate_changes_page(Some("c2"), &page).is_err());
@@ -1203,6 +1219,7 @@ mod tests {
                 more: false,
                 complete: true,
                 live_watch: false,
+                feed_off: false,
             }),
             StorageReply::List(crate::ListPage {
                 objects: vec![ObjectInfo {
@@ -1216,6 +1233,13 @@ mod tests {
                 modified_since_applied: false,
             }),
             StorageReply::TranslateKeys(vec!["a/b.m4b".into(), "c_.jpg".into()]),
+            StorageReply::Put(crate::PutResult {
+                key: "a/b.m4b".into(),
+                bytes_written: 9,
+                etag: Some("e".into()),
+                condition_checked_first: true,
+                ..crate::PutResult::default()
+            }),
         ];
         for reply in replies {
             let kind = match &reply {
@@ -1225,6 +1249,7 @@ mod tests {
                 StorageReply::Changes(_) => StorageReplyKind::Changes,
                 StorageReply::List(_) => StorageReplyKind::List,
                 StorageReply::TranslateKeys(_) => StorageReplyKind::TranslateKeys,
+                StorageReply::Put(_) => StorageReplyKind::Put,
             };
             let bytes = encode_storage_reply_bytes(&reply).unwrap();
             assert_eq!(decode_storage_reply_bytes(kind, &bytes).unwrap(), reply);
@@ -1410,6 +1435,7 @@ mod rpc_tests {
                 more: true,
                 complete: true,
                 live_watch: false,
+                feed_off: false,
             })
         }
     }

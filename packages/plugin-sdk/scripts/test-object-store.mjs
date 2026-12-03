@@ -78,7 +78,21 @@ assert.equal(clampPageLimit(0), 256);
 assert.equal(clampPageLimit(undefined), 256);
 assert.equal(clampPageLimit(9999), 256);
 assert.equal(clampPageLimit(7), 7);
-assert.equal(stageKey("tok", "a/b"), ".bookclerk-stage/tok/a/b");
+assert.equal(await stageKey("tok", "a/b"), ".bookclerk-stage/tok/a/b");
+{
+  // A key that fits as a direct write fits staged: the stage key falls
+  // back to the key's digest, the same one every time.
+  const long = `${"a".repeat(200)}/${"b".repeat(810)}`;
+  const staged = await stageKey("tok", long);
+  assert.match(staged, /^\.bookclerk-stage\/tok\/~sha256-[0-9a-f]{64}$/);
+  assert.equal(await stageKey("tok", long), staged);
+  assert.notEqual(await stageKey("tok", `${long}c`), staged);
+  // The backend's own prefix counts toward the limit.
+  assert.equal(await stageKey("tok", "a/b", 1000), ".bookclerk-stage/tok/a/b");
+  assert.match(await stageKey("tok", "a".repeat(120), 900), /~sha256-/);
+  // A prefix that leaves no room even for the digest form fails up front.
+  await rejectsWith(() => stageKey("tok", "a".repeat(40), 1000), "invalid_params");
+}
 for (const bad of ["", "a/b", "a\\b", "a..b", "a\u0000"])
   await rejectsWith(() => stageKey(bad, "k"), "invalid_params");
 await rejectsWith(() => stageKey(undefined, "k"), "invalid_params");
@@ -344,17 +358,17 @@ for (const fault of ["cleanup", "copy reply"]) {
   await dest.put("book", streamOf("book"), { stageOnly: true, commitToken: "retry" });
   if (fault === "copy reply") await assert.rejects(dest.commit("book", "retry"), /copy reply lost/);
   else await dest.commit("book", "retry");
-  assert.ok(backend.objects.has(stageKey("retry", "book")));
+  assert.ok(backend.objects.has(await stageKey("retry", "book")));
   assert.equal((await dest.commit("book", "retry")).bytesWritten, 4);
   assert.equal(published.length, 1);
-  assert.ok(!backend.objects.has(stageKey("retry", "book")));
+  assert.ok(!backend.objects.has(await stageKey("retry", "book")));
 }
 
 // A reused token cannot remove a leftover stage with a different checksum.
 {
   const backend = memoryStore();
   const dest = new ObjectStoreDestination(backend);
-  const stage = stageKey("token", "book");
+  const stage = await stageKey("token", "book");
   await dest.put("book", streamOf("first"), { stageOnly: true, commitToken: "token" });
   await dest.commit("book", "token");
   await dest.put("book", streamOf("other"), { stageOnly: true, commitToken: "token" });
@@ -378,6 +392,38 @@ for (const conditionalWrites of [undefined, "checked"]) {
     backend.calls.some((call) => call.startsWith("putConditional")),
     conditionalWrites !== undefined,
   );
+}
+
+// A probed conditional write says it was not atomic; a backend's own
+// condition and a plain write say nothing.
+{
+  const probed = new ObjectStoreDestination(memoryStore());
+  assert.equal(
+    (await probed.put("k", streamOf("1"), { ifNoneMatch: true })).conditionCheckedFirst,
+    true,
+  );
+  assert.equal((await probed.put("p", streamOf("1"), {})).conditionCheckedFirst, undefined);
+  const enforced = new ObjectStoreDestination(memoryStore({ conditionalWrites: "atomic" }));
+  assert.equal(
+    (await enforced.put("k", streamOf("1"), { ifNoneMatch: true })).conditionCheckedFirst,
+    undefined,
+  );
+}
+
+// A long key is staged, committed and aborted under its bounded stage key.
+{
+  const backend = memoryStore();
+  const dest = new ObjectStoreDestination(backend);
+  const long = `${"d".repeat(100)}/${"e".repeat(900)}.m4b`;
+  const stage = await stageKey("tok", long, backend.prefixBytes);
+  await dest.put(long, streamOf("book"), { stageOnly: true, commitToken: "tok" });
+  assert.ok(backend.objects.has(stage));
+  await dest.commit(long, "tok");
+  assert.ok(backend.objects.has(long));
+  assert.ok(!backend.objects.has(stage));
+  await dest.put(long, streamOf("next"), { stageOnly: true, commitToken: "tok2" });
+  await dest.abortStage(long, "tok2");
+  assert.ok(!backend.objects.has(await stageKey("tok2", long, backend.prefixBytes)));
 }
 
 // Features follow how the backend keeps conditions.
@@ -490,6 +536,7 @@ for (const serverCopy of [true, false]) {
     cursor: NO_FEED_CURSOR,
     more: false,
     complete: false,
+    feedOff: true,
   });
 }
 

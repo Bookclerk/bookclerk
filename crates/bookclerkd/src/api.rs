@@ -147,6 +147,17 @@ impl AppState {
         self.library.read().await.clone()
     }
 
+    /// The storage registry with every slot's role read again from its
+    /// stored `core.intake` document, for a routing decision (where an
+    /// acquire writes, which drop folders are listed): a role changed since
+    /// a guest started takes effect here, not at its next restart.
+    pub async fn storage_registry(&self) -> tokio::sync::RwLockReadGuard<'_, DestinationRegistry> {
+        let library = self.library_snapshot().await;
+        let registry = self.destinations.read().await;
+        registry.refresh_roles(&library).await;
+        registry
+    }
+
     /// Clone the live operator auth `Arc` and drop the lock before further `.await`s.
     pub async fn auth_snapshot(&self) -> Arc<OperatorAuthState> {
         self.auth.read().await.clone()
@@ -11385,6 +11396,7 @@ mod instance_settings_tests {
             is_default: true,
             created_at: "2026-11-18T00:00:00Z".into(),
             schema: vec![table],
+            families: vec!["integration".into()],
             config: None,
             deployments: Vec::new(),
             placement: None,

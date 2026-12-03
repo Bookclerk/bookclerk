@@ -1017,8 +1017,7 @@ async fn intake_source(
     instance: &str,
 ) -> Option<std::sync::Arc<dyn bookclerk_storage::StorageBackend>> {
     let deployed = state
-        .destinations
-        .read()
+        .storage_registry()
         .await
         .intakes()
         .into_iter()

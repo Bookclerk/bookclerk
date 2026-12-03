@@ -16,17 +16,21 @@ pub struct Model {
     /// The item's path relative to the folder root: its top-level name, or
     /// `<patron folder>/<name>` in subfolder mode.
     pub item_key: String,
-    /// `settling`, `queued`, `done` or `failed`.
+    /// `settling`, `queued`, `done`, `failed` or `cleanup`.
     pub state: String,
-    /// A 64-hex signature, or two separated by `:` on a failed cleanup whose
+    /// A 64-hex signature, or two separated by `:` on a cleanup whose
     /// unacknowledged removal can leave either membership unchanged.
     pub signature: String,
     /// Unix milliseconds since which `signature` has not changed.
     pub quiet_since_ms: i64,
     /// The ingest batch the item was handed to, once queued.
     pub batch_id: Option<String>,
-    /// Why the last ingest failed, bounded; `None` otherwise.
+    /// Why the last ingest or cleanup attempt failed, bounded; `None`
+    /// otherwise.
     pub error: Option<String>,
+    /// JSON `CleanupPlan` of a `cleanup` row: how the ingest ended, where
+    /// the files go, and when the next attempt is due; `None` otherwise.
+    pub cleanup: Option<String>,
     /// RFC 3339 time of the last write.
     pub updated_at: String,
 }

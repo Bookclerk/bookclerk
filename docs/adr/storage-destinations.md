@@ -74,7 +74,9 @@ listing compared with the previous one, run as a scheduled job. A push
 feed, when the operator turns it on and it is healthy, makes changes show
 up sooner and lets the listing run rarely. A feed that fails, lags or
 reports a gap hands over to the listing at once. The plugin reports which
-feed it uses and its health.
+feed it uses and its health; a plugin with no feed says so (`feedOff`), and
+the host lists it only on schedule. A reported removal is probed before the
+host acts on it, since a replacement may have landed after it.
 
 ### 6. Webhooks are a host-held entrypoint
 
@@ -151,7 +153,9 @@ back (`outputs`), and whether it can remove what it created
   event notifications.
 - B2 has no atomic conditional write. Its plugin writes, then checks the
   name's versions and removes its own write when another one got in
-  first, and declares that weaker guarantee.
+  first, and declares that weaker guarantee. A plugin that probes before
+  a write because its store ignored the condition marks that write
+  (`conditionCheckedFirst`), so the host never reports it atomic.
 - Operators who need every book in two places configure two destinations
   without filters; one failing destination never fails an acquire while
   another succeeds.

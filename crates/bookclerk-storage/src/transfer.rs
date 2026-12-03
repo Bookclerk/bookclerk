@@ -202,7 +202,7 @@ async fn transfer_once(
             let _ = ensure_scalar_len(0, MAX_SCALAR_OBJECT_BYTES);
         }
     }
-    let stage_key = format!(".bookclerk-stage/{}/{}", uuid::Uuid::new_v4(), dest_key);
+    let stage_key = transfer_stage_key(&uuid::Uuid::new_v4(), dest_key);
     let mut stage = StageLease::arm(dest.clone_box(), stage_key.clone(), journal_dir)?;
     let written = match dest.put_stream(&stage_key, body, meta.clone()).await {
         Ok(written) => written,
@@ -225,6 +225,24 @@ async fn transfer_once(
     }
     stage.cleanup_now().await;
     Ok(TransferOutcome::Streamed(written))
+}
+
+/// Marks a stage key whose final key was replaced by its SHA-256 digest.
+const STAGE_DIGEST_MARK: &str = "~sha256-";
+
+/// The key a transfer attempt stages under: `.bookclerk-stage/<attempt>/<key>`
+/// for a short key, and `.bookclerk-stage/<attempt>/~sha256-<hex>` (the
+/// key's SHA-256) once the key is longer than that digest form. The stage
+/// key is then never more than 126 bytes, so a final key that fits the
+/// destination's own name limit (1,024 bytes on S3, R2 and B2) also fits
+/// staged. The journal records the stage key itself, so cleanup after a
+/// crash does not recompute it.
+fn transfer_stage_key(attempt: &uuid::Uuid, dest_key: &str) -> String {
+    if dest_key.len() <= STAGE_DIGEST_MARK.len() + 64 {
+        return format!(".bookclerk-stage/{attempt}/{dest_key}");
+    }
+    let digest = hex::encode(sha2::Sha256::digest(dest_key.as_bytes()));
+    format!(".bookclerk-stage/{attempt}/{STAGE_DIGEST_MARK}{digest}")
 }
 
 /// Deletes `stage_key` on drop, including when an attempt timeout or caller
@@ -863,6 +881,21 @@ mod tests {
         inner: LocalFsBackend,
         gets: Arc<AtomicUsize>,
         puts: Arc<AtomicUsize>,
+    }
+
+    #[test]
+    fn a_long_key_stages_under_its_bounded_digest() {
+        let attempt = uuid::Uuid::nil();
+        assert_eq!(
+            transfer_stage_key(&attempt, "A/Book.m4b"),
+            format!(".bookclerk-stage/{attempt}/A/Book.m4b")
+        );
+        let long = format!("{}/{}.m4b", "a".repeat(200), "b".repeat(800));
+        let staged = transfer_stage_key(&attempt, &long);
+        assert!(staged.len() <= 126, "{staged}");
+        assert!(staged.contains("/~sha256-"), "{staged}");
+        assert_eq!(transfer_stage_key(&attempt, &long), staged);
+        assert_ne!(transfer_stage_key(&attempt, &format!("{long}x")), staged);
     }
 
     #[async_trait]
