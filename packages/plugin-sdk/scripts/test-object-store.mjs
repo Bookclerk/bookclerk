@@ -89,7 +89,9 @@ assert.equal(await stageKey("tok", "a/b"), ".bookclerk-stage/tok/a/b");
   assert.notEqual(await stageKey("tok", `${long}c`), staged);
   // The backend's own prefix counts toward the limit.
   assert.equal(await stageKey("tok", "a/b", 1000), ".bookclerk-stage/tok/a/b");
-  assert.match(await stageKey("tok", "a".repeat(40), 1000), /~sha256-/);
+  assert.match(await stageKey("tok", "a".repeat(120), 900), /~sha256-/);
+  // A prefix that leaves no room even for the digest form fails up front.
+  await rejectsWith(() => stageKey("tok", "a".repeat(40), 1000), "invalid_params");
 }
 for (const bad of ["", "a/b", "a\\b", "a..b", "a\u0000"])
   await rejectsWith(() => stageKey(bad, "k"), "invalid_params");

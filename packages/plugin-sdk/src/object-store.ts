@@ -487,15 +487,17 @@ const STAGE_DIGEST_MARK = "~sha256-";
  * `.bookclerk-stage/<token>/~sha256-<hex>` (the SHA-256 of the key) when
  * that would not fit {@link MAX_OBJECT_KEY_BYTES} after the backend's own
  * prefix. The same token and key always give the same stage key, so `put`,
- * `commit` and `abortStage` agree, and a final key that fits as a direct
- * write also fits staged.
+ * `commit` and `abortStage` agree. A prefix so long that even the digest
+ * form does not fit (more than about 900 bytes) leaves no room to stage,
+ * and the write fails before anything is sent.
  *
  * @param token - The commit token.
  * @param key - The object key.
  * @param prefixBytes - UTF-8 bytes of the backend's own key prefix.
  * @returns The stage key.
  * @throws {PluginError} `invalid_params` for an empty token, one holding a
- *   path separator, `..` or NUL, or an empty key.
+ *   path separator, `..` or NUL, an empty key, or a prefix that leaves no
+ *   room for the stage key.
  */
 export async function stageKey(
   token: string | undefined,
@@ -514,7 +516,14 @@ export async function stageKey(
   if (utf8Length(plain) + prefixBytes <= MAX_OBJECT_KEY_BYTES) return plain;
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", ENCODER.encode(key)));
   const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `${STAGE_FOLDER}/${t}/${STAGE_DIGEST_MARK}${hex}`;
+  const bounded = `${STAGE_FOLDER}/${t}/${STAGE_DIGEST_MARK}${hex}`;
+  if (utf8Length(bounded) + prefixBytes > MAX_OBJECT_KEY_BYTES) {
+    throw PluginError.fromWire(
+      "invalid_params",
+      `the store's key prefix (${prefixBytes} bytes) leaves no room for a staging key`,
+    );
+  }
+  return bounded;
 }
 
 /**

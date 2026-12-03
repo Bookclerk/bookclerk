@@ -19303,7 +19303,11 @@ async function stageKey(token, key, prefixBytes = 0) {
     return plain;
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", ENCODER.encode(key)));
   const hex2 = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `${STAGE_FOLDER}/${t}/${STAGE_DIGEST_MARK}${hex2}`;
+  const bounded = `${STAGE_FOLDER}/${t}/${STAGE_DIGEST_MARK}${hex2}`;
+  if (utf8Length(bounded) + prefixBytes > MAX_OBJECT_KEY_BYTES) {
+    throw PluginError.fromWire("invalid_params", `the store's key prefix (${prefixBytes} bytes) leaves no room for a staging key`);
+  }
+  return bounded;
 }
 function writeCondition(options) {
   if (options.ifMatch !== void 0 && options.ifNoneMatch === true) {

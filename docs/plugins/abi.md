@@ -2452,7 +2452,8 @@ entrypoint over a small object-store backend (head, list, ranged get, put,
 copy, delete, and optional conditional writes): staged writes under a
 commit token and idempotent commits (a stage is named after its key, or
 after the key's SHA-256 when the key with the store's prefix would not fit
-the 1024-byte limit), the move fallback that copies, checks
+the 1024-byte limit; a prefix over about 900 bytes leaves no room to stage,
+and such a write fails with `invalid_params`), the move fallback that copies, checks
 and then removes an unchanged source, batch moves, deletes and probes, key
 translation, and the `changes` page. `QueueFeed` turns a plugin's
 `[[webhooks]]` row (or any leased queue) into a `changes` feed whose cursor
