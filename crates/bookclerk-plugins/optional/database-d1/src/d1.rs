@@ -318,6 +318,9 @@ pub async fn export_database(
     }
 }
 
+/// Longest the export dump download may take, start to last byte.
+const D1_EXPORT_DOWNLOAD_DEADLINE: Duration = Duration::from_secs(15 * 60);
+
 /// Largest D1 export dump downloaded, in bytes.
 pub const MAX_D1_EXPORT_BYTES: usize = 1024 * 1024 * 1024;
 
@@ -327,8 +330,9 @@ pub const MAX_D1_EXPORT_BYTES: usize = 1024 * 1024 * 1024;
 ///
 /// # Errors
 ///
-/// Returns when the download fails, answers an error status, is over
-/// [`MAX_D1_EXPORT_BYTES`] or is not UTF-8.
+/// Returns when the download fails, redirects, answers an error status,
+/// runs for more than 15 minutes, is over [`MAX_D1_EXPORT_BYTES`] or is not
+/// UTF-8. No error names the link.
 pub async fn download_export(signed_url: &str) -> std::result::Result<String, DbErr> {
     let url = Url::parse(signed_url).map_err(|e| DbErr::Custom(format!("d1 export link: {e}")))?;
     match url.scheme() {
@@ -341,35 +345,44 @@ pub async fn download_export(signed_url: &str) -> std::result::Result<String, Db
             )))
         }
     }
+    // A presigned link needs no redirect, and following one would leave the
+    // host the link check accepted.
     let client = HttpClient::builder()
         .connect_timeout(D1_CONNECT_TIMEOUT)
+        .redirect(bookclerk_plugin_sdk::http::redirect::Policy::None)
         .build()
         .map_err(|e| DbErr::Custom(format!("d1 client: {e}")))?;
-    let mut response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| DbErr::Custom(format!("d1 export download: {e}")))?;
-    if !response.status().is_success() {
-        return Err(DbErr::Custom(format!(
-            "d1 export download answered HTTP {}",
-            response.status()
-        )));
-    }
-    let mut dump = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| DbErr::Custom(format!("d1 export download: {e}")))?
-    {
-        if dump.len() + chunk.len() > MAX_D1_EXPORT_BYTES {
+    // Transport errors name the request URL, whose query is the signature
+    // that grants the export: keep them out of the message.
+    let failed = || DbErr::Custom("d1 export download failed (connection or read error)".into());
+    let download = async {
+        let mut response = client.get(url).send().await.map_err(|_| failed())?;
+        if !response.status().is_success() {
             return Err(DbErr::Custom(format!(
-                "d1 export is over {} MiB",
-                MAX_D1_EXPORT_BYTES / (1024 * 1024)
+                "d1 export download answered HTTP {}",
+                response.status()
             )));
         }
-        dump.extend_from_slice(&chunk);
-    }
+        let mut dump = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| failed())? {
+            if dump.len() + chunk.len() > MAX_D1_EXPORT_BYTES {
+                return Err(DbErr::Custom(format!(
+                    "d1 export is over {} MiB",
+                    MAX_D1_EXPORT_BYTES / (1024 * 1024)
+                )));
+            }
+            dump.extend_from_slice(&chunk);
+        }
+        Ok(dump)
+    };
+    let dump = tokio::time::timeout(D1_EXPORT_DOWNLOAD_DEADLINE, download)
+        .await
+        .map_err(|_| {
+            DbErr::Custom(format!(
+                "d1 export download did not finish within {} minutes",
+                D1_EXPORT_DOWNLOAD_DEADLINE.as_secs() / 60
+            ))
+        })??;
     String::from_utf8(dump).map_err(|_| DbErr::Custom("d1 export is not UTF-8".into()))
 }
 
@@ -5309,6 +5322,29 @@ mod tests {
             .unwrap_err();
         assert!(binary.to_string().contains("UTF-8"), "{binary}");
         assert!(download_export("ftp://x/y").await.is_err());
+        // A redirect is refused, not followed.
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/moved.sql$"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", format!("{}/dump.sql", server.uri())),
+            )
+            .mount(&server)
+            .await;
+        let moved = download_export(&format!("{}/moved.sql", server.uri()))
+            .await
+            .unwrap_err();
+        assert!(moved.to_string().contains("302"), "{moved}");
+        // A transport failure never repeats the link's signature.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let unreachable = download_export(&format!(
+            "http://127.0.0.1:{port}/x.sql?X-Amz-Signature=sekrit"
+        ))
+        .await
+        .unwrap_err();
+        assert!(!unreachable.to_string().contains("sekrit"), "{unreachable}");
         let elsewhere = download_export("https://downloads.example.com/x.sql")
             .await
             .unwrap_err();

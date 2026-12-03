@@ -340,9 +340,16 @@ async fn run_restore(config: &Config, format: OutputFormat, from: String) -> any
         .await
         .map_err(|err| anyhow::anyhow!("{err}"))?;
     let rebind = std::sync::Arc::new(LibraryRebind::new(config));
+    // Only D1 restores into a new unit this host can repoint; without a
+    // rebind, any other adapter that tries is refused before it writes.
+    let handles = if is_d1(config) {
+        ext.library_unit_handles_with_rebind(caps.clone(), rebind.clone())
+    } else {
+        ext.library_unit_handles(caps.clone())
+    };
     let opts = CanonicalRestoreOpts {
         adapter: Some(ext.library_backup_ops()),
-        handles: Some(ext.library_unit_handles_with_rebind(caps.clone(), rebind.clone())),
+        handles: Some(handles),
         ..CanonicalRestoreOpts::from_caps(&caps)?
     };
     let repo = if is_archive {
@@ -360,9 +367,19 @@ async fn run_restore(config: &Config, format: OutputFormat, from: String) -> any
         match &rebound {
             // The library now lives in a new unit: plugin units are recorded in
             // its registry, so reconnect to it first.
-            Some((config, _)) => {
-                let (db, _, _) = open_unmigrated_with_guest(config).await?;
-                restore_plugins(config, &db, &repo, &plan.plugin_units, &live_bindings).await?;
+            Some((config, previous)) => {
+                let cutover = |err: anyhow::Error| {
+                    anyhow::anyhow!(
+                        "the library was restored into D1 database {} and config.toml now \
+                         names it (the previous database {previous} was kept), but restoring \
+                         plugin databases failed: {err}",
+                        config.database.d1.database_id
+                    )
+                };
+                let (db, _, _) = open_unmigrated_with_guest(config).await.map_err(cutover)?;
+                restore_plugins(config, &db, &repo, &plan.plugin_units, &live_bindings)
+                    .await
+                    .map_err(cutover)?;
             }
             None => {
                 restore_plugins(config, &db, &repo, &plan.plugin_units, &live_bindings).await?;
@@ -400,6 +417,12 @@ async fn run_restore(config: &Config, format: OutputFormat, from: String) -> any
 /// load, so a restore cannot repoint the library through `config.toml`.
 const D1_DATABASE_ID_ENV: &str = "BOOKCLERK_D1_DATABASE_ID";
 
+/// Whether the library's database plugin is D1.
+fn is_d1(config: &Config) -> bool {
+    bookclerk_config::DatabasePluginKind::parse(&config.database.plugin)
+        == Some(bookclerk_config::DatabasePluginKind::D1)
+}
+
 /// Refuses a D1 restore while [`D1_DATABASE_ID_ENV`] pins the database.
 ///
 /// A D1 restore lands in a new database and records its id in
@@ -415,9 +438,7 @@ const D1_DATABASE_ID_ENV: &str = "BOOKCLERK_D1_DATABASE_ID";
 ///
 /// When the library uses D1 and the variable is set.
 fn refuse_pinned_d1_database(config: &Config, pinned: bool) -> anyhow::Result<()> {
-    let d1 = bookclerk_config::DatabasePluginKind::parse(&config.database.plugin)
-        == Some(bookclerk_config::DatabasePluginKind::D1);
-    if d1 && pinned {
+    if is_d1(config) && pinned {
         anyhow::bail!(
             "{D1_DATABASE_ID_ENV} is set: a D1 restore writes into a new database and records \
              its id in config.toml, which this variable would override. Unset it (keep \
@@ -464,9 +485,7 @@ impl LibraryRebind {
 impl bookclerk_library::UnitRebind for LibraryRebind {
     async fn rebind(&self, unit_ref: &str) -> bookclerk_library::Result<()> {
         let refuse = |why: String| bookclerk_library::LibraryError::Schema(why);
-        if bookclerk_config::DatabasePluginKind::parse(&self.config.database.plugin)
-            != Some(bookclerk_config::DatabasePluginKind::D1)
-        {
+        if !is_d1(&self.config) {
             return Err(refuse(format!(
                 "database plugin `{}` restored the library into a new unit `{unit_ref}`, \
                  which this host can repoint only for D1",
@@ -482,13 +501,25 @@ impl bookclerk_library::UnitRebind for LibraryRebind {
         let mut config = self.config.clone();
         let previous = std::mem::replace(&mut config.database.d1.database_id, unit_ref.into());
         let file = config.paths().config_file.clone();
-        config.write_toml_file(&file).map_err(|err| {
+        let unwritten = |err: String| {
             refuse(format!(
                 "the library was restored into D1 database {unit_ref}, but {} could not be \
                  updated ({err}); set [database.d1].database_id = \"{unit_ref}\" by hand",
                 file.display()
             ))
-        })?;
+        };
+        // Change only the database id in the file as it is now: it may have
+        // been edited while the restore ran, and the loaded configuration
+        // carries environment overrides that do not belong in it.
+        let mut on_disk = if file.exists() {
+            Config::from_toml_file(&file).map_err(|err| unwritten(err.to_string()))?
+        } else {
+            config.clone()
+        };
+        on_disk.database.d1.database_id = unit_ref.into();
+        on_disk
+            .write_toml_file(&file)
+            .map_err(|err| unwritten(err.to_string()))?;
         *self
             .rebound
             .lock()

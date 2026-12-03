@@ -45,17 +45,24 @@ pub fn check(data: &[u8]) {
         assert!(!what.is_empty(), "a refusal names the action");
     }
     let objects = schema(&conn);
-    for (kind, name, sql) in &objects {
+    for (kind, name, _) in &objects {
         assert!(
             kind == "table" || kind == "index",
             "{kind} `{name}` was created"
         );
         assert!(!name.starts_with("_cf_"), "`{name}` was created");
-        let virtual_table = sql
-            .as_deref()
-            .is_some_and(|sql| sql.to_ascii_uppercase().contains("VIRTUAL"));
-        assert!(!virtual_table, "virtual table `{name}` was created");
     }
+    // SQLite's own table list says which tables are virtual (or a virtual
+    // table's shadow tables); the schema text could name `VIRTUAL` in a
+    // literal of an ordinary table.
+    let virtual_tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_list WHERE type IN ('virtual', 'shadow')",
+            [],
+            |r| r.get(0),
+        )
+        .expect("table list");
+    assert_eq!(virtual_tables, 0, "a virtual table was created");
     let attached: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM pragma_database_list WHERE name <> 'temp'",

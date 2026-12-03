@@ -214,9 +214,23 @@ pub async fn commit_staged(id: &str) -> Option<Result<StagedUnitCommit>> {
 }
 
 /// Deletes an uncommitted staged unit, or `None` when `id` is not one.
+///
+/// The unit stays registered until D1 confirms the delete, so a failed
+/// discard can be retried by closing the handle again; the error names the
+/// database for an operator to delete by hand otherwise.
 pub async fn close_staged(id: &str) -> Option<Result<()>> {
-    let unit = STAGED.lock().await.remove(id)?;
-    Some(drop_database(&unit.proxy, &unit.name).await)
+    let unit = staged(id).await?;
+    Some(match drop_database(&unit.proxy, &unit.name).await {
+        Ok(()) => {
+            STAGED.lock().await.remove(id);
+            Ok(())
+        }
+        Err(err) => Err(PluginError::internal(format!(
+            "the staged D1 database `{}` could not be deleted ({err}); close the \
+             handle again or delete it in the Cloudflare dashboard",
+            unit.name
+        ))),
+    })
 }
 
 #[cfg(test)]

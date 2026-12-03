@@ -36,7 +36,8 @@
 //!   host, with no user info or port; an active export's bookmark is the
 //!   reply's own `at_bookmark`; a failure's message is short and
 //!   single-line;
-//! - a D1 jurisdiction is the reply's own `result.jurisdiction`, 1 to 16
+//! - a D1 jurisdiction is read only from an object result: the reply's own
+//!   `result.jurisdiction`, 1 to 16
 //!   lowercase ASCII letters, and none exactly when that field is missing,
 //!   `null` or empty.
 
@@ -195,6 +196,10 @@ pub fn check(data: &[u8]) {
             common(rest, verdict.as_ref().map(|_| ()));
             if let Ok(found) = verdict {
                 let value = reply_value(rest).expect("accepted reply is JSON");
+                assert!(
+                    result_of(&value).is_object(),
+                    "accepted a non-object result"
+                );
                 match result_of(&value).get("jurisdiction") {
                     None | Some(Value::Null) => assert_eq!(found, None),
                     Some(Value::String(own)) if own.is_empty() => assert_eq!(found, None),

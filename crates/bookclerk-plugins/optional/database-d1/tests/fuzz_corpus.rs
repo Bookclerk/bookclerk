@@ -45,7 +45,11 @@ fn d1_export_dump_seeds_mean_what_they_say() {
         let mut conn = rusqlite::Connection::open_in_memory().expect("memory");
         load_dump(&mut conn, &script)
     };
-    for name in ["export_ok", "export_own_transaction"] {
+    for name in [
+        "export_ok",
+        "export_own_transaction",
+        "ordinary_table_says_virtual",
+    ] {
         assert_eq!(verdict(name), Ok(()), "{name} loads");
     }
     for name in [

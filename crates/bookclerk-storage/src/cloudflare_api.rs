@@ -435,10 +435,15 @@ pub const MAX_D1_JURISDICTION_CHARS: usize = 16;
 ///
 /// # Errors
 ///
-/// As [`parse_envelope`], and [`ApiReplyError::Malformed`] when the
-/// jurisdiction is not a string of that shape.
+/// As [`parse_envelope`], and [`ApiReplyError::Malformed`] when the result
+/// is not an object or the jurisdiction is not a string of that shape.
 pub fn parse_d1_jurisdiction(reply: &[u8]) -> Result<Option<String>, ApiReplyError> {
     let result = parse_envelope(reply)?;
+    if !result.is_object() {
+        return Err(ApiReplyError::Malformed(
+            "the D1 database info result is not an object".into(),
+        ));
+    }
     match result.get("jurisdiction") {
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(serde_json::Value::String(j)) if j.is_empty() => Ok(None),
@@ -805,6 +810,8 @@ mod tests {
             r#"{"success":true,"result":{"jurisdiction":"e\"u"}}"#,
             r#"{"success":true,"result":{"jurisdiction":7}}"#,
             r#"{"success":true,"result":{"jurisdiction":"abcdefghijklmnopq"}}"#,
+            r#"{"success":true,"result":[]}"#,
+            r#"{"success":true,"result":null}"#,
         ] {
             assert!(
                 matches!(read(bad), Err(ApiReplyError::Malformed(_))),

@@ -906,6 +906,10 @@ any step discards the staging unit and leaves the live unit as it was.
 > longer need it. A plugin binding's previous D1 database is deleted for
 > you.
 
+Only D1 restores into a new unit that the host repoints. A third-party
+adapter whose staging unit is a new unit is refused before the restore
+writes anything, because its opens cannot name the new unit.
+
 A recovery point captured through one supported SQL adapter restores
 through another compatible adapter. Native snapshots, PITR, Time Travel
 and D1 export don't define the portable format; D1's export is only how
