@@ -124,6 +124,12 @@ export class SamplePlayer {
   /** True once the loaded target's store fallback was tried. */
   private fellBack = false;
   /**
+   * The audio failed while it was playing what had already arrived (a
+   * streamed sample whose connection dropped): the error is shown once
+   * playback runs out, not while the listener still hears it.
+   */
+  private failedWhilePlaying = false;
+  /**
    * True while the listener wants the sample playing: set by play and
    * resume, cleared by pause. A fallback loaded after a pause stays paused.
    */
@@ -174,6 +180,7 @@ export class SamplePlayer {
     audio.addEventListener("pause", () => this.onPaused());
     audio.addEventListener("ended", () => this.onEnded());
     audio.addEventListener("error", () => void this.onError());
+    audio.addEventListener("waiting", () => this.onWaiting());
     this.audio = audio;
     return audio;
   }
@@ -201,6 +208,7 @@ export class SamplePlayer {
   private load(sample: FoundSample): void {
     const audio = this.element();
     this.current = sample;
+    this.failedWhilePlaying = false;
     const play = this.wantPlay;
     this.set({
       status: play ? "loading" : "paused",
@@ -318,6 +326,12 @@ export class SamplePlayer {
 
   /** The element paused. */
   private onPaused(): void {
+    // Stopped by itself after a failure, not by the listener.
+    if (this.failedWhilePlaying && this.wantPlay && this.state.target) {
+      this.failedWhilePlaying = false;
+      this.set({ status: "error", error: SAMPLE_ERROR });
+      return;
+    }
     const status = this.state.status;
     if (status === "playing" || status === "loading") this.set({ status: "paused" });
   }
@@ -325,7 +339,18 @@ export class SamplePlayer {
   /** The sample played to its end: it stays in the bar, paused. */
   private onEnded(): void {
     if (!this.state.target) return;
+    // Everything that arrived was heard: an earlier connection error cut
+    // nothing the listener noticed.
+    this.failedWhilePlaying = false;
     this.set({ status: "paused" });
+  }
+
+  /** The element ran out of audio: after a failure, that is the error. */
+  private onWaiting(): void {
+    if (this.failedWhilePlaying && this.state.target) {
+      this.failedWhilePlaying = false;
+      this.set({ status: "error", error: SAMPLE_ERROR });
+    }
   }
 
   /**
@@ -338,6 +363,11 @@ export class SamplePlayer {
     const failed = this.current;
     if (!target || !failed) return;
     const generation = this.generation;
+    if (this.state.status === "playing") {
+      // What arrived is still playing; say so when it runs out.
+      this.failedWhilePlaying = true;
+      return;
+    }
     if (failed.kind === "edition" && target.fallback && !this.fellBack) {
       this.fellBack = true;
       try {

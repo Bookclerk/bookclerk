@@ -68,6 +68,45 @@ describe("SamplePlayer", () => {
     expect(player.state.durationMs).toBeNull();
   });
 
+  it("keeps playing what arrived when a streamed sample's connection fails", () => {
+    const { audio, player } = setup();
+    player.play(target);
+    audio.fire("playing");
+    audio.error = { code: 2 };
+    audio.fire("error");
+    expect(player.state).toMatchObject({ status: "playing", error: null });
+    // Running out of audio afterwards is the error.
+    audio.fire("waiting");
+    expect(player.state).toMatchObject({ status: "error", error: SAMPLE_ERROR });
+  });
+
+  it("forgets a failure heard to the end, and one the listener paused through", () => {
+    const { audio, player } = setup();
+    player.play(target);
+    audio.fire("playing");
+    audio.fire("error");
+    audio.fire("ended");
+    expect(player.state).toMatchObject({ status: "paused", error: null });
+    audio.fire("waiting");
+    expect(player.state.error).toBeNull();
+
+    player.play(target);
+    audio.fire("playing");
+    audio.fire("error");
+    player.pause();
+    audio.fire("pause");
+    expect(player.state).toMatchObject({ status: "paused", error: null });
+  });
+
+  it("shows the failure when playback stops by itself after it", () => {
+    const { audio, player } = setup();
+    player.play(target);
+    audio.fire("playing");
+    audio.fire("error");
+    audio.fire("pause");
+    expect(player.state).toMatchObject({ status: "error", error: SAMPLE_ERROR });
+  });
+
   it("pauses, resumes and seeks within the sample", () => {
     const { audio, pauseBook, player } = setup();
     player.play(target);

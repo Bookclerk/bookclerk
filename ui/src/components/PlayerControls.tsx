@@ -100,7 +100,9 @@ export function Scrubber({ player, state }: { player: Transport; state: Transpor
       min={0}
       max={Math.max(1, Math.round(duration / 1000))}
       step={1}
-      value={Math.round(Math.min(state.positionMs, duration || state.positionMs) / 1000)}
+      // With no length known yet (a sample still streaming in) the thumb
+      // stays at the start rather than at the end of a one-second range.
+      value={duration > 0 ? Math.round(Math.min(state.positionMs, duration) / 1000) : 0}
       disabled={duration <= 0}
       onChange={(event) => player.seek(Number(event.target.value) * 1000)}
       aria-label="Position"

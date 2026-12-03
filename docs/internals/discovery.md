@@ -94,7 +94,10 @@ operator, a household user, or a portal identity) has a **subject key**
    it and the starter genre. Rows are kept per storefront plugin instance
    (a source that runs no instance uses its plugin id), so two instances of
    one storefront, such as two accounts or two marketplaces, keep their own
-   rows instead of replacing each other's.
+   rows instead of replacing each other's. A store that does not answer, or
+   answers only in part, keeps its earlier rows, except titles browsed for
+   a genre the fetch no longer browses: once a taste has five seeds, the
+   starter genres it browsed while thin leave with their shelves.
    A storefront deployed only on other nodes is asked there: the subject's
    job asks the stores this node runs, then queues one `discover_candidates`
    job pinned to each other store's plugin instance, which routing sends to
@@ -926,7 +929,7 @@ a book's fit is where it lands on it.
 | End | Value |
 | --- | --- |
 | A fit of 1 | The weighted mean cosine of the axis's own works to the axis, each counted in where the axis points |
-| A fit of 0 | The cosine that 90% of the works on the taste's other axes stay under, and at most 0.20 below a fit of 1. For a taste's only axis, 0.20 below |
+| A fit of 0 | The cosine that 90% of the works on the taste's other axes stay under, and at most 0.20 below halfway between a fit of 1 and where a further book of the kind is expected (`own_expected`). For a taste's only axis, that bound |
 | Narrowest scale | 0.02 |
 
 A work is part of where its axis points, so the upper end is a high bar
