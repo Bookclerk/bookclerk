@@ -282,7 +282,10 @@ pub use store::{
     parse_taste_axis_request, parse_taste_radar_request, parse_taste_settings_request,
     AxisChoiceBody, RadarBook, RadarRequest, TasteSettingsBody, MAX_RADAR_TITLE_BYTES,
 };
-pub use store::{CompletedRecovery, RecoveryCompletion, RecoveryRefusal, RECOVERY_NOTICE_INTERVAL};
+pub use store::{
+    CompletedRecovery, OwedRecoveryNotice, RecoveryCompletion, RecoveryRefusal,
+    RECOVERY_NOTICE_INTERVAL,
+};
 pub use store::{
     LibraryPrior, TasteAxisChange, TasteAxisChoice, TasteAxisId, TasteChoices, TasteImportance,
     TasteWorkId, MAX_TASTE_AXIS_CHOICES, MAX_TASTE_AXIS_NAME_CHARS, MAX_TASTE_EXCLUSIONS,
