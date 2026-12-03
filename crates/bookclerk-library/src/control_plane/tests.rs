@@ -1906,3 +1906,23 @@ async fn postgres_delayed_storefront_retention_across_pools() {
     let (local, remote) = postgres_stores().await;
     verify_storefront_retention(&local, &remote).await;
 }
+
+/// Pins an empty settings schema for `plugin_key` declaring the `output`
+/// family, so its instances count as storage instances (drop folders and
+/// destination filters require one).
+pub(crate) async fn pin_storage_plugin(store: &LibraryStore, plugin_key: &str) {
+    let schema = bookclerk_plugin_abi::SettingsSchema::default();
+    super::pin_plugin_schema(
+        store,
+        &super::SchemaPin {
+            plugin_key,
+            manifest_id: plugin_key,
+            package_version: "0.1.0",
+            schema: &schema,
+            families: &[super::PluginFamily::Output],
+            node_id: "node-test",
+        },
+    )
+    .await
+    .expect("pin storage plugin schema");
+}

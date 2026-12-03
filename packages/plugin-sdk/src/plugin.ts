@@ -452,6 +452,12 @@ export interface PutResult {
   versionId?: string;
   /** Change signature of the stored object. */
   signature?: string;
+  /**
+   * True when a conditional write's condition was checked by a probe before
+   * an unconditional write instead of being enforced by the service; the
+   * host then reports the write as not atomic.
+   */
+  conditionCheckedFirst?: boolean;
 }
 
 /** Result of a server-side copy. */
@@ -533,6 +539,12 @@ export interface ChangesPage {
    * retention); the host then backs it with a full listing.
    */
   complete: boolean;
+  /**
+   * True when the destination has no feed or its feed is off: the page
+   * carries no changes and the host lists on its regular schedule instead
+   * of at once.
+   */
+  feedOff?: boolean;
 }
 
 // ---------------------------------------------------------------------------

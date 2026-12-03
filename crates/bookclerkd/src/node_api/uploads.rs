@@ -296,7 +296,7 @@ pub(crate) async fn owner_destinations(state: &AppState) -> anyhow::Result<Vec<O
         }
         return Ok(out);
     }
-    let registry = state.destinations.read().await;
+    let registry = state.storage_registry().await;
     let revisions: std::collections::BTreeMap<String, i64> = registry
         .destinations()
         .into_iter()

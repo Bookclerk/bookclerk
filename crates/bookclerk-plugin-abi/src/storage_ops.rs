@@ -214,6 +214,11 @@ pub struct ChangesPage {
     /// leave it false.
     #[serde(default)]
     pub live_watch: bool,
+    /// True when the destination has no change feed or its feed is off:
+    /// the page carries no changes, and the host lists on its regular
+    /// schedule instead of treating the page as a gap.
+    #[serde(default)]
+    pub feed_off: bool,
 }
 
 /// True when `key` can name an object: non-empty, without NUL, and at most
@@ -860,6 +865,7 @@ pub(crate) fn fill_changes_page(
     b.set_more(page.more);
     b.set_complete(page.complete);
     b.set_live_watch(page.live_watch);
+    b.set_feed_off(page.feed_off);
     Ok(())
 }
 
@@ -902,6 +908,7 @@ pub(crate) fn read_changes_page(r: changes_page::Reader<'_>) -> Result<ChangesPa
         more: r.get_more(),
         complete: r.get_complete(),
         live_watch: r.get_live_watch(),
+        feed_off: r.get_feed_off(),
     })
 }
 
@@ -1146,6 +1153,7 @@ mod tests {
             more: true,
             complete: true,
             live_watch: false,
+            feed_off: false,
         };
         assert!(validate_changes_page(Some("c1"), &page).is_ok());
         assert!(validate_changes_page(Some("c2"), &page).is_err());
@@ -1203,6 +1211,7 @@ mod tests {
                 more: false,
                 complete: true,
                 live_watch: false,
+                feed_off: false,
             }),
             StorageReply::List(crate::ListPage {
                 objects: vec![ObjectInfo {
@@ -1410,6 +1419,7 @@ mod rpc_tests {
                 more: true,
                 complete: true,
                 live_watch: false,
+                feed_off: false,
             })
         }
     }

@@ -1425,6 +1425,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         package_version TEXT NOT NULL,
         schema_version INTEGER NOT NULL,
         settings_json TEXT NOT NULL,
+        families_json TEXT NOT NULL DEFAULT '[]',
         recorded_at TEXT NOT NULL,
         recorded_by_node TEXT NOT NULL
     )",
@@ -2877,16 +2878,20 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // key stays short however long the name is. `signature` is the item's
     // `bookclerk_intake::ItemSignature`; an item is ingested once it has
     // stayed the same since `quiet_since_ms` for the folder's quiet period.
+    // A `cleanup` row's ingest has ended and moving or deleting its files
+    // has not: `cleanup` holds the plan (the outcome, where the files go,
+    // and when to try again) as JSON, and `signature` the files left.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS intake_items (
         plugin_instance_id TEXT NOT NULL,
         item_hash TEXT NOT NULL,
         item_key TEXT NOT NULL,
-        state TEXT NOT NULL CHECK (state IN ('settling', 'queued', 'done', 'failed')),
+        state TEXT NOT NULL CHECK (state IN ('settling', 'queued', 'done', 'failed', 'cleanup')),
         signature TEXT NOT NULL,
         quiet_since_ms INTEGER NOT NULL,
         batch_id TEXT,
         error TEXT,
+        cleanup TEXT,
         updated_at TEXT NOT NULL,
         PRIMARY KEY (plugin_instance_id, item_hash),
         FOREIGN KEY (plugin_instance_id) REFERENCES plugin_instances(plugin_instance_id) ON DELETE CASCADE

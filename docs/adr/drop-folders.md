@@ -30,10 +30,13 @@ host document on the instance's scope, holds intake settings. Then it is a
 drop folder. No new plugin, entrypoint or ABI field is added: any storage
 plugin, first-party or not, can back a drop folder.
 
-The role is read when the instance's guest starts, and a drop folder is
-never handed to an acquire. So the role changes only while the instance is
-deployed nowhere; the host refuses the change otherwise. A drop folder's
-settings may change at any time.
+Only an instance of a plugin that declares the `output` family takes
+intake settings; the host refuses them for any other instance. The
+registry re-reads each running guest's role from `core.intake` whenever it
+routes work, so a drop folder is never handed to an acquire even if its
+document changed after the guest started. The role still changes only
+while the instance is deployed nowhere; the host refuses the change
+otherwise. A drop folder's settings may change at any time.
 
 ### 2. The host groups and settles; the ingest job adds
 
@@ -65,6 +68,13 @@ By default an added item moves to `_imported/<date>/` and a failed one to
 `_failed/` with a note saying why. `delete` and `leave` are settings; with
 `leave` the stored signature keeps an item from being added twice. Moves
 never replace an existing file.
+
+The item's record turns `cleanup`, with the move or delete it is to do,
+before the first file is touched, and takes the signature of the files
+left before each further file. A cleanup that stops partway, from an
+error or a crash, is retried from that record with a doubling backoff
+(one minute up to six hours); files left behind are never ingested again
+on their own.
 
 ### 5. Dropped books get a patron holding
 

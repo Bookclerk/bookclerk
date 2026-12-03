@@ -4903,6 +4903,24 @@ impl PluginStorage {
         if_match: Option<String>,
         if_none_match: bool,
     ) -> bookclerk_storage::Result<PutStreamResult> {
+        let (put, _checked_first) = self
+            .put_stream_reporting(key, body, meta, if_match, if_none_match)
+            .await?;
+        Ok(put)
+    }
+
+    /// [`Self::put_stream_with`], also returning whether the guest kept a
+    /// write condition with a probe before an unconditional write
+    /// (`PutResult.conditionCheckedFirst`) instead of having the service
+    /// enforce it.
+    async fn put_stream_reporting(
+        &self,
+        key: &str,
+        body: Pin<Box<dyn AsyncRead + Send>>,
+        meta: ObjectMeta,
+        if_match: Option<String>,
+        if_none_match: bool,
+    ) -> bookclerk_storage::Result<(PutStreamResult, bool)> {
         let sha256 = match meta.sha256_hex.as_deref() {
             Some(hex) => Some(bookclerk_storage::parse_sha256_hex(hex)?.to_vec()),
             None => None,
@@ -4925,11 +4943,15 @@ impl PluginStorage {
             })
             .await
             .map_err(Self::map_err)?;
-        Ok(PutStreamResult {
-            bytes_written: put.bytes_written,
-            etag: put.etag,
-            sha256_hex: bookclerk_storage::sha256_field_from_raw(put.sha256.as_deref())?,
-        })
+        let checked_first = put.condition_checked_first;
+        Ok((
+            PutStreamResult {
+                bytes_written: put.bytes_written,
+                etag: put.etag,
+                sha256_hex: bookclerk_storage::sha256_field_from_raw(put.sha256.as_deref())?,
+            },
+            checked_first,
+        ))
     }
 
     fn map_err(err: PluginError) -> StorageError {
@@ -5271,8 +5293,7 @@ impl StorageBackend for PluginStorage {
         let capabilities = self.capabilities();
         // A guest that checks after writing enforces the condition, but a
         // reader may briefly see a losing write, so it is not atomic.
-        let atomic = capabilities.conditional_write;
-        if !atomic && !capabilities.checked_write {
+        if !capabilities.conditional_write && !capabilities.checked_write {
             return bookclerk_storage::intent::fallback_put_conditional(
                 self, key, body, meta, condition,
             )
@@ -5282,9 +5303,12 @@ impl StorageBackend for PluginStorage {
             bookclerk_storage::WriteCondition::IfMatch(tag) => (Some(tag.clone()), false),
             bookclerk_storage::WriteCondition::IfNoneMatch => (None, true),
         };
-        let put = self
-            .put_stream_with(key, body, meta, if_match, if_none_match)
+        let (put, checked_first) = self
+            .put_stream_reporting(key, body, meta, if_match, if_none_match)
             .await?;
+        // A guest on a service that ignores write conditions keeps them with
+        // a probe first and says so: that write is not atomic either.
+        let atomic = capabilities.conditional_write && !checked_first;
         Ok(bookclerk_storage::ConditionalPutResult { put, atomic })
     }
 
@@ -5333,9 +5357,7 @@ impl StorageBackend for PluginStorage {
             limit,
         });
         match self.session.storage_op(op).await.map_err(Self::map_err)? {
-            StorageOpReply::Changes(page) => {
-                Ok(Some(crate::storage_intent::change_feed_page(page)))
-            }
+            StorageOpReply::Changes(page) => Ok(crate::storage_intent::change_feed_page(page)),
             other => Err(unexpected_reply("changes", &other)),
         }
     }

@@ -2073,6 +2073,7 @@ fn storage_reply_seeds_are_current() {
         more,
         complete: true,
         live_watch: false,
+        feed_off: false,
     };
     let meta = |key: &str| ObjectMetadata {
         key: key.to_string(),
@@ -2152,6 +2153,17 @@ fn storage_reply_seeds_are_current() {
                 StorageReply::Changes(ChangesPage {
                     live_watch: true,
                     ..changes("w1.id.3", false, &["a/2.m4b"])
+                }),
+            ),
+        ),
+        (
+            "changes_feed_off.bin",
+            seed(
+                3,
+                StorageReply::Changes(ChangesPage {
+                    complete: false,
+                    feed_off: true,
+                    ..changes("none", false, &[])
                 }),
             ),
         ),

@@ -238,6 +238,10 @@ impl ScriptedFeed {
     }
 }
 
+/// A scripted page with this cursor answers "no feed" (`Ok(None)`), as a
+/// guest page marked `feedOff` reads on the host.
+const FEED_OFF: &str = "<feed off>";
+
 /// A feed page with `changes`, ending at `cursor`.
 fn page(changes: Vec<ObjectChange>, cursor: &str, complete: bool) -> ChangeFeedPage {
     ChangeFeedPage {
@@ -289,6 +293,7 @@ impl StorageBackend for ScriptedFeed {
         self.cursors.lock().unwrap().push(cursor.map(str::to_owned));
         let next = self.pages.lock().unwrap().pop_front();
         match next {
+            Some(Ok(page)) if page.cursor == FEED_OFF => Ok(None),
             Some(answer) => answer.map(Some),
             None => Ok(Some(page(Vec::new(), cursor.unwrap_or("c0"), true))),
         }
@@ -444,6 +449,46 @@ async fn a_healthy_feed_reports_changes_and_a_gap_or_failure_lists_at_once() {
     assert_eq!(feed.feed_cursor.as_deref(), Some("c3"), "cursor kept");
 }
 
+/// A destination whose plugin serves `changes` but has no feed (an object
+/// store without a notification queue) is listed on the regular schedule,
+/// not on every pass; a healthy feed that turns off brings its far-off
+/// safety-net listing forward to the regular interval.
+#[tokio::test]
+async fn a_destination_without_a_feed_lists_only_on_schedule() {
+    let store = test_store().await;
+    let dir = tempfile::tempdir().unwrap();
+    let off = || Ok(page(Vec::new(), FEED_OFF, false));
+    let backend = ScriptedFeed::new(
+        dir.path(),
+        vec![Ok(page(Vec::new(), "c1", true)), off(), off()],
+    );
+    put(&backend.inner, "A/Test.m4b").await;
+    let missing = MissingFileAction::Restore;
+
+    let first = sync_destination(&store, "s3", &backend, missing, None)
+        .await
+        .unwrap();
+    assert!(first.listing_finished);
+    let feed = store.destination_feed("s3").await.unwrap().unwrap();
+    assert!(feed.next_listing_at.unwrap() > Utc::now() + chrono::Duration::hours(23));
+
+    let second = sync_destination(&store, "s3", &backend, missing, None)
+        .await
+        .unwrap();
+    assert_eq!(second.listing_pages, 0, "{second:?}");
+    let feed = store.destination_feed("s3").await.unwrap().unwrap();
+    assert_eq!(feed.feed_state, FeedState::Off);
+    assert!(feed.feed_cursor.is_none());
+    let due = feed.next_listing_at.unwrap();
+    assert!(due <= Utc::now() + chrono::Duration::hours(6), "{due}");
+    assert!(due > Utc::now() + chrono::Duration::hours(5), "{due}");
+
+    let third = sync_destination(&store, "s3", &backend, missing, None)
+        .await
+        .unwrap();
+    assert_eq!(third.listing_pages, 0, "no listing before it is due");
+}
+
 /// An upserted object's change for a feed page.
 fn upserted(key: &str) -> ObjectChange {
     ObjectChange {
@@ -506,6 +551,48 @@ async fn a_key_reported_twice_in_a_page_ends_as_its_last_change() {
     assert_eq!(state("B/Back.m4b"), Some(false), "{changes:?}");
     // Never seen before and gone at the end: nothing to record.
     assert_eq!(state("A/Gone.m4b"), None, "{changes:?}");
+}
+
+/// A queue feed does not keep delivery order: a delete that arrives on a
+/// later page than the key's replacement is probed, and the live object
+/// stays recorded; a delete of a key that really is gone still lands.
+#[tokio::test]
+async fn a_late_removal_does_not_hide_a_live_replacement() {
+    let store = test_store().await;
+    let dir = tempfile::tempdir().unwrap();
+    let backend = ScriptedFeed::new(
+        dir.path(),
+        vec![
+            Ok(page(Vec::new(), "c1", true)),
+            Ok(page(vec![upserted("A/Book.m4b")], "c2", true)),
+            Ok(page(
+                vec![removed("A/Book.m4b"), removed("B/Gone.m4b")],
+                "c3",
+                true,
+            )),
+        ],
+    );
+    put(&backend.inner, "A/Book.m4b").await;
+    put(&backend.inner, "B/Gone.m4b").await;
+    let missing = MissingFileAction::Restore;
+    for _ in 0..2 {
+        sync_destination(&store, "s3", &backend, missing, None)
+            .await
+            .unwrap();
+    }
+    backend.inner.delete("B/Gone.m4b").await.unwrap();
+    sync_destination(&store, "s3", &backend, missing, None)
+        .await
+        .unwrap();
+    let changes = store.changed_objects("s3", (0, None), 10).await.unwrap();
+    let state = |key: &str| {
+        changes
+            .iter()
+            .find(|change| change.key == key)
+            .map(|change| change.removed)
+    };
+    assert_eq!(state("A/Book.m4b"), Some(false), "{changes:?}");
+    assert_eq!(state("B/Gone.m4b"), Some(true), "{changes:?}");
 }
 
 /// A page whose keys cannot be probed turns the feed failing, keeps its

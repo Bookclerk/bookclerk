@@ -260,6 +260,7 @@ def _write_put_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_u64(1, v["modifiedAtMs"])
     s.set_text(3, v["versionId"])
     s.set_text(4, v["signature"])
+    s.set_bool(128, v["conditionCheckedFirst"])
 
 
 def _read_put_result(s: _StructReader, caps: _CapTable) -> Any:
@@ -271,11 +272,12 @@ def _read_put_result(s: _StructReader, caps: _CapTable) -> Any:
         "modifiedAtMs": s.get_u64(1),
         "versionId": s.get_text(3),
         "signature": s.get_text(4),
+        "conditionCheckedFirst": s.get_bool(128),
     }
 
 
-_put_result_codec = _Codec(2, 5, _write_put_result, _read_put_result)
-"""Wire codec for ``PutResult`` (2 data words, 5 pointers)."""
+_put_result_codec = _Codec(3, 5, _write_put_result, _read_put_result)
+"""Wire codec for ``PutResult`` (3 data words, 5 pointers)."""
 
 
 def _write_copy_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -517,6 +519,7 @@ def _write_changes_page(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_bool(0, v["more"])
     s.set_bool(1, v["complete"])
     s.set_bool(2, v["liveWatch"])
+    s.set_bool(3, v["feedOff"])
 
 
 def _read_changes_page(s: _StructReader, caps: _CapTable) -> Any:
@@ -526,6 +529,7 @@ def _read_changes_page(s: _StructReader, caps: _CapTable) -> Any:
         "more": s.get_bool(0),
         "complete": s.get_bool(1),
         "liveWatch": s.get_bool(2),
+        "feedOff": s.get_bool(3),
     }
 
 
@@ -1572,7 +1576,7 @@ def _write_put_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     kind = v["kind"]
     if kind == "ok":
         s.set_u16(0, 0)
-        _put_result_codec.write(s.init_struct(0, 2, 5), v["value"], caps)
+        _put_result_codec.write(s.init_struct(0, 3, 5), v["value"], caps)
     elif kind == "err":
         s.set_u16(0, 1)
         _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
@@ -1583,7 +1587,7 @@ def _write_put_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 def _read_put_reply(s: _StructReader, caps: _CapTable) -> Any:
     disc = s.get_u16(0)
     if disc == 0:
-        return {"kind": "ok", "value": _put_result_codec.read(s.get_struct(0, 2, 5), caps)}
+        return {"kind": "ok", "value": _put_result_codec.read(s.get_struct(0, 3, 5), caps)}
     elif disc == 1:
         return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
     raise ValueError(f"unknown PutReply union member: {disc}")

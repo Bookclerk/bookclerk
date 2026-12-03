@@ -376,6 +376,7 @@ fn read_put_result(r: crate::plugin_capnp::put_result::Reader<'_>) -> Result<Put
         modified_at_ms: non_zero(r.get_modified_at_ms()),
         version_id: non_empty(text_of(r.get_version_id().map_err(from_capnp)?)),
         signature: non_empty(text_of(r.get_signature().map_err(from_capnp)?)),
+        condition_checked_first: r.get_condition_checked_first(),
     })
 }
 
@@ -415,6 +416,7 @@ fn fill_put_result(mut out: crate::plugin_capnp::put_result::Builder<'_>, put: &
     if let Some(sig) = &put.signature {
         out.set_signature(sig);
     }
+    out.set_condition_checked_first(put.condition_checked_first);
 }
 
 /// Decodes a guest's [`PluginError`] leniently: unreadable text becomes

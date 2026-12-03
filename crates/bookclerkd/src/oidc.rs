@@ -2202,6 +2202,7 @@ mod tests {
                 manifest_id: "audiobookshelf",
                 package_version: "0.1.0",
                 schema: &schema,
+                families: &[],
                 node_id: "host-test",
             },
         )

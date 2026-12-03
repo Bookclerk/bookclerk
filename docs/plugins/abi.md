@@ -2363,7 +2363,10 @@ multipart completion, copy, part copy, delete) enforce their conditions
 Where every request an operation sends is enforced, conditions go to S3
 with the request and the store decides them; a move is a pinned copy and a conditional delete, never
 atomic. Otherwise the guest runs the host's own algorithm for that
-operation and says `atomic: false`.
+operation and says `atomic: false`. A conditional `put` that the guest
+had to check with a probe first, because the store ignores that request's
+conditions, sets `conditionCheckedFirst` on its `PutResult`, and the host
+then reports that write as not atomic either.
 
 The host checks every reply against the request before acting on it: the
 outcomes must name the keys it sent, in order, a prefix page may only name
@@ -2401,7 +2404,12 @@ It records each page before it sends that page's cursor back, and probes
 (`head`) a changed key whose entry carries no size or signature. A page with `complete` false
 means the guest may have missed changes since the cursor (a watcher
 restarted, a queue dropped messages), and the host backs it with a full
-listing. A change kind added after an SDK was built reads as `changed`. A scheduled listing stays the backstop either way.
+listing. A guest with no feed at all answers every call with `feedOff`
+set and nothing else: the host records the destination's feed as off and
+lists it only on its schedule, instead of treating each page as a gap. A
+`removed` entry is always probed before the host believes it, because a
+replacement may have been written under that key after the removal was
+queued. A change kind added after an SDK was built reads as `changed`. A scheduled listing stays the backstop either way.
 
 `liveWatch` says the running guest produces the feed itself, so stopping
 it would lose changes (a watcher, as opposed to a durable queue). While
@@ -2442,7 +2450,9 @@ as the Rust storage helpers for every host key, checked against shared
 vectors. Their `ObjectStoreDestination` serves the whole `storage`
 entrypoint over a small object-store backend (head, list, ranged get, put,
 copy, delete, and optional conditional writes): staged writes under a
-commit token and idempotent commits, the move fallback that copies, checks
+commit token and idempotent commits (a stage is named after its key, or
+after the key's SHA-256 when the key with the store's prefix would not fit
+the 1024-byte limit), the move fallback that copies, checks
 and then removes an unchanged source, batch moves, deletes and probes, key
 translation, and the `changes` page. `QueueFeed` turns a plugin's
 `[[webhooks]]` row (or any leased queue) into a `changes` feed whose cursor

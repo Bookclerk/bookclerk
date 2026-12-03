@@ -234,8 +234,9 @@ mod imp {
     }
 }
 
-/// The NTFS/ReFS file index of the file at `path`, Windows' counterpart of
-/// an inode number: a file that replaces another by rename gets a new one.
+/// The NTFS/ReFS file id of the file at `path` (see [`file_index_of`]),
+/// Windows' counterpart of an inode number: a file that replaces another by
+/// rename gets a new one.
 ///
 /// The file is opened the way `std::fs::metadata` opens it: with no data
 /// access and every share mode, so the open is not refused by another
@@ -245,7 +246,7 @@ mod imp {
 /// Returns `None` when the file cannot be opened or Windows does not report
 /// an index. Blocks on the open; call it off the async runtime.
 #[cfg(windows)]
-pub(crate) fn file_index(path: &std::path::Path) -> Option<u64> {
+pub(crate) fn file_index(path: &std::path::Path) -> Option<u128> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -258,15 +259,42 @@ pub(crate) fn file_index(path: &std::path::Path) -> Option<u64> {
     file_index_of(&file)
 }
 
-/// File index of the open object, even if its original name has been replaced.
+/// File id of the open object, even if its original name has been replaced.
+///
+/// Reads the 128-bit id from `GetFileInformationByHandleEx(FileIdInfo)`,
+/// which ReFS needs (its ids do not fit the 64-bit index), and falls back to
+/// the 64-bit index of `GetFileInformationByHandle` where that class is not
+/// supported. On NTFS the 128-bit id is the 64-bit index zero-extended, so
+/// both give the same value.
 #[cfg(windows)]
-// The two unsafe blocks query the open handle and read its initialized result.
+// The unsafe blocks query the open handle and read its initialized results.
 #[allow(unsafe_code)]
-pub(crate) fn file_index_of(file: &std::fs::File) -> Option<u64> {
+pub(crate) fn file_index_of(file: &std::fs::File) -> Option<u128> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO,
     };
+    // SAFETY: an all-zero FILE_ID_INFO is a valid value of this plain-data
+    // struct; the call only writes into it.
+    let mut id: FILE_ID_INFO = unsafe { std::mem::zeroed() };
+    let size = u32::try_from(std::mem::size_of::<FILE_ID_INFO>()).ok()?;
+    // SAFETY: the handle is open for the lifetime of `file`, and `id` is a
+    // valid, writable FILE_ID_INFO of `size` bytes.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            std::ptr::from_mut(&mut id).cast(),
+            size,
+        )
+    };
+    if ok != 0 {
+        let index = u128::from_le_bytes(id.FileId.Identifier);
+        if index != 0 {
+            return Some(index);
+        }
+    }
     // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is a valid value of
     // this plain-data struct; the call only writes into it.
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
@@ -276,7 +304,7 @@ pub(crate) fn file_index_of(file: &std::fs::File) -> Option<u64> {
     if ok == 0 {
         return None;
     }
-    Some((u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow))
+    Some((u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow))
 }
 
 #[cfg(not(any(

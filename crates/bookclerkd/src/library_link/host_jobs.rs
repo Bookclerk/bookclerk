@@ -710,7 +710,7 @@ impl HostGuests for GuestHost {
     }
 
     async fn local_destinations(&self) -> anyhow::Result<Vec<LocalDestination>> {
-        let registry = self.state.destinations.read().await;
+        let registry = self.state.storage_registry().await;
         Ok(registry
             .destinations()
             .into_iter()

@@ -2435,12 +2435,12 @@ export const WriteOptionsCodec: StructCodec<T.WriteOptions> = {
 };
 
 /**
- * Wire codec for `PutResult` (2 data words, 5 pointers).
+ * Wire codec for `PutResult` (3 data words, 5 pointers).
  *
  * @internal
  */
 export const PutResultCodec: StructCodec<T.PutResult> = {
-  dataWords: 2,
+  dataWords: 3,
   pointerCount: 5,
   write(s, v, caps) {
     void caps;
@@ -2451,6 +2451,7 @@ export const PutResultCodec: StructCodec<T.PutResult> = {
     s.setUint64(1, BigInt(v.modifiedAtMs ?? 0));
     s.setText(3, v.versionId ?? "");
     s.setText(4, v.signature ?? "");
+    s.setBool(128, v.conditionCheckedFirst ?? false);
   },
   read(s, caps) {
     void caps;
@@ -2462,6 +2463,7 @@ export const PutResultCodec: StructCodec<T.PutResult> = {
       modifiedAtMs: Number(s.getUint64(1)),
       versionId: s.getText(3),
       signature: s.getText(4),
+      conditionCheckedFirst: s.getBool(128),
     };
   },
 };
@@ -2809,6 +2811,7 @@ export const ChangesPageCodec: StructCodec<T.ChangesPage> = {
     s.setBool(0, v.more ?? false);
     s.setBool(1, v.complete ?? false);
     s.setBool(2, v.liveWatch ?? false);
+    s.setBool(3, v.feedOff ?? false);
   },
   read(s, caps) {
     return {
@@ -2817,6 +2820,7 @@ export const ChangesPageCodec: StructCodec<T.ChangesPage> = {
       more: s.getBool(0),
       complete: s.getBool(1),
       liveWatch: s.getBool(2),
+      feedOff: s.getBool(3),
     };
   },
 };
@@ -4249,7 +4253,7 @@ export const PutReplyCodec: StructCodec<T.PutReply> = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          PutResultCodec.write(s.initStruct(0, 2, 5), v.value, caps);
+          PutResultCodec.write(s.initStruct(0, 3, 5), v.value, caps);
         }
         break;
       case "err":
@@ -4266,7 +4270,7 @@ export const PutReplyCodec: StructCodec<T.PutReply> = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: PutResultCodec.read(s.getStruct(0, 2, 5), caps) };
+        return { kind: "ok", value: PutResultCodec.read(s.getStruct(0, 3, 5), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:

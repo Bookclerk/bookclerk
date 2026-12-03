@@ -488,8 +488,7 @@ const COPY_RETRY_BATCH: u64 = 32;
 /// Returns the read or admission error.
 pub async fn queue_copy_retries(state: Arc<AppState>) -> anyhow::Result<usize> {
     let deployed: Vec<String> = state
-        .destinations
-        .read()
+        .storage_registry()
         .await
         .destinations()
         .iter()
@@ -1547,7 +1546,7 @@ pub async fn run_acquire(
     // Filters are read before each title (below), not once per run.
     let deployed = bookclerk_plugin_host::build_acquire_destinations(
         &cfg,
-        &*state.destinations.read().await,
+        &*state.storage_registry().await,
         &std::collections::BTreeMap::new(),
     )?;
     // Local listing can build an entire inventory even with a page limit
@@ -2101,7 +2100,7 @@ pub async fn run_convert(
     let library = state.library.read().await.clone();
     let deployed = bookclerk_plugin_host::build_acquire_destinations(
         &cfg,
-        &*state.destinations.read().await,
+        &*state.storage_registry().await,
         &std::collections::BTreeMap::new(),
     )?;
     let (mut destinations, unreachable) = deployed.reachable().await?;

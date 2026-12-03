@@ -1780,6 +1780,7 @@ async fn a_host_local_tree_older_than_the_pinned_schema_is_retired_and_not_spawn
             manifest_id: "fxdep",
             package_version: "0.9.0",
             schema: &fixture_schema(),
+            families: &[],
             node_id: "host-b",
         },
     )
@@ -1847,6 +1848,7 @@ async fn an_operator_package_older_than_the_pin_is_not_activated() {
             manifest_id: "fxdep",
             package_version: "0.9.0",
             schema: &fixture_schema(),
+            families: &[],
             node_id: "host-b",
         },
     )

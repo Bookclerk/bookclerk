@@ -1533,6 +1533,7 @@ dependencies = [
  "bookclerk-node-proto",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-database-sqlite",
+ "bookclerk-plugin-manifest",
  "bookclerk-resolve",
  "bookclerk-sandbox",
  "bookclerk-storefront",

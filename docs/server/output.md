@@ -956,8 +956,13 @@ Each destination is followed in one of two ways:
   and compares the list with the last one. It runs every 6 hours, or once
   a day while the destination's feed is healthy. When the feed fails or
   says it may have missed changes, a listing runs at once and the feed
-  takes over again after it. A long listing continues where it stopped
-  on the next check, even after a restart.
+  takes over again after it. A destination with no feed turned on is
+  listed every 6 hours and not in between. A long listing continues where
+  it stopped on the next check, even after a restart.
+
+When a feed reports a file removed, Bookclerk checks the destination
+before it believes it, so a file written again under the same key after
+the removal keeps its copy.
 
 When the edition's audio was moved to another key on the same
 destination that Bookclerk already recorded, the copy follows the file.
