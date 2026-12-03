@@ -658,6 +658,12 @@ async fn acquire_book_recorded(
         .items
         .iter()
         .any(|dest| dest.options.download_clips_bookmarks);
+    // Likewise the companion PDF, which each destination stores only when
+    // its own options keep it (store_companion_pdf_sidecars).
+    req.options.download_pdf = destinations
+        .items
+        .iter()
+        .any(|dest| dest.options.download_pdf);
     req.destination_keys =
         crate::keys::DestinationKeys::of(destinations.primary_destination().backend.as_ref());
     tracing::info!(
@@ -2819,9 +2825,17 @@ async fn store_copies_from(
         copy_req.destination_keys = crate::keys::DestinationKeys::of(
             target.destinations.primary_destination().backend.as_ref(),
         );
-        // The first copy stores and records the title's companion PDF as an
+        // The copy fetches the companion PDF when any of its destinations
+        // keeps it, not only its primary; each destination then stores it
+        // only when its own options keep it ([`put_companion_pdf`]). The
+        // first copy stores and records the title's companion PDF as an
         // acquire of one copy does; a later copy's PDF goes only to the
         // destinations no earlier copy reached ([`store_extra_copy_pdf`]).
+        copy_req.options.download_pdf = target
+            .destinations
+            .items
+            .iter()
+            .any(|dest| dest.options.download_pdf);
         let extra_pdf = at > 0 && copy_req.options.download_pdf;
         if extra_pdf {
             copy_req.options.download_pdf = false;
@@ -3062,17 +3076,6 @@ async fn check_copy_folders(
     Ok(())
 }
 
-/// True when any copy the request makes is split by chapter, so the audio
-/// it starts from must be MP4 (the chapter splitter refuses MP3).
-fn splits_any_copy(req: &AcquireRequest) -> bool {
-    req.options.wants_split_by_chapter()
-        || req
-            .options
-            .copies_to_make()
-            .iter()
-            .any(|copy| copy.format == bookclerk_config::CopyFormat::Mp3Chapters)
-}
-
 /// True when every copy the request makes keeps the files as the store
 /// delivered them (`original`), so nothing is decoded or repackaged.
 fn keeps_delivered(req: &AcquireRequest) -> bool {
@@ -3295,9 +3298,6 @@ async fn take_library_copy(
         // A copy from another store replaces a download that already
         // carries the store's own PDF.
         pdf: offer.same_store && req.options.download_pdf,
-        // Any copy split by chapter needs MP4 audio to split, whichever
-        // copy is the main output.
-        mp4_audio_only: splits_any_copy(req),
         skip_cover: matches!(cover, CopyCover::Skip),
         // The store's catalog record describes the title on its own store;
         // a copy from another store replaces audio only. Clips are never
@@ -4160,6 +4160,116 @@ async fn fixup_passthrough(
     }
 }
 
+/// The store's audio parts with their tags fixed up and each part's
+/// share of the store's chapters embedded, for the destination that keeps
+/// the store's audio to offer it (`fixup_passthrough`): a library that
+/// takes the parts reads their chapters from their tags only, so the
+/// chapters must travel in them. Each part is tagged as
+/// [`fixup_passthrough`] tags one file; a part whose fixup fails keeps
+/// its delivered file.
+///
+/// # Returns
+///
+/// One path per part (the tagged file, or the delivered one), or none
+/// when the options do not ask for the fixup.
+async fn fixup_passthrough_parts(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+    work_dir: &Path,
+    plain: &PlainFetch,
+) -> Vec<PathBuf> {
+    if !(req.options.fixup_passthrough && req.options.fixup_metadata) {
+        return Vec::new();
+    }
+    // Chapters that cannot be placed leave each part's own embedded
+    // chapters alone rather than replacing them.
+    let slices = part_chapter_slices(&plain.parts, &plain.chapters);
+    let replace_chapters = slices.is_some();
+    let mut paths = Vec::with_capacity(plain.parts.len());
+    for (idx, part) in plain.parts.iter().enumerate() {
+        let ext = part
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("mp3")
+            .to_string();
+        let fixed = work_dir.join(format!("{}.delivered.{}.{ext}", status_key(req), idx + 1));
+        let chapters = slices
+            .as_ref()
+            .and_then(|slices| slices.get(idx).cloned())
+            .unwrap_or_default();
+        let request = build_fixup_request(
+            library,
+            req,
+            part.path.clone(),
+            fixed,
+            plain.cover_path.clone(),
+            chapters,
+            None,
+            replace_chapters,
+            &PlainAudibleCatalog::default(),
+        )
+        .await;
+        match fixup_audiobook(request).await {
+            Ok(outcome) => paths.push(outcome.output),
+            Err(err) => {
+                tracing::warn!(
+                    id = %status_key(req),
+                    part = idx + 1,
+                    error = %err,
+                    "metadata fixup of a store audio part failed; storing it as delivered"
+                );
+                paths.push(part.path.clone());
+            }
+        }
+    }
+    paths
+}
+
+/// Each part's share of `chapters` (title, start in milliseconds on the
+/// whole title's timeline), with starts made relative to the part's own
+/// start. A part no chapter starts inside carries the chapter in progress
+/// at its start, at 0, so its successors' chapters keep their names.
+///
+/// # Returns
+///
+/// One slice per part, or `None` when the chapters cannot be placed (none
+/// known, or a part before the last has no running time): each part then
+/// keeps the chapters embedded in it.
+fn part_chapter_slices(
+    parts: &[bookclerk_source::PlainAudioPart],
+    chapters: &[(String, u64)],
+) -> Option<Vec<Vec<(String, u64)>>> {
+    let placeable = !chapters.is_empty()
+        && parts
+            .iter()
+            .rev()
+            .skip(1)
+            .all(|part| part.duration_ms.is_some_and(|ms| ms > 0));
+    if !placeable {
+        return None;
+    }
+    let mut slices = Vec::with_capacity(parts.len());
+    let mut start = 0u64;
+    for (idx, part) in parts.iter().enumerate() {
+        let last = idx + 1 == parts.len();
+        let end = start.saturating_add(part.duration_ms.unwrap_or(0));
+        let mut slice: Vec<(String, u64)> = chapters
+            .iter()
+            .filter(|(_, at)| *at >= start && (last || *at < end))
+            .map(|(title, at)| (title.clone(), at - start))
+            .collect();
+        if slice.first().is_none_or(|(_, at)| *at > 0) {
+            if let Some((title, _)) = chapters.iter().rev().find(|(_, at)| *at < start) {
+                slice.insert(0, (title.clone(), 0));
+            }
+        }
+        slices.push(slice);
+        start = end;
+    }
+    Some(slices)
+}
+
 /// Stores a multi-part plain fetch as separate files and optional cover sidecars.
 async fn store_plain_parts(
     library: &LibraryStore,
@@ -4169,6 +4279,7 @@ async fn store_plain_parts(
     plain: PlainFetch,
     library_pdf: Option<&Path>,
 ) -> Result<AcquireResult> {
+    let tagged = fixup_passthrough_parts(library, req, work_dir, &plain).await;
     let mut prepared = Vec::new();
     for (idx, part) in plain.parts.iter().enumerate() {
         let ext = part
@@ -4182,7 +4293,10 @@ async fn store_plain_parts(
             .clone()
             .unwrap_or_else(|| format!("Part {}", idx + 1));
         prepared.push(PreparedAudioFile {
-            path: part.path.clone(),
+            path: tagged
+                .get(idx)
+                .cloned()
+                .unwrap_or_else(|| part.path.clone()),
             title,
             ext,
         });
@@ -4532,9 +4646,10 @@ async fn put_missing_companion_pdf(
 }
 
 /// Writes the companion PDF at `pdf_path` beside the planned audio key of
-/// every destination and marks the PDF acquired under the primary
-/// destination's key (the first written one when the primary write
-/// failed). A destination whose write fails is logged and skipped.
+/// every destination whose own options keep the PDF, and marks the PDF
+/// acquired under the primary destination's key (the first written one
+/// when the primary does not keep it or its write failed). A destination
+/// whose write fails is logged and skipped.
 ///
 /// # Returns
 ///
@@ -4549,6 +4664,9 @@ async fn put_companion_pdf(
     let mut written = Vec::new();
     for dest in &destinations.items {
         let dest_req = request_for_destination(req, dest);
+        if !dest_req.options.download_pdf {
+            continue;
+        }
         let audio_key = planned_storage_key(library, &dest_req).await;
         let pdf_key = sidecar_key(&audio_key, "pdf");
         let asin_str = object_asin_for(library, &dest_req).await;
@@ -5995,8 +6113,11 @@ async fn download_and_store_companion_pdf(
 ) -> Result<AcquireResult> {
     // A fill writes only the destinations it fills ([`AcquireRequest::write_destinations`]):
     // one that holds the title, or that refused the copy the fill wrote,
-    // gets no PDF from it either.
-    let targets: Vec<&AcquireDestination> = destinations
+    // gets no PDF from it either. When some target's own options keep the
+    // PDF, only those get it (a secondary that keeps PDFs beside a primary
+    // that does not); an explicit PDF acquire with no destination keeping
+    // PDFs still writes every target.
+    let mut targets: Vec<&AcquireDestination> = destinations
         .items
         .iter()
         .filter(|dest| {
@@ -6006,6 +6127,9 @@ async fn download_and_store_companion_pdf(
                 .is_none_or(|only| only.is_empty() || only.contains(&dest.id))
         })
         .collect();
+    if targets.iter().any(|dest| dest.options.download_pdf) {
+        targets.retain(|dest| dest.options.download_pdf);
+    }
     if targets.is_empty() {
         return Ok(AcquireResult {
             asin: primary_req.asin.clone(),
@@ -6785,6 +6909,85 @@ mod tests {
             fixup_passthrough(&store, &req, tmp.path(), missing.clone(), &plain).await,
             missing
         );
+    }
+
+    /// Store audio in several parts, kept for an offer, carries each
+    /// part's share of the store's chapters in its own tags, since the
+    /// library that takes the parts reads chapters only from them.
+    #[tokio::test]
+    async fn offered_store_parts_carry_their_share_of_the_chapters() {
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut parts = Vec::new();
+        for n in 1..=2 {
+            let path = tmp.path().join(format!("part{n}.mp3"));
+            std::fs::write(&path, bookclerk_tags::fixtures::tagged_mp3()).unwrap();
+            parts.push(bookclerk_source::PlainAudioPart {
+                path,
+                title: None,
+                duration_ms: Some(1_000),
+            });
+        }
+        let mut req = dummy_req(tmp.path(), None, None);
+        req.options.format = bookclerk_config::OutputFormat::None;
+        req.options.fixup_metadata = true;
+        let plain = PlainFetch {
+            parts: parts.clone(),
+            m4b_path: None,
+            cover_path: None,
+            chapters: vec![("Opening".into(), 0), ("Closing".into(), 1_200)],
+            chapter_kind: bookclerk_source::ChapterKind::Unknown,
+            pdf_url: None,
+            store_records: Default::default(),
+        };
+        assert!(
+            fixup_passthrough_parts(&store, &req, tmp.path(), &plain)
+                .await
+                .is_empty(),
+            "a user's `original` copy keeps the store's bytes"
+        );
+        req.options.fixup_passthrough = true;
+        let tagged = fixup_passthrough_parts(&store, &req, tmp.path(), &plain).await;
+        assert_eq!(tagged.len(), 2);
+        let mut firsts = Vec::new();
+        for (path, part) in tagged.iter().zip(&parts) {
+            assert_ne!(path, &part.path);
+            let tags = bookclerk_media::pool()
+                .read_tags(
+                    std::fs::metadata(path).unwrap().len(),
+                    &bookclerk_media::FileRange::new(path),
+                )
+                .await
+                .unwrap();
+            firsts.push(tags.chapters.first().map(|c| c.title.clone()));
+        }
+        assert_eq!(
+            firsts,
+            [Some("Opening".to_string()), Some("Opening".to_string())],
+            "the second part starts inside the first chapter"
+        );
+
+        // Chapters that cannot be placed (no running times) leave each
+        // part's embedded chapters as they were.
+        let read_first = |path: PathBuf| async move {
+            bookclerk_media::pool()
+                .read_tags(
+                    std::fs::metadata(&path).unwrap().len(),
+                    &bookclerk_media::FileRange::new(&path),
+                )
+                .await
+                .unwrap()
+                .chapters
+                .first()
+                .map(|c| c.title.clone())
+        };
+        let embedded = read_first(parts[0].path.clone()).await;
+        let mut unplaced = plain.clone();
+        for part in &mut unplaced.parts {
+            part.duration_ms = None;
+        }
+        let tagged = fixup_passthrough_parts(&store, &req, tmp.path(), &unplaced).await;
+        assert_eq!(read_first(tagged[0].clone()).await, embedded);
     }
 
     #[test]
@@ -9855,17 +10058,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_chapter_copy_beside_the_main_output_needs_mp4_audio() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut req = dummy_req(tmp.path(), None, None);
-        req.options.format = bookclerk_config::OutputFormat::SingleMp3;
-        req.options.split_files_by_chapter = false;
-        assert!(!splits_any_copy(&req));
-        req.options.copies = vec![output_copy("mp3_chapters:64k-mono")];
-        assert!(splits_any_copy(&req));
-    }
-
     #[tokio::test]
     async fn copies_that_would_share_a_folder_are_refused_before_storing() {
         let store = test_store().await;
@@ -9905,6 +10097,119 @@ mod tests {
 
         copies.truncate(1);
         check_copy_folders(&store, &copies, &req).await.unwrap();
+    }
+
+    /// The store's chapters split across its audio parts: each part gets
+    /// the chapters that start inside it, relative to its own start, and a
+    /// part none starts inside carries the chapter in progress. Without
+    /// running times or chapters, nothing is placed.
+    #[test]
+    fn store_chapters_are_split_across_the_parts_that_hold_them() {
+        let part = |title: Option<&str>, ms: Option<u64>| bookclerk_source::PlainAudioPart {
+            path: PathBuf::from("p.mp3"),
+            title: title.map(str::to_string),
+            duration_ms: ms,
+        };
+        let named = |items: &[(&str, u64)]| -> Vec<(String, u64)> {
+            items
+                .iter()
+                .map(|(t, at)| ((*t).to_string(), *at))
+                .collect()
+        };
+        let chapters = named(&[("One", 0), ("Two", 600), ("Three", 2_500)]);
+        let parts = [
+            part(None, Some(1_000)),
+            part(None, Some(1_000)),
+            part(None, None),
+        ];
+        assert_eq!(
+            part_chapter_slices(&parts, &chapters).unwrap(),
+            [
+                named(&[("One", 0), ("Two", 600)]),
+                named(&[("Two", 0)]),
+                named(&[("Two", 0), ("Three", 500)]),
+            ]
+        );
+        let unplaced = [part(Some("Side A"), None), part(None, None)];
+        assert_eq!(part_chapter_slices(&unplaced, &chapters), None);
+        assert_eq!(part_chapter_slices(&parts[..1], &[]), None);
+    }
+
+    /// A copy whose primary destination does not keep companion PDFs still
+    /// fetches the PDF for a secondary destination that does, and writes it
+    /// only there; the title records that destination's PDF key.
+    #[tokio::test]
+    async fn a_secondary_that_keeps_pdfs_gets_one_beside_a_primary_that_does_not() {
+        media_in_process();
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00PDFSEC", "user-1", "Twin", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let id = short_id(&store, &uuid).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut destinations = title_named_destinations(&tmp.path().join("local"), puts.clone());
+        let mut shelf = title_named_destinations(&tmp.path().join("shelf"), puts)
+            .items
+            .remove(0);
+        shelf.id = DestinationId::new("shelf").unwrap();
+        shelf.options.download_pdf = true;
+        destinations.items.push(shelf);
+        let copies: Vec<CopyTarget> = destinations
+            .copy_plan()
+            .into_iter()
+            .map(|(copy, targets)| CopyTarget {
+                destinations: recording_copy_destinations(
+                    &store,
+                    &targets,
+                    Some(&owner),
+                    "audible",
+                    &crate::library_copies::StoredFrom::default(),
+                    &copy,
+                    &crate::record::AcquireRun::new(),
+                ),
+                copy,
+            })
+            .collect();
+        assert_eq!(copies.len(), 1);
+        let job = job_id(&store).await;
+        let mut req = edition_req(&cache, job, "B00PDFSEC", "user-1");
+        req.options = destinations.primary_destination().options.clone();
+        pin_call_number(&mut req, Some(&owner));
+        let work_dir = cache.join("acquire").join(&uuid);
+        tokio::fs::create_dir_all(&work_dir).await.unwrap();
+        let m4b = work_dir.join("store.m4b");
+        real_m4b(&m4b);
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fetch = PlainFetch {
+            parts: Vec::new(),
+            m4b_path: Some(m4b),
+            cover_path: None,
+            chapters: Vec::new(),
+            chapter_kind: bookclerk_source::ChapterKind::Unknown,
+            pdf_url: Some(serve_http_body_loop(b"%PDF-1.4 companion".to_vec(), hits.clone()).await),
+            store_records: Default::default(),
+        };
+
+        store_copies(&store, &copies, &req, &work_dir, fetch, None)
+            .await
+            .unwrap();
+        let pdf = format!("Twin [{id}]/Twin.pdf");
+        assert!(
+            !tmp.path().join("local").join(&pdf).exists(),
+            "the primary does not keep PDFs"
+        );
+        assert_eq!(
+            std::fs::read(tmp.path().join("shelf").join(&pdf)).unwrap(),
+            b"%PDF-1.4 companion"
+        );
+        let book = store
+            .acquire_title_of_holding(&uuid)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(book.pdf_storage_key.as_deref(), Some(pdf.as_str()));
     }
 
     /// With companion PDFs on, a destination that takes only an extra copy

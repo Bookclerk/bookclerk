@@ -742,7 +742,9 @@ when a player scans the whole destination, so it doesn't see the book
 twice.
 
 With companion PDFs on (`output.download_pdf`), each destination gets
-one PDF. A destination that takes the main output keeps it beside the
+one PDF. The setting is per destination: the acquire fetches the PDF
+when any destination keeps it, and writes it only to the destinations
+that do. A destination that takes the main output keeps it beside the
 main output, at the usual name. A destination that takes only extra
 copies gets it beside the first of them, in that copy's folder:
 `mp3 64k-mono/Title [1a2b3c4d]/Title.pdf`. The PDF the library records
