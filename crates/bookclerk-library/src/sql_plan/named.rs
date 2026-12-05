@@ -2163,9 +2163,18 @@ fn plan_enqueue_job(
         _ => format!("{kind}:unknown"),
     };
     let job_id = format!("{}-{}", kind, uuid::Uuid::new_v4());
+    // A key admitted once counts a job in any state as the existing one,
+    // so a cancelled or failed send is answered as a duplicate (the caller
+    // links it, and the delivery is dropped as ended) rather than replaced.
+    let existing = if crate::models::dedup_admits_once(&dedup) {
+        "1 = 1"
+    } else {
+        "state IN ('pending', 'running')"
+    };
     let mut statements = plan_lock_job_queue();
     statements.push(sql(
-        "INSERT INTO jobs (\
+        &format!(
+            "INSERT INTO jobs (\
                     id, kind, state, priority, resource_class, payload, progress, \
                     attempt_count, max_attempts, run_after, lease_owner, lease_expires_at, \
                     dedup_key, error_kind, error_message, cancel_requested, \
@@ -2173,8 +2182,9 @@ fn plan_enqueue_job(
                  ) SELECT ?, ?, 'pending', ?, 'network', ?, \
                     NULL, 0, ?, ?, NULL, NULL, ?, NULL, NULL, 0, ?, ?, NULL, NULL, 0 \
                  WHERE NOT EXISTS (\
-                    SELECT 1 FROM jobs WHERE dedup_key = ? AND state IN ('pending', 'running')\
-                 ) AND (SELECT COUNT(*) FROM jobs WHERE state IN ('pending', 'running')) < ?",
+                    SELECT 1 FROM jobs WHERE dedup_key = ? AND {existing}\
+                 ) AND (SELECT COUNT(*) FROM jobs WHERE state IN ('pending', 'running')) < ?"
+        ),
         vec![
             j_str(&job_id),
             j_str(kind),
@@ -2190,18 +2200,20 @@ fn plan_enqueue_job(
         ],
     ));
     statements.push(sql(
-                "SELECT CASE \
+                &format!("SELECT CASE \
                     WHEN EXISTS (SELECT 1 FROM jobs WHERE dedup_key = ? AND state IN ('pending','running') \
                          AND created_at = ?) THEN 'ok' \
-                    WHEN EXISTS (SELECT 1 FROM jobs WHERE dedup_key = ? AND state IN ('pending','running')) \
+                    WHEN EXISTS (SELECT 1 FROM jobs WHERE dedup_key = ? AND {existing}) \
                          THEN 'duplicate' \
-                    ELSE 'queueFull' END AS status",
+                    ELSE 'queueFull' END AS status"),
                 vec![j_str(&dedup), j_str(now), j_str(&dedup)],
             ));
     statements.push(sql(
-        "SELECT json_object('id', id) AS payload FROM jobs \
-                 WHERE dedup_key = ? AND state IN ('pending','running') \
-                 ORDER BY created_at ASC LIMIT 1",
+        &format!(
+            "SELECT json_object('id', id) AS payload FROM jobs \
+                 WHERE dedup_key = ? AND {existing} \
+                 ORDER BY created_at ASC LIMIT 1"
+        ),
         vec![j_str(&dedup)],
     ));
     AtomicPlan {

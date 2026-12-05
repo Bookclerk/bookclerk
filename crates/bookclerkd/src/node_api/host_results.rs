@@ -7,7 +7,7 @@
 //! | `scan.removed` | `scan.accepted {batch, upserted}` (holdings removed), `lost`, or `error {code: "refused"}` |
 //! | `scan.pass_end` | `scan.accepted {batch: 0, upserted}` (holdings removed), `lost`, or `error {code: "refused"}` |
 //! | `acquire.plan` | `acquire.targets {targets, destinations}`, `lost`, or `error` |
-//! | `upload.grant` | `upload.granted {upload_id, sealed_token, expires_in_secs}`, `lost`, or `error` |
+//! | `copy.offer` | `upload.granted {upload_id, sealed_token, expires_in_secs}`, `lost`, or `error` |
 //!
 //! A scan's rows are parsed as the guest's `ScanBook` and handed to
 //! [`accept_scan_rows`] (a record that maps onto no row goes as a sighting,
@@ -20,23 +20,19 @@
 //! pending rows the job covers, with every destination deployed on this
 //! node and that destination's own options, so the host names each
 //! destination's files as a local acquire would, and each title's target
-//! set: the destinations whose filter takes it), then for each title asks
-//! for an upload whose manifest gives each file's key on each destination
-//! of that set and no other (each key must lie in the title's own scope
-//! there, which this node computes from its own row, and be no other
-//! title's file); the
-//! token is sealed to the host's box key and bound to the node, job, fence
-//! and upload, so it is never frame text.
+//! set: the destinations whose filter takes it), then offers each title's
+//! copy ([`copy_offer`]), which this node takes through its own acquire;
+//! the upload's token is sealed to the host's box key and bound to the
+//! node, job, fence and upload, so it is never frame text.
 
 use bookclerk_library::control_plane::{
-    accept_scan_pass_end, accept_scan_removed, accept_scan_rows, grant_copy_offer, grant_upload,
-    job_titles, live_remote_job, HandedPassEnd, ScanAccept, ScanSighting, TitleNames,
-    UploadDestination, UploadGrant, UploadGrantRequest,
+    accept_scan_pass_end, accept_scan_removed, accept_scan_rows, grant_copy_offer, job_titles,
+    live_remote_job, HandedPassEnd, ScanAccept, ScanSighting, UploadGrant,
 };
 use bookclerk_library::{AcquireTitle, JobKind, LibraryStore};
 use bookclerk_node_proto::{
     seal_upload_token, AcquireTarget, Body, CallNumber, Frame, PlanDestination, TargetTitle,
-    UploadFile, MAX_FRAME_BYTES, MAX_SCAN_BATCH_ROWS, MAX_SCAN_ROW_BYTES, MAX_UPLOAD_FILES,
+    MAX_FRAME_BYTES, MAX_SCAN_BATCH_ROWS, MAX_SCAN_ROW_BYTES,
 };
 use rand::RngCore as _;
 use zeroize::Zeroize as _;
@@ -322,7 +318,7 @@ pub(super) async fn acquire_plan(
     // filters, and a filter that cannot be read fails the plan rather than
     // sending a title where it said not to.
     let filters = super::uploads::owner_filters(library, &destinations).await?;
-    // The same scope the closing commit checks before it completes the job.
+    // The same scope `complete` checks before it completes the job.
     let Some(titles) = job_titles(library, &host.node_id, &job).await? else {
         return Ok(lost(id, job_id, fence));
     };
@@ -346,7 +342,7 @@ pub(super) async fn acquire_plan(
         }
         last_checked = Some(title.holding_id.clone());
         // Only titles whose audio is not acquired on their edition, exactly
-        // what the closing commit waits for and what a local acquire
+        // what `complete` waits for and what a local acquire
         // visits: an edition another account's title acquired is already
         // in the library, so no host is sent to fetch it again. A title
         // whose audio is acquired but whose companion PDF is missing is left
@@ -412,179 +408,9 @@ pub(super) async fn acquire_plan(
     Ok(frame)
 }
 
-/// This node's destinations with the key scope of `title` on each: the
-/// folders a local acquire of the title would write under, named with that
-/// destination's own options from this node's holding of it,
-/// and, where that folder is shared with other titles or is the root, the
-/// title's own planned names there
-/// ([`bookclerk_acquire::planned_title_names`]). A title this node does not
-/// have gets an empty scope, so nothing of it is granted.
-async fn title_destinations(
-    library: &LibraryStore,
-    host: &HostContext,
-    title: Option<&AcquireTitle>,
-    destinations: &[super::uploads::OwnerDestination],
-) -> Vec<UploadDestination> {
-    let cfg = host.state.config.read().await.clone();
-    let mut out = Vec::with_capacity(destinations.len());
-    for destination in destinations {
-        let (title_folders, title_names) = match title {
-            Some(title) => {
-                let mut request = crate::library_link::host_jobs::acquire_request(
-                    &cfg,
-                    title.into(),
-                    &destination.options,
-                );
-                // The scope is in the keys this destination stores, which
-                // is what the grant rewrites the host's keys to.
-                request.destination_keys =
-                    bookclerk_acquire::DestinationKeys::of(destination.backend.as_ref());
-                let planned = bookclerk_acquire::planned_title_names(library, &request).await;
-                let names = (!planned.own_folder).then_some(TitleNames {
-                    audio_stems: planned.audio_stems,
-                    part_patterns: planned.part_patterns,
-                });
-                (planned.folders, names)
-            }
-            None => (Vec::new(), None),
-        };
-        out.push(UploadDestination {
-            id: destination.id.clone(),
-            title_folders,
-            title_names,
-            config_revision: destination.config_revision,
-        });
-    }
-    out
-}
-
-/// The upload manifest in the keys this node's destinations store: each
-/// copy's host key translated by the destination it names, and the primary
-/// and PDF keys by the primary destination (the first). A copy naming a
-/// destination this node lacks keeps its key, and the grant refuses it.
-///
-/// # Returns
-///
-/// The files, the primary key and the PDF key, translated.
-async fn translate_manifest(
-    request: &UploadGrantRequest<'_>,
-    destinations: &[super::uploads::OwnerDestination],
-) -> (Vec<UploadFile>, String, Option<String>) {
-    let keys_of = |id: &str| {
-        destinations
-            .iter()
-            .find(|destination| destination.id == id)
-            .map(|destination| bookclerk_acquire::DestinationKeys::of(destination.backend.as_ref()))
-    };
-    let mut files = request.files.to_vec();
-    for file in &mut files {
-        for copy in &mut file.copies {
-            if let Some(keys) = keys_of(&copy.destination) {
-                copy.key = keys.translate(std::mem::take(&mut copy.key)).await;
-            }
-        }
-    }
-    let primary = destinations
-        .first()
-        .map(|destination| bookclerk_acquire::DestinationKeys::of(destination.backend.as_ref()))
-        .unwrap_or_default();
-    let primary_key = primary.translate(request.primary_key.to_string()).await;
-    let pdf_key = match request.pdf_key {
-        Some(key) => Some(primary.translate(key.to_string()).await),
-        None => None,
-    };
-    (files, primary_key, pdf_key)
-}
-
-/// `upload.grant`: opens an upload of one title and seals its token to the
-/// host.
-pub(super) async fn upload_grant(
-    library: &LibraryStore,
-    host: &HostContext,
-    id: String,
-    job_id: String,
-    fence: i64,
-    request: UploadGrantRequest<'_>,
-) -> bookclerk_library::Result<Frame> {
-    if request.files.len() > MAX_UPLOAD_FILES {
-        return Ok(error(id, "refused", "invalid_manifest"));
-    }
-    // The manifest must cover exactly the title's target set here now (the
-    // upload endpoint re-checks that every one is still deployed for every
-    // file), each only under the title's own keys there, computed here from
-    // this node's row.
-    // The host sends host keys; each destination here stores the key it
-    // translates them to, so the manifest is checked, claimed and recorded
-    // in those keys.
-    let mut translated_files = None;
-    let mut translated_primary = None;
-    let mut translated_pdf = None;
-    let scoped = if request.holding_id.is_empty() {
-        Vec::new()
-    } else {
-        // An offered copy of this title is being taken here: the upload
-        // waits for it rather than write the same destinations alongside.
-        if super::offers::offer_taking(request.holding_id) {
-            return Ok(error(id, "unavailable", "copy_offer_taking"));
-        }
-        let title = library.acquire_title_of_holding(request.holding_id).await?;
-        // Only a title `acquire.plan` would hand out now: one whose audio
-        // is already acquired on its edition, or that the plan leaves out
-        // otherwise, is never uploaded again, whatever the host asks.
-        if let Some(title) = &title {
-            let download_episodes = host.state.config.read().await.library.download_episodes;
-            if !crate::jobs::acquire_job_includes_title(title, false, download_episodes) {
-                if live_remote_job(library, &host.node_id, &job_id, fence)
-                    .await?
-                    .is_none()
-                {
-                    return Ok(lost(id, job_id, fence));
-                }
-                return Ok(error(id, "refused", "title_not_planned"));
-            }
-        }
-        let destinations = match super::uploads::owner_destinations(&host.state).await {
-            Ok(destinations) if !destinations.is_empty() => destinations,
-            _ => return Ok(error(id, "unavailable", "no_destination")),
-        };
-        // Only the destinations whose filter takes the title now: the plan
-        // chose the same set, so a host that names another one (or a filter
-        // edited since the plan) is refused as `destinations_changed`. A
-        // title this node does not have keeps every destination, each with
-        // an empty scope, so nothing of it is granted.
-        let destinations = match &title {
-            Some(title) => super::uploads::title_target_set(library, destinations, title).await?,
-            None => destinations,
-        };
-        let (files, primary, pdf) = translate_manifest(&request, &destinations).await;
-        translated_files = Some(files);
-        translated_primary = Some(primary);
-        translated_pdf = pdf;
-        title_destinations(library, host, title.as_ref(), &destinations).await
-    };
-    let request = UploadGrantRequest {
-        destinations: &scoped,
-        files: translated_files.as_deref().unwrap_or(request.files),
-        primary_key: translated_primary.as_deref().unwrap_or(request.primary_key),
-        pdf_key: translated_pdf.as_deref().or(request.pdf_key),
-        ..request
-    };
-    let granted = grant_upload(
-        library,
-        &host.node_id,
-        &job_id,
-        fence,
-        &host.shared_node_id,
-        &request,
-    )
-    .await?;
-    Ok(granted_frame(library, host, id, job_id, fence, granted, "upload").await)
-}
-
-/// The answer to an `upload.grant` or `copy.offer`: the granted upload with
-/// its token sealed to the host's box key, `lost`, or `refused`. A grant
-/// that supersedes earlier uploads of the title first deletes what they
-/// received here. `what` names the request in the log.
+/// The answer to a `copy.offer`: the granted upload with its token sealed
+/// to the host's box key, `lost`, or `refused`. A grant that supersedes
+/// earlier uploads of the title first deletes what they received here. `what` names the request in the log.
 async fn granted_frame(
     library: &LibraryStore,
     host: &HostContext,

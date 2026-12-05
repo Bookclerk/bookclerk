@@ -32,10 +32,50 @@ pub trait AdapterUnitHandles: Send + Sync {
     /// Returns when the adapter cannot provide one (`unsupported` without
     /// `atomicUnitRestore`) or the call fails.
     async fn open_staged_unit(&self) -> Result<UnitHandle>;
+
+    /// Whether [`AdapterUnitHandles::rebind`] can point the live binding at a
+    /// new unit. A staged unit that does not replace the live one in place is
+    /// refused before anything is written when this is false.
+    fn can_rebind(&self) -> bool {
+        false
+    }
+
+    /// Points the live binding at `unit_ref`, the new unit a staged commit
+    /// created, then drops the unit it replaced. Afterwards either the
+    /// binding names the new unit or it still names the old one, which is
+    /// then untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the binding cannot be repointed; the old unit is then
+    /// still live and the new one is dropped when possible.
+    async fn rebind(&self, unit_ref: &str) -> Result<()> {
+        Err(crate::error::LibraryError::Schema(format!(
+            "this host cannot rebind a database unit (new unit `{unit_ref}` was left behind)"
+        )))
+    }
 }
 
 /// Shared handle stored on backup and restore options.
 pub type SharedAdapterUnitHandles = Arc<dyn AdapterUnitHandles>;
+
+/// Repoints one logical database at a new adapter unit after a staged
+/// restore committed into it (`replacesInPlace = false`), for example a new
+/// D1 database. The host implements it: config for the library unit, the
+/// plugin database registry for a binding.
+#[async_trait::async_trait]
+pub trait UnitRebind: Send + Sync {
+    /// Points the binding at `unit_ref` and drops the unit it replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the binding cannot be repointed; the old unit is then
+    /// still live.
+    async fn rebind(&self, unit_ref: &str) -> Result<()>;
+}
+
+/// Shared rebind stored on unit handles.
+pub type SharedUnitRebind = Arc<dyn UnitRebind>;
 
 /// Commits or releases one open handle.
 #[async_trait::async_trait]

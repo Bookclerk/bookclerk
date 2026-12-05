@@ -1,5 +1,5 @@
 nodejs 26
 uv 0.13.10
 cargo-nextest 0.9.152
-rust 1.100.0
+rust 1.100.1
 playwright 1.65.1

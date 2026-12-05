@@ -769,40 +769,23 @@ impl Shared {
         }
     }
 
-    /// `upload.grant`: opens an upload and its sealed token.
-    pub(crate) async fn upload_grant(
+    /// `complete`: asks the owner to complete job `job_id` under `fence`,
+    /// recording `detail` (redacted and bounded) as its progress.
+    pub(crate) async fn complete_job(
         &self,
         job_id: &str,
         fence: i64,
-        holding_id: &str,
-        primary_key: &str,
-        pdf_key: Option<&str>,
-        files: Vec<UploadFile>,
-    ) -> Result<HostUpload, OwnerCallError> {
-        let body = Body::UploadGrant {
+        detail: &str,
+    ) -> Result<(), OwnerCallError> {
+        let body = Body::Complete {
             job_id: job_id.to_string(),
             fence,
-            holding_id: holding_id.to_string(),
-            primary_key: primary_key.to_string(),
-            pdf_key: pdf_key.map(str::to_string),
-            files,
+            detail: Some(bounded(bookclerk_config::redact_str(detail))),
         };
-        let Body::UploadGranted {
-            upload_id,
-            sealed_token,
-            ..
-        } = self.job_call(job_id, fence, body).await?
-        else {
-            return Err(OwnerCallError::Unavailable);
-        };
-        open_granted_upload(
-            &self.box_secret,
-            &self.node_id,
-            job_id,
-            fence,
-            upload_id,
-            &sealed_token,
-        )
+        match self.job_call(job_id, fence, body).await? {
+            Body::Accepted {} => Ok(()),
+            _ => Err(OwnerCallError::Unavailable),
+        }
     }
 
     /// `copy.offer`: offers one title's copy, which the owner takes through
@@ -851,11 +834,8 @@ impl Shared {
             return Err(OwnerCallError::Lost);
         }
         let authorization = Self::upload_authorization(upload)?;
-        let body = serde_json::to_vec(&UploadCommitRequest {
-            finish: false,
-            detail: None,
-        })
-        .map_err(|_| OwnerCallError::Unavailable)?;
+        let body = serde_json::to_vec(&UploadCommitRequest::default())
+            .map_err(|_| OwnerCallError::Unavailable)?;
         let path = format!("{UPLOADS_PATH}{}/commit", upload.upload_id);
         let (status, answer) = self
             .endpoint
@@ -924,34 +904,6 @@ impl Shared {
             })?;
         self.upload_answer(job_id, fence, status, &answer)
             .map(|_| ())
-    }
-
-    /// Commits `upload`; with `finish`, the job completes with it. Answers
-    /// whether the job is finished.
-    pub(crate) async fn commit_upload(
-        &self,
-        job_id: &str,
-        fence: i64,
-        upload: &HostUpload,
-        finish: Option<&str>,
-    ) -> Result<bool, OwnerCallError> {
-        if !self.holds(job_id, fence) {
-            return Err(OwnerCallError::Lost);
-        }
-        let authorization = Self::upload_authorization(upload)?;
-        let body = serde_json::to_vec(&UploadCommitRequest {
-            finish: finish.is_some(),
-            detail: finish.map(str::to_string),
-        })
-        .map_err(|_| OwnerCallError::Unavailable)?;
-        let path = format!("{UPLOADS_PATH}{}/commit", upload.upload_id);
-        let (status, answer) = self
-            .endpoint
-            .post_json_authorized(&path, &authorization, &body)
-            .await
-            .map_err(|_| OwnerCallError::Unavailable)?;
-        self.upload_answer(job_id, fence, status, &answer)
-            .map(|answer| answer.job_completed)
     }
 }
 

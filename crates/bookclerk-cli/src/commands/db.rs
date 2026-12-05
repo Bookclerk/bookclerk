@@ -325,6 +325,10 @@ async fn run_restore(config: &Config, format: OutputFormat, from: String) -> any
     let (repo_root, id, is_archive, _unpack) = resolve_for_use(&files_dir, &from)?;
 
     let (db, caps, ext) = open_unmigrated_with_guest(config).await?;
+    // The verified adapter decides, not the `[database].plugin` spelling: a
+    // canonical PluginKey selector names D1 as well as the bare `d1` token.
+    let d1 = is_d1(&ext);
+    refuse_pinned_d1_database(d1, std::env::var_os(D1_DATABASE_ID_ENV).is_some())?;
     if !caps.supports_atomic_unit_restore() {
         anyhow::bail!(
             "database adapter does not advertise atomicUnitRestore; restore is unsupported"
@@ -333,26 +337,64 @@ async fn run_restore(config: &Config, format: OutputFormat, from: String) -> any
     ensure_restore_target_is_replaceable(&db)
         .await
         .map_err(|err| anyhow::anyhow!("{err}"))?;
+    // Where each plugin binding lives now: the library restore below puts
+    // back the captured registry, which names the units at capture time.
+    let live_bindings = bookclerk_plugin_host::capture_live_binding_units(ext.as_ref(), &db)
+        .await
+        .map_err(|err| anyhow::anyhow!("{err}"))?;
+    let rebind = std::sync::Arc::new(LibraryRebind::new(config, d1));
+    // Only D1 restores into a new unit this host can repoint; without a
+    // rebind, any other adapter that tries is refused before it writes.
+    let handles = if d1 {
+        ext.library_unit_handles_with_rebind(caps.clone(), rebind.clone())
+    } else {
+        ext.library_unit_handles(caps.clone())
+    };
     let opts = CanonicalRestoreOpts {
         adapter: Some(ext.library_backup_ops()),
-        handles: Some(ext.library_unit_handles(caps.clone())),
+        handles: Some(handles),
         ..CanonicalRestoreOpts::from_caps(&caps)?
     };
-    let plan = if is_archive {
-        let repo = BackupRepository::open_root(&repo_root)?;
-        let plan = restore_backup_in_repo(&db, &repo, &id, &opts).await?;
-        if !plan.plugin_units.is_empty() {
-            restore_plugins(config, &db, &repo, &plan.plugin_units).await?;
-        }
-        plan
+    let repo = if is_archive {
+        BackupRepository::open_root(&repo_root)?
     } else {
-        let plan = restore_backup(&db, &repo_root, &id, &opts).await?;
-        if !plan.plugin_units.is_empty() {
-            let repo = BackupRepository::open(&repo_root)?;
-            restore_plugins(config, &db, &repo, &plan.plugin_units).await?;
-        }
-        plan
+        BackupRepository::open(&repo_root)?
     };
+    let plan = if is_archive {
+        restore_backup_in_repo(&db, &repo, &id, &opts).await?
+    } else {
+        restore_backup(&db, &repo_root, &id, &opts).await?
+    };
+    let rebound = rebind.rebound();
+    if !plan.plugin_units.is_empty() {
+        match &rebound {
+            // The library now lives in a new unit: plugin units are recorded in
+            // its registry, so reconnect to it first.
+            Some((config, previous)) => {
+                let cutover = |err: anyhow::Error| {
+                    anyhow::anyhow!(
+                        "the library was restored into D1 database {} and config.toml now \
+                         names it (the previous database {previous} was kept), but restoring \
+                         plugin databases failed: {err}",
+                        config.database.d1.database_id
+                    )
+                };
+                let (db, _, _) = open_unmigrated_with_guest(config).await.map_err(cutover)?;
+                restore_plugins(config, &db, &repo, &plan.plugin_units, &live_bindings)
+                    .await
+                    .map_err(cutover)?;
+            }
+            None => {
+                restore_plugins(config, &db, &repo, &plan.plugin_units, &live_bindings).await?;
+            }
+        }
+    }
+    let rebound_json = rebound.as_ref().map(|(config, previous)| {
+        json!({
+            "database_id": config.database.d1.database_id,
+            "previous_database_id": previous,
+        })
+    });
     let payload = json!({
         "schema_state": plan.manifest.schema_state,
         "sql_contract_version": plan.manifest.sql_contract_version,
@@ -360,24 +402,217 @@ async fn run_restore(config: &Config, format: OutputFormat, from: String) -> any
         "from": from,
         "recovery_point": id,
         "partial_bundle_atomicity": "per-unit; not transactional across databases",
+        "rebound_library": rebound_json,
     });
     emit(format, &payload, || {
         println!("restored {} from {from}", plan.manifest.schema_state);
+        if let Some((config, previous)) = &rebound {
+            println!(
+                "the library now lives in D1 database {}; config.toml was updated. The \
+                 previous database {previous} was kept: delete it once you no longer need it.",
+                config.database.d1.database_id
+            );
+        }
     })
 }
 
-/// Restore plugin units onto the active adapter; reports how many succeeded.
+/// Environment variable that overrides `[database.d1].database_id` on every
+/// load, so a restore cannot repoint the library through `config.toml`.
+const D1_DATABASE_ID_ENV: &str = "BOOKCLERK_D1_DATABASE_ID";
+
+/// Environment variable that overrides `[database].plugin` on every load.
+const DATABASE_PLUGIN_ENV: &str = "BOOKCLERK_DATABASE_PLUGIN";
+
+/// Environment variable that overrides `[database.d1].account_id`; any set
+/// UTF-8 value, blank included, replaces the file's (see
+/// `apply_env_overrides`).
+const D1_ACCOUNT_ID_ENV: &str = "BOOKCLERK_D1_ACCOUNT_ID";
+
+/// Whether the library's resolved database adapter is the verified
+/// first-party D1 guest.
+///
+/// # Arguments
+///
+/// * `ext` - the active database adapter the library opened through.
+fn is_d1(ext: &bookclerk_plugin_host::ExternalDatabase) -> bool {
+    ext.first_party_kind() == Some(bookclerk_config::DatabasePluginKind::D1)
+}
+
+/// Refuses a D1 restore while [`D1_DATABASE_ID_ENV`] pins the database.
+///
+/// A D1 restore lands in a new database and records its id in
+/// `config.toml`; the variable would win on the next load and point the
+/// library back at the old database.
+///
+/// # Arguments
+///
+/// * `d1` - whether the library's resolved adapter is D1 (see [`is_d1`]).
+/// * `pinned` - whether [`D1_DATABASE_ID_ENV`] is set in the environment.
+///
+/// # Errors
+///
+/// When the library uses D1 and the variable is set.
+fn refuse_pinned_d1_database(d1: bool, pinned: bool) -> anyhow::Result<()> {
+    if d1 && pinned {
+        anyhow::bail!(
+            "{D1_DATABASE_ID_ENV} is set: a D1 restore writes into a new database and records \
+             its id in config.toml, which this variable would override. Unset it (keep \
+             [database.d1].database_id in config.toml) and run the restore again"
+        );
+    }
+    Ok(())
+}
+
+/// Repoints the library at the new unit a staged restore committed into.
+///
+/// Only D1 restores into a new unit: the new database id is written to
+/// `[database.d1].database_id` in `config.toml` the moment the adapter
+/// commits, so the library never names a half-restored database. The
+/// previous database is kept for the operator to delete.
+struct LibraryRebind {
+    /// Configuration the restore started from.
+    config: Config,
+    /// Whether the resolved adapter is D1, the only one this host repoints.
+    d1: bool,
+    /// The `[database].plugin` selector the restore opened its adapter
+    /// with, when it came from `config.toml`; a different value in the file
+    /// at rebind time means the file no longer selects that adapter. `None`
+    /// when [`DATABASE_PLUGIN_ENV`] chose the adapter, since the file does
+    /// not decide it then.
+    file_plugin: Option<String>,
+    /// The `[database.d1].account_id` the restore wrote the new database
+    /// into, when it came from `config.toml`; a different value in the file
+    /// at rebind time means the new database id would be paired with
+    /// another account. `None` when [`D1_ACCOUNT_ID_ENV`] chose the account.
+    file_account: Option<String>,
+    /// The configuration written after a rebind, and the database id it
+    /// replaced.
+    rebound: std::sync::Mutex<Option<(Config, String)>>,
+}
+
+impl LibraryRebind {
+    /// A rebind for the library configured by `config`, whose resolved
+    /// adapter is D1 when `d1` is set.
+    fn new(config: &Config, d1: bool) -> Self {
+        // The baseline is the selector the adapter was opened with, not a
+        // fresh read: the file may already have changed since it was loaded.
+        // As in `apply_env_overrides`, only a non-blank value overrides.
+        let overridden =
+            std::env::var(DATABASE_PLUGIN_ENV).is_ok_and(|value| !value.trim().is_empty());
+        let file_plugin = (!overridden).then(|| config.database.plugin.clone());
+        let file_account = file_account(config, std::env::var(D1_ACCOUNT_ID_ENV));
+        Self {
+            config: config.clone(),
+            d1,
+            file_plugin,
+            file_account,
+            rebound: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// The configuration after a rebind and the replaced database id, if a
+    /// commit landed in a new unit.
+    fn rebound(&self) -> Option<(Config, String)> {
+        self.rebound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// The `[database.d1].account_id` a rebind holds the file to, or `None`
+/// when [`D1_ACCOUNT_ID_ENV`] overrides it.
+///
+/// As in `apply_env_overrides`, only a value that reads as UTF-8 overrides
+/// the file; a non-UTF-8 value is ignored there, so the file still decides.
+///
+/// # Arguments
+///
+/// * `config` - the configuration the restore started from.
+/// * `env` - [`D1_ACCOUNT_ID_ENV`] as `std::env::var` read it.
+fn file_account(config: &Config, env: Result<String, std::env::VarError>) -> Option<String> {
+    env.is_err().then(|| config.database.d1.account_id.clone())
+}
+
+#[async_trait::async_trait]
+impl bookclerk_library::UnitRebind for LibraryRebind {
+    async fn rebind(&self, unit_ref: &str) -> bookclerk_library::Result<()> {
+        let refuse = |why: String| bookclerk_library::LibraryError::Schema(why);
+        if !self.d1 {
+            return Err(refuse(format!(
+                "database plugin `{}` restored the library into a new unit `{unit_ref}`, \
+                 which this host can repoint only for D1",
+                self.config.database.plugin
+            )));
+        }
+        if std::env::var_os(D1_DATABASE_ID_ENV).is_some() {
+            return Err(refuse(format!(
+                "the library was restored into D1 database {unit_ref}, but \
+                 {D1_DATABASE_ID_ENV} overrides config.toml; set it to \"{unit_ref}\""
+            )));
+        }
+        let mut config = self.config.clone();
+        let previous = std::mem::replace(&mut config.database.d1.database_id, unit_ref.into());
+        let file = config.paths().config_file.clone();
+        let unwritten = |err: String| {
+            refuse(format!(
+                "the library was restored into D1 database {unit_ref}, but {} could not be \
+                 updated ({err}); set [database.d1].database_id = \"{unit_ref}\" by hand",
+                file.display()
+            ))
+        };
+        // Change only the database id in the file as it is now: it may have
+        // been edited while the restore ran, and the loaded configuration
+        // carries environment overrides that do not belong in it.
+        let mut on_disk = if file.exists() {
+            Config::from_toml_file(&file).map_err(|err| unwritten(err.to_string()))?
+        } else {
+            config.clone()
+        };
+        if let Some(started) = &self.file_plugin {
+            if on_disk.database.plugin != *started {
+                return Err(unwritten(format!(
+                    "its [database].plugin changed from `{started}` to `{}` while the \
+                     restore ran",
+                    on_disk.database.plugin
+                )));
+            }
+        }
+        if let Some(started) = &self.file_account {
+            if on_disk.database.d1.account_id != *started {
+                return Err(unwritten(format!(
+                    "its [database.d1].account_id changed from `{started}` to `{}` while \
+                     the restore ran",
+                    on_disk.database.d1.account_id
+                )));
+            }
+        }
+        on_disk.database.d1.database_id = unit_ref.into();
+        on_disk
+            .write_toml_file(&file)
+            .map_err(|err| unwritten(err.to_string()))?;
+        *self
+            .rebound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((config, previous));
+        Ok(())
+    }
+}
+
+/// Restore plugin units onto the active adapter, replacing each binding in
+/// the unit `live` named before the library restore.
 async fn restore_plugins(
     config: &Config,
     db: &DatabaseConnection,
     repo: &BackupRepository,
     units: &[bookclerk_library::BackupUnit],
+    live: &bookclerk_plugin_host::LiveBindingUnits,
 ) -> anyhow::Result<()> {
     let registry = bookclerk_plugin_host::load_external_database(config).await?;
     let ext = registry.active().ok_or_else(|| {
         anyhow::anyhow!("no active database plugin — stage and enable [database].plugin")
     })?;
-    bookclerk_plugin_host::restore_plugin_backup_units(ext.as_ref(), config, db, repo, units)
+    bookclerk_plugin_host::restore_plugin_backup_units(ext.as_ref(), config, db, repo, units, live)
         .await
         .map_err(|err| anyhow::anyhow!("{err}"))
 }
@@ -491,5 +726,125 @@ mod tests {
         assert_eq!(unreleased.display(), "unreleased@base0+abc");
         assert_ne!(unreleased.display(), "0");
         assert_eq!(SchemaState::Uninitialized.display(), "uninitialized");
+    }
+
+    /// A D1 library configuration in a temp files directory.
+    fn d1_library(dir: &std::path::Path) -> Config {
+        std::fs::write(
+            dir.join("config.toml"),
+            "[database]\nplugin = \"d1\"\n\n[database.d1]\n\
+             account_id = \"0123456789abcdef0123456789abcdef\"\n\
+             database_id = \"old-db\"\n",
+        )
+        .unwrap();
+        Config::load(Some(dir.to_path_buf()), None).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_d1_rebind_records_the_new_database_in_config_toml() {
+        use bookclerk_library::UnitRebind as _;
+        let dir = tempfile::tempdir().unwrap();
+        let config = d1_library(dir.path());
+        let rebind = LibraryRebind::new(&config, true);
+        assert!(rebind.rebound().is_none());
+        if std::env::var_os(D1_DATABASE_ID_ENV).is_some() {
+            // The pin refuses by design; covered by the refusal test.
+            return;
+        }
+        rebind.rebind("new-db").await.unwrap();
+        let written = Config::from_toml_file(&dir.path().join("config.toml")).unwrap();
+        assert_eq!(written.database.d1.database_id, "new-db");
+        let (after, previous) = rebind.rebound().unwrap();
+        assert_eq!(previous, "old-db");
+        assert_eq!(after.database.d1.database_id, "new-db");
+    }
+
+    #[tokio::test]
+    async fn a_rebind_refuses_a_non_d1_adapter() {
+        use bookclerk_library::UnitRebind as _;
+        let dir = tempfile::tempdir().unwrap();
+        let config = d1_library(dir.path());
+        let err = LibraryRebind::new(&config, false)
+            .rebind("new-db")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("only for D1"), "{err}");
+        let kept = Config::from_toml_file(&dir.path().join("config.toml")).unwrap();
+        assert_eq!(kept.database.d1.database_id, "old-db");
+    }
+
+    #[tokio::test]
+    async fn a_rebind_refuses_when_config_toml_changed_its_adapter() {
+        use bookclerk_library::UnitRebind as _;
+        if std::env::var_os(D1_DATABASE_ID_ENV).is_some()
+            || std::env::var(DATABASE_PLUGIN_ENV).is_ok_and(|v| !v.trim().is_empty())
+        {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let config = d1_library(dir.path());
+        let rebind = LibraryRebind::new(&config, true);
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[database]\nplugin = \"sqlite\"\n",
+        )
+        .unwrap();
+        let err = rebind.rebind("new-db").await.unwrap_err();
+        assert!(err.to_string().contains("changed from `d1`"), "{err}");
+        assert!(err.to_string().contains("new-db"), "{err}");
+        assert!(rebind.rebound().is_none());
+    }
+
+    #[test]
+    fn only_a_readable_account_override_frees_the_file_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = d1_library(dir.path());
+        config.database.d1.account_id = "from-file".into();
+        let unset = file_account(&config, Err(std::env::VarError::NotPresent));
+        assert_eq!(unset.as_deref(), Some("from-file"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt as _;
+            let garbled = std::ffi::OsString::from_vec(vec![0xff, 0xfe]);
+            let ignored = file_account(&config, Err(std::env::VarError::NotUnicode(garbled)));
+            assert_eq!(ignored.as_deref(), Some("from-file"));
+        }
+        assert_eq!(file_account(&config, Ok("acct".into())), None);
+        assert_eq!(file_account(&config, Ok(String::new())), None);
+    }
+
+    #[tokio::test]
+    async fn a_rebind_refuses_when_config_toml_changed_its_d1_account() {
+        use bookclerk_library::UnitRebind as _;
+        if std::env::var_os(D1_DATABASE_ID_ENV).is_some()
+            || std::env::var(D1_ACCOUNT_ID_ENV).is_ok()
+            || std::env::var(DATABASE_PLUGIN_ENV).is_ok_and(|v| !v.trim().is_empty())
+        {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let config = d1_library(dir.path());
+        let rebind = LibraryRebind::new(&config, true);
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[database]\nplugin = \"d1\"\n\n[database.d1]\n\
+             account_id = \"fedcba9876543210fedcba9876543210\"\n\
+             database_id = \"old-db\"\n",
+        )
+        .unwrap();
+        let err = rebind.rebind("new-db").await.unwrap_err();
+        assert!(err.to_string().contains("account_id changed"), "{err}");
+        let kept = Config::from_toml_file(&dir.path().join("config.toml")).unwrap();
+        assert_eq!(kept.database.d1.database_id, "old-db");
+        assert!(err.to_string().contains("new-db"), "{err}");
+        assert!(rebind.rebound().is_none());
+    }
+
+    #[test]
+    fn a_pinned_d1_database_id_refuses_restore() {
+        let err = refuse_pinned_d1_database(true, true).unwrap_err();
+        assert!(err.to_string().contains(D1_DATABASE_ID_ENV), "{err}");
+        refuse_pinned_d1_database(true, false).unwrap();
+        refuse_pinned_d1_database(false, true).unwrap();
     }
 }

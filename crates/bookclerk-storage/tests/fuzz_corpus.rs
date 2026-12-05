@@ -45,7 +45,7 @@ fn cloudflare_seed_reads(name: &str) -> bool {
         .join(name);
     let data = std::fs::read(&path).expect("read seed");
     let (&selector, rest) = data.split_first().expect("non-empty seed");
-    match selector % 10 {
+    match selector % 12 {
         0 => api::parse_envelope(rest).is_ok(),
         1 => api::parse_accounts(rest).is_ok(),
         2 => api::parse_bucket_created(rest).is_ok(),
@@ -55,6 +55,8 @@ fn cloudflare_seed_reads(name: &str) -> bool {
         7 => api::parse_d1_created(rest).is_ok(),
         8 => api::check_d1_database_name(std::str::from_utf8(rest).expect("utf-8")).is_ok(),
         9 => api::find_permission_group(rest, api::D1_WRITE).is_ok_and(|g| g.is_some()),
+        10 => api::parse_d1_export(rest).is_ok(),
+        11 => api::parse_d1_jurisdiction(rest).is_ok(),
         _ => api::check_bucket_name(std::str::from_utf8(rest).expect("utf-8")).is_ok(),
     }
 }
@@ -74,6 +76,11 @@ fn cloudflare_api_seeds_mean_what_they_say() {
         "d1_created",
         "d1_name_ok",
         "d1_group_found",
+        "d1_export_complete",
+        "d1_export_active",
+        "d1_export_error",
+        "d1_info_eu",
+        "d1_info_none",
     ] {
         assert!(cloudflare_seed_reads(name), "{name} reads");
     }
@@ -96,6 +103,10 @@ fn cloudflare_api_seeds_mean_what_they_say() {
         "d1_create_limit",
         "d1_name_upper",
         "d1_name_underscore_start",
+        "d1_export_foreign_host",
+        "d1_export_userinfo",
+        "d1_export_no_bookmark",
+        "d1_info_bad_jurisdiction",
     ] {
         assert!(!cloudflare_seed_reads(name), "{name} is refused");
     }

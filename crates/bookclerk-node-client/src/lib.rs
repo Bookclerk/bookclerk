@@ -34,10 +34,11 @@
 //!
 //! - a scan's rows returned in fenced batches
 //!   ([`HostJobCtx::send_scan_results`]); an acquire's titles asked for
-//!   ([`HostJobCtx::acquire_plan`]) and its files streamed to the owner
-//!   under a sealed upload token ([`HostJobCtx::grant_upload`],
-//!   [`HostJobCtx::upload_file`], [`HostJobCtx::commit_upload`]); the job
-//!   completes with its closing upload's commit.
+//!   ([`HostJobCtx::acquire_plan`]) and each title's copy offered to the
+//!   owner and streamed under a sealed upload token
+//!   ([`HostJobCtx::offer_copy`], [`HostJobCtx::upload_file`],
+//!   [`HostJobCtx::commit_offer`]); the job completes once the owner
+//!   accepts its `complete` ([`HostJobCtx::complete`]).
 //!
 //! A branch may also take the copy the library already holds of an
 //! edition: [`HostClientHandle::copy_grant`] asks for it and
