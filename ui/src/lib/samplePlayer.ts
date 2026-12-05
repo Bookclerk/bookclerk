@@ -329,7 +329,7 @@ export class SamplePlayer {
     // Stopped by itself after a failure, not by the listener.
     if (this.failedWhilePlaying && this.wantPlay && this.state.target) {
       this.failedWhilePlaying = false;
-      this.set({ status: "error", error: SAMPLE_ERROR });
+      void this.settleFailure();
       return;
     }
     const status = this.state.status;
@@ -345,11 +345,11 @@ export class SamplePlayer {
     this.set({ status: "paused" });
   }
 
-  /** The element ran out of audio: after a failure, that is the error. */
+  /** The element ran out of audio: after a failure, the failure is settled now. */
   private onWaiting(): void {
     if (this.failedWhilePlaying && this.state.target) {
       this.failedWhilePlaying = false;
-      this.set({ status: "error", error: SAMPLE_ERROR });
+      void this.settleFailure();
     }
   }
 
@@ -362,12 +362,24 @@ export class SamplePlayer {
     const target = this.state.target;
     const failed = this.current;
     if (!target || !failed) return;
-    const generation = this.generation;
     if (this.state.status === "playing") {
-      // What arrived is still playing; say so when it runs out.
+      // What arrived is still playing; settle the failure when it runs out.
       this.failedWhilePlaying = true;
       return;
     }
+    await this.settleFailure();
+  }
+
+  /**
+   * Settles a failed load: a held edition's sample falls back once to a
+   * store's, which starts unless the listener paused meanwhile; anything
+   * else shows the error.
+   */
+  private async settleFailure(): Promise<void> {
+    const target = this.state.target;
+    const failed = this.current;
+    if (!target || !failed) return;
+    const generation = this.generation;
     if (failed.kind === "edition" && target.fallback && !this.fellBack) {
       this.fellBack = true;
       try {

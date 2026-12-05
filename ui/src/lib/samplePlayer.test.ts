@@ -164,6 +164,22 @@ describe("SamplePlayer", () => {
     expect(player.state).toMatchObject({ status: "error", error: SAMPLE_ERROR });
   });
 
+  it("falls back to the store's sample once a failed edition's audio runs out", async () => {
+    const { audio, player } = setup();
+    const fallback = vi.fn(async () => ({ url: "/api/samples/tok", kind: "store" as const }));
+    player.play({ ...target, fallback });
+    audio.fire("playing");
+    audio.fire("error");
+    await flush();
+    expect(fallback).not.toHaveBeenCalled();
+    expect(player.state.status).toBe("playing");
+    audio.fire("waiting");
+    await flush();
+    expect(fallback).toHaveBeenCalledTimes(1);
+    expect(audio.src).toBe("/api/samples/tok");
+    expect(player.state.status).toBe("loading");
+  });
+
   it("loads the fallback paused when the listener paused while it was asked for", async () => {
     const { audio, player } = setup();
     let answer: (value: { url: string; kind: "store" }) => void = () => {};
