@@ -351,7 +351,7 @@ export async function openFetchStream(id: string): Promise<ReadableStream<Uint8A
   }
   try {
     const value = await entry.open();
-    return bodyStream(value, entry.startOffset, entry.validator);
+    return recordingFailure(id, bodyStream(value, entry.startOffset, entry.validator));
   } catch (err) {
     // The storefront may still hold the body that failed to open, as well
     // as the rest of its reply; releasing one it already let go of is
@@ -361,6 +361,158 @@ export async function openFetchStream(id: string): Promise<ReadableStream<Uint8A
     await flushReleases();
     throw err;
   }
+}
+
+/**
+ * How long a body's mid-stream failure waits for the host to ask for it
+ * (`GET /fetch/stream/failure`), in milliseconds. The host asks as soon as
+ * its read fails.
+ */
+export const FETCH_STREAM_FAILURE_TTL_MS = 5 * 60 * 1000;
+
+/** A body's recorded mid-stream failure and when it is dropped. */
+interface RecordedFailure {
+  /** The failure, settled for an RPC hop. */
+  failure: SettledFailure;
+  /** When the record expires (epoch milliseconds). */
+  expires: number;
+}
+
+/**
+ * Failures of opened bodies that broke after sending bytes, by id. The
+ * bridge has already answered `200` by then, so the host reads the error
+ * here instead of from the body.
+ */
+const failures = new Map<string, RecordedFailure>();
+
+/**
+ * Records `err` as the mid-stream failure of body `id`, dropping expired
+ * records and, past {@link MAX_PENDING_FETCH_STREAMS}, the oldest.
+ *
+ * @param id - The body's id.
+ * @param err - What its stream failed with.
+ */
+function recordFailure(id: string, err: unknown): void {
+  const now = Date.now();
+  for (const [key, recorded] of failures) {
+    if (recorded.expires <= now) failures.delete(key);
+  }
+  failures.delete(id);
+  while (failures.size >= MAX_PENDING_FETCH_STREAMS) {
+    const oldest = failures.keys().next().value;
+    if (oldest === undefined) break;
+    failures.delete(oldest);
+  }
+  failures.set(id, { failure: settledFailure(err), expires: now + FETCH_STREAM_FAILURE_TTL_MS });
+}
+
+/**
+ * The stream of an opened body, recording the error it fails with after
+ * sending bytes so the host can ask for it by id.
+ *
+ * @param id - The body's id.
+ * @param source - The body.
+ * @returns The same bytes; a failure is recorded, then passed on.
+ */
+function recordingFailure(
+  id: string,
+  source: ReadableStream<Uint8Array>,
+): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  return new ReadableStream<Uint8Array>({
+    type: "bytes",
+    async pull(controller) {
+      let next: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        next = await reader.read();
+      } catch (err) {
+        recordFailure(id, err);
+        throw err;
+      }
+      if (next.done) {
+        controller.close();
+        (controller as ReadableByteStreamController).byobRequest?.respond(0);
+        return;
+      }
+      // A copy (a Node `Buffer` slice is a view): enqueuing hands its
+      // buffer to the stream.
+      if (next.value.length > 0) controller.enqueue(new Uint8Array(next.value));
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+}
+
+/**
+ * Takes the recorded mid-stream failure of body `id` (the bridge's
+ * `GET /fetch/stream/failure`); each record is answered once.
+ *
+ * @param id - The body's id.
+ * @returns The failure, or `null` when its body did not fail after
+ *   opening, or the record expired.
+ * @internal
+ */
+export function takeFetchStreamFailure(id: string): SettledFailure | null {
+  const recorded = failures.get(id);
+  failures.delete(id);
+  if (!recorded || recorded.expires <= Date.now()) return null;
+  return recorded.failure;
+}
+
+/**
+ * A body received from the storefront isolate whose mid-stream failure is
+ * read back from there: a stream error loses its code and details on the
+ * RPC hop, so when `source` fails, `lookup` asks the storefront for what
+ * its body failed with and the stream fails with that.
+ *
+ * @param source - The body as it crossed the hop.
+ * @param lookup - Asks the storefront for the body's recorded failure.
+ * @returns The same bytes, failing with the storefront's error when it
+ *   recorded one, else with the error as it arrived.
+ * @internal
+ */
+export function withRemoteFailure(
+  source: ReadableStream<Uint8Array>,
+  lookup: () => Promise<unknown>,
+): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  return new ReadableStream<Uint8Array>({
+    type: "bytes",
+    async pull(controller) {
+      let next: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        next = await reader.read();
+      } catch (err) {
+        let recorded: unknown = null;
+        try {
+          recorded = await lookup();
+        } catch {
+          recorded = null;
+        }
+        const failure = recorded as Partial<SettledFailure> | null;
+        if (failure && typeof failure === "object" && typeof failure.code === "string") {
+          throw PluginError.fromWire(
+            failure.code || "internal",
+            typeof failure.message === "string" ? failure.message : "",
+            typeof failure.details === "string" ? failure.details : "",
+          );
+        }
+        throw err;
+      }
+      if (next.done) {
+        controller.close();
+        (controller as ReadableByteStreamController).byobRequest?.respond(0);
+        return;
+      }
+      // A copy (a Node `Buffer` slice is a view): enqueuing hands its
+      // buffer to the stream.
+      if (next.value.length > 0) controller.enqueue(new Uint8Array(next.value));
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
 }
 
 /** A failure as it crosses a Workers RPC hop: code, message and details text. */
@@ -986,6 +1138,7 @@ export function releaseFetchStreams(ids: readonly string[]): void {
  * @internal
  */
 export function clearFetchStreams(): void {
+  failures.clear();
   pending.clear();
   replies.clear();
   unconfirmed.clear();

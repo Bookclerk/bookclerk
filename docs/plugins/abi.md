@@ -1642,8 +1642,14 @@ own error keeps its code and details on the host, so throw `rate_limited`
 from the body function when the store throttles the download and the host
 pauses the account, just as when `fetchTitle` itself fails that way. A Rust
 guest's body keeps its error mid-stream too. In a workerd isolate, a body
-that fails after it has sent bytes reaches the host as `unavailable`: what
-arrived is kept and the next attempt resumes there.
+that fails after it has sent bytes has already been answered `200`, so the
+SDK records its error by stream id and the host asks for it with
+`GET /fetch/stream/failure?id=` when its read fails: a TypeScript body that
+throws `rate_limited` mid-download pauses the account as well. What arrived
+is kept either way and the next attempt resumes there. A failure with no
+recorded error (a dropped connection, or a Python body, whose bytes,
+`Response` or `ReadableStream` carry no typed error) reaches the host as
+`unavailable`.
 
 Each SDK builds the body for you:
 
