@@ -263,7 +263,7 @@ impl Drop for OpenFile<'_> {
                 // Best effort: a Close that never lands only costs the
                 // worker one idle reader until it restarts.
                 if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    handle.spawn(async move {
+                    bookclerk_config::task::spawn_on(&handle, async move {
                         let _ = send(&running, frame).await;
                     });
                 }
@@ -356,7 +356,7 @@ fn request(request: &Request) -> Result<Vec<u8>> {
 /// mid-write never leaves half a frame in the pipe.
 async fn send(running: &Arc<Running>, frame: Vec<u8>) -> Result<()> {
     let writer = Arc::clone(running);
-    let write = tokio::spawn(async move {
+    let write = bookclerk_config::task::spawn(async move {
         let mut stdin = writer.stdin.lock().await;
         stdin.write_all(&frame).await?;
         stdin.flush().await
@@ -463,11 +463,10 @@ fn spawn(launch: &WorkerLaunch, confinement: Confinement) -> Result<Running> {
         .map_err(|err| worker_error(format!("could not read tag worker output: {err}")))?;
     // The guard is built here, not inside the task, so a task dropped before
     // its first poll still marks the worker dead.
-    tokio::spawn(read_replies(
-        stdout,
-        Arc::clone(&routes),
-        ClearOnDrop(Arc::clone(&alive)),
-    ));
+    bookclerk_config::task::spawn_service(
+        "media.tag_worker",
+        read_replies(stdout, Arc::clone(&routes), ClearOnDrop(Arc::clone(&alive))),
+    );
     Ok(Running {
         stdin: tokio::sync::Mutex::new(stdin),
         routes,

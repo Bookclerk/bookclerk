@@ -254,15 +254,17 @@ async fn catalog(
     let discovered = if config.paths.is_none() {
         Vec::new()
     } else {
-        tokio::task::spawn_blocking(move || bookclerk_plugin_host::discover_plugins(&config))
-            .await
-            .ok()
-            .and_then(|found| {
-                found
-                    .map_err(|err| tracing::warn!(error = %err, "plugin discovery failed"))
-                    .ok()
-            })
-            .unwrap_or_default()
+        bookclerk_config::task::spawn_blocking(move || {
+            bookclerk_plugin_host::discover_plugins(&config)
+        })
+        .await
+        .ok()
+        .and_then(|found| {
+            found
+                .map_err(|err| tracing::warn!(error = %err, "plugin discovery failed"))
+                .ok()
+        })
+        .unwrap_or_default()
     };
     let instances = bookclerk_library::control_plane::list_all_plugin_instances(library)
         .await

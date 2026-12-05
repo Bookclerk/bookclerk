@@ -12,6 +12,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use bookclerk_integrations::ExternalUser;
 use tokio::sync::Notify;
@@ -131,7 +132,7 @@ pub(crate) fn spawn<F, Fut, A, AckFut>(
 {
     let current = generations.watch(generations.next());
     let wake = generations.new_wake();
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("plugin.user_poll", async move {
         loop {
             tokio::select! {
                 () = tokio::time::sleep(interval) => {}
@@ -140,7 +141,10 @@ pub(crate) fn spawn<F, Fut, A, AckFut>(
             if !current() {
                 break;
             }
-            let Some(result) = poll().await else {
+            let Some(result) = poll()
+                .instrument(bookclerk_config::task::pass_span("plugin.user_poll"))
+                .await
+            else {
                 break;
             };
             // A start or stop during the poll owns the schedule now; the

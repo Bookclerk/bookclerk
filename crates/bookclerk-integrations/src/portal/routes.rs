@@ -741,7 +741,7 @@ async fn start_source_oauth_session(
     let plugin_key = source.plugin_key().to_string();
     let (url_tx, mut url_rx) = mpsc::channel::<String>(1);
 
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn(async move {
         let scope = bookclerk_source::source_scope(&library, source.as_ref());
         let known = match known_account_ids(&scope).await {
             Ok(known) => known,
@@ -1193,7 +1193,7 @@ async fn revoke_connection(
     let content = find_source(&state, &plugin_key).await;
     // Runs as its own task so the API deadline cancelling this handler can
     // never stop the cleanup between two of its steps.
-    let cleanup = tokio::spawn(async move {
+    let cleanup = bookclerk_config::task::spawn(async move {
         // Mark the account revoked first: scanning goes off before its
         // credentials do, so no job runs against a half-cleaned account.
         library

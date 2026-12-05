@@ -241,7 +241,7 @@ impl FetchStop {
         let mut added: Vec<PathBuf> = now.difference(earlier).cloned().collect();
         added.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
         let dir = self.dir.clone();
-        let removal = tokio::task::spawn_blocking(move || {
+        let removal = bookclerk_config::task::spawn_blocking(move || {
             for relative in added {
                 if let Err(err) = super::scratch_remove::remove_under(&dir, &relative) {
                     tracing::debug!(
@@ -1416,7 +1416,7 @@ impl ContentSource for ExternalSource {
         let target = self.refresh_target(Some(scope));
         let plugin = self.id().to_string();
         let keep_account = account_id.to_string();
-        let task = tokio::spawn(async move {
+        let task = bookclerk_config::task::spawn(async move {
             let fetched = session
                 .storefront(move |src| async move {
                     params.resume = drain.prepare().map_err(|err| {
@@ -2986,7 +2986,7 @@ mod tests {
                 let _ = started.send(());
                 std::future::pending::<Answer>().await
             };
-            let task = tokio::spawn(stop.race(call));
+            let task = bookclerk_config::task::spawn(stop.race(call));
             on_start.await.unwrap();
             task
         }
@@ -3085,7 +3085,7 @@ mod tests {
 
         let dropped = Arc::new(AtomicBool::new(false));
         let guard = Dropped(Arc::clone(&dropped));
-        let stop = tokio::spawn(async move {
+        let stop = bookclerk_config::task::spawn(async move {
             FetchStop::new(&opts, PathBuf::from("/unused"))
                 .race_cancel(async move {
                     let _guard = guard;

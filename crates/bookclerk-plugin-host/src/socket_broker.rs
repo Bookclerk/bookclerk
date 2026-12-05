@@ -423,7 +423,10 @@ impl SocketBroker {
                 outbound,
             },
         );
-        runtime.spawn(pump_local(Arc::downgrade(&self.inner), id.clone(), inbound));
+        bookclerk_config::task::spawn_on(
+            &runtime,
+            pump_local(Arc::downgrade(&self.inner), id.clone(), inbound),
+        );
         Ok(SocketInfo {
             socket: id,
             url,
@@ -686,10 +689,11 @@ async fn start(inner: &Arc<Inner>) -> AbiResult<Link> {
     };
     let name = format!("bc-sockets-{}", inner.plugin.manifest.id);
     let name: String = name.chars().take(15).collect();
-    std::thread::Builder::new()
-        .name(name)
-        .spawn(move || run_link(spawned, rx, link))
-        .map_err(|err| AbiError::unavailable(format!("socket broker thread: {err}")))?;
+    bookclerk_config::task::spawn_thread_detached(
+        std::thread::Builder::new().name(name),
+        move || run_link(spawned, rx, link),
+    )
+    .map_err(|err| AbiError::unavailable(format!("socket broker thread: {err}")))?;
     Ok(Link { tx })
 }
 
@@ -876,14 +880,14 @@ fn run_link(spawned: SpawnedStdio, mut rx: mpsc::UnboundedReceiver<Command>, lin
                 });
                 let (sockets, rpc) =
                     bookclerk_plugin_abi::connect_socket_broker(pipes.clone(), pipes, handler);
-                let mut rpc = tokio::task::spawn_local(rpc);
+                let mut rpc = bookclerk_config::task::spawn_local(rpc);
                 let sockets = Rc::new(sockets);
                 let mut ended_by_broker = false;
                 loop {
                     tokio::select! {
                         command = rx.recv() => match command {
                             Some(command) => {
-                                tokio::task::spawn_local(serve(
+                                bookclerk_config::task::spawn_local(serve(
                                     Rc::clone(&sockets),
                                     inner.clone(),
                                     generation,

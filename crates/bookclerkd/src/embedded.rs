@@ -63,6 +63,7 @@ pub mod session;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tracing::Instrument as _;
 
 use axum::body::Body;
 use axum::http::{header, Request, Response, StatusCode};
@@ -166,7 +167,10 @@ impl EmbeddedHost {
         let config = bookclerk_config::Config::load(options.bookclerk_files, options.config)?;
         init_logging(&config, syslog_identifier, crate::ProcessRole::Desktop);
         let node_id = crate::node_queue::node_id(&config.paths().files_dir);
-        let host = Self::from_host(start_host(config, HostMode::Embedded).await?, node_id);
+        let started = start_host(config, HostMode::Embedded)
+            .instrument(bookclerk_config::root_span!("daemon.start"))
+            .await?;
+        let host = Self::from_host(started, node_id);
         host.open_session().await;
         tracing::info!("host started embedded in the desktop window; no listener is bound");
         Ok(host)

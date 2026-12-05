@@ -225,7 +225,7 @@ fn status_from(store: MasterKeyStore, state: RecoveryCopyState) -> MasterKeyStat
 )]
 pub(crate) async fn get_master_key_status(State(state): State<Arc<AppState>>) -> Response {
     let files_dir = state.config.read().await.paths().files_dir.clone();
-    match tokio::task::spawn_blocking(move || status_for(&files_dir)).await {
+    match bookclerk_config::task::spawn_blocking(move || status_for(&files_dir)).await {
         Ok(Ok(status)) => Json(status).into_response(),
         Ok(Err(detail)) => failed(detail),
         Err(err) => failed(err),
@@ -271,7 +271,7 @@ pub(crate) async fn post_recovery_copy(
             cfg.auth_password().map(Zeroizing::new),
         )
     };
-    let made = tokio::task::spawn_blocking(move || {
+    let made = bookclerk_config::task::spawn_blocking(move || {
         bookclerk_library::export_master_key(
             &files_dir,
             password.as_ref().map(|p| p.as_str()),
@@ -321,7 +321,7 @@ pub(crate) async fn put_recovery_copy_state(
 ) -> Response {
     let files_dir = state.config.read().await.paths().files_dir.clone();
     let choice = RecoveryCopyChoice::from(body.state);
-    let recorded = tokio::task::spawn_blocking(move || {
+    let recorded = bookclerk_config::task::spawn_blocking(move || {
         // Checked first, so nothing is recorded for a key the install lacks.
         let before = status_for(&files_dir)?;
         let key = bookclerk_library::require_master_key(Some(&files_dir))

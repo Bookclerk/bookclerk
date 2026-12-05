@@ -21,6 +21,7 @@
 
 #![allow(clippy::missing_docs_in_private_items)]
 
+use bookclerk_config::task::JoinSetExt as _;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -322,7 +323,7 @@ impl StorageBackend for FanoutBackend {
             let key = key.to_string();
             let meta = meta.clone();
             let cancel = Arc::clone(&cancel);
-            aborts.push(joins.spawn(async move {
+            aborts.push(joins.spawn_traced(async move {
                 let body = CancellableRead {
                     inner: reader,
                     cancel,
@@ -761,7 +762,7 @@ mod tests {
         ])
         .unwrap();
         let entered_wait = Arc::clone(&entered);
-        let task = tokio::spawn(async move {
+        let task = bookclerk_config::task::spawn(async move {
             fan.put_stream(
                 "book.m4b",
                 Box::pin(std::io::Cursor::new(b"data".to_vec())),

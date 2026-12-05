@@ -836,7 +836,7 @@ async fn session(
     let (sink, stream) = socket.split();
     let (outbox, queue) = mpsc::channel(SEND_QUEUE_FRAMES);
     let queue = Arc::new(AsyncMutex::new(queue));
-    let mut writer = tokio::spawn(writer(sink, Arc::clone(&queue)));
+    let mut writer = bookclerk_config::task::spawn(writer(sink, Arc::clone(&queue)));
     if let Some((code, reason)) =
         session_loop(library, stream, &outbox, host, resume, wakes, close).await
     {

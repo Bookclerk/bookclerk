@@ -24,6 +24,7 @@
 //!
 //! See `docs/internals/discovery.md`, *Precomputed shelves*.
 
+use bookclerk_config::task::JoinSetExt as _;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -1039,7 +1040,7 @@ pub async fn fetch_allocated_subject_candidates(
         let library = library.clone();
         let region = opts.region.clone();
         let exclude_sets = opts.exclude_graphicaudio_series_sets;
-        tasks.spawn(async move {
+        tasks.spawn_traced(async move {
             let id = source.id().to_string();
             let allowance = fetch_id.as_deref().map(|fetch_id| CallAllowance {
                 fetch_id,

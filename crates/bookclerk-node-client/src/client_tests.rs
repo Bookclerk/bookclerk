@@ -186,7 +186,7 @@ fn start_configured<R: HostJobRunner>(
     .unwrap();
     handle.set_consented_plugins(BTreeSet::from([PLUGIN.to_string()]));
     let (stop, shutdown) = watch::channel(false);
-    let exit = tokio::spawn(client.run(shutdown));
+    let exit = bookclerk_config::task::spawn(client.run(shutdown));
     (handle, stop, exit)
 }
 

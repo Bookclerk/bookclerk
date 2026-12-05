@@ -177,7 +177,7 @@ impl SnapshotSlot {
     /// directory. Gives up after [`READY_WAIT`] (the start failed, or the
     /// launcher loaded the stored snapshot and saved nothing).
     pub(crate) fn promote_when_ready(self) {
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             let deadline = tokio::time::Instant::now() + READY_WAIT;
             while tokio::time::Instant::now() < deadline {
                 if self.staging.join(READY_FILE).exists() || self.staging.join(LOADED_FILE).exists()
@@ -187,7 +187,7 @@ impl SnapshotSlot {
                 tokio::time::sleep(READY_POLL).await;
             }
             let slot = self;
-            let _ = tokio::task::spawn_blocking(move || slot.promote()).await;
+            let _ = bookclerk_config::task::spawn_blocking(move || slot.promote()).await;
         });
     }
 

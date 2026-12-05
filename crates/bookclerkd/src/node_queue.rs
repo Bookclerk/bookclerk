@@ -10,6 +10,7 @@
 
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use bookclerk_library::control_plane::{node_consumer_id, node_queue_name, NodeMessage};
 use bookclerk_library::{
@@ -162,15 +163,23 @@ pub async fn run_node_delivery(
     }
 }
 
-/// Runs `pass` now, then again after each wakeup or [`RECONCILE_BACKSTOP`].
-pub fn spawn_woken_loop<F, Fut>(state: Arc<AppState>, wait: fn() -> WakeFuture, mut pass: F)
-where
+/// Runs `pass` now, then again after each wakeup or [`RECONCILE_BACKSTOP`],
+/// as the background service `service`, each pass in a root span of its
+/// own.
+pub fn spawn_woken_loop<F, Fut>(
+    service: &'static str,
+    state: Arc<AppState>,
+    wait: fn() -> WakeFuture,
+    mut pass: F,
+) where
     F: FnMut(Arc<AppState>) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send,
 {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service(service, async move {
         loop {
-            pass(Arc::clone(&state)).await;
+            pass(Arc::clone(&state))
+                .instrument(bookclerk_config::task::pass_span(service))
+                .await;
             tokio::select! {
                 () = wait() => {}
                 () = tokio::time::sleep(RECONCILE_BACKSTOP) => {}

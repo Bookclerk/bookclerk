@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use bookclerk_library::control_plane::{claim_cron_fire, ensure_cron_cursor, CronFireClaim};
 use bookclerk_library::LibraryStore;
@@ -178,13 +179,16 @@ impl CronTicker {
 
 /// Starts this daemon's cron ticker.
 pub fn spawn_cron_worker(state: Arc<AppState>) {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("cron", async move {
         let mut tick = tokio::time::interval(CRON_TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut ticker = CronTicker::default();
         loop {
             tick.tick().await;
-            ticker.pass(&state).await;
+            ticker
+                .pass(&state)
+                .instrument(bookclerk_config::task::pass_span("cron"))
+                .await;
         }
     });
 }

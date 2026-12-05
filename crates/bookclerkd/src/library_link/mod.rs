@@ -530,7 +530,7 @@ impl<T> Drop for AbortOnDrop<T> {
 /// the live library, restarted on the new store whenever
 /// [`AppState::library_swaps`] changes.
 pub fn spawn_library_links(state: Arc<AppState>) {
-    tokio::spawn(supervise_library_links(state));
+    bookclerk_config::task::spawn_service("library_link", supervise_library_links(state));
 }
 
 /// First delay before the active links are read again after a failed read.
@@ -604,7 +604,7 @@ async fn supervise_library_links(state: Arc<AppState>) {
                 changed = swaps.changed() => break changed.is_ok(),
                 Some(library_id) = relinks.recv() => {
                     running.remove(&library_id);
-                    tokio::spawn(purge_after_grace(
+                    bookclerk_config::task::spawn(purge_after_grace(
                         Arc::clone(&state),
                         library.clone(),
                         library_id,
@@ -713,7 +713,7 @@ async fn purge_departed_link_state(
         }
     }
     let files_dir = state.config.read().await.paths().files_dir.clone();
-    let purged = tokio::task::spawn_blocking(move || {
+    let purged = bookclerk_config::task::spawn_blocking(move || {
         for (library_id, dir) in departed {
             if let Err(err) = bookclerk_plugin_host::purge_link_plugin_state(&files_dir, &dir) {
                 tracing::warn!(%library_id, error = %err, "could not delete a departed library's plugin state; retrying at the next start");
@@ -787,7 +787,7 @@ async fn start_clients(
     let platform_installs: std::collections::BTreeMap<
         String,
         bookclerk_plugin_host::LocalPlatformInstall,
-    > = tokio::task::spawn_blocking(move || consent::platform_installs(&config))
+    > = bookclerk_config::task::spawn_blocking(move || consent::platform_installs(&config))
         .await
         .unwrap_or_default();
     for link in pending {
@@ -880,7 +880,7 @@ async fn start_clients(
         // when the client is revoked, or when its task is aborted (the
         // guard aborts it with the task).
         let (link_stop, link_shutdown) = watch::channel(false);
-        let supervisor = AbortOnDrop(Some(tokio::spawn(
+        let supervisor = AbortOnDrop(Some(bookclerk_config::task::spawn(
             consent::LinkSupervisor {
                 library: library.clone(),
                 files_dir: files_dir.clone(),
@@ -892,7 +892,7 @@ async fn start_clients(
         )));
         // The link's catalog sync (a branch sharing its books with this
         // library) stops with its client the same way.
-        let catalog_sync = AbortOnDrop(Some(tokio::spawn(
+        let catalog_sync = AbortOnDrop(Some(bookclerk_config::task::spawn(
             catalog_sync::CatalogSync::new(
                 library.clone(),
                 library_id.clone(),
@@ -905,7 +905,7 @@ async fn start_clients(
         )));
         // The link's catalog answers (the library asking what this branch
         // can supply) stop with its client the same way.
-        let catalog_answers = AbortOnDrop(Some(tokio::spawn(
+        let catalog_answers = AbortOnDrop(Some(bookclerk_config::task::spawn(
             catalog_lookup::CatalogAnswerer {
                 library: library.clone(),
                 library_id: library_id.clone(),
@@ -915,7 +915,7 @@ async fn start_clients(
         )));
         // The link's interlibrary requests (the library asking this branch
         // for a book it listed) stop with its client the same way.
-        let request_taker = AbortOnDrop(Some(tokio::spawn(
+        let request_taker = AbortOnDrop(Some(bookclerk_config::task::spawn(
             requests::RequestTaker {
                 library: library.clone(),
                 library_id: library_id.clone(),
@@ -928,7 +928,7 @@ async fn start_clients(
         )));
         // The link's window reader (the library's books, marked where they
         // are this install's person's) stops with its client the same way.
-        let window_reader = AbortOnDrop(Some(tokio::spawn(
+        let window_reader = AbortOnDrop(Some(bookclerk_config::task::spawn(
             window::WindowReader {
                 library: library.clone(),
                 library_id: library_id.clone(),
@@ -938,7 +938,7 @@ async fn start_clients(
         )));
         // The link's sign-in pusher (this branch keeping its person's
         // single-keeper accounts fresh there) stops with its client too.
-        let sign_ins = AbortOnDrop(Some(tokio::spawn(
+        let sign_ins = AbortOnDrop(Some(bookclerk_config::task::spawn(
             keeper::SignInPusher {
                 state: Arc::clone(state),
                 library: library.clone(),
@@ -968,7 +968,7 @@ async fn start_clients(
             library_id: library_id.clone(),
             serial,
         };
-        let watcher = AbortOnDrop(Some(tokio::spawn(stop_when_inactive(
+        let watcher = AbortOnDrop(Some(bookclerk_config::task::spawn(stop_when_inactive(
             library.clone(),
             library_id.clone(),
             node_id.clone(),
@@ -978,7 +978,7 @@ async fn start_clients(
         ))));
         let library = library.clone();
         let relink = relink.clone();
-        clients.push(tokio::spawn(async move {
+        clients.push(bookclerk_config::task::spawn(async move {
             let exit = client.run(client_shutdown).await;
             drop(listed);
             drop(share_entry);

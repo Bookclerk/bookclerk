@@ -39,7 +39,7 @@ async fn served(files: &tempfile::TempDir) -> (Arc<AppState>, LibraryStore, Sock
     let addr = listener.local_addr().unwrap();
     let app = crate::api::router(Arc::clone(&state), None)
         .layer(axum::Extension(crate::node_api::transport::LocalAddr(addr)));
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn(async move {
         axum::serve(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),

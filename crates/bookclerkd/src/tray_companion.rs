@@ -46,9 +46,9 @@ pub fn maybe_spawn_tray(config: &Config, auth: &OperatorAuthState) -> Option<Sha
     // Open the browser after a brief delay on a background thread so we never
     // block the Tokio runtime, and so axum::serve has started accepting.
     let open_shared = Arc::clone(&shared);
-    std::thread::Builder::new()
-        .name("bookclerk-tray-open".into())
-        .spawn(move || {
+    bookclerk_config::task::spawn_thread(
+        std::thread::Builder::new().name("bookclerk-tray-open".into()),
+        move || {
             std::thread::sleep(std::time::Duration::from_millis(400));
             match open_shared.lock() {
                 Ok(guard) => {
@@ -62,8 +62,9 @@ pub fn maybe_spawn_tray(config: &Config, auth: &OperatorAuthState) -> Option<Sha
                 }
                 Err(err) => tracing::warn!(error = %err, "tray config lock poisoned on open"),
             }
-        })
-        .ok();
+        },
+    )
+    .ok();
 
     tracing::info!(%base_url, "started in-process system tray");
     Some(shared)

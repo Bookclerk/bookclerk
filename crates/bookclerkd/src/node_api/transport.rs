@@ -767,7 +767,7 @@ mod tests {
         let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let app = Router::new().route("/", axum::routing::get(echo));
-        let server = tokio::spawn(async move {
+        let server = bookclerk_config::task::spawn(async move {
             axum::serve(listener, ConnAddrsMakeService::new(app))
                 .await
                 .unwrap();

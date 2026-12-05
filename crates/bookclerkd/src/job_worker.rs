@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tracing::Instrument as _;
 
 use bookclerk_library::control_plane::{
     claim_routed_job, release_permits, renew_permits, Claimant, JobClaimLimits, JobClaimRequest,
@@ -213,10 +214,11 @@ async fn sweep_dir(root: &Path, keep: &HashSet<PathBuf>, min_age: Duration) -> u
         }
         if !min_age.is_zero() {
             let tree = entry.path();
-            let young = tokio::task::spawn_blocking(move || changed_within(&tree, min_age))
-                .await
-                // A failed check is treated as new: never delete on doubt.
-                .unwrap_or(true);
+            let young =
+                bookclerk_config::task::spawn_blocking(move || changed_within(&tree, min_age))
+                    .await
+                    // A failed check is treated as new: never delete on doubt.
+                    .unwrap_or(true);
             if young {
                 continue;
             }
@@ -234,7 +236,7 @@ async fn sweep_dir(root: &Path, keep: &HashSet<PathBuf>, min_age: Duration) -> u
 
 /// Spawns one `network` resource-class worker (claim / run / idle).
 fn spawn_network_worker(state: Arc<AppState>, index: u32) {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("job_worker", async move {
         let owner = format!("network-{index}-{}", Uuid::new_v4());
         let mut idle = tokio::time::interval(Duration::from_secs(5));
         idle.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -278,12 +280,14 @@ fn spawn_network_worker(state: Arc<AppState>, index: u32) {
                     // Own work comes first: the libraries this node is a
                     // branch of share what is left while it runs.
                     let _own = state.capacity.own_job();
+                    let span = job_span(&claimed.job);
                     run_claimed_job(
                         state.clone(),
                         claimed.job,
                         claimed.permits,
                         cfg.jobs.lease_seconds,
                     )
+                    .instrument(span)
                     .await;
                     drop(permit);
                 }
@@ -302,6 +306,17 @@ fn spawn_network_worker(state: Arc<AppState>, index: u32) {
             }
         }
     });
+}
+
+/// The root span of one job run: a new trace for everything the job does,
+/// named by the job's id and kind.
+pub(crate) fn job_span(job: &JobRecord) -> tracing::Span {
+    bookclerk_config::root_span!(
+        "job",
+        job_id = %job.id,
+        job_kind = job.kind.as_str(),
+        attempt = job.attempt_count,
+    )
 }
 
 /// Claims the next network job this node can run, under the library
@@ -478,7 +493,7 @@ async fn run_fenced_job(
         let state = state.clone();
         let fence = fence.clone();
         let ctx = ctx.clone();
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             let lease = Duration::from_secs(lease_secs);
             let mut confirmed_until = Instant::now() + lease;
             let mut tick = tokio::time::interval(Duration::from_secs(lease_secs.max(10) / 3));
@@ -936,7 +951,7 @@ mod tests {
         let runtime = Arc::new(tokio::sync::RwLock::new(()));
         let reader = {
             let runtime = runtime.clone();
-            tokio::spawn(async move {
+            bookclerk_config::task::spawn(async move {
                 let _permit = runtime.read().await;
                 replay_until::<JobRecord, _, _>(
                     || async { Err(LibraryError::Unavailable("plugin down".into())) },

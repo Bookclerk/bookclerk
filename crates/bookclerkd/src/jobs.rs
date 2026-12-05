@@ -260,8 +260,10 @@ async fn discover_metadata_provider_keys(state: &AppState) -> std::collections::
     }
     // Discovery walks and hashes every installed plugin: keep it off the
     // async workers.
-    let discovered =
-        tokio::task::spawn_blocking(move || bookclerk_plugin_host::discover_plugins(&config)).await;
+    let discovered = bookclerk_config::task::spawn_blocking(move || {
+        bookclerk_plugin_host::discover_plugins(&config)
+    })
+    .await;
     match discovered {
         Ok(Ok(plugins)) => metadata_provider_keys_from(&plugins),
         Ok(Err(err)) => {
@@ -1330,7 +1332,7 @@ pub(crate) async fn take_offered_copy(
 /// holds an [`admission_permit`] throughout, as a durable worker holds the
 /// [`AppState::job_runtime`] permit for a job.
 pub(crate) fn spawn_stored_copies(state: Arc<AppState>) {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn(async move {
         let files_dir = state.config.read().await.paths().files_dir.clone();
         let Some(_run) = StoredCopiesRun::start(files_dir) else {
             return;

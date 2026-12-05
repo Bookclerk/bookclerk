@@ -100,10 +100,12 @@ mod work_vectors;
 
 pub mod embedded;
 
+use bookclerk_config::task::JoinSetExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use bookclerk_config::{
     init_tracing_with, Config, ListenAddrs, LogFormat, LoggingHandle, ProcessRole,
@@ -194,7 +196,12 @@ pub async fn run(args: Args) -> anyhow::Result<()> {
     }
 
     init_logging(&config, "bookclerkd", ProcessRole::Daemon);
-    serve_listeners(start_host(config, HostMode::Listening).await?).await
+    let host = start_host(config, HostMode::Listening)
+        .instrument(bookclerk_config::root_span!("daemon.start"))
+        .await?;
+    serve_listeners(host)
+        .instrument(bookclerk_config::root_span!("daemon.serve"))
+        .await
 }
 
 /// Installs the process-wide tracing subscriber for `config` and logs where
@@ -285,9 +292,9 @@ fn start_usage_checkins(
     }
     let settings = config.diagnostics.clone();
     let handle = diagnostics.clone();
-    let spawned = std::thread::Builder::new()
-        .name("bookclerk-checkin".into())
-        .spawn(move || {
+    let spawned = bookclerk_config::task::spawn_thread_detached(
+        std::thread::Builder::new().name("bookclerk-checkin".into()),
+        move || {
             let mut checkin: Option<bookclerk_config::CheckIn> = None;
             let mut was_on = false;
             let mut last_pass: Option<std::time::Instant> = None;
@@ -296,13 +303,16 @@ fn start_usage_checkins(
                 let due = last_pass.is_none_or(|at| at.elapsed() >= CHECKIN_POLL);
                 // A pass right away when the switch turns on, then every poll.
                 if on && (!was_on || due) {
-                    checkin_pass(&files_dir, &settings, &handle, role, &mut checkin);
+                    bookclerk_config::task::pass_span("checkin").in_scope(|| {
+                        checkin_pass(&files_dir, &settings, &handle, role, &mut checkin);
+                    });
                     last_pass = Some(std::time::Instant::now());
                 }
                 was_on = on;
                 std::thread::sleep(SHARING_POLL);
             }
-        });
+        },
+    );
     if let Err(err) = spawned {
         tracing::warn!(error = %err, "usage check-ins off: the thread could not start");
     }
@@ -835,7 +845,7 @@ async fn serve_listeners(host: HostParts) -> anyhow::Result<()> {
             let app = node_api::transport::ConnAddrsMakeService::new(app);
             let reload = listen_reload.clone();
             let shutdown_flag = process_shutdown.clone();
-            set.spawn(async move {
+            set.spawn_traced(async move {
                 axum::serve(listener, app)
                     .with_graceful_shutdown(serve_shutdown(reload, shutdown_flag))
                     .await
@@ -903,7 +913,7 @@ async fn serve_shutdown(listen_reload: Arc<Notify>, process_shutdown: Arc<Atomic
 fn spawn_config_reload_signals(state: Arc<AppState>) {
     #[cfg(unix)]
     {
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn_service("config_reload_signals", async move {
             let mut stream =
                 match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
                     Ok(s) => s,
@@ -913,7 +923,10 @@ fn spawn_config_reload_signals(state: Arc<AppState>) {
                     }
                 };
             while stream.recv().await.is_some() {
-                match reload_daemon_config(&state).await {
+                match reload_daemon_config(&state)
+                    .instrument(bookclerk_config::task::pass_span("config_reload"))
+                    .await
+                {
                     Ok(detail) => tracing::info!(%detail, "SIGHUP config reload"),
                     Err(err) => tracing::error!(error = %err, "SIGHUP config reload failed"),
                 }
@@ -982,7 +995,7 @@ mod checkin_tests {
     fn accept_once() -> (String, std::thread::JoinHandle<String>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
+        let server = bookclerk_config::task::thread(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut raw = Vec::new();
             let mut buf = [0_u8; 4096];

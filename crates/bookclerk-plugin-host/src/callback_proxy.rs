@@ -252,7 +252,7 @@ async fn start_unix(
 ) -> Result<CallbackProxy> {
     let (listener, path) = bind_callback_socket(scratch, callback_socket_names())?;
     let ipc_endpoint = path.display().to_string();
-    let join = tokio::spawn(async move {
+    let join = bookclerk_config::task::spawn_service("plugin.callback_proxy", async move {
         let Ok((ipc, _)) = listener.accept().await else {
             tracing::warn!("callback Unix accept failed");
             return;
@@ -305,7 +305,7 @@ async fn start_windows(
     }
     .map_err(|err| PluginError::message(format!("callback pipe create {name}: {err}")))?;
     let ipc_endpoint = name;
-    let join = tokio::spawn(async move {
+    let join = bookclerk_config::task::spawn_service("plugin.callback_proxy", async move {
         if tokio::time::timeout(Duration::from_secs(120), server.connect())
             .await
             .is_err()
@@ -340,7 +340,7 @@ where
             let _ = tcp_stream.shutdown().await;
             continue;
         };
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             let _ = tokio::io::copy_bidirectional(&mut tcp_stream, &mut tunnel_stream).await;
             let _ = tunnel_stream.shutdown().await;
         });
@@ -410,7 +410,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let taken = dir.path().join("cb00000001");
         let listener = tokio::net::UnixListener::bind(&taken).expect("occupy");
-        let accept = tokio::spawn(async move {
+        let accept = bookclerk_config::task::spawn(async move {
             let (mut sock, _) = listener.accept().await.expect("original accept");
             let mut buf = [0u8; 4];
             sock.read_exact(&mut buf).await.expect("original read");

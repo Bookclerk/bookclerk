@@ -439,7 +439,7 @@ fn gc_waits_for_publication_lock_and_keeps_live_objects() {
     let started_gc = started.clone();
     let finished_gc = finished.clone();
     let repo_gc = repo.clone();
-    let handle = std::thread::spawn(move || {
+    let handle = bookclerk_config::task::thread(move || {
         started_gc.store(true, Ordering::SeqCst);
         repo_gc.gc_unreferenced_objects().unwrap();
         finished_gc.store(true, Ordering::SeqCst);
