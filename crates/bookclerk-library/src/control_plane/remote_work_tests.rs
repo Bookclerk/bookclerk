@@ -327,7 +327,10 @@ async fn a_remote_claim_hands_only_the_owners_secrets() {
             &riley_job,
             fence,
             SETTINGS.limits,
-            RemoteOutcome::Complete(Some("done"))
+            RemoteOutcome::Complete {
+                detail: Some("done"),
+                download_episodes: true,
+            }
         )
         .await
         .unwrap(),
@@ -368,7 +371,10 @@ async fn a_job_naming_its_account_by_label_gets_its_secrets() {
                 &job,
                 claimed.job.lease_generation,
                 SETTINGS.limits,
-                RemoteOutcome::Complete(None)
+                RemoteOutcome::Complete {
+                    detail: None,
+                    download_episodes: true,
+                }
             )
             .await
             .unwrap(),
@@ -564,7 +570,10 @@ async fn jobs_naming_one_account_two_ways_share_its_permit() {
             &first.job.id,
             first.job.lease_generation,
             SETTINGS.limits,
-            RemoteOutcome::Complete(None)
+            RemoteOutcome::Complete {
+                detail: None,
+                download_episodes: true,
+            }
         )
         .await
         .unwrap(),
@@ -723,7 +732,10 @@ async fn fences_lost_while_the_host_was_away_stay_lost() {
     let second = claim(&w.store).await.expect("claimed again");
     assert!(second.job.lease_generation > stale);
     for outcome in [
-        RemoteOutcome::Complete(None),
+        RemoteOutcome::Complete {
+            detail: None,
+            download_episodes: true,
+        },
         RemoteOutcome::Fail {
             kind: "x",
             message: "y",
@@ -862,29 +874,6 @@ async fn write_back_needs_a_live_fence_and_a_handed_secret() {
         WriteBack::Refused("node_untrusted")
     );
     assert_eq!(read_token(&w.store, &w.riley_token).await, "riley-token-v2");
-}
-
-/// An acquire cannot be completed over the node API; only its upload completes it.
-#[tokio::test]
-async fn an_acquire_completes_only_through_its_upload() {
-    let _guard = master_key_test_lock_async().await;
-    let w = world().await;
-    let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
-    let claimed = claim(&w.store).await.expect("acquire claimed");
-    assert_eq!(claimed.job.id, job_id);
-    assert_eq!(
-        finish_remote_job(
-            &w.store,
-            HOST,
-            &job_id,
-            claimed.job.lease_generation,
-            SETTINGS.limits,
-            RemoteOutcome::Complete(None)
-        )
-        .await
-        .unwrap(),
-        RemoteFinish::Refused("acquire_completes_on_upload")
-    );
 }
 
 fn filter(kinds: &[&str], plugins: &[&str]) -> JobClaimFilter {
@@ -1078,9 +1067,7 @@ async fn an_upload_commit_is_refused_once_the_title_moved_to_another_edition() {
         .await
         .unwrap();
     assert_eq!(
-        commit_upload(&w.store, &upload_id, None, SETTINGS.limits)
-            .await
-            .unwrap(),
+        commit_upload(&w.store, &upload_id).await.unwrap(),
         UploadCommit::Refused("edition_changed")
     );
     let book = w
@@ -1126,7 +1113,10 @@ async fn a_filter_resolves_an_account_named_by_label() {
             &job_id,
             claimed.job.lease_generation,
             SETTINGS.limits,
-            RemoteOutcome::Complete(None),
+            RemoteOutcome::Complete {
+                detail: None,
+                download_episodes: true,
+            },
         )
         .await
         .unwrap();
@@ -1714,12 +1704,20 @@ async fn a_stale_fence_cannot_write_scan_rows_or_open_uploads() {
         &job_id,
         fresh,
         SETTINGS.limits,
-        RemoteOutcome::Complete(None),
+        RemoteOutcome::Complete {
+            detail: None,
+            download_episodes: true,
+        },
     )
     .await
     .unwrap();
 
     let acquire = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
+    let (book_uuid, files) = riley_title(&w.store).await;
+    let primary_key = files[0].copies[0].key.as_str();
+    let folder = primary_key
+        .rsplit_once('/')
+        .map_or("", |(folder, _)| folder);
     let stale = claim(&w.store).await.unwrap().job.lease_generation;
     expire_lease(&w.store, &acquire).await;
     assert!(matches!(
@@ -1730,11 +1728,11 @@ async fn a_stale_fence_cannot_write_scan_rows_or_open_uploads() {
             stale,
             "shared-node",
             &UploadGrantRequest {
-                holding_id: "",
-                primary_key: "",
+                holding_id: &holding_of(&w.store, &book_uuid).await,
+                primary_key,
                 pdf_key: None,
-                files: &[],
-                destinations: &[],
+                files: &files,
+                destinations: &local(folder),
             }
         )
         .await
@@ -1743,35 +1741,22 @@ async fn a_stale_fence_cannot_write_scan_rows_or_open_uploads() {
     ));
 }
 
-/// A closing upload's finish with `detail`.
-fn finish(detail: &str) -> UploadFinish<'_> {
-    UploadFinish {
-        detail,
-        download_episodes: false,
-    }
-}
-
-/// Opens the closing upload of `job_id` under `fence`.
-async fn closing_upload(store: &LibraryStore, job_id: &str, fence: i64) -> String {
-    let UploadGrant::Granted { upload_id, .. } = grant_upload(
+/// Reports the acquire `job_id` complete under `fence` with `detail`, as a
+/// branch does once it has delivered every title.
+async fn complete(store: &LibraryStore, job_id: &str, fence: i64, detail: &str) -> RemoteFinish {
+    finish_remote_job(
         store,
         HOST,
         job_id,
         fence,
-        "owner",
-        &UploadGrantRequest {
-            holding_id: "",
-            primary_key: "",
-            pdf_key: None,
-            files: &[],
-            destinations: &[],
+        SETTINGS.limits,
+        RemoteOutcome::Complete {
+            detail: Some(detail),
+            download_episodes: false,
         },
     )
     .await
-    .unwrap() else {
-        panic!("closing upload granted");
-    };
-    upload_id
+    .unwrap()
 }
 
 /// The owner's one `local` destination, its title scope `folder`.
@@ -1829,20 +1814,16 @@ async fn upload_title(
         assert!(record_upload_file(store, &upload_id, index).await.unwrap());
     }
     assert_eq!(
-        commit_upload(store, &upload_id, None, SETTINGS.limits)
-            .await
-            .unwrap(),
-        UploadCommit::Committed {
-            job_completed: false
-        }
+        commit_upload(store, &upload_id).await.unwrap(),
+        UploadCommit::Committed
     );
 }
 
-/// The owner decides the job's success: a closing upload is refused while
-/// a title of the job is still unacquired (the job keeps running and its
+/// The owner decides an acquire's success: `complete` is refused while a
+/// title of the job is still unacquired (the job keeps running and its
 /// permits), and completes the job once every title is.
 #[tokio::test]
-async fn the_closing_upload_waits_for_every_title() {
+async fn an_acquire_completes_only_once_every_title_is_in() {
     let _guard = master_key_test_lock_async().await;
     let w = world().await;
     let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
@@ -1858,12 +1839,9 @@ async fn the_closing_upload_waits_for_every_title() {
         .holding_id;
     let fence = claim(&w.store).await.unwrap().job.lease_generation;
     upload_title(&w.store, &job_id, fence, &first, &files).await;
-    let early = closing_upload(&w.store, &job_id, fence).await;
     assert_eq!(
-        commit_upload(&w.store, &early, Some(finish("all done")), SETTINGS.limits)
-            .await
-            .unwrap(),
-        UploadCommit::Refused("titles_remaining"),
+        complete(&w.store, &job_id, fence, "all done").await,
+        RemoteFinish::Refused("titles_remaining"),
         "the host's word is not enough"
     );
     let running = w.store.get_job(&job_id).await.unwrap().unwrap();
@@ -1878,19 +1856,9 @@ async fn the_closing_upload_waits_for_every_title() {
     let mut second_files = files.clone();
     second_files[0].copies[0].key = "Author/Title 2/Title 2.m4b".into();
     upload_title(&w.store, &job_id, fence, &second, &second_files).await;
-    let closing = closing_upload(&w.store, &job_id, fence).await;
     assert_eq!(
-        commit_upload(
-            &w.store,
-            &closing,
-            Some(finish("all done")),
-            SETTINGS.limits
-        )
-        .await
-        .unwrap(),
-        UploadCommit::Committed {
-            job_completed: true
-        }
+        complete(&w.store, &job_id, fence, "all done").await,
+        RemoteFinish::Done
     );
     assert_eq!(
         w.store.get_job(&job_id).await.unwrap().unwrap().state,
@@ -2053,9 +2021,7 @@ async fn an_abort_answers_the_files_it_had_received() {
     assert_eq!(aborted[0].upload_id, again);
     assert_eq!(aborted[0].received, [1usize].into_iter().collect());
     assert_eq!(
-        commit_upload(&w.store, &again, None, SETTINGS.limits)
-            .await
-            .unwrap(),
+        commit_upload(&w.store, &again).await.unwrap(),
         UploadCommit::Refused("upload_aborted")
     );
 }
@@ -2190,10 +2156,8 @@ async fn a_committed_uploads_probe_is_kept_on_the_file_row() {
         if commits {
             assert!(record_upload_file(&w.store, &upload_id, 0).await.unwrap());
             assert!(matches!(
-                commit_upload(&w.store, &upload_id, None, SETTINGS.limits)
-                    .await
-                    .unwrap(),
-                UploadCommit::Committed { .. }
+                commit_upload(&w.store, &upload_id).await.unwrap(),
+                UploadCommit::Committed
             ));
         } else {
             assert!(abort_upload(&w.store, &upload_id).await.unwrap().is_some());
@@ -2270,9 +2234,7 @@ async fn a_refused_commit_records_no_download_and_its_retry_records_one() {
         };
         kit.lock_next_requests(1);
         assert!(
-            commit_upload(&w.store, &upload_id, None, SETTINGS.limits)
-                .await
-                .is_err(),
+            commit_upload(&w.store, &upload_id).await.is_err(),
             "{name}: the refused batch fails the commit"
         );
         nothing_landed(format!("{name}: refused")).await;
@@ -2285,7 +2247,7 @@ async fn a_refused_commit_records_no_download_and_its_retry_records_one() {
                 crate::AtomicInterruptKind::Cancel,
                 skip,
             );
-            let cut = commit_upload(&w.store, &upload_id, None, SETTINGS.limits).await;
+            let cut = commit_upload(&w.store, &upload_id).await;
             // The injection is spent or left over; clear any left over.
             let _ = crate::proxy_txn::consume_atomic_interrupt(
                 crate::AtomicInterruptPhase::BetweenStatements,
@@ -2293,13 +2255,7 @@ async fn a_refused_commit_records_no_download_and_its_retry_records_one() {
             match cut {
                 Err(_) => nothing_landed(format!("{name}: cut after {skip}")).await,
                 Ok(committed) => {
-                    assert_eq!(
-                        committed,
-                        UploadCommit::Committed {
-                            job_completed: false
-                        },
-                        "{name}"
-                    );
+                    assert_eq!(committed, UploadCommit::Committed, "{name}");
                     assert!(skip > 0, "{name}: the commit ran no statement");
                     break;
                 }
@@ -2307,12 +2263,8 @@ async fn a_refused_commit_records_no_download_and_its_retry_records_one() {
         }
         for _ in 0..2 {
             assert_eq!(
-                commit_upload(&w.store, &upload_id, None, SETTINGS.limits)
-                    .await
-                    .unwrap(),
-                UploadCommit::Committed {
-                    job_completed: false
-                },
+                commit_upload(&w.store, &upload_id).await.unwrap(),
+                UploadCommit::Committed,
                 "{name}"
             );
             assert_eq!(ledger_len(&w.store, "riley-acct").await, 1, "{name}");
@@ -2455,31 +2407,13 @@ async fn an_upload_commit_acquires_the_title_and_completes_the_job() {
     assert_eq!(session.destinations, vec!["local".to_string()]);
     assert!(upload_fence_live(&w.store, &session).await.unwrap());
     assert_eq!(
-        commit_upload(&w.store, &upload_id, None, SETTINGS.limits)
-            .await
-            .unwrap(),
+        commit_upload(&w.store, &upload_id).await.unwrap(),
         UploadCommit::Refused("files_missing")
     );
     assert!(record_upload_file(&w.store, &upload_id, 0).await.unwrap());
     assert_eq!(
-        commit_upload(
-            &w.store,
-            &upload_id,
-            Some(finish("1 title")),
-            SETTINGS.limits
-        )
-        .await
-        .unwrap(),
-        UploadCommit::Refused("not_a_closing_upload"),
-        "a title's upload cannot finish the job"
-    );
-    assert_eq!(
-        commit_upload(&w.store, &upload_id, None, SETTINGS.limits)
-            .await
-            .unwrap(),
-        UploadCommit::Committed {
-            job_completed: false
-        }
+        commit_upload(&w.store, &upload_id).await.unwrap(),
+        UploadCommit::Committed
     );
     assert_eq!(
         ledger_len(&w.store, "riley-acct").await,
@@ -2487,12 +2421,8 @@ async fn an_upload_commit_acquires_the_title_and_completes_the_job() {
         "the Host's download counts toward the account's pace"
     );
     assert_eq!(
-        commit_upload(&w.store, &upload_id, None, SETTINGS.limits)
-            .await
-            .unwrap(),
-        UploadCommit::Committed {
-            job_completed: false
-        }
+        commit_upload(&w.store, &upload_id).await.unwrap(),
+        UploadCommit::Committed
     );
     assert_eq!(
         ledger_len(&w.store, "riley-acct").await,
@@ -2511,20 +2441,9 @@ async fn an_upload_commit_acquires_the_title_and_completes_the_job() {
         w.store.get_job(&job_id).await.unwrap().unwrap().state,
         crate::models::JobState::Running
     );
-    let closing = closing_upload(&w.store, &job_id, fence).await;
     assert_eq!(
-        commit_upload(&w.store, &closing, None, SETTINGS.limits)
-            .await
-            .unwrap(),
-        UploadCommit::Refused("closing_upload_must_finish")
-    );
-    assert_eq!(
-        commit_upload(&w.store, &closing, Some(finish("1 title")), SETTINGS.limits)
-            .await
-            .unwrap(),
-        UploadCommit::Committed {
-            job_completed: true
-        }
+        complete(&w.store, &job_id, fence, "1 title").await,
+        RemoteFinish::Done
     );
     let done = w.store.get_job(&job_id).await.unwrap().unwrap();
     assert_eq!(done.state, crate::models::JobState::Succeeded);
@@ -2543,16 +2462,12 @@ async fn an_upload_commit_acquires_the_title_and_completes_the_job() {
             .await
             .unwrap()
             .is_empty(),
-        "permits are given back at the commit"
+        "permits are given back at the completion"
     );
     assert_eq!(
-        commit_upload(&w.store, &closing, Some(finish("1 title")), SETTINGS.limits)
-            .await
-            .unwrap(),
-        UploadCommit::Committed {
-            job_completed: true
-        },
-        "a repeated commit answers the same"
+        complete(&w.store, &job_id, fence, "1 title").await,
+        RemoteFinish::Done,
+        "a repeat answers the completion again"
     );
     assert!(
         authorize_upload(&w.store, &upload_id, &token, false)
@@ -2593,9 +2508,7 @@ async fn a_fence_lost_before_the_commit_writes_nothing() {
     assert!(record_upload_file(&w.store, &upload_id, 0).await.unwrap());
     expire_lease(&w.store, &job_id).await;
     assert_eq!(
-        commit_upload(&w.store, &upload_id, None, SETTINGS.limits)
-            .await
-            .unwrap(),
+        commit_upload(&w.store, &upload_id).await.unwrap(),
         UploadCommit::Lost
     );
     let book = w
@@ -2654,12 +2567,8 @@ async fn an_upload_records_its_pdf_on_the_edition() {
             .unwrap());
     }
     assert_eq!(
-        commit_upload(&w.store, &upload_id, None, SETTINGS.limits)
-            .await
-            .unwrap(),
-        UploadCommit::Committed {
-            job_completed: false
-        }
+        commit_upload(&w.store, &upload_id).await.unwrap(),
+        UploadCommit::Committed
     );
     let edition = w
         .store
@@ -2901,26 +2810,20 @@ async fn scan_rows_are_accepted_only_as_the_jobs_source_plugin() {
     );
 }
 
-/// A repeat of the commit that completed the job gives back any permit
-/// the node still holds for it (as if the completing commit had stopped
-/// before its own release) and answers the committed result unchanged.
+/// A repeat of the `complete` that completed the job gives back any permit
+/// the node still holds for it (as if the completion had stopped before its
+/// own release) and answers `Done` again.
 #[tokio::test]
-async fn a_repeated_completing_commit_gives_back_left_permits() {
+async fn a_repeated_completion_gives_back_left_permits() {
     let _guard = master_key_test_lock_async().await;
     let w = world().await;
     let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
     let (book_uuid, files) = riley_title(&w.store).await;
     let fence = claim(&w.store).await.unwrap().job.lease_generation;
     upload_title(&w.store, &job_id, fence, &book_uuid, &files).await;
-    let closing = closing_upload(&w.store, &job_id, fence).await;
-    let done = UploadCommit::Committed {
-        job_completed: true,
-    };
     assert_eq!(
-        commit_upload(&w.store, &closing, Some(finish("done")), SETTINGS.limits)
-            .await
-            .unwrap(),
-        done
+        complete(&w.store, &job_id, fence, "done").await,
+        RemoteFinish::Done
     );
     let network = class_semaphore(JobResourceClass::Network);
     assert!(live_permits(&w.store, &network, 8)
@@ -2951,11 +2854,9 @@ async fn a_repeated_completing_commit_gives_back_left_permits() {
         .unwrap()
         .is_empty());
     assert_eq!(
-        commit_upload(&w.store, &closing, Some(finish("done")), SETTINGS.limits)
-            .await
-            .unwrap(),
-        done,
-        "the repeat keeps the committed result"
+        complete(&w.store, &job_id, fence, "done").await,
+        RemoteFinish::Done,
+        "the repeat answers the completion again"
     );
     assert!(
         live_permits(&w.store, &network, 8)
@@ -2965,10 +2866,8 @@ async fn a_repeated_completing_commit_gives_back_left_permits() {
         "the repeat gives the left permit back"
     );
     assert_eq!(
-        commit_upload(&w.store, &closing, Some(finish("done")), SETTINGS.limits)
-            .await
-            .unwrap(),
-        done,
+        complete(&w.store, &job_id, fence, "done").await,
+        RemoteFinish::Done,
         "giving back is idempotent"
     );
     assert_eq!(
@@ -3451,8 +3350,8 @@ async fn an_upload_grant_into_a_shared_folder_is_bound_to_the_titles_names() {
 }
 
 /// A job whose cancel was requested never succeeds on a Host's word: a
-/// scan's `complete` ends it cancelled, and an acquire's closing upload is
-/// refused (the Host's failure report then ends it cancelled).
+/// scan's or an acquire's `complete` ends it cancelled, even with every
+/// title of the acquire delivered.
 #[tokio::test]
 async fn a_cancelled_remote_job_never_succeeds() {
     let _guard = master_key_test_lock_async().await;
@@ -3467,7 +3366,10 @@ async fn a_cancelled_remote_job_never_succeeds() {
             &scan,
             fence,
             SETTINGS.limits,
-            RemoteOutcome::Complete(Some("partial"))
+            RemoteOutcome::Complete {
+                detail: Some("partial"),
+                download_episodes: true,
+            }
         )
         .await
         .unwrap(),
@@ -3483,15 +3385,62 @@ async fn a_cancelled_remote_job_never_succeeds() {
     let fence = claim(&w.store).await.unwrap().job.lease_generation;
     upload_title(&w.store, &acquire, fence, &book_uuid, &files).await;
     w.store.request_job_cancel(&acquire).await.unwrap();
-    let closing = closing_upload(&w.store, &acquire, fence).await;
     assert_eq!(
-        commit_upload(&w.store, &closing, Some(finish("done")), SETTINGS.limits)
-            .await
-            .unwrap(),
-        UploadCommit::Refused("job_cancelled")
+        complete(&w.store, &acquire, fence, "done").await,
+        RemoteFinish::Done
     );
     assert_eq!(
         w.store.get_job(&acquire).await.unwrap().unwrap().state,
+        crate::models::JobState::Cancelled
+    );
+}
+
+/// The completion `complete` writes re-checks the cancel in its own
+/// statement: a cancel requested after the owner read the job leaves it
+/// running, so `finish_remote_job` ends it cancelled instead.
+#[tokio::test]
+async fn a_completion_racing_a_cancel_never_succeeds() {
+    let _guard = master_key_test_lock_async().await;
+    let w = world().await;
+    let job_id = enqueue(&w.store, JobKind::Scan, "riley-acct").await;
+    let fence = claim(&w.store).await.unwrap().job.lease_generation;
+    w.store.request_job_cancel(&job_id).await.unwrap();
+    let lease = remote_job_fence(HOST, &job_id, fence);
+    assert!(!w
+        .store
+        .complete_live_job_unless_cancelled(&lease, Some("done"))
+        .await
+        .unwrap());
+    assert_eq!(
+        w.store.get_job(&job_id).await.unwrap().unwrap().state,
+        crate::models::JobState::Running
+    );
+}
+
+/// A lease that ran out before the completion lands leaves the job
+/// running for the reclaim, so `finish_remote_job` answers `Lost`.
+#[tokio::test]
+async fn a_completion_after_the_lease_ran_out_never_succeeds() {
+    let _guard = master_key_test_lock_async().await;
+    let w = world().await;
+    let expired = enqueue(&w.store, JobKind::Scan, "riley-acct").await;
+    let fence = claim(&w.store).await.unwrap().job.lease_generation;
+    // The lease runs out, but nothing has reclaimed the job yet.
+    let past = (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
+    jobs::Entity::update_many()
+        .col_expr(jobs::Column::LeaseExpiresAt, Expr::value(Some(past)))
+        .filter(jobs::Column::Id.eq(&expired))
+        .exec(w.store.db())
+        .await
+        .unwrap();
+    let lease = remote_job_fence(HOST, &expired, fence);
+    assert!(!w
+        .store
+        .complete_live_job_unless_cancelled(&lease, Some("done"))
+        .await
+        .unwrap());
+    assert_eq!(
+        w.store.get_job(&expired).await.unwrap().unwrap().state,
         crate::models::JobState::Running
     );
 }
@@ -3993,7 +3942,10 @@ async fn permits_above_a_lowered_limit_are_still_held() {
             &job_id,
             fence,
             lowered.limits,
-            RemoteOutcome::Complete(None)
+            RemoteOutcome::Complete {
+                detail: None,
+                download_episodes: true,
+            }
         )
         .await
         .unwrap(),
@@ -4089,7 +4041,10 @@ async fn a_leftover_permit_of_an_earlier_generation_is_not_the_claims() {
             &job_id,
             fence,
             lowered.limits,
-            RemoteOutcome::Complete(None)
+            RemoteOutcome::Complete {
+                detail: None,
+                download_episodes: true,
+            }
         )
         .await
         .unwrap(),
@@ -4250,7 +4205,7 @@ async fn a_shared_folder_never_grants_another_titles_recorded_file() {
 /// The commit's gate admits the node only while it is still trusted with
 /// the title: its owning user active and still linked to the title's
 /// account. Unlinking the account fails a title's gate, and disabling the
-/// user fails the closing upload's too.
+/// user fails the gate without a title too.
 #[tokio::test]
 async fn the_commit_gate_carries_the_nodes_trust() {
     let _guard = master_key_test_lock_async().await;
@@ -4769,9 +4724,7 @@ async fn an_upload_commit_is_refused_once_a_key_was_taken() {
         .await
         .unwrap();
     assert_eq!(
-        commit_upload(&w.store, &upload_id, None, SETTINGS.limits)
-            .await
-            .unwrap(),
+        commit_upload(&w.store, &upload_id).await.unwrap(),
         UploadCommit::Refused("key_taken")
     );
     let book = w
@@ -4793,8 +4746,8 @@ async fn an_upload_commit_is_refused_once_a_key_was_taken() {
 }
 
 /// A job naming its account by label, or by its id in another case,
-/// covers that account's titles: `job_titles` (the plan and the closing
-/// commit's scope) resolves the selector as the claim path does.
+/// covers that account's titles: `job_titles` (the plan and the scope of
+/// `complete`) resolves the selector as the claim path does.
 #[tokio::test]
 async fn an_upload_job_naming_its_account_by_label_covers_its_titles() {
     let _guard = master_key_test_lock_async().await;
@@ -4859,9 +4812,7 @@ async fn an_expired_lease_neither_grants_nor_commits_an_upload() {
     let session = load_upload(&w.store, &upload_id).await.unwrap().unwrap();
     assert!(!upload_fence_live(&w.store, &session).await.unwrap());
     assert_eq!(
-        commit_upload(&w.store, &upload_id, None, SETTINGS.limits)
-            .await
-            .unwrap(),
+        commit_upload(&w.store, &upload_id).await.unwrap(),
         UploadCommit::Lost
     );
     let book = w
@@ -4927,7 +4878,10 @@ async fn a_label_named_scans_results_validate_under_the_canonical_id() {
                 &job_id,
                 claimed.job.lease_generation,
                 SETTINGS.limits,
-                RemoteOutcome::Complete(None)
+                RemoteOutcome::Complete {
+                    detail: None,
+                    download_episodes: true,
+                }
             )
             .await
             .unwrap(),
@@ -5010,9 +4964,7 @@ async fn a_lost_fence_upload_commit_answers_lost_before_key_taken() {
         .await
         .unwrap();
     assert_eq!(
-        commit_upload(&w.store, &upload_id, None, SETTINGS.limits)
-            .await
-            .unwrap(),
+        commit_upload(&w.store, &upload_id).await.unwrap(),
         UploadCommit::Lost
     );
 }
@@ -5087,12 +5039,8 @@ async fn a_job_upload_takes_over_a_branch_delivered_copy_of_its_edition() {
     };
     assert!(record_upload_file(&w.store, &delivery, 0).await.unwrap());
     assert_eq!(
-        commit_upload(&w.store, &delivery, None, SETTINGS.limits)
-            .await
-            .unwrap(),
-        UploadCommit::Committed {
-            job_completed: false
-        }
+        commit_upload(&w.store, &delivery).await.unwrap(),
+        UploadCommit::Committed
     );
 
     // The Host job's upload of the library book at that key.
@@ -5359,9 +5307,7 @@ async fn a_copy_offer_is_granted_and_committed_apart_from_uploads() {
         "open"
     );
     assert_eq!(
-        commit_upload(&w.store, &second, None, SETTINGS.limits)
-            .await
-            .unwrap(),
+        commit_upload(&w.store, &second).await.unwrap(),
         UploadCommit::Refused("not_an_upload")
     );
     assert_eq!(
@@ -5371,9 +5317,7 @@ async fn a_copy_offer_is_granted_and_committed_apart_from_uploads() {
     for _ in 0..2 {
         assert_eq!(
             commit_copy_offer(&w.store, &second).await.unwrap(),
-            UploadCommit::Committed {
-                job_completed: false
-            }
+            UploadCommit::Committed
         );
     }
     assert_eq!(

@@ -23,6 +23,11 @@
 //!
 //! A failed call keeps only its error codes and short, single-line
 //! messages; nothing else from a failed reply reaches the operator.
+//!
+//! The `d1` guest also reads D1's export replies here when it takes a
+//! consistent backup read ([`parse_d1_export`]), and the live database's
+//! jurisdiction when it stages a restore beside it
+//! ([`parse_d1_jurisdiction`]).
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -419,6 +424,186 @@ fn d1_uuid(entry: &serde_json::Value) -> Result<String, ApiReplyError> {
         .ok_or_else(|| ApiReplyError::Malformed("a D1 database uuid is not a UUID".into()))
 }
 
+/// Longest D1 jurisdiction name accepted, in characters.
+pub const MAX_D1_JURISDICTION_CHARS: usize = 16;
+
+/// Reads a `GET /accounts/{id}/d1/database/{uuid}` reply and returns the
+/// database's jurisdiction (such as `eu`), or `None` when it has none.
+///
+/// A jurisdiction is 1 to [`MAX_D1_JURISDICTION_CHARS`] lowercase ASCII
+/// letters; a missing, `null` or empty one means none.
+///
+/// # Errors
+///
+/// As [`parse_envelope`], and [`ApiReplyError::Malformed`] when the result
+/// is not an object or the jurisdiction is not a string of that shape.
+pub fn parse_d1_jurisdiction(reply: &[u8]) -> Result<Option<String>, ApiReplyError> {
+    let result = parse_envelope(reply)?;
+    if !result.is_object() {
+        return Err(ApiReplyError::Malformed(
+            "the D1 database info result is not an object".into(),
+        ));
+    }
+    match result.get("jurisdiction") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(j)) if j.is_empty() => Ok(None),
+        Some(serde_json::Value::String(j))
+            if j.len() <= MAX_D1_JURISDICTION_CHARS
+                && j.bytes().all(|b| b.is_ascii_lowercase()) =>
+        {
+            Ok(Some(j.clone()))
+        }
+        Some(_) => Err(ApiReplyError::Malformed(
+            "the D1 database jurisdiction is not a short lowercase name".into(),
+        )),
+    }
+}
+
+/// Longest export download link accepted, in bytes.
+pub const MAX_D1_EXPORT_URL_BYTES: usize = 4096;
+
+/// Host suffix every D1 export download link must have: the R2 endpoint
+/// that serves the account's export files.
+pub const D1_EXPORT_HOST_SUFFIX: &str = ".r2.cloudflarestorage.com";
+
+/// Longest bookmark or export error message kept, in characters.
+pub const MAX_D1_EXPORT_TEXT_CHARS: usize = 160;
+
+/// Where a D1 export stands after one `POST .../export` call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum D1Export {
+    /// The dump is ready at a presigned `https` link on an R2 host.
+    Complete {
+        /// The link, checked by [`check_d1_export_url`].
+        signed_url: String,
+    },
+    /// The export is still running; poll again with this bookmark.
+    Active {
+        /// The bookmark the export reads at, passed back as
+        /// `current_bookmark`.
+        bookmark: String,
+    },
+    /// D1 reported that the export failed.
+    Failed {
+        /// D1's reason, single-line and short.
+        message: String,
+    },
+}
+
+/// Reads a `POST /accounts/{id}/d1/database/{uuid}/export` reply
+/// (`output_format: "polling"`).
+///
+/// The result's `status` is `complete` (the link is at
+/// `result.result.signed_url`), `active` (poll again with `at_bookmark`) or
+/// `error` (the reason is `error`).
+///
+/// # Errors
+///
+/// As [`parse_envelope`], and [`ApiReplyError::Malformed`] for an unknown
+/// status, a missing bookmark, or a link [`check_d1_export_url`] refuses.
+pub fn parse_d1_export(reply: &[u8]) -> Result<D1Export, ApiReplyError> {
+    let result = parse_envelope(reply)?;
+    let text = |value: Option<&serde_json::Value>| {
+        value.and_then(serde_json::Value::as_str).map(|text| {
+            text.chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .take(MAX_D1_EXPORT_TEXT_CHARS)
+                .collect::<String>()
+        })
+    };
+    match result.get("status").and_then(serde_json::Value::as_str) {
+        Some("complete") => {
+            let signed_url = result
+                .get("result")
+                .and_then(|inner| inner.get("signed_url"))
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    ApiReplyError::Malformed("a complete export has no signed_url".into())
+                })?;
+            check_d1_export_url(signed_url).map_err(ApiReplyError::Malformed)?;
+            Ok(D1Export::Complete {
+                signed_url: signed_url.to_string(),
+            })
+        }
+        Some("active") => {
+            let bookmark = result
+                .get("at_bookmark")
+                .and_then(serde_json::Value::as_str)
+                .filter(|b| {
+                    !b.is_empty()
+                        && b.len() <= MAX_D1_EXPORT_TEXT_CHARS
+                        && b.bytes().all(|c| c.is_ascii_graphic())
+                })
+                .ok_or_else(|| {
+                    ApiReplyError::Malformed("an active export has no usable at_bookmark".into())
+                })?;
+            Ok(D1Export::Active {
+                bookmark: bookmark.to_string(),
+            })
+        }
+        Some("error") => Ok(D1Export::Failed {
+            message: text(result.get("error"))
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| "no reason given".into()),
+        }),
+        _ => Err(ApiReplyError::Malformed(
+            "the export status is not complete, active or error".into(),
+        )),
+    }
+}
+
+/// Checks a D1 export download link: printable ASCII, at most
+/// [`MAX_D1_EXPORT_URL_BYTES`], `https://`, a lowercase host ending in
+/// [`D1_EXPORT_HOST_SUFFIX`] with no user info or port, then a path.
+///
+/// # Errors
+///
+/// A sentence saying what is wrong.
+pub fn check_d1_export_url(url: &str) -> Result<(), String> {
+    if url.len() > MAX_D1_EXPORT_URL_BYTES || !url.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("the export link is too long or not printable ASCII".into());
+    }
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or("the export link is not https")?;
+    let (host, path) = rest.split_at(rest.find('/').ok_or("the export link has no path")?);
+    let label = host
+        .strip_suffix(D1_EXPORT_HOST_SUFFIX)
+        .ok_or("the export link is not on the R2 export host")?;
+    if label.is_empty()
+        || !label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+        || label.starts_with(['.', '-'])
+        || label.contains("..")
+    {
+        return Err("the export link's host is not a plain R2 host name".into());
+    }
+    // The object is named before any query (the signature) or fragment.
+    let object = path.split(['?', '#']).next().unwrap_or_default();
+    if object.len() < 2 {
+        return Err("the export link names no object".into());
+    }
+    // A client normalizes `.` and `..` segments (`%2e` too) away, and reads
+    // `\` as `/` in an `https` link, so a link carrying either fetches some
+    // other path than the one checked here.
+    if object.contains('\\') {
+        return Err("the export link's path has a backslash".into());
+    }
+    if object.split('/').any(is_dot_segment) {
+        return Err("the export link's path has a `.` or `..` segment".into());
+    }
+    Ok(())
+}
+
+/// Whether a URL path segment is `.` or `..`, counting `%2e` (either case)
+/// as a dot, as URL parsers do.
+fn is_dot_segment(segment: &str) -> bool {
+    let decoded = segment.to_ascii_lowercase().replace("%2e", ".");
+    decoded == "." || decoded == ".."
+}
+
 /// Checks a D1 database name: 1 to [`MAX_D1_DATABASE_NAME_CHARS`]
 /// lowercase letters, digits, hyphens and underscores, starting with a
 /// letter or digit.
@@ -625,6 +810,36 @@ mod tests {
     }
 
     #[test]
+    fn d1_jurisdictions_are_short_lowercase_names() {
+        let read = |r: &str| parse_d1_jurisdiction(r.as_bytes());
+        assert_eq!(
+            read(r#"{"success":true,"result":{"jurisdiction":"eu"}}"#).unwrap(),
+            Some("eu".into())
+        );
+        for none in [
+            r#"{"success":true,"result":{}}"#,
+            r#"{"success":true,"result":{"jurisdiction":null}}"#,
+            r#"{"success":true,"result":{"jurisdiction":""}}"#,
+        ] {
+            assert_eq!(read(none).unwrap(), None, "{none}");
+        }
+        for bad in [
+            r#"{"success":true,"result":{"jurisdiction":"EU"}}"#,
+            r#"{"success":true,"result":{"jurisdiction":"e\"u"}}"#,
+            r#"{"success":true,"result":{"jurisdiction":7}}"#,
+            r#"{"success":true,"result":{"jurisdiction":"abcdefghijklmnopq"}}"#,
+            r#"{"success":true,"result":[]}"#,
+            r#"{"success":true,"result":null}"#,
+        ] {
+            assert!(
+                matches!(read(bad), Err(ApiReplyError::Malformed(_))),
+                "{bad}"
+            );
+        }
+        assert!(read(r#"{"success":false,"errors":[{"code":7404,"message":"no"}]}"#).is_err());
+    }
+
+    #[test]
     fn d1_replies_and_names() {
         const DB: &str = "0c3a1d2e-4b5f-4a6b-8c7d-9e0f1a2b3c4d";
         let list = format!(
@@ -655,5 +870,53 @@ mod tests {
             account_resource(ID),
             format!("com.cloudflare.api.account.{ID}")
         );
+    }
+
+    #[test]
+    fn d1_export_replies_read() {
+        let complete = br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"filename":"x.sql","signed_url":"https://abc123.r2.cloudflarestorage.com/d1-sqlio-outgoing-prod/x.sql?X-Amz-Expires=3600"}}}"#;
+        assert!(matches!(
+            parse_d1_export(complete).unwrap(),
+            D1Export::Complete { signed_url } if signed_url.ends_with("3600")
+        ));
+        let active = br#"{"success":true,"errors":[],"result":{"status":"active","at_bookmark":"0000-abc"}}"#;
+        assert_eq!(
+            parse_d1_export(active).unwrap(),
+            D1Export::Active {
+                bookmark: "0000-abc".into()
+            }
+        );
+        let failed =
+            br#"{"success":true,"errors":[],"result":{"status":"error","error":"boom\nnow"}}"#;
+        assert_eq!(
+            parse_d1_export(failed).unwrap(),
+            D1Export::Failed {
+                message: "boom now".into()
+            }
+        );
+        for bad in [
+            &br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://evil.example/x"}}}"#[..],
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"http://a.r2.cloudflarestorage.com/x"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://u@a.r2.cloudflarestorage.com/x"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com:8443/x"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/?X-Amz-Signature=x"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/#x"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/."}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/%2e"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/%2E%2e"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/x/.."}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/x/./y"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/.\\?sig=x"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/x\\..?sig=x"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"complete","result":{"signed_url":"https://a.r2.cloudflarestorage.com/x/%2e%2E?X-Amz-Signature=x"}}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"active"}}"#,
+            br#"{"success":true,"errors":[],"result":{"status":"paused"}}"#,
+        ] {
+            assert!(
+                matches!(parse_d1_export(bad), Err(ApiReplyError::Malformed(_))),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
     }
 }

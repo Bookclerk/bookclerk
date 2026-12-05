@@ -764,6 +764,9 @@ when it takes the title.
    them, and the title fails on the host until the library is updated;
    so does a title whose offer the library refuses, to be retried by a
    later job.
+5. Once no title is left, the host sends `complete`. The library ends the
+   job only when it finds every title of the job acquired itself (see
+   [Copy offers](#copy-offers)).
 
 The host also keeps a copy of each of its owner's own titles in its own
 deployed destinations. A title acquired for another member is copied
@@ -929,34 +932,34 @@ The acquire writes to the destinations reachable at the time, with their
 filters. It stores each companion the host offered for every
 destination that keeps it, and doesn't fetch one the host didn't offer. An offer that's aborted (its fence
 lost, or the title offered again) has its files deleted by the same
-sweep as an upload's. While an offered copy of a title is being taken, an upload grant for
-that title is answered `unavailable` (`copy_offer_taking`), so an upload
-never writes the title's destinations alongside the take; once the take
-ends, the title is acquired and its upload is not planned.
+sweep as an upload's.
 
-A host no longer uploads a title it acquired. Uploads still carry a
-job's closing commit and the files of a branch's own books (see
-[Branches of branches](#branches-of-branches)), until those move
-to offers too.
+Once no title of the job is left, the host sends `complete`. The library
+accepts it only when it finds every title of the job acquired itself,
+and otherwise answers `refused` with `titles_remaining`, so the host's
+word alone never ends the job. A job whose cancel was requested ends
+cancelled instead.
+
+A host no longer uploads a title it acquired. Uploads still carry the
+files of a branch's own books (see
+[Branches of branches](#branches-of-branches)), until those move to
+offers too.
 
 ## Uploads
 
 > [!NOTE]
 > A host delivers the titles it acquires as [copy offers](#copy-offers).
-> Uploads now carry only a job's closing commit and the files of a
-> branch's own books, and are removed once those move to offers.
+> Uploads now carry only the files of a branch's own books, and are
+> removed once those move to offers.
 
 Files stream **through** the owner to its destinations. Nothing is staged
 on a shared node's disk.
 
-Each title goes only to the destinations whose filter takes it (see
-[Choosing which books a destination takes](output.md#choosing-which-books-a-destination-takes)).
-The owner's `acquire.targets` answer lists, for each title, the ids of
-those destinations in `destinations`. An empty list means none takes the
-title, and the host fails it without fetching anything.
+A branch's book goes to every output destination deployed on the shared
+node that receives it.
 
-1. **Grant.** The host sends `upload.grant` over the node socket, with
-   the title's holding id from the plan and a manifest. The manifest lists each distinct file content once (`size`,
+1. **Grant.** The branch sends `catalog.upload` over the node socket,
+   naming the title and carrying a manifest. The manifest lists each distinct file content once (`size`,
    `sha256`, `content_type`), with a list of **copies**, one
    `{destination, key}` per destination the title goes to, and no
    other. An audio file the host
@@ -1017,7 +1020,7 @@ title, and the host fails it without fetching anything.
    canonical batch, gated on the live fence, marks the title
    acquired, records a stored copy of the edition on each destination
    the primary audio was written to (`edition_copies`), publishes
-   `book_acquired`, and (for the job's last title) completes the job.
+   `book_acquired`. A commit never completes a job.
 
 A destination sees the end of its stream only after the whole body
 matched. A mismatch or a lost fence ends every destination's stream with

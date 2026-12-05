@@ -1843,7 +1843,7 @@ mod tests {
     fn partial(offset: u64) -> (&'static str, String) {
         (
             "200 OK",
-            format!(r#"{{"status":"partial","offset":{offset},"job_completed":false}}"#),
+            format!(r#"{{"status":"partial","offset":{offset}}}"#),
         )
     }
 
@@ -1851,13 +1851,11 @@ mod tests {
     fn resume(offset: u64) -> (&'static str, String) {
         (
             "503 Service Unavailable",
-            format!(
-                r#"{{"status":"unavailable","reason":"resume","offset":{offset},"job_completed":false}}"#
-            ),
+            format!(r#"{{"status":"unavailable","reason":"resume","offset":{offset}}}"#),
         )
     }
 
-    const RECEIVED: &str = r#"{"status":"received","job_completed":false}"#;
+    const RECEIVED: &str = r#"{"status":"received"}"#;
 
     /// `200 received`.
     fn received() -> (&'static str, String) {

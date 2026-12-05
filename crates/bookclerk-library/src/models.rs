@@ -2066,7 +2066,20 @@ pub fn branch_request_dedup_key(node_id: &str, work_id: &str) -> String {
 /// row.
 #[must_use]
 pub fn notify_send_dedup_key(delivery_id: &str) -> String {
-    format!("notify_send:delivery={delivery_id}")
+    format!("{NOTIFY_DELIVERY_DEDUP_PREFIX}{delivery_id}")
+}
+
+/// The prefix of every [`notify_send_dedup_key`].
+const NOTIFY_DELIVERY_DEDUP_PREFIX: &str = "notify_send:delivery=";
+
+/// True when a job under `dedup_key` is admitted at most once, whatever
+/// state an earlier one ended in: a delivery's send job. A send the
+/// operator cancelled (or one that failed) must not be replaced by the
+/// sweep, which only re-admits a delivery that never had a job (#1271).
+/// Other keys dedup against pending and running jobs only.
+#[must_use]
+pub fn dedup_admits_once(dedup_key: &str) -> bool {
+    dedup_key.starts_with(NOTIFY_DELIVERY_DEDUP_PREFIX)
 }
 
 /// Dedup key of a [`JobKind::NotifySend`] that sends account mail: one
@@ -2157,7 +2170,8 @@ pub enum EnqueueOutcome {
         /// New job id.
         id: String,
     },
-    /// An equivalent pending/running job already exists.
+    /// An equivalent pending/running job already exists (for a key
+    /// admitted once, such as a delivery's send job, a job in any state).
     Duplicate {
         /// Existing job id that satisfies the dedup key.
         existing_id: String,

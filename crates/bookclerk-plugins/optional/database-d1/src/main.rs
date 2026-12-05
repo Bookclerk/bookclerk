@@ -43,7 +43,7 @@ async fn connect_from_bindings(values: &BindingValues) -> Result<(), PluginError
 /// name.
 async fn binding_from_values(
     values: &BindingValues,
-) -> Result<Option<bookclerk_plugin_database_d1::D1Proxy>, PluginError> {
+) -> Result<Option<(bookclerk_plugin_database_d1::D1Proxy, String)>, PluginError> {
     let Ok(DbConnectParams::D1 {
         account_id,
         api_base,
@@ -70,11 +70,9 @@ async fn binding_from_values(
             .await
             .map_err(|e| PluginError::internal(format!("database binding `{binding}`: {e}")))?
     };
-    Ok(Some(bookclerk_plugin_database_d1::D1Proxy::new(
-        api_base,
-        account_id,
-        database_id,
-        api_token,
+    Ok(Some((
+        bookclerk_plugin_database_d1::D1Proxy::new(api_base, account_id, database_id, api_token),
+        name,
     )))
 }
 
@@ -148,18 +146,19 @@ impl PluginWorker for D1Root {
         }
         let values = bindings.values();
         let admin = d1_admin_from_values(&values)?;
-        let database: Box<dyn Database> = if let Some(proxy) = binding_from_values(&values).await? {
-            Box::new(D1Database {
-                dedicated: Some(proxy),
-                admin,
-            })
-        } else {
-            connect_from_bindings(&values).await?;
-            Box::new(D1Database {
-                dedicated: None,
-                admin,
-            })
-        };
+        let database: Box<dyn Database> =
+            if let Some((proxy, name)) = binding_from_values(&values).await? {
+                Box::new(D1Database {
+                    dedicated: Some((proxy, name)),
+                    admin,
+                })
+            } else {
+                connect_from_bindings(&values).await?;
+                Box::new(D1Database {
+                    dedicated: None,
+                    admin,
+                })
+            };
         Ok(Entrypoints {
             database_adapter: Some(database),
             ..Entrypoints::default()
@@ -170,14 +169,17 @@ impl PluginWorker for D1Root {
 /// D1 database factory: shared library proxy, or a dedicated per-binding
 /// proxy (its own Cloudflare D1 database) for named plugin bindings.
 struct D1Database {
-    dedicated: Option<bookclerk_plugin_database_d1::D1Proxy>,
+    dedicated: Option<(bookclerk_plugin_database_d1::D1Proxy, String)>,
     admin: D1Admin,
 }
 
 #[async_trait(?Send)]
 impl Database for D1Database {
     async fn open_session(&self) -> Result<Box<dyn AdapterDatabaseSession>, PluginError> {
-        Ok(Box::new(D1Session::new(self.dedicated.clone())))
+        Ok(Box::new(match &self.dedicated {
+            Some((proxy, name)) => D1Session::for_binding(proxy.clone(), name.clone()),
+            None => D1Session::new(None),
+        }))
     }
 
     async fn drop_unit(&self, unit_ref: &str) -> Result<(), PluginError> {
@@ -192,7 +194,7 @@ impl Database for D1Database {
     }
 
     fn host_session(&self) -> Option<Box<dyn HostAdapterDatabaseSession>> {
-        if let Some(proxy) = &self.dedicated {
+        if let Some((proxy, _)) = &self.dedicated {
             return Some(Box::new(D1DedicatedHostSession {
                 proxy: proxy.clone(),
             }));

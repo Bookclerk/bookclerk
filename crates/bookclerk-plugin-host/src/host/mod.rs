@@ -28,7 +28,10 @@ pub use destination::{
     DestinationSettings, StorageRole,
 };
 pub use integration::ExternalIntegration;
-pub use plugin_backups::{export_registered_plugin_units, restore_plugin_backup_units};
+pub use plugin_backups::{
+    capture_live_binding_units, export_registered_plugin_units, restore_plugin_backup_units,
+    LiveBindingUnits,
+};
 pub(crate) use source::list_scope_accounts;
 pub use source::{ExternalSource, HandedPass, HandedScan, RefreshedCredentialSink};
 

@@ -133,8 +133,10 @@ the fuzzed frame checks (`copy_granted_problem`, `copy_offer_problem`, the
   predates offers fails the branch's titles until it is updated: no
   release shipped with uploads alone, so the window of one release that
   kept them is not needed.
-- `upload.grant` still carries a branch's catalog files and a job's
-  closing commit; it and its key checks are removed when those move to
-  offers.
+- A branch's acquire job ends with `complete`, which the library accepts
+  only once it finds every title of the job acquired itself; no upload
+  closes a job, so `upload.grant` is gone. `catalog.upload` still carries
+  a branch's catalog files; it and its key checks are removed when those
+  move to offers.
 - Uploaded multi-part books carry no recorded order beyond key order until
   uploads are replaced.

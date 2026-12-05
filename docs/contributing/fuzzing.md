@@ -70,7 +70,8 @@ boundary extends it.
 | `event_read` | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds | `bookclerk-plugin-abi::validate_event_read_request` |
 | `delete_if_match` | The object key and provider identity in a `Destination.deleteIfMatch` RPC request | `bookclerk-plugin-abi::read_delete_if_match` |
 | `storage_reply` | A storage plugin's replies to intent operations: `moveMany`, `deleteMany`, `headMany`, `translateKeys` and `changes` replies, the hinted `list` page and the streamed `put` result, checked against the request that asked for them | `bookclerk-plugin-abi::validate_move_many_page` and siblings |
-| `cloudflare_api` | What the `d1` guest's guided setup reads from the Cloudflare API (the bucket readers are the ones the `r2` guest used before it moved to workerd): the v4 envelope and its errors, account lists, bucket create replies, D1 database lists and create replies, permission group lists and token create replies, and the bucket and database names they send | `bookclerk-storage::cloudflare_api` |
+| `cloudflare_api` | What the `d1` guest's guided setup reads from the Cloudflare API (the bucket readers are the ones the `r2` guest used before it moved to workerd): the v4 envelope and its errors, account lists, bucket create replies, D1 database lists and create replies, permission group lists and token create replies, and the bucket and database names they send, the D1 export replies the guest reads for a backup (state, bookmark, download link), and the live database's jurisdiction it reads to stage a restore beside it | `bookclerk-storage::cloudflare_api` |
+| `d1_export_dump` | The SQL dump of a D1 export, which the `d1` guest loads into a local SQLite file for a consistent backup read | `bookclerk-plugin-database-d1::dump::load_dump` |
 | `socket_request` | A plugin's host-brokered socket request (`Sockets.connect`): its URL (`ws://`, `wss://` or `tls://host:port`), headers, subprotocols or ALPN ids, heartbeat pairs, attachment, trust anchors' DER shape and `tls://` server name, and the `SocketMessage` the host delivers to a socket handler | `bookclerk-plugin-abi::sockets` |
 | `origin_request` | What a relay ingress plugin hands the host: the framed `POST /origin/fetch` body on the isolate bridge, request heads (method, target, headers, client address), response heads, and the public origin `Ingress.start` reports | `bookclerk-plugin-abi::origin` |
 | `socket_broker` | What the socket broker does with a remote WebSocket server's frames and closes and a plugin's socket requests: heartbeat answers, deliveries, attachments, the per-instance limit and close reporting | `bookclerk-workerd::socket_table` |
@@ -698,12 +699,14 @@ only that. The others check:
   exactly as the raw message carries it, so a probed write never reads as
   atomic. The shared oracle is `fuzz/oracles/storage_reply.rs`,
   replayed from `bookclerk-plugin-abi`.
-- **`cloudflare_api`**: byte 0 modulo 10 picks the reader: the bare
+- **`cloudflare_api`**: byte 0 modulo 12 picks the reader: the bare
   envelope (0), an account list (1), a bucket create reply (2), a
   permission group list searched for the bucket item group (3), a token
   create reply (4), a bucket name (5), a D1 database list searched for
-  `books` (6), a D1 create reply (7), a D1 database name (8) or a
-  permission group list searched for the D1 write group (9). Reading never panics and answers
+  `books` (6), a D1 create reply (7), a D1 database name (8), a
+  permission group list searched for the D1 write group (9), a D1
+  export reply (10) or a D1 database info reply read for its
+  jurisdiction (11). Reading never panics and answers
   the same twice; a reply over 1 MiB is refused as too large. A refusal
   keeps at most 4 errors, each message within 160 characters without
   control characters, and only for a reply whose `success` is not `true`.
@@ -715,8 +718,23 @@ only that. The others check:
   code 10004. A D1 database id is the reply's own UUID, lowercased, and a
   list search yields the first entry named exactly `books`. A bucket name
   or a D1 database name passes exactly when the oracle's own reading of
-  the naming rules accepts it. The shared oracle is
-  `fuzz/oracles/cloudflare_api.rs`, replayed from `bookclerk-storage`.
+  the naming rules accepts it. A D1 export reply yields the state its own
+  `status` names: a complete export's link is the reply's own
+  `result.signed_url`, an `https` link on a plain lowercase host under
+  `.r2.cloudflarestorage.com` with no user info or port; an active
+  export's bookmark is the reply's own `at_bookmark`; a failure's message
+  is short and single-line. A D1 jurisdiction is the reply's own
+  `result.jurisdiction`, 1 to 16 lowercase ASCII letters, and none
+  exactly when that field is missing, `null` or empty. The shared oracle
+  is `fuzz/oracles/cloudflare_api.rs`, replayed from `bookclerk-storage`.
+- **`d1_export_dump`**: the input is a D1 export script, loaded into an
+  empty in-memory SQLite database by the `d1` guest's loader. Loading
+  never panics, and a refusal names the refused action. Whatever the
+  verdict, the database holds only tables and indexes in `main`: no
+  trigger, view, virtual table, `_cf_` table, `temp` object or attached
+  database. Loading the same script again gives the same verdict and
+  schema. The shared oracle is `fuzz/oracles/d1_export_dump.rs`, replayed
+  from `bookclerk-plugin-database-d1`.
 - **`provision_reply`**: byte 0 bit 0 picks the form (clear: a Cap'n
   Proto `ProvisionReply`; set: NUL-separated settings JSON, credential
   pairs up to `--`, then summary lines) and bit 1 whether the run had a
@@ -863,7 +881,7 @@ only that. The others check:
   `scan.pass_end` that passes its validator names an account and carries
   at most 500 product ids, each non-blank, at most 512 bytes and free of
   control characters, or a sync token of at most 4096 bytes with no
-  control characters. A file of an `upload.grant` or `catalog.upload`
+  control characters. A file of a `catalog.upload`
   that passes its validator states a probe only with a bitrate of at most
   20,000 kbps and a plain store id. A file of a `catalog.sync` title that
   passes its validator carries a content version of at most 128 bytes with

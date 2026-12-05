@@ -373,6 +373,90 @@ mod tests {
         let _ = UserRole::Owner;
     }
 
+    /// A reply just over the encoded reply budget rolls back with the typed
+    /// limit, and one at the budget commits (#822).
+    #[tokio::test]
+    async fn a_reply_over_the_atomic_result_budget_rolls_back() {
+        let db = bookclerk_plugin_database_sqlite::open_memory()
+            .await
+            .unwrap();
+        let store = LibraryStore::from_connection(db.clone());
+        let nonce = ["n", "once"].concat();
+        store
+            .insert_oidc_rp_state(
+                "big",
+                "corp",
+                &"v".repeat(4000),
+                &nonce,
+                "login",
+                None,
+                Utc::now() + ChronoDuration::minutes(5),
+            )
+            .await
+            .unwrap();
+        let take = DbAtomicParams::TakeOidcRpState {
+            state_hash: "big".into(),
+        };
+        let compile = || {
+            crate::sql_plan::compile_named_request("op-big", &take, &Utc::now().to_rfc3339())
+                .unwrap()
+        };
+        // Grow the budget to what the encoded reply needs: each refusal
+        // reports the size it reached, and refused attempts roll back.
+        let mut caps = bookclerk_plugin_abi::DbCapabilities::advertised_sqlite();
+        caps.max_atomic_result_bytes = 1024;
+        let mut taken = None;
+        for _ in 0..16 {
+            match crate::sql_plan::execute_compiled_on_with_caps(&db, compile(), &caps).await {
+                Ok(result) => {
+                    taken = Some(result);
+                    break;
+                }
+                Err(err) => {
+                    let text = err.to_string();
+                    let limit =
+                        bookclerk_plugin_abi::LimitExceeded::from_message(&text).expect(&text);
+                    assert_eq!(limit.limit, "maxAtomicResultBytes", "{text}");
+                    caps.max_atomic_result_bytes = u32::try_from(limit.used).unwrap();
+                }
+            }
+        }
+        let taken = taken.expect("a budget the reply fits");
+        assert_eq!(taken.status, atomic_status::OK);
+        assert!(!taken.replayed, "the refused attempts left no receipt");
+        assert!(store.take_oidc_rp_state("big").await.unwrap().is_none());
+        // The same reply just over the budget (timing digits vary by a few
+        // bytes) is refused and the state stays.
+        store
+            .insert_oidc_rp_state(
+                "bia",
+                "corp",
+                &"v".repeat(4000),
+                &nonce,
+                "login",
+                None,
+                Utc::now() + ChronoDuration::minutes(5),
+            )
+            .await
+            .unwrap();
+        caps.max_atomic_result_bytes -= 16;
+        let take_again = DbAtomicParams::TakeOidcRpState {
+            state_hash: "bia".into(),
+        };
+        let again = crate::sql_plan::compile_named_request(
+            "op-big-again",
+            &take_again,
+            &Utc::now().to_rfc3339(),
+        )
+        .unwrap();
+        let err = crate::sql_plan::execute_compiled_on_with_caps(&db, again, &caps)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("maxAtomicResultBytes"), "{err}");
+        assert!(store.take_oidc_rp_state("bia").await.unwrap().is_some());
+    }
+
     #[test]
     fn consume_once_and_redeem_ids_are_stable() {
         let oidc = DbAtomicParams::TakeOidcRpState {

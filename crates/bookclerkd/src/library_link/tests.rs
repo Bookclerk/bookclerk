@@ -2179,7 +2179,7 @@ mod results_and_uploads {
     /// A member's host acquires the owner's pending title and offers it
     /// to the owner, whose own acquire writes it to its local destination:
     /// the title is acquired under the key a local acquire gives, the job
-    /// completes with the closing upload, the host's own local destination
+    /// completes with `complete`, the host's own local destination
     /// got its copy (H-2), nothing the offer kept aside stays under the
     /// owner's files dir, and at TRACE no token or upload credential
     /// reaches the logs.
@@ -2757,7 +2757,7 @@ mod results_and_uploads {
     /// The library takes a host's offered copy through its own acquire: the
     /// title is acquired under the key the library's own naming gives it,
     /// its file is on the library's destination with what the host sent,
-    /// the job completes with its closing upload, and nothing stays aside.
+    /// the job completes with `complete`, and nothing stays aside.
     #[tokio::test]
     async fn the_library_takes_an_offered_copy_through_its_own_acquire() {
         let _dek = crate::auth::tests::process_dek_lock().await;
@@ -3589,49 +3589,6 @@ mod results_and_uploads {
             .unwrap()
             .unwrap();
         assert_ne!(row.status, bookclerk_library::AcquireStatus::Acquired);
-    }
-
-    /// An upload that names a destination whose filter refuses the title is
-    /// refused at its grant, whatever the host asks.
-    #[tokio::test]
-    async fn a_grant_naming_a_destination_that_refuses_the_title_is_refused() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        let world = linked().await;
-        let local_out = tempfile::tempdir().unwrap();
-        let s3_out = tempfile::tempdir().unwrap();
-        two_destinations(&world, local_out.path(), s3_out.path());
-        exclude_account(&world.owner, "s3", "riley-acct").await;
-        let book = world
-            .owner
-            .scope(PLUGIN, "test")
-            .upsert_book(&owner_book("riley-acct", "t1"))
-            .await
-            .unwrap();
-        let (handle, _stop) = start(&world, StubGuests::default()).await;
-        let job_id = enqueue_acquire(&world.owner).await;
-        let fence = claim_acquire(&world, 60).await;
-        let mut file = local_file("Author/Title t1/Title t1.m4b", b"audio");
-        file.copies.push(bookclerk_node_proto::FileCopy {
-            destination: "s3".into(),
-            key: "library/t1/t1.m4b".into(),
-        });
-        let answer = handle
-            .request(Body::UploadGrant {
-                job_id: job_id.clone(),
-                fence,
-                holding_id: holding_of(&world.owner, &book.holding_id).await,
-                primary_key: "Author/Title t1/Title t1.m4b".into(),
-                pdf_key: None,
-                files: vec![file],
-            })
-            .await
-            .expect("the owner answers");
-        assert!(
-            format!("{answer:?}").contains("destinations_changed"),
-            "{answer:?}"
-        );
-        assert!(objects(local_out.path()).is_empty());
-        assert!(objects(s3_out.path()).is_empty());
     }
 
     /// A filter edited after a title's upload was granted changes its
@@ -5199,85 +5156,6 @@ mod results_and_uploads {
         assert_eq!(session.state, "aborted");
     }
 
-    /// A title sent again replaces its earlier upload, and what that one
-    /// had received is deleted before the new one takes files (a key the
-    /// new one declares is its own now, and it writes it again).
-    #[tokio::test]
-    async fn a_resent_title_deletes_what_its_superseded_upload_received() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        let world = linked().await;
-        let owner_out = tempfile::tempdir().unwrap();
-        crate::node_api::uploads::set_test_destination(world.owner_files.path(), owner_out.path());
-        let book = world
-            .owner
-            .scope(PLUGIN, "test")
-            .upsert_book(&owner_book("riley-acct", "t1"))
-            .await
-            .unwrap();
-        let dir = "Author/Title t1";
-        let id = call_number(&world.owner, &book.holding_id).await;
-        let job_id = enqueue_acquire(&world.owner).await;
-        let fence = claim_acquire(&world, 60).await;
-        let files = vec![
-            local_file(&format!("{dir}/Title t1 [{id}].m4b"), b"audio"),
-            local_file(&format!("{dir}/Title t1 [{id}].jpg"), b"jpeg"),
-        ];
-        let UploadGrant::Granted {
-            upload_id, token, ..
-        } = grant_upload(
-            &world.owner,
-            &world.link.remote_node_id,
-            &job_id,
-            fence,
-            &shared_node_id(&world),
-            &UploadGrantRequest {
-                holding_id: &holding_of(&world.owner, &book.holding_id).await,
-                primary_key: &format!("{dir}/Title t1 [{id}].m4b"),
-                pdf_key: None,
-                files: &files,
-                destinations: &local_scope(dir),
-            },
-        )
-        .await
-        .unwrap()
-        else {
-            panic!("granted");
-        };
-        let first = put_raw(world.addr, &upload_id, &token, 1, b"jpeg").await;
-        assert!(first.starts_with("HTTP/1.1 200"), "{first}");
-        assert!(owner_out
-            .path()
-            .join(format!("{dir}/Title t1 [{id}].jpg"))
-            .is_file());
-
-        // The host (connected now; the job is already running) re-sends
-        // the title over its socket.
-        let (handle, _stop) = start(&world, StubGuests::default()).await;
-        let answer = handle
-            .request(Body::UploadGrant {
-                job_id: job_id.clone(),
-                fence,
-                holding_id: holding_of(&world.owner, &book.holding_id).await,
-                primary_key: format!("{dir}/Title t1 [{id}].m4b"),
-                pdf_key: None,
-                files: vec![files[0].clone()],
-            })
-            .await
-            .expect("the owner answers");
-        assert!(
-            matches!(answer.body, Body::UploadGranted { .. }),
-            "{answer:?}"
-        );
-        assert!(
-            files_under(owner_out.path()).is_empty(),
-            "the superseded upload's file is deleted"
-        );
-        assert!(authorize_upload(&world.owner, &upload_id, &token, false)
-            .await
-            .unwrap()
-            .is_none());
-    }
-
     /// A release (a consent revoke or a host giving a job back) aborts the
     /// job's open uploads and deletes what they had already received.
     #[tokio::test]
@@ -5343,194 +5221,6 @@ mod results_and_uploads {
             .unwrap()
             .is_none());
         assert_eq!(job(&world.owner, &job_id).await.state, JobState::Pending);
-    }
-
-    /// The owner computes each title's key scope from its own row: over
-    /// the socket, a grant whose key lies in another title's folder, or
-    /// names a file another title has, is refused, and the title's own
-    /// keys are granted.
-    #[tokio::test]
-    async fn the_owner_binds_a_grants_keys_to_the_granted_title() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        let world = linked().await;
-        let owner_out = tempfile::tempdir().unwrap();
-        crate::node_api::uploads::set_test_destination(world.owner_files.path(), owner_out.path());
-        let book = world
-            .owner
-            .scope(PLUGIN, "test")
-            .upsert_book(&owner_book("riley-acct", "t1"))
-            .await
-            .unwrap();
-        let dir = "Author/Title t1";
-        let id = call_number(&world.owner, &book.holding_id).await;
-        let other = world
-            .owner
-            .scope(PLUGIN, "test")
-            .upsert_book(&owner_book("riley-acct", "t2"))
-            .await
-            .unwrap();
-        world
-            .owner
-            .set_acquire_status(
-                &other.product_id,
-                "riley-acct",
-                bookclerk_library::AcquireStatus::Acquired,
-                Some("Author/Title t2/Title t2.m4b"),
-                None,
-            )
-            .await
-            .unwrap();
-        let job_id = enqueue_acquire(&world.owner).await;
-        let fence = claim_acquire(&world, 60).await;
-        let (handle, _stop) = start(&world, StubGuests::default()).await;
-        let holding_id = holding_of(&world.owner, &book.holding_id).await;
-        let grant = |files: Vec<UploadFile>| {
-            let handle = handle.clone();
-            let job_id = job_id.clone();
-            let holding_id = holding_id.clone();
-            async move {
-                let primary_key = files[0].copies[0].key.clone();
-                handle
-                    .request(Body::UploadGrant {
-                        job_id,
-                        fence,
-                        holding_id,
-                        primary_key,
-                        pdf_key: None,
-                        files,
-                    })
-                    .await
-                    .expect("the owner answers")
-                    .body
-            }
-        };
-        let refusal = |body: &Body| match body {
-            Body::Error { message, .. } => message.clone(),
-            other => panic!("expected a refusal: {other:?}"),
-        };
-        for (key, reason) in [
-            ("Author/Title t2/cover.jpg", "key_out_of_scope"),
-            ("Title t1.m4b", "key_out_of_scope"),
-            ("../Author/Title t1/t1.m4b", "invalid_manifest"),
-        ] {
-            let body = grant(vec![local_file(key, b"audio")]).await;
-            assert_eq!(refusal(&body), reason, "{key}");
-        }
-        // A file another title has, written into this title's folder by a
-        // shared-folder template, is refused as well.
-        world
-            .owner
-            .set_acquire_status(
-                &other.product_id,
-                "riley-acct",
-                bookclerk_library::AcquireStatus::Acquired,
-                Some("Author/Title t2/Title t2 [t2].m4b"),
-                None,
-            )
-            .await
-            .unwrap();
-        record_for_book(
-            &world.owner,
-            "local",
-            &format!("{dir}/Title t1 [{id}].cue"),
-            &other.holding_id,
-        )
-        .await
-        .unwrap();
-        // The folder template uses `<title short>`, so the scope treats the
-        // folder as shared and only the title's planned names are in scope
-        // there: another title's names are refused by name, and a planned
-        // name another title holds by its claim.
-        for (key, reason) in [
-            (format!("{dir}/Title t2.m4b"), "key_out_of_scope"),
-            (format!("{dir}/Title t2.jpg"), "key_out_of_scope"),
-            (format!("{dir}/Title t1 [{id}].cue"), "key_of_another_title"),
-        ] {
-            let body = grant(vec![
-                local_file(&format!("{dir}/Title t1 [{id}].m4b"), b"audio"),
-                local_file(&key, b"other"),
-            ])
-            .await;
-            assert_eq!(refusal(&body), reason, "{key}");
-        }
-        // While an offered copy of the title is being taken, an upload of
-        // it waits rather than write the same destinations alongside.
-        let taking = crate::node_api::offers::HoldingTaken::mark("an-offer", &holding_id);
-        let body = grant(vec![
-            local_file(&format!("{dir}/Title t1 [{id}].m4b"), b"audio"),
-            local_file(&format!("{dir}/Title t1 [{id}].jpg"), b"jpeg"),
-        ])
-        .await;
-        assert!(
-            matches!(&body, Body::Error { code, message } if code == "unavailable" && message == "copy_offer_taking"),
-            "{body:?}"
-        );
-        drop(taking);
-        let body = grant(vec![
-            local_file(&format!("{dir}/Title t1 [{id}].m4b"), b"audio"),
-            local_file(&format!("{dir}/Title t1 [{id}].jpg"), b"jpeg"),
-        ])
-        .await;
-        assert!(matches!(body, Body::UploadGranted { .. }), "{body:?}");
-        // A title the plan would not hand out (its audio is acquired) is
-        // refused even under its own keys, so it is never overwritten.
-        let body = handle
-            .request(Body::UploadGrant {
-                job_id: job_id.clone(),
-                fence,
-                holding_id: holding_of(&world.owner, &other.holding_id).await,
-                primary_key: "Author/Title t2/Title t2.m4b".into(),
-                pdf_key: None,
-                files: vec![local_file("Author/Title t2/Title t2.m4b", b"other")],
-            })
-            .await
-            .expect("the owner answers")
-            .body;
-        assert_eq!(refusal(&body), "title_not_planned");
-        // Offered as a copy instead, the same title is refused as one whose
-        // edition the library already holds, so the host counts it shared.
-        let body = handle
-            .request(Body::CopyOffer {
-                job_id: job_id.clone(),
-                fence,
-                holding_id: holding_of(&world.owner, &other.holding_id).await,
-                files: vec![bookclerk_node_proto::OfferedFile {
-                    name: "Title t2.m4b".into(),
-                    role: bookclerk_node_proto::CopyRole::Audio,
-                    size: 5,
-                    sha256: "0".repeat(64),
-                    content_type: None,
-                    probe: None,
-                    track: Some(1),
-                }],
-            })
-            .await
-            .expect("the owner answers")
-            .body;
-        assert_eq!(refusal(&body), "edition_acquired");
-        // A copy larger than the library's scratch quota could never be
-        // taken, so it is refused before anything is staged.
-        let body = handle
-            .request(Body::CopyOffer {
-                job_id: job_id.clone(),
-                fence,
-                holding_id: holding_id.clone(),
-                files: vec![bookclerk_node_proto::OfferedFile {
-                    name: format!("Title t1 [{id}].m4b"),
-                    role: bookclerk_node_proto::CopyRole::Audio,
-                    size: 8 << 30,
-                    sha256: "0".repeat(64),
-                    content_type: None,
-                    probe: None,
-                    track: Some(1),
-                }],
-            })
-            .await
-            .expect("the owner answers")
-            .body;
-        assert_eq!(refusal(&body), "copy_too_large");
-        assert!(files_under(&world.owner_files.path().join("offers")).is_empty());
-        assert!(files_under(owner_out.path()).is_empty());
     }
 
     /// A guest call that ends while the job is cancelled (a guest that
@@ -5704,11 +5394,11 @@ mod results_and_uploads {
         );
     }
 
-    /// The closing commit that completes the job aborts an upload of the
-    /// job still open (a title re-sent but never committed) and deletes
-    /// what it received, leaving the committed title's files.
+    /// The `complete` that ends the job aborts an upload of the job still
+    /// open (a title re-sent but never committed) and deletes what it
+    /// received, leaving the committed title's files.
     #[tokio::test]
-    async fn the_closing_commit_discards_a_leftover_open_upload() {
+    async fn completing_the_job_discards_a_leftover_open_upload() {
         let _dek = crate::auth::tests::process_dek_lock().await;
         let world = linked().await;
         let owner_out = tempfile::tempdir().unwrap();
@@ -5737,20 +5427,16 @@ mod results_and_uploads {
         assert!(put.starts_with("HTTP/1.1 200"), "{put}");
         assert!(owner_out.path().join("Author/Title t1/extra.m4b").is_file());
 
-        let (closing_id, closing_token, _) =
-            grant_direct(&world, &job_id, fence, "", &[], &[]).await;
-        let closed = commit_raw(
-            world.addr,
-            &closing_id,
-            &closing_token,
-            r#"{"finish":true,"detail":"done"}"#,
-        )
-        .await;
-        assert!(closed.starts_with("HTTP/1.1 200"), "{closed}");
-        assert!(
-            closed.contains("\"job_completed\":true") || closed.contains("\"jobCompleted\":true"),
-            "{closed}"
-        );
+        let (handle, _stop) = start(&world, StubGuests::default()).await;
+        let answer = handle
+            .request(Body::Complete {
+                job_id: job_id.clone(),
+                fence,
+                detail: Some("done".into()),
+            })
+            .await
+            .expect("the owner answers");
+        assert!(matches!(answer.body, Body::Accepted {}), "{answer:?}");
         assert_eq!(job(&world.owner, &job_id).await.state, JobState::Succeeded);
         assert!(
             !owner_out.path().join("Author/Title t1/extra.m4b").exists(),
@@ -5765,8 +5451,8 @@ mod results_and_uploads {
 
     /// `acquire.plan` hands a host only titles whose audio is not acquired:
     /// a title whose audio is acquired but whose companion PDF is missing
-    /// is not sent (a host would fetch its audio again), matching what the
-    /// closing commit waits for.
+    /// is not sent (a host would fetch its audio again), matching what
+    /// `complete` waits for.
     #[tokio::test]
     async fn the_plan_leaves_a_missing_pdf_to_the_owner() {
         let _dek = crate::auth::tests::process_dek_lock().await;

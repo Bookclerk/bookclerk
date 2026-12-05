@@ -558,11 +558,15 @@ impl D1Proxy {
                 prior,
                 &guest_receipt.guest_request_hash,
             ) {
+                // The in-flight claim is this request's own (same guest
+                // hash), so the resumed batch reports it as claimed by this
+                // attempt; a zero stub with no prior row reads as a claim
+                // lost to another attempt (#826).
                 return self
                     .run_claimed_guest_ddl(
                         req,
                         statements,
-                        StatementResult::from_affected(0),
+                        StatementResult::from_affected(1),
                         timeout,
                         deadline,
                         started,
