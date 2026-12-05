@@ -627,6 +627,43 @@ impl LibraryStore {
     ///
     /// Returns [`LibraryError::Orm`] when the update fails.
     pub async fn complete_job(&self, fence: &JobFence, progress: Option<&str>) -> Result<bool> {
+        self.complete_job_where(fence, progress, false).await
+    }
+
+    /// [`Self::complete_job`], but only while the fence's lease has not run
+    /// out and the job's cancel has not been requested, both checked in the
+    /// same statement, so a lease that lapsed or a cancel that landed while
+    /// the caller decided never ends as a success.
+    ///
+    /// # Returns
+    ///
+    /// Whether the job was marked succeeded; `false` when the fence no
+    /// longer owns it, its lease ran out, or its cancel was requested.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the update fails.
+    pub async fn complete_live_job_unless_cancelled(
+        &self,
+        fence: &JobFence,
+        progress: Option<&str>,
+    ) -> Result<bool> {
+        self.complete_job_where(fence, progress, true).await
+    }
+
+    /// Marks a running job succeeded under `fence`, and with `live_only`
+    /// only while its lease has not run out and its cancel is not
+    /// requested.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the update fails.
+    async fn complete_job_where(
+        &self,
+        fence: &JobFence,
+        progress: Option<&str>,
+        live_only: bool,
+    ) -> Result<bool> {
         let now = now_str();
         let mut update = jobs::Entity::update_many()
             .col_expr(
@@ -653,6 +690,12 @@ impl LibraryStore {
             .filter(jobs::Column::State.eq(JobState::Running.as_str()))
             .filter(jobs::Column::LeaseOwner.eq(&fence.owner))
             .filter(jobs::Column::LeaseGeneration.eq(fence.generation));
+        if live_only {
+            // Compared as the reclaim and the job-secret handoff compare it.
+            update = update
+                .filter(jobs::Column::LeaseExpiresAt.gt(Utc::now().to_rfc3339()))
+                .filter(jobs::Column::CancelRequested.eq(0i64));
+        }
         if let Some(progress) = progress {
             update = update.col_expr(
                 jobs::Column::Progress,
@@ -1839,6 +1882,20 @@ where
         )));
     }
     let dedup_key = spec.kind.dedup_key(&spec.payload);
+    // A key admitted once counts an ended job too (`dedup_admits_once`).
+    if crate::models::dedup_admits_once(&dedup_key) {
+        if let Some(ended) = jobs::Entity::find()
+            .filter(jobs::Column::DedupKey.eq(&dedup_key))
+            .order_by_asc(jobs::Column::CreatedAt)
+            .one(db)
+            .await
+            .map_err(LibraryError::Orm)?
+        {
+            return Ok(EnqueueOutcome::Duplicate {
+                existing_id: ended.id,
+            });
+        }
+    }
     if let Some(existing) = find_active_job_by_dedup_on(db, &dedup_key).await? {
         return Ok(EnqueueOutcome::Duplicate {
             existing_id: existing.id,

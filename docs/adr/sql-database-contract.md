@@ -77,8 +77,9 @@ branch on sqlite/postgres/d1 plugin identity. An adapter advertises
 `consistentBackupRead` when it can open a read view and `atomicUnitRestore`
 when it can open and swap in a staged unit (see
 [Backup and restore through unit handles](#backup-and-restore-through-unit-handles)).
-First-party D1 does not advertise either flag yet; its export-based read
-view and staged-database swap are the next step of the same decision.
+First-party D1 advertises both: its read view is a D1 export loaded into a
+local SQLite file, and it restores into a new D1 database the host rebinds
+to.
 
 ### Backup and restore through unit handles
 
@@ -108,10 +109,16 @@ First-party mechanisms:
 | --- | --- | --- |
 | SQLite | A read transaction on the live file. | A new file in the guest's `TMPDIR`; the online backup API copies it over the live file in one journaled write, because the jailed guest cannot rename beside `library.db`. |
 | PostgreSQL | `REPEATABLE READ READ ONLY` transaction. | A `bookclerk_restore_*` schema; one transaction renames the live schema away, renames the staged schema into its place and drops the old one. The role needs `CREATE` on the database and must own the live schema. |
-| D1 (next step) | A D1 export downloaded to a local SQLite file. | A new D1 database (`replacesInPlace = false`); the host rebinds the unit to it after commit. |
+| D1 | A D1 export (one bookmark; D1 blocks other queries while it runs) downloaded from its presigned R2 link and loaded into a local SQLite file under an authorizer that admits only what an export does. | A new D1 database in the live one's jurisdiction (`replacesInPlace = false`). Commit changes nothing on Cloudflare and names the new database; the host rebinds the unit to it. |
 
-Until the host can rebind a unit, it refuses a staged unit with
-`replacesInPlace = false`.
+When a staged unit does not replace the live one in place, the commit's
+`unitRef` names the new unit and the host repoints the logical database at
+it (`AdapterUnitHandles::rebind`): the library unit through
+`[database.d1].database_id` in `config.toml`, a plugin binding through its
+`plugin_databases` row. The host checks before it writes anything that it
+can rebind that unit, and refuses the restore otherwise. A binding's
+replaced unit is dropped after the rebind; the library's previous D1
+database is kept for the operator to delete.
 
 The host must not invent capabilities from the plugin id. Missing required
 fields, `atomicBatch: false`, `returning: false`, unspecified (`0`) limits,

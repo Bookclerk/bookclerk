@@ -1,0 +1,2 @@
+
+{"success":true,"errors":[],"messages":[],"result":{"type":"export","status":"complete","at_bookmark":"00000001-00000002-00004f6d-0b1c3f","result":{"filename":"bookclerk-r1a2b3c4d-0001.sql","signed_url":"https://1ad59b064bfa3690063414a9906129e4.r2.cloudflarestorage.com/d1-sqlio-outgoing-prod/bookclerk-0001.sql?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=3600&X-Amz-Signature=abc"}}}

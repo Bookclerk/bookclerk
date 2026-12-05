@@ -335,6 +335,15 @@ paths = [
 ]
 
 [[test_input]]
+package = "bookclerk-plugin-database-d1"
+# The D1 export loader oracle is shared with the replay test through
+# `#[path]`.
+paths = [
+    "fuzz/corpus/d1_export_dump/**",
+    "fuzz/oracles/d1_export_dump.rs",
+]
+
+[[test_input]]
 package = "bookclerk-intake"
 # The intake_items oracle is shared with the replay test through `#[path]`.
 paths = [

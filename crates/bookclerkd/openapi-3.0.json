@@ -55409,7 +55409,6 @@
                   "partial": {
                     "summary": "Send the file from this offset.",
                     "value": {
-                      "job_completed": false,
                       "offset": 67108864,
                       "status": "partial"
                     }
@@ -55417,7 +55416,6 @@
                   "received": {
                     "summary": "The whole file was stored.",
                     "value": {
-                      "job_completed": false,
                       "status": "received"
                     }
                   }
@@ -55433,7 +55431,6 @@
                   "$ref": "#/components/schemas/UploadAnswer"
                 },
                 "example": {
-                  "job_completed": false,
                   "status": "unauthorized"
                 }
               }
@@ -55474,7 +55471,6 @@
                   "$ref": "#/components/schemas/UploadAnswer"
                 },
                 "example": {
-                  "job_completed": false,
                   "status": "lost"
                 }
               }
@@ -55488,7 +55484,6 @@
                   "$ref": "#/components/schemas/UploadAnswer"
                 },
                 "example": {
-                  "job_completed": false,
                   "status": "misdirected"
                 }
               }
@@ -55505,7 +55500,6 @@
                   "content_mismatch": {
                     "summary": "The body's digest is not the granted one.",
                     "value": {
-                      "job_completed": false,
                       "reason": "content_mismatch",
                       "status": "refused"
                     }
@@ -55513,7 +55507,6 @@
                   "destinations_changed": {
                     "summary": "The destinations changed since the grant.",
                     "value": {
-                      "job_completed": false,
                       "reason": "destinations_changed",
                       "status": "refused"
                     }
@@ -55521,7 +55514,6 @@
                   "invalid_range": {
                     "summary": "The range is not a part of the declared file.",
                     "value": {
-                      "job_completed": false,
                       "reason": "invalid_range",
                       "status": "refused"
                     }
@@ -55529,7 +55521,6 @@
                   "key_taken": {
                     "summary": "The storage key now belongs to another title or writer.",
                     "value": {
-                      "job_completed": false,
                       "reason": "key_taken",
                       "status": "refused"
                     }
@@ -55537,7 +55528,6 @@
                   "size_mismatch": {
                     "summary": "The body is not the granted size.",
                     "value": {
-                      "job_completed": false,
                       "reason": "size_mismatch",
                       "status": "refused"
                     }
@@ -55545,7 +55535,6 @@
                   "unknown_file": {
                     "summary": "The index names no file of the upload.",
                     "value": {
-                      "job_completed": false,
                       "reason": "unknown_file",
                       "status": "refused"
                     }
@@ -55565,7 +55554,6 @@
                   "resume": {
                     "summary": "Send the file from this offset.",
                     "value": {
-                      "job_completed": false,
                       "offset": 67108864,
                       "reason": "resume",
                       "status": "unavailable"
@@ -55574,7 +55562,6 @@
                   "unavailable": {
                     "summary": "Retry the request.",
                     "value": {
-                      "job_completed": false,
                       "status": "unavailable"
                     }
                   }
@@ -55628,7 +55615,6 @@
                   "$ref": "#/components/schemas/UploadAnswer"
                 },
                 "example": {
-                  "job_completed": true,
                   "status": "committed"
                 }
               }
@@ -55642,7 +55628,6 @@
                   "$ref": "#/components/schemas/UploadAnswer"
                 },
                 "example": {
-                  "job_completed": false,
                   "status": "taking"
                 }
               }
@@ -55656,7 +55641,6 @@
                   "$ref": "#/components/schemas/UploadAnswer"
                 },
                 "example": {
-                  "job_completed": false,
                   "status": "unauthorized"
                 }
               }
@@ -55697,7 +55681,6 @@
                   "$ref": "#/components/schemas/UploadAnswer"
                 },
                 "example": {
-                  "job_completed": false,
                   "status": "lost"
                 }
               }
@@ -55711,32 +55694,22 @@
                   "$ref": "#/components/schemas/UploadAnswer"
                 },
                 "example": {
-                  "job_completed": false,
                   "status": "misdirected"
                 }
               }
             }
           },
           "422": {
-            "description": "The commit was refused (`refused`), with the cause in `reason`: the body does not parse (`invalid_body`); the upload is unknown, aborted, or its job was cancelled (`unknown_upload`, `upload_aborted`, `job_cancelled`); not every granted file arrived (`files_missing`); the destinations or their configuration changed since the grant (`destinations_changed`); a storage key now belongs to another title or writer, or the title's holding is gone (`key_taken`, `unknown_title`); the title now resolves to another edition than the one its keys were granted under (`edition_changed`); or the closing upload is mismatched: an ordinary upload claims to finish the job (`not_a_closing_upload`), the closing upload does not (`closing_upload_must_finish`), or it arrives while titles are still pending (`titles_remaining`). For an offered copy, an offer commit that carries `finish` is refused `not_a_closing_upload`; the library's own acquire could not take the copy and nothing of it was written, so the title fails on the branch (`copy_not_taken`); the acquire failed after it took the copy, or whether it did is unknown (`take_failed`); no output destination is deployed here any more (`no_destination`); the library took the copy but could not record the commit (`commit_failed`); or an earlier take already acquired the title, so the branch shares its files (`edition_acquired`).",
+            "description": "The commit was refused (`refused`), with the cause in `reason`: the body does not parse (`invalid_body`); the upload is unknown, aborted, or its job was cancelled (`unknown_upload`, `upload_aborted`, `job_cancelled`); not every granted file arrived (`files_missing`); the destinations or their configuration changed since the grant (`destinations_changed`); a storage key now belongs to another title or writer, or the title's holding is gone (`key_taken`, `unknown_title`); the title now resolves to another edition than the one its keys were granted under (`edition_changed`). For an offered copy, the library's own acquire could not take the copy and nothing of it was written, so the title fails on the branch (`copy_not_taken`); the acquire failed after it took the copy, or whether it did is unknown (`take_failed`); no output destination is deployed here any more (`no_destination`); the library took the copy but could not record the commit (`commit_failed`); or an earlier take already acquired the title, so the branch shares its files (`edition_acquired`).",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UploadAnswer"
                 },
                 "examples": {
-                  "closing_upload_must_finish": {
-                    "summary": "The closing upload does not claim to finish the job.",
-                    "value": {
-                      "job_completed": false,
-                      "reason": "closing_upload_must_finish",
-                      "status": "refused"
-                    }
-                  },
                   "destinations_changed": {
                     "summary": "The destinations changed since the grant.",
                     "value": {
-                      "job_completed": false,
                       "reason": "destinations_changed",
                       "status": "refused"
                     }
@@ -55744,7 +55717,6 @@
                   "files_missing": {
                     "summary": "Not every granted file was received.",
                     "value": {
-                      "job_completed": false,
                       "reason": "files_missing",
                       "status": "refused"
                     }
@@ -55752,7 +55724,6 @@
                   "invalid_body": {
                     "summary": "The body does not parse as a commit request.",
                     "value": {
-                      "job_completed": false,
                       "reason": "invalid_body",
                       "status": "refused"
                     }
@@ -55760,7 +55731,6 @@
                   "job_cancelled": {
                     "summary": "The job was cancelled before the commit.",
                     "value": {
-                      "job_completed": false,
                       "reason": "job_cancelled",
                       "status": "refused"
                     }
@@ -55768,31 +55738,13 @@
                   "key_taken": {
                     "summary": "A storage key now belongs to another title or writer.",
                     "value": {
-                      "job_completed": false,
                       "reason": "key_taken",
-                      "status": "refused"
-                    }
-                  },
-                  "not_a_closing_upload": {
-                    "summary": "An ordinary upload claims to finish the job.",
-                    "value": {
-                      "job_completed": false,
-                      "reason": "not_a_closing_upload",
-                      "status": "refused"
-                    }
-                  },
-                  "titles_remaining": {
-                    "summary": "The closing upload arrived while titles are still pending.",
-                    "value": {
-                      "job_completed": false,
-                      "reason": "titles_remaining",
                       "status": "refused"
                     }
                   },
                   "unknown_title": {
                     "summary": "The holding the upload was granted for no longer exists.",
                     "value": {
-                      "job_completed": false,
                       "reason": "unknown_title",
                       "status": "refused"
                     }
@@ -55800,7 +55752,6 @@
                   "unknown_upload": {
                     "summary": "No live upload has this id.",
                     "value": {
-                      "job_completed": false,
                       "reason": "unknown_upload",
                       "status": "refused"
                     }
@@ -55808,7 +55759,6 @@
                   "upload_aborted": {
                     "summary": "The upload was aborted before the commit.",
                     "value": {
-                      "job_completed": false,
                       "reason": "upload_aborted",
                       "status": "refused"
                     }
@@ -55825,7 +55775,6 @@
                   "$ref": "#/components/schemas/UploadAnswer"
                 },
                 "example": {
-                  "job_completed": false,
                   "status": "unavailable"
                 }
               }
@@ -82754,30 +82703,12 @@
             "example": 67108864,
             "minimum": 0,
             "nullable": true
-          },
-          "job_completed": {
-            "type": "boolean",
-            "description": "For `committed`: the job is finished.",
-            "example": false
           }
         }
       },
       "UploadCommitRequest": {
         "type": "object",
-        "description": "Body of `POST <UPLOADS_PATH><upload_id>/commit`.",
-        "properties": {
-          "finish": {
-            "type": "boolean",
-            "description": "Complete the job with this commit (the job's closing upload).",
-            "example": true
-          },
-          "detail": {
-            "type": "string",
-            "description": "Outcome text recorded as the job's progress when `finish` is set.",
-            "example": "acquired 3 titles",
-            "nullable": true
-          }
-        },
+        "description": "Body of `POST <UPLOADS_PATH><upload_id>/commit`: an empty object. A\ncommit never completes a job (a branch reports that with `complete`),\nso a body asking to finish one is refused.",
         "additionalProperties": false
       },
       "UploadJson": {

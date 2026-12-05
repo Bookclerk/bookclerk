@@ -174,8 +174,15 @@ pub enum RemoteRenew {
 /// How a Host's job ended.
 #[derive(Debug, Clone, Copy)]
 pub enum RemoteOutcome<'a> {
-    /// The job succeeded; the text is recorded as its progress.
-    Complete(Option<&'a str>),
+    /// The job succeeded.
+    Complete {
+        /// Text recorded as the job's progress.
+        detail: Option<&'a str>,
+        /// Whether the reporting node acquires podcast episodes (its
+        /// `library.download_episodes`): for an acquire, an episode it
+        /// would skip does not keep the job from completing.
+        download_episodes: bool,
+    },
     /// The job failed.
     Fail {
         /// Stable error kind.
@@ -748,8 +755,8 @@ pub async fn renew_remote_job(
 ///
 /// A failure is always accepted under a live fence, so the job retries
 /// promptly. A completion also needs the node to still be trusted with the
-/// job, and is refused for an acquire, which completes only when its
-/// upload is committed.
+/// job, and is refused for an acquire while any title of it is not
+/// acquired here (`titles_remaining`).
 ///
 /// # Errors
 ///
@@ -764,29 +771,87 @@ pub async fn finish_remote_job(
 ) -> Result<RemoteFinish> {
     let fence = remote_job_fence(node_id, job_id, generation);
     let Some(job) = fenced_job(store, &fence).await? else {
+        if matches!(outcome, RemoteOutcome::Complete { .. }) {
+            return repeated_completion(store, node_id, job_id, generation, limits).await;
+        }
         return Ok(RemoteFinish::Lost);
     };
     let finished = match outcome {
-        RemoteOutcome::Complete(detail) => {
-            if job.kind == JobKind::Acquire {
-                return Ok(RemoteFinish::Refused("acquire_completes_on_upload"));
-            }
+        RemoteOutcome::Complete {
+            detail,
+            download_episodes,
+        } => {
             if !node_may_claim_job(store, node_id, Claimant::Remote, &job).await? {
                 return Ok(RemoteFinish::Lost);
             }
-            if job.cancel_requested {
-                // A cancelled job never succeeds, whatever the Host
-                // reports; it ends cancelled.
+            // The owner decides an acquire's success itself: it completes
+            // only once every title of it is acquired here.
+            if job.kind == JobKind::Acquire
+                && !job.cancel_requested
+                && super::uploads::job_titles_remaining(store, node_id, &job, download_episodes)
+                    .await?
+            {
+                return Ok(RemoteFinish::Refused("titles_remaining"));
+            }
+            // A cancelled job never succeeds, whatever the Host reports; it
+            // ends cancelled. The completion re-checks the cancel and the
+            // lease in its own statement, so a cancel requested while the
+            // titles were read ends the job cancelled too, and a lease that
+            // ran out meanwhile answers `Lost`.
+            if !job.cancel_requested
+                && store
+                    .complete_live_job_unless_cancelled(&fence, detail)
+                    .await?
+            {
+                true
+            } else if fenced_job(store, &fence)
+                .await?
+                .is_some_and(|job| job.cancel_requested)
+            {
                 store
                     .fail_job(&fence, "cancelled", "cancelled by operator")
                     .await?
             } else {
-                store.complete_job(&fence, detail).await?
+                false
             }
         }
         RemoteOutcome::Fail { kind, message } => store.fail_job(&fence, kind, message).await?,
     };
     if !finished {
+        return Ok(RemoteFinish::Lost);
+    }
+    let (permits, _) = held_job_permits(store, node_id, &job, limits).await?;
+    release_permits(store, &permits).await?;
+    forget_handoffs(store, job_id, generation).await?;
+    Ok(RemoteFinish::Done)
+}
+
+/// The answer to a `complete` whose fence no longer owns the job: a repeat
+/// of the completion that already succeeded the job under this very claim
+/// (its answer lost, or a read or release after it failed) gives back any
+/// permit `node_id` still holds for that claim and answers
+/// [`RemoteFinish::Done`] again, so no slot stays held until its lease runs
+/// out. Releasing is idempotent: a permit already given back matches no
+/// row. Anything else is [`RemoteFinish::Lost`].
+///
+/// # Errors
+///
+/// Returns an error when a read or a release fails.
+async fn repeated_completion(
+    store: &LibraryStore,
+    node_id: &str,
+    job_id: &str,
+    generation: i64,
+    limits: JobClaimLimits,
+) -> Result<RemoteFinish> {
+    let Some(job) = store
+        .get_job(job_id)
+        .await?
+        .filter(|job| job.state == JobState::Succeeded && job.lease_generation == generation)
+    else {
+        return Ok(RemoteFinish::Lost);
+    };
+    if !node_may_claim_job(store, node_id, Claimant::Remote, &job).await? {
         return Ok(RemoteFinish::Lost);
     }
     let (permits, _) = held_job_permits(store, node_id, &job, limits).await?;

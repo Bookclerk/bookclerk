@@ -19,7 +19,7 @@
 //!   its plan lists, each once and in the plan's order, checked here
 //!   against the plan directly, since the host writes the title to exactly
 //!   those destinations and the owner refuses an upload to any other;
-//! - every probe on a file an `upload.grant` or `catalog.upload` frame the
+//! - every probe on a file a `catalog.upload` frame the
 //!   library would accept (`UploadFile::is_well_formed`) states a bitrate
 //!   of 1 to 20000 kbit/s when it states one, and names a storefront of 1
 //!   to 64 lowercase letters, digits, `_`, `-` or `.` when it names one,
@@ -172,7 +172,7 @@ pub fn check(data: &[u8]) {
             }
         }
     }
-    if let Body::UploadGrant { files, .. } | Body::CatalogUpload { files, .. } = &frame.body {
+    if let Body::CatalogUpload { files, .. } = &frame.body {
         for probe in files
             .iter()
             .filter(|file| file.is_well_formed())

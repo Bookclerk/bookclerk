@@ -80,8 +80,8 @@ pub use backup::{
     BackupRequest, BackupResolve, BackupUnit, CanonicalDatabaseSchema, CanonicalExportOpts,
     CanonicalRestoreKind, CanonicalRestoreOpts, CanonicalTableSchema, DatabaseUnitKind,
     IdentityHighWater, PreparedPluginUnit, RestorePlan, SchemaBackupOpts, SharedAdapterUnitHandles,
-    UnitHandle, UnitHandleControl, ValidatedBackup, BACKUPS_DIR, BACKUP_FORMAT_VERSION,
-    BACKUP_RETENTION, LIBRARY_SKIP_TABLES,
+    SharedUnitRebind, UnitHandle, UnitHandleControl, UnitRebind, ValidatedBackup, BACKUPS_DIR,
+    BACKUP_FORMAT_VERSION, BACKUP_RETENTION, LIBRARY_SKIP_TABLES,
 };
 pub use binding_schema::{apply_binding_bootstrap, binding_bootstrap_plan};
 /// The unit credential name an administrator seals the key under

@@ -9,7 +9,14 @@ entrypoints = ["databaseAdapter", "provisioning"]
 
 [capabilities.network]
 mode = "outbound"
-tcp = [{ host = "api.cloudflare.com", ports = [443] }]
+tcp = [
+    { host = "api.cloudflare.com", ports = [443] },
+    # A backup downloads D1's export dump from a presigned link on a
+    # Cloudflare-owned R2 bucket. Cloudflare does not publish which host
+    # serves it, so the grant names the R2 domain; the guest follows only an
+    # `https` link on it that D1's export reply returned.
+    { host = "*.r2.cloudflarestorage.com", ports = [443] },
+]
 # Host spawn also overlays `[database.d1].api_base` when this guest is the
 # active database plugin. Nested jail denies ambient AF_INET; HTTP goes
 # through `bookclerk_plugin_sdk::http`.

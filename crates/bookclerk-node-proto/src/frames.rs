@@ -437,30 +437,6 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<String>,
     },
-    /// Host → owner: ask to upload one title's files. Answered with
-    /// [`Body::UploadGranted`], [`Body::Lost`], or `error`.
-    #[serde(rename = "upload.grant")]
-    UploadGrant {
-        /// The acquire job.
-        job_id: String,
-        /// Lease generation the host holds.
-        fence: i64,
-        /// The account holding of the title the files are for
-        /// (`holdings.id` on the owner; one of the job's targets).
-        holding_id: String,
-        /// Storage key of the title's primary audio file on the primary
-        /// destination (one of `files`' copies there).
-        primary_key: String,
-        /// Storage key of the title's companion PDF on the primary
-        /// destination (one of `files`' copies there), when one is
-        /// uploaded.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pdf_key: Option<String>,
-        /// Every file, in upload order. Empty, with an empty `holding_id`,
-        /// for the job's closing upload, whose commit only completes the
-        /// job.
-        files: Vec<UploadFile>,
-    },
     /// Host → owner: offer one title's copy, which the library takes
     /// through its own acquire instead of the host naming its keys
     /// (`copy_offer_problem`). Answered with [`Body::UploadGranted`]: the
@@ -468,7 +444,7 @@ pub enum Body {
     /// keeps them aside until the commit, and the commit takes them into
     /// its destinations. Answered `error` with `refused` (with the reason)
     /// or `unavailable`, or [`Body::Lost`]. A library that predates offers
-    /// answers `unsupported`, and the host uploads the title instead.
+    /// answers `unsupported`, and the title fails on the host.
     #[serde(rename = "copy.offer")]
     CopyOffer {
         /// The acquire job.
@@ -1371,7 +1347,7 @@ pub struct FileCopy {
     pub key: String,
 }
 
-/// One file of an upload ([`Body::UploadGrant`]). Its content crosses the
+/// One file of a catalog upload ([`Body::CatalogUpload`]). Its content crosses the
 /// network once and is written to every copy, each destination under the
 /// key that destination's own naming options give it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1476,19 +1452,12 @@ impl UploadFile {
     }
 }
 
-/// Body of `POST <UPLOADS_PATH><upload_id>/commit`.
+/// Body of `POST <UPLOADS_PATH><upload_id>/commit`: an empty object. A
+/// commit never completes a job (a branch reports that with `complete`),
+/// so a body asking to finish one is refused.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
-pub struct UploadCommitRequest {
-    /// Complete the job with this commit (the job's closing upload).
-    #[serde(default)]
-    #[schema(example = true)]
-    pub finish: bool,
-    /// Outcome text recorded as the job's progress when `finish` is set.
-    #[serde(default)]
-    #[schema(example = "acquired 3 titles")]
-    pub detail: Option<String>,
-}
+pub struct UploadCommitRequest {}
 
 /// Answer of the upload endpoint (every status carries one).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -1510,10 +1479,6 @@ pub struct UploadAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = 67_108_864)]
     pub offset: Option<u64>,
-    /// For `committed`: the job is finished.
-    #[serde(default)]
-    #[schema(example = false)]
-    pub job_completed: bool,
 }
 
 /// One frame: the envelope and its body.
@@ -1620,6 +1585,18 @@ mod tests {
 
     /// A claim scope is left off the wire when it is the default, parses
     /// back to the default when absent, and an unknown scope is refused.
+    /// `upload.grant` is gone: a branch offers each title's copy and ends
+    /// its job with `complete`, so the frame reads as an unknown one (which
+    /// the library answers with an error), and a commit body that still
+    /// asks to finish the job is refused.
+    #[test]
+    fn an_upload_grant_and_a_finishing_commit_are_refused() {
+        let grant = r#"{"v":1,"id":"u1","type":"upload.grant","job_id":"j1","fence":2,"holding_id":"h1","primary_key":"A/T/T.m4b","files":[]}"#;
+        assert_eq!(Frame::parse(grant).unwrap().body, Body::Unknown);
+        assert!(serde_json::from_str::<UploadCommitRequest>("{}").is_ok());
+        assert!(serde_json::from_str::<UploadCommitRequest>(r#"{"finish":true}"#).is_err());
+    }
+
     #[test]
     fn a_claim_scope_defaults_to_own_and_refuses_unknown_text() {
         let own = ClaimFilter {
@@ -2157,26 +2134,6 @@ mod tests {
                     next: Some("b".into()),
                 },
                 "acquire.targets",
-            ),
-            (
-                Body::UploadGrant {
-                    job_id: job_id(),
-                    fence: 2,
-                    holding_id: "b".into(),
-                    primary_key: "A/B.m4b".into(),
-                    pdf_key: None,
-                    files: vec![UploadFile {
-                        copies: vec![FileCopy {
-                            destination: "local".into(),
-                            key: "A/B.m4b".into(),
-                        }],
-                        size: 3,
-                        sha256: "ab".repeat(32),
-                        content_type: None,
-                        probe: None,
-                    }],
-                },
-                "upload.grant",
             ),
             (
                 Body::UploadGranted {

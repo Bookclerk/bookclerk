@@ -146,50 +146,6 @@ enum Take {
 /// The takes of this process, by upload id, with when each last changed.
 static TAKES: LazyLock<Mutex<HashMap<String, (Take, Instant)>>> = LazyLock::new(Mutex::default);
 
-/// The holding of each take that is running, by upload id, so an
-/// ordinary upload of the same title waits for it ([`offer_taking`]).
-static TAKING_HOLDINGS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
-
-/// Locks [`TAKING_HOLDINGS`]; a poisoned lock still holds whole entries.
-fn taking_holdings() -> std::sync::MutexGuard<'static, HashMap<String, String>> {
-    TAKING_HOLDINGS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Whether an offered copy of `holding_id` is being taken on this node.
-///
-/// An upload grant for that title is answered `unavailable` meanwhile, so
-/// an upload (a branch that restarted and fell back, say) never writes the
-/// title's destinations while a superseded offer's acquire does; once the
-/// take ends, the title is acquired and the upload is not planned.
-pub(crate) fn offer_taking(holding_id: &str) -> bool {
-    taking_holdings().values().any(|held| held == holding_id)
-}
-
-/// Marks one running take's holding in [`TAKING_HOLDINGS`] until dropped,
-/// which a take that panics does too.
-pub(crate) struct HoldingTaken {
-    /// The offer's upload id, the entry's key.
-    upload_id: String,
-}
-
-impl HoldingTaken {
-    /// Marks `holding_id` taken by the offer `upload_id`.
-    pub(crate) fn mark(upload_id: &str, holding_id: &str) -> Self {
-        taking_holdings().insert(upload_id.to_owned(), holding_id.to_owned());
-        Self {
-            upload_id: upload_id.to_owned(),
-        }
-    }
-}
-
-impl Drop for HoldingTaken {
-    fn drop(&mut self) {
-        taking_holdings().remove(&self.upload_id);
-    }
-}
-
 /// Locks [`TAKES`]; a poisoned lock still holds whole entries.
 fn takes() -> std::sync::MutexGuard<'static, HashMap<String, (Take, Instant)>> {
     TAKES
@@ -199,7 +155,7 @@ fn takes() -> std::sync::MutexGuard<'static, HashMap<String, (Take, Instant)>> {
 
 /// 202 `taking`: commit again to wait for the take.
 fn taking() -> Response {
-    answer(StatusCode::ACCEPTED, "taking", None, false)
+    answer(StatusCode::ACCEPTED, "taking", None)
 }
 
 /// The commit of offer `session` (`POST .../commit`): starts its take, or
@@ -210,14 +166,14 @@ pub(super) async fn commit(
     session: &UploadSession,
 ) -> Response {
     if session.state == "committed" {
-        return answer(StatusCode::OK, "committed", None, false);
+        return answer(StatusCode::OK, "committed", None);
     }
     // A take that ended answers once its offer is aborted; the entry stays
     // until then, so a commit racing the abort answers the same and never
     // starts another take.
     let ended = match takes().get(&session.upload_id).map(|(take, _)| *take) {
         Some(Take::Running) => return taking(),
-        Some(Take::Committed) => return answer(StatusCode::OK, "committed", None, false),
+        Some(Take::Committed) => return answer(StatusCode::OK, "committed", None),
         done => done,
     };
     match ended {
@@ -256,19 +212,17 @@ pub(super) async fn commit(
     {
         let mut takes = takes();
         match takes.get(&session.upload_id).map(|(take, _)| *take) {
-            Some(Take::Committed) => return answer(StatusCode::OK, "committed", None, false),
+            Some(Take::Committed) => return answer(StatusCode::OK, "committed", None),
             Some(_) => return taking(),
             None => {}
         }
         takes.insert(session.upload_id.clone(), (Take::Running, Instant::now()));
     }
-    let held = HoldingTaken::mark(&session.upload_id, &session.holding_id);
     let state = Arc::clone(state);
     let session = session.clone();
     let upload_id = session.upload_id.clone();
     let staged_in = files_dir.clone();
     let run = tokio::spawn(async move {
-        let _held = held;
         // The take and its commit run under one admission permit, against
         // the library read under it, so a database reload cannot swap the
         // library between them (as a durable worker holds one).
@@ -364,7 +318,7 @@ async fn take(
         committed = commit_copy_offer(library, &session.upload_id).await;
     }
     match committed {
-        Ok(UploadCommit::Committed { .. }) => {
+        Ok(UploadCommit::Committed) => {
             tracing::info!(
                 upload_id = %session.upload_id,
                 job_id = %session.job_id,

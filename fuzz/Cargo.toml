@@ -55,6 +55,8 @@ bookclerk-plugin-database-sqlite = { path = "../crates/bookclerk-plugins/platfor
 bookclerk-storefront = { path = "../crates/bookclerk-storefront" }
 # cloudflare_api reads the D1 setup's API replies.
 bookclerk-storage = { path = "../crates/bookclerk-storage" }
+# d1_export_dump runs the D1 guest's export loader.
+bookclerk-plugin-database-d1 = { path = "../crates/bookclerk-plugins/optional/database-d1" }
 # window_policy drives the desktop window's custom-scheme policy.
 bookclerk-window-policy = { path = "../crates/bookclerk-window-policy" }
 # title_meta_fill checks title-meta queries and the store lookups they plan.
@@ -842,6 +844,13 @@ bench = false
 [[bin]]
 name = "cloudflare_api"
 path = "fuzz_targets/cloudflare_api.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "d1_export_dump"
+path = "fuzz_targets/d1_export_dump.rs"
 test = false
 doc = false
 bench = false

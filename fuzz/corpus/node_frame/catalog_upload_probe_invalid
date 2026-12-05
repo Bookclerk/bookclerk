@@ -1,0 +1,1 @@
+{"v":1,"id":"u1","type":"catalog.upload","fence":2,"store":"audible","product_id":"B0TEST","files":[{"copies":[{"destination":"local","key":"A/T/T.m4b"}],"size":3,"sha256":"abababababababababababababababababababababababababababababababab","content_type":"audio/mp4","probe":{"bitrate_kbps":0,"lossless":false,"source_store":"Audible Store"}}]}
