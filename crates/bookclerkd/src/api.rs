@@ -6945,6 +6945,7 @@ const SHELF_PAGE_MAX: usize = 96;
     ),
     responses(
         (status = 200, description = "One page of the shelf.", body = DiscoverShelfPage),
+        (status = 400, description = "A query parameter does not parse, such as a `sort` the route does not know.", body = String, content_type = "text/plain", example = json!("Failed to deserialize query string: sort: unknown variant `rating`")),
         (status = 401, description = "The caller has no portal identity, or their session ended.", body = String, content_type = "text/plain", example = json!("Unauthorized")),
         (status = 404, description = "The caller's stored feed has no such shelf (it was hidden, or a newer ranking replaced it).", body = String, content_type = "text/plain", example = json!("no such shelf")),
         (status = 500, description = "The lookup failed, or the caller's scope could not be read (no shelf is shown unfiltered).", body = String, content_type = "text/plain", example = json!("ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection")),

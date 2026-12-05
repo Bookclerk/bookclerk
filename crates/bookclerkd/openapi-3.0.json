@@ -36189,6 +36189,17 @@
               }
             }
           },
+          "400": {
+            "description": "A query parameter does not parse, such as a `sort` the route does not know.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize query string: sort: unknown variant `rating`"
+              }
+            }
+          },
           "401": {
             "description": "The caller has no portal identity, or their session ended.",
             "content": {
