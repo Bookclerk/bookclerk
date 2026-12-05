@@ -873,14 +873,17 @@ impl<'a> FeedBuilder<'a> {
     }
 
     /// The wished titles that satisfy `pred`, ordered by `key`, series
-    /// taking turns. Every wish shows, however many there are.
+    /// taking turns, at most `layout.depth`. Wishes past that show on no
+    /// shelf: every wish stays off the other shelves.
     fn take_wished(
         &mut self,
         pred: impl Fn(&Recommendation) -> bool,
         key: impl Fn(&Recommendation) -> f64,
     ) -> Vec<Recommendation> {
         let sorted = self.sorted(pred, &key);
-        interleave_series(&sorted, sorted.len())
+        let mut wished = interleave_series(&sorted, sorted.len());
+        wished.truncate(self.layout.depth);
+        wished
     }
 
     /// `ordered` with its first `layout.first_screen` places given to
@@ -2178,6 +2181,23 @@ mod tests {
             vec!["Asked for"],
             "short rows may hold one"
         );
+    }
+
+    #[test]
+    fn the_wishlist_row_stops_at_the_shelf_depth() {
+        let mut recs = loose("W", SHELF_DEPTH + 5, &["requests"]);
+        recs.extend(loose("S", 10, &["from_store"]));
+        let feed = build_discover_feed_with(
+            &recs,
+            &ShelfTaste::default(),
+            ShelfLayout::DISCOVER,
+            &[],
+            &[],
+        );
+        assert_eq!(titles(&feed, "requests").len(), SHELF_DEPTH);
+        assert!(titles(&feed, "from_audible")
+            .iter()
+            .all(|t| t.starts_with('S')));
     }
 
     #[test]

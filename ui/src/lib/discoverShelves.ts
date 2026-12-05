@@ -135,3 +135,22 @@ export function appendShelfPage<T>(shown: T[], page: T[], key: (item: T) => stri
   const seen = new Set(shown.map(key));
   return [...shown, ...page.filter((item) => !seen.has(key(item)))];
 }
+
+/**
+ * Titles at the start of a row that no other row opens with; the server
+ * picks them, so client-side reordering keeps them in front.
+ */
+export const FIRST_SCREEN = 6;
+
+/**
+ * Orders a row for display without moving a title into or out of its
+ * first screen: the first {@link FIRST_SCREEN} titles and the rest are
+ * each ordered by `order` on their own.
+ *
+ * @param items - The row's titles, in the server's order.
+ * @param order - The client-side ordering, such as the preferred language first.
+ * @returns The titles to show.
+ */
+export function orderRowKeepingFirstScreen<T>(items: T[], order: (items: T[]) => T[]): T[] {
+  return [...order(items.slice(0, FIRST_SCREEN)), ...order(items.slice(FIRST_SCREEN))];
+}

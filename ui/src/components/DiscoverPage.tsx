@@ -57,6 +57,7 @@ import {
   appendShelfPage,
   applyFeedRead,
   EMPTY_SHOWN_FEED,
+  orderRowKeepingFirstScreen,
   searchWithSeeAll,
   seeAllShelfFromSearch,
   shelfHasMore,
@@ -1297,7 +1298,8 @@ export function DiscoverPage({
 
               {seeAll ? (
                 <ShelfSeeAll
-                  key={seeAll}
+                  // Refresh that shows newer shelves reloads the open shelf too.
+                  key={`${seeAll}@${feed.computed_at ?? ""}`}
                   shelfId={seeAll}
                   fallbackTitle={feed.shelves.find((s) => s.id === seeAll)?.title}
                   wishlist={wishlist}
@@ -1578,7 +1580,12 @@ function ShelfSection({
     };
   }, [active]);
 
-  const orderedItems = useMemo(() => preferCatalogLanguageOrder(shelf.items), [shelf.items]);
+  // The preferred language first, without moving a title across the row's
+  // first screen, which the server kept unique across rows.
+  const orderedItems = useMemo(
+    () => orderRowKeepingFirstScreen(shelf.items, (items) => preferCatalogLanguageOrder(items)),
+    [shelf.items],
+  );
 
   useEffect(() => {
     setVisible(SHELF_CHUNK);

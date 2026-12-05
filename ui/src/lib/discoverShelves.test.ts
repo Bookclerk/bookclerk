@@ -4,6 +4,7 @@ import {
   appendShelfPage,
   applyFeedRead,
   EMPTY_SHOWN_FEED,
+  orderRowKeepingFirstScreen,
   searchWithSeeAll,
   seeAllShelfFromSearch,
   shelfHasMore,
@@ -75,5 +76,15 @@ describe("See all", () => {
     const key = (n: { id: string }) => n.id;
     const next = appendShelfPage([{ id: "a" }, { id: "b" }], [{ id: "b" }, { id: "c" }], key);
     expect(next.map(key)).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("orderRowKeepingFirstScreen", () => {
+  it("never moves a title across the first screen", () => {
+    const items = ["a1", "a2", "a3", "a4", "a5", "a6", "b7", "b8"];
+    const bFirst = (xs: string[]) => [...xs].sort((x, y) => (x < y ? 1 : -1));
+    const shown = orderRowKeepingFirstScreen(items, bFirst);
+    expect(shown.slice(0, 6).sort()).toEqual(items.slice(0, 6));
+    expect(shown.slice(6)).toEqual(["b8", "b7"]);
   });
 });

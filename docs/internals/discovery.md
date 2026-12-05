@@ -1771,7 +1771,8 @@ one. The store shelves hold every title that is not wished, each under the
 store where it costs the person least (member price on stores they have an
 account with, list price elsewhere, its own store when no price is known
 on the card). A wished title shows on the wishlist shelf alone (every wish
-shows, however many share a series). A shelf that is not about series
+shows, however many share a series, up to the shelf's 200; wishes past
+that show on no shelf). A shelf that is not about series
 keeps at most **two titles of one series**, so a long series cannot crowd
 the others out; the two series shelves and the wishlist instead rotate
 between series, so their first cards show several series rather than one
