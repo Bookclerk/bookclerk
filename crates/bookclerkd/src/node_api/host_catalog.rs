@@ -5,23 +5,22 @@
 //! |---|---|
 //! | `catalog.begin` | `catalog.session {fence, cursor, ancestry, destinations, wanted}` or `error {code: "refused"}` |
 //! | `catalog.sync` | `catalog.accepted {batch, upserted, skipped, wanted}`, `lost`, or `error {code: "refused"}` |
-//! | `catalog.upload` | `upload.granted`, `lost`, or `error` |
+//! | `catalog.offer` | `upload.granted`, `lost`, or `error` |
 //!
 //! The branch is this connection's authenticated node; nothing in a frame
 //! names another one. Titles are recorded as its owner user's
-//! ([`accept_catalog_batch`]); a catalog upload's token is sealed to the
+//! ([`accept_catalog_batch`]); a catalog offer's token is sealed to the
 //! branch's box key, bound to the node, [`CATALOG_ITEM`], the catalog fence
-//! and the upload, and its files go through the same upload endpoint as a
-//! host acquire's, straight to this node's destinations.
+//! and the upload. Its files go through the same upload endpoint as a
+//! job's copy offer, are kept aside there, and the commit runs this
+//! library's own acquire on them (`docs/adr/copy-sources.md`).
 
 use bookclerk_library::control_plane::{
-    accept_catalog_batch, begin_catalog, grant_catalog_upload, library_ancestry, CatalogAccept,
-    CatalogBegin, GrantedDestination, UploadGrant,
+    accept_catalog_batch, begin_catalog, grant_catalog_offer, library_ancestry, CatalogAccept,
+    CatalogBegin, UploadGrant,
 };
 use bookclerk_library::LibraryStore;
-use bookclerk_node_proto::{
-    seal_upload_token, Body, CatalogTitle, Frame, UploadFile, CATALOG_ITEM, MAX_UPLOAD_FILES,
-};
+use bookclerk_node_proto::{seal_upload_token, Body, CatalogTitle, Frame, OfferedFile, CATALOG_ITEM};
 use rand::RngCore as _;
 use zeroize::Zeroize as _;
 
@@ -44,19 +43,6 @@ fn lost(id: String, fence: i64) -> Frame {
 async fn destination_ids(host: &HostContext) -> Vec<String> {
     match super::uploads::owner_destinations(&host.state).await {
         Ok(destinations) => super::uploads::destination_ids(&destinations),
-        Err(_) => Vec::new(),
-    }
-}
-
-/// This node's destinations as a catalog upload's grant pins them: each
-/// id with the configuration revision its guest runs (#313), the primary
-/// first; empty when none is deployed.
-async fn granted_destinations(host: &HostContext) -> Vec<GrantedDestination> {
-    match super::uploads::owner_destinations(&host.state).await {
-        Ok(destinations) => destinations
-            .iter()
-            .map(|d| GrantedDestination::new(d.id.clone(), d.config_revision))
-            .collect(),
         Err(_) => Vec::new(),
     }
 }
@@ -162,31 +148,37 @@ pub(super) async fn sync(
     )
 }
 
-/// `catalog.upload`: opens an upload of one shared title and seals its
-/// token to the branch.
-pub(super) async fn upload(
+/// `catalog.offer`: opens an offer of one shared title's copy and seals
+/// its token to the branch.
+pub(super) async fn offer(
     library: &LibraryStore,
     host: &HostContext,
     id: String,
     fence: i64,
     title: &bookclerk_node_proto::CatalogRef,
-    files: Vec<UploadFile>,
+    files: &[OfferedFile],
 ) -> bookclerk_library::Result<Frame> {
-    if files.len() > MAX_UPLOAD_FILES {
-        return Ok(error(id, "refused", "invalid_manifest"));
-    }
-    let destinations = granted_destinations(host).await;
-    if destinations.is_empty() {
+    // Nothing is taken while no destination would store it.
+    if destination_ids(host).await.is_empty() {
         return Ok(error(id, "unavailable", "no_destination"));
     }
-    let granted = grant_catalog_upload(
+    // The offered files are staged here before this library's acquire
+    // copies them into scratch, which holds at most the jobs' scratch
+    // quota: a copy larger than that could never be taken.
+    let quota = host.state.config.read().await.jobs.temp_quota_bytes;
+    let offered = files
+        .iter()
+        .try_fold(0u64, |total, file| total.checked_add(file.size));
+    if offered.is_none_or(|total| total > quota) {
+        return Ok(error(id, "refused", "copy_too_large"));
+    }
+    let granted = grant_catalog_offer(
         library,
         &host.node_id,
         fence,
         &host.shared_node_id,
         title,
-        &files,
-        &destinations,
+        files,
     )
     .await?;
     Ok(match granted {
@@ -196,9 +188,8 @@ pub(super) async fn upload(
             expires_at,
             superseded,
         } => {
-            // A re-sent title replaces its earlier upload, as for a job's
-            // upload: what that one had received is deleted first, except
-            // the keys the new one claimed.
+            // A re-sent title replaces its earlier offer, as for a job's
+            // copy offer: what that one had kept aside is deleted first.
             for session in &superseded {
                 super::uploads::discard_received(&host.state, library, session).await;
             }
@@ -236,7 +227,7 @@ pub(super) async fn upload(
         }
         UploadGrant::Lost => lost(id, fence),
         UploadGrant::Refused(reason) => {
-            tracing::warn!(node_id = %host.node_id, fence, reason, "refused a branch's catalog upload");
+            tracing::warn!(node_id = %host.node_id, fence, reason, "refused a branch's catalog offer");
             error(id, "refused", reason)
         }
     })

@@ -2802,6 +2802,7 @@ mod results_and_uploads {
                         .join("no-such-upload"),
                 )),
                 false,
+                None,
             )
             .await
             .map(|_| ())

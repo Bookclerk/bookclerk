@@ -564,6 +564,7 @@ pub async fn run(command: LibraryCommand, config: &Config) -> anyhow::Result<()>
                     metadata: bookclerk_acquire::AcquireMetadata::default(),
                     library_copies: bookclerk_acquire::LibraryCopySource::default(),
                     destination_keys: bookclerk_acquire::DestinationKeys::default(),
+                    record_as: None,
                 };
                 let key = bookclerk_acquire::planned_storage_key(&store, &req).await;
                 let key = if pdf {

@@ -104,12 +104,13 @@ enum Completes {
 }
 
 /// The `writer` one acquire run records its keys under:
-/// `acquire:<32 hex>`, unique to the run.
+/// `acquire:<32 hex>`, unique to the run, or for the run that takes a
+/// branch's catalog offer, the offer's upload id ([`Self::for_offer`]).
 ///
 /// Each run has its own, so a write that fails can release exactly the
 /// record this run made for it ([`LibraryStore::release_run_edition_file`])
-/// and never a concurrent run's record of the same key. It is never a host
-/// upload id, so no upload's claim mistakes a run's key for its own.
+/// and never a concurrent run's record of the same key: one offer is taken
+/// by one run at a time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcquireWriter(String);
 
@@ -121,6 +122,15 @@ impl AcquireWriter {
             "{ACQUIRE_WRITER}:{}",
             uuid::Uuid::new_v4().simple()
         ))
+    }
+
+    /// The writer of the files a branch's catalog offer delivered: the
+    /// offer's upload id, so the files stay known as that branch's
+    /// delivery (a branch that leaves may have them forgotten in bulk, and
+    /// another branch sharing the edition may adopt them).
+    #[must_use]
+    pub fn for_offer(upload_id: &str) -> Self {
+        Self(upload_id.to_string())
     }
 
     /// The stored `writer` value.

@@ -20,10 +20,13 @@
 //!    files arrived here. A title carries store, product id, metadata and
 //!    its file manifest only ([`bookclerk_node_proto::CatalogTitle`]): no
 //!    store account, user, or downstream branch is named;
-//! 3. streams the files of every wanted title from this install's primary
-//!    destination to the library's upload endpoint (`catalog.upload`, one
-//!    `PUT` per file, `commit`), which writes them straight to the
-//!    library's destinations under the same keys.
+//! 3. offers the copy of every wanted title that this install's primary
+//!    destination holds (`catalog.offer`: each recorded file with its
+//!    role, playing order, size, digest and probe), streams its files to
+//!    the library's upload endpoint (one `PUT` per file) and commits; the
+//!    library keeps them aside and takes them through its own acquire,
+//!    which names and stores every destination's copy itself
+//!    (`docs/adr/copy-sources.md`).
 //!
 //! The library keeps the cursor and the undelivered titles, so a sync cut
 //! by a disconnect resumes where it stopped. Nothing of the library's work
@@ -44,9 +47,11 @@ use bookclerk_library::control_plane::{
 use bookclerk_library::{
     AcquireStatus, AcquireTitle, AcquiredTitleKey, LibraryStore, ACQUIRED_KEYS_MAX_PAGE,
 };
-use bookclerk_node_client::{CatalogSession, HostClientHandle, OwnerCallError, UploadSource};
+use bookclerk_node_client::{
+    CatalogSession, HostClientHandle, OfferCommit, OwnerCallError, UploadSource,
+};
 use bookclerk_node_proto::{
-    is_storage_key, CatalogFile, CatalogMetadata, CatalogRef, CatalogTitle, FileCopy, UploadFile,
+    is_storage_key, CatalogFile, CatalogMetadata, CatalogRef, CatalogTitle, OfferedFile,
     UploadProbe, MAX_CATALOG_BATCH_TITLES, MAX_UPLOAD_FILES,
 };
 use bookclerk_storage::StorageBackend;
@@ -84,6 +89,10 @@ const BRANCH_ENTRY_PAGE: u64 = if cfg!(test) {
 /// permission, a folder this install cannot read) no longer stops every
 /// pass from ending.
 const UNLISTED_GRACE: Duration = Duration::from_secs(3600);
+
+/// How long a branch waits between commits of an offered title while the
+/// library's acquire of it runs.
+const OFFER_POLL: Duration = Duration::from_secs(2);
 
 /// Largest serialized `catalog.sync` batch (well under a frame).
 const MAX_BATCH_BYTES: usize = 768 * 1024;
@@ -158,7 +167,24 @@ enum Loaded {
     /// A store account's title of an edition acquired on this install.
     Own(Box<AcquireTitle>),
     /// A title one of this install's branches shared, files delivered.
-    Branch(Box<ForwardableBranchTitle>),
+    Branch {
+        /// The title as the branch shared it.
+        row: Box<ForwardableBranchTitle>,
+        /// The node holding as an acquire title here, whose edition
+        /// acquisition names the files this install's acquire stored for
+        /// it; `None` when it cannot be read as one.
+        here: Option<Box<AcquireTitle>>,
+    },
+}
+
+impl Loaded {
+    /// The edition the title's files are recorded under on this install.
+    fn edition_id(&self) -> Option<&str> {
+        match self {
+            Self::Own(book) => Some(book.edition_id.as_str()),
+            Self::Branch { here, .. } => here.as_deref().map(|title| title.edition_id.as_str()),
+        }
+    }
 }
 
 /// A shareable title and its place in the sync order.
@@ -606,9 +632,16 @@ impl<S: BranchShelf> CatalogSync<S> {
                     title.status == AcquireStatus::Acquired && title.storage_key.is_some()
                 })
                 .map(|title| Loaded::Own(Box::new(title))),
-            Source::Branch(key) => forwardable_branch_title(&self.library, &key.id)
-                .await?
-                .map(|row| Loaded::Branch(Box::new(row))),
+            Source::Branch(key) => match forwardable_branch_title(&self.library, &key.id).await? {
+                Some(row) => {
+                    let here = self.library.title_of_holding(&key.id).await?;
+                    Some(Loaded::Branch {
+                        row: Box::new(row),
+                        here: here.map(Box::new),
+                    })
+                }
+                None => None,
+            },
         })
     }
 
@@ -640,8 +673,34 @@ impl<S: BranchShelf> CatalogSync<S> {
                     files,
                 })
             }
-            // Passed on as the branch shared it.
-            Loaded::Branch(row) => Ok(row.title.clone()),
+            // Its files were taken through this install's acquire, which
+            // named them itself: they are listed from what it recorded,
+            // with the title's store, product and metadata as the branch
+            // shared them. A title delivered before offers (its files kept
+            // the branch's names) is passed on as the branch shared it.
+            Loaded::Branch { row, here } => {
+                let Some(primary) = here
+                    .as_deref()
+                    .filter(|title| title.status == AcquireStatus::Acquired)
+                    .and_then(|title| title.storage_key.as_deref())
+                else {
+                    return Ok(row.title.clone());
+                };
+                let pdf = here
+                    .as_deref()
+                    .filter(|title| title.pdf_status == AcquireStatus::Acquired)
+                    .and_then(|title| title.pdf_storage_key.as_deref());
+                let files = own_files(shelf, primary, pdf).await?;
+                let pdf_key = pdf
+                    .filter(|pdf| files.iter().any(|file| file.key == *pdf))
+                    .map(str::to_string);
+                Ok(CatalogTitle {
+                    primary_key: primary.to_string(),
+                    pdf_key,
+                    files,
+                    ..row.title.clone()
+                })
+            }
         }
     }
 
@@ -824,7 +883,10 @@ impl<S: BranchShelf> CatalogSync<S> {
                     continue;
                 }
             };
-            match self.deliver(shelf.as_ref(), &session, &title).await {
+            match self
+                .deliver(shelf.as_ref(), &session, &title, loaded.edition_id())
+                .await
+            {
                 Ok(()) => report.delivered += 1,
                 // The fence moved on or the link dropped: the next pass
                 // resumes.
@@ -842,19 +904,45 @@ impl<S: BranchShelf> CatalogSync<S> {
         Ok(report)
     }
 
-    /// Streams one title's files to the library: hashes each from the
-    /// shelf, opens the upload, streams each file, and commits.
+    /// Offers one title's copy to the library: lists the files this
+    /// install recorded for its edition on the shelf, hashes each, opens
+    /// the offer, streams each file, and commits, waiting while the
+    /// library takes the copy through its own acquire.
+    ///
+    /// # Arguments
+    ///
+    /// * `shelf` - This install's primary destination.
+    /// * `session` - The catalog session.
+    /// * `title` - The title as this pass shares it.
+    /// * `edition_id` - The edition its files are recorded under here.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no copy is recorded, a file cannot be read or
+    /// changed while it was read, or the library refuses or loses the
+    /// offer.
     async fn deliver(
         &self,
         shelf: &dyn StorageBackend,
         session: &CatalogSession,
         title: &CatalogTitle,
+        edition_id: Option<&str>,
     ) -> anyhow::Result<()> {
         if session.destinations.is_empty() {
             return Ok(());
         }
-        let mut files = Vec::with_capacity(title.files.len());
-        for file in &title.files {
+        let edition_id = edition_id.context("the title's edition is not recorded here")?;
+        let stored = bookclerk_library::control_plane::stored_copy_files(
+            &self.library,
+            edition_id,
+            shelf.name(),
+            &title.primary_key,
+        )
+        .await?
+        .context("no copy of the title is recorded on this install's destination")?;
+        let mut files = Vec::with_capacity(stored.len());
+        let mut keys = Vec::with_capacity(stored.len());
+        for file in stored {
             let (_, mut body) = shelf
                 .get_stream(&file.key, None)
                 .await
@@ -867,73 +955,64 @@ impl<S: BranchShelf> CatalogSync<S> {
                 if n == 0 {
                     break;
                 }
-                seen += n as u64;
+                seen = seen.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
                 hasher.update(&buf[..n]);
             }
-            anyhow::ensure!(
-                seen == file.size,
-                "{:?} changed while it was shared",
-                file.key
-            );
-            // What this install's own probe found when it stored the file
-            // (the shelf's name is its destination id), so the library
-            // keeps the same values on its row.
-            let probe = self
-                .library
-                .edition_file_probe(shelf.name(), &file.key)
-                .await
-                .with_context(|| format!("reading the probe of {:?}", file.key))?;
-            files.push(UploadFile {
-                copies: session
-                    .destinations
-                    .iter()
-                    .map(|destination| FileCopy {
-                        destination: destination.clone(),
-                        key: file.key.clone(),
-                    })
-                    .collect(),
-                size: file.size,
+            let probe = (file.bitrate_kbps.is_some() || file.lossless || file.source_store.is_some())
+                .then(|| UploadProbe {
+                    bitrate_kbps: file.bitrate_kbps,
+                    lossless: file.lossless,
+                    source_store: file.source_store.clone(),
+                });
+            files.push(OfferedFile {
+                name: file.name,
+                role: super::host_jobs::copy_role(file.role),
+                size: seen,
                 sha256: hasher
                     .finalize()
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect(),
-                content_type: probe
-                    .as_ref()
-                    .map(|probe| probe.content_type.clone())
-                    .or_else(|| file.content_type.clone()),
-                probe: probe.map(|probe| UploadProbe {
-                    bitrate_kbps: probe.bitrate_kbps,
-                    lossless: probe.lossless,
-                    source_store: probe.source_store,
-                }),
+                content_type: file.content_type,
+                probe,
+                track: file.track,
             });
+            keys.push(file.key);
         }
         let reference = title.reference();
-        let upload = self
+        if let Some(problem) = bookclerk_node_proto::catalog_offer_problem(&reference, &files) {
+            anyhow::bail!("the title's copy cannot be offered: {problem}");
+        }
+        let upload = match self
             .handle
-            .catalog_upload(session.fence, &reference, files)
+            .catalog_offer(session.fence, &reference, files.clone())
             .await
-            .map_err(|err| call_error("catalog.upload", &err))?;
-        for (index, file) in title.files.iter().enumerate() {
-            let source = ShelfFile {
-                shelf,
-                key: &file.key,
-            };
+        {
+            Ok(upload) => upload,
+            Err(OwnerCallError::Refused(reason)) if reason == bookclerk_node_client::UNSUPPORTED => {
+                anyhow::bail!("the library does not take catalog offers; update it to the same version as this branch");
+            }
+            Err(err) => return Err(call_error("catalog.offer", &err)),
+        };
+        for (index, (file, key)) in files.iter().zip(&keys).enumerate() {
+            let source = ShelfFile { shelf, key };
             self.handle
                 .upload_catalog_file(&upload, index, file.size, &source)
                 .await
                 .map_err(|err| call_error("a catalog file", &err))?;
         }
-        self.handle
-            .commit_catalog_upload(&upload)
-            .await
-            .map_err(|err| call_error("the catalog commit", &err))?;
+        loop {
+            match self.handle.commit_catalog_offer(&upload).await {
+                Ok(OfferCommit::Taking) => tokio::time::sleep(OFFER_POLL).await,
+                Ok(OfferCommit::Taken) => break,
+                Err(err) => return Err(call_error("the catalog commit", &err)),
+            }
+        }
         tracing::info!(
             library_id = %self.library_id,
             product_id = %reference.product_id,
-            files = title.files.len(),
-            "shared a title's files with the library"
+            files = files.len(),
+            "the library took a shared title's copy"
         );
         Ok(())
     }

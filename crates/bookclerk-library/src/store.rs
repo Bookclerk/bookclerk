@@ -4726,22 +4726,23 @@ impl LibraryStore {
         .await
     }
 
-    /// Records the companion PDF state account holding `holding_id`
-    /// (`holdings.id`) wrote for the edition its listing sells.
+    /// Records the companion PDF state holding `holding_id` (`holdings.id`:
+    /// an account's, or a branch's node holding,
+    /// [`Self::title_of_holding`]) wrote for the edition its listing sells.
     ///
     /// Once the PDF is acquired, only the holding that acquired it changes
     /// it while that holding exists.
     ///
     /// # Arguments
     ///
-    /// * `holding_id` - The account holding that wrote the state.
+    /// * `holding_id` - The holding that wrote the state.
     /// * `status` - The new PDF state.
     /// * `pdf_storage_key` - Object-storage key for the companion PDF.
     ///
     /// # Errors
     ///
-    /// Returns [`LibraryError::NotFound`] when no account holding has that
-    /// id, or the database error.
+    /// Returns [`LibraryError::NotFound`] when no account or node holding
+    /// has that id, or the database error.
     pub async fn set_holding_pdf_status(
         &self,
         holding_id: &str,
@@ -4749,7 +4750,7 @@ impl LibraryStore {
         pdf_storage_key: Option<&str>,
     ) -> Result<()> {
         let title = self
-            .acquire_title_of_holding(holding_id)
+            .title_of_holding(holding_id)
             .await?
             .ok_or_else(|| LibraryError::not_found(EntityKind::Book, holding_id))?;
         self.write_pdf_status(
@@ -4934,8 +4935,9 @@ impl LibraryStore {
             .await
     }
 
-    /// Records the acquire state account holding `holding_id`
-    /// (`holdings.id`) wrote for the edition its listing sells.
+    /// Records the acquire state holding `holding_id` (`holdings.id`: an
+    /// account's, or a branch's node holding whose offered copy this
+    /// library took) wrote for the edition its listing sells.
     ///
     /// The edition's `edition_acquisitions` row (read with
     /// [`Self::edition_acquisition`]) and the state's event, which names
@@ -4944,15 +4946,16 @@ impl LibraryStore {
     ///
     /// # Arguments
     ///
-    /// * `holding_id` - The account holding that wrote the state.
+    /// * `holding_id` - The holding that wrote the state.
     /// * `status` - The new acquire state.
     /// * `storage_key` - Object-storage key for the primary audio artifact.
     /// * `error_message` - Optional failure message to persist.
     ///
     /// # Errors
     ///
-    /// Returns [`LibraryError::NotFound`] when no account holding has that
-    /// id or it no longer holds the edition, or the database error.
+    /// Returns [`LibraryError::NotFound`] when no account or node holding
+    /// has that id ([`Self::title_of_holding`]) or it no longer holds the
+    /// edition, or the database error.
     pub async fn set_holding_acquire_status(
         &self,
         holding_id: &str,
@@ -4961,7 +4964,7 @@ impl LibraryStore {
         error_message: Option<&str>,
     ) -> Result<()> {
         let title = self
-            .acquire_title_of_holding(holding_id)
+            .title_of_holding(holding_id)
             .await?
             .ok_or_else(|| LibraryError::not_found(EntityKind::Book, holding_id))?;
         self.write_title_acquire_status(&title, status, storage_key, error_message)

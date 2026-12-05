@@ -563,14 +563,14 @@ pub(crate) async fn answer(library: &LibraryStore, host: &HostContext, frame: Fr
             )
             .await
         }
-        Body::CatalogUpload {
+        Body::CatalogOffer {
             fence,
             store,
             product_id,
             marketplace,
             files,
         } => {
-            super::host_catalog::upload(
+            super::host_catalog::offer(
                 library,
                 host,
                 id.clone(),
@@ -580,7 +580,7 @@ pub(crate) async fn answer(library: &LibraryStore, host: &HostContext, frame: Fr
                     product_id,
                     marketplace,
                 },
-                files,
+                &files,
             )
             .await
         }

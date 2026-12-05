@@ -1141,8 +1141,9 @@ impl TakeRefused {
     }
 }
 
-/// Takes the copy a branch offered of the title `holding_id` into this
-/// node's destinations through the library's own acquire
+/// Takes the copy a branch offered of the title `holding_id` (an account
+/// holding of its acquire job, or its own node holding for a catalog
+/// offer) into this node's destinations through the library's own acquire
 /// (`docs/adr/copy-sources.md`): the pipeline asks `copies` for the title,
 /// is handed the branch's files, and converts, names, tags, writes and
 /// records them as it would a store download, so the library never takes a
@@ -1154,10 +1155,12 @@ impl TakeRefused {
 /// Runs against `library`, which the caller read under an
 /// [`admission_permit`] it holds through the commit, and under the node's
 /// work lock, as [`run_acquire`] does; writes to
-/// this node's destinations ([`crate::node_api::uploads::owner_destinations`],
-/// the ones uploads write to) that take the title by their filters; one
-/// that fails to take its copy gets it from a later run, as after a local
-/// acquire.
+/// this node's destinations ([`crate::node_api::uploads::owner_destinations`])
+/// that take the title by their filters; one that fails to take its copy
+/// gets it from a later run, as after a local acquire. `record_as` names
+/// the writer the files are recorded under (a catalog offer's, so they
+/// stay known as the branch's delivery); `None` records under the run's
+/// own.
 ///
 /// # Errors
 ///
@@ -1170,6 +1173,7 @@ pub(crate) async fn take_offered_copy(
     job_id: &str,
     copies: Arc<dyn bookclerk_acquire::LibraryCopies>,
     offered_pdf: bool,
+    record_as: Option<bookclerk_library::AcquireWriter>,
 ) -> Result<bookclerk_acquire::AcquireResult, TakeRefused> {
     let _guard = state.work_lock.lock().await;
     let cfg = state.config.read().await.clone();
@@ -1182,7 +1186,7 @@ pub(crate) async fn take_offered_copy(
         .ensure_dirs()
         .map_err(|err| fail("could not make the files folders", &err))?;
     let Some(title) = library
-        .acquire_title_of_holding(holding_id)
+        .title_of_holding(holding_id)
         .await
         .map_err(|err| fail("could not read the title", &err))?
     else {
@@ -1278,6 +1282,7 @@ pub(crate) async fn take_offered_copy(
         metadata: crate::covers::acquire_metadata(state).await,
         library_copies: bookclerk_acquire::LibraryCopySource::new(copies),
         destination_keys: bookclerk_acquire::DestinationKeys::default(),
+        record_as,
     };
     let source = NoStoreFetch {
         plugin_key: title.plugin_key.clone(),
@@ -1301,7 +1306,7 @@ pub(crate) async fn take_offered_copy(
             // over it.
             let written =
                 library
-                    .acquire_title_of_holding(holding_id)
+                    .title_of_holding(holding_id)
                     .await
                     .map_or(true, |after| {
                         after.is_some_and(|after| {
@@ -1666,6 +1671,7 @@ pub async fn run_acquire(
             metadata: metadata.clone(),
             library_copies: library_copies.clone(),
             destination_keys: bookclerk_acquire::DestinationKeys::default(),
+            record_as: None,
         };
         let mut attempts = 0u32;
         loop {
@@ -2042,6 +2048,7 @@ async fn convert_titles(
             metadata: crate::covers::acquire_metadata(state).await,
             library_copies: bookclerk_acquire::LibraryCopySource::default(),
             destination_keys: bookclerk_acquire::DestinationKeys::default(),
+            record_as: None,
         };
         match bookclerk_acquire::convert_copy(&library, destinations, req, copy).await {
             Ok(result) if result.matched_existing => {
@@ -3305,6 +3312,7 @@ mod tests {
             metadata: bookclerk_acquire::AcquireMetadata::default(),
             library_copies: bookclerk_acquire::LibraryCopySource::default(),
             destination_keys: bookclerk_acquire::DestinationKeys::default(),
+            record_as: None,
         };
         let no_store = NoStoreFetch {
             plugin_key: "audible".into(),

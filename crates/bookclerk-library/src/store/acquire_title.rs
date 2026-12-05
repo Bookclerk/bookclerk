@@ -39,7 +39,8 @@ fn case_variants(value: &str) -> Vec<String> {
 /// One title an account holds, as acquire reads it from the library model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcquireTitle {
-    /// `holdings.id` of the account's holding.
+    /// `holdings.id` of the account's holding (or, from
+    /// [`LibraryStore::title_of_holding`], a branch's node holding).
     pub holding_id: String,
     /// The edition the listing sells: the key the title's files and acquire
     /// state belong to.
@@ -49,9 +50,11 @@ pub struct AcquireTitle {
     /// Provenance-qualified PluginKey of the store.
     pub plugin_key: String,
     /// Display alias of the store's plugin (`audible`, `libro`, …), as the
-    /// account records it.
+    /// account records it (for a node holding, the store id the branch
+    /// named).
     pub source: String,
-    /// The holding account's id at that store.
+    /// The holding account's id at that store; empty for a branch's node
+    /// holding ([`LibraryStore::title_of_holding`]).
     pub account_id: String,
     /// Lower-cased marketplace (empty for a store with one).
     pub marketplace: String,
@@ -494,6 +497,34 @@ impl LibraryStore {
         Ok(self.acquire_titles_of(vec![holding]).await?.pop())
     }
 
+    /// The title of one holding acquire may write for (`holdings.id`): an
+    /// account's holding, or a branch's node holding whose copy this
+    /// library takes from the branch's catalog offer
+    /// (`docs/adr/copy-sources.md`). A node holding's title names no
+    /// account ([`AcquireTitle::account_id`] is empty) and stands for the
+    /// store its listing is on.
+    ///
+    /// # Returns
+    ///
+    /// `None` when no account or node holding has that id or its listing
+    /// is gone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn title_of_holding(&self, holding_id: &str) -> Result<Option<AcquireTitle>> {
+        let Some(holding) = super::holdings::find_holdings()
+            .filter(holdings::Column::Id.eq(holding_id))
+            .filter(holdings::Column::HolderKind.is_in(["account", "node"]))
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+        else {
+            return Ok(None);
+        };
+        Ok(self.acquire_titles_of(vec![holding]).await?.pop())
+    }
+
     /// The accounts that hold at least one title, as `(plugin_key,
     /// account_id)`: what an acquire of every title in its scope touches.
     ///
@@ -748,12 +779,33 @@ impl LibraryStore {
 }
 
 impl TitleRows {
-    /// The title of one account holding; `None` when the holding names no
-    /// account or its listing is gone.
+    /// The title of one account holding, or of a branch's node holding
+    /// (no account, its store named by the title the branch shared);
+    /// `None` for another holder or when the listing is gone.
     fn title(&self, holding: holdings::Model) -> Option<AcquireTitle> {
-        let plugin_key = holding.plugin_key?;
-        let account_id = holding.account_id?;
         let listing = self.listings.get(&holding.listing_id)?.clone();
+        let (account_id, source) = match (holding.plugin_key, holding.account_id) {
+            (Some(plugin_key), Some(account_id)) => {
+                let source = self
+                    .sources
+                    .get(&(plugin_key, account_id.clone()))
+                    .cloned()
+                    .unwrap_or_default();
+                (account_id, source)
+            }
+            _ if holding.holder_kind == "node" => {
+                // `store:product_id` or `store@marketplace:product_id`.
+                let store = holding
+                    .share_ref
+                    .as_deref()
+                    .and_then(|share| share.split_once(':'))
+                    .map(|(head, _)| head.split_once('@').map_or(head, |(store, _)| store))
+                    .unwrap_or_default()
+                    .to_string();
+                (String::new(), store)
+            }
+            _ => return None,
+        };
         let edition = self.editions.get(&listing.edition_id);
         let expression = edition.and_then(|e| self.expressions.get(&e.expression_id));
         let work = expression.and_then(|e| self.works.get(&e.work_id));
@@ -763,11 +815,6 @@ impl TitleRows {
             .map(Vec::as_slice)
             .unwrap_or_default();
         let acquisition = self.acquisitions.get(&listing.edition_id);
-        let source = self
-            .sources
-            .get(&(plugin_key.clone(), account_id.clone()))
-            .cloned()
-            .unwrap_or_default();
 
         let asins = || identifiers.iter().filter(|m| m.scheme == "asin");
         let asin = asins()

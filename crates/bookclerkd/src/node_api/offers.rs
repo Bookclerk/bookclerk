@@ -3,17 +3,16 @@
 //!
 //! | Request | Answer |
 //! |---|---|
-//! | `copy.offer {job_id, fence, holding_id, files}` (node socket) | `upload.granted {upload_id, sealed_token, expires_in_secs}`, `lost`, or `error {code: "refused" \| "unavailable"}` |
-//! | `PUT /api/node/v1/uploads/{upload_id}/files/{n}` | as for an upload |
+//! | `copy.offer {job_id, fence, holding_id, files}` or `catalog.offer {fence, store, product_id, marketplace?, files}` (node socket) | `upload.granted {upload_id, sealed_token, expires_in_secs}`, `lost`, or `error {code: "refused" \| "unavailable"}` |
+//! | `PUT /api/node/v1/uploads/{upload_id}/files/{n}` | 200 `received`, or 409 `lost` / 422 `refused` |
 //! | `POST /api/node/v1/uploads/{upload_id}/commit` | 202 `taking`, then 200 `committed`, or 409 `lost` / 422 `refused` |
 //!
-//! A branch acquiring a title for its library offers the files of the copy
-//! it made in the library's main format, each with what it is (its role and
-//! place in the playing order), its size and digest, instead of naming
-//! storage keys on the library. The files stream to the upload endpoint as
-//! an upload's do, resumably, but they are kept aside in a staging folder
-//! on the receiving node ([`staged_file`]) rather than written to the
-//! destinations.
+//! A branch acquiring a title for its library (or sharing a title of its
+//! own library the library wants, `catalog.offer`) offers the files of the
+//! copy it holds, each with what it is (its role and place in the playing
+//! order), its size and digest, and never names a storage key on the
+//! library. The files stream to the upload endpoint resumably and are kept
+//! aside in a staging folder on the receiving node ([`staged_file`]).
 //!
 //! The commit takes them: the receiving node runs its own acquire of the
 //! title ([`crate::jobs::take_offered_copy`]), whose pipeline is handed the
@@ -38,10 +37,10 @@ use bookclerk_acquire::{
     LibraryCopies, LibraryCopy, LibraryCopyError, LibraryCopyFile, LibraryCopyListing,
 };
 use bookclerk_library::control_plane::{
-    commit_copy_offer, load_upload, record_offer_download, upload_fence_live, UploadCommit,
-    UploadSession,
+    commit_copy_offer, load_upload, record_offer_download, refuse_catalog_title,
+    upload_fence_live, UploadCommit, UploadSession,
 };
-use bookclerk_library::{FileProbe, LibraryStore};
+use bookclerk_library::{AcquireWriter, FileProbe, LibraryStore};
 use bookclerk_node_proto::{CopyRole, OfferedFile};
 
 use super::uploads::{abort_and_discard, answer, lost, refused, unavailable};
@@ -203,9 +202,7 @@ pub(super) async fn commit(
             return unavailable();
         }
     }
-    let Some(offer) = session.offer.clone() else {
-        return refused("not_an_offer");
-    };
+    let offer = session.files.clone();
     // Read before the take is marked running: nothing awaits between the
     // mark and the spawn, so a dropped request cannot strand the mark.
     let files_dir = state.config.read().await.paths().files_dir.clone();
@@ -279,6 +276,11 @@ async fn take(
         files: offer.to_vec(),
     };
     let offered_pdf = offer.iter().any(|file| file.role == CopyRole::Pdf);
+    // A catalog offer's files are recorded under the offer, so they stay
+    // known as the branch's delivery.
+    let record_as = session
+        .is_catalog()
+        .then(|| AcquireWriter::for_offer(&session.upload_id));
     if let Err(refusal) = crate::jobs::take_offered_copy(
         state,
         library,
@@ -287,6 +289,7 @@ async fn take(
         &session.job_id,
         Arc::new(copies),
         offered_pdf,
+        record_as,
     )
     .await
     {
@@ -294,12 +297,22 @@ async fn take(
             crate::jobs::TakeRefused::FenceLost => return Take::Lost,
             // The acquire took the copy before it failed: the branch's store
             // download counts toward its pace as a committed offer's does.
-            crate::jobs::TakeRefused::Failed => {
+            crate::jobs::TakeRefused::Failed if !session.is_catalog() => {
                 if let Err(err) = record_offer_download(library, &session.upload_id).await {
                     tracing::warn!(upload_id = %session.upload_id, error = %err, "could not record a failed take's download");
                 }
             }
-            crate::jobs::TakeRefused::UnknownTitle
+            // A catalog title whose copy could not be taken is not asked
+            // for again for a day, unless the branch's manifest changes.
+            crate::jobs::TakeRefused::NotTaken | crate::jobs::TakeRefused::Failed
+                if session.is_catalog() =>
+            {
+                if let Err(err) = refuse_catalog_title(library, &session.holding_id).await {
+                    tracing::warn!(upload_id = %session.upload_id, error = %err, "could not record a catalog title the library could not take");
+                }
+            }
+            crate::jobs::TakeRefused::Failed
+            | crate::jobs::TakeRefused::UnknownTitle
             | crate::jobs::TakeRefused::NoDestination
             | crate::jobs::TakeRefused::NotTaken
             | crate::jobs::TakeRefused::EditionAcquired => {}

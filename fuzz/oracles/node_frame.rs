@@ -19,18 +19,18 @@
 //!   its plan lists, each once and in the plan's order, checked here
 //!   against the plan directly, since the host writes the title to exactly
 //!   those destinations and the owner refuses an upload to any other;
-//! - every probe on a file a `catalog.upload` frame the
-//!   library would accept (`UploadFile::is_well_formed`) states a bitrate
-//!   of 1 to 20000 kbit/s when it states one, and names a storefront of 1
-//!   to 64 lowercase letters, digits, `_`, `-` or `.` when it names one,
-//!   checked byte by byte here, since the library stores them on the
-//!   file's row and compares two copies of an edition by them;
+//! - every probe on a file of a `copy.offer` or `catalog.offer` frame the
+//!   library would accept (`copy_offer_problem` / `catalog_offer_problem`
+//!   find nothing) states a bitrate of 1 to 20000 kbit/s when it states
+//!   one, and names a storefront of 1 to 64 lowercase letters, digits,
+//!   `_`, `-` or `.` when it names one, checked byte by byte here, since
+//!   the library compares two copies of an edition by them;
 //! - every marketplace a `catalog.sync` title the library would accept
 //!   carries is at most 16 lowercase ASCII letters and digits, checked byte
 //!   by byte here, since the library scopes ASIN identifiers to it; each
 //!   of its files' content versions is at most 128 bytes with no control
 //!   byte, since the library stores it in the title's manifest.
-//! - every catalog reference a `catalog.upload`, `catalog.session` or
+//! - every catalog reference a `catalog.offer`, `catalog.session` or
 //!   `catalog.accepted` frame carries that its receiver would act on
 //!   (`CatalogRef::is_well_formed`) names a store and a marketplace without
 //!   `:` or `@`, checked byte by byte here, since the library stores the
@@ -101,7 +101,9 @@
 //!   `copy.granted`), each at most 8 GiB with a lowercase hex SHA-256,
 //!   exactly one of them the primary audio, numbered as `copy.granted`'s
 //!   are, since the library stages the files by those sizes and digests
-//!   and its acquire lays them end to end in that order.
+//!   and its acquire lays them end to end in that order. A `catalog.offer`
+//!   the library would accept (`catalog_offer_problem` finds nothing)
+//!   keeps the same file rules.
 //! - a `heartbeat`'s public origin that the library would keep
 //!   (`BranchOrigin::parse` accepts it) is `http://` or `https://` and a
 //!   non-empty authority of printable ASCII with no `/`, `?`, `#` or `@`,
@@ -116,8 +118,8 @@
 use std::collections::BTreeSet;
 
 use bookclerk_node_proto::{
-    claimed_problem, copy_grant_problem, copy_granted_problem, copy_offer_problem,
-    deployments_page_problem, finish_problem, found_problem, questions_problem,
+    catalog_offer_problem, claimed_problem, copy_grant_problem, copy_granted_problem,
+    copy_offer_problem, deployments_page_problem, finish_problem, found_problem, questions_problem,
     refresh_wanted_problem, scan_pass_end_problem, scan_removed_problem,
     target_destinations_problem, window_page_problem, Availability, Body, BranchOrigin,
     CopyGrantedFrame, CopyRole, Frame, LookupScheme, LookupWork, WindowCursor, FRAME_VERSION,
@@ -168,31 +170,6 @@ pub fn check(data: &[u8]) {
                         && id.len() <= MAX_CALL_NUMBER_BYTES
                         && id.bytes().all(|b| b.is_ascii_alphanumeric()),
                     "call number {id:?} accepted"
-                );
-            }
-        }
-    }
-    if let Body::CatalogUpload { files, .. } = &frame.body {
-        for probe in files
-            .iter()
-            .filter(|file| file.is_well_formed())
-            .filter_map(|file| file.probe.as_ref())
-        {
-            assert!(
-                probe
-                    .bitrate_kbps
-                    .is_none_or(|kbps| (1..=20_000).contains(&kbps)),
-                "probe bitrate {:?} accepted",
-                probe.bitrate_kbps
-            );
-            if let Some(store) = &probe.source_store {
-                assert!(
-                    !store.is_empty()
-                        && store.len() <= 64
-                        && store.bytes().all(|b| b.is_ascii_lowercase()
-                            || b.is_ascii_digit()
-                            || matches!(b, b'_' | b'-' | b'.')),
-                    "probe store {store:?} accepted"
                 );
             }
         }
@@ -417,23 +394,43 @@ fn check_copies(body: &Body) {
     }
 }
 
-/// The rules of a `copy.offer` the library would accept.
+/// The rules of a `copy.offer` or `catalog.offer` the library would
+/// accept.
 fn check_copy_offer(body: &Body) {
-    let Body::CopyOffer {
-        holding_id, files, ..
-    } = body
-    else {
-        return;
-    };
-    if copy_offer_problem(holding_id, files).is_some() {
-        return;
+    match body {
+        Body::CopyOffer {
+            holding_id, files, ..
+        } if copy_offer_problem(holding_id, files).is_none() => {
+            assert!(
+                !holding_id.is_empty()
+                    && holding_id.len() <= 128
+                    && !holding_id.chars().any(char::is_control),
+                "offer holding id {holding_id:?} accepted"
+            );
+            check_offered_files(files);
+        }
+        Body::CatalogOffer {
+            store,
+            product_id,
+            marketplace,
+            files,
+            ..
+        } => {
+            let reference = bookclerk_node_proto::CatalogRef {
+                store: store.clone(),
+                product_id: product_id.clone(),
+                marketplace: marketplace.clone(),
+            };
+            if catalog_offer_problem(&reference, files).is_none() {
+                check_offered_files(files);
+            }
+        }
+        _ => {}
     }
-    assert!(
-        !holding_id.is_empty()
-            && holding_id.len() <= 128
-            && !holding_id.chars().any(char::is_control),
-        "offer holding id {holding_id:?} accepted"
-    );
+}
+
+/// The rules the files of an accepted offer keep.
+fn check_offered_files(files: &[bookclerk_node_proto::OfferedFile]) {
     assert!(
         (1..=512).contains(&files.len()),
         "an offer of {} files accepted",
@@ -470,6 +467,25 @@ fn check_copy_offer(body: &Body) {
             "offered digest {:?} accepted",
             file.sha256
         );
+        if let Some(probe) = &file.probe {
+            assert!(
+                probe
+                    .bitrate_kbps
+                    .is_none_or(|kbps| (1..=20_000).contains(&kbps)),
+                "probe bitrate {:?} accepted",
+                probe.bitrate_kbps
+            );
+            if let Some(store) = &probe.source_store {
+                assert!(
+                    !store.is_empty()
+                        && store.len() <= 64
+                        && store.bytes().all(|b| b.is_ascii_lowercase()
+                            || b.is_ascii_digit()
+                            || matches!(b, b'_' | b'-' | b'.')),
+                    "probe store {store:?} accepted"
+                );
+            }
+        }
         let playable = matches!(file.role, CopyRole::Audio | CopyRole::Part);
         assert!(
             playable || file.track.is_none(),
@@ -883,7 +899,7 @@ fn same(a: &Value, b: &Value) -> bool {
 /// `@` out of their store and marketplace.
 fn check_catalog_refs(body: &Body) {
     let refs: Vec<bookclerk_node_proto::CatalogRef> = match body {
-        Body::CatalogUpload {
+        Body::CatalogOffer {
             store,
             product_id,
             marketplace,

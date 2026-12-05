@@ -549,8 +549,9 @@ pub enum Body {
         /// above it, up to the root.
         #[serde(default)]
         ancestry: Vec<String>,
-        /// The library node's output destination ids, the primary first;
-        /// a catalog upload copies each file to every one under its key.
+        /// The library node's output destination ids, the primary first; a
+        /// branch offers no title's copy while the list is empty, since the
+        /// library has nowhere to take it.
         #[serde(default)]
         destinations: Vec<String>,
         /// Titles recorded earlier whose files have not arrived yet.
@@ -600,12 +601,17 @@ pub enum Body {
         #[serde(default)]
         wanted: Vec<crate::catalog::CatalogRef>,
     },
-    /// Branch → library: open an upload of one recorded title's files.
-    /// Answered with [`Body::UploadGranted`] (the token sealed for job
-    /// [`crate::CATALOG_ITEM`] under the catalog fence), [`Body::Lost`], or
-    /// `error`.
-    #[serde(rename = "catalog.upload")]
-    CatalogUpload {
+    /// Branch → library: offer the copy of one recorded title the library
+    /// wants, which the library takes through its own acquire as it takes
+    /// a branch's acquire job copy ([`Body::CopyOffer`],
+    /// `catalog_offer_problem`). Answered with [`Body::UploadGranted`] (the
+    /// token sealed for job [`crate::CATALOG_ITEM`] under the catalog
+    /// fence): the files stream to the upload endpoint, the library keeps
+    /// them aside, and the commit takes them into its destinations under
+    /// its own names. Answered `error` with `refused` (with the reason) or
+    /// `unavailable`, or [`Body::Lost`].
+    #[serde(rename = "catalog.offer")]
+    CatalogOffer {
         /// The catalog fence.
         fence: i64,
         /// Store id of the title.
@@ -616,9 +622,9 @@ pub enum Body {
         /// empty, and left out of the frame, when the store has none.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         marketplace: String,
-        /// The title's files, in upload order, each copied to every
-        /// destination of the session under its manifest key.
-        files: Vec<UploadFile>,
+        /// Every file of the copy, the primary audio first; a file's index
+        /// here is its `<n>` on the upload endpoint.
+        files: Vec<crate::copies::OfferedFile>,
     },
     /// Branch → library: add the branch person's store connections to this
     /// library ("Add my connections to *library*"). `sealed` is an
@@ -1099,9 +1105,6 @@ pub const MAX_UPLOAD_FILE_BYTES: u64 = 8 << 30;
 /// Longest storage key an upload may declare.
 pub const MAX_UPLOAD_KEY_BYTES: usize = 1024;
 
-/// Most destinations one uploaded file may be written to.
-pub const MAX_UPLOAD_COPIES: usize = 16;
-
 /// Longest destination id.
 pub const MAX_DESTINATION_ID_BYTES: usize = 64;
 
@@ -1337,41 +1340,9 @@ fn colon_is_safe(key: &str) -> bool {
     )
 }
 
-/// Where one uploaded file is written: a destination and its key there.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FileCopy {
-    /// A [`PlanDestination::id`].
-    pub destination: String,
-    /// Storage key on that destination.
-    pub key: String,
-}
-
-/// One file of a catalog upload ([`Body::CatalogUpload`]). Its content crosses the
-/// network once and is written to every copy, each destination under the
-/// key that destination's own naming options give it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct UploadFile {
-    /// Where the file is written; at most one copy per destination.
-    pub copies: Vec<FileCopy>,
-    /// Exact size in bytes.
-    pub size: u64,
-    /// Lowercase hex SHA-256 of the content.
-    pub sha256: String,
-    /// MIME type to store with it.
-    #[serde(default)]
-    pub content_type: Option<String>,
-    /// What the sender's probe found in an audio file, so the library
-    /// keeps it on the file's row without reading the file back; absent
-    /// for other files and for audio the sender could not probe.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub probe: Option<UploadProbe>,
-}
-
-/// What a node's probe found in an audio file it uploads
-/// ([`UploadFile::probe`]). The media type travels as
-/// [`UploadFile::content_type`].
+/// What a node's probe found in an audio file it offers
+/// ([`crate::OfferedFile::probe`]). The media type travels as
+/// [`crate::OfferedFile::content_type`].
 ///
 /// The library stores these values as the sender states them: the sender
 /// is a node it trusts with the title, and they decide only which of two
@@ -1409,46 +1380,6 @@ impl UploadProbe {
                 .source_store
                 .as_deref()
                 .is_none_or(crate::catalog::is_store_id)
-    }
-}
-
-impl UploadFile {
-    /// True when the file has between one and [`MAX_UPLOAD_COPIES`]
-    /// copies, each naming a different destination id
-    /// ([`is_destination_id`]) and a storage key ([`is_storage_key`]); the
-    /// size is within [`MAX_UPLOAD_FILE_BYTES`]; the digest is lowercase
-    /// hex SHA-256; and the probe, if there is one, is well formed
-    /// ([`UploadProbe::is_well_formed`]).
-    #[must_use]
-    pub fn is_well_formed(&self) -> bool {
-        let mut destinations = std::collections::BTreeSet::new();
-        let copies_ok = !self.copies.is_empty()
-            && self.copies.len() <= MAX_UPLOAD_COPIES
-            && self.copies.iter().all(|copy| {
-                is_destination_id(&copy.destination)
-                    && is_storage_key(&copy.key)
-                    && destinations.insert(copy.destination.as_str())
-            });
-        let digest_ok = self.sha256.len() == 64
-            && self
-                .sha256
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        let type_ok = self
-            .content_type
-            .as_deref()
-            .is_none_or(|t| t.len() <= 128 && !t.chars().any(char::is_control));
-        let probe_ok = self.probe.as_ref().is_none_or(UploadProbe::is_well_formed);
-        copies_ok && digest_ok && type_ok && probe_ok && self.size <= MAX_UPLOAD_FILE_BYTES
-    }
-
-    /// This file's key on `destination`, if it is written there.
-    #[must_use]
-    pub fn key_on(&self, destination: &str) -> Option<&str> {
-        self.copies
-            .iter()
-            .find(|copy| copy.destination == destination)
-            .map(|copy| copy.key.as_str())
     }
 }
 
@@ -1593,6 +1524,10 @@ mod tests {
     fn an_upload_grant_and_a_finishing_commit_are_refused() {
         let grant = r#"{"v":1,"id":"u1","type":"upload.grant","job_id":"j1","fence":2,"holding_id":"h1","primary_key":"A/T/T.m4b","files":[]}"#;
         assert_eq!(Frame::parse(grant).unwrap().body, Body::Unknown);
+        // A catalog upload naming storage keys is gone too: a branch
+        // offers its catalog copies (`catalog.offer`).
+        let upload = r#"{"v":1,"id":"u2","type":"catalog.upload","fence":2,"store":"audible","product_id":"B1","files":[]}"#;
+        assert_eq!(Frame::parse(upload).unwrap().body, Body::Unknown);
         assert!(serde_json::from_str::<UploadCommitRequest>("{}").is_ok());
         assert!(serde_json::from_str::<UploadCommitRequest>(r#"{"finish":true}"#).is_err());
     }
@@ -1712,25 +1647,14 @@ mod tests {
     }
 
     #[test]
-    fn upload_files_must_be_relative_keys_with_hex_digests() {
-        let copy = |destination: &str, key: &str| FileCopy {
-            destination: destination.into(),
-            key: key.into(),
-        };
-        let file = |key: &str| UploadFile {
-            copies: vec![copy("local", key)],
-            size: 1,
-            sha256: "0f".repeat(32),
-            content_type: Some("audio/mp4".into()),
-            probe: None,
-        };
-        assert!(file("Author/Title/Title.m4b").is_well_formed());
+    fn storage_keys_are_relative_and_probes_bounded() {
+        assert!(is_storage_key("Author/Title/Title.m4b"));
         for bad in ["", "/abs.m4b", "a/../b.m4b", "a//b", "./a", "a\\b", "a\nb"] {
-            assert!(!file(bad).is_well_formed(), "{bad:?}");
+            assert!(!is_storage_key(bad), "{bad:?}");
         }
         // A drive prefix would leave a Windows root.
         for bad in ["C:x", "C:", "c:x/a.m4b", "Z:/a.m4b"] {
-            assert!(!file(bad).is_well_formed(), "{bad:?}");
+            assert!(!is_storage_key(bad), "{bad:?}");
         }
         // Any other colon is part of a title name.
         for good in [
@@ -1739,73 +1663,42 @@ mod tests {
             "AB:c/d.m4b",
             "1:x.m4b",
         ] {
-            assert!(file(good).is_well_formed(), "{good:?}");
+            assert!(is_storage_key(good), "{good:?}");
         }
-        let mut upper = file("a.m4b");
-        upper.sha256 = "0F".repeat(32);
-        assert!(!upper.is_well_formed());
-        let mut huge = file("a.m4b");
-        huge.size = MAX_UPLOAD_FILE_BYTES + 1;
-        assert!(!huge.is_well_formed());
-
-        let mut two = file("Author/Title/Title.m4b");
-        two.copies.push(copy("s3", "Title/Title.m4b"));
-        assert!(two.is_well_formed(), "each destination has its own key");
-        assert_eq!(two.key_on("s3"), Some("Title/Title.m4b"));
-        assert_eq!(two.key_on("local"), Some("Author/Title/Title.m4b"));
-        assert_eq!(two.key_on("other"), None);
-        let mut twice = file("a.m4b");
-        twice.copies.push(copy("local", "b.m4b"));
-        assert!(!twice.is_well_formed(), "one copy per destination");
-        let mut none = file("a.m4b");
-        none.copies.clear();
-        assert!(!none.is_well_formed(), "a file goes somewhere");
-        for bad in ["", "Local", "s3/x", "a b"] {
-            assert!(!UploadFile {
-                copies: vec![copy(bad, "a.m4b")],
-                ..file("a.m4b")
-            }
-            .is_well_formed());
-        }
-        // A probe is optional, travels only when stated, and is bounded.
-        let probed = |probe: UploadProbe| UploadFile {
-            probe: Some(probe),
-            ..file("a.m4b")
-        };
+        assert!(!is_storage_key(&"k".repeat(MAX_UPLOAD_KEY_BYTES + 1)));
+        // A probe travels only what it states, and is bounded.
         let good = UploadProbe {
             bitrate_kbps: Some(125),
             lossless: false,
             source_store: Some("audible".into()),
         };
-        assert!(probed(good.clone()).is_well_formed());
-        assert!(probed(UploadProbe {
+        assert!(good.is_well_formed());
+        assert!(UploadProbe {
             bitrate_kbps: None,
             lossless: true,
             source_store: None,
-        })
+        }
         .is_well_formed());
         for bitrate_kbps in [0, MAX_PROBE_BITRATE_KBPS + 1] {
-            assert!(!probed(UploadProbe {
+            assert!(!UploadProbe {
                 bitrate_kbps: Some(bitrate_kbps),
                 ..good.clone()
-            })
+            }
             .is_well_formed());
         }
         for store in ["", "Audible", "a b", &"s".repeat(65)] {
-            assert!(!probed(UploadProbe {
+            assert!(!UploadProbe {
                 source_store: Some(store.into()),
                 ..good.clone()
-            })
+            }
             .is_well_formed());
         }
-        let text = serde_json::to_string(&probed(good.clone())).unwrap();
-        assert!(text.contains(r#""probe":{"bitrate_kbps":125,"#), "{text}");
+        let text = serde_json::to_string(&good).unwrap();
         assert_eq!(
-            serde_json::from_str::<UploadFile>(&text).unwrap().probe,
-            Some(good)
+            text,
+            r#"{"bitrate_kbps":125,"lossless":false,"source_store":"audible"}"#
         );
-        let bare = serde_json::to_string(&file("a.m4b")).unwrap();
-        assert!(!bare.contains("probe"), "{bare}");
+        assert_eq!(serde_json::from_str::<UploadProbe>(&text).unwrap(), good);
         assert!(
             serde_json::from_str::<UploadProbe>(r#"{"lossless":false,"codec":"aac"}"#).is_err()
         );
@@ -2208,14 +2101,14 @@ mod tests {
                 "catalog.accepted",
             ),
             (
-                Body::CatalogUpload {
+                Body::CatalogOffer {
                     fence: 3,
                     store: "audible".into(),
                     product_id: "B1".into(),
                     marketplace: "uk".into(),
                     files: Vec::new(),
                 },
-                "catalog.upload",
+                "catalog.offer",
             ),
         ] {
             let text = Frame::new("4", body.clone()).to_text();
