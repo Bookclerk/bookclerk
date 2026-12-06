@@ -1066,9 +1066,13 @@ impl PluginSession {
         let guard = SpawnGuard {
             spawned: Some(spawned),
         };
+        // The vat outlives the call that started it, so its lifecycle lines
+        // (cancel, exit, errors) sit in a trace of their own.
+        let vat_span = bookclerk_config::root_span!("plugin.vat", plugin = %id);
         bookclerk_config::task::spawn_thread_detached(
             thread::Builder::new().name(vat_thread_name(&id)),
             move || {
+                let _entered = vat_span.enter();
                 vat_thread(
                     guard,
                     manifest,

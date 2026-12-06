@@ -195,9 +195,9 @@ pub async fn run(args: Args) -> anyhow::Result<()> {
             .map_err(|err| anyhow::anyhow!("invalid --listen / BOOKCLERK_DAEMON_LISTEN: {err}"))?;
     }
 
-    init_logging(&config, "bookclerkd", ProcessRole::Daemon);
+    let started = init_logging(&config, "bookclerkd", ProcessRole::Daemon);
     let host = start_host(config, HostMode::Listening)
-        .instrument(bookclerk_config::root_span!("daemon.start"))
+        .instrument(tracing::info_span!(parent: &started, "daemon.start"))
         .await?;
     serve_listeners(host)
         .instrument(bookclerk_config::root_span!("daemon.serve"))
@@ -213,10 +213,15 @@ pub async fn run(args: Args) -> anyhow::Result<()> {
 /// * `syslog_identifier` - The name the OS log facility records
 ///   (`bookclerkd`, or the desktop window's binary name).
 ///
+/// # Returns
+///
+/// The process's start-up span; the host's start-up runs in a child of it,
+/// so every start-up line shares one trace.
+///
 /// The logging handle is kept in [`LOGGING`] for the rest of the process,
 /// so stderr logging keeps running after this returns. A second call keeps
 /// the first handle; its own subscriber is not installed either.
-fn init_logging(config: &Config, syslog_identifier: &str, role: ProcessRole) {
+fn init_logging(config: &Config, syslog_identifier: &str, role: ProcessRole) -> tracing::Span {
     let log_format = if config.daemon.json_logs {
         LogFormat::Json
     } else {
@@ -232,6 +237,8 @@ fn init_logging(config: &Config, syslog_identifier: &str, role: ProcessRole) {
         role,
         statement_trace: StatementTraceMode::AlwaysOn,
     });
+    let started = logging.start.clone();
+    let _entered = started.enter();
     // After subscriber install so startup guidance is not dropped.
     config.warn_unsupported_options();
     // Before any acquire can start, so codec work never runs unconfined.
@@ -251,6 +258,8 @@ fn init_logging(config: &Config, syslog_identifier: &str, role: ProcessRole) {
     // and where they go, once, when logging starts.
     start_usage_checkins(config, &logging.diagnostics, role);
     keep_logging(logging);
+    drop(_entered);
+    started
 }
 
 /// How often the check-in thread looks whether a weekly check-in is due.
@@ -977,10 +986,10 @@ mod logging_tests {
     fn logging_outlives_its_setup_and_a_second_setup_keeps_the_first() {
         let files = tempfile::tempdir().unwrap();
         let config = Config::load(Some(files.path().to_path_buf()), None).unwrap();
-        init_logging(&config, "bookclerkd-test", super::ProcessRole::Daemon);
+        let _ = init_logging(&config, "bookclerkd-test", super::ProcessRole::Daemon);
         let first = kept();
         assert!(first.is_some(), "the handle must outlive init_logging");
-        init_logging(&config, "bookclerkd-test", super::ProcessRole::Daemon);
+        let _ = init_logging(&config, "bookclerkd-test", super::ProcessRole::Daemon);
         assert_eq!(kept(), first, "a second setup keeps the first handle");
     }
 }

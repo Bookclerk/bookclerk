@@ -689,9 +689,13 @@ async fn start(inner: &Arc<Inner>) -> AbiResult<Link> {
     };
     let name = format!("bc-sockets-{}", inner.plugin.manifest.id);
     let name: String = name.chars().take(15).collect();
+    // The link outlives the call that opened it, so its lines sit in a
+    // trace of their own.
+    let link_span =
+        bookclerk_config::root_span!("plugin.sockets", plugin = %inner.plugin.manifest.id);
     bookclerk_config::task::spawn_thread_detached(
         std::thread::Builder::new().name(name),
-        move || run_link(spawned, rx, link),
+        move || link_span.in_scope(|| run_link(spawned, rx, link)),
     )
     .map_err(|err| AbiError::unavailable(format!("socket broker thread: {err}")))?;
     Ok(Link { tx })

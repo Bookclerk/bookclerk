@@ -180,14 +180,17 @@ understands it can group the lines without extra setup.
   daemon, each job run (`job`, with `job_id` and `job_kind`), each event
   delivery (`event.deliver`, with `delivery_id` and `event_id`), each pass
   of a background service such as the scheduler or the heartbeat
-  (`service.pass`, with `service`) and startup (`daemon.start`) start one
-  too. A job a branch runs for its library starts its own trace on the
-  branch.
+  (`service.pass`, with `service`) and process start-up
+  (`process.start`, with `daemon.start` under it) start one too. A job a
+  branch runs for its library starts its own trace on the branch.
 - **Background services and plugin output.** Each background service also
   has a `service` span over its whole life, so a line it writes between
   passes still has ids. A plugin's output lines share a `plugin.output`
   trace per plugin process (with `plugin` and `stream`) until each line
-  is filed under the guest call that wrote it.
+  is filed under the guest call that wrote it. The host's link to each
+  running plugin (`plugin.vat`) and its socket broker (`plugin.sockets`)
+  have a trace of their own, so a plugin ending or failing is still
+  traced.
 - **Following a request.** Every response from the daemon names its
   trace in a `traceparent` header (for example
   `00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01`; the second

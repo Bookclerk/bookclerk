@@ -165,14 +165,16 @@ impl EmbeddedHost {
     /// not open, or operator auth that cannot be built).
     pub async fn start(options: EmbeddedOptions, syslog_identifier: &str) -> anyhow::Result<Self> {
         let config = bookclerk_config::Config::load(options.bookclerk_files, options.config)?;
-        init_logging(&config, syslog_identifier, crate::ProcessRole::Desktop);
+        let start = init_logging(&config, syslog_identifier, crate::ProcessRole::Desktop);
         let node_id = crate::node_queue::node_id(&config.paths().files_dir);
         let started = start_host(config, HostMode::Embedded)
-            .instrument(bookclerk_config::root_span!("daemon.start"))
+            .instrument(tracing::info_span!(parent: &start, "daemon.start"))
             .await?;
         let host = Self::from_host(started, node_id);
-        host.open_session().await;
-        tracing::info!("host started embedded in the desktop window; no listener is bound");
+        host.open_session().instrument(start.clone()).await;
+        start.in_scope(|| {
+            tracing::info!("host started embedded in the desktop window; no listener is bound");
+        });
         Ok(host)
     }
 
