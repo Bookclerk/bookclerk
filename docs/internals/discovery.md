@@ -279,7 +279,9 @@ operator, a household user, or a portal identity) has a **subject key**
    the library works the heading comes from (`seeds` in the stored feed,
    at most 32 per heading, never sent to the page). On a scoped answer,
    a shelf goes when the library holds every one of those works and the
-   caller's scope hides them all (`drop_hidden_seed_shelves`). A heading
+   caller's scope hides them all (`drop_hidden_seed_shelves`), before
+   the first screens are handed out again across the shelves left, so
+   a dropped shelf claims none of their titles. A heading
    also named by something that is not a library work, such as a listen
    with no work, records none and stays. So does a wish for a book
    nobody holds, which has no row for the scope to judge.
@@ -380,9 +382,11 @@ the card, read as `best` for a patron who may not see prices; `shortest`;
 `longest`) and cut to `offset` (at most 10,000) and `limit` (48 by
 default, at most 96). A malformed id or query (an unknown `sort`, a
 repeated parameter, a non-numeric number) is a 400; the request is read
-by `parse_shelf_page_request`, a fuzzed boundary. It answers `next_offset` until the last page and the
-ranking's `computed_at`, so the page stops adding pages from a newer ranking
-and offers to reload the shelf instead; it answers 404
+by `parse_shelf_page_request`, a fuzzed boundary. It answers `next_offset` until the last page, the
+ranking's `computed_at` and a `revision` of the whole shelf's order under
+that sort for that caller, so the page stops adding pages once the order
+changed (a newer ranking, or a catalog refresh that changed a date or
+runtime) and offers to reload the shelf instead; it answers 404
 when the caller's stored feed holds no such shelf (hidden, or replaced by a
 newer ranking). Neither route ranks anything on the request. Its `state`
 says what the page is seeing:
@@ -398,7 +402,12 @@ topic changes and an open Discover page reads its feed again. Rows already
 on screen are not replaced by that read: the page notes that newer shelves
 are ready and shows them when the viewer presses **Refresh** or reloads.
 Only a page with no shelves yet, or one waiting on the ranking its own
-Refresh queued, takes the new shelves as they land. Adding or removing a
+Refresh queued, takes the new shelves as they land; a read that answers
+ahead of the Refresh read keeps the Refresh's intent. A read that finds
+the feed withheld (`preparing` with no shelves, after the viewer's
+visibility changed) clears the rows and the page reads again until the
+new shelves arrive. A newer ranking with no shelves is still noted as
+ready. Adding or removing a
 wish re-reads the wishlist, not the feed, so the wished card stays in its
 row.
 While the socket is down and the state is `preparing` or `refreshing`, the
@@ -1771,7 +1780,8 @@ never repeats a title; past that a title may also sit on another shelf. A
 shelf with fewer than six titles no earlier shelf opened with holds only
 those. A shelf needs **eight titles** (`MIN_ROW_ITEMS`) to be stored,
 except the wishlist, finish-series and keep-listening shelves, which need
-one. The store shelves hold every title that is not wished, each under the
+one, and the Top picks fallback, stored only when no other shelf is and
+then however short, so a small new library still sees its picks. The store shelves hold every title that is not wished, each under the
 store where it costs the person least (member price on stores they have an
 account with, list price elsewhere, its own store when no price is known
 on the card). A wished title shows on the wishlist shelf alone (every wish
@@ -1791,7 +1801,9 @@ shelf ids of the feed it replaces: an author, narrator, genre or wish
 whose shelf was shown keeps it while it stays among the first ten
 (`HEADING_POOL`), unless the name that would take its place weighs at
 least 1.25 times as much (`HEADING_MARGIN`). So a small change in taste
-does not swap the rows' headings. The CLI's `discover recommend` still
+does not swap the rows' headings. A wish can only keep its shelf while
+it is one of the four newest wishes asked of the stores
+(`WISHLIST_SEED_LIMIT`), since only those bring titles for its row. The CLI's `discover recommend` still
 partitions, as before: each title lands on one shelf.
 
 ## Wishlist (no approval flow)

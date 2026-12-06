@@ -5168,8 +5168,14 @@ export interface DiscoverShelfPage {
   next_offset?: number;
   /** How current the stored feed the shelf comes from is. */
   state?: DiscoverFeedState;
-  /** RFC 3339 time that feed was ranked; pages of different rankings do not join up. */
+  /** RFC 3339 time that feed was ranked. */
   computed_at?: string;
+  /**
+   * The shelf's order under this sort for this viewer; pages of different
+   * revisions do not join up (a newer ranking or a catalog refresh
+   * reordered the shelf between them).
+   */
+  revision?: string;
 }
 
 /**

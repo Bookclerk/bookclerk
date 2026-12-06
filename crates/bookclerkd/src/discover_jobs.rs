@@ -1125,6 +1125,7 @@ mod tests {
             candidates_fetched_at: used,
             computed_at: Utc::now(),
             scored: None,
+            shelf_order: None,
         }
     }
 

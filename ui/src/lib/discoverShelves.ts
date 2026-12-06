@@ -46,9 +46,12 @@ function unfinished(feed: DiscoverFeed): boolean {
  * Applies a feed read to what the page shows.
  *
  * Shelves on screen never change under the viewer: a live update or poll
- * replaces them only while there are none yet, or after the viewer pressed
- * Refresh and the ranking it started is still landing. Otherwise the read
- * only records that newer shelves are stored, and moves the shown feed to
+ * replaces them only while there are none yet, after the viewer pressed
+ * Refresh and the ranking it started is still landing, or when the daemon
+ * withholds the feed (`preparing` with no shelves, after the viewer's
+ * visibility changed), so shelves they may no longer see go and the page
+ * polls for the new ones. Otherwise the read only records that a newer
+ * ranking is stored (even an empty one), and moves the shown feed to
  * `ready` once the daemon finished, so the page stops polling.
  *
  * @param shown - What the page shows now.
@@ -63,17 +66,15 @@ export function applyFeedRead(shown: ShownFeed, next: DiscoverFeed, read: FeedRe
     case "refresh":
       return { feed: next, awaitingRefresh: unfinished(next), newerReady: false };
     case "live": {
-      if (shown.feed.shelves.length === 0 || shown.awaitingRefresh) {
+      const withheld = next.state === "preparing" && next.shelves.length === 0;
+      if (shown.feed.shelves.length === 0 || shown.awaitingRefresh || withheld) {
         return {
           feed: next,
           awaitingRefresh: shown.awaitingRefresh && unfinished(next),
           newerReady: false,
         };
       }
-      const newer =
-        next.shelves.length > 0 &&
-        next.computed_at !== undefined &&
-        next.computed_at !== shown.feed.computed_at;
+      const newer = next.computed_at !== undefined && next.computed_at !== shown.feed.computed_at;
       return {
         feed: { ...shown.feed, state: next.state === "ready" ? "ready" : shown.feed.state },
         awaitingRefresh: false,
@@ -81,6 +82,19 @@ export function applyFeedRead(shown: ShownFeed, next: DiscoverFeed, read: FeedRe
       };
     }
   }
+}
+
+/**
+ * The reason to apply a read with when it wins over a Refresh or load the
+ * viewer asked for that has not been applied yet: a later live read that
+ * answers first carries the viewer's intent, so they need not ask again.
+ *
+ * @param read - Why this read was made.
+ * @param asked - The pending Refresh or load the read wins over.
+ * @returns `asked` for a live read, otherwise `read`.
+ */
+export function readWithIntent(read: FeedRead, asked: FeedRead): FeedRead {
+  return read === "live" ? asked : read;
 }
 
 /** Query parameter that names the shelf a See all view shows. */

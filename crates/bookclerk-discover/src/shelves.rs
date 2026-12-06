@@ -295,6 +295,46 @@ pub enum ShelfSort {
     Longest,
 }
 
+/// Reads a catalog publication date as `(year, month, day)` for ordering.
+///
+/// Accepts the ISO forms (`2024-01-31`, with or without a time after it,
+/// `2024-01` and `2024`) and the storefront forms `01/31/2024` and
+/// `31.01.2024`. A missing month or day reads as 0, so a bare year sorts
+/// before every dated day of that year.
+///
+/// # Returns
+///
+/// The day, or `None` when the string is in none of those forms.
+fn publication_day(raw: &str) -> Option<(i32, u32, u32)> {
+    use chrono::Datelike;
+    let raw = raw.trim();
+    let day = |d: chrono::NaiveDate| (d.year(), d.month(), d.day());
+    if let Some(iso) = raw.get(..10) {
+        if let Ok(d) = chrono::NaiveDate::parse_from_str(iso, "%Y-%m-%d") {
+            return Some(day(d));
+        }
+    }
+    for format in ["%m/%d/%Y", "%d.%m.%Y"] {
+        if let Ok(d) = chrono::NaiveDate::parse_from_str(raw, format) {
+            return Some(day(d));
+        }
+    }
+    let number = |part: &str, len: usize| {
+        (part.len() == len && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse::<u32>().ok())
+            .flatten()
+    };
+    let mut parts = raw.split('-');
+    let year = i32::try_from(number(parts.next()?, 4)?).ok()?;
+    match (parts.next(), parts.next()) {
+        (None, _) => Some((year, 0, 0)),
+        (Some(month), None) => number(month, 2)
+            .filter(|m| (1..=12).contains(m))
+            .map(|m| (year, m, 0)),
+        (Some(_), Some(_)) => None,
+    }
+}
+
 /// Orders `items` (a shelf, best first) by `sort`. Titles that tie, or
 /// that lack what `sort` compares, keep the shelf's order.
 pub fn order_shelf(items: &mut [Recommendation], sort: ShelfSort) {
@@ -308,9 +348,10 @@ pub fn order_shelf(items: &mut [Recommendation], sort: ShelfSort) {
     match sort {
         ShelfSort::Best => {}
         ShelfSort::Newest => items.sort_by(|a, b| {
-            // Dates are ISO-like strings; missing ones sort last.
-            match (a.published_at.as_deref(), b.published_at.as_deref()) {
-                (Some(x), Some(y)) => y.cmp(x),
+            // Missing or unreadable dates sort last.
+            let date = |r: &Recommendation| r.published_at.as_deref().and_then(publication_day);
+            match (date(a), date(b)) {
+                (Some(x), Some(y)) => y.cmp(&x),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => std::cmp::Ordering::Equal,
@@ -648,6 +689,8 @@ pub fn build_discover_feed_with(
     // Keep at least a "Top picks" dump if everything is empty but recs exist.
     // Wished titles stay off it: they belong to the wishlist shelf alone,
     // even when that shelf is hidden.
+    // It is the one row a small new library may have, so it skips the
+    // layout's minimum: a short row beats an empty page.
     let mut top: Vec<Recommendation> = if shelves.is_empty() {
         recs.iter().filter(|r| !wished(r)).cloned().collect()
     } else {
@@ -768,7 +811,9 @@ fn wish_shelf_id(wish: &str) -> String {
 ///
 /// # Arguments
 ///
-/// * `wishes` - The subject's open wish titles, newest first.
+/// * `wishes` - The subject's open wish titles, newest first: the ones
+///   the stores were asked about, so at most the ranking's wish seed
+///   limit, since only those bring titles for a wish's shelf.
 /// * `previous` - Shelf ids of the feed this one replaces.
 fn sticky_wishes(wishes: &[String], previous: &HashSet<&str>) -> Vec<String> {
     let pool: Vec<&String> = wishes.iter().take(HEADING_POOL).collect();
@@ -836,7 +881,7 @@ fn sticky_headings(
         else {
             break;
         };
-        if picked[at].1 <= keep.1 * HEADING_MARGIN {
+        if picked[at].1 < keep.1 * HEADING_MARGIN {
             picked[at] = keep;
         }
     }
@@ -2253,6 +2298,38 @@ mod tests {
     }
 
     #[test]
+    fn top_picks_shows_even_a_short_row_when_nothing_else_does() {
+        let short = loose("T", 3, &[]);
+        let feed = build_discover_feed_with(
+            &short,
+            &ShelfTaste::default(),
+            ShelfLayout::DISCOVER,
+            &[],
+            &[],
+        );
+        assert_eq!(ids(&feed), ["top_picks"]);
+    }
+
+    #[test]
+    fn publication_dates_compare_as_days() {
+        assert_eq!(publication_day("2024-01-31"), Some((2024, 1, 31)));
+        assert_eq!(publication_day("2024-01-31T00:00:00Z"), Some((2024, 1, 31)));
+        assert_eq!(publication_day("12/31/2023"), Some((2023, 12, 31)));
+        assert_eq!(publication_day("31.12.2023"), Some((2023, 12, 31)));
+        assert_eq!(publication_day("2024-03"), Some((2024, 3, 0)));
+        assert_eq!(publication_day("2024"), Some((2024, 0, 0)));
+        assert_eq!(publication_day("soon"), None);
+        assert_eq!(publication_day("2024-13"), None);
+        let mut items = loose("D", 3, &[]);
+        items[0].published_at = Some("12/31/2023".into());
+        items[1].published_at = Some("01/01/2024".into());
+        items[2].published_at = Some("someday".into());
+        order_shelf(&mut items, ShelfSort::Newest);
+        let order: Vec<&str> = items.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(order, ["D1", "D0", "D2"]);
+    }
+
+    #[test]
     fn the_wishlist_row_stops_at_the_shelf_depth() {
         let mut recs = loose("W", SHELF_DEPTH + 5, &["requests"]);
         recs.extend(loose("S", 10, &["from_store"]));
@@ -2322,6 +2399,15 @@ mod tests {
         assert_eq!(sticky_headings(&names, 1, "author", &none), ["Ann"]);
         let shown_bea: HashSet<&str> = ["author:bea"].into_iter().collect();
         assert_eq!(sticky_headings(&names, 1, "author", &shown_bea), ["Bea"]);
+        let at_margin: HashMap<String, (String, f64)> = [("Ann", 5.0), ("Bea", 4.0)]
+            .into_iter()
+            .map(|(name, weight)| (name.to_lowercase(), (name.to_string(), weight)))
+            .collect();
+        assert_eq!(
+            sticky_headings(&at_margin, 1, "author", &shown_bea),
+            ["Ann"],
+            "exactly 1.25 times heavier replaces it"
+        );
         let shown_cy: HashSet<&str> = ["author:cy"].into_iter().collect();
         assert_eq!(
             sticky_headings(&names, 1, "author", &shown_cy),

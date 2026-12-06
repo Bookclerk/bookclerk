@@ -58,6 +58,7 @@ import {
   applyFeedRead,
   EMPTY_SHOWN_FEED,
   orderRowKeepingFirstScreen,
+  readWithIntent,
   searchWithSeeAll,
   seeAllShelfFromSearch,
   shelfHasMore,
@@ -271,16 +272,14 @@ export function DiscoverPage({
     // wishlist read never hides shelves that did load; the first failure is
     // still thrown for the caller to report.
     const ticket = feedReads.current.begin();
+    if (read !== "live") askedRead.current = { read, ticket };
     const [f, w] = await Promise.allSettled([fetchDiscoverFeed(), fetchWishlist()]);
     if (f.status === "fulfilled") {
-      if (feedReads.current.accept(ticket)) {
-        const next = f.value;
-        setShown((prev) => applyFeedRead(prev, next, read));
-        setFeedLoaded(true);
-      }
+      if (feedReads.current.accept(ticket)) applyAcceptedRead(ticket, f.value, read);
       setFeedFailed(false);
       setVisibleShelvesCount(SHELVES_INITIAL);
     } else {
+      if (askedRead.current?.ticket === ticket) askedRead.current = null;
       setFeedFailed(true);
     }
     if (w.status === "fulfilled") setWishlist(w.value);
@@ -294,6 +293,18 @@ export function DiscoverPage({
   // A live re-read that fails is retried after FEED_POLL_SLOW_MS whatever
   // the feed shows, so ready shelves never stay stale until the next change.
   const feedReads = useRef(new LatestRead());
+  // The newest Refresh or load not applied yet. A live read that started
+  // after it and answers first wins the ticket race, so it is applied
+  // with that intent instead, and the viewer need not press Refresh again.
+  const askedRead = useRef<{ read: FeedRead; ticket: number } | null>(null);
+  function applyAcceptedRead(ticket: number, next: DiscoverFeed, read: FeedRead) {
+    const asked = askedRead.current;
+    const carries = asked !== null && asked.ticket <= ticket;
+    if (carries) askedRead.current = null;
+    const effective = carries ? readWithIntent(read, asked.read) : read;
+    setShown((prev) => applyFeedRead(prev, next, effective));
+    setFeedLoaded(true);
+  }
   // Only a read that started after the newest failed one clears the retry,
   // so an older read answering late cannot cancel it.
   const [liveRetry, setLiveRetry] = useState(0);
@@ -302,10 +313,7 @@ export function DiscoverPage({
     const ticket = feedReads.current.begin();
     return fetchDiscoverFeed()
       .then((next) => {
-        if (feedReads.current.accept(ticket)) {
-          setShown((prev) => applyFeedRead(prev, next, "live"));
-          setFeedLoaded(true);
-        }
+        if (feedReads.current.accept(ticket)) applyAcceptedRead(ticket, next, "live");
         if (ticket > lastFailedLiveRead.current) setLiveRetry(0);
       })
       .catch(() => {
@@ -735,14 +743,13 @@ export function DiscoverPage({
         language: title.language ?? undefined,
         notes: "Wishlisted from Discover",
       });
-      // The shelves stay as they are; the card shows the wish from the list.
-      const [wishes, queue] = await Promise.all([fetchWishlist(), fetchRequestQueue()]);
-      setWishlist(wishes);
+      const queue = await rereadWishes();
       setSelected((prev) => {
         if (!prev || !(prev.work_key === workKey || prev.title === title.title)) {
           return prev;
         }
-        return attachWishersFromQueue({ ...prev, wishlist_uuid: created.uuid }, queue);
+        const next = { ...prev, wishlist_uuid: created.uuid };
+        return queue ? attachWishersFromQueue(next, queue) : next;
       });
     } catch (err) {
       setError(userFacingApiError(err, "Couldn't add that title to your wishlist."));
@@ -751,17 +758,30 @@ export function DiscoverPage({
     }
   }
 
+  /**
+   * Re-reads the wishlist and the request queue after a wish changed. The
+   * shelves stay as they are; cards show the wish from the list. The list
+   * is applied even when the queue read fails, since the wish did change.
+   *
+   * @returns The queue, or `null` when it could not be read.
+   */
+  async function rereadWishes() {
+    const [wishes, queue] = await Promise.allSettled([fetchWishlist(), fetchRequestQueue()]);
+    if (wishes.status === "fulfilled") setWishlist(wishes.value);
+    return queue.status === "fulfilled" ? queue.value : null;
+  }
+
   async function onRemoveWishlist(title: CatalogTitle | TitleDetail) {
     if (!title.wishlist_uuid) return;
     setBusy(true);
     setError(null);
     try {
       await removeWishlistItem(title.wishlist_uuid);
-      const [wishes, queue] = await Promise.all([fetchWishlist(), fetchRequestQueue()]);
-      setWishlist(wishes);
+      const queue = await rereadWishes();
       setSelected((prev) => {
         if (!prev || prev.wishlist_uuid !== title.wishlist_uuid) return prev;
-        return attachWishersFromQueue({ ...prev, wishlist_uuid: null }, queue);
+        const next = { ...prev, wishlist_uuid: null };
+        return queue ? attachWishersFromQueue(next, queue) : next;
       });
     } catch (err) {
       setError(userFacingApiError(err, "Couldn't remove that title from your wishlist."));
@@ -803,7 +823,8 @@ export function DiscoverPage({
     );
     obs.observe(el);
     return () => obs.disconnect();
-  }, [feed.shelves.length, shownShelves.length, panel]);
+    // Leaving See all mounts a new sentinel, so the observer follows it.
+  }, [feed.shelves.length, shownShelves.length, panel, seeAll]);
 
   const resultTitles = useMemo(
     () =>
@@ -1699,22 +1720,29 @@ function ShelfSeeAll({
   const [nextOffset, setNextOffset] = useState<number | null>(0);
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState<"missing" | "error" | "changed" | null>(null);
-  // The ranking page zero came from; a later page from another one stops
-  // the list rather than mixing two orders.
+  // Each start from page zero (opening, a new sort, "Show the new shelf")
+  // is a new view; an answer for an older view changes nothing, not even
+  // `loading`, so a page of an old sort never lands in a new one.
+  const view = useRef(0);
+  // The view a page is being read for, so the sentinel never asks twice.
+  const reading = useRef<number | null>(null);
+  // The shelf order page zero came from; a later page in another order
+  // stops the list rather than skipping or repeating titles.
   const revision = useRef<string | undefined>(undefined);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
-  const reads = useRef(new LatestRead());
   const recKey = (r: Recommendation) => r.work_key ?? r.asin ?? r.isbn ?? r.title;
 
-  async function loadPage(offset: number, order: ShelfSort) {
-    const ticket = reads.current.begin();
+  async function loadPage(offset: number, order: ShelfSort, at: number) {
+    if (reading.current === at) return;
+    reading.current = at;
     setLoading(true);
     try {
       const page = await fetchDiscoverShelf(shelfId, { offset, limit: SEE_ALL_PAGE, sort: order });
-      if (!reads.current.accept(ticket)) return;
+      if (at !== view.current) return;
+      const pageRevision = page.revision ?? page.computed_at;
       if (offset === 0) {
-        revision.current = page.computed_at;
-      } else if (page.computed_at !== revision.current) {
+        revision.current = pageRevision;
+      } else if (pageRevision !== revision.current) {
         setFailure("changed");
         setNextOffset(null);
         return;
@@ -1726,25 +1754,40 @@ function ShelfSeeAll({
       setNextOffset(page.next_offset ?? null);
       setFailure(null);
     } catch (err) {
-      if (!reads.current.accept(ticket)) return;
+      if (at !== view.current) return;
       setFailure(err instanceof ApiError && err.status === 404 ? "missing" : "error");
       setNextOffset(null);
     } finally {
-      setLoading(false);
+      if (at === view.current) {
+        reading.current = null;
+        setLoading(false);
+      }
     }
   }
 
+  /** Starts the list again from page zero in `order`, as a new view. */
+  function startView(order: ShelfSort) {
+    view.current += 1;
+    reading.current = null;
+    revision.current = undefined;
+    setItems([]);
+    setNextOffset(null);
+    setFailure(null);
+    void loadPage(0, order, view.current);
+  }
+
   useEffect(() => {
-    void loadPage(0, sort);
+    startView(sort);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a new order starts again
   }, [sort]);
 
   useEffect(() => {
     const el = sentinelRef.current;
     if (!el || nextOffset === null || loading) return;
+    const at = view.current;
     const obs = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) void loadPage(nextOffset, sort);
+        if (entries.some((e) => e.isIntersecting)) void loadPage(nextOffset, sort, at);
       },
       { rootMargin: "240px" },
     );
@@ -1780,10 +1823,7 @@ function ShelfSeeAll({
           <select
             className={selectClassName}
             value={sort}
-            onChange={(e) => {
-              setItems([]);
-              setSort(e.target.value as ShelfSort);
-            }}
+            onChange={(e) => setSort(e.target.value as ShelfSort)}
           >
             {SHELF_SORTS.map((o) => (
               <option key={o.value} value={o.value}>
@@ -1803,10 +1843,7 @@ function ShelfSeeAll({
           <button
             type="button"
             className="font-medium text-teal-text hover:underline"
-            onClick={() => {
-              setItems([]);
-              void loadPage(0, sort);
-            }}
+            onClick={() => startView(sort)}
           >
             Show the new shelf
           </button>

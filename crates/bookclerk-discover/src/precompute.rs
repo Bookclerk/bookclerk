@@ -2574,6 +2574,12 @@ pub struct StoredSubjectFeed {
     /// What it was scored by; `None` for a feed stored before feeds
     /// recorded it.
     pub scored: Option<ScoringContext>,
+    /// For a [`FeedWindow::Shelf`] read, a digest of the ranking time and
+    /// the whole shelf's order under the window's sort and the reader's
+    /// scope: two pages join up only when it is the same. A catalog
+    /// refresh that changes a date or runtime can reorder a sorted shelf
+    /// without a new ranking, and changes it. `None` for a rows read.
+    pub shelf_order: Option<String>,
 }
 
 /// Which part of a stored feed a read returns.
@@ -2598,6 +2604,11 @@ pub enum FeedWindow {
 /// Reads one subject's stored feed, drops their hidden shelves, keeps the
 /// part `window` names and joins each card's catalog metadata from the
 /// candidate pool.
+///
+/// With a `scope`, cards outside it go, and so does each shelf whose
+/// heading is named only from works it hides
+/// ([`drop_hidden_seed_shelves`]), before the first screens are handed out
+/// again across the remaining shelves.
 ///
 /// The stored feed keeps card references and what is personal to the
 /// subject; the description, cover and other metadata of the subject's
@@ -2656,6 +2667,9 @@ pub async fn stored_subject_feed(
         pool = join_stored_feed(library, subject, &mut stored.feed).await?;
         if let Some(scope) = scope {
             stored.feed.retain_in_scope(scope);
+            // A heading named from works the scope now hides goes before
+            // the first screens are handed out again, so it claims none.
+            drop_hidden_seed_shelves(library, &mut stored.feed, scope).await?;
             crate::shelves::reopen_first_screens(&mut stored.feed);
             only_shelf(&mut stored.feed);
         }
@@ -2671,6 +2685,7 @@ pub async fn stored_subject_feed(
                 ..
             } => {
                 crate::shelves::order_shelf(&mut shelf.items, *sort);
+                stored.shelf_order = Some(shelf_order_digest(stored.computed_at, &shelf.items));
                 let end = offset.saturating_add(*limit).min(shelf.items.len());
                 let start = (*offset).min(end);
                 shelf.items = shelf.items.drain(start..end).collect();
@@ -2682,6 +2697,28 @@ pub async fn stored_subject_feed(
     }
     crate::availability::join_branch_availability(library, &mut stored.feed, pool.as_ref()).await?;
     Ok(Some(stored))
+}
+
+/// Digests a See all shelf's order: the ranking time, then each title's
+/// work key, in order.
+///
+/// # Returns
+///
+/// The first 16 bytes of the SHA-256, as lowercase hex.
+fn shelf_order_digest(
+    computed_at: DateTime<Utc>,
+    items: &[crate::recommend::Recommendation],
+) -> String {
+    let mut hash = Sha256::new();
+    hash.update(computed_at.to_rfc3339().as_bytes());
+    for item in items {
+        hash.update([0u8]);
+        hash.update(item.work_key.as_bytes());
+    }
+    hash.finalize()[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Joins the pool metadata onto every card of `feed`, when any card needs
@@ -2794,6 +2831,7 @@ pub async fn stored_subject_feed_state(
         scope: stored.seed_scope,
         computed_at: stored.computed_at,
         candidates_fetched_at: stored.candidates_fetched_at,
+        shelf_order: None,
     }))
 }
 
@@ -4263,6 +4301,23 @@ mod tests {
                 .take(1)
                 .map(|c| &c.title)
                 .collect::<Vec<_>>()
+        );
+        // Pages of one order share a revision; a rows read has none.
+        assert!(rows.shelf_order.is_none());
+        let first = stored_subject_feed(&library, &subject, &[], &page(0), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(first.shelf_order.is_some());
+        assert_eq!(first.shelf_order, second.shelf_order);
+        let card = |key: &str| crate::recommend::Recommendation {
+            work_key: key.into(),
+            ..crate::recommend::Recommendation::default()
+        };
+        assert_ne!(
+            shelf_order_digest(read.computed_at, &[card("a"), card("b")]),
+            shelf_order_digest(read.computed_at, &[card("b"), card("a")]),
+            "a reordered shelf is a new revision"
         );
         let missing = FeedWindow::Shelf {
             id: "no-such-shelf".into(),

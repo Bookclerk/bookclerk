@@ -24,13 +24,14 @@ Discover shows rows of suggestions, each with its reason, for example:
 Each row shows up to 20 books. When a row has more, **See all** at its
 end (and beside its heading) opens every book on it, up to 200, in pages
 you can sort by best match, newest, lowest price, shortest or longest.
-The first six books of each row appear on no other row, so the top of
-the page never repeats itself; further along a row, a book may also
-appear on another. Most rows show no more than two books of the same
+No book is among the first six of two rows, so the top of the page
+never repeats itself; further along a row, a book may also appear on
+another. Most rows show no more than two books of the same
 series, so one long series cannot crowd out the rest. **Finish these
 series**, **Pick up where you left off** and **Wishlist** may show more,
 taking turns between series, and so may **Top picks for you**. A row
-needs at least eight books to appear, except those three.
+needs at least eight books to appear, except those three, and **Top
+picks for you**, which shows when no other row can.
 
 Suggestions come from the stores' catalogs, so they include books nobody in
 your library owns yet. The more you rate and finish, the better they get.

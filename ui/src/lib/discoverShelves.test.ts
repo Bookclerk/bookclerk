@@ -5,6 +5,7 @@ import {
   applyFeedRead,
   EMPTY_SHOWN_FEED,
   orderRowKeepingFirstScreen,
+  readWithIntent,
   searchWithSeeAll,
   seeAllShelfFromSearch,
   shelfHasMore,
@@ -54,6 +55,25 @@ describe("applyFeedRead", () => {
     expect(later.feed.shelves.map((s) => s.id)).toEqual(["b"]);
     expect(later.newerReady).toBe(true);
     expect(applyFeedRead(later, feed("t3", "ready", ["c"]), "refresh").newerReady).toBe(false);
+  });
+
+  it("notes a newer ranking even when it holds no shelves", () => {
+    const shown = applyFeedRead(EMPTY_SHOWN_FEED, feed("t1", "ready", ["a"]), "load");
+    const empty = applyFeedRead(shown, feed("t2", "ready", []), "live");
+    expect(empty.feed.shelves.map((s) => s.id)).toEqual(["a"]);
+    expect(empty.newerReady).toBe(true);
+  });
+
+  it("drops the shelves when the daemon withholds the feed", () => {
+    const shown = applyFeedRead(EMPTY_SHOWN_FEED, feed("t1", "ready", ["a"]), "load");
+    const withheld = applyFeedRead(shown, { shelves: [], state: "preparing" }, "live");
+    expect(withheld.feed.shelves).toEqual([]);
+    expect(withheld.feed.state).toBe("preparing");
+  });
+
+  it("lets a live read that wins carry the viewer's Refresh", () => {
+    expect(readWithIntent("live", "refresh")).toBe("refresh");
+    expect(readWithIntent("load", "refresh")).toBe("load");
   });
 });
 

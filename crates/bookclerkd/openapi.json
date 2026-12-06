@@ -36015,7 +36015,15 @@
             "description": "How the titles are ordered (default `best`; `price` reads as `best` for a caller who may not see prices).",
             "required": false,
             "schema": {
-              "$ref": "#/components/schemas/ShelfSort"
+              "type": "string",
+              "description": "How a shelf's See all page orders its titles.",
+              "enum": [
+                "best",
+                "newest",
+                "price",
+                "shortest",
+                "longest"
+              ]
             }
           }
         ],
@@ -62894,8 +62902,16 @@
               "string",
               "null"
             ],
-            "description": "RFC 3339 time that feed was ranked; pages with different times come\nfrom different rankings and do not join up.",
+            "description": "RFC 3339 time that feed was ranked.",
             "example": "2026-12-03T10:30:00+00:00"
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The shelf's order under this `sort` for this caller: pages with\ndifferent revisions do not join up, because a newer ranking or a\ncatalog refresh (a changed date or runtime) reordered the shelf\nbetween them. Absent when the caller has no stored feed.",
+            "example": "3f2a9c0e5b7d41a8c6e2f0b9d8a7c6e5"
           }
         }
       },
