@@ -115,6 +115,15 @@ fn shares_session(manifest: &crate::PluginManifest) -> bool {
             .contains(&crate::PluginFamily::Integration)
 }
 
+/// True when the storage side of a plugin with `manifest` runs on its
+/// [`shares_session`] guest. A plugin that is also a storefront shares its
+/// guest with the source registry, which has no storage side, so its
+/// storage runs in a guest of its own, as before guests were shared, rather
+/// than going missing.
+fn storage_shares_guest(manifest: &crate::PluginManifest) -> bool {
+    shares_session(manifest) && !manifest.has_entrypoint(crate::Entrypoint::Storefront)
+}
+
 /// Opens the library database and the control plane for `config`.
 ///
 /// # Errors
@@ -493,11 +502,16 @@ impl HostControlPlane {
                 prepare_open_for_instance(&self.store, &files_dir, plugin, &row.instance.id)
                     .await?;
             let role = crate::host::storage_role(&self.store, row.instance.id.as_str()).await?;
-            let spawned = if shares_session(&plugin.manifest) {
+            let spawned = if storage_shares_guest(&plugin.manifest) {
                 let services = SessionServices::from_outbox(Some(&self.store));
                 match self.shared_guest(row, plugin, &services, prepared).await? {
                     SharedGuest::Storage(spawned, _) => spawned,
-                    SharedGuest::Source(..) => continue,
+                    SharedGuest::Source(..) => {
+                        return Err(crate::PluginError::message(format!(
+                            "plugin `{}` shares a storefront guest but declares no storefront",
+                            plugin.manifest.id
+                        )));
+                    }
                 }
             } else {
                 crate::host::spawn_deployed_storage(
@@ -549,7 +563,7 @@ fn library_err(err: bookclerk_library::LibraryError) -> crate::PluginError {
 mod tests {
     //! Which plugins share one guest between registries.
 
-    use super::shares_session;
+    use super::{shares_session, storage_shares_guest};
 
     /// Parses a minimal manifest with `entrypoints` and `extra` tables.
     fn manifest(entrypoints: &str, extra: &str) -> crate::PluginManifest {
@@ -567,5 +581,24 @@ mod tests {
         let consumer = "\n[[events.consumers]]\ntype = \"book_acquired\"\nschema_versions = [1]\n";
         assert!(shares_session(&manifest("\"storefront\"", consumer)));
         assert!(!shares_session(&manifest("\"storefront\"", "")));
+    }
+
+    #[test]
+    fn a_storefront_keeps_its_storage_in_a_guest_of_its_own() {
+        let consumer = "\n[[events.consumers]]\ntype = \"book_acquired\"\nschema_versions = [1]\n";
+        let storage = |extra: &str| {
+            crate::PluginManifest::parse(&format!(
+                "api_version = 3\nid = \"probe\"\nversion = \"0.1.0\"\nruntime = \"native\"\n\
+                 command = \"./probe\"\nentrypoints = [\"storage\"]\n\
+                 \n[capabilities.network]\nmode = \"deny\"\n{extra}"
+            ))
+            .expect("storage manifest parses")
+        };
+        assert!(storage_shares_guest(&storage(consumer)));
+        assert!(!storage_shares_guest(&storage("")));
+        assert!(!storage_shares_guest(&manifest(
+            "\"storefront\", \"storage\"",
+            consumer
+        )));
     }
 }

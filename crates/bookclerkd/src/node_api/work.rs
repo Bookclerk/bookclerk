@@ -309,14 +309,28 @@ pub(crate) async fn answer(library: &LibraryStore, host: &HostContext, frame: Fr
             error_kind,
             message,
         } => {
-            if error_kind == REFRESH_KEPT_ELSEWHERE {
-                ask_keepers_to_refresh(library, host, &job_id, fence).await;
-            }
+            // The handed accounts are read before the job ends (finishing
+            // it drops their hand-off rows), and their keepers are asked
+            // only once the library has accepted the failure: a lost
+            // fence leaves no refresh request behind.
+            let handed = if error_kind == REFRESH_KEPT_ELSEWHERE {
+                handed_accounts(library, host, &job_id, fence).await
+            } else {
+                Vec::new()
+            };
             let outcome = RemoteOutcome::Fail {
                 kind: bounded(&error_kind),
                 message: bounded(&message),
             };
-            finish(library, host, id.clone(), job_id, fence, outcome).await
+            let reply = finish(library, host, id.clone(), job_id, fence, outcome).await;
+            if let Ok(Frame {
+                body: Body::Accepted {},
+                ..
+            }) = &reply
+            {
+                ask_keepers_for(library, &host.state, &host.node_id, &handed).await;
+            }
+            reply
         }
         Body::SecretUpdate {
             job_id,
@@ -909,16 +923,17 @@ async fn claim(
     }
 }
 
-/// Answers a handed job whose guest refused an expired sign-in a branch
-/// keeps ([`REFRESH_KEPT_ELSEWHERE`]) as the library's own calls do: asks
-/// the keeping branch of each account handed with it to refresh now
-/// ([`ask_keepers_for`]).
-async fn ask_keepers_to_refresh(
+/// The accounts handed with a job whose guest refused an expired sign-in
+/// a branch keeps ([`REFRESH_KEPT_ELSEWHERE`]), read before the job ends
+/// so their keepers can be asked to refresh once the failure is accepted
+/// ([`ask_keepers_for`]). An unreadable hand-off is logged and asks no one;
+/// the keeper refreshes ahead of expiry on its own anyway.
+async fn handed_accounts(
     library: &LibraryStore,
     host: &HostContext,
     job_id: &str,
     fence: i64,
-) {
+) -> Vec<JobSecretRef> {
     match bookclerk_library::control_plane::handed_secret_refs(
         library,
         &host.node_id,
@@ -927,9 +942,10 @@ async fn ask_keepers_to_refresh(
     )
     .await
     {
-        Ok(handed) => ask_keepers_for(library, &host.state, &host.node_id, &handed).await,
+        Ok(handed) => handed,
         Err(err) => {
             tracing::warn!(node_id = %host.node_id, job_id, error = %err, "could not read the accounts handed with a job");
+            Vec::new()
         }
     }
 }

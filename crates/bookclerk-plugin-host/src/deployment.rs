@@ -1943,6 +1943,20 @@ async fn spawn_integration(
                 };
             }
             runtime.integrations.write().await.register(registered);
+            // This spawn is reached only by a manifest without a storefront,
+            // storage or ingress entrypoint, so a version that dropped one
+            // of those leaves nothing behind once its replacement is up.
+            runtime.stop_ingress(&request.plugin_instance_id).await;
+            runtime
+                .destinations
+                .write()
+                .await
+                .remove_deployed(&request.plugin_instance_id);
+            runtime
+                .sources
+                .write()
+                .await
+                .remove_instance(&request.plugin_instance_id);
             runtime
                 .remember(
                     &request.plugin_instance_id,
