@@ -232,8 +232,10 @@ description rather than widening the change silently.
   SQL. Host writes go to the database plugin as one atomic batch or a named
   atomic operation, never an interactive `begin()` on the store connection
   (external adapters refuse it; `crates/bookclerk-library/clippy.toml`
-  disallows it). Database code is tested under every `bookclerk-db-testkit`
-  profile (see
+  disallows it). The [BookclerkSQL v2 ADR](docs/adr/bookclerk-sql-v2.md)
+  replaces this with named, deadline-bound store transactions only once
+  that wrapper and its conformance tests land. Database code is tested
+  under every `bookclerk-db-testkit` profile (see
   [`docs/plugins/database-limits.md`](docs/plugins/database-limits.md#testing-against-the-limits)).
 - `plugin.capnp` changes ship with the TS SDK. From the v1 freeze it is
   append-only (new ordinals only); before it, a change that removes or
