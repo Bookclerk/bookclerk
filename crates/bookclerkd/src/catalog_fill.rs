@@ -465,7 +465,8 @@ async fn queue_due(state: &AppState, library: &LibraryStore) -> anyhow::Result<(
                 instance,
                 JobTrigger::Scheduler,
                 Duration::ZERO,
-            ).await?;
+            )
+            .await?;
         }
     }
     Ok(())
