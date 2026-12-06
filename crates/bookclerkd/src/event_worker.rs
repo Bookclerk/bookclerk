@@ -259,13 +259,7 @@ fn spawn_delivery_worker(state: Arc<AppState>, deliveries: Arc<tokio::sync::Noti
                     // deliveries (notify), any delivery write commits
                     // (signal), a retry or resume comes due, or the
                     // backstop, which also reclaims expired leases.
-                    let due = match library.next_event_delivery_due(claim_started).await {
-                        Ok(due) => due,
-                        Err(err) => {
-                            warn!(error = %err, "next delivery due time unreadable");
-                            None
-                        }
-                    };
+                    let due = next_delivery_due(&library, &groups, claim_started).await;
                     idle.wait(due, deliveries.notified()).await;
                 }
                 Err(err) => {
@@ -1079,6 +1073,40 @@ async fn claim_delivery(
         }
     }
     Ok(None)
+}
+
+/// When the delivery worker should next try a claim: the earliest time a
+/// pending delivery becomes claimable here, for each claim group its
+/// `run_after` plus the group's routing deferral (a node that is not the
+/// best placed for a plugin claims its deliveries only once they waited
+/// that long). Only deliveries the empty claim started at `claim_started`
+/// could not yet take count, so one it passed over cannot spin the loop.
+///
+/// # Returns
+///
+/// `None` when no group has a delivery coming due, or a read failed (the
+/// backstop then wakes the worker).
+async fn next_delivery_due(
+    library: &LibraryStore,
+    groups: &[(Duration, Vec<String>)],
+    claim_started: chrono::DateTime<chrono::Utc>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    let mut next: Option<chrono::DateTime<chrono::Utc>> = None;
+    for (defer, plugin_ids) in groups {
+        let defer = chrono::Duration::from_std(*defer).unwrap_or(chrono::Duration::zero());
+        match library
+            .next_event_delivery_due(plugin_ids, claim_started - defer)
+            .await
+        {
+            Ok(Some(due)) => {
+                let claimable = due + defer;
+                next = Some(next.map_or(claimable, |next| next.min(claimable)));
+            }
+            Ok(None) => {}
+            Err(err) => warn!(error = %err, "next delivery due time unreadable"),
+        }
+    }
+    next
 }
 
 /// One claim over `plugin_ids` for deliveries due by `due_by`.

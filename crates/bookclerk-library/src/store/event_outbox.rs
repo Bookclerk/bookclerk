@@ -794,9 +794,12 @@ impl LibraryStore {
     ///
     /// # Arguments
     ///
-    /// * `after` - When the claim that found nothing started. A delivery
-    ///   that came due while that claim was in flight is still answered;
-    ///   one already due before it, which the claim passed over, is not.
+    /// * `plugin_ids` - The consumers the worker claims for (empty answers
+    ///   `None`).
+    /// * `after` - The cutoff of the claim that found nothing (`run_after`
+    ///   at or before it was claimable). A delivery due after it is still
+    ///   answered, even one that came due while the claim was in flight;
+    ///   one due before it, which the claim passed over, is not.
     ///
     /// # Returns
     ///
@@ -807,11 +810,16 @@ impl LibraryStore {
     /// Returns the read error.
     pub async fn next_event_delivery_due(
         &self,
+        plugin_ids: &[String],
         after: chrono::DateTime<Utc>,
     ) -> Result<Option<chrono::DateTime<Utc>>> {
+        if plugin_ids.is_empty() {
+            return Ok(None);
+        }
         let now_s = after.to_rfc3339();
         let next: Option<String> = event_deliveries::Entity::find()
             .filter(event_deliveries::Column::State.eq(STATE_PENDING))
+            .filter(event_deliveries::Column::PluginId.is_in(plugin_ids.to_vec()))
             .filter(event_deliveries::Column::RunAfter.gt(now_s))
             .order_by_asc(event_deliveries::Column::RunAfter)
             .limit(1)
