@@ -482,10 +482,10 @@ fn secret_patterns() -> &'static [Regex] {
             // A copy token (`Authorization: Bookclerk-Copy`).
             r"(?i)\bBookclerk-Copy\s+[A-Za-z0-9_\-]+",
             // A one-click unsubscribe link's token (`/unsubscribe/{token}`,
-            // base64url, at least 67 characters), wherever the link is
+            // base64url), or any cut-off prefix of one, wherever the link is
             // quoted: the host's own logs or a notifier echoing the URL,
             // also percent-encoded.
-            r"(?i:/|%2F)unsubscribe(?i:/|%2F)[A-Za-z0-9_\-]{40,}",
+            r"(?i:/|%2F)unsubscribe(?i:/|%2F)[A-Za-z0-9_\-]+",
             r"\bAKIA[0-9A-Z]{16}\b",
             r"(?i)(aws_secret_access_key\s*[=:]\s*)\S+",
             r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b",
@@ -741,6 +741,9 @@ mod tests {
         let out = redact_str(&encoded);
         assert!(!out.contains(token), "{out}");
         assert!(out.contains("&x=1"), "{out}");
+        // A reason cut off mid-token keeps none of the token either.
+        let out = redact_str("rejected https://library.example/unsubscribe/AQAAAABnAAAA");
+        assert!(!out.contains("AQAAAABn"), "{out}");
         // The bare route, as request spans log it, stays readable.
         assert_eq!(
             redact_str("POST /unsubscribe/{token}"),
