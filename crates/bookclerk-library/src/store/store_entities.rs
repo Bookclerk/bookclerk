@@ -19,7 +19,7 @@ use chrono::{DateTime, Utc};
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, Set};
 
-use super::keyset::{read_keyset_limit, KeyOrder};
+use super::keyset::{read_keyset, read_keyset_limit, KeyOrder};
 use super::library_model::find_chunked;
 use super::LibraryStore;
 use crate::entities::{
@@ -135,10 +135,18 @@ impl LibraryStore {
         }
         let mut keys: BTreeSet<StoreEntityKey> = BTreeSet::new();
 
-        let entries = find_chunked::<series_entries::Entity, _>(self, work_ids, |chunk| {
-            series_entries::Entity::find()
-                .filter(series_entries::Column::WorkId.is_in(chunk.iter().cloned()))
-        })
+        let entries = read_many(
+            self,
+            work_ids,
+            &[
+                series_entries::Column::SeriesId,
+                series_entries::Column::WorkId,
+            ],
+            |chunk| {
+                series_entries::Entity::find()
+                    .filter(series_entries::Column::WorkId.is_in(chunk.iter().cloned()))
+            },
+        )
         .await?;
         let series_ids: Vec<String> = entries
             .into_iter()
@@ -146,10 +154,19 @@ impl LibraryStore {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        for id in find_chunked::<series_identifiers::Entity, _>(self, &series_ids, |chunk| {
-            series_identifiers::Entity::find()
-                .filter(series_identifiers::Column::SeriesId.is_in(chunk.iter().cloned()))
-        })
+        for id in read_many(
+            self,
+            &series_ids,
+            &[
+                series_identifiers::Column::Scheme,
+                series_identifiers::Column::Marketplace,
+                series_identifiers::Column::Value,
+            ],
+            |chunk| {
+                series_identifiers::Entity::find()
+                    .filter(series_identifiers::Column::SeriesId.is_in(chunk.iter().cloned()))
+            },
+        )
         .await?
         {
             keys.insert(StoreEntityKey {
@@ -163,7 +180,7 @@ impl LibraryStore {
         // People are credited on the work, or (narrators) on one of its
         // expressions.
         let expression_ids: Vec<String> =
-            find_chunked::<expressions::Entity, _>(self, work_ids, |chunk| {
+            read_many(self, work_ids, &[expressions::Column::Id], |chunk| {
                 expressions::Entity::find()
                     .filter(expressions::Column::WorkId.is_in(chunk.iter().cloned()))
             })
@@ -173,22 +190,42 @@ impl LibraryStore {
             .collect();
         let mut people: BTreeSet<String> = BTreeSet::new();
         for (kind, targets) in [("work", work_ids), ("expression", &expression_ids[..])] {
-            for credit in find_chunked::<credits::Entity, _>(self, targets, |chunk| {
-                credits::Entity::find()
-                    .filter(credits::Column::TargetKind.eq(kind))
-                    .filter(credits::Column::TargetId.is_in(chunk.iter().cloned()))
-                    .filter(credits::Column::Role.is_in(LISTED_ROLES))
-            })
+            for credit in read_many(
+                self,
+                targets,
+                &[
+                    credits::Column::TargetKind,
+                    credits::Column::TargetId,
+                    credits::Column::ContributorId,
+                    credits::Column::Role,
+                ],
+                |chunk| {
+                    credits::Entity::find()
+                        .filter(credits::Column::TargetKind.eq(kind))
+                        .filter(credits::Column::TargetId.is_in(chunk.iter().cloned()))
+                        .filter(credits::Column::Role.is_in(LISTED_ROLES))
+                },
+            )
             .await?
             {
                 people.insert(credit.contributor_id);
             }
         }
         let people: Vec<String> = people.into_iter().collect();
-        for id in find_chunked::<contributor_identifiers::Entity, _>(self, &people, |chunk| {
-            contributor_identifiers::Entity::find()
-                .filter(contributor_identifiers::Column::ContributorId.is_in(chunk.iter().cloned()))
-        })
+        for id in read_many(
+            self,
+            &people,
+            &[
+                contributor_identifiers::Column::Scheme,
+                contributor_identifiers::Column::Marketplace,
+                contributor_identifiers::Column::Value,
+            ],
+            |chunk| {
+                contributor_identifiers::Entity::find().filter(
+                    contributor_identifiers::Column::ContributorId.is_in(chunk.iter().cloned()),
+                )
+            },
+        )
         .await?
         {
             keys.insert(StoreEntityKey {
@@ -202,22 +239,17 @@ impl LibraryStore {
         let schemes: BTreeSet<String> = keys.iter().map(|k| k.scheme.clone()).collect();
         let keys: Vec<StoreEntityKey> = keys.into_iter().collect();
         let wanted_at = now.to_rfc3339();
-        // Four binds per row; the chunk keeps each insert within the
-        // backend's bind limit.
+        // Six binds per row (the profile columns stay unset, so NULL); the
+        // chunk keeps each insert within the backend's bind limit.
         for chunk in keys.chunks((self.lookup_chunk() / 6).max(1)) {
             let rows = chunk.iter().map(|k| store_entities::ActiveModel {
                 kind: Set(k.kind.as_str().to_string()),
                 scheme: Set(k.scheme.clone()),
                 marketplace: Set(k.marketplace.clone()),
                 value: Set(k.value.clone()),
-                name: Set(None),
-                description: Set(None),
-                image_url: Set(None),
-                page_url: Set(None),
-                book_count: Set(None),
                 found: Set(1),
                 wanted_at: Set(wanted_at.clone()),
-                filled_at: Set(None),
+                ..Default::default()
             });
             store_entities::Entity::insert_many(rows)
                 .on_conflict(
@@ -480,6 +512,34 @@ impl LibraryStore {
         Ok(())
     }
 
+    /// Moves a store id to the back of the fill queue, as if wanted at
+    /// `now`, after its listing failed, so ids behind it are not starved
+    /// by one that keeps failing. A listed or unknown id is unchanged.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - The store id.
+    /// * `now` - The time it now counts as wanted.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn defer_store_entity(&self, key: &StoreEntityKey, now: DateTime<Utc>) -> Result<()> {
+        store_entities::Entity::update_many()
+            .col_expr(
+                store_entities::Column::WantedAt,
+                sea_orm::sea_query::Expr::value(now.to_rfc3339()),
+            )
+            .filter(store_entities::Column::Kind.eq(key.kind.as_str()))
+            .filter(store_entities::Column::Scheme.eq(key.scheme.as_str()))
+            .filter(store_entities::Column::Marketplace.eq(key.marketplace.as_str()))
+            .filter(store_entities::Column::Value.eq(key.value.as_str()))
+            .exec(&self.db)
+            .await
+            .map_err(LibraryError::from_db_err)?;
+        Ok(())
+    }
+
     /// Records one listing of a store id: what the store said and when.
     ///
     /// # Arguments
@@ -620,6 +680,37 @@ impl LibraryStore {
             .map_err(LibraryError::from_db_err)?;
         Ok(())
     }
+}
+
+/// Rows of `E` that `query` selects for `ids`, where one id may match many
+/// rows: the ids are read in chunks within the bind limit, and each
+/// chunk's rows in keyset pages by `key` within the result-row limit.
+///
+/// # Arguments
+///
+/// * `store` - The store to read.
+/// * `ids` - The ids to look up.
+/// * `key` - Columns unique together among the rows, all `NOT NULL`.
+/// * `query` - The filtered, unordered select for one chunk of ids.
+///
+/// # Errors
+///
+/// Returns the database error.
+async fn read_many<E, F>(
+    store: &LibraryStore,
+    ids: &[String],
+    key: &[E::Column],
+    query: F,
+) -> Result<Vec<E::Model>>
+where
+    E: EntityTrait,
+    F: Fn(&[String]) -> sea_orm::Select<E>,
+{
+    let mut rows = Vec::new();
+    for chunk in ids.chunks(store.lookup_chunk().max(1)) {
+        rows.extend(read_keyset(store, query(chunk), key).await?);
+    }
+    Ok(rows)
 }
 
 #[cfg(test)]

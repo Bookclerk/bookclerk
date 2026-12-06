@@ -242,3 +242,76 @@ async fn fill_calls_are_counted_per_store_and_day() {
         );
     }
 }
+
+/// Many store ids wanted together are inserted in chunks within every
+/// profile's bind limit, and a failed id moved to the back of the queue
+/// lets the ids behind it come first.
+#[tokio::test]
+async fn many_store_ids_are_wanted_together_and_a_deferred_one_waits() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let authors: Vec<String> = (0..20).map(|n| format!("Author {n:02}")).collect();
+        let draft = resolve::ListingDraft {
+            plugin_key: "audible".into(),
+            marketplace: Some("us".into()),
+            product_id: "B000000002".into(),
+            work_kind: Some(resolve::WorkKind::Book),
+            expression_kind: Some(resolve::ExpressionKind::Narration),
+            media_kind: Some(resolve::MediaKind::Audio),
+            title: "An Anthology".into(),
+            credits: authors
+                .iter()
+                .map(|name| (name.clone(), resolve::CreditRole::Author, None))
+                .collect(),
+            store_ids: authors
+                .iter()
+                .enumerate()
+                .map(|(n, name)| resolve::DraftStoreId {
+                    kind: Some(resolve::StoreEntityKind::Contributor),
+                    name: name.clone(),
+                    value: format!("AUTHOR{n:02}"),
+                })
+                .collect(),
+            ..resolve::ListingDraft::default()
+        };
+        let listing = resolve::Listing::from_draft(&draft).unwrap();
+        store.record_catalog_listing(&listing).await.unwrap();
+        let works: Vec<String> = crate::entities::works::Entity::find()
+            .all(&store.db)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| w.id)
+            .collect();
+        assert_eq!(works.len(), 1, "{profile:?}");
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+        store
+            .want_store_entities_for_works(&works, t0)
+            .await
+            .unwrap();
+        let people = [EntityKind::Contributor];
+        // The keyset reader pages for the minimum profile's one result row
+        // per statement.
+        let all = store
+            .due_store_entities("audible", &people, t0, 50)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 20, "{profile:?}");
+
+        let first = all[0].key.clone();
+        store
+            .defer_store_entity(&first, t0 + Duration::seconds(1))
+            .await
+            .unwrap();
+        let next = store
+            .due_store_entities("audible", &people, t0, 1)
+            .await
+            .unwrap();
+        assert_ne!(next[0].key, first, "{profile:?}");
+        let last = store
+            .due_store_entities("audible", &people, t0, 50)
+            .await
+            .unwrap();
+        assert_eq!(last.last().map(|t| &t.key), Some(&first), "{profile:?}");
+    }
+}

@@ -344,6 +344,9 @@ pub(crate) async fn run_catalog_fill(
                 },
                 Err(err) => {
                     warn!(%scheme, id = %target.key.value, error = %err, "catalog fill of one store id failed");
+                    // To the back of the queue, so ids that keep failing do
+                    // not hold the front of every later read.
+                    library.defer_store_entity(&target.key, Utc::now()).await?;
                 }
             }
             tokio::time::sleep(FILL_PAUSE).await;

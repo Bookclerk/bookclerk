@@ -17,7 +17,7 @@ use std::time::Duration;
 use axum::http::{HeaderMap, StatusCode};
 use bookclerk_library::{
     EnqueueJobSpec, IntakeKind, JobKind, JobPayload, JobTrigger, LibraryStore, ListedProduct,
-    NewTitleRequest, RequestStatus, TitleRequestRecord, WishWork,
+    NewTitleRequest, NewTitleRequestSource, RequestStatus, TitleRequestRecord, WishWork,
 };
 use chrono::Utc;
 use futures::stream::{self, StreamExt as _};
@@ -82,36 +82,32 @@ pub(crate) async fn accept_wish(
         .map(|identity| identity.id);
     let library = state.library_snapshot().await;
     let mut sources = wishlist_sources_from_body(&body);
-    let products: Vec<ListedProduct> = {
+    // Each product keeps the index of the source it came from: a source
+    // whose store is not loaded has no product.
+    let products: Vec<(usize, ListedProduct)> = {
         let registry = state.sources.read().await;
         sources
             .iter()
-            .filter_map(|s| {
+            .enumerate()
+            .filter_map(|(index, s)| {
                 let plugin_key = registry.get(&s.source)?.plugin_key().to_string();
-                Some(ListedProduct::new(&plugin_key, WISH_REGION, &s.product_id))
+                Some((
+                    index,
+                    ListedProduct::new(&plugin_key, WISH_REGION, &s.product_id),
+                ))
             })
             .collect()
     };
+    let listed: Vec<ListedProduct> = products.iter().map(|(_, p)| p.clone()).collect();
     // The pool alone: a failed read leaves the wish to its own text.
-    let pooled = match library.pooled_products(&products).await {
+    let pooled = match library.pooled_products(&listed).await {
         Ok(pooled) => pooled,
         Err(err) => {
             tracing::debug!(error = %err, "wish's editions not read from the pool");
             Default::default()
         }
     };
-    let mut work = None;
-    for (source, product) in sources.iter_mut().zip(products.iter()) {
-        if let Some(record) = pooled.get(product) {
-            source.listing_id = Some(record.id.clone());
-            if work.is_none() {
-                work = record.work_id.clone().map(|work_id| WishWork {
-                    work_id,
-                    edition_id: Some(record.edition_id.clone()),
-                });
-            }
-        }
-    }
+    let work = place_pooled(&mut sources, &products, &pooled);
     let mut row = library
         .create_title_request_for(
             &NewTitleRequest {
@@ -158,6 +154,36 @@ pub(crate) async fn accept_wish(
         }
     }
     Ok(row)
+}
+
+/// Points each wish source at the pooled listing of its product, and
+/// returns the work of the first one the pool resolved.
+///
+/// # Arguments
+///
+/// * `sources` - The wish's store rows.
+/// * `products` - Each pooled-able product with the index of its row in
+///   `sources`; a row whose store is not loaded has none.
+/// * `pooled` - The pool's listings of those products.
+fn place_pooled(
+    sources: &mut [NewTitleRequestSource],
+    products: &[(usize, ListedProduct)],
+    pooled: &std::collections::HashMap<ListedProduct, bookclerk_library::CatalogListingRecord>,
+) -> Option<WishWork> {
+    let mut work = None;
+    for (index, product) in products {
+        let (Some(source), Some(record)) = (sources.get_mut(*index), pooled.get(product)) else {
+            continue;
+        };
+        source.listing_id = Some(record.id.clone());
+        if work.is_none() {
+            work = record.work_id.clone().map(|work_id| WishWork {
+                work_id,
+                edition_id: Some(record.edition_id.clone()),
+            });
+        }
+    }
+    work
 }
 
 /// Admits the library's intake drain, claimable after `delay`; a drain
@@ -423,4 +449,59 @@ async fn drain_wish(
         | bookclerk_library::Repointed::Closed => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use bookclerk_library::{ListedProduct, NewTitleRequestSource};
+    use bookclerk_resolve as resolve;
+
+    use super::place_pooled;
+
+    /// A source whose store is not loaded has no product; the pooled
+    /// listing of the next source lands on that source, not the first.
+    #[tokio::test]
+    async fn a_pooled_listing_lands_on_its_own_source() {
+        let files = tempfile::tempdir().unwrap();
+        let (_state, library) = crate::node_api::tests::test_state(&files).await;
+        let draft = resolve::ListingDraft {
+            plugin_key: "audible".into(),
+            marketplace: Some("us".into()),
+            product_id: "B000000001".into(),
+            work_kind: Some(resolve::WorkKind::Book),
+            expression_kind: Some(resolve::ExpressionKind::Narration),
+            media_kind: Some(resolve::MediaKind::Audio),
+            title: "Leviathan Wakes".into(),
+            ..resolve::ListingDraft::default()
+        };
+        library
+            .record_catalog_listings(&[bookclerk_library::CatalogListing {
+                draft,
+                detail: bookclerk_library::ListingDetail::default(),
+                offers: Vec::new(),
+            }])
+            .await
+            .unwrap();
+        let audible = ListedProduct::new("audible", "us", "B000000001");
+        let pooled = library
+            .pooled_products(std::slice::from_ref(&audible))
+            .await
+            .unwrap();
+        let source = |store: &str, product: &str| NewTitleRequestSource {
+            source: store.into(),
+            product_id: product.into(),
+            ..NewTitleRequestSource::default()
+        };
+        let mut sources = vec![
+            source("libro", "9780000000001"),
+            source("audible", "B000000001"),
+        ];
+        let work = place_pooled(&mut sources, &[(1, audible)], &pooled);
+        assert!(work.is_some());
+        assert_eq!(sources[0].listing_id, None);
+        assert_eq!(
+            sources[1].listing_id.as_deref(),
+            pooled.values().next().map(|r| r.id.as_str())
+        );
+    }
 }
