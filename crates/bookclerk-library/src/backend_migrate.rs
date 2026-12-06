@@ -498,7 +498,15 @@ async fn migrate_with_access(
             summary.tables.insert(works::Entity.table_name().into(), n);
         }};
         ($entity:ident) => {{
-            let n = copy_entity(source, &txn, $entity::Entity::find(), max_binds).await?;
+            // Boxed: one inline future per table would grow this function's
+            // future past a thread's default stack in debug builds.
+            let n = Box::pin(copy_entity(
+                source,
+                &txn,
+                $entity::Entity::find(),
+                max_binds,
+            ))
+            .await?;
             summary
                 .tables
                 .insert($entity::Entity.table_name().into(), n);

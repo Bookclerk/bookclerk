@@ -2066,6 +2066,45 @@ mod tests {
         assert_eq!(left[0].id, ids[0]);
     }
 
+    /// The pool answers each product with its listing in the product's own
+    /// marketplace, else any marketplace's, and leaves out what it lacks.
+    #[tokio::test]
+    async fn pooled_products_prefer_their_own_marketplace() {
+        let store = store().await;
+        let mut uk = title("9780000000011");
+        uk.draft.marketplace = Some(String::from("uk"));
+        uk.draft.product_id = String::from("P-11");
+        let mut us = title("9780000000011");
+        us.draft.product_id = String::from("P-11");
+        let ids: Vec<String> = store
+            .record_catalog_listings(&[us, uk])
+            .await
+            .unwrap()
+            .ids
+            .into_iter()
+            .map(Option::unwrap)
+            .collect();
+        let in_uk = ListedProduct::new("libro", "uk", "P-11");
+        let in_ca = ListedProduct::new("libro", "ca", "P-11");
+        let unknown = ListedProduct::new("libro", "us", "P-99");
+        let other_store = ListedProduct::new("chirp", "us", "P-11");
+        let pooled = store
+            .pooled_products(&[
+                in_uk.clone(),
+                in_ca.clone(),
+                unknown.clone(),
+                other_store.clone(),
+            ])
+            .await
+            .unwrap();
+        assert_eq!(pooled[&in_uk].id, ids[1]);
+        assert_eq!(pooled[&in_uk].marketplace, "uk");
+        assert!(ids.contains(&pooled[&in_ca].id));
+        assert!(!pooled.contains_key(&unknown));
+        assert!(!pooled.contains_key(&other_store));
+        assert!(store.pooled_products(&[]).await.unwrap().is_empty());
+    }
+
     /// A wish names its pooled listing, keeps the browser's text on its own
     /// rows and holds the listing back from pruning, under every profile.
     #[tokio::test]
