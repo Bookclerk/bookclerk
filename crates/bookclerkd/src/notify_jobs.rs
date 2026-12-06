@@ -655,9 +655,15 @@ mod tests {
                 let err = PluginError { message, ..reply };
                 let reason = match redact_outcome(classify_send_reply(&Err(err))) {
                     SendOutcome::Failed { reason } | SendOutcome::Retry { reason, .. } => reason,
-                    SendOutcome::Delivered { .. } => String::new(),
+                    SendOutcome::Delivered { .. } => panic!("an error reply was delivered"),
                 };
-                assert!(!reason.contains("AQAA"), "{into}: {reason}");
+                // The whole `/unsubscribe/<prefix>` is replaced, however
+                // few token characters survived the cut.
+                assert!(!reason.contains("/unsubscribe/"), "{into}: {reason}");
+                assert!(
+                    reason.ends_with(bookclerk_config::REDACTED),
+                    "{into}: {reason}"
+                );
             }
         }
     }
