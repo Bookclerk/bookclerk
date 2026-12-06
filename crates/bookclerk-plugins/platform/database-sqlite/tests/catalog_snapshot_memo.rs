@@ -142,3 +142,16 @@ async fn an_in_memory_database_is_never_remembered() {
         .unwrap();
     assert_eq!(bookclerk_db_exec::sqlite_snapshot_key(&db).await, None);
 }
+
+#[tokio::test]
+async fn a_sqlite_library_has_no_postgres_snapshot_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.db");
+    drop(
+        bookclerk_plugin_database_sqlite::open_store(&path)
+            .await
+            .unwrap(),
+    );
+    let db = bookclerk_plugin_database_sqlite::open(&path).await.unwrap();
+    assert_eq!(bookclerk_db_exec::postgres_snapshot_key(&db).await, None);
+}
