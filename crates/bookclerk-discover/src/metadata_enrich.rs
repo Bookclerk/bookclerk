@@ -545,6 +545,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_records_author_ids_are_attached_to_the_works_people() {
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+        let (store, _) = store_with(&[("p1", "Dune", Some("978-0-441-17271-9"))]).await;
+        let mut record = ol_record("Dune");
+        record.credits = vec![
+            bookclerk_plugin_sdk::Credit {
+                name: "Ann Author".into(),
+                role: bookclerk_plugin_sdk::CreditRole::Author,
+                store_contributor_id: Some("OL7A".into()),
+                ..bookclerk_plugin_sdk::Credit::default()
+            },
+            bookclerk_plugin_sdk::Credit {
+                name: "Bob Other".into(),
+                role: bookclerk_plugin_sdk::CreditRole::Author,
+                ..bookclerk_plugin_sdk::Credit::default()
+            },
+        ];
+        let providers = Fixed {
+            by_isbn: vec![("9780441172719".into(), record)],
+            ..Fixed::default()
+        };
+        let n = enrich_books_from_metadata(&store, &providers, &opts(5))
+            .await
+            .unwrap();
+        assert_eq!(n, 1);
+        use bookclerk_library::entities::{contributor_identifiers, contributors};
+        let ids = contributor_identifiers::Entity::find()
+            .all(store.db())
+            .await
+            .unwrap();
+        assert_eq!(ids.len(), 1);
+        assert_eq!(
+            (
+                ids[0].scheme.as_str(),
+                ids[0].marketplace.as_str(),
+                ids[0].value.as_str()
+            ),
+            ("openlibrary", "", "OL7A")
+        );
+        let ann = contributors::Entity::find()
+            .filter(contributors::Column::Name.eq("Ann Author"))
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ids[0].contributor_id, ann.id);
+    }
+
+    #[tokio::test]
     async fn isbn_titles_are_looked_up_and_marked() {
         let (store, uuids) = store_with(&[("p1", "Dune", Some("978-0-441-17271-9"))]).await;
         let providers = Fixed {

@@ -366,7 +366,8 @@ impl LibraryStore {
         after: Option<&str>,
         limit: u64,
     ) -> Result<(Vec<String>, Option<String>)> {
-        let mut select = holdings::Entity::find();
+        // Without the branch's shared title, which may pass one cell.
+        let mut select = super::holdings::find_holdings();
         if let Some(after) = after {
             select = select.filter(holdings::Column::Id.gt(after));
         }
@@ -414,8 +415,8 @@ impl LibraryStore {
         after: Option<&(String, String)>,
         limit: u64,
     ) -> Result<(Vec<String>, Option<(String, String)>)> {
-        let mut select =
-            holdings::Entity::find().filter(holdings::Column::CreatedAt.gte(since.to_rfc3339()));
+        let mut select = super::holdings::find_holdings()
+            .filter(holdings::Column::CreatedAt.gte(since.to_rfc3339()));
         if let Some((created, id)) = after {
             select = select.filter(
                 Condition::any()
@@ -684,7 +685,7 @@ impl LibraryStore {
         let listing_ids: Vec<String> = listings.iter().map(|l| l.id.clone()).collect();
         let mut wanted: BTreeSet<String> =
             find_chunked_paged(self, &listing_ids, &[holdings::Column::Id], |chunk| {
-                holdings::Entity::find()
+                super::holdings::find_holdings()
                     .filter(holdings::Column::ListingId.is_in(chunk.iter().cloned()))
             })
             .await?
