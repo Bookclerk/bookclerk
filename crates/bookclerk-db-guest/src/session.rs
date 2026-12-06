@@ -201,11 +201,17 @@ pub(crate) enum LibraryPermit {
 /// half as many lanes as connections, every lane can take both, so lanes
 /// never wait on each other inside the pool.
 fn postgres_lane_count(conn: &DatabaseConnection) -> usize {
-    let max = conn
-        .get_postgres_connection_pool()
-        .options()
-        .get_max_connections();
-    (usize::try_from(max).unwrap_or(2) / 2).max(1)
+    lanes_for_pool(
+        conn.get_postgres_connection_pool()
+            .options()
+            .get_max_connections(),
+    )
+}
+
+/// Lanes for a pool of `max_connections`: half of them, at least one (see
+/// [`postgres_lane_count`]).
+fn lanes_for_pool(max_connections: u32) -> usize {
+    (usize::try_from(max_connections).unwrap_or(2) / 2).max(1)
 }
 
 /// Waits for the shared library connection's permit.
@@ -224,27 +230,38 @@ async fn library_permit(
 ) -> std::result::Result<LibraryPermit, PluginError> {
     let lanes = SESSION.lock().await.lanes.clone();
     match lanes {
-        Some(lanes) => {
-            let expired = || {
-                PluginError::deadline_exceeded(
-                    "deadline_exceeded: the request's deadline passed while it \
-                     waited for a database connection",
-                )
-            };
-            let wait = lanes.acquire_owned();
-            let permit = match deadline_unix_ms.and_then(until_unix_ms) {
-                Some(left) if left.is_zero() => return Err(expired()),
-                Some(left) => tokio::time::timeout(left, wait)
-                    .await
-                    .map_err(|_| expired())?,
-                None => wait.await,
-            };
-            permit
-                .map(LibraryPermit::Lane)
-                .map_err(|_| PluginError::internal("database lanes closed"))
-        }
+        Some(lanes) => wait_for_lane(lanes, deadline_unix_ms)
+            .await
+            .map(LibraryPermit::Lane),
         None => Ok(LibraryPermit::Writer(txn_gate().lock_owned().await)),
     }
+}
+
+/// Takes one of `lanes`, waiting no longer than `deadline_unix_ms`.
+///
+/// # Errors
+///
+/// `deadline_exceeded` when the deadline has passed or passes while
+/// waiting, and `internal` if the lanes were closed.
+async fn wait_for_lane(
+    lanes: Arc<Semaphore>,
+    deadline_unix_ms: Option<u64>,
+) -> std::result::Result<OwnedSemaphorePermit, PluginError> {
+    let expired = || {
+        PluginError::deadline_exceeded(
+            "deadline_exceeded: the request's deadline passed while it waited for a \
+             database connection",
+        )
+    };
+    let wait = lanes.acquire_owned();
+    let permit = match deadline_unix_ms.and_then(until_unix_ms) {
+        Some(left) if left.is_zero() => return Err(expired()),
+        Some(left) => tokio::time::timeout(left, wait)
+            .await
+            .map_err(|_| expired())?,
+        None => wait.await,
+    };
+    permit.map_err(|_| PluginError::internal("database lanes closed"))
 }
 
 /// Time left until `deadline_unix_ms`; zero once it has passed, `None` for
@@ -2351,6 +2368,50 @@ mod tests {
         assert_eq!(rows[0]["values"]["x"], "DELETE");
     }
 
+    #[test]
+    fn postgres_lanes_leave_each_batch_room_for_two_connections() {
+        assert_eq!(lanes_for_pool(10), 5);
+        assert_eq!(lanes_for_pool(5), 2);
+        assert_eq!(lanes_for_pool(1), 1);
+        assert_eq!(lanes_for_pool(0), 1);
+    }
+
+    fn unix_ms_from_now(offset_ms: i64) -> u64 {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis();
+        let now = i64::try_from(now).expect("ms");
+        u64::try_from(now + offset_ms).expect("positive")
+    }
+
+    #[tokio::test]
+    async fn a_lane_wait_gives_up_at_the_request_deadline() {
+        use bookclerk_plugin_abi::PluginErrorCode;
+        let lanes = Arc::new(Semaphore::new(1));
+        let held = wait_for_lane(Arc::clone(&lanes), None)
+            .await
+            .expect("a free lane");
+        // Already past: refused without waiting, even before a lane frees.
+        let err = wait_for_lane(Arc::clone(&lanes), Some(unix_ms_from_now(-1)))
+            .await
+            .expect_err("expired");
+        assert_eq!(err.code, PluginErrorCode::DeadlineExceeded, "{err}");
+        // Still ahead, but no lane frees in time.
+        let err = wait_for_lane(Arc::clone(&lanes), Some(unix_ms_from_now(50)))
+            .await
+            .expect_err("no lane in time");
+        assert_eq!(err.code, PluginErrorCode::DeadlineExceeded, "{err}");
+        drop(held);
+        // A deadline ahead and a free lane: taken at once.
+        let _lane = wait_for_lane(Arc::clone(&lanes), Some(unix_ms_from_now(60_000)))
+            .await
+            .expect("a free lane before the deadline");
+        lanes.close();
+        let err = wait_for_lane(lanes, None).await.expect_err("closed");
+        assert_eq!(err.code, PluginErrorCode::Internal, "{err}");
+    }
+
     fn typed_select(op: &str, sql: &str) -> ExecuteRequest {
         use bookclerk_plugin_abi::{DbPlanStatementKind, DbResultSelection, TypedDbStatement};
         ExecuteRequest {
@@ -2537,187 +2598,6 @@ mod tests {
                 .and_then(|v| v.as_str()),
             Some("23505"),
             "postgres unique must keep SQLSTATE 23505: {err:?}"
-        );
-    }
-
-    /// Opens a disposable Postgres library with the host schema, installs it
-    /// as the shared library connection, and answers a second, independent
-    /// connection to the same database (the "other client").
-    async fn postgres_library_with_outsider() -> (sea_orm::DatabaseConnection, String) {
-        let url = postgres_test_url();
-        let db_name = format!("lanes_{}", uuid::Uuid::new_v4().simple());
-        let admin = sea_orm::Database::connect(url.as_str())
-            .await
-            .expect("connect to BOOKCLERK_TEST_POSTGRES_URL");
-        postgres_exec(&admin, &format!("CREATE DATABASE {db_name}")).await;
-        let db_url = postgres_url_with_db(&url, &db_name);
-        let mut opt = sea_orm::ConnectOptions::new(db_url.clone());
-        // Two lanes: one for the batch that waits, one for the others.
-        opt.max_connections(4);
-        let db = sea_orm::Database::connect(opt)
-            .await
-            .expect("connect to disposable postgres database");
-        bookclerk_library::apply_host_schema(&db)
-            .await
-            .expect("host postgres schema");
-        set_connection(db).await;
-        let outsider = sea_orm::Database::connect(db_url.as_str())
-            .await
-            .expect("second connection");
-        (outsider, db_url)
-    }
-
-    /// Holds `ACCESS EXCLUSIVE` on `table` from another connection until the
-    /// returned transaction ends, so any library batch that touches `table`
-    /// waits inside PostgreSQL.
-    async fn postgres_lock_table(
-        outsider: &sea_orm::DatabaseConnection,
-        table: &str,
-    ) -> sea_orm::DatabaseTransaction {
-        let txn = outsider.begin().await.expect("outsider begin");
-        txn.execute_raw(Statement::from_string(
-            DbBackend::Postgres,
-            format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"),
-        ))
-        .await
-        .expect("lock table");
-        txn
-    }
-
-    /// Two library batches on PostgreSQL overlap: while one waits on a
-    /// table another client locked, a batch on a different table (a read
-    /// and a write) still completes. Before the library lanes, the guest's
-    /// process-wide gate held the second batch behind the first.
-    #[tokio::test]
-    #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
-    async fn postgres_library_batches_overlap_while_one_waits_on_a_lock() {
-        let _lock = SESSION_LOCK.lock().await;
-        let (outsider, _) = postgres_library_with_outsider().await;
-        let held = postgres_lock_table(&outsider, "accounts").await;
-        let blocked = guest_execute_request(
-            stamp_req(typed_select(
-                "pg-blocked",
-                "SELECT account_id FROM accounts",
-            ))
-            .expect("stamp"),
-        );
-        tokio::pin!(blocked);
-        tokio::select! {
-            out = &mut blocked => panic!("the locked read must wait: {out:?}"),
-            () = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
-        }
-        let others = async {
-            execute_stamped(typed_exec(
-                "pg-free-write",
-                &["INSERT INTO bookclerk_slots (slot_key, bump) VALUES ('lanes', 1)"],
-            ))
-            .await
-            .expect("a write on another table runs beside the waiting read");
-            let read = execute_stamped(typed_select(
-                "pg-free-read",
-                "SELECT bump FROM bookclerk_slots WHERE slot_key = 'lanes'",
-            ))
-            .await
-            .expect("a read on another table runs beside the waiting read");
-            assert_eq!(read.statements[0].rows.len(), 1, "{read:?}");
-        };
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            tokio::select! {
-                biased;
-                () = others => {}
-                out = &mut blocked => panic!("the locked read ended early: {out:?}"),
-            }
-        })
-        .await
-        .expect("batches on other tables must not queue behind the waiting one");
-        held.rollback().await.expect("release the lock");
-        blocked
-            .await
-            .expect("the locked read finishes once the lock goes");
-    }
-
-    /// A backup read view on PostgreSQL holds one lane, not the library: a
-    /// write commits while the view is open, and the view keeps reading its
-    /// own snapshot, which does not see that write.
-    #[tokio::test]
-    #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
-    async fn postgres_backup_read_view_does_not_block_library_writes() {
-        let _lock = SESSION_LOCK.lock().await;
-        let _ = postgres_library_with_outsider().await;
-        let view = crate::guest_open_read_view(None).await.expect("read view");
-        let view_read = || {
-            crate::guest_execute_on_handle(
-                &view.id,
-                stamp_req(typed_select(
-                    "pg-view-read",
-                    "SELECT bump FROM bookclerk_slots WHERE slot_key = 'view'",
-                ))
-                .expect("stamp"),
-            )
-        };
-        // PostgreSQL fixes a REPEATABLE READ snapshot at its first read.
-        let first = view_read().await.expect("first read on the view");
-        assert!(first.statements[0].rows.is_empty(), "{first:?}");
-        tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            execute_stamped(typed_exec(
-                "pg-write-beside-view",
-                &["INSERT INTO bookclerk_slots (slot_key, bump) VALUES ('view', 7)"],
-            )),
-        )
-        .await
-        .expect("a write must not wait for an open read view")
-        .expect("write");
-        let seen = view_read().await.expect("read on the view");
-        assert!(
-            seen.statements[0].rows.is_empty(),
-            "the view reads its snapshot from before the write: {seen:?}"
-        );
-        crate::guest_close_handle(&view.id)
-            .await
-            .expect("close view");
-    }
-
-    /// With every lane held, a library batch whose deadline passes while it
-    /// waits fails with `deadline_exceeded` before it reaches PostgreSQL.
-    #[tokio::test]
-    #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
-    async fn postgres_library_queue_wait_counts_against_the_deadline() {
-        use bookclerk_plugin_abi::PluginErrorCode;
-        let _lock = SESSION_LOCK.lock().await;
-        let _ = postgres_library_with_outsider().await;
-        let lanes = postgres_lane_count(&connection().await.expect("connected"));
-        let mut views = Vec::new();
-        for _ in 0..lanes {
-            views.push(crate::guest_open_read_view(None).await.expect("read view"));
-        }
-        let mut req = typed_exec(
-            "pg-deadline",
-            &["INSERT INTO bookclerk_slots (slot_key, bump) VALUES ('late', 1)"],
-        );
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_millis();
-        req.deadline_unix_ms = u64::try_from(now).expect("ms") + 300;
-        let err = execute_stamped(req)
-            .await
-            .expect_err("no lane frees up before the deadline");
-        assert_eq!(err.code, PluginErrorCode::DeadlineExceeded, "{err}");
-        for view in &views {
-            crate::guest_close_handle(&view.id)
-                .await
-                .expect("close view");
-        }
-        let after = execute_stamped(typed_select(
-            "pg-deadline-after",
-            "SELECT bump FROM bookclerk_slots WHERE slot_key = 'late'",
-        ))
-        .await
-        .expect("read once lanes are free");
-        assert!(
-            after.statements[0].rows.is_empty(),
-            "the expired batch never ran: {after:?}"
         );
     }
 

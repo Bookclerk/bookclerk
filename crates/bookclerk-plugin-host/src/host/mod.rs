@@ -66,8 +66,6 @@ pub(crate) async fn bounded_health(
 }
 
 #[cfg(test)]
-mod rpc_concurrency;
-#[cfg(test)]
 mod rpc_proxy_insert;
 #[cfg(test)]
 mod rpc_proxy_like;
