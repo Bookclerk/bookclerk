@@ -3,9 +3,36 @@
 //! Each RPC arrives on a new Tokio task. SQLite's in-process proxy leases an
 //! open `BEGIN` to the task that called `begin`, so routing statements through
 //! a dedicated worker task keeps that lease valid until commit/rollback.
-//! The same worker serializes Postgres connection use. D1 guests use typed
-//! `execute` batches; SQLite and Postgres run named security ops via host IR
-//! envelopes and durable receipts.
+//! D1 guests use typed `execute` batches; SQLite and Postgres run named
+//! security ops via host IR envelopes and durable receipts.
+//!
+//! # Concurrency on the shared library connection
+//!
+//! Work on the shared library connection takes a [`LibraryPermit`] first,
+//! and what that permit is depends on the engine:
+//!
+//! - **SQLite** has one writer connection, so writes and top-level
+//!   transactions take the process-wide writer gate ([`txn_gate`]) and run
+//!   one at a time. A batch of plain `SELECT`s runs beside the writer on a
+//!   read connection instead (see [`reads_beside_writer`]).
+//! - **PostgreSQL** runs each batch or transaction on its own pooled
+//!   connection, so the permit is one of a fixed number of *lanes*, half as
+//!   many as the pool has connections ([`postgres_lane_count`]). Batches,
+//!   streamed batches, autocommit statements and backup read views overlap
+//!   up to that number; past it they queue, and a request whose deadline
+//!   passes while it queues fails with `deadline_exceeded` before it
+//!   reaches the database.
+//!
+//! The writer gate is not what keeps PostgreSQL correct. Several hosts (a
+//! shared branch, the CLI beside the daemon) already run their own guest
+//! processes against one PostgreSQL library, so every invariant is held by
+//! the database itself: guarded statements, `bookclerk_slots` rows and
+//! guest receipts claimed in the same transaction as the work. The state
+//! the gate used to cover inside one process is per batch already: the
+//! request budget (deadline, caps, column metadata) is task-local
+//! ([`bookclerk_db_exec::with_exec_budget`]), sticky begin and commit faults
+//! are recorded only by the SQLite proxy, and a staged restore runs on its
+//! own connection and swaps schemas in one PostgreSQL transaction.
 
 #![allow(
     clippy::missing_errors_doc,
@@ -32,7 +59,7 @@ use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, StreamTrait,
     TransactionSession, TransactionTrait,
 };
-use tokio::sync::{mpsc, oneshot, Mutex, OwnedMutexGuard};
+use tokio::sync::{mpsc, oneshot, Mutex, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 
 /// Guest RPC result; errors are operator-facing strings (no structured code).
 type Result<T> = std::result::Result<T, String>;
@@ -41,6 +68,9 @@ type Result<T> = std::result::Result<T, String>;
 struct Session {
     /// Opened engine connection; `None` until [`set_connection`] runs.
     conn: Option<DatabaseConnection>,
+    /// PostgreSQL library lanes ([`postgres_lane_count`]); `None` on
+    /// SQLite (which uses [`txn_gate`]) and before [`set_connection`].
+    lanes: Option<Arc<Semaphore>>,
     /// Every live txn id (root and nested) routes to its worker.
     routes: HashMap<String, mpsc::Sender<TxnOp>>,
 }
@@ -141,23 +171,118 @@ enum TxnOp {
 static SESSION: LazyLock<Mutex<Session>> = LazyLock::new(|| {
     Mutex::new(Session {
         conn: None,
+        lanes: None,
         routes: HashMap::new(),
     })
 });
 
-/// Mutex that serializes top-level begins so SQLite never interleaves writers.
+/// Mutex that serializes SQLite's library writes and top-level transactions
+/// so its one writer connection never interleaves two of them.
 fn txn_gate() -> Arc<Mutex<()>> {
     static GATE: OnceLock<Arc<Mutex<()>>> = OnceLock::new();
     GATE.get_or_init(|| Arc::new(Mutex::new(()))).clone()
 }
 
+/// What one operation on the shared library connection holds while it runs
+/// (see the module docs).
+pub(crate) enum LibraryPermit {
+    /// SQLite: the process-wide writer gate.
+    Writer(OwnedMutexGuard<()>),
+    /// PostgreSQL: one lane of the pool.
+    Lane(OwnedSemaphorePermit),
+}
+
+/// How many PostgreSQL library operations may run at once: half the pool's
+/// connection limit (at least one).
+///
+/// A batch may hold two pooled connections at once: its transaction, and a
+/// second one to describe the columns of a `SELECT` that returned no rows
+/// (see `record_postgres_empty_result_columns` in `bookclerk-db-exec`). With
+/// half as many lanes as connections, every lane can take both, so lanes
+/// never wait on each other inside the pool.
+fn postgres_lane_count(conn: &DatabaseConnection) -> usize {
+    let max = conn
+        .get_postgres_connection_pool()
+        .options()
+        .get_max_connections();
+    (usize::try_from(max).unwrap_or(2) / 2).max(1)
+}
+
+/// Waits for the shared library connection's permit.
+///
+/// # Arguments
+///
+/// * `deadline_unix_ms` - The request's deadline (`None` = none). A wait
+///   that outlives it gives up.
+///
+/// # Errors
+///
+/// `deadline_exceeded` when the deadline passes while waiting (the request
+/// never reaches the database).
+async fn library_permit(
+    deadline_unix_ms: Option<u64>,
+) -> std::result::Result<LibraryPermit, PluginError> {
+    let lanes = SESSION.lock().await.lanes.clone();
+    match lanes {
+        Some(lanes) => {
+            let expired = || {
+                PluginError::deadline_exceeded(
+                    "deadline_exceeded: the request's deadline passed while it \
+                     waited for a database connection",
+                )
+            };
+            let wait = lanes.acquire_owned();
+            let permit = match deadline_unix_ms.and_then(until_unix_ms) {
+                Some(left) if left.is_zero() => return Err(expired()),
+                Some(left) => tokio::time::timeout(left, wait)
+                    .await
+                    .map_err(|_| expired())?,
+                None => wait.await,
+            };
+            permit
+                .map(LibraryPermit::Lane)
+                .map_err(|_| PluginError::internal("database lanes closed"))
+        }
+        None => Ok(LibraryPermit::Writer(txn_gate().lock_owned().await)),
+    }
+}
+
+/// Time left until `deadline_unix_ms`; zero once it has passed, `None` for
+/// no deadline (`0`).
+fn until_unix_ms(deadline_unix_ms: u64) -> Option<std::time::Duration> {
+    if deadline_unix_ms == 0 {
+        return None;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    Some(std::time::Duration::from_millis(
+        deadline_unix_ms.saturating_sub(now),
+    ))
+}
+
+/// [`library_permit`] for the string-error paths.
+async fn library_permit_str(deadline_unix_ms: Option<u64>) -> Result<LibraryPermit> {
+    library_permit(deadline_unix_ms)
+        .await
+        .map_err(|err| err.to_string())
+}
+
 /// Store the opened engine connection for subsequent ping/query/execute calls.
+///
+/// A PostgreSQL connection also sizes the library lanes to its pool (see the
+/// module docs).
 ///
 /// # Arguments
 ///
 /// * `conn` - Opened SeaORM database connection for this guest process.
 pub async fn set_connection(conn: DatabaseConnection) {
-    SESSION.lock().await.conn = Some(conn);
+    let lanes = (conn.get_database_backend() == DbBackend::Postgres)
+        .then(|| Arc::new(Semaphore::new(postgres_lane_count(&conn))));
+    let mut session = SESSION.lock().await;
+    session.conn = Some(conn);
+    session.lanes = lanes;
 }
 
 /// Issues a guest `db.ping` RPC against the process-local SeaORM connection.
@@ -170,16 +295,16 @@ pub async fn set_connection(conn: DatabaseConnection) {
 ///
 /// Returns an error string when [`set_connection`] was never called or ping fails.
 pub async fn guest_ping() -> Result<()> {
-    let gate = txn_gate();
-    let _gate = gate.lock().await;
+    let _permit = library_permit_str(None).await?;
     let conn = connection().await?;
     conn.ping().await.map_err(|e| e.to_string())
 }
 
 /// Begins a top-level transaction or a nested savepoint.
 ///
-/// Top-level begins wait until no other transaction is open so SQLite
-/// never interleaves writers. Nested begins run on the parent worker task.
+/// A top-level begin holds the library permit for the transaction's whole
+/// life: on SQLite it waits until no other transaction is open, on
+/// PostgreSQL it takes one lane. Nested begins run on the parent worker task.
 ///
 /// # Arguments
 ///
@@ -233,9 +358,9 @@ pub async fn guest_begin_isolated(
         return Ok(nested_id);
     }
 
-    let permit = txn_gate().lock_owned().await;
+    let permit = library_permit_str(None).await?;
     let conn = connection().await?;
-    guest_begin_conn(conn, permit, isolation).await
+    guest_begin_conn(conn, TxnPermit::Library(permit), isolation).await
 }
 
 /// Begins a top-level transaction on an explicit connection (plugin bindings).
@@ -262,15 +387,21 @@ pub async fn guest_begin_on_isolated(
     if bookclerk_db_exec::consume_begin_injection() {
         return Err("database begin failed: injected begin failure".into());
     }
-    let gate = Arc::new(Mutex::new(()));
-    let permit = gate.lock_owned().await;
-    guest_begin_conn(conn, permit, isolation).await
+    guest_begin_conn(conn, TxnPermit::Own, isolation).await
 }
 
-/// Spawn a transaction worker on `conn`, gated by `permit`.
+/// What a transaction worker holds until its root transaction ends.
+enum TxnPermit {
+    /// The shared library connection's permit.
+    Library(LibraryPermit),
+    /// Nothing: an explicit connection (a binding) is its own.
+    Own,
+}
+
+/// Spawn a transaction worker on `conn`, holding `permit`.
 async fn guest_begin_conn(
     conn: DatabaseConnection,
-    permit: tokio::sync::OwnedMutexGuard<()>,
+    permit: TxnPermit,
     isolation: IsolationReq,
 ) -> Result<String> {
     let (op_tx, op_rx) = mpsc::channel(32);
@@ -626,8 +757,7 @@ pub async fn guest_execute_atomic(
     if reads {
         return bookclerk_db_exec::with_read_snapshot(batch).await;
     }
-    let gate = txn_gate();
-    let _gate = gate.lock().await;
+    let _permit = library_permit(deadline).await?;
     batch.await
 }
 
@@ -690,8 +820,7 @@ pub async fn guest_execute_streamed_request(
     let reply = if reads {
         bookclerk_db_exec::with_read_snapshot(batch).await?
     } else {
-        let gate = txn_gate();
-        let _gate = gate.lock().await;
+        let _permit = library_permit(deadline).await?;
         batch.await?
     };
     ExecuteStream::from_reply(&reply)
@@ -942,8 +1071,7 @@ pub async fn guest_query(dto: GuestStatement) -> Result<GuestQueryResult> {
             .await
             .map_err(|_| "transaction worker closed".to_string())?;
     }
-    let gate = txn_gate();
-    let _gate = gate.lock().await;
+    let _permit = library_permit_str(None).await?;
     let conn = connection().await?;
     query_on(&conn, dto).await
 }
@@ -989,8 +1117,7 @@ pub async fn guest_query_page(dto: GuestStatement, cursor: &str, limit: u32) -> 
             .await
             .map_err(|_| "transaction worker closed".to_string())?;
     }
-    let gate = txn_gate();
-    let _gate = gate.lock().await;
+    let _permit = library_permit_str(None).await?;
     let conn = connection().await?;
     query_page_on(
         &conn,
@@ -1026,8 +1153,7 @@ pub async fn guest_execute(dto: GuestStatement) -> Result<GuestExecResult> {
             .await
             .map_err(|_| "transaction worker closed".to_string())?;
     }
-    let gate = txn_gate();
-    let _gate = gate.lock().await;
+    let _permit = library_permit_str(None).await?;
     let conn = connection().await?;
     execute_on(&conn, dto).await
 }
@@ -1102,7 +1228,7 @@ async fn connection() -> Result<DatabaseConnection> {
 /// Owns one SeaORM transaction and serializes nested ops until the root ends.
 async fn txn_worker(
     conn: DatabaseConnection,
-    _permit: OwnedMutexGuard<()>,
+    _permit: TxnPermit,
     mut ops: mpsc::Receiver<TxnOp>,
     ready: oneshot::Sender<Result<String>>,
     isolation: IsolationReq,
@@ -2411,6 +2537,187 @@ mod tests {
                 .and_then(|v| v.as_str()),
             Some("23505"),
             "postgres unique must keep SQLSTATE 23505: {err:?}"
+        );
+    }
+
+    /// Opens a disposable Postgres library with the host schema, installs it
+    /// as the shared library connection, and answers a second, independent
+    /// connection to the same database (the "other client").
+    async fn postgres_library_with_outsider() -> (sea_orm::DatabaseConnection, String) {
+        let url = postgres_test_url();
+        let db_name = format!("lanes_{}", uuid::Uuid::new_v4().simple());
+        let admin = sea_orm::Database::connect(url.as_str())
+            .await
+            .expect("connect to BOOKCLERK_TEST_POSTGRES_URL");
+        postgres_exec(&admin, &format!("CREATE DATABASE {db_name}")).await;
+        let db_url = postgres_url_with_db(&url, &db_name);
+        let mut opt = sea_orm::ConnectOptions::new(db_url.clone());
+        // Two lanes: one for the batch that waits, one for the others.
+        opt.max_connections(4);
+        let db = sea_orm::Database::connect(opt)
+            .await
+            .expect("connect to disposable postgres database");
+        bookclerk_library::apply_host_schema(&db)
+            .await
+            .expect("host postgres schema");
+        set_connection(db).await;
+        let outsider = sea_orm::Database::connect(db_url.as_str())
+            .await
+            .expect("second connection");
+        (outsider, db_url)
+    }
+
+    /// Holds `ACCESS EXCLUSIVE` on `table` from another connection until the
+    /// returned transaction ends, so any library batch that touches `table`
+    /// waits inside PostgreSQL.
+    async fn postgres_lock_table(
+        outsider: &sea_orm::DatabaseConnection,
+        table: &str,
+    ) -> sea_orm::DatabaseTransaction {
+        let txn = outsider.begin().await.expect("outsider begin");
+        txn.execute_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"),
+        ))
+        .await
+        .expect("lock table");
+        txn
+    }
+
+    /// Two library batches on PostgreSQL overlap: while one waits on a
+    /// table another client locked, a batch on a different table (a read
+    /// and a write) still completes. Before the library lanes, the guest's
+    /// process-wide gate held the second batch behind the first.
+    #[tokio::test]
+    #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+    async fn postgres_library_batches_overlap_while_one_waits_on_a_lock() {
+        let _lock = SESSION_LOCK.lock().await;
+        let (outsider, _) = postgres_library_with_outsider().await;
+        let held = postgres_lock_table(&outsider, "accounts").await;
+        let blocked = guest_execute_request(
+            stamp_req(typed_select(
+                "pg-blocked",
+                "SELECT account_id FROM accounts",
+            ))
+            .expect("stamp"),
+        );
+        tokio::pin!(blocked);
+        tokio::select! {
+            out = &mut blocked => panic!("the locked read must wait: {out:?}"),
+            () = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
+        }
+        let others = async {
+            execute_stamped(typed_exec(
+                "pg-free-write",
+                &["INSERT INTO bookclerk_slots (slot_key, bump) VALUES ('lanes', 1)"],
+            ))
+            .await
+            .expect("a write on another table runs beside the waiting read");
+            let read = execute_stamped(typed_select(
+                "pg-free-read",
+                "SELECT bump FROM bookclerk_slots WHERE slot_key = 'lanes'",
+            ))
+            .await
+            .expect("a read on another table runs beside the waiting read");
+            assert_eq!(read.statements[0].rows.len(), 1, "{read:?}");
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::select! {
+                biased;
+                () = others => {}
+                out = &mut blocked => panic!("the locked read ended early: {out:?}"),
+            }
+        })
+        .await
+        .expect("batches on other tables must not queue behind the waiting one");
+        held.rollback().await.expect("release the lock");
+        blocked
+            .await
+            .expect("the locked read finishes once the lock goes");
+    }
+
+    /// A backup read view on PostgreSQL holds one lane, not the library: a
+    /// write commits while the view is open, and the view keeps reading its
+    /// own snapshot, which does not see that write.
+    #[tokio::test]
+    #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+    async fn postgres_backup_read_view_does_not_block_library_writes() {
+        let _lock = SESSION_LOCK.lock().await;
+        let _ = postgres_library_with_outsider().await;
+        let view = crate::guest_open_read_view(None).await.expect("read view");
+        let view_read = || {
+            crate::guest_execute_on_handle(
+                &view.id,
+                stamp_req(typed_select(
+                    "pg-view-read",
+                    "SELECT bump FROM bookclerk_slots WHERE slot_key = 'view'",
+                ))
+                .expect("stamp"),
+            )
+        };
+        // PostgreSQL fixes a REPEATABLE READ snapshot at its first read.
+        let first = view_read().await.expect("first read on the view");
+        assert!(first.statements[0].rows.is_empty(), "{first:?}");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            execute_stamped(typed_exec(
+                "pg-write-beside-view",
+                &["INSERT INTO bookclerk_slots (slot_key, bump) VALUES ('view', 7)"],
+            )),
+        )
+        .await
+        .expect("a write must not wait for an open read view")
+        .expect("write");
+        let seen = view_read().await.expect("read on the view");
+        assert!(
+            seen.statements[0].rows.is_empty(),
+            "the view reads its snapshot from before the write: {seen:?}"
+        );
+        crate::guest_close_handle(&view.id)
+            .await
+            .expect("close view");
+    }
+
+    /// With every lane held, a library batch whose deadline passes while it
+    /// waits fails with `deadline_exceeded` before it reaches PostgreSQL.
+    #[tokio::test]
+    #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+    async fn postgres_library_queue_wait_counts_against_the_deadline() {
+        use bookclerk_plugin_abi::PluginErrorCode;
+        let _lock = SESSION_LOCK.lock().await;
+        let _ = postgres_library_with_outsider().await;
+        let lanes = postgres_lane_count(&connection().await.expect("connected"));
+        let mut views = Vec::new();
+        for _ in 0..lanes {
+            views.push(crate::guest_open_read_view(None).await.expect("read view"));
+        }
+        let mut req = typed_exec(
+            "pg-deadline",
+            &["INSERT INTO bookclerk_slots (slot_key, bump) VALUES ('late', 1)"],
+        );
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis();
+        req.deadline_unix_ms = u64::try_from(now).expect("ms") + 300;
+        let err = execute_stamped(req)
+            .await
+            .expect_err("no lane frees up before the deadline");
+        assert_eq!(err.code, PluginErrorCode::DeadlineExceeded, "{err}");
+        for view in &views {
+            crate::guest_close_handle(&view.id)
+                .await
+                .expect("close view");
+        }
+        let after = execute_stamped(typed_select(
+            "pg-deadline-after",
+            "SELECT bump FROM bookclerk_slots WHERE slot_key = 'late'",
+        ))
+        .await
+        .expect("read once lanes are free");
+        assert!(
+            after.statements[0].rows.is_empty(),
+            "the expired batch never ran: {after:?}"
         );
     }
 

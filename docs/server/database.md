@@ -257,6 +257,28 @@ Reload refuses a changed or unreadable URL, even when `url_file` still
 names the same file. Restart the daemon to use a rotated credential. To
 move the library to another database, follow [Switch backends](#switch-backends).
 
+### How the Postgres guest runs library work
+
+Library batches run side by side, each on its own pooled connection.
+
+- The guest runs library batches, streamed reads, transactions and backup
+  read views side by side, up to half as many as its connection pool has
+  connections (5 of the default 10). A batch may need a second connection
+  to describe an empty result, so each one has room for two. Past that
+  they wait their turn.
+- A batch with a deadline that passes while it waits fails with
+  `deadline_exceeded` and never reaches the server.
+- A backup read view takes one connection for as long as it is open and
+  holds up nothing else: writes still commit, and the view keeps reading
+  the snapshot it opened with.
+- Correctness doesn't depend on running one batch at a time. Several
+  hosts (a shared branch, the CLI beside the daemon) already write to one
+  PostgreSQL library at once, so guarded statements, slot rows and
+  receipts in the database keep it consistent.
+- The daemon keeps up to 32 database calls in flight to the guest and
+  queues the rest (see
+  [Calls arrive side by side](../plugins/abi.md#calls-arrive-side-by-side)).
+
 ### How the Postgres guest reaches the server
 
 The guest is native-behind-workerd.
