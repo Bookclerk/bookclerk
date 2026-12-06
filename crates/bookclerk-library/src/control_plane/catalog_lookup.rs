@@ -831,6 +831,7 @@ fn edition_listing(node_id: &str, edition: &LookupEdition) -> CatalogListing {
                 .map(|s| (s.clone(), meta.series_index.clone()))
                 .collect(),
             parent_product_id: None,
+            store_ids: Vec::new(),
         },
         detail: ListingDetail {
             subtitle: meta.subtitle.clone(),

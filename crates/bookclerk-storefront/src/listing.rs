@@ -173,8 +173,25 @@ pub fn scan_book_draft(book: &abi::ScanBook) -> resolve::ListingDraft {
             .iter()
             .map(|s| (decode(&s.name), s.position.clone()))
             .collect(),
+        store_ids: series_store_ids(&book.series_entries),
         parent_product_id: book.parent_product_id.clone(),
     }
+}
+
+/// The store's own ids for `entries`, as draft store ids matched to each
+/// entry by its (decoded) name; entries without one add none.
+fn series_store_ids(entries: &[abi::SeriesEntry]) -> Vec<resolve::DraftStoreId> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let value = entry.store_series_id.as_deref()?;
+            Some(resolve::DraftStoreId {
+                kind: Some(resolve::StoreEntityKind::Series),
+                name: decode(&entry.name),
+                value: value.to_string(),
+            })
+        })
+        .collect()
 }
 
 /// The listing draft a storefront's catalog hit describes, for the shared
@@ -250,6 +267,7 @@ pub fn catalog_hit_draft(hit: &crate::CatalogHit, marketplace: &str) -> resolve:
             .iter()
             .map(|s| (decode(&s.name), s.position.clone()))
             .collect(),
+        store_ids: series_store_ids(&hit.series_entries),
         parent_product_id: hit.parent_product_id.clone(),
     }
 }

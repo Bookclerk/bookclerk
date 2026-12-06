@@ -206,6 +206,14 @@ pub struct LibraryConfig {
     pub upgrade_daily_limit: u32,
 }
 
+/// Default `discovery.pool_max_listings`: about 300 MB of listings with
+/// their full descriptions.
+pub const DEFAULT_POOL_MAX_LISTINGS: u64 = 100_000;
+
+/// Least `discovery.pool_max_listings`, so one Discover fetch never prunes
+/// what it just stored.
+pub const MIN_POOL_MAX_LISTINGS: u64 = 1_000;
+
 /// Discovery / recommendations / embeddings settings.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -225,6 +233,10 @@ pub struct DiscoveryConfig {
     pub listen_sync_interval_minutes: u64,
     /// Default number of titles returned by a recommendations run (default 20).
     pub recommend_limit: usize,
+    /// How many store listings the shared listing pool keeps before the
+    /// longest-unseen ones nothing refers to are deleted (default 100,000;
+    /// at least 1,000).
+    pub pool_max_listings: u64,
 }
 
 impl Default for DiscoveryConfig {
@@ -237,6 +249,7 @@ impl Default for DiscoveryConfig {
             exclude_graphicaudio_series_sets: false,
             listen_sync_interval_minutes: 60,
             recommend_limit: 20,
+            pool_max_listings: DEFAULT_POOL_MAX_LISTINGS,
         }
     }
 }

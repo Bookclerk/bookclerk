@@ -30,10 +30,10 @@ use crate::entities::{
 };
 use crate::error::{LibraryError, Result};
 use crate::library_link::{
-    ContributorRow, CreditBatchParams, CreditRow, LinkConflictRow, LinkEditionFill, LinkEditionRow,
-    LinkEvent, LinkExpressionFill, LinkExpressionRow, LinkHoldingRow, LinkIdentifierRow,
-    LinkWorkIdentifierRow, LinkWorkMatchKey, LinkWorkParent, LinkWorkRow, ListingLinkParams,
-    SeriesEntryRow, SeriesRow,
+    ContributorRow, CreditBatchParams, CreditRow, EntityStoreIdRow, LinkConflictRow,
+    LinkEditionFill, LinkEditionRow, LinkEvent, LinkExpressionFill, LinkExpressionRow,
+    LinkHoldingRow, LinkIdentifierRow, LinkWorkIdentifierRow, LinkWorkMatchKey, LinkWorkParent,
+    LinkWorkRow, ListingLinkParams, SeriesEntryRow, SeriesRow,
 };
 use crate::models::WorkRecord;
 
@@ -741,11 +741,177 @@ fn link_params(
     }
 }
 
+/// The store id `listing` reports for a series or contributor, keyed by
+/// the listing's store and marketplace.
+fn entity_store_id(listing: &resolve::Listing, value: Option<&str>) -> Option<EntityStoreIdRow> {
+    value.map(|value| EntityStoreIdRow {
+        scheme: listing.key.plugin_key.clone(),
+        marketplace: listing.key.marketplace.clone(),
+        value: value.to_string(),
+    })
+}
+
+/// The id of the row a listing makes for a series or contributor no stored
+/// one matches: derived from the store id when there is one, so every
+/// listing naming it makes the same row, else from the cleaned name and the
+/// work, so a name joins nothing beyond its work.
+fn entity_row_id(
+    prefix: &str,
+    name_key: &str,
+    work_id: &str,
+    store_id: Option<&EntityStoreIdRow>,
+) -> String {
+    match store_id {
+        Some(id) => derived_id(
+            prefix,
+            &format!(
+                "store\u{1f}{}\u{1f}{}\u{1f}{}",
+                id.scheme, id.marketplace, id.value
+            ),
+        ),
+        None => derived_id(prefix, &format!("{name_key}\u{1f}{work_id}")),
+    }
+}
+
+/// The `contributors` row for `credit` on `work_id`.
+fn contributor_row(
+    listing: &resolve::Listing,
+    credit: &resolve::Credit,
+    work_id: &str,
+) -> ContributorRow {
+    let name_key = credit.name_key();
+    let store_id = entity_store_id(listing, credit.store_id.as_deref());
+    ContributorRow {
+        id: entity_row_id("ctb", &name_key, work_id, store_id.as_ref()),
+        name: credit.name.clone(),
+        sort_name: sort_name(&credit.name),
+        name_key,
+        work_id: work_id.to_string(),
+        store_id,
+        merge_id: None,
+        attach: false,
+    }
+}
+
+/// The `series` row for `entry` on `work_id`.
+fn series_row(
+    listing: &resolve::Listing,
+    entry: &resolve::SeriesEntry,
+    work_id: &str,
+) -> SeriesRow {
+    let name_key = entry.name_key();
+    let store_id = entity_store_id(listing, entry.store_id.as_deref());
+    SeriesRow {
+        id: entity_row_id("ser", &name_key, work_id, store_id.as_ref()),
+        name: entry.name.clone(),
+        name_key,
+        work_id: work_id.to_string(),
+        store_id,
+        merge_id: None,
+        attach: false,
+    }
+}
+
+/// Cuts `rows` into batches of at most [`CREDIT_ROW_STATEMENTS`]
+/// statements, `cost` each.
+fn identity_batches(
+    contributors: Vec<ContributorRow>,
+    series: Vec<SeriesRow>,
+    cost: usize,
+) -> Vec<CreditBatchParams> {
+    let per_batch = (CREDIT_ROW_STATEMENTS / cost.max(1)).max(1);
+    let mut batches = Vec::new();
+    let mut batch = CreditBatchParams::default();
+    let mut used = 0usize;
+    for row in contributors {
+        if used == per_batch {
+            batches.push(std::mem::take(&mut batch));
+            used = 0;
+        }
+        batch.contributors.push(row);
+        used += 1;
+    }
+    for row in series {
+        if used == per_batch {
+            batches.push(std::mem::take(&mut batch));
+            used = 0;
+        }
+        batch.series.push(row);
+        used += 1;
+    }
+    if used > 0 {
+        batches.push(batch);
+    }
+    batches
+}
+
 /// The credit and series batches for `plan`, each within
 /// [`CREDIT_ROW_STATEMENTS`]; every batch carries the contributors and
 /// series its rows reference.
-fn credit_batches(plan: &resolve::Plan) -> Vec<CreditBatchParams> {
+///
+/// When `identify` is set, the listing's store ids for its series and
+/// credited contributors are reconciled too, around those batches: first
+/// one merge per store id (when the entity the store id names and the one
+/// the shared work names differ, the work's moves into the store id's),
+/// then the credits and entries, then the store ids attached to what they
+/// were written against. The writes find each entity in SQL, so nothing
+/// is read first (see [`ContributorRow`]).
+///
+/// # Arguments
+///
+/// * `plan` - The plan whose credits and series are written.
+/// * `listing` - The listing, for its store ids.
+/// * `work_id` - The work the listing's credits and series are on.
+/// * `identify` - Reconcile the listing's store ids; set when the link
+///   writes anything, so a listing settled as unchanged costs nothing.
+fn credit_batches(
+    plan: &resolve::Plan,
+    listing: &resolve::Listing,
+    work_id: &str,
+    identify: bool,
+) -> Vec<CreditBatchParams> {
     let mut batches = Vec::new();
+    // Every store id the listing reports, once each.
+    let (mut identified_people, mut identified_series) = (Vec::new(), Vec::new());
+    if identify && !work_id.is_empty() {
+        for credit in listing.credits.iter().filter(|c| c.store_id.is_some()) {
+            let row = contributor_row(listing, credit, work_id);
+            if !identified_people
+                .iter()
+                .any(|r: &ContributorRow| r.id == row.id && r.name_key == row.name_key)
+            {
+                identified_people.push(row);
+            }
+        }
+        for entry in listing.series.iter().filter(|e| e.store_id.is_some()) {
+            let row = series_row(listing, entry, work_id);
+            if !identified_series
+                .iter()
+                .any(|r: &SeriesRow| r.id == row.id && r.name_key == row.name_key)
+            {
+                identified_series.push(row);
+            }
+        }
+    }
+    batches.extend(identity_batches(
+        identified_people
+            .iter()
+            .cloned()
+            .map(|row| ContributorRow {
+                merge_id: Some(Uuid::new_v4().to_string()),
+                ..row
+            })
+            .collect(),
+        identified_series
+            .iter()
+            .cloned()
+            .map(|row| SeriesRow {
+                merge_id: Some(Uuid::new_v4().to_string()),
+                ..row
+            })
+            .collect(),
+        crate::library_link::MERGE_STATEMENTS,
+    ));
     let mut batch = CreditBatchParams::default();
     // Highest billing positions first, so each target's first-billed credit
     // (the snapshot's "credited" marker) is committed after the rest of it.
@@ -755,15 +921,10 @@ fn credit_batches(plan: &resolve::Plan) -> Vec<CreditBatchParams> {
         if batch.statement_count() + 2 > CREDIT_ROW_STATEMENTS {
             batches.push(std::mem::take(&mut batch));
         }
-        let name_key = write.credit.name_key();
-        let contributor_id = derived_id("ctb", &name_key);
+        let row = contributor_row(listing, &write.credit, work_id);
+        let contributor_id = row.id.clone();
         if !batch.contributors.iter().any(|c| c.id == contributor_id) {
-            batch.contributors.push(ContributorRow {
-                id: contributor_id.clone(),
-                name: write.credit.name.clone(),
-                sort_name: sort_name(&write.credit.name),
-                name_key,
-            });
+            batch.contributors.push(row);
         }
         batch.credits.push(CreditRow {
             target_kind: write.level.as_str().to_string(),
@@ -781,14 +942,10 @@ fn credit_batches(plan: &resolve::Plan) -> Vec<CreditBatchParams> {
         batches.push(std::mem::take(&mut batch));
     }
     for write in &plan.series {
-        let name_key = write.entry.name_key();
-        let series_id = derived_id("ser", &name_key);
+        let row = series_row(listing, &write.entry, &write.work_id);
+        let series_id = row.id.clone();
         if !batch.series.iter().any(|s| s.id == series_id) {
-            batch.series.push(SeriesRow {
-                id: series_id.clone(),
-                name: write.entry.name.clone(),
-                name_key,
-            });
+            batch.series.push(row);
         }
         batch.series_entries.push(SeriesEntryRow {
             series_id,
@@ -800,6 +957,23 @@ fn credit_batches(plan: &resolve::Plan) -> Vec<CreditBatchParams> {
     if batch.statement_count() > 0 {
         batches.push(batch);
     }
+    batches.extend(identity_batches(
+        identified_people
+            .into_iter()
+            .map(|row| ContributorRow {
+                attach: true,
+                ..row
+            })
+            .collect(),
+        identified_series
+            .into_iter()
+            .map(|row| SeriesRow {
+                attach: true,
+                ..row
+            })
+            .collect(),
+        1,
+    ));
     batches
 }
 
@@ -818,7 +992,11 @@ fn announce_credits(
     listing: &resolve::Listing,
     plan: &resolve::Plan,
 ) -> Vec<CreditBatchParams> {
-    if batches.is_empty() || plan.listing.edition_id.is_empty() {
+    // Store ids reconciled on credits written earlier change no names.
+    if batches.is_empty()
+        || plan.listing.edition_id.is_empty()
+        || (plan.credits.is_empty() && plan.series.is_empty())
+    {
         return batches;
     }
     let edition_id = plan.listing.edition_id.clone();
@@ -927,6 +1105,15 @@ pub fn listing_from_book(
             .filter(|s| !s.trim().is_empty())
             .map(|s| (s.clone(), book.series_index.clone()))
             .collect(),
+        // A book's series id names its series; an episode's names its show.
+        store_ids: match (&book.series, &book.series_asin) {
+            (Some(name), Some(id)) if !episode && !show => vec![resolve::DraftStoreId {
+                kind: Some(resolve::StoreEntityKind::Series),
+                name: name.clone(),
+                value: id.clone(),
+            }],
+            _ => Vec::new(),
+        },
         // A flat episode row files its show's product id as the series id.
         parent_product_id: book
             .series_asin
@@ -1025,6 +1212,7 @@ fn listing_from_query(query: &TitleQuery<'_>) -> Option<resolve::Listing> {
             .into_iter()
             .collect(),
         parent_product_id: None,
+        store_ids: Vec::new(),
     };
     match resolve::Listing::from_draft(&draft) {
         Ok(listing) => Some(listing),
@@ -1430,7 +1618,7 @@ impl LibraryStore {
                 s
             })
             .collect();
-        for batch in credit_batches(&catalog_plan) {
+        for batch in credit_batches(&catalog_plan, &listing, &work_id, false) {
             self.run_write_credits(batch).await?;
         }
         Ok((work_id, ids.edition.map(|(_, id)| id)))
@@ -1698,7 +1886,18 @@ impl LibraryStore {
             params.taste_mark = unannounced.then(super::taste_rows::mark_time);
             params
         });
-        let credits = announce_credits(credit_batches(&plan), listing, &plan);
+        let work_id = plan
+            .new_work
+            .as_ref()
+            .map(|w| w.id.clone())
+            .or_else(|| planned_work_id(&plan, &snapshot))
+            .unwrap_or_default();
+        let identify = params.is_some() || !plan.credits.is_empty() || !plan.series.is_empty();
+        let credits = announce_credits(
+            credit_batches(&plan, listing, &work_id, identify),
+            listing,
+            &plan,
+        );
         Ok(LinkStep {
             snapshot,
             plan,
@@ -2017,7 +2216,7 @@ impl LibraryStore {
         let settled = plan.is_noop()
             && plan.conflicts.is_empty()
             && !refresh
-            && credit_batches(&plan).is_empty();
+            && credit_batches(&plan, listing, "", false).is_empty();
         Ok(settled.then_some(plan))
     }
 
@@ -2938,6 +3137,7 @@ mod store_tests {
             ],
             series: vec![("Dune".into(), Some("1".into()))],
             parent_product_id: None,
+            store_ids: Vec::new(),
         }
     }
 
@@ -3702,7 +3902,8 @@ mod store_tests {
                 .unwrap(),
             atomic_status::OK
         );
-        let batches = credit_batches(&plan);
+        let work_id = plan.new_work.as_ref().map(|w| w.id.clone()).unwrap();
+        let batches = credit_batches(&plan, &listing, &work_id, false);
         assert!(batches.len() > 1);
         // The first-billed credit is in the last batch.
         assert!(batches
@@ -4552,6 +4753,20 @@ mod store_tests {
         draft.series = (0..resolve::listing::MAX_SERIES)
             .map(|i| (format!("Series {i}"), Some(i.to_string())))
             .collect();
+        // Every series and cast member has a store id, so the merges and
+        // attaches around the series batch are bounded too.
+        draft.store_ids = (0..resolve::listing::MAX_SERIES)
+            .map(|i| resolve::DraftStoreId {
+                kind: Some(resolve::StoreEntityKind::Series),
+                name: format!("Series {i}"),
+                value: format!("SER{i}"),
+            })
+            .chain((0..20).map(|i| resolve::DraftStoreId {
+                kind: Some(resolve::StoreEntityKind::Contributor),
+                name: format!("Cast Member {i}"),
+                value: format!("CAST{i}"),
+            }))
+            .collect();
         let listing = resolve::Listing::from_draft(&draft).unwrap();
         let plan = resolve::resolve(
             &listing,
@@ -4559,7 +4774,29 @@ mod store_tests {
             &resolve::Snapshot::default(),
             &mut UuidIds::default(),
         );
-        let batches = credit_batches(&plan);
+        let batches = credit_batches(&plan, &listing, "w1", true);
+        let merges: usize = batches
+            .iter()
+            .flat_map(|b| {
+                b.contributors
+                    .iter()
+                    .map(|c| c.merge_id.is_some())
+                    .chain(b.series.iter().map(|s| s.merge_id.is_some()))
+            })
+            .filter(|m| *m)
+            .count();
+        assert_eq!(merges, 20 + resolve::listing::MAX_SERIES);
+        let attaches: usize = batches
+            .iter()
+            .flat_map(|b| {
+                b.contributors
+                    .iter()
+                    .map(|c| c.attach)
+                    .chain(b.series.iter().map(|s| s.attach))
+            })
+            .filter(|a| *a)
+            .count();
+        assert_eq!(attaches, 20 + resolve::listing::MAX_SERIES);
         let with_series: Vec<_> = batches
             .iter()
             .filter(|b| !b.series_entries.is_empty())
@@ -4587,7 +4824,7 @@ mod store_tests {
             &resolve::Snapshot::default(),
             &mut UuidIds::default(),
         );
-        let batches = credit_batches(&plan);
+        let batches = credit_batches(&plan, &listing, "w1", true);
         assert!(batches.len() > 1);
         assert!(batches
             .iter()

@@ -442,13 +442,21 @@ async fn run_subject_candidates(
         .prune_discover_store_calls(Utc::now() - bookclerk_discover::STORE_CALL_MAX_AGE)
         .await
         .unwrap_or(0);
-    // Catalog listings no candidate, cached call, holding or override
-    // refers to any more, and no store has reported for a while. Every
-    // subject's fetch ends here, so the scan runs at most once an hour per
-    // daemon rather than once per subject.
+    // The shared listing pool keeps every store record until it passes its
+    // size budget; then the listings no store has reported for longest,
+    // among those nothing refers to, go first. Every subject's fetch ends
+    // here, so the check runs at most once an hour per daemon rather than
+    // once per subject.
     let pruned_listings = if catalog_prune_due(Utc::now()) {
+        let budget = state
+            .config
+            .read()
+            .await
+            .discovery
+            .pool_max_listings
+            .max(bookclerk_config::MIN_POOL_MAX_LISTINGS);
         library
-            .prune_catalog_listings(Utc::now() - CATALOG_LISTING_RETENTION)
+            .prune_catalog_listings_over(budget)
             .await
             .unwrap_or(0)
     } else {
@@ -607,12 +615,7 @@ async fn drop_undeployed_stores(
     Ok(stale.len())
 }
 
-/// How long an unreferenced catalog listing is kept after a store last
-/// reported it, so a title that drops off one subject's shelves and comes
-/// back within the week is not resolved again.
-const CATALOG_LISTING_RETENTION: chrono::Duration = chrono::Duration::days(7);
-
-/// Least time between two catalog listing prunes on one daemon.
+/// Least time between two checks of the listing pool's size on one daemon.
 const CATALOG_PRUNE_INTERVAL: chrono::Duration = chrono::Duration::hours(1);
 
 /// Unix seconds of this daemon's last catalog listing prune (0: never).

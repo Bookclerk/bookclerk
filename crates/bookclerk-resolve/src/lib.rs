@@ -35,8 +35,8 @@ pub use kinds::{
 pub use labels::{clean_series_name, series_key, strip_edition_marker};
 pub use language::normalize_language;
 pub use listing::{
-    stored_marketplace, stored_product_id, work_match_key, Credit, Holder, HoldingDraft, Listing,
-    ListingDraft, ListingError, ListingKey, SeriesEntry,
+    stored_marketplace, stored_product_id, work_match_key, Credit, DraftStoreId, Holder,
+    HoldingDraft, Listing, ListingDraft, ListingError, ListingKey, SeriesEntry, StoreEntityKind,
 };
 pub use model::{
     Conflict, CreditWrite, EditionIdentifierRow, EditionRow, Event, ExpressionRow, HoldingRow,

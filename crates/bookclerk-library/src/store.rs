@@ -7551,6 +7551,8 @@ pub use acquired_keys::{AcquiredTitleKey, AcquiredTitleKeyPage, ACQUIRED_KEYS_MA
 #[cfg(test)]
 mod account_mail_tests;
 #[cfg(test)]
+mod entity_identity_tests;
+#[cfg(test)]
 mod notifications_tests;
 #[cfg(test)]
 mod paging_tests;

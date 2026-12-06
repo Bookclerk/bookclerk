@@ -25,7 +25,7 @@ use crate::kinds::{
     Abridgement, CreditRole, Entitlement, ExpressionKind, IdentifierScheme, MediaKind, Strength,
     WorkKind,
 };
-use crate::listing::{Holder, HoldingDraft, Listing, ListingDraft};
+use crate::listing::{DraftStoreId, Holder, HoldingDraft, Listing, ListingDraft, StoreEntityKind};
 use crate::memory::MemoryCatalog;
 use crate::model::{Conflict, LinkReason, Plan, WorkReason};
 
@@ -151,6 +151,18 @@ fn decode(cursor: &mut Cursor<'_>) -> (ListingDraft, HoldingDraft, bool) {
         let marketplace = cursor.pick(&[None, Some("us"), Some("uk")]);
         identifiers.push((scheme, value.to_string(), marketplace.map(str::to_string)));
     }
+    // Store ids for some credits, from a small set so two listings share
+    // one; an id may name a credit the draft lacks, or be blank.
+    let mut store_ids = Vec::new();
+    for _ in 0..cursor.byte() % 4 {
+        let kind = cursor.pick(&[
+            Some(StoreEntityKind::Contributor),
+            Some(StoreEntityKind::Series),
+        ]);
+        let name = cursor.pick(AUTHORS).to_string();
+        let value = cursor.pick(&["AU1", "AU2", " ", "SER1"]).to_string();
+        store_ids.push(DraftStoreId { kind, name, value });
+    }
     let draft = ListingDraft {
         plugin_key: if flags & 1 == 0 { "audible" } else { "libro" }.to_string(),
         marketplace: Some(if flags & 0b10 == 0 { "us" } else { "uk" }.to_string()),
@@ -168,6 +180,7 @@ fn decode(cursor: &mut Cursor<'_>) -> (ListingDraft, HoldingDraft, bool) {
         identifiers,
         credits,
         series: Vec::new(),
+        store_ids,
         parent_product_id: Some(cursor.pick(&["SHOW1", "SHOW2", ""]).to_string()),
     };
     let holding = HoldingDraft {

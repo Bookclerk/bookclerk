@@ -438,6 +438,11 @@ fn apply_dotted_override(config: &mut Config, key: &str, value: &str) {
                 config.discovery.recommend_limit = n.max(1);
             }
         }
+        "discovery.pool_max_listings" => {
+            if let Ok(n) = v.parse::<u64>() {
+                config.discovery.pool_max_listings = n.max(crate::settings::MIN_POOL_MAX_LISTINGS);
+            }
+        }
         "integrations.public_origin" => {
             config.integrations.public_origin = (!v.is_empty()).then(|| v.to_string());
         }
@@ -599,6 +604,7 @@ mod tests {
         ("events.concurrency", "7"),
         ("discovery.listen_sync_interval_minutes", "77"),
         ("discovery.recommend_limit", "77"),
+        ("discovery.pool_max_listings", "7777"),
         ("integrations.public_origin", "https://library.example"),
         ("integrations.claim_ticket_ttl_hours", "77"),
         ("integrations.portal_session_ttl_hours", "77"),

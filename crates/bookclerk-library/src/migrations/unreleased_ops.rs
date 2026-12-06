@@ -363,9 +363,31 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         sort_name TEXT NOT NULL,
-        name_key TEXT NOT NULL UNIQUE,
+        name_key TEXT NOT NULL,
         created_at TEXT NOT NULL
     )",
+    ),
+    // A cleaned name is not an identity: two people may share one. It stays
+    // indexed for search and for the shared-work join.
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_contributors_name_key ON contributors(name_key)",
+    ),
+    // A store's own id for a contributor (an Audible author ASIN, an Open
+    // Library author key): each names one contributor, and a contributor
+    // may carry several (stores list duplicates). See
+    // docs/adr/entity-identity.md.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS contributor_identifiers (
+        contributor_id TEXT NOT NULL REFERENCES contributors(id) ON DELETE CASCADE,
+        scheme TEXT NOT NULL,
+        marketplace TEXT NOT NULL DEFAULT '',
+        value TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (scheme, marketplace, value)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_contributor_identifiers_contributor ON contributor_identifiers(contributor_id)",
     ),
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS credits (
@@ -385,9 +407,44 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         r"CREATE TABLE IF NOT EXISTS series (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
-        name_key TEXT NOT NULL UNIQUE,
+        name_key TEXT NOT NULL,
         created_at TEXT NOT NULL
     )",
+    ),
+    MigrationOp::Schema(r"CREATE INDEX IF NOT EXISTS idx_series_name_key ON series(name_key)"),
+    // A store's own id for a series (an Audible series ASIN): each names
+    // one series, as `contributor_identifiers` does for people.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS series_identifiers (
+        series_id TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+        scheme TEXT NOT NULL,
+        marketplace TEXT NOT NULL DEFAULT '',
+        value TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (scheme, marketplace, value)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_series_identifiers_series ON series_identifiers(series_id)",
+    ),
+    // Two series or two contributors found to be one: the loser's entries,
+    // credits and ids moved to the survivor and the loser row was deleted.
+    // An id handed out before the merge still opens the survivor's page
+    // through this row; a later merge of the survivor re-points it.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS entity_merges (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('series', 'contributor')),
+        loser_id TEXT NOT NULL,
+        survivor_id TEXT NOT NULL,
+        merged_at TEXT NOT NULL
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_entity_merges_loser ON entity_merges(kind, loser_id)",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_entity_merges_survivor ON entity_merges(kind, survivor_id)",
     ),
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS series_entries (
