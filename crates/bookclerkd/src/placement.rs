@@ -64,7 +64,7 @@ pub fn spawn_placement_scheduler(state: Arc<AppState>) {
                     .instrument(bookclerk_config::task::pass_span("placement"))
                     .await;
                 last = report
-                    .filter(|report| report.placements == 0)
+                    .filter(|report| report.placements == 0 && report.conflicts == 0)
                     .map(|_| IdlePass {
                         generation,
                         at: tokio::time::Instant::now(),

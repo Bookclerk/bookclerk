@@ -193,8 +193,14 @@ fn spawn_dispatcher(state: Arc<AppState>, deliveries: Arc<tokio::sync::Notify>) 
             if more {
                 continue;
             }
-            // The backstop also brings round the next late-join reconcile.
-            idle.wait(None, state.job_notify.notified()).await;
+            // The next late-join reconcile is due a backstop after the last
+            // one, however many unrelated wakes come in between.
+            let reconcile_due = RECONCILE_BACKSTOP
+                .checked_sub(last_reconcile.elapsed())
+                .and_then(|left| chrono::Duration::from_std(left).ok())
+                .map_or_else(chrono::Utc::now, |left| chrono::Utc::now() + left);
+            idle.wait(Some(reconcile_due), state.job_notify.notified())
+                .await;
         }
     });
 }

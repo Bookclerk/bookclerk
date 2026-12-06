@@ -83,12 +83,17 @@ impl IdleWait {
         F: Future<Output = ()>,
     {
         let deadline = Instant::now() + sleep_for(due, Utc::now(), self.backstop);
+        let nudge = std::pin::pin!(nudge);
+        let mut nudge = nudge;
         let woke = tokio::select! {
-            () = nudge => Woke::Nudged,
+            () = nudge.as_mut() => Woke::Nudged,
             () = self.watch.changed() => {
+                // A nudge still starts the pass at once while the gap runs.
                 let gap_end = self.last_pass + SIGNAL_PASS_GAP;
-                tokio::time::sleep_until(gap_end.min(deadline)).await;
-                Woke::Signalled
+                tokio::select! {
+                    () = nudge.as_mut() => Woke::Nudged,
+                    () = tokio::time::sleep_until(gap_end.min(deadline)) => Woke::Signalled,
+                }
             }
             () = tokio::time::sleep_until(deadline) => Woke::Timer,
         };
@@ -167,6 +172,21 @@ mod tests {
         let elapsed = started.elapsed();
         assert!(elapsed >= SIGNAL_PASS_GAP, "{elapsed:?}");
         assert!(elapsed < WORKER_BACKSTOP, "{elapsed:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_nudge_during_the_signal_gap_wakes_at_once() {
+        let mut wait = IdleWait::new(CommitTopic::Links, WORKER_BACKSTOP);
+        let started = Instant::now();
+        commit_signal::signal_tables(["library_links"]);
+        let nudge = tokio::time::sleep(Duration::from_secs(1));
+        let woke = wait.wait(None, nudge).await;
+        assert_eq!(woke, Woke::Nudged);
+        assert!(
+            started.elapsed() < SIGNAL_PASS_GAP,
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test(start_paused = true)]

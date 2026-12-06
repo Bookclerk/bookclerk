@@ -78,14 +78,13 @@ pub async fn storage_role(
     store: &bookclerk_library::LibraryStore,
     plugin_instance_id: &str,
 ) -> PluginResult<StorageRole> {
-    let settings =
-        bookclerk_library::control_plane::intake_settings_cached(store, plugin_instance_id)
-            .await
-            .map_err(|err| {
-                crate::PluginError::message(format!(
-                    "storage instance {plugin_instance_id}: cannot read its role: {err}"
-                ))
-            })?;
+    let settings = bookclerk_library::control_plane::intake_settings(store, plugin_instance_id)
+        .await
+        .map_err(|err| {
+            crate::PluginError::message(format!(
+                "storage instance {plugin_instance_id}: cannot read its role: {err}"
+            ))
+        })?;
     Ok(match settings {
         Some(_) => StorageRole::Intake,
         None => StorageRole::Destination,
