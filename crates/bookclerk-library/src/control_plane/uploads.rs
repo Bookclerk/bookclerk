@@ -597,7 +597,7 @@ async fn undo_grant(store: &LibraryStore, upload_id: &str) {
 /// records it even when the session was aborted meanwhile, since the
 /// acquire already made the download. A catalog offer records the title's
 /// manifest as delivered on the branch's node holding instead
-/// ([`super::branch_catalog`]).
+/// (`branch_catalog`).
 ///
 /// # Returns
 ///

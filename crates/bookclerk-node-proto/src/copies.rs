@@ -321,8 +321,10 @@ impl OfferedFile {
 }
 
 /// Why a [`crate::Body::CopyOffer`] is malformed, or `None`: a non-empty
-/// holding id of at most 128 bytes with no control character, and files
-/// as [`offered_files_problem`] wants them.
+/// holding id of at most 128 bytes with no control character, and
+/// well-formed files: 1 to [`crate::MAX_UPLOAD_FILES`] of them
+/// ([`OfferedFile::is_well_formed`]) with distinct names, exactly one the
+/// primary audio, in a well-formed playing order.
 #[must_use]
 pub fn copy_offer_problem(holding_id: &str, files: &[OfferedFile]) -> Option<&'static str> {
     if holding_id.is_empty() || holding_id.len() > 128 || holding_id.chars().any(char::is_control) {
@@ -333,7 +335,7 @@ pub fn copy_offer_problem(holding_id: &str, files: &[OfferedFile]) -> Option<&'s
 
 /// Why a [`crate::Body::CatalogOffer`] is malformed, or `None`: a
 /// well-formed catalog reference ([`CatalogRef::is_well_formed`]), and
-/// files as [`offered_files_problem`] wants them.
+/// well-formed files, as [`copy_offer_problem`] wants them.
 #[must_use]
 pub fn catalog_offer_problem(
     reference: &CatalogRef,
