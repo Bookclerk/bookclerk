@@ -170,8 +170,16 @@ function wishlistUuidForHit(wishlist: TitleRequest[], hit: CatalogSearchHit): st
   return wishlist.find((r) => wishMatchesHit(r, hit))?.uuid ?? null;
 }
 
+/**
+ * The viewer's wish for a card, from the wishlist as last read. Shelves stay
+ * on screen across wish changes, so the card's own `request_uuid` counts only
+ * while that wish is still on the list.
+ */
 function wishlistUuidForRec(wishlist: TitleRequest[], rec: Recommendation): string | null {
-  return wishlist.find((r) => wishMatchesRec(r, rec))?.uuid ?? null;
+  const matched = wishlist.find((r) => wishMatchesRec(r, rec))?.uuid;
+  if (matched) return matched;
+  const stored = rec.request_uuid;
+  return stored && wishlist.some((r) => r.uuid === stored) ? stored : null;
 }
 
 function parseSortKey(raw: string | undefined): CatalogSortKey {
