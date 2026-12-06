@@ -87,6 +87,16 @@ pub const HOST_MIN_REQUEST_BYTES: u32 = MAX_SCALAR_BYTES;
 /// (BookclerkSQL v2: 64 KiB).
 pub const HOST_MIN_CELL_BYTES: u32 = 64 * 1024;
 
+/// First-party cap on one cell: 192 KiB, so a largest-allowed cell fits in
+/// a [`FIRST_PARTY_MAX_PAYLOAD_BYTES`] statement with its SQL and other
+/// binds.
+pub const FIRST_PARTY_MAX_CELL_BYTES: u32 = 192 * 1024;
+
+/// First-party cap on one statement's SQL text plus binds: 224 KiB, so a
+/// largest-allowed statement fits in one [`crate::MAX_SCALAR_BYTES`]
+/// request with its proofs, receipt wrapping and framing.
+pub const FIRST_PARTY_MAX_PAYLOAD_BYTES: u32 = 224 * 1024;
+
 /// First-party JSON-byte budget for one statement's rows and for one atomic
 /// request/result scalar. Must stay at or below [`crate::MAX_SCALAR_BYTES`].
 pub const FIRST_PARTY_MAX_RESULT_BYTES: u32 = MAX_SCALAR_BYTES;
@@ -554,6 +564,18 @@ impl DbCapabilities {
                 self.max_request_bytes
             ));
         }
+        if self.max_cell_bytes >= self.max_payload_bytes {
+            return Some(format!(
+                "database guest maxCellBytes {} must be below maxPayloadBytes {}, so a largest-allowed cell fits in a statement",
+                self.max_cell_bytes, self.max_payload_bytes
+            ));
+        }
+        if self.max_payload_bytes >= self.max_request_bytes {
+            return Some(format!(
+                "database guest maxPayloadBytes {} must be below maxRequestBytes {}, so a largest-allowed statement fits in a request",
+                self.max_payload_bytes, self.max_request_bytes
+            ));
+        }
         if self.max_atomic_result_bytes < HOST_MIN_RESULT_BYTES
             || self.max_atomic_result_bytes > MAX_SCALAR_BYTES
         {
@@ -684,9 +706,9 @@ impl DbCapabilities {
             max_binds: SQLITE_MAX_BINDS,
             max_statements: FIRST_PARTY_MAX_STATEMENTS,
             max_result_rows: FIRST_PARTY_MAX_RESULT_ROWS,
-            max_payload_bytes: MAX_SCALAR_BYTES,
+            max_payload_bytes: FIRST_PARTY_MAX_PAYLOAD_BYTES,
             max_result_bytes: FIRST_PARTY_MAX_RESULT_BYTES,
-            max_cell_bytes: MAX_SCALAR_BYTES,
+            max_cell_bytes: FIRST_PARTY_MAX_CELL_BYTES,
             max_request_bytes: MAX_SCALAR_BYTES,
             max_atomic_result_bytes: FIRST_PARTY_MAX_RESULT_BYTES,
             plugin_databases: true,
@@ -1131,6 +1153,26 @@ mod tests {
         let mut lower = caps.clone();
         lower.max_binds = HOST_MIN_BINDS - 1;
         assert!(lower.capability_failure_reason().contains("maxBinds"));
+    }
+
+    #[test]
+    fn a_cell_fits_a_statement_and_a_statement_fits_a_request() {
+        for caps in [
+            DbCapabilities::advertised_sqlite(),
+            DbCapabilities::advertised_postgres(),
+            DbCapabilities::host_minimum(),
+        ] {
+            assert!(caps.max_cell_bytes < caps.max_payload_bytes);
+            assert!(caps.max_payload_bytes < caps.max_request_bytes);
+        }
+        let mut cell = DbCapabilities::advertised_sqlite();
+        cell.max_cell_bytes = cell.max_payload_bytes;
+        assert!(cell.capability_failure_reason().contains("maxCellBytes"));
+        let mut payload = DbCapabilities::advertised_sqlite();
+        payload.max_payload_bytes = payload.max_request_bytes;
+        assert!(payload
+            .capability_failure_reason()
+            .contains("must be below maxRequestBytes"));
     }
 
     #[test]

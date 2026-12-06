@@ -884,32 +884,33 @@ pub fn apply_shared_branch_bootstrap(
         let config_text = cfg
             .to_toml_string()
             .map_err(|err| record("config.toml", &err))?;
-        let mut files = Vec::with_capacity(4);
-        files.push(NewFile {
-            what: "node identity",
-            target: node_identity_path(files_dir),
-            bytes: &identity,
-            private: true,
-        });
-        files.push(NewFile {
-            what: "database credential",
-            target: bookclerk_library::database_credential::database_credential_path(files_dir),
-            bytes: staged.bytes(),
-            private: true,
-        });
-        files.push(NewFile {
-            what: "master.key",
-            target: bookclerk_library::master_key_path(files_dir),
-            bytes: master_key.bytes(),
-            private: true,
-        });
-        // As `Config::write_toml_file` writes it: not a secret file of its own.
-        files.push(NewFile {
-            what: "config.toml",
-            target: config_file.to_path_buf(),
-            bytes: config_text.as_bytes(),
-            private: false,
-        });
+        let files = vec![
+            NewFile {
+                what: "node identity",
+                target: node_identity_path(files_dir),
+                bytes: &identity,
+                private: true,
+            },
+            NewFile {
+                what: "database credential",
+                target: bookclerk_library::database_credential::database_credential_path(files_dir),
+                bytes: staged.bytes(),
+                private: true,
+            },
+            NewFile {
+                what: "master.key",
+                target: bookclerk_library::master_key_path(files_dir),
+                bytes: master_key.bytes(),
+                private: true,
+            },
+            // As `Config::write_toml_file` writes it: not a secret file of its own.
+            NewFile {
+                what: "config.toml",
+                target: config_file.to_path_buf(),
+                bytes: config_text.as_bytes(),
+                private: false,
+            },
+        ];
         replace_files(&files, &files_dir.join(SHARED_BRANCH_JOIN_MARKER))
     };
     if let Err(err) = publish() {
