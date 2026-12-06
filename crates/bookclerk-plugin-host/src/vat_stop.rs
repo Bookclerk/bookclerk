@@ -50,6 +50,9 @@ struct Registry {
     entries: Mutex<Vec<Entry>>,
     /// Source of registration tokens.
     next_token: AtomicU64,
+    /// Set once [`stop_all_vats`] begins: a vat that registers afterwards
+    /// (a reconciler respawning a guest mid-stop) is asked to stop at once.
+    stopping: AtomicBool,
 }
 
 impl Registry {
@@ -58,6 +61,7 @@ impl Registry {
         Self {
             entries: Mutex::new(Vec::new()),
             next_token: AtomicU64::new(1),
+            stopping: AtomicBool::new(false),
         }
     }
 
@@ -128,9 +132,17 @@ fn register_in(
     registry.running().push(Entry {
         token,
         wave,
-        cancel,
-        request_stop,
+        cancel: Arc::clone(&cancel),
+        request_stop: Arc::clone(&request_stop),
     });
+    // Checked after the push, so a stop that began in between still sees
+    // this entry in its wave or stops it here.
+    if registry.stopping.load(Ordering::SeqCst) {
+        if wave == StopWave::Plugins {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        request_stop();
+    }
     VatRegistration { registry, token }
 }
 
@@ -158,6 +170,7 @@ pub async fn stop_all_vats(grace: Duration) -> usize {
 
 /// [`stop_all_vats`] over `registry`.
 async fn stop_vats_in(registry: &Registry, grace: Duration) -> usize {
+    registry.stopping.store(true, Ordering::SeqCst);
     let started = tokio::time::Instant::now();
     // Plugins may use at most two thirds of the grace, so plugins slow to
     // stop never leave the database wave without time to checkpoint.
@@ -240,6 +253,32 @@ mod tests {
             registry.remaining(StopWave::Plugins) + registry.remaining(StopWave::Database),
             0
         );
+    }
+
+    /// A vat that registers once the stop has begun (a guest respawned by a
+    /// reconciler) is asked to stop at once instead of outliving the host.
+    #[tokio::test]
+    async fn a_vat_registered_during_the_stop_is_stopped_at_once() {
+        let registry: &'static Registry = Box::leak(Box::new(Registry::new()));
+        let asked = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        assert_eq!(stop_vats_in(registry, Duration::from_millis(50)).await, 0);
+        let flag = Arc::clone(&asked);
+        let late = register_in(
+            registry,
+            StopWave::Plugins,
+            Arc::clone(&cancel),
+            Arc::new(move || flag.store(true, Ordering::SeqCst)),
+        );
+        assert!(
+            asked.load(Ordering::SeqCst),
+            "the late vat was not asked to stop"
+        );
+        assert!(
+            cancel.load(Ordering::SeqCst),
+            "the late plugin vat was not cancelled"
+        );
+        drop(late);
     }
 
     /// A plugin vat that never stops uses up only its share of the grace:
