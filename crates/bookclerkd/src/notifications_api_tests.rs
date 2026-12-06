@@ -712,8 +712,8 @@ async fn the_deliverability_check_needs_an_administrator_and_a_notifier() {
 }
 
 /// A personal address posted through the route is stored as the running
-/// webhook notifier normalised it, with its suggested label; a refused
-/// address is the route's 400 and stores nothing.
+/// webhook notifier normalised it, with its suggested label; an address the
+/// notifier refuses is the route's 400 and stores nothing.
 ///
 /// The notifier runs as a workerd guest through the host's front door, as
 /// on a server; without the helpers beside the test binary the test is
@@ -854,10 +854,12 @@ async fn a_posted_address_is_stored_as_the_running_notifier_normalised_it() {
         serde_json::json!({ "url": "https://hooks.example.com/bookclerk", "secret": SECRET }),
     );
 
-    // An address without its secret is a 400, and nothing more is stored.
+    // An address that fits the declared fields but whose secret the
+    // notifier refuses is a 400 naming the notifier, and nothing more is
+    // stored.
     let refused = serde_json::json!({
         "plugin_instance_id": instance_id,
-        "address": { "url": "https://hooks.example.com/" },
+        "address": { "url": "https://hooks.example.com/", "secret": "not-a-signing-secret" },
     });
     let (status, answer) = call(
         &app,
@@ -868,6 +870,12 @@ async fn a_posted_address_is_stored_as_the_running_notifier_normalised_it() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert!(
+        answer["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("the notifier refused the address")),
+        "{answer}"
+    );
     assert_eq!(
         library
             .personal_destinations(member_id)
