@@ -5,7 +5,7 @@
 //!
 //! | Class | `Cache-Control` |
 //! | --- | --- |
-//! | HTML documents | `no-cache` (`/invite`, `/verify-email`, `/reset-password` and `/cancel-recovery`: `no-store, no-cache, must-revalidate`) |
+//! | HTML documents | `no-cache` (`/invite`, `/verify-email`, `/reset-password`, `/cancel-recovery` and `/unsubscribe/…`: `no-store, no-cache, must-revalidate`) |
 //! | Hashed web app files under `/assets/` | [`IMMUTABLE_ASSET`] |
 //! | Other web app files (icons, manifest, fonts) | [`REVALIDATE`] |
 //! | Everything else (API JSON, errors including HTML error pages, legacy routes) | [`NO_STORE`] |
@@ -104,7 +104,7 @@ fn classify(path: &str, response: &Response) -> Class {
     let invite = matches!(
         path,
         "/invite" | "/verify-email" | "/reset-password" | "/cancel-recovery"
-    );
+    ) || path.starts_with("/unsubscribe/");
     let status = response.status();
     let error = status.is_client_error() || status.is_server_error();
     if is_html && (invite || !error) {

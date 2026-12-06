@@ -275,8 +275,9 @@ async fn fail(
     Err(JobFailedForGood(reason.to_string()).into())
 }
 
-/// The params of one send: the stored message with its link built from
-/// the public origin, and the destination.
+/// The params of one send: the stored message with its link, home page and
+/// (for a patron's own address) one-click unsubscribe link built from the
+/// public origin, and the destination.
 async fn send_params(state: &AppState, work: &SendWork) -> NotifySendParams {
     let origin = state.config.read().await.integrations.public_origin.clone();
     let stored = &work.notification;
@@ -289,12 +290,25 @@ async fn send_params(state: &AppState, work: &SendWork) -> NotifySendParams {
             destination_id: d.id.clone(),
             address_json: d.address_json.clone(),
         });
+    let mut message =
+        stored
+            .notification
+            .message(&stored.id, link, link_for(origin.as_deref(), Some("/")));
+    message.unsubscribe_url = work.destination.as_ref().and_then(|d| {
+        // The token key comes from the master key; without it the message
+        // goes out with no unsubscribe link rather than not at all.
+        let dek = bookclerk_library::require_master_key(None).ok()?;
+        let issued_at = u64::try_from(chrono::Utc::now().timestamp()).unwrap_or(0);
+        bookclerk_library::notifications::unsubscribe_link(
+            origin.as_deref(),
+            &stored.notification,
+            d,
+            &bookclerk_library::unsubscribe::UnsubscribeKey::from_master(&dek),
+            issued_at,
+        )
+    });
     NotifySendParams {
-        message: stored.notification.message(
-            &stored.id,
-            link,
-            link_for(origin.as_deref(), Some("/")),
-        ),
+        message,
         destination,
     }
 }

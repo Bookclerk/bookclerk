@@ -6454,7 +6454,7 @@ var NotificationFieldCodec = {
 };
 var NotificationMessageCodec = {
   dataWords: 1,
-  pointerCount: 11,
+  pointerCount: 12,
   write(s, v, caps) {
     s.setText(0, v.notificationId ?? "");
     s.setText(1, v.notificationType ?? "");
@@ -6487,6 +6487,9 @@ var NotificationMessageCodec = {
     s.setBool(32, v.sensitive ?? false);
     if (v.libraryOrigin !== void 0) {
       s.setText(10, v.libraryOrigin ?? "");
+    }
+    if (v.unsubscribeUrl !== void 0) {
+      s.setText(11, v.unsubscribeUrl ?? "");
     }
   },
   read(s, caps) {
@@ -6524,6 +6527,10 @@ var NotificationMessageCodec = {
     if (!(libraryOriginValue === "")) {
       out.libraryOrigin = libraryOriginValue;
     }
+    const unsubscribeUrlValue = s.getText(11);
+    if (!(unsubscribeUrlValue === "")) {
+      out.unsubscribeUrl = unsubscribeUrlValue;
+    }
     return out;
   }
 };
@@ -6550,7 +6557,7 @@ var NotifySendParamsCodec = {
   pointerCount: 2,
   write(s, v, caps) {
     if (v.message != null) {
-      NotificationMessageCodec.write(s.initStruct(0, 1, 11), v.message, caps);
+      NotificationMessageCodec.write(s.initStruct(0, 1, 12), v.message, caps);
     }
     if (v.destination != null) {
       NotifyDestinationCodec.write(s.initStruct(1, 1, 2), v.destination, caps);
@@ -6558,7 +6565,7 @@ var NotifySendParamsCodec = {
   },
   read(s, caps) {
     return {
-      message: NotificationMessageCodec.read(s.getStruct(0, 1, 11), caps),
+      message: NotificationMessageCodec.read(s.getStruct(0, 1, 12), caps),
       destination: NotifyDestinationCodec.read(s.getStruct(1, 1, 2), caps)
     };
   }
@@ -6689,12 +6696,12 @@ var NotifyDeliverabilityParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.message != null) {
-      NotificationMessageCodec.write(s.initStruct(0, 1, 11), v.message, caps);
+      NotificationMessageCodec.write(s.initStruct(0, 1, 12), v.message, caps);
     }
   },
   read(s, caps) {
     return {
-      message: NotificationMessageCodec.read(s.getStruct(0, 1, 11), caps)
+      message: NotificationMessageCodec.read(s.getStruct(0, 1, 12), caps)
     };
   }
 };

@@ -1900,7 +1900,14 @@ alert action and key for services that open and close incidents. When
 `sensitive` is set the body carries a secret, such as an account-mail
 link: never log it. `libraryOrigin` is the library's home page, built from
 its public origin like `link`, for footers; it is absent when no public
-origin is set. The destination is `channel` (its target lives in
+origin is set. `unsubscribeUrl` is the one-click unsubscribe link (RFC
+8058) of a patron notification sent to the patron's own address, also
+built from the public origin: a `POST` of `List-Unsubscribe=One-Click` to
+it turns that type off at that address, and a `GET` shows a confirmation
+page. It is absent for channels, account mail and when no public origin
+is set. An email notifier puts it in `List-Unsubscribe` with
+`List-Unsubscribe-Post: List-Unsubscribe=One-Click` and links it from the
+footer; other notifiers may show it as a link. The destination is `channel` (its target lives in
 the instance's settings, and `addressJson` is empty) or `personal` (its
 `addressJson` is a JSON object of the declared address fields, which may
 hold secrets and is never logged).

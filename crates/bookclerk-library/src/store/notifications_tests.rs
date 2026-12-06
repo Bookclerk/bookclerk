@@ -1512,3 +1512,133 @@ async fn the_inbox_page_carries_its_unread_total_under_every_profile() {
         assert_eq!(none, 0, "{name}");
     }
 }
+
+#[tokio::test]
+async fn one_click_unsubscribe_turns_off_one_type_at_one_address_under_every_profile() {
+    use crate::unsubscribe::UnsubscribeScope;
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let riley = member(&store, "Riley").await;
+        let telegram = personal(&store, riley, "telegram-1").await;
+        let mail = personal(&store, riley, "email-1").await;
+        let offers = [
+            PatronOffer {
+                plugin_instance_id: "telegram-1".into(),
+                default_on: true,
+            },
+            PatronOffer {
+                plugin_instance_id: "email-1".into(),
+                default_on: true,
+            },
+        ];
+        store
+            .set_patron_offers("echo:book_new", &offers)
+            .await
+            .unwrap();
+        store
+            .set_patron_offers("echo:book_late", &offers)
+            .await
+            .unwrap();
+        let scope = |dest: &str, kind: &str| UnsubscribeScope {
+            patron: riley,
+            destination_id: dest.parse().unwrap(),
+            notification_type: kind.into(),
+        };
+        let sent_to = |routed: &crate::notifications::Routed| {
+            let mut ids: Vec<String> = routed
+                .deliveries
+                .iter()
+                .map(|d| d.plugin_instance_id.clone())
+                .collect();
+            ids.sort();
+            ids
+        };
+
+        // A delivery still pending when the click lands is dropped.
+        let pending = store
+            .route_notification(&for_patron("echo:book_new", riley), LIMITS)
+            .await
+            .unwrap();
+        assert_eq!(sent_to(&pending), ["email-1", "telegram-1"], "{name}");
+
+        // On the defaults: the defaults minus that address become a choice.
+        assert!(store
+            .unsubscribe_patron_address(&scope(&mail, "echo:book_new"))
+            .await
+            .unwrap());
+        let choices = store.patron_choices(riley).await.unwrap();
+        assert_eq!(choices.len(), 1, "{name}");
+        assert!(choices[0].enabled, "{name}");
+        assert_eq!(
+            choices[0].destination_ids,
+            std::slice::from_ref(&telegram),
+            "{name}"
+        );
+        for delivery in &pending.deliveries {
+            let work = store.notify_send_work(&delivery.id).await.unwrap().unwrap();
+            let expected = if delivery.plugin_instance_id == "email-1" {
+                DeliveryState::Dropped
+            } else {
+                DeliveryState::Pending
+            };
+            assert_eq!(work.state, expected, "{name}");
+        }
+        let routed = store
+            .route_notification(&for_patron("echo:book_new", riley), LIMITS)
+            .await
+            .unwrap();
+        assert_eq!(sent_to(&routed), ["telegram-1"], "{name}");
+        // The other type keeps both addresses.
+        let routed = store
+            .route_notification(&for_patron("echo:book_late", riley), LIMITS)
+            .await
+            .unwrap();
+        assert_eq!(sent_to(&routed), ["email-1", "telegram-1"], "{name}");
+
+        // A repeat click changes nothing.
+        assert!(store
+            .unsubscribe_patron_address(&scope(&mail, "echo:book_new"))
+            .await
+            .unwrap());
+        assert_eq!(
+            store.patron_choices(riley).await.unwrap(),
+            choices,
+            "{name}"
+        );
+
+        // With a saved choice, only that address leaves it.
+        assert!(store
+            .unsubscribe_patron_address(&scope(&telegram, "echo:book_new"))
+            .await
+            .unwrap());
+        let routed = store
+            .route_notification(&for_patron("echo:book_new", riley), LIMITS)
+            .await
+            .unwrap();
+        assert!(routed.deliveries.is_empty(), "{name}");
+        assert!(routed.inboxed, "{name}: still in the inbox");
+
+        // Someone else's or a removed address answers false, writing nothing.
+        let sam = member(&store, "Sam").await;
+        let foreign = UnsubscribeScope {
+            patron: sam,
+            ..scope(&telegram, "echo:book_late")
+        };
+        assert!(!store.unsubscribe_patron_address(&foreign).await.unwrap());
+        assert!(
+            store.patron_choices(sam).await.unwrap().is_empty(),
+            "{name}"
+        );
+        let gone = scope(&uuid::Uuid::new_v4().to_string(), "echo:book_late");
+        assert!(!store.unsubscribe_patron_address(&gone).await.unwrap());
+        let late: Vec<_> = store
+            .patron_choices(riley)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.notification_type == "echo:book_late")
+            .collect();
+        assert!(late.is_empty(), "{name}: the other type kept its defaults");
+    }
+}

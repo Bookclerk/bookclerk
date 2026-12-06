@@ -2216,6 +2216,138 @@ impl LibraryStore {
         Ok(())
     }
 
+    /// Turns one patron notification type off at one of the patron's
+    /// personal addresses: the one-click unsubscribe write (RFC 8058).
+    ///
+    /// One atomic batch, so it is safe to repeat and to race with the
+    /// patron's own saves:
+    ///
+    /// 1. With no saved choice for the type (the defaults apply), it saves
+    ///    the defaults as a choice: on, to every personal address of the
+    ///    patron on a default-on notifier for the type.
+    /// 2. It removes the address from the choice and stamps the choice's
+    ///    `updated_at`, so a router paging the addresses meanwhile restarts.
+    /// 3. It drops the address's pending deliveries of that type.
+    ///
+    /// The patron's other addresses and types keep what they had, and the
+    /// patron can turn the address back on in their settings.
+    ///
+    /// # Arguments
+    ///
+    /// * `scope` - The patron, address and type an unsubscribe token names.
+    ///
+    /// # Returns
+    ///
+    /// False, with nothing written, when the address is gone or is not that
+    /// patron's personal address.
+    ///
+    /// # Errors
+    ///
+    /// An error when a read or the batch fails.
+    pub async fn unsubscribe_patron_address(
+        &self,
+        scope: &crate::unsubscribe::UnsubscribeScope,
+    ) -> Result<bool> {
+        let destination = scope.destination_id.to_string();
+        let owned = self
+            .notify_destination(&destination)
+            .await?
+            .is_some_and(|d| {
+                d.kind == DestinationKind::Personal && d.user_id == Some(scope.patron)
+            });
+        if !owned {
+            return Ok(false);
+        }
+        let patron = scope.patron;
+        let kind = scope.notification_type.as_str();
+        let now = super::now_str();
+        let owns = "EXISTS (SELECT 1 FROM notify_destinations \
+                    WHERE id = ? AND user_id = ? AND kind = 'personal')";
+        let no_choice = "NOT EXISTS (SELECT 1 FROM notify_patron_prefs \
+                         WHERE user_id = ? AND notification_type = ?)";
+        self.execute_host_batch(batch::request(
+            &format!("notify-unsubscribe-{patron}-{}", uuid::Uuid::new_v4()),
+            vec![
+                batch::exec(
+                    &format!(
+                        "INSERT OR IGNORE INTO notify_patron_targets \
+                         (user_id, notification_type, destination_id) \
+                         SELECT ?, ?, id FROM notify_destinations \
+                         WHERE user_id = ? AND kind = 'personal' AND id <> ? \
+                         AND plugin_instance_id IN (SELECT plugin_instance_id \
+                           FROM notify_patron_offers \
+                           WHERE notification_type = ? AND default_on = 1) \
+                         AND {no_choice} AND {owns}"
+                    ),
+                    vec![
+                        batch::int(patron),
+                        batch::text(kind),
+                        batch::int(patron),
+                        batch::text(&destination),
+                        batch::text(kind),
+                        batch::int(patron),
+                        batch::text(kind),
+                        batch::text(&destination),
+                        batch::int(patron),
+                    ],
+                ),
+                batch::exec(
+                    &format!(
+                        "INSERT INTO notify_patron_prefs \
+                         (user_id, notification_type, enabled, updated_at) \
+                         SELECT ?, ?, 1, ? WHERE {no_choice} AND {owns}"
+                    ),
+                    vec![
+                        batch::int(patron),
+                        batch::text(kind),
+                        batch::text(&now),
+                        batch::int(patron),
+                        batch::text(kind),
+                        batch::text(&destination),
+                        batch::int(patron),
+                    ],
+                ),
+                batch::exec(
+                    "DELETE FROM notify_patron_targets WHERE user_id = ? \
+                     AND notification_type = ? AND destination_id = ?",
+                    vec![
+                        batch::int(patron),
+                        batch::text(kind),
+                        batch::text(&destination),
+                    ],
+                ),
+                batch::exec(
+                    &format!(
+                        "UPDATE notify_patron_prefs SET updated_at = ? \
+                         WHERE user_id = ? AND notification_type = ? AND {owns}"
+                    ),
+                    vec![
+                        batch::text(&now),
+                        batch::int(patron),
+                        batch::text(kind),
+                        batch::text(&destination),
+                        batch::int(patron),
+                    ],
+                ),
+                batch::exec(
+                    "UPDATE notify_deliveries SET state = 'dropped', \
+                     reason = 'the patron unsubscribed this address', updated_at = ? \
+                     WHERE destination_id = ? AND state = 'pending' \
+                     AND notification_id IN (SELECT id FROM notifications \
+                       WHERE user_id = ? AND notification_type = ? AND audience = 'patron')",
+                    vec![
+                        batch::text(&now),
+                        batch::text(&destination),
+                        batch::int(patron),
+                        batch::text(kind),
+                    ],
+                ),
+            ],
+        ))
+        .await?;
+        Ok(true)
+    }
+
     /// One page of the delivery log, newest first.
     ///
     /// # Arguments

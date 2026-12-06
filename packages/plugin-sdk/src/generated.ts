@@ -4439,6 +4439,17 @@ export interface NotificationMessage {
    * Omitted when absent (wire zero value).
    */
   libraryOrigin?: string;
+  /**
+   * One-click unsubscribe link (RFC 8058) for a patron notification sent to
+   * one patron's personal address, built from the public origin like `link`:
+   * a POST of `List-Unsubscribe=One-Click` to it turns this notification
+   * type off at this address, and a GET shows a confirmation page. Absent
+   * for channel destinations, account mail and when no public origin is
+   * set. Email notifiers put it in `List-Unsubscribe` with
+   * `List-Unsubscribe-Post` and link it from the footer.
+   * Omitted when absent (wire zero value).
+   */
+  unsubscribeUrl?: string;
 }
 
 /** Where a `Notifier.send` goes. */

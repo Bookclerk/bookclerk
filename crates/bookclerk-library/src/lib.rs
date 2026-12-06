@@ -56,6 +56,7 @@ mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 mod token_hash;
+pub mod unsubscribe;
 mod wishlist_merge;
 
 pub use atomic_ops::{

@@ -181,3 +181,49 @@ test("the mark matches the PNG it was made from", () => {
   assert.deepEqual(Buffer.from(markPng()), png);
   assert.equal(MARK_IMAGE.contentType, "image/png");
 });
+
+test("a patron's own copy carries the one-click unsubscribe headers and footer link", async () => {
+  const envelope: Envelope = {
+    from: "clerk@example.com",
+    fromName: "Riverside Library",
+    to: ["pat@example.org"],
+    destinationId: "p1",
+    date: "Mon, 23 Nov 2026 05:00:00 +0000",
+    boundary: "=_b",
+  };
+  const url = "https://library.example.com/unsubscribe/AQAAAABpL_abc-123";
+  const patron: NotificationMessage = {
+    ...MESSAGE,
+    notificationType: "echo:book_new",
+    sensitive: false,
+    unsubscribeUrl: url,
+  };
+  const mail = await compose(patron, envelope, renderBranded);
+  const headers = mail.slice(0, mail.indexOf("\r\n\r\n"));
+  assert.ok(headers.includes(`\r\nList-Unsubscribe: <${url}>\r\n`), headers);
+  assert.ok(headers.includes("\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click"), headers);
+  // Both parts link to it.
+  assert.ok(
+    mail.includes(`Stop getting these notifications at this address: ${url}`) ||
+      mail
+        .replace(/=\r\n/g, "")
+        .includes(`Stop getting these notifications at this address: ${url}`),
+    "plain footer",
+  );
+  const { html } = await htmlBody(patron, envelope.fromName, renderBranded);
+  assert.ok(html.includes(`href="${url}"`), "HTML footer");
+  assert.ok(html.includes("Stop getting these notifications at this address"));
+
+  // No link, or one that cannot sit in the header: neither header nor line.
+  const { unsubscribeUrl: _dropped, ...without } = patron;
+  const variants: NotificationMessage[] = [
+    without,
+    { ...patron, unsubscribeUrl: "http://library.example.com/u/x" },
+    { ...patron, unsubscribeUrl: "https://a.example/<x>" },
+  ];
+  for (const variant of variants) {
+    const plain = await compose(variant, envelope, renderBranded);
+    assert.ok(!plain.includes("List-Unsubscribe"), String(variant.unsubscribeUrl));
+    assert.ok(!plain.includes("Stop getting these notifications"), String(variant.unsubscribeUrl));
+  }
+});

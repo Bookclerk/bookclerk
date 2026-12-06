@@ -9725,13 +9725,13 @@ export const NotificationFieldCodec: StructCodec<T.NotificationField> = {
 };
 
 /**
- * Wire codec for `NotificationMessage` (1 data words, 11 pointers).
+ * Wire codec for `NotificationMessage` (1 data words, 12 pointers).
  *
  * @internal
  */
 export const NotificationMessageCodec: StructCodec<T.NotificationMessage> = {
   dataWords: 1,
-  pointerCount: 11,
+  pointerCount: 12,
   write(s, v, caps) {
     s.setText(0, v.notificationId ?? "");
     s.setText(1, v.notificationType ?? "");
@@ -9764,6 +9764,9 @@ export const NotificationMessageCodec: StructCodec<T.NotificationMessage> = {
     s.setBool(32, v.sensitive ?? false);
     if (v.libraryOrigin !== undefined) {
       s.setText(10, v.libraryOrigin ?? "");
+    }
+    if (v.unsubscribeUrl !== undefined) {
+      s.setText(11, v.unsubscribeUrl ?? "");
     }
   },
   read(s, caps) {
@@ -9800,6 +9803,10 @@ export const NotificationMessageCodec: StructCodec<T.NotificationMessage> = {
     const libraryOriginValue = s.getText(10);
     if (!(libraryOriginValue === "")) {
       out.libraryOrigin = libraryOriginValue;
+    }
+    const unsubscribeUrlValue = s.getText(11);
+    if (!(unsubscribeUrlValue === "")) {
+      out.unsubscribeUrl = unsubscribeUrlValue;
     }
     return out;
   },
@@ -9839,7 +9846,7 @@ export const NotifySendParamsCodec: StructCodec<T.NotifySendParams> = {
   pointerCount: 2,
   write(s, v, caps) {
     if (v.message != null) {
-      NotificationMessageCodec.write(s.initStruct(0, 1, 11), v.message, caps);
+      NotificationMessageCodec.write(s.initStruct(0, 1, 12), v.message, caps);
     }
     if (v.destination != null) {
       NotifyDestinationCodec.write(s.initStruct(1, 1, 2), v.destination, caps);
@@ -9847,7 +9854,7 @@ export const NotifySendParamsCodec: StructCodec<T.NotifySendParams> = {
   },
   read(s, caps) {
     return {
-      message: NotificationMessageCodec.read(s.getStruct(0, 1, 11), caps),
+      message: NotificationMessageCodec.read(s.getStruct(0, 1, 12), caps),
       destination: NotifyDestinationCodec.read(s.getStruct(1, 1, 2), caps),
     };
   },
@@ -10015,12 +10022,12 @@ export const NotifyDeliverabilityParamsCodec: StructCodec<T.NotifyDeliverability
   pointerCount: 1,
   write(s, v, caps) {
     if (v.message != null) {
-      NotificationMessageCodec.write(s.initStruct(0, 1, 11), v.message, caps);
+      NotificationMessageCodec.write(s.initStruct(0, 1, 12), v.message, caps);
     }
   },
   read(s, caps) {
     return {
-      message: NotificationMessageCodec.read(s.getStruct(0, 1, 11), caps),
+      message: NotificationMessageCodec.read(s.getStruct(0, 1, 12), caps),
     };
   },
 };

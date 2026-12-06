@@ -93,6 +93,7 @@ mod startup_tests;
 mod taste_radar;
 mod totp;
 mod tray_companion;
+mod unsubscribe;
 mod uploads;
 mod webhooks;
 mod work_tags;

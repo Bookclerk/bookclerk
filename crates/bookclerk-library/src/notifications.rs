@@ -1322,6 +1322,7 @@ impl NewNotification {
             alert_key: self.alert_key.clone(),
             sensitive: false,
             library_origin,
+            unsubscribe_url: None,
         }
     }
 }
@@ -1367,6 +1368,50 @@ pub fn link_for(public_origin: Option<&str>, path: Option<&str>) -> Option<Strin
     bookclerk_plugin_abi::notifications::check_link(&link)
         .is_ok()
         .then_some(link)
+}
+
+/// The path of the one-click unsubscribe routes, before the token.
+pub const UNSUBSCRIBE_PATH: &str = "/unsubscribe/";
+
+/// The one-click unsubscribe link for sending `notification` to
+/// `destination`, built from the public origin like [`link_for`].
+///
+/// # Arguments
+///
+/// * `public_origin` - The library's public origin, if set.
+/// * `notification` - The notification being sent.
+/// * `destination` - Where this copy goes.
+/// * `key` - The library's unsubscribe token key.
+/// * `issued_at` - Now, in Unix seconds, recorded in the token.
+///
+/// # Returns
+///
+/// `None` unless the notification is for a patron and the destination is
+/// that patron's personal address (channels and account mail never carry
+/// one), or when no public origin is set.
+#[must_use]
+pub fn unsubscribe_link(
+    public_origin: Option<&str>,
+    notification: &NewNotification,
+    destination: &Destination,
+    key: &crate::unsubscribe::UnsubscribeKey,
+    issued_at: u64,
+) -> Option<String> {
+    let patron = match notification.audience {
+        NotificationAudience::Patron => notification.patron?,
+        NotificationAudience::Operational | NotificationAudience::Account => return None,
+    };
+    match destination.kind {
+        DestinationKind::Personal if destination.user_id == Some(patron) => {}
+        DestinationKind::Personal | DestinationKind::Channel => return None,
+    }
+    let scope = crate::unsubscribe::UnsubscribeScope {
+        patron,
+        destination_id: destination.id.parse().ok()?,
+        notification_type: notification.notification_type.clone(),
+    };
+    let token = crate::unsubscribe::mint(key, &scope, issued_at)?;
+    link_for(public_origin, Some(&format!("{UNSUBSCRIBE_PATH}{token}")))
 }
 
 /// Whether a route with minimum severity `min` takes a notification of
@@ -1617,6 +1662,60 @@ mod tests {
             source: "demo".into(),
             patron: None,
         }
+    }
+
+    #[test]
+    fn only_a_patrons_own_address_gets_an_unsubscribe_link() {
+        use crate::unsubscribe::{open, UnsubscribeKey};
+        let key = UnsubscribeKey::from_bytes([3; 32]);
+        let mut patron = operational();
+        patron.audience = NotificationAudience::Patron;
+        patron.patron = Some(7);
+        let own = Destination {
+            id: "8f0e2c9a-0000-4000-8000-000000000002".into(),
+            plugin_instance_id: "email-1".into(),
+            kind: DestinationKind::Personal,
+            user_id: Some(7),
+            label: "Mail".into(),
+            address_json: String::new(),
+            failure_count: 0,
+            paused_at: None,
+            paused_reason: None,
+            created_at: String::new(),
+        };
+        let origin = Some("https://library.example/");
+        let link = unsubscribe_link(origin, &patron, &own, &key, 9).expect("link");
+        let token = link
+            .strip_prefix("https://library.example/unsubscribe/")
+            .expect("built from the origin");
+        let opened = open(&key, token).expect("token opens");
+        assert_eq!(opened.scope.patron, 7);
+        assert_eq!(opened.scope.destination_id.to_string(), own.id);
+        assert_eq!(opened.scope.notification_type, "demo:sync_failed");
+        assert_eq!(opened.issued_at, 9);
+        // No origin, someone else's address, a channel, or a notification
+        // that is not a patron's: no link.
+        assert_eq!(unsubscribe_link(None, &patron, &own, &key, 9), None);
+        let other = Destination {
+            user_id: Some(8),
+            ..own.clone()
+        };
+        assert_eq!(unsubscribe_link(origin, &patron, &other, &key, 9), None);
+        let channel = Destination {
+            kind: DestinationKind::Channel,
+            user_id: None,
+            ..own.clone()
+        };
+        assert_eq!(unsubscribe_link(origin, &patron, &channel, &key, 9), None);
+        assert_eq!(
+            unsubscribe_link(origin, &operational(), &own, &key, 9),
+            None
+        );
+        let not_uuid = Destination {
+            id: "legacy".into(),
+            ..own
+        };
+        assert_eq!(unsubscribe_link(origin, &patron, &not_uuid, &key, 9), None);
     }
 
     #[test]

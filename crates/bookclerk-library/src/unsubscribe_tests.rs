@@ -1,0 +1,111 @@
+//! Unit tests for one-click unsubscribe tokens.
+
+use super::*;
+use crate::master_key::MasterKey;
+
+/// A scope every test can mint for.
+fn scope() -> UnsubscribeScope {
+    UnsubscribeScope {
+        patron: 42,
+        destination_id: uuid::Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef),
+        notification_type: "echo:book_new".into(),
+    }
+}
+
+/// A key derived from fixed master-key bytes.
+fn key(byte: u8) -> UnsubscribeKey {
+    UnsubscribeKey::from_master(&MasterKey::from_bytes([byte; 32]))
+}
+
+#[test]
+fn a_minted_token_opens_to_its_scope_and_issue_time() {
+    let token = mint(&key(1), &scope(), 1_700_000_000).expect("token");
+    assert!(token.len() <= MAX_TOKEN_CHARS);
+    assert!(token
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+    let opened = open(&key(1), &token).expect("opens");
+    assert_eq!(opened.scope, scope());
+    assert_eq!(opened.issued_at, 1_700_000_000);
+}
+
+#[test]
+fn another_key_or_a_changed_byte_never_opens() {
+    let token = mint(&key(1), &scope(), 7).expect("token");
+    assert_eq!(open(&key(2), &token), None);
+    let mut bytes = ENGINE.decode(&token).unwrap();
+    for i in 0..bytes.len() {
+        bytes[i] ^= 1;
+        assert_eq!(open(&key(1), &ENGINE.encode(&bytes)), None, "byte {i}");
+        bytes[i] ^= 1;
+    }
+    // A shortened tag, padding and an empty token are refused too.
+    assert_eq!(open(&key(1), &token[..token.len() - 2]), None);
+    assert_eq!(open(&key(1), &format!("{token}=")), None);
+    assert_eq!(open(&key(1), ""), None);
+    assert_eq!(open(&key(1), &"A".repeat(MAX_TOKEN_CHARS + 4)), None);
+}
+
+#[test]
+fn only_tokenable_scopes_get_a_token() {
+    let mut bad = scope();
+    bad.patron = 0;
+    assert_eq!(mint(&key(1), &bad, 1), None);
+    let mut bad = scope();
+    bad.notification_type = "Not A Type".into();
+    assert_eq!(mint(&key(1), &bad, 1), None);
+    let mut long = scope();
+    long.notification_type = format!("{}:{}", "p".repeat(32), "t".repeat(64));
+    assert_eq!(long.notification_type.len(), MAX_TYPE_BYTES);
+    let token = mint(&key(1), &long, 1).expect("longest type");
+    assert!(token.len() <= MAX_TOKEN_CHARS);
+    assert_eq!(open(&key(1), &token).map(|o| o.scope), Some(long));
+}
+
+#[test]
+fn a_correctly_signed_token_of_another_version_is_refused() {
+    let k = key(1);
+    let mut body = vec![TOKEN_VERSION + 1];
+    body.extend_from_slice(&1u64.to_be_bytes());
+    body.extend_from_slice(&42i64.to_be_bytes());
+    body.extend_from_slice(scope().destination_id.as_bytes());
+    body.extend_from_slice(b"book_new");
+    let mut mac = k.mac();
+    mac.update(&body);
+    body.extend_from_slice(&mac.finalize().into_bytes()[..MAC_BYTES]);
+    assert_eq!(open(&k, &ENGINE.encode(&body)), None);
+}
+
+#[test]
+fn the_key_prints_nothing_secret() {
+    assert_eq!(format!("{:?}", key(1)), "UnsubscribeKey(..)");
+}
+
+#[test]
+fn only_the_one_click_pair_is_a_one_click_body() {
+    let form = Some("application/x-www-form-urlencoded");
+    assert!(is_one_click_body(form, b"List-Unsubscribe=One-Click"));
+    assert!(is_one_click_body(None, b"a=b&List-Unsubscribe=One-Click"));
+    assert!(is_one_click_body(
+        Some("Application/X-WWW-Form-Urlencoded; charset=utf-8"),
+        b"List-Unsubscribe=One-Click"
+    ));
+    assert!(!is_one_click_body(form, b""));
+    assert!(!is_one_click_body(form, b"List-Unsubscribe=One-Click2"));
+    assert!(!is_one_click_body(form, b"list-unsubscribe=one-click"));
+    assert!(!is_one_click_body(
+        Some("application/json"),
+        b"List-Unsubscribe=One-Click"
+    ));
+    let mut long = b"List-Unsubscribe=One-Click&".to_vec();
+    long.resize(MAX_BODY_BYTES + 1, b'x');
+    assert!(!is_one_click_body(form, &long));
+
+    let multipart = Some("multipart/form-data; boundary=x");
+    let part = b"--x\r\nContent-Disposition: form-data; name=\"List-Unsubscribe\"\r\n\r\nOne-Click\r\n--x--\r\n";
+    assert!(is_one_click_body(multipart, part));
+    let wrong =
+        b"--x\r\nContent-Disposition: form-data; name=\"List-Unsubscribe\"\r\n\r\nNo\r\n--x--\r\n";
+    assert!(!is_one_click_body(multipart, wrong));
+    assert!(!is_one_click_body(multipart, b"name=\"List-Unsubscribe\""));
+}

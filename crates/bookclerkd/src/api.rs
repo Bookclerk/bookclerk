@@ -1842,6 +1842,11 @@ fn public_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(auth::password_login, auth::set_password))
         // The link's token is the proof; no sign-in is needed.
         .routes(routes!(crate::account_mail::post_verify_email))
+        // One-click unsubscribe: the token is the proof (RFC 8058).
+        .routes(routes!(
+            crate::unsubscribe::get_unsubscribe,
+            crate::unsubscribe::post_unsubscribe
+        ))
         .routes(routes!(auth::list_users, auth::create_user))
         .routes(routes!(auth::patch_user, auth::delete_user))
         .routes(routes!(
