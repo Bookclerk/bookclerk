@@ -353,6 +353,16 @@ test("a series listing pages the series page by its path", async () => {
     }),
     gone,
   );
+  // A store failure is an error, so the host keeps the series due.
+  fake.restore();
+  fake = installFake(() => new Response("down", { status: 503 }));
+  await assert.rejects(
+    catalog.listSeries({
+      ...base,
+      storeSeriesId: "our-productions/series/m-r/mistborn.html",
+      page: 1,
+    }),
+  );
   // Only a series page under the store's origin is fetched.
   assert.deepEqual(
     await catalog.listSeries({ ...base, storeSeriesId: "../../admin", page: 1 }),

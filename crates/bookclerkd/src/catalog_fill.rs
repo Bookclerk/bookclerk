@@ -382,29 +382,50 @@ pub(crate) async fn run_catalog_fill(
 pub(crate) fn spawn_fill_loop(state: Arc<AppState>) {
     bookclerk_config::task::spawn_service("scheduler.catalog_fill", async move {
         let mut last_pass: Option<tokio::time::Instant> = None;
+        // A restart looks back over one check's worth of new holdings.
+        let mut recent_since = Utc::now() - chrono::Duration::hours(6);
         loop {
             tokio::time::sleep(crate::job_worker::jittered_delay(FILL_CHECK)).await;
-            fill_check(&state, &mut last_pass)
+            fill_check(&state, &mut last_pass, &mut recent_since)
                 .instrument(bookclerk_config::task::pass_span("scheduler.catalog_fill"))
                 .await;
         }
     });
 }
 
-/// One check of [`spawn_fill_loop`]: the weekly pass when due, then a fill
-/// for each local store with due ids.
-async fn fill_check(state: &AppState, last_pass: &mut Option<tokio::time::Instant>) {
+/// One check of [`spawn_fill_loop`]: the weekly pass when due, else a pass
+/// over the holdings added since the last check, then a fill for each local
+/// store with due ids.
+///
+/// The pass over new holdings catches a book whose store ids were written
+/// after its `holding_added` event was handled (a scan writes credits and
+/// store ids in batches after the holding).
+async fn fill_check(
+    state: &AppState,
+    last_pass: &mut Option<tokio::time::Instant>,
+    recent_since: &mut chrono::DateTime<Utc>,
+) {
     if state.config.read().await.discovery.catalog_fill_daily_calls == 0 {
         return;
     }
     let library = state.library_snapshot().await;
+    let started = Utc::now();
     if last_pass.is_none_or(|at| at.elapsed() >= FULL_PASS) {
         match full_pass(&library).await {
             Ok(works) => {
                 info!(works, "catalog fill pass wanted held and wished books");
                 *last_pass = Some(tokio::time::Instant::now());
+                *recent_since = started;
             }
             Err(err) => warn!(error = %err, "catalog fill pass failed"),
+        }
+    } else {
+        match recent_pass(&library, *recent_since).await {
+            Ok(works) => {
+                debug!(works, "catalog fill wanted newly held books");
+                *recent_since = started;
+            }
+            Err(err) => warn!(error = %err, "catalog fill pass over new holdings failed"),
         }
     }
     if let Err(err) = queue_due(state, &library).await {
@@ -441,6 +462,37 @@ async fn full_pass(library: &LibraryStore) -> anyhow::Result<usize> {
         library
             .want_store_entities_for_works(chunk, Utc::now())
             .await?;
+    }
+    Ok(total)
+}
+
+/// Wants the series and people of the books held since `since`.
+///
+/// # Returns
+///
+/// How many works were looked at.
+///
+/// # Errors
+///
+/// Returns the library error.
+async fn recent_pass(
+    library: &LibraryStore,
+    since: chrono::DateTime<Utc>,
+) -> anyhow::Result<usize> {
+    let mut total = 0usize;
+    let mut after: Option<(String, String)> = None;
+    loop {
+        let (works, next) = library
+            .works_held_since(since, after.as_ref(), PASS_PAGE)
+            .await?;
+        total += works.len();
+        library
+            .want_store_entities_for_works(&works, Utc::now())
+            .await?;
+        match next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
     }
     Ok(total)
 }

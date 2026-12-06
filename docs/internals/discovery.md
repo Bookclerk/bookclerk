@@ -1952,7 +1952,9 @@ holds or wishes for, through each store that can list them (see
    [Series and contributor identity](../adr/entity-identity.md)). Discover's
    event consumer does this when a holding is added (`holding_added`) or a
    wish opens (`wishlist_changed`), and the scheduler does it for every
-   held and wished book once a week. A row that exists stays as it is.
+   held and wished book once a week, and every six hours for the books
+   held since its last check (a scan writes store ids after the holding,
+   so its event can arrive before them). A row that exists stays as it is.
 2. **One lane per store.** Each store has one `catalog_fill` job at a
    time, whichever instance runs it: its dedup key is the store's plugin
    key, so the store's daily call count has one writer, and it is pinned

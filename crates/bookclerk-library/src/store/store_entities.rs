@@ -337,6 +337,63 @@ impl LibraryStore {
         Ok((works, next))
     }
 
+    /// The works of holdings added at or after `since`, a page at a time in
+    /// `(created_at, id)` order, for the fill loop's pass over new holdings.
+    ///
+    /// # Arguments
+    ///
+    /// * `since` - The earliest `created_at` read.
+    /// * `after` - The last `(created_at, id)` of the previous page, if any.
+    /// * `limit` - Most holdings read.
+    ///
+    /// # Returns
+    ///
+    /// The works of the page's holdings, and the key to read after (`None`
+    /// once the holdings are read).
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn works_held_since(
+        &self,
+        since: DateTime<Utc>,
+        after: Option<&(String, String)>,
+        limit: u64,
+    ) -> Result<(Vec<String>, Option<(String, String)>)> {
+        let mut select =
+            holdings::Entity::find().filter(holdings::Column::CreatedAt.gte(since.to_rfc3339()));
+        if let Some((created, id)) = after {
+            select = select.filter(
+                Condition::any()
+                    .add(holdings::Column::CreatedAt.gt(created.as_str()))
+                    .add(
+                        Condition::all()
+                            .add(holdings::Column::CreatedAt.eq(created.as_str()))
+                            .add(holdings::Column::Id.gt(id.as_str())),
+                    ),
+            );
+        }
+        let rows = read_keyset_limit(
+            self,
+            select,
+            &[holdings::Column::CreatedAt, holdings::Column::Id],
+            KeyOrder::Ascending,
+            limit,
+        )
+        .await?;
+        let next = (u64::try_from(rows.len()).unwrap_or(u64::MAX) >= limit)
+            .then(|| rows.last().map(|h| (h.created_at.clone(), h.id.clone())))
+            .flatten();
+        let listing_ids: Vec<String> = rows
+            .into_iter()
+            .map(|h| h.listing_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let works = self.works_of_listings(&listing_ids).await?;
+        Ok((works, next))
+    }
+
     /// The works of `listing_ids`, through their editions and expressions.
     ///
     /// # Errors

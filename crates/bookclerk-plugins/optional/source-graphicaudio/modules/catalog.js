@@ -626,6 +626,36 @@ export class Catalog {
         return body;
     }
     /**
+     * {@link Catalog.page}, with only a page the store says is gone (404 or
+     * 410) read as no page.
+     *
+     * A listing the host records as done must not be one the store failed
+     * to answer, so an outage or a network failure is thrown and the host
+     * keeps the series due.
+     *
+     * @param url - The page.
+     * @returns Its HTML, or `undefined` when the store has no such page.
+     * @throws `rate_limited` for a 429; `unavailable` for another failure.
+     */
+    async pageOrGone(url) {
+        let response;
+        try {
+            response = await fetch(url);
+        }
+        catch (err) {
+            throw storeError(`catalog fetch failed (${err instanceof Error ? err.message : "network"})`);
+        }
+        const limited = rateLimited(response);
+        if (limited)
+            throw limited;
+        const body = await response.text();
+        if (response.status === 404 || response.status === 410)
+            return undefined;
+        if (!response.ok)
+            throw storeError(`catalog fetch failed (${response.status})`);
+        return body;
+    }
+    /**
      * {@link Catalog.page}, with failures other than the store's "slow down"
      * read as no page.
      *
@@ -788,8 +818,9 @@ export class Catalog {
      *
      * @param params - The series and page the host asked for.
      * @returns The page; `found` is false for a path that names no series
-     *   page or a page that is missing.
-     * @throws `rate_limited` when the store asks to slow down.
+     *   page or a page the store says is gone.
+     * @throws `rate_limited` when the store asks to slow down; `unavailable`
+     *   when it fails, so the series stays due.
      */
     async listSeries(params) {
         const missing = { found: false, profile: {}, hits: [] };
@@ -797,7 +828,7 @@ export class Catalog {
         if (path === undefined)
             return missing;
         const url = `${this.base}/${path}`;
-        const html = await this.pageOrMiss(url);
+        const html = await this.pageOrGone(url);
         if (html === undefined)
             return missing;
         const name = seriesNameFromPage(html);

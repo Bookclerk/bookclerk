@@ -507,3 +507,61 @@ async fn store_ids_reported_later_are_attached() {
         assert!(!store.store_ids_unreconciled(&listing, &work).await.unwrap());
     }
 }
+
+/// Holdings added since a time are read a page at a time with their works,
+/// and older holdings are left out, under every database profile.
+#[tokio::test]
+async fn works_held_since_reads_only_new_holdings() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let before = Utc::now() - Duration::seconds(5);
+        // A holding is only written for an account the library has.
+        store
+            .upsert_account("audible", "acct-1", "us", None, true, "store")
+            .await
+            .unwrap();
+        let mut works = Vec::new();
+        for n in 1..=3 {
+            let listing = resolve::Listing {
+                key: resolve::ListingKey {
+                    product_id: format!("B00000000{n}"),
+                    ..book().key
+                },
+                title: format!("Book {n}"),
+                ..book()
+            };
+            store
+                .record_listing(
+                    &listing,
+                    &resolve::HoldingDraft {
+                        holder: resolve::Holder::Account("acct-1".into()),
+                        entitlement: resolve::Entitlement::Purchase,
+                        purchased_at: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let mut after = None;
+        loop {
+            let (page, next) = store
+                .works_held_since(before, after.as_ref(), 1)
+                .await
+                .unwrap();
+            works.extend(page);
+            match next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        works.sort();
+        works.dedup();
+        assert_eq!(works.len(), 3, "{profile:?}");
+        let later = Utc::now() + Duration::seconds(5);
+        assert_eq!(
+            store.works_held_since(later, None, 10).await.unwrap(),
+            (vec![], None),
+            "{profile:?}"
+        );
+    }
+}
