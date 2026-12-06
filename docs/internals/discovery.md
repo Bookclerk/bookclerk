@@ -280,12 +280,12 @@ operator, a household user, or a portal identity) has a **subject key**
    the library's and the catalog's included), the active taste is still
    `profile_revision`, activated at those revisions and less than a day
    old, the policy and the options digest alike, no candidate fetch
-   finished since and no candidate row was written after the last one
-   that finished (a fetch that stops partway writes rows without
-   marking itself finished), the pool shows the cards as `shown` says
+   finished since, the pool shows the cards as `shown` says
    (a cover changed, or a price aged out of the pool, moves it), the
    candidate rows digest as `candidates` says (a row written, changed or
-   deleted, or any edition's offer aging out, moves it), and
+   deleted, or any edition's offer aging out, moves it, so rows a fetch
+   wrote before it stopped partway are ranked once and then count as
+   read), and
    none of the feed's cards is a book the library
    holds now (a purchase moves none of those revisions, so the cards are
    checked by ASIN, ISBN and product id as a ranking checks them, and

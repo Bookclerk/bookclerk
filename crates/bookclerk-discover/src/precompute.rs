@@ -2372,16 +2372,10 @@ async fn ranked_from_current_inputs(
         return Ok(false);
     }
     // Every candidate the ranking read, shown or not: an author, a series
-    // or a price that moved on any of them, or a row deleted, can move the
-    // shelves.
+    // or a price that moved on any of them, a row deleted, or rows a fetch
+    // wrote before it stopped partway, can move the shelves.
     let read = crate::stored_feed::candidates_digest(&rows, stored.scope, Utc::now());
     if scored.candidates.as_deref() != Some(read.as_str()) {
-        return Ok(false);
-    }
-    // A fetch that stopped partway wrote rows without marking itself
-    // finished: rows newer than the finished fetch are new input too.
-    let newest_row = library.newest_discover_candidate_row(subject).await?;
-    if newest_row.is_some_and(|row| stored.candidates_fetched_at.is_none_or(|done| row > done)) {
         return Ok(false);
     }
     // A book bought since moves none of these revisions: the feed's own
@@ -6563,6 +6557,16 @@ mod tests {
                 .await
                 .unwrap()
         );
+        // Once a ranking read those rows, they are not new input again
+        // although no fetch finished since.
+        let partial = rank_subject_feed(&library, &registry, &subject, &other)
+            .await
+            .unwrap();
+        assert!(partial.stored && !partial.skipped);
+        let after_partial = rank_subject_feed(&library, &registry, &subject, &other)
+            .await
+            .unwrap();
+        assert!(after_partial.skipped);
 
         // A new fetch is new input.
         fetch_subject_candidates(&library, &registry, &subject, &other)
