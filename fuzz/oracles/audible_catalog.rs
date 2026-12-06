@@ -24,6 +24,10 @@
 //! - a title's ISBN is the row's string `isbn` without hyphens and spaces,
 //!   upper-cased, when that is thirteen digits or nine digits and a digit
 //!   or `X`, and absent otherwise;
+//! - a title's author ASINs are exactly the row's `authors` entries with a
+//!   non-blank string `name` and a string `asin` that, trimmed and
+//!   upper-cased, is ten ASCII letters or digits, in order, each as its
+//!   trimmed name and upper-cased ASIN;
 //! - parsing the same body twice gives the same titles.
 
 use bookclerk_audible_catalog::{parse_catalog_products, CatalogList, CatalogProduct};
@@ -139,6 +143,32 @@ fn expected_isbn(row: &Value) -> Option<String> {
     ok.then_some(compact)
 }
 
+/// The `(name, ASIN)` pairs a row's `authors` must yield, restated: each
+/// object entry with a string `name` that is not blank once trimmed and a
+/// string `asin` that, trimmed and upper-cased, is ten ASCII letters or
+/// digits, in the list's order, keeping the trimmed name.
+fn expected_author_asins(row: &Value) -> Vec<(String, String)> {
+    let Some(people) = row.get("authors").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut pairs = Vec::new();
+    for person in people {
+        let (Some(name), Some(asin)) = (
+            person.get("name").and_then(Value::as_str),
+            person.get("asin").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let name = name.trim();
+        let asin = asin.trim().to_ascii_uppercase();
+        let valid = asin.len() == 10 && asin.bytes().all(|b| b.is_ascii_alphanumeric());
+        if !name.is_empty() && valid {
+            pairs.push((name.to_owned(), asin));
+        }
+    }
+    pairs
+}
+
 /// The ASIN of a row that must become a title, or `None` when it is skipped.
 fn expected_asin(row: &Value) -> Option<&str> {
     if !row.is_object() || is_podcast(row) {
@@ -204,6 +234,11 @@ pub fn check(data: &[u8]) {
             "abridged flag is not the row's format_type"
         );
         assert_eq!(title.isbn, expected_isbn(row), "ISBN is not the row's isbn");
+        assert_eq!(
+            title.author_asins,
+            expected_author_asins(row),
+            "author ASINs are not the row's named, valid authors"
+        );
     }
     // Compared through `Debug`: a rating of NaN (`"NaN"` parses as one) is
     // not equal to itself under `PartialEq`, but prints the same both times.

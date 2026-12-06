@@ -56,6 +56,30 @@ fn audible_catalog_corpus_keeps_every_invariant() {
     assert!(genres > 0, "no corpus input yielded a title with genres");
 }
 
+/// The author ASIN seed keeps only named authors with a valid ASIN, in
+/// order, trimmed and upper-cased.
+#[test]
+#[allow(clippy::expect_used)]
+fn the_author_asin_seed_keeps_named_valid_authors() {
+    let data = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fuzz/corpus/audible_catalog/products_author_asins"),
+    )
+    .expect("seed");
+    let titles = bookclerk_audible_catalog::parse_catalog_products(
+        &data[1..],
+        bookclerk_audible_catalog::CatalogList::Products,
+    )
+    .expect("parse");
+    assert_eq!(
+        titles[0].author_asins,
+        [
+            ("James S. A. Corey".to_owned(), "B0AUTHOR01".to_owned()),
+            ("Daniel Abraham".to_owned(), "B0AUTHOR04".to_owned()),
+        ]
+    );
+}
+
 #[test]
 #[allow(clippy::expect_used)]
 fn merchandising_flags_never_become_genres() {
