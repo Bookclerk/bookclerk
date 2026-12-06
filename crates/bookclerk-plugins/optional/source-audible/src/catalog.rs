@@ -838,7 +838,7 @@ fn page_window(total: usize, page: u32, limit: u32) -> (std::ops::Range<usize>, 
 /// * `series_asin` - Audible's ASIN for the series.
 /// * `region` - Marketplace (`us`, `uk`, ...).
 /// * `page` - 1-based page.
-/// * `limit` - Books per page; 0 is [`ENTITY_PAGE`].
+/// * `limit` - Books per page; 0 is `ENTITY_PAGE`.
 ///
 /// # Errors
 ///
@@ -924,7 +924,7 @@ pub async fn list_series(
 /// * `name` - The author's name, as the host knows it.
 /// * `region` - Marketplace (`us`, `uk`, ...).
 /// * `page` - 1-based page.
-/// * `limit` - Books per page; 0 is [`ENTITY_PAGE`].
+/// * `limit` - Books per page; 0 is `ENTITY_PAGE`.
 ///
 /// # Errors
 ///
