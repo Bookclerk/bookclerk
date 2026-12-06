@@ -856,7 +856,24 @@ pub async fn list_series(
         region
     });
     let origin = catalog_origin(&region);
-    let Some(series) = fetch_series_listing(&http, &origin, series_asin)
+    list_series_from(&http, &origin, &region, series_asin, page, limit).await
+}
+
+/// [`list_series`] against the catalog at `origin`, for marketplace
+/// `region` (already normalized; it names the series page's site).
+///
+/// # Errors
+///
+/// Returns [`SourceError::Api`] when a catalog request fails.
+async fn list_series_from(
+    http: &bookclerk_plugin_sdk::http::Client,
+    origin: &str,
+    region: &str,
+    series_asin: &str,
+    page: u32,
+    limit: u32,
+) -> bookclerk_storefront::Result<bookclerk_storefront::EntityPage> {
+    let Some(series) = fetch_series_listing(http, origin, series_asin)
         .await
         .map_err(|err| SourceError::Api(err.to_string()))?
     else {
@@ -868,7 +885,7 @@ pub async fn list_series(
     for chunk in wanted.chunks(LOOKUP_BATCH) {
         let asins: Vec<&str> = chunk.iter().map(|(asin, _)| asin.as_str()).collect();
         found.extend(
-            fetch_products_by_asins(&http, &origin, &asins)
+            fetch_products_by_asins(http, origin, &asins)
                 .await
                 .map_err(|err| SourceError::Api(err.to_string()))?,
         );
@@ -903,7 +920,7 @@ pub async fn list_series(
             image_url: series.image_url,
             url: Some(format!(
                 "https://www.audible{}/series/{series_asin}",
-                region_tld(&region)
+                region_tld(region)
             )),
         },
         hits,
@@ -1675,6 +1692,98 @@ mod tests {
             .await
             .unwrap();
         assert!(found.is_empty());
+    }
+
+    /// A series page asks for the series, then its window of books by ASIN,
+    /// and places each book in the series at the series' position; an ASIN
+    /// the store does not know is an unknown series.
+    #[tokio::test]
+    async fn a_series_page_lists_its_window_of_books_in_place() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path("/1.0/catalog/products/B0SERIES01"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "product": {
+                    "asin": "B0SERIES01",
+                    "title": "The Expanse",
+                    "publisher_summary": "Space opera.",
+                    "relationships": [
+                        {"asin": "B000000001", "relationship_to_product": "child",
+                         "relationship_type": "series", "sequence": "1", "sort": "1"},
+                        {"asin": "B000000002", "relationship_to_product": "child",
+                         "relationship_type": "series", "sequence": "2", "sort": "2"},
+                        {"asin": "B000000003", "relationship_to_product": "child",
+                         "relationship_type": "series", "sequence": "3", "sort": "3"}
+                    ]
+                }})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(query_param("asins", "B000000001,B000000002"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "products": [
+                    { "asin": "B000000002", "title": "Caliban's War" },
+                    { "asin": "B000000001", "title": "Leviathan Wakes" }
+                ]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path("/1.0/catalog/products/B0UNKNOWN1"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let http = public_http_client().unwrap();
+        let page = list_series_from(&http, &server.uri(), "uk", "b0series01", 1, 2)
+            .await
+            .unwrap();
+        assert!(page.found);
+        assert_eq!(page.profile.name.as_deref(), Some("The Expanse"));
+        assert_eq!(page.profile.description.as_deref(), Some("Space opera."));
+        assert_eq!(
+            page.profile.url.as_deref(),
+            Some("https://www.audible.co.uk/series/B0SERIES01")
+        );
+        assert_eq!(page.total, Some(3));
+        assert_eq!(page.next_page, Some(2));
+        let titles: Vec<&str> = page.hits.iter().map(|h| h.title.as_str()).collect();
+        assert_eq!(titles, ["Leviathan Wakes", "Caliban's War"]);
+        let positions: Vec<(Option<String>, Option<String>)> = page
+            .hits
+            .iter()
+            .map(|h| (h.series(), h.series_index()))
+            .collect();
+        assert_eq!(
+            positions,
+            [
+                (Some("The Expanse".into()), Some("1".into())),
+                (Some("The Expanse".into()), Some("2".into())),
+            ]
+        );
+
+        let unknown = list_series_from(&http, &server.uri(), "us", "B0UNKNOWN1", 1, 2)
+            .await
+            .unwrap();
+        assert!(!unknown.found);
+        assert!(unknown.hits.is_empty());
+    }
+
+    /// An author page needs the author's name and a valid ASIN; without
+    /// either nothing is asked and the author is unknown.
+    #[tokio::test]
+    async fn an_author_page_without_a_name_or_valid_asin_is_unknown() {
+        let nameless = list_author("B0AUTHOR01", None, "us", 1, 10).await.unwrap();
+        assert!(!nameless.found);
+        let blank = list_author("B0AUTHOR01", Some("  "), "us", 1, 10)
+            .await
+            .unwrap();
+        assert!(!blank.found);
+        let invalid = list_author("nope", Some("James S. A. Corey"), "us", 1, 10)
+            .await
+            .unwrap();
+        assert!(!invalid.found);
     }
 
     #[tokio::test]
