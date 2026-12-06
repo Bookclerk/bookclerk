@@ -61,8 +61,8 @@ static LAST_QUERY_ROWS_SEEN: AtomicUsize = AtomicUsize::new(0);
 
 tokio::task_local! {
     static TASK_EXEC_BUDGET: Arc<ExecBudget>;
-    /// Set while a batch that only reads runs on this task.
-    static TASK_READ_SNAPSHOT: ();
+    /// Id of the read-only batch running in this future, if any.
+    static TASK_READ_SNAPSHOT: u64;
 }
 
 /// Request-scoped deadline and query row cap for one atomic attempt.
@@ -466,14 +466,21 @@ where
 /// nor holds one up. The batch still sees one consistent snapshot. An engine
 /// that cannot ignores the hint. The caller must only use it for batches
 /// whose every statement is a `SELECT`; a read connection refuses writes.
+///
+/// Each call gets its own id, which [`current_read_snapshot`] returns inside
+/// `fut`. Engines key the batch's read transaction by that id rather than by
+/// Tokio task: concurrent batches can share one task (an RPC server polling
+/// every call inline, or `join_all`), and must not share a transaction.
 pub async fn with_read_snapshot<Fut: Future>(fut: Fut) -> Fut::Output {
-    TASK_READ_SNAPSHOT.scope((), fut).await
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    TASK_READ_SNAPSHOT.scope(id, fut).await
 }
 
-/// True inside [`with_read_snapshot`] on this task.
+/// Id of the [`with_read_snapshot`] batch this future runs in, if any.
 #[must_use]
-pub fn read_snapshot_requested() -> bool {
-    TASK_READ_SNAPSHOT.try_with(|()| ()).is_ok()
+pub fn current_read_snapshot() -> Option<u64> {
+    TASK_READ_SNAPSHOT.try_with(|id| *id).ok()
 }
 
 /// Request-scoped budget for the current Tokio task, if an atomic attempt armed one.
