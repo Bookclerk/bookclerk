@@ -2592,6 +2592,48 @@ async fn a_delayed_job_keeps_its_run_after_through_the_named_operation() {
     );
 }
 
+/// The idle job worker's wake-up time: the earliest pending job of its
+/// class due after the claim that found nothing started, so a job that
+/// came due during that claim is still answered and one due before it is
+/// not.
+#[tokio::test]
+async fn next_job_due_answers_jobs_due_after_the_claim_started() {
+    let store = kit_store().await;
+    let now = chrono::Utc::now();
+    assert_eq!(
+        store
+            .next_job_due(JobResourceClass::Network, now)
+            .await
+            .unwrap(),
+        None
+    );
+    let soon = now + chrono::Duration::seconds(30);
+    let spec = EnqueueJobSpec {
+        run_after: Some(soon),
+        ..scan_spec(None, 32)
+    };
+    let EnqueueOutcome::Created { .. } = store.enqueue_job(spec).await.unwrap() else {
+        panic!("expected a created job");
+    };
+    let due = store
+        .next_job_due(JobResourceClass::Network, now)
+        .await
+        .unwrap()
+        .expect("the delayed job");
+    assert_eq!(due.timestamp(), soon.timestamp());
+    assert_eq!(
+        store
+            .next_job_due(
+                JobResourceClass::Network,
+                soon + chrono::Duration::seconds(1)
+            )
+            .await
+            .unwrap(),
+        None,
+        "a job due before the claim started is not a wake-up time"
+    );
+}
+
 /// A retry shares the original subject job's slots, even if a store moved
 /// nodes. A repeated request consumes no second slot.
 #[tokio::test]

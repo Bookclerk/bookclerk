@@ -6,12 +6,13 @@ use async_trait::async_trait;
 use bookclerk_plugin_sdk::{manifest_capabilities, manifest_media};
 use bookclerk_plugin_sdk::{
     serve, Bindings, Brand, CatalogCapabilities, CatalogDetailParams, CatalogHit,
-    ContentSource as ContentSourceRole, Entrypoints, ExpandCandidatesParams, FetchTitleParams,
-    HealthOk, Invocation, ListDealsParams, LoginCompleteParams, LoginParams, LoginResult,
-    LoginStartResult, PlainFetch, PluginDescribe, PluginError, PluginWorker, PortalAuthMode,
-    PurchaseHint, PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
-    QualityOffersResult, RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams,
-    ScalarLimits, ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse,
+    ContentSource as ContentSourceRole, EntityListing, Entrypoints, ExpandCandidatesParams,
+    FetchTitleParams, HealthOk, Invocation, ListContributorParams, ListDealsParams,
+    ListSeriesParams, LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, PlainFetch,
+    PluginDescribe, PluginError, PluginWorker, PortalAuthMode, PurchaseHint, PurchaseHintParams,
+    PurchaseHintResult, PurchaseHintsParams, QualityOffersParams, QualityOffersResult,
+    RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams, ScalarLimits,
+    ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse,
     FEATURE_SCALAR_LIMITS, PRODUCT_API_VERSION,
 };
 use bookclerk_plugin_source_audible::catalog;
@@ -56,6 +57,8 @@ impl PluginWorker for AudibleRoot {
                 price_by_asin: true,
                 detail_by_product_id: true,
                 quality_offers: true,
+                series_listing: true,
+                contributor_listing: true,
             },
             ..PluginDescribe::default()
         })
@@ -288,6 +291,38 @@ impl ContentSourceRole for AudibleContentSource {
             .await
             .map(|answers| answers.into_iter().map(PurchaseHintResult::from).collect())
             .map_err(PluginError::from)
+    }
+
+    /// A series ASIN lists its books in series order, a page of product
+    /// lookups at a time.
+    async fn list_series(&self, params: ListSeriesParams) -> Result<EntityListing, PluginError> {
+        catalog::list_series(
+            &params.store_series_id,
+            &params.region,
+            params.page,
+            params.limit,
+        )
+        .await
+        .map(EntityListing::from)
+        .map_err(PluginError::from)
+    }
+
+    /// An author ASIN lists the books a name search finds that credit that
+    /// ASIN; Audible has no author endpoint, and narrators carry no ASIN.
+    async fn list_contributor(
+        &self,
+        params: ListContributorParams,
+    ) -> Result<EntityListing, PluginError> {
+        catalog::list_author(
+            &params.store_contributor_id,
+            params.name.as_deref(),
+            &params.region,
+            params.page,
+            params.limit,
+        )
+        .await
+        .map(EntityListing::from)
+        .map_err(PluginError::from)
     }
 
     /// Audible has no deals feed; answer an empty list rather than

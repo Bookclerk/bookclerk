@@ -451,7 +451,7 @@ in the files directory. Three limits keep it from filling the disk:
   shrinks to half its budget. Until the disk has room again, new images
   are served but not kept.
 
-Each node checks these limits with its heartbeat (every 15 seconds). When
+Each node checks these limits with its heartbeat (every 30 seconds). When
 they changed, a new image took the cache over its budget or found the disk
 low, or an hour has passed since the last sweep, the node queues a
 `cache_sweep` job that only it can run; a sweep already queued counts, and

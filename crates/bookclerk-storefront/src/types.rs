@@ -524,6 +524,70 @@ pub struct ExpandSeed {
     pub region: String,
 }
 
+/// Which store entity an entity listing asks about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EntityKind {
+    /// A series, by the store's series id (`listSeries`).
+    Series,
+    /// A contributor, by the store's id for them (`listContributor`).
+    Contributor,
+}
+
+impl EntityKind {
+    /// Stored spelling (`series`, `contributor`).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Series => "series",
+            Self::Contributor => "contributor",
+        }
+    }
+
+    /// Reads the stored spelling back; `None` for any other text.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "series" => Some(Self::Series),
+            "contributor" => Some(Self::Contributor),
+            _ => None,
+        }
+    }
+}
+
+/// One page of a store's books for a series or contributor.
+#[derive(Debug, Clone)]
+pub struct EntityQuery {
+    /// What is listed.
+    pub kind: EntityKind,
+    /// The store's own id for the series or contributor.
+    pub store_id: String,
+    /// The name the library knows it by; a hint only.
+    pub name: Option<String>,
+    /// For a contributor, the role being filled; a hint only.
+    pub role: Option<crate::records::CreditRole>,
+    /// Marketplace / catalog region (`us`, `uk`, …).
+    pub region: String,
+    /// 1-based page.
+    pub page: u32,
+    /// Books per page; 0 is the store's default.
+    pub limit: u32,
+}
+
+/// A store's answer to an [`EntityQuery`].
+#[derive(Debug, Clone, Default)]
+pub struct EntityPage {
+    /// False when the store does not know the id.
+    pub found: bool,
+    /// The store's text for the series or person.
+    pub profile: bookclerk_plugin_abi::EntityProfile,
+    /// The page's books in the store's order.
+    pub hits: Vec<CatalogHit>,
+    /// The next page to ask for, when there is one.
+    pub next_page: Option<u32>,
+    /// How many books the store lists for the entity, when it says.
+    pub total: Option<u32>,
+}
+
 /// URL + optional live price for one storefront edition.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SourcePurchaseHint {

@@ -36,8 +36,12 @@ const LEASE_REPLAY_BUDGET: Duration = Duration::from_secs(2);
 const LEASE_REPLAY_DELAY: Duration = Duration::from_millis(200);
 /// Lease duration granted to a delivery worker.
 const LEASE_SECS: u64 = 60;
-/// Force a bounded late-join reconcile at least every ~60s catalog TTL.
-const RECONCILE_BACKSTOP_TICKS: u32 = 12;
+/// Force a bounded late-join reconcile at least once per catalog TTL
+/// (60 s), however few passes the dispatcher makes in between.
+const RECONCILE_BACKSTOP: Duration = Duration::from_secs(60);
+/// The shortest wait after a failed dispatch pass, so an overdue reconcile
+/// cannot turn a struggling database into a retry loop.
+const DISPATCH_RETRY_DELAY: Duration = Duration::from_secs(5);
 /// Page size for `wake_pending` replay after pending dispatch.
 const WAKE_PENDING_PAGE: u64 = 32;
 
@@ -147,23 +151,28 @@ pub fn start_event_runtime(state: Arc<AppState>) {
     });
 }
 
-/// Tick the outbox dispatcher on notify and a 5s idle interval.
+/// Runs the outbox dispatcher whenever an event is published (an
+/// in-process notify or a `domain_events` commit signal), and otherwise on
+/// the worker backstop ([`crate::idle_wait`]).
 fn spawn_dispatcher(state: Arc<AppState>, deliveries: Arc<tokio::sync::Notify>) {
     bookclerk_config::task::spawn_service("event_worker.dispatcher", async move {
-        let mut idle = tokio::time::interval(Duration::from_secs(5));
-        idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut idle = crate::idle_wait::IdleWait::new(
+            bookclerk_library::commit_signal::CommitTopic::Events,
+            crate::idle_wait::WORKER_BACKSTOP,
+        );
         let mut last_catalog_fp = String::new();
         let mut last_reconcile_empty = false;
-        let mut ticks_since_reconcile = 0u32;
+        let mut last_reconcile = Instant::now();
         loop {
             let library = state.library_snapshot().await;
             let retention_days = state.config.read().await.events.retention_days;
+            let mut failed = false;
             let more = match dispatch_pending(
                 &library,
                 retention_days,
                 &last_catalog_fp,
                 last_reconcile_empty,
-                ticks_since_reconcile,
+                last_reconcile.elapsed(),
             )
             .instrument(bookclerk_config::task::pass_span("event_worker.dispatch"))
             .await
@@ -174,28 +183,48 @@ fn spawn_dispatcher(state: Arc<AppState>, deliveries: Arc<tokio::sync::Notify>) 
                     }
                     last_catalog_fp = fp;
                     last_reconcile_empty = empty;
-                    ticks_since_reconcile = if reconciled {
-                        0
-                    } else {
-                        ticks_since_reconcile.saturating_add(1)
-                    };
+                    if reconciled {
+                        last_reconcile = Instant::now();
+                    }
                     more
                 }
                 Err(err) => {
                     warn!(error = %err, "event dispatch failed");
                     last_reconcile_empty = false;
+                    failed = true;
                     false
                 }
             };
             if more {
                 continue;
             }
-            tokio::select! {
-                () = state.job_notify.notified() => {}
-                _ = idle.tick() => {}
-            }
+            let wait = dispatcher_wait(last_reconcile.elapsed(), failed);
+            let due = chrono::Duration::from_std(wait)
+                .map_or_else(|_| chrono::Utc::now(), |left| chrono::Utc::now() + left);
+            idle.wait(Some(due), state.job_notify.notified()).await;
         }
     });
+}
+
+/// How long the dispatcher may sleep before its next pass when nothing
+/// wakes it sooner.
+///
+/// The next late-join reconcile is due a backstop after the last one,
+/// however many unrelated wakes come in between. After a failed pass the
+/// wait is at least [`DISPATCH_RETRY_DELAY`]: a reconcile that is overdue
+/// because passes keep failing would otherwise be due at once, every time.
+///
+/// # Arguments
+///
+/// * `since_reconcile` - Time since the last successful reconcile.
+/// * `failed` - Whether the pass that just ran failed.
+fn dispatcher_wait(since_reconcile: Duration, failed: bool) -> Duration {
+    let reconcile = RECONCILE_BACKSTOP.saturating_sub(since_reconcile);
+    if failed {
+        reconcile.max(DISPATCH_RETRY_DELAY)
+    } else {
+        reconcile
+    }
 }
 
 /// The host's own consumers this node claims deliveries for, beside the
@@ -220,8 +249,10 @@ fn host_consumer_ids(files_dir: &std::path::Path, node_id: &str) -> Vec<String> 
 fn spawn_delivery_worker(state: Arc<AppState>, deliveries: Arc<tokio::sync::Notify>) {
     bookclerk_config::task::spawn_service("event_worker.delivery", async move {
         let owner = format!("event-{}", Uuid::new_v4());
-        let mut idle = tokio::time::interval(Duration::from_secs(5));
-        idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut idle = crate::idle_wait::IdleWait::new(
+            bookclerk_library::commit_signal::CommitTopic::Deliveries,
+            crate::idle_wait::WORKER_BACKSTOP,
+        );
         let mut ranks = RankCache::default();
         loop {
             let library = state.library_snapshot().await;
@@ -237,6 +268,7 @@ fn spawn_delivery_worker(state: Arc<AppState>, deliveries: Arc<tokio::sync::Noti
                 &claim_ids,
                 ranks.get(&library, &files_dir, &claim_ids).await,
             );
+            let claim_started = chrono::Utc::now();
             match claim_delivery(&library, &owner, &groups, max_in_flight, &node_id).await {
                 Ok(Some(delivery)) => {
                     let span = bookclerk_config::root_span!(
@@ -251,10 +283,12 @@ fn spawn_delivery_worker(state: Arc<AppState>, deliveries: Arc<tokio::sync::Noti
                         .await;
                 }
                 Ok(None) => {
-                    tokio::select! {
-                        () = deliveries.notified() => {}
-                        _ = idle.tick() => {}
-                    }
+                    // Nothing claimable: sleep until the dispatcher wrote
+                    // deliveries (notify), any delivery write commits
+                    // (signal), a retry or resume comes due, or the
+                    // backstop, which also reclaims expired leases.
+                    let due = next_delivery_due(&library, &groups, claim_started).await;
+                    idle.wait(due, deliveries.notified()).await;
                 }
                 Err(err) => {
                     warn!(error = %err, "lease_next_event_delivery failed");
@@ -812,7 +846,7 @@ pub(crate) async fn dispatch_pending(
     retention_days: u64,
     last_catalog_fp: &str,
     last_reconcile_empty: bool,
-    ticks_since_reconcile: u32,
+    since_reconcile: Duration,
 ) -> Result<(String, bool, bool, bool, bool), bookclerk_library::LibraryError> {
     let catalog = library.list_live_event_subscribers().await?;
     let fingerprint = catalog_fingerprint(&catalog);
@@ -853,7 +887,7 @@ pub(crate) async fn dispatch_pending(
         &fingerprint,
         last_catalog_fp,
         last_reconcile_empty,
-        ticks_since_reconcile,
+        since_reconcile,
     );
     let n = if skip_reconcile {
         0
@@ -882,11 +916,9 @@ fn should_skip_catalog_reconcile(
     fingerprint: &str,
     last_catalog_fp: &str,
     last_reconcile_empty: bool,
-    ticks_since_reconcile: u32,
+    since_reconcile: Duration,
 ) -> bool {
-    fingerprint == last_catalog_fp
-        && last_reconcile_empty
-        && ticks_since_reconcile < RECONCILE_BACKSTOP_TICKS
+    fingerprint == last_catalog_fp && last_reconcile_empty && since_reconcile < RECONCILE_BACKSTOP
 }
 
 /// Stable fingerprint of live plugin ids, enablement, and subscription JSON.
@@ -1069,6 +1101,40 @@ async fn claim_delivery(
         }
     }
     Ok(None)
+}
+
+/// When the delivery worker should next try a claim: the earliest time a
+/// pending delivery becomes claimable here, for each claim group its
+/// `run_after` plus the group's routing deferral (a node that is not the
+/// best placed for a plugin claims its deliveries only once they waited
+/// that long). Only deliveries the empty claim started at `claim_started`
+/// could not yet take count, so one it passed over cannot spin the loop.
+///
+/// # Returns
+///
+/// `None` when no group has a delivery coming due, or a read failed (the
+/// backstop then wakes the worker).
+async fn next_delivery_due(
+    library: &LibraryStore,
+    groups: &[(Duration, Vec<String>)],
+    claim_started: chrono::DateTime<chrono::Utc>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    let mut next: Option<chrono::DateTime<chrono::Utc>> = None;
+    for (defer, plugin_ids) in groups {
+        let defer = chrono::Duration::from_std(*defer).unwrap_or(chrono::Duration::zero());
+        match library
+            .next_event_delivery_due(plugin_ids, claim_started - defer)
+            .await
+        {
+            Ok(Some(due)) => {
+                let claimable = due + defer;
+                next = Some(next.map_or(claimable, |next| next.min(claimable)));
+            }
+            Ok(None) => {}
+            Err(err) => warn!(error = %err, "next delivery due time unreadable"),
+        }
+    }
+    next
 }
 
 /// One claim over `plugin_ids` for deliveries due by `due_by`.
@@ -2016,12 +2082,29 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_pass_backs_off_even_when_the_reconcile_is_overdue() {
+        let overdue = RECONCILE_BACKSTOP + Duration::from_secs(30);
+        assert_eq!(dispatcher_wait(overdue, false), Duration::ZERO);
+        assert_eq!(dispatcher_wait(overdue, true), DISPATCH_RETRY_DELAY);
+        let fresh = Duration::from_secs(1);
+        assert_eq!(dispatcher_wait(fresh, true), RECONCILE_BACKSTOP - fresh);
+        assert_eq!(dispatcher_wait(fresh, false), RECONCILE_BACKSTOP - fresh);
+    }
+
+    #[test]
     fn skip_reconcile_invalidates_after_error_and_backstop() {
-        assert!(should_skip_catalog_reconcile("fp", "fp", true, 0));
-        assert!(!should_skip_catalog_reconcile("fp", "fp", false, 0));
-        assert!(!should_skip_catalog_reconcile("fp", "other", true, 0));
-        assert!(should_skip_catalog_reconcile("fp", "fp", true, 11));
-        assert!(!should_skip_catalog_reconcile("fp", "fp", true, 12));
+        let fresh = Duration::ZERO;
+        assert!(should_skip_catalog_reconcile("fp", "fp", true, fresh));
+        assert!(!should_skip_catalog_reconcile("fp", "fp", false, fresh));
+        assert!(!should_skip_catalog_reconcile("fp", "other", true, fresh));
+        let almost = RECONCILE_BACKSTOP - Duration::from_millis(1);
+        assert!(should_skip_catalog_reconcile("fp", "fp", true, almost));
+        assert!(!should_skip_catalog_reconcile(
+            "fp",
+            "fp",
+            true,
+            RECONCILE_BACKSTOP
+        ));
     }
 
     fn publish_spec(dedup: &str) -> PublishDomainEventSpec {
@@ -2100,7 +2183,9 @@ mod tests {
             .await
             .unwrap();
         let before = store.list_live_event_subscriber_nodes(60).await.unwrap();
-        let (_, _, _, more, ready) = dispatch_pending(&store, 7, "", false, 0).await.unwrap();
+        let (_, _, _, more, ready) = dispatch_pending(&store, 7, "", false, Duration::ZERO)
+            .await
+            .unwrap();
         assert!(!more && !ready);
         let after = store.list_live_event_subscriber_nodes(60).await.unwrap();
         assert_eq!(before[0].heartbeat_at, after[0].heartbeat_at);
@@ -2162,7 +2247,9 @@ mod tests {
                 .unwrap();
         }
 
-        let (_, _, _, more, ready) = dispatch_pending(&store, 7, "", false, 0).await.unwrap();
+        let (_, _, _, more, ready) = dispatch_pending(&store, 7, "", false, Duration::ZERO)
+            .await
+            .unwrap();
         assert!(ready, "created deliveries must wake claimers");
         assert!(more, "undispatched backlog should request another tick");
         assert!(store.next_undispatched_event().await.unwrap().is_some());
@@ -2209,7 +2296,9 @@ mod tests {
         let store = store.with_atomic_txn(std::sync::Arc::new(InProcessSqliteAtomic::on(db)));
         bookclerk_library::set_dispatch_chunk_for_test(Some(1));
         bookclerk_library::inject_dispatch_page_failures(1);
-        let err = dispatch_pending(&store, 7, "", false, 0).await.unwrap_err();
+        let err = dispatch_pending(&store, 7, "", false, Duration::ZERO)
+            .await
+            .unwrap_err();
         assert!(
             err.to_string().contains("injected dispatch page failure"),
             "{err}"
@@ -2230,7 +2319,9 @@ mod tests {
             "exactly one of two subscribers must be inserted before the fault"
         );
         bookclerk_library::inject_dispatch_page_failures(0);
-        dispatch_pending(&store, 7, "", false, 0).await.unwrap();
+        dispatch_pending(&store, 7, "", false, Duration::ZERO)
+            .await
+            .unwrap();
         bookclerk_library::set_dispatch_chunk_for_test(None);
         let event = store.get_domain_event(&id).await.unwrap().unwrap();
         assert_eq!(event.dispatch_state, "dispatched");
@@ -3011,7 +3102,9 @@ message_retention_period = 120
         let PublishDomainEventOutcome::Created { id } = created else {
             panic!("{created:?}");
         };
-        dispatch_pending(&store, 7, "", false, 0).await.unwrap();
+        dispatch_pending(&store, 7, "", false, Duration::ZERO)
+            .await
+            .unwrap();
         assert!(store
             .get_event_delivery(&format!("{id}:{left}"))
             .await

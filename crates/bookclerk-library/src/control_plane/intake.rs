@@ -89,6 +89,27 @@ pub async fn intake_settings(
         .and_then(|document| document.body.intake))
 }
 
+/// [`intake_settings`] through the revision-keyed document cache: a pass
+/// that runs every few seconds reads the database again only after a
+/// control-plane commit on this node or once the cache entry is a minute
+/// old (see `load_document_cached`).
+///
+/// # Errors
+///
+/// Returns the read or parse error, as [`intake_settings`] does.
+pub async fn intake_settings_cached(
+    store: &LibraryStore,
+    instance_id: &str,
+) -> Result<Option<IntakeSettings>> {
+    Ok(
+        documents::load_document_cached(store, &intake_key(instance_id))
+            .await?
+            .map(parse_role)
+            .transpose()?
+            .and_then(|document| document.body.intake),
+    )
+}
+
 /// Makes the instance a drop folder with `settings`, changes a drop
 /// folder's settings, or (with `None`) makes it a destination again, under
 /// compare-and-swap.

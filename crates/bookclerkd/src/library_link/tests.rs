@@ -1379,11 +1379,11 @@ mod results_and_uploads {
     use std::path::{Path, PathBuf};
 
     use bookclerk_library::control_plane::{
-        authorize_upload, claim_remote_job, grant_upload, JobClaimLimits, RemoteClaimSettings,
-        UploadDestination, UploadGrant, UploadGrantRequest,
+        authorize_upload, claim_remote_job, grant_copy_offer, JobClaimLimits, RemoteClaimSettings,
+        UploadGrant,
     };
     use bookclerk_library::{JobResourceClass, NewBook};
-    use bookclerk_node_proto::{Body, UploadFile};
+    use bookclerk_node_proto::{Body, CopyRole, OfferedFile};
     use bookclerk_plugin_abi::ScanBook;
     use bookclerk_plugin_host::{HandedPass, HandedScan, RefreshedCredentialSink};
     use bookclerk_source::DownloadOptions;
@@ -1432,14 +1432,14 @@ mod results_and_uploads {
             .expect("the title has an edition")
     }
 
-    /// The owner's one `local` destination, its title scope `folder`.
-    fn local_scope(folder: &str) -> Vec<UploadDestination> {
-        vec![UploadDestination {
-            id: "local".into(),
-            title_folders: vec![folder.into()],
-            title_names: None,
-            config_revision: 0,
-        }]
+    /// Where the owner keeps file `index` of offer `upload_id` aside.
+    fn staged(world: &Linked, upload_id: &str, index: usize) -> PathBuf {
+        crate::node_api::offers::staged_file(world.owner_files.path(), upload_id, index)
+    }
+
+    /// The folder the owner keeps every offer's files aside in.
+    fn staging_root(world: &Linked) -> PathBuf {
+        world.owner_files.path().join("offers")
     }
 
     /// A stand-in for the owner's store guest behind the host transport:
@@ -2793,7 +2793,7 @@ mod results_and_uploads {
                 &world.owner,
                 "no-such-upload",
                 &holding_id,
-                "no-such-job",
+                crate::jobs::TakeFor::Job("no-such-job"),
                 Arc::new(crate::node_api::offers::StagedCopies::empty(
                     world
                         .owner_files
@@ -2927,7 +2927,7 @@ mod results_and_uploads {
             .unwrap()
             .unwrap();
         assert_ne!(title.status, bookclerk_library::AcquireStatus::Acquired);
-        let written: Vec<_> = files_under(owner_out.path())
+        let written: Vec<_> = files_under(&staging_root(&world))
             .into_iter()
             .filter(|path| !path.to_string_lossy().contains(".bookclerk-list-index"))
             .collect();
@@ -3591,422 +3591,6 @@ mod results_and_uploads {
         assert_ne!(row.status, bookclerk_library::AcquireStatus::Acquired);
     }
 
-    /// A filter edited after a title's upload was granted changes its
-    /// target set: its next file and its commit are refused, and what it
-    /// had received is deleted, so the title is never stored against the
-    /// filter now in force.
-    #[tokio::test]
-    async fn an_upload_is_refused_after_a_filter_edit() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        let world = linked().await;
-        let owner_out = tempfile::tempdir().unwrap();
-        crate::node_api::uploads::set_test_destination(world.owner_files.path(), owner_out.path());
-        let book = world
-            .owner
-            .scope(PLUGIN, "test")
-            .upsert_book(&owner_book("riley-acct", "t1"))
-            .await
-            .unwrap();
-        let job_id = enqueue_acquire(&world.owner).await;
-        let fence = claim_acquire(&world, 60).await;
-        let scope = local_scope("Author/Title t1");
-        let files = vec![
-            local_file("Author/Title t1/t1.m4b", b"audio"),
-            local_file("Author/Title t1/cover.jpg", b"jpeg"),
-        ];
-        let (upload_id, token, _) =
-            grant_direct(&world, &job_id, fence, &book.holding_id, &files, &scope).await;
-        let put = put_raw(world.addr, &upload_id, &token, 0, b"audio").await;
-        assert!(put.starts_with("HTTP/1.1 200"), "{put}");
-        exclude_account(&world.owner, "local", "riley-acct").await;
-        let second = put_raw(world.addr, &upload_id, &token, 1, b"jpeg").await;
-        assert!(second.starts_with("HTTP/1.1 422"), "{second}");
-        assert!(second.contains("destinations_changed"), "{second}");
-        assert!(
-            files_under(owner_out.path()).is_empty(),
-            "the refused title's received file is deleted"
-        );
-        let committed = commit_raw(world.addr, &upload_id, &token, "{}").await;
-        assert!(!committed.starts_with("HTTP/1.1 200"), "{committed}");
-    }
-
-    /// A commit is refused once a filter edited after the title's last
-    /// file refuses it, and what it received is deleted.
-    #[tokio::test]
-    async fn a_commit_is_refused_after_a_filter_edit() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        let world = linked().await;
-        let owner_out = tempfile::tempdir().unwrap();
-        crate::node_api::uploads::set_test_destination(world.owner_files.path(), owner_out.path());
-        let book = world
-            .owner
-            .scope(PLUGIN, "test")
-            .upsert_book(&owner_book("riley-acct", "t1"))
-            .await
-            .unwrap();
-        let job_id = enqueue_acquire(&world.owner).await;
-        let fence = claim_acquire(&world, 60).await;
-        let scope = local_scope("Author/Title t1");
-        let files = vec![local_file("Author/Title t1/t1.m4b", b"audio")];
-        let (upload_id, token, _) =
-            grant_direct(&world, &job_id, fence, &book.holding_id, &files, &scope).await;
-        let put = put_raw(world.addr, &upload_id, &token, 0, b"audio").await;
-        assert!(put.starts_with("HTTP/1.1 200"), "{put}");
-        exclude_account(&world.owner, "local", "riley-acct").await;
-        let committed = commit_raw(world.addr, &upload_id, &token, "{}").await;
-        assert!(committed.starts_with("HTTP/1.1 422"), "{committed}");
-        assert!(committed.contains("destinations_changed"), "{committed}");
-        assert!(
-            files_under(owner_out.path()).is_empty(),
-            "the refused title's received file is deleted"
-        );
-        let row = world
-            .owner
-            .acquire_title_of_holding(&book.holding_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_ne!(row.status, bookclerk_library::AcquireStatus::Acquired);
-    }
-
-    /// A key an upload was granted, then written by a local acquire of
-    /// another title before the file arrived, is refused and left as the
-    /// acquire wrote it.
-    #[tokio::test]
-    async fn an_upload_does_not_overwrite_a_key_taken_since_its_grant() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        let world = linked().await;
-        let local_out = tempfile::tempdir().unwrap();
-        crate::node_api::uploads::set_test_destination(world.owner_files.path(), local_out.path());
-        let title = world
-            .owner
-            .scope(PLUGIN, "test")
-            .upsert_book(&owner_book("riley-acct", "t2"))
-            .await
-            .unwrap();
-        let other = world
-            .owner
-            .scope(PLUGIN, "test")
-            .upsert_book(&owner_book("riley-acct", "t3"))
-            .await
-            .unwrap();
-        let job_id = enqueue_acquire(&world.owner).await;
-        let node_id = world.link.remote_node_id.clone();
-        let claim = claim_remote_job(
-            &world.owner,
-            &node_id,
-            JobResourceClass::Network,
-            RemoteClaimSettings {
-                lease_secs: 30,
-                limits: JobClaimLimits {
-                    class: 8,
-                    plugin_instance: 8,
-                },
-                node_bound: None,
-            },
-            None,
-        )
-        .await
-        .unwrap()
-        .expect("the member's host may claim the acquire");
-        assert_eq!(claim.job.id, job_id);
-        let owner_node = bookclerk_library::control_plane::load_or_create_node_identity(
-            world.owner_files.path(),
-        )
-        .unwrap()
-        .node_id;
-        const KEY: &str = "Author/Title t2/Title t2.m4b";
-        let file = UploadFile {
-            copies: vec![bookclerk_node_proto::FileCopy {
-                destination: "local".into(),
-                key: KEY.into(),
-            }],
-            size: 3,
-            sha256: sha2::Sha256::digest(b"abc")
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect(),
-            content_type: None,
-            probe: None,
-        };
-        let UploadGrant::Granted {
-            upload_id, token, ..
-        } = grant_upload(
-            &world.owner,
-            &node_id,
-            &job_id,
-            claim.job.lease_generation,
-            &owner_node,
-            &UploadGrantRequest {
-                holding_id: &holding_of(&world.owner, &title.holding_id).await,
-                primary_key: KEY,
-                pdf_key: None,
-                files: std::slice::from_ref(&file),
-                destinations: &[UploadDestination {
-                    id: "local".into(),
-                    title_folders: vec!["Author/Title t2".into()],
-                    title_names: None,
-                    config_revision: 0,
-                }],
-            },
-        )
-        .await
-        .unwrap()
-        else {
-            panic!("granted");
-        };
-        // The grant's claim is given back and a local acquire of another
-        // title records the key, then writes it (an acquire never takes a
-        // key a live edition holds).
-        take_granted_key(&world.owner, KEY, &upload_id, &other.holding_id).await;
-        let mut tcp = tokio::net::TcpStream::connect(world.addr).await.unwrap();
-        let head = format!(
-            "PUT /api/node/v1/uploads/{upload_id}/files/0 HTTP/1.1\r\n\
-             Host: localhost:{}\r\nAuthorization: Bookclerk-Upload {}\r\n\
-             Content-Length: 3\r\nConnection: close\r\n\r\nabc",
-            world.addr.port(),
-            token.as_str(),
-        );
-        tcp.write_all(head.as_bytes()).await.unwrap();
-        let mut answer = Vec::new();
-        tokio::time::timeout(Duration::from_secs(20), tcp.read_to_end(&mut answer))
-            .await
-            .unwrap()
-            .unwrap();
-        let answer = String::from_utf8_lossy(&answer);
-        assert!(answer.starts_with("HTTP/1.1 422"), "{answer}");
-        assert!(answer.contains("key_taken"), "{answer}");
-        assert!(
-            !local_out.path().join(KEY).exists(),
-            "the upload wrote nothing over the other title's key"
-        );
-    }
-
-    /// An upload granted for one destination set is refused, and writes
-    /// nothing, once the receiving node's set changed: the host named the
-    /// files for the destinations it was planned with.
-    #[tokio::test]
-    async fn an_upload_is_refused_after_the_destinations_change() {
-        use crate::node_api::uploads::{set_test_destinations, TestDestination};
-        use bookclerk_config::{DestinationId, DestinationNaming};
-
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        let world = linked().await;
-        let local_out = tempfile::tempdir().unwrap();
-        let s3_out = tempfile::tempdir().unwrap();
-        set_test_destinations(
-            world.owner_files.path(),
-            vec![
-                TestDestination {
-                    id: DestinationId::new("local").unwrap(),
-                    root: local_out.path().to_path_buf(),
-                    naming: DestinationNaming::default(),
-                },
-                TestDestination {
-                    id: DestinationId::new("s3").unwrap(),
-                    root: s3_out.path().to_path_buf(),
-                    naming: DestinationNaming::default(),
-                },
-            ],
-        );
-        let second = world
-            .owner
-            .scope(PLUGIN, "test")
-            .upsert_book(&owner_book("riley-acct", "t2"))
-            .await
-            .unwrap();
-        let job_id = enqueue_acquire(&world.owner).await;
-        let node_id = world.link.remote_node_id.clone();
-        let claim = claim_remote_job(
-            &world.owner,
-            &node_id,
-            JobResourceClass::Network,
-            RemoteClaimSettings {
-                lease_secs: 30,
-                limits: JobClaimLimits {
-                    class: 8,
-                    plugin_instance: 8,
-                },
-                node_bound: None,
-            },
-            None,
-        )
-        .await
-        .unwrap()
-        .expect("the member's host may claim the acquire");
-        assert_eq!(claim.job.id, job_id);
-        let owner_node = bookclerk_library::control_plane::load_or_create_node_identity(
-            world.owner_files.path(),
-        )
-        .unwrap()
-        .node_id;
-        let file = UploadFile {
-            copies: vec![
-                bookclerk_node_proto::FileCopy {
-                    destination: "local".into(),
-                    key: "Author/Title t2/Title t2.m4b".into(),
-                },
-                bookclerk_node_proto::FileCopy {
-                    destination: "s3".into(),
-                    key: "library/t2/t2.m4b".into(),
-                },
-            ],
-            size: 3,
-            sha256: sha2::Sha256::digest(b"abc")
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect(),
-            content_type: None,
-            probe: None,
-        };
-        let UploadGrant::Granted {
-            upload_id, token, ..
-        } = grant_upload(
-            &world.owner,
-            &node_id,
-            &job_id,
-            claim.job.lease_generation,
-            &owner_node,
-            &UploadGrantRequest {
-                holding_id: &holding_of(&world.owner, &second.holding_id).await,
-                primary_key: "Author/Title t2/Title t2.m4b",
-                pdf_key: None,
-                files: std::slice::from_ref(&file),
-                destinations: &[
-                    UploadDestination {
-                        id: "local".into(),
-                        title_folders: vec!["Author/Title t2".into()],
-                        title_names: None,
-                        config_revision: 0,
-                    },
-                    UploadDestination {
-                        id: "s3".into(),
-                        title_folders: vec!["library/t2".into()],
-                        title_names: None,
-                        config_revision: 0,
-                    },
-                ],
-            },
-        )
-        .await
-        .unwrap()
-        else {
-            panic!("granted");
-        };
-        // The node drops its s3 destination before the file arrives.
-        crate::node_api::uploads::set_test_destination(world.owner_files.path(), local_out.path());
-        let mut tcp = tokio::net::TcpStream::connect(world.addr).await.unwrap();
-        let head = format!(
-            "PUT /api/node/v1/uploads/{upload_id}/files/0 HTTP/1.1\r\n\
-             Host: localhost:{}\r\nAuthorization: Bookclerk-Upload {}\r\n\
-             Content-Length: 3\r\nConnection: close\r\n\r\nabc",
-            world.addr.port(),
-            token.as_str(),
-        );
-        tcp.write_all(head.as_bytes()).await.unwrap();
-        let mut answer = Vec::new();
-        tokio::time::timeout(Duration::from_secs(20), tcp.read_to_end(&mut answer))
-            .await
-            .unwrap()
-            .unwrap();
-        let answer = String::from_utf8_lossy(&answer);
-        assert!(answer.starts_with("HTTP/1.1 422"), "{answer}");
-        assert!(answer.contains("destinations_changed"), "{answer}");
-        assert!(
-            !local_out.path().join("Author/Title t2").exists(),
-            "nothing is written to a changed destination set"
-        );
-    }
-
-    /// A title whose files all arrived is still refused at its commit, and
-    /// what it received is deleted, once the receiving node's destination
-    /// set changed after its last file: the new destination never got it.
-    #[tokio::test]
-    async fn a_commit_is_refused_after_the_destinations_change() {
-        use crate::node_api::uploads::{set_test_destinations, TestDestination};
-        use bookclerk_config::{DestinationId, DestinationNaming};
-
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        let world = linked().await;
-        let owner_out = tempfile::tempdir().unwrap();
-        let s3_out = tempfile::tempdir().unwrap();
-        crate::node_api::uploads::set_test_destination(world.owner_files.path(), owner_out.path());
-        let book = world
-            .owner
-            .scope(PLUGIN, "test")
-            .upsert_book(&owner_book("riley-acct", "t1"))
-            .await
-            .unwrap();
-        let job_id = enqueue_acquire(&world.owner).await;
-        let fence = claim_acquire(&world, 60).await;
-        let scope = local_scope("Author/Title t1");
-        let files = vec![local_file("Author/Title t1/t1.m4b", b"audio")];
-        let (upload_id, token, _) =
-            grant_direct(&world, &job_id, fence, &book.holding_id, &files, &scope).await;
-        let put = put_raw(world.addr, &upload_id, &token, 0, b"audio").await;
-        assert!(put.starts_with("HTTP/1.1 200"), "{put}");
-        assert!(owner_out.path().join("Author/Title t1/t1.m4b").is_file());
-        // The node deploys an s3 destination before the commit.
-        set_test_destinations(
-            world.owner_files.path(),
-            vec![
-                TestDestination {
-                    id: DestinationId::new("local").unwrap(),
-                    root: owner_out.path().to_path_buf(),
-                    naming: DestinationNaming::default(),
-                },
-                TestDestination {
-                    id: DestinationId::new("s3").unwrap(),
-                    root: s3_out.path().to_path_buf(),
-                    naming: DestinationNaming::default(),
-                },
-            ],
-        );
-        let committed = commit_raw(world.addr, &upload_id, &token, "{}").await;
-        assert!(committed.starts_with("HTTP/1.1 422"), "{committed}");
-        assert!(committed.contains("destinations_changed"), "{committed}");
-        let row = world
-            .owner
-            .acquire_title_of_holding(&book.holding_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_ne!(row.status, bookclerk_library::AcquireStatus::Acquired);
-        assert!(
-            !owner_out.path().join("Author/Title t1/t1.m4b").exists(),
-            "the refused title's received file is deleted"
-        );
-    }
-
-    /// A file that arrives once the receiving shared node has no output
-    /// destination deployed is answered `unavailable`, so the branch node
-    /// retries; nothing is written.
-    #[tokio::test]
-    async fn a_file_is_unavailable_while_no_destination_is_deployed() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        let world = linked().await;
-        let owner_out = tempfile::tempdir().unwrap();
-        crate::node_api::uploads::set_test_destination(world.owner_files.path(), owner_out.path());
-        let book = world
-            .owner
-            .scope(PLUGIN, "test")
-            .upsert_book(&owner_book("riley-acct", "t1"))
-            .await
-            .unwrap();
-        let job_id = enqueue_acquire(&world.owner).await;
-        let fence = claim_acquire(&world, 60).await;
-        let scope = local_scope("Author/Title t1");
-        let files = vec![local_file("Author/Title t1/t1.m4b", b"audio")];
-        let (upload_id, token, _) =
-            grant_direct(&world, &job_id, fence, &book.holding_id, &files, &scope).await;
-        // The node undeploys its only destination before the file arrives.
-        crate::node_api::uploads::set_test_destinations(world.owner_files.path(), Vec::new());
-        let put = put_raw(world.addr, &upload_id, &token, 0, b"audio").await;
-        assert!(put.starts_with("HTTP/1.1 503"), "{put}");
-        assert!(put.contains("unavailable"), "{put}");
-        assert!(!owner_out.path().join("Author/Title t1/t1.m4b").exists());
-    }
-
     /// Sends `body` as the part of file 0 of `upload_id` that `range`
     /// names (a `Content-Range` value) over plain HTTP; answers the raw
     /// response.
@@ -4050,10 +3634,9 @@ mod results_and_uploads {
             .unwrap();
         let job_id = enqueue_acquire(&world.owner).await;
         let fence = claim_acquire(&world, 60).await;
-        let scope = local_scope("Author/Title t1");
         let files = vec![local_file("Author/Title t1/t1.m4b", bytes)];
         let (upload_id, token, _) =
-            grant_direct(&world, &job_id, fence, &book.holding_id, &files, &scope).await;
+            grant_direct(&world, &job_id, fence, &book.holding_id, &files).await;
         (world, owner_out, upload_id, token)
     }
 
@@ -4064,8 +3647,8 @@ mod results_and_uploads {
     async fn a_file_sent_in_parts_is_written_once_whole() {
         let _dek = crate::auth::tests::process_dek_lock().await;
         const FILE: &[u8] = b"audio-in-parts!";
-        let (world, owner_out, upload_id, token) = granted_local_file(FILE).await;
-        let stored = owner_out.path().join("Author/Title t1/t1.m4b");
+        let (world, _owner_out, upload_id, token) = granted_local_file(FILE).await;
+        let stored = staged(&world, &upload_id, 0);
         let first = put_part(world.addr, &upload_id, &token, "bytes 0-4/15", &FILE[..5]).await;
         assert!(first.starts_with("HTTP/1.1 200"), "{first}");
         assert!(first.contains("\"partial\""), "{first}");
@@ -4087,8 +3670,10 @@ mod results_and_uploads {
         // A part of a file already received is answered from the record.
         let again = put_part(world.addr, &upload_id, &token, "bytes 0-4/15", &FILE[..5]).await;
         assert!(again.contains("\"received\""), "{again}");
+        // The commit hands the staged file to the library's take.
         let committed = commit_raw(world.addr, &upload_id, &token, "{}").await;
-        assert!(committed.starts_with("HTTP/1.1 200"), "{committed}");
+        assert!(committed.starts_with("HTTP/1.1 202"), "{committed}");
+        assert!(committed.contains("\"taking\""), "{committed}");
     }
 
     /// A part that does not start where the open file stands (a gap, or
@@ -4099,8 +3684,8 @@ mod results_and_uploads {
     async fn a_part_out_of_order_is_told_where_to_resume() {
         let _dek = crate::auth::tests::process_dek_lock().await;
         const FILE: &[u8] = b"audio-in-parts!";
-        let (world, owner_out, upload_id, token) = granted_local_file(FILE).await;
-        let stored = owner_out.path().join("Author/Title t1/t1.m4b");
+        let (world, _owner_out, upload_id, token) = granted_local_file(FILE).await;
+        let stored = staged(&world, &upload_id, 0);
         let status = put_part(world.addr, &upload_id, &token, "bytes */15", b"").await;
         assert!(status.starts_with("HTTP/1.1 200"), "{status}");
         assert!(status.contains("\"offset\":0"), "{status}");
@@ -4142,8 +3727,8 @@ mod results_and_uploads {
     async fn a_broken_part_resumes_from_its_last_byte() {
         let _dek = crate::auth::tests::process_dek_lock().await;
         const FILE: &[u8] = b"audio-in-parts!";
-        let (world, owner_out, upload_id, token) = granted_local_file(FILE).await;
-        let stored = owner_out.path().join("Author/Title t1/t1.m4b");
+        let (world, _owner_out, upload_id, token) = granted_local_file(FILE).await;
+        let stored = staged(&world, &upload_id, 0);
         let first = put_part(world.addr, &upload_id, &token, "bytes 0-4/15", &FILE[..5]).await;
         assert!(first.contains("\"offset\":5"), "{first}");
         // Declares bytes 5-14 but sends only 5-7, then the connection drops.
@@ -4180,7 +3765,7 @@ mod results_and_uploads {
     async fn a_file_sent_in_parts_is_verified_whole() {
         let _dek = crate::auth::tests::process_dek_lock().await;
         const FILE: &[u8] = b"audio-in-parts!";
-        let (world, owner_out, upload_id, token) = granted_local_file(FILE).await;
+        let (world, _owner_out, upload_id, token) = granted_local_file(FILE).await;
         let first = put_part(
             world.addr,
             &upload_id,
@@ -4200,7 +3785,7 @@ mod results_and_uploads {
         .await;
         assert!(last.starts_with("HTTP/1.1 422"), "{last}");
         assert!(last.contains("content_mismatch"), "{last}");
-        assert!(files_under(owner_out.path()).is_empty());
+        assert!(files_under(&staging_root(&world)).is_empty());
     }
 
     /// A range that is not exactly a part of the declared file is refused
@@ -4209,7 +3794,7 @@ mod results_and_uploads {
     async fn an_upload_part_with_a_bad_range_is_refused() {
         let _dek = crate::auth::tests::process_dek_lock().await;
         const FILE: &[u8] = b"audio-in-parts!";
-        let (world, owner_out, upload_id, token) = granted_local_file(FILE).await;
+        let (world, _owner_out, upload_id, token) = granted_local_file(FILE).await;
         for range in [
             "bytes 0-4/16",
             "bytes 0-15/15",
@@ -4223,44 +3808,7 @@ mod results_and_uploads {
         // A part whose body is not the length its range names.
         let short = put_part(world.addr, &upload_id, &token, "bytes 0-4/15", &FILE[..4]).await;
         assert!(short.contains("size_mismatch"), "{short}");
-        assert!(files_under(owner_out.path()).is_empty());
-    }
-
-    /// A commit that arrives once the receiving shared node has no output
-    /// destination deployed is answered `unavailable`, and the title is
-    /// not marked acquired.
-    #[tokio::test]
-    async fn a_commit_is_unavailable_while_no_destination_is_deployed() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        let world = linked().await;
-        let owner_out = tempfile::tempdir().unwrap();
-        crate::node_api::uploads::set_test_destination(world.owner_files.path(), owner_out.path());
-        let book = world
-            .owner
-            .scope(PLUGIN, "test")
-            .upsert_book(&owner_book("riley-acct", "t1"))
-            .await
-            .unwrap();
-        let job_id = enqueue_acquire(&world.owner).await;
-        let fence = claim_acquire(&world, 60).await;
-        let scope = local_scope("Author/Title t1");
-        let files = vec![local_file("Author/Title t1/t1.m4b", b"audio")];
-        let (upload_id, token, _) =
-            grant_direct(&world, &job_id, fence, &book.holding_id, &files, &scope).await;
-        let put = put_raw(world.addr, &upload_id, &token, 0, b"audio").await;
-        assert!(put.starts_with("HTTP/1.1 200"), "{put}");
-        // The node undeploys its only destination before the commit.
-        crate::node_api::uploads::set_test_destinations(world.owner_files.path(), Vec::new());
-        let committed = commit_raw(world.addr, &upload_id, &token, "{}").await;
-        assert!(committed.starts_with("HTTP/1.1 503"), "{committed}");
-        assert!(committed.contains("unavailable"), "{committed}");
-        let row = world
-            .owner
-            .acquire_title_of_holding(&book.holding_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_ne!(row.status, bookclerk_library::AcquireStatus::Acquired);
+        assert!(files_under(&staging_root(&world)).is_empty());
     }
 
     /// A fence lost while a file streams aborts the upload: the owner
@@ -4300,19 +3848,7 @@ mod results_and_uploads {
         .expect("the member's host may claim the acquire");
         assert_eq!(claim.job.id, job_id);
         let payload = vec![7u8; 4 << 20];
-        let file = UploadFile {
-            copies: vec![bookclerk_node_proto::FileCopy {
-                destination: "local".into(),
-                key: "Author/Title t1/t1.m4b".into(),
-            }],
-            size: payload.len() as u64,
-            sha256: sha2::Sha256::digest(&payload)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect(),
-            content_type: Some("audio/mp4".into()),
-            probe: None,
-        };
+        let file = local_file("Author/Title t1/t1.m4b", &payload);
         let owner_node = bookclerk_library::control_plane::load_or_create_node_identity(
             world.owner_files.path(),
         )
@@ -4320,19 +3856,14 @@ mod results_and_uploads {
         .node_id;
         let UploadGrant::Granted {
             upload_id, token, ..
-        } = grant_upload(
+        } = grant_copy_offer(
             &world.owner,
             &node_id,
             &job_id,
             claim.job.lease_generation,
             &owner_node,
-            &UploadGrantRequest {
-                holding_id: &holding_of(&world.owner, &book.holding_id).await,
-                primary_key: "Author/Title t1/t1.m4b",
-                pdf_key: None,
-                files: std::slice::from_ref(&file),
-                destinations: &local_scope("Author/Title t1"),
-            },
+            &holding_of(&world.owner, &book.holding_id).await,
+            std::slice::from_ref(&file),
         )
         .await
         .unwrap()
@@ -4361,7 +3892,7 @@ mod results_and_uploads {
         // With the old 1 s lease a slow runner could lose the fence while
         // those bytes were still unread.
         eventually("the owner to read the first megabyte", || async {
-            files_under(owner_out.path())
+            files_under(&staging_root(&world))
                 .iter()
                 .filter_map(|path| std::fs::metadata(path).ok())
                 .map(|meta| meta.len())
@@ -4394,7 +3925,7 @@ mod results_and_uploads {
         assert!(answer.starts_with("HTTP/1.1 409"), "{answer}");
         assert!(answer.contains("\"lost\""), "{answer}");
         eventually("the destination to discard its partial write", || async {
-            files_under(owner_out.path()).is_empty()
+            files_under(&staging_root(&world)).is_empty()
         })
         .await;
         assert!(authorize_upload(&world.owner, &upload_id, &token, false)
@@ -4442,22 +3973,16 @@ mod results_and_uploads {
         key: &str,
         bytes: &[u8],
     ) -> (String, String) {
-        let folder = key.rsplit_once('/').map_or("", |(folder, _)| folder);
         let UploadGrant::Granted {
             upload_id, token, ..
-        } = grant_upload(
+        } = grant_copy_offer(
             &world.owner,
             &world.link.remote_node_id,
             job_id,
             fence,
             &shared_node_id(world),
-            &UploadGrantRequest {
-                holding_id: &holding_of(&world.owner, book_uuid).await,
-                primary_key: key,
-                pdf_key: None,
-                files: &[local_file(key, bytes)],
-                destinations: &local_scope(folder),
-            },
+            &holding_of(&world.owner, book_uuid).await,
+            &[local_file(key, bytes)],
         )
         .await
         .unwrap()
@@ -4500,111 +4025,6 @@ mod results_and_uploads {
         String::from_utf8_lossy(&answer).into_owned()
     }
 
-    /// A key taken by another title while an upload's file streams (its
-    /// acquire recorded the key, then wrote it) stops the upload short of
-    /// the end of its stream: it is refused `key_taken` and the other
-    /// title's file is left as that acquire wrote it.
-    #[tokio::test]
-    async fn an_upload_stops_short_of_a_key_taken_while_it_streamed() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        let world = linked().await;
-        let local_out = tempfile::tempdir().unwrap();
-        crate::node_api::uploads::set_test_destination(world.owner_files.path(), local_out.path());
-        let title = world
-            .owner
-            .scope(PLUGIN, "test")
-            .upsert_book(&owner_book("riley-acct", "t2"))
-            .await
-            .unwrap();
-        let other = world
-            .owner
-            .scope(PLUGIN, "test")
-            .upsert_book(&owner_book("riley-acct", "t3"))
-            .await
-            .unwrap();
-        let job_id = enqueue_acquire(&world.owner).await;
-        let fence = claim_acquire(&world, 30).await;
-        const KEY: &str = "Author/Title t2/Title t2.m4b";
-        let (upload_id, token) =
-            grant_one(&world, &job_id, fence, &title.holding_id, KEY, b"abc").await;
-        let tcp = put_start(world.addr, &upload_id, &token, 3, b"ab").await;
-        eventually("the destination to start writing", || async {
-            !files_under(local_out.path()).is_empty()
-        })
-        .await;
-        take_granted_key(&world.owner, KEY, &upload_id, &other.holding_id).await;
-        std::fs::write(local_out.path().join(KEY), b"xyz").unwrap();
-        let answer = put_finish(tcp, b"c").await;
-        assert!(answer.starts_with("HTTP/1.1 422"), "{answer}");
-        assert!(answer.contains("key_taken"), "{answer}");
-        assert_eq!(std::fs::read(local_out.path().join(KEY)).unwrap(), b"xyz");
-        eventually("the aborted write's temp file to go", || async {
-            files_under(local_out.path()).len() == 1
-        })
-        .await;
-    }
-
-    /// A PUT handler dropped after the whole body arrived, while it waits
-    /// to finish the file (here: for the locks on its keys), commits
-    /// nothing: the destinations see the stream fail, not end, and the
-    /// partial write is discarded.
-    #[tokio::test]
-    async fn a_dropped_upload_put_commits_nothing() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        let world = linked().await;
-        let local_out = tempfile::tempdir().unwrap();
-        crate::node_api::uploads::set_test_destination(world.owner_files.path(), local_out.path());
-        let title = world
-            .owner
-            .scope(PLUGIN, "test")
-            .upsert_book(&owner_book("riley-acct", "t2"))
-            .await
-            .unwrap();
-        let job_id = enqueue_acquire(&world.owner).await;
-        let fence = claim_acquire(&world, 30).await;
-        const KEY: &str = "Author/Title t2/Title t2.m4b";
-        let (upload_id, _) =
-            grant_one(&world, &job_id, fence, &title.holding_id, KEY, b"abc").await;
-        let session = bookclerk_library::control_plane::load_upload(&world.owner, &upload_id)
-            .await
-            .unwrap()
-            .unwrap();
-        let destinations = crate::node_api::uploads::owner_destinations(&world.state)
-            .await
-            .unwrap();
-        crate::node_api::uploads::drop_tee_waiting_for_its_locks(
-            world.owner.clone(),
-            session,
-            0,
-            axum::body::Body::from("abc"),
-            destinations,
-        )
-        .await;
-        eventually("the dropped write to be discarded", || async {
-            files_under(local_out.path()).is_empty()
-        })
-        .await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(
-            !local_out.path().join(KEY).exists(),
-            "a dropped PUT never commits its file"
-        );
-        assert!(load_upload_received(&world.owner, &upload_id)
-            .await
-            .is_empty());
-    }
-
-    /// The files `upload_id` recorded as received.
-    async fn load_upload_received(store: &LibraryStore, upload_id: &str) -> Vec<usize> {
-        bookclerk_library::control_plane::load_upload(store, upload_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .received
-            .into_iter()
-            .collect()
-    }
-
     /// A retried PUT of a file whose first attempt is still streaming
     /// waits for that attempt, then is answered from what it recorded: the
     /// two never write (or clean up) the same key at once.
@@ -4627,7 +4047,7 @@ mod results_and_uploads {
             grant_one(&world, &job_id, fence, &title.holding_id, KEY, b"abc").await;
         let first = put_start(world.addr, &upload_id, &token, 3, b"ab").await;
         eventually("the first attempt to start writing", || async {
-            !files_under(local_out.path()).is_empty()
+            !files_under(&staging_root(&world)).is_empty()
         })
         .await;
         let retry = bookclerk_config::task::spawn({
@@ -4646,23 +4066,33 @@ mod results_and_uploads {
         let answer = retry.await.unwrap();
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
         assert!(answer.contains("\"received\""), "{answer}");
-        assert_eq!(std::fs::read(local_out.path().join(KEY)).unwrap(), b"abc");
+        assert_eq!(
+            std::fs::read(staged(&world, &upload_id, 0)).unwrap(),
+            b"abc"
+        );
     }
 
-    /// One declared file of `bytes` on the owner's local destination.
-    fn local_file(key: &str, bytes: &[u8]) -> UploadFile {
-        UploadFile {
-            copies: vec![bookclerk_node_proto::FileCopy {
-                destination: "local".into(),
-                key: key.into(),
-            }],
-            size: bytes.len() as u64,
+    /// One offered file of `bytes` named after the last part of `key`: an
+    /// audio file is the primary (track 1), an image the cover, anything
+    /// else a sidecar.
+    fn local_file(key: &str, bytes: &[u8]) -> OfferedFile {
+        let name = key.rsplit_once('/').map_or(key, |(_, name)| name);
+        let (role, track) = match name.rsplit_once('.').map(|(_, ext)| ext) {
+            Some("m4b" | "m4a" | "mp3") => (CopyRole::Audio, Some(1)),
+            Some("jpg" | "png") => (CopyRole::Cover, None),
+            _ => (CopyRole::Sidecar, None),
+        };
+        OfferedFile {
+            name: name.into(),
+            role,
+            size: u64::try_from(bytes.len()).unwrap(),
             sha256: sha2::Sha256::digest(bytes)
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect(),
             content_type: None,
             probe: None,
+            track,
         }
     }
 
@@ -4779,7 +4209,7 @@ mod results_and_uploads {
         .await;
         assert_ne!(job(&world.owner, &job_id).await.state, JobState::Succeeded);
         assert!(
-            files_under(owner_out.path()).is_empty(),
+            files_under(&staging_root(&world)).is_empty(),
             "nothing reached the owner"
         );
         let row = world
@@ -4813,19 +4243,14 @@ mod results_and_uploads {
         ];
         let UploadGrant::Granted {
             upload_id, token, ..
-        } = grant_upload(
+        } = grant_copy_offer(
             &world.owner,
             &world.link.remote_node_id,
             &job_id,
             fence,
             &shared_node_id(&world),
-            &UploadGrantRequest {
-                holding_id: &holding_of(&world.owner, &book.holding_id).await,
-                primary_key: "Author/Title t1/t1.m4b",
-                pdf_key: None,
-                files: &files,
-                destinations: &local_scope("Author/Title t1"),
-            },
+            &holding_of(&world.owner, &book.holding_id).await,
+            &files,
         )
         .await
         .unwrap()
@@ -4834,16 +4259,16 @@ mod results_and_uploads {
         };
         let first = put_raw(world.addr, &upload_id, &token, 0, b"audio").await;
         assert!(first.starts_with("HTTP/1.1 200"), "{first}");
-        assert!(owner_out.path().join("Author/Title t1/t1.m4b").is_file());
+        assert!(staged(&world, &upload_id, 0).is_file());
 
         tokio::time::sleep(Duration::from_millis(2500)).await;
         assert_eq!(world.owner.reclaim_expired_leases().await.unwrap(), 1);
         let second = put_raw(world.addr, &upload_id, &token, 1, b"jpeg").await;
         assert!(second.starts_with("HTTP/1.1 409"), "{second}");
         assert!(
-            files_under(owner_out.path()).is_empty(),
+            files_under(&staging_root(&world)).is_empty(),
             "the received file is deleted with the abort: {:?}",
-            files_under(owner_out.path())
+            files_under(&staging_root(&world))
         );
     }
 
@@ -4852,7 +4277,7 @@ mod results_and_uploads {
     async fn granted_t1(
         world: &Linked,
         owner_out: &Path,
-        files: &[UploadFile],
+        files: &[OfferedFile],
         lease_secs: u64,
     ) -> (String, String) {
         crate::node_api::uploads::set_test_destination(world.owner_files.path(), owner_out);
@@ -4866,19 +4291,14 @@ mod results_and_uploads {
         let fence = claim_acquire(world, lease_secs).await;
         let UploadGrant::Granted {
             upload_id, token, ..
-        } = grant_upload(
+        } = grant_copy_offer(
             &world.owner,
             &world.link.remote_node_id,
             &job_id,
             fence,
             &shared_node_id(world),
-            &UploadGrantRequest {
-                holding_id: &holding_of(&world.owner, &book.holding_id).await,
-                primary_key: "Author/Title t1/t1.m4b",
-                pdf_key: None,
-                files,
-                destinations: &local_scope("Author/Title t1"),
-            },
+            &holding_of(&world.owner, &book.holding_id).await,
+            files,
         )
         .await
         .unwrap()
@@ -4886,34 +4306,6 @@ mod results_and_uploads {
             panic!("granted");
         };
         (upload_id, token.to_string())
-    }
-
-    /// A file that arrives after a destination's configuration changed
-    /// since the grant (its guest runs another instance document revision,
-    /// such as a moved root) is refused `destinations_changed`, and what
-    /// the upload had received is deleted: the title is never split across
-    /// two backends (#313).
-    #[tokio::test]
-    async fn an_upload_is_refused_after_a_destinations_configuration_changes() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        let world = linked().await;
-        let owner_out = tempfile::tempdir().unwrap();
-        let files = vec![
-            local_file("Author/Title t1/t1.m4b", b"audio"),
-            local_file("Author/Title t1/cover.jpg", b"jpeg"),
-        ];
-        let (upload_id, token) = granted_t1(&world, owner_out.path(), &files, 60).await;
-        let first = put_raw(world.addr, &upload_id, &token, 0, b"audio").await;
-        assert!(first.starts_with("HTTP/1.1 200"), "{first}");
-        crate::node_api::uploads::set_test_revision(world.owner_files.path(), "local", 7);
-        let second = put_raw(world.addr, &upload_id, &token, 1, b"jpeg").await;
-        assert!(second.starts_with("HTTP/1.1 422"), "{second}");
-        assert!(second.contains("destinations_changed"), "{second}");
-        assert!(
-            files_under(owner_out.path()).is_empty(),
-            "the received file is deleted with the abort: {:?}",
-            files_under(owner_out.path())
-        );
     }
 
     /// An upload whose Host vanished mid-title (no further file, commit,
@@ -4938,7 +4330,7 @@ mod results_and_uploads {
                 .unwrap(),
             0
         );
-        assert!(owner_out.path().join("Author/Title t1/t1.m4b").is_file());
+        assert!(staged(&world, &upload_id, 0).is_file());
 
         tokio::time::sleep(Duration::from_millis(2500)).await;
         assert_eq!(world.owner.reclaim_expired_leases().await.unwrap(), 1);
@@ -4949,9 +4341,9 @@ mod results_and_uploads {
             1
         );
         assert!(
-            files_under(owner_out.path()).is_empty(),
+            files_under(&staging_root(&world)).is_empty(),
             "the swept upload's file is deleted: {:?}",
-            files_under(owner_out.path())
+            files_under(&staging_root(&world))
         );
         let session = bookclerk_library::control_plane::load_upload(&world.owner, &upload_id)
             .await
@@ -4964,155 +4356,6 @@ mod results_and_uploads {
                 .unwrap(),
             0,
             "nothing is left to sweep"
-        );
-    }
-
-    /// Grants `files` of the title `holding_id` under the acquire job
-    /// `job_id` held at `fence`: the upload id and token.
-    async fn grant_files(
-        world: &Linked,
-        job_id: &str,
-        fence: i64,
-        holding_id: &str,
-        files: &[UploadFile],
-    ) -> (String, String) {
-        let UploadGrant::Granted {
-            upload_id, token, ..
-        } = grant_upload(
-            &world.owner,
-            &world.link.remote_node_id,
-            job_id,
-            fence,
-            &shared_node_id(world),
-            &UploadGrantRequest {
-                holding_id,
-                primary_key: "Author/Title t1/t1.m4b",
-                pdf_key: None,
-                files,
-                destinations: &local_scope("Author/Title t1"),
-            },
-        )
-        .await
-        .unwrap()
-        else {
-            panic!("granted");
-        };
-        (upload_id, token.to_string())
-    }
-
-    /// A better copy of an edition waits beside its keys until it commits
-    /// (#300): aborted part way, it leaves the copy it would have replaced
-    /// as it was, file and record; committed, it moves into place and the
-    /// record describes it.
-    #[tokio::test]
-    async fn a_better_copy_lands_only_when_it_commits() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        let world = linked().await;
-        let owner_out = tempfile::tempdir().unwrap();
-        crate::node_api::uploads::set_test_destination(world.owner_files.path(), owner_out.path());
-        let book = world
-            .owner
-            .scope(PLUGIN, "test")
-            .upsert_book(&owner_book("riley-acct", "t1"))
-            .await
-            .unwrap();
-        let holding = holding_of(&world.owner, &book.holding_id).await;
-        let key = "Author/Title t1/t1.m4b";
-        // The library's copy: 64 kbps.
-        std::fs::create_dir_all(owner_out.path().join("Author/Title t1")).unwrap();
-        std::fs::write(owner_out.path().join(key), b"old").unwrap();
-        let owner = world
-            .owner
-            .file_owner_of_holding(&book.holding_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(world
-            .owner
-            .record_edition_file("local", key, &owner, bookclerk_library::FileRole::Audio)
-            .await
-            .unwrap());
-        let worse = bookclerk_library::FileProbe {
-            content_type: "audio/mp4".into(),
-            bitrate_kbps: Some(64),
-            lossless: false,
-            source_store: None,
-        };
-        assert!(world
-            .owner
-            .set_edition_file_probe("local", key, &owner, &worse)
-            .await
-            .unwrap());
-        let mut audio = local_file(key, b"new");
-        audio.content_type = Some("audio/mp4".into());
-        audio.probe = Some(bookclerk_node_proto::UploadProbe {
-            bitrate_kbps: Some(256),
-            lossless: false,
-            source_store: None,
-        });
-        let new_sha = audio.sha256.clone();
-        let files = vec![audio];
-        let job_id = enqueue_acquire(&world.owner).await;
-        let fence = claim_acquire(&world, 60).await;
-
-        let (upload_id, token) = grant_files(&world, &job_id, fence, &holding, &files).await;
-        let put = put_raw(world.addr, &upload_id, &token, 0, b"new").await;
-        assert!(put.starts_with("HTTP/1.1 200"), "{put}");
-        let staged = owner_out
-            .path()
-            .join(format!("{key}.bookclerk-staged-{upload_id}"));
-        assert_eq!(std::fs::read(owner_out.path().join(key)).unwrap(), b"old");
-        assert_eq!(std::fs::read(&staged).unwrap(), b"new");
-        let aborted = bookclerk_library::control_plane::abort_upload(&world.owner, &upload_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(aborted.state, "discarding");
-        assert_eq!(
-            crate::node_api::uploads::sweep_uploads_once(&world.state)
-                .await
-                .unwrap(),
-            1
-        );
-        assert!(!staged.exists(), "the staged copy is deleted");
-        assert_eq!(
-            std::fs::read(owner_out.path().join(key)).unwrap(),
-            b"old",
-            "the copy it would have replaced is untouched"
-        );
-        assert_eq!(
-            world.owner.edition_file_probe("local", key).await.unwrap(),
-            Some(worse.clone()),
-            "the record still describes the copy in place"
-        );
-
-        let (upload_id, token) = grant_files(&world, &job_id, fence, &holding, &files).await;
-        let put = put_raw(world.addr, &upload_id, &token, 0, b"new").await;
-        assert!(put.starts_with("HTTP/1.1 200"), "{put}");
-        let committed = commit_raw(world.addr, &upload_id, &token, "{}").await;
-        assert!(committed.starts_with("HTTP/1.1 200"), "{committed}");
-        assert_eq!(std::fs::read(owner_out.path().join(key)).unwrap(), b"new");
-        let left = files_under(owner_out.path());
-        assert!(
-            left.iter()
-                .all(|path| !path.to_string_lossy().contains("bookclerk-staged")),
-            "nothing staged is left: {left:?}"
-        );
-        let record = world
-            .owner
-            .edition_file("local", key)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(record.sha256.as_deref(), Some(new_sha.as_str()));
-        assert_eq!(
-            world
-                .owner
-                .edition_file_probe("local", key)
-                .await
-                .unwrap()
-                .and_then(|probe| probe.bitrate_kbps),
-            Some(256)
         );
     }
 
@@ -5137,7 +4380,7 @@ mod results_and_uploads {
             .unwrap()
             .unwrap();
         assert_eq!(aborted.state, "discarding");
-        assert!(owner_out.path().join("Author/Title t1/t1.m4b").is_file());
+        assert!(staged(&world, &upload_id, 0).is_file());
         assert_eq!(
             crate::node_api::uploads::sweep_uploads_once(&world.state)
                 .await
@@ -5145,9 +4388,9 @@ mod results_and_uploads {
             1
         );
         assert!(
-            files_under(owner_out.path()).is_empty(),
+            files_under(&staging_root(&world)).is_empty(),
             "the receiving node deleted its copy: {:?}",
-            files_under(owner_out.path())
+            files_under(&staging_root(&world))
         );
         let session = bookclerk_library::control_plane::load_upload(&world.owner, &upload_id)
             .await
@@ -5178,19 +4421,14 @@ mod results_and_uploads {
         ];
         let UploadGrant::Granted {
             upload_id, token, ..
-        } = grant_upload(
+        } = grant_copy_offer(
             &world.owner,
             &world.link.remote_node_id,
             &job_id,
             fence,
             &shared_node_id(&world),
-            &UploadGrantRequest {
-                holding_id: &holding_of(&world.owner, &book.holding_id).await,
-                primary_key: "Author/Title t1/t1.m4b",
-                pdf_key: None,
-                files: &files,
-                destinations: &local_scope("Author/Title t1"),
-            },
+            &holding_of(&world.owner, &book.holding_id).await,
+            &files,
         )
         .await
         .unwrap()
@@ -5199,7 +4437,7 @@ mod results_and_uploads {
         };
         let first = put_raw(world.addr, &upload_id, &token, 0, b"audio").await;
         assert!(first.starts_with("HTTP/1.1 200"), "{first}");
-        assert!(owner_out.path().join("Author/Title t1/t1.m4b").is_file());
+        assert!(staged(&world, &upload_id, 0).is_file());
 
         let (handle, _stop) = start(&world, StubGuests::default()).await;
         let answer = handle
@@ -5212,9 +4450,9 @@ mod results_and_uploads {
             .expect("the owner answers");
         assert!(matches!(answer.body, Body::Accepted {}), "{answer:?}");
         assert!(
-            files_under(owner_out.path()).is_empty(),
+            files_under(&staging_root(&world)).is_empty(),
             "the released job's received file is deleted: {:?}",
-            files_under(owner_out.path())
+            files_under(&staging_root(&world))
         );
         assert!(authorize_upload(&world.owner, &upload_id, &token, false)
             .await
@@ -5308,27 +4546,20 @@ mod results_and_uploads {
         job_id: &str,
         fence: i64,
         book_uuid: &str,
-        files: &[UploadFile],
-        scope: &[UploadDestination],
+        files: &[OfferedFile],
     ) -> (
         String,
         String,
         Vec<bookclerk_library::control_plane::UploadSession>,
     ) {
-        let primary_key = files.first().map_or("", |file| file.copies[0].key.as_str());
-        match grant_upload(
+        match grant_copy_offer(
             &world.owner,
             &world.link.remote_node_id,
             job_id,
             fence,
             &shared_node_id(world),
-            &UploadGrantRequest {
-                holding_id: &holding_of(&world.owner, book_uuid).await,
-                primary_key,
-                pdf_key: None,
-                files,
-                destinations: scope,
-            },
+            &holding_of(&world.owner, book_uuid).await,
+            files,
         )
         .await
         .unwrap()
@@ -5343,66 +4574,13 @@ mod results_and_uploads {
         }
     }
 
-    /// A cleanup of an aborted upload that runs after a later upload of the
-    /// title wrote the same key (a stale abort, after the job's permits were
-    /// given back) leaves the later file alone and deletes only what is
-    /// still the aborted upload's own.
-    #[tokio::test]
-    async fn a_stale_cleanup_never_deletes_a_later_uploads_file() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        let world = linked().await;
-        let owner_out = tempfile::tempdir().unwrap();
-        crate::node_api::uploads::set_test_destination(world.owner_files.path(), owner_out.path());
-        let book = world
-            .owner
-            .scope(PLUGIN, "test")
-            .upsert_book(&owner_book("riley-acct", "t1"))
-            .await
-            .unwrap();
-        let job_id = enqueue_acquire(&world.owner).await;
-        let fence = claim_acquire(&world, 60).await;
-        let scope = local_scope("Author/Title t1");
-        let old_files = vec![
-            local_file("Author/Title t1/t1.m4b", b"old audio"),
-            local_file("Author/Title t1/old.jpg", b"old jpeg"),
-        ];
-        let (old_id, old_token, _) =
-            grant_direct(&world, &job_id, fence, &book.holding_id, &old_files, &scope).await;
-        for (index, body) in [(0, &b"old audio"[..]), (1, &b"old jpeg"[..])] {
-            let put = put_raw(world.addr, &old_id, &old_token, index, body).await;
-            assert!(put.starts_with("HTTP/1.1 200"), "{put}");
-        }
-        // The replacement claims the audio key and writes it again.
-        let new_files = vec![local_file("Author/Title t1/t1.m4b", b"new audio")];
-        let (new_id, new_token, superseded) =
-            grant_direct(&world, &job_id, fence, &book.holding_id, &new_files, &scope).await;
-        let put = put_raw(world.addr, &new_id, &new_token, 0, b"new audio").await;
-        assert!(put.starts_with("HTTP/1.1 200"), "{put}");
-        // Only now does the old upload's cleanup run.
-        let [stale] = superseded.as_slice() else {
-            panic!("the old upload is superseded: {superseded:?}");
-        };
-        crate::node_api::uploads::discard_received(&world.state, &world.owner, stale).await;
-        assert_eq!(
-            std::fs::read(owner_out.path().join("Author/Title t1/t1.m4b")).unwrap(),
-            b"new audio",
-            "the replacement's file stays"
-        );
-        assert!(
-            !owner_out.path().join("Author/Title t1/old.jpg").exists(),
-            "the stale upload's own file is deleted"
-        );
-    }
-
-    /// The `complete` that ends the job aborts an upload of the job still
-    /// open (a title re-sent but never committed) and deletes what it
-    /// received, leaving the committed title's files.
+    /// The `complete` that ends the job aborts an offer of the job still
+    /// open (a title re-sent once acquired but never committed) and deletes
+    /// what it staged.
     #[tokio::test]
     async fn completing_the_job_discards_a_leftover_open_upload() {
         let _dek = crate::auth::tests::process_dek_lock().await;
         let world = linked().await;
-        let owner_out = tempfile::tempdir().unwrap();
-        crate::node_api::uploads::set_test_destination(world.owner_files.path(), owner_out.path());
         let book = world
             .owner
             .scope(PLUGIN, "test")
@@ -5411,21 +4589,25 @@ mod results_and_uploads {
             .unwrap();
         let job_id = enqueue_acquire(&world.owner).await;
         let fence = claim_acquire(&world, 60).await;
-        let scope = local_scope("Author/Title t1");
-        let files = vec![local_file("Author/Title t1/t1.m4b", b"audio")];
-        let (upload_id, token, _) =
-            grant_direct(&world, &job_id, fence, &book.holding_id, &files, &scope).await;
-        let put = put_raw(world.addr, &upload_id, &token, 0, b"audio").await;
-        assert!(put.starts_with("HTTP/1.1 200"), "{put}");
-        let committed = commit_raw(world.addr, &upload_id, &token, "{}").await;
-        assert!(committed.starts_with("HTTP/1.1 200"), "{committed}");
         // A re-send of the title that never commits.
         let extra = vec![local_file("Author/Title t1/extra.m4b", b"jpeg")];
         let (left_id, left_token, _) =
-            grant_direct(&world, &job_id, fence, &book.holding_id, &extra, &scope).await;
+            grant_direct(&world, &job_id, fence, &book.holding_id, &extra).await;
         let put = put_raw(world.addr, &left_id, &left_token, 0, b"jpeg").await;
         assert!(put.starts_with("HTTP/1.1 200"), "{put}");
-        assert!(owner_out.path().join("Author/Title t1/extra.m4b").is_file());
+        assert!(staged(&world, &left_id, 0).is_file());
+        // The title is acquired by other means meanwhile.
+        world
+            .owner
+            .set_acquire_status(
+                &book.product_id,
+                "riley-acct",
+                bookclerk_library::AcquireStatus::Acquired,
+                Some("Author/Title t1/t1.m4b"),
+                None,
+            )
+            .await
+            .unwrap();
 
         let (handle, _stop) = start(&world, StubGuests::default()).await;
         let answer = handle
@@ -5439,10 +4621,9 @@ mod results_and_uploads {
         assert!(matches!(answer.body, Body::Accepted {}), "{answer:?}");
         assert_eq!(job(&world.owner, &job_id).await.state, JobState::Succeeded);
         assert!(
-            !owner_out.path().join("Author/Title t1/extra.m4b").exists(),
+            !staged(&world, &left_id, 0).exists(),
             "the leftover upload's file is deleted"
         );
-        assert!(owner_out.path().join("Author/Title t1/t1.m4b").is_file());
         assert!(authorize_upload(&world.owner, &left_id, &left_token, false)
             .await
             .unwrap()
@@ -5725,7 +4906,7 @@ mod results_and_uploads {
             "the host's own copy is removed: {:?}",
             files_under(host_local.path())
         );
-        assert!(files_under(owner_out.path()).is_empty());
+        assert!(files_under(&staging_root(&world)).is_empty());
     }
 
     /// Each fence generation of a job has its own scratch dir, so a stale
@@ -6801,26 +5982,6 @@ async fn a_guarded_task_is_aborted_with_its_guard() {
     finished(&waited).await;
 }
 
-/// Records `key` on `destination` as a local acquire of `book_uuid`'s
-/// edition wrote it.
-/// Gives back the claim upload `upload_id` holds on `key` on the local
-/// destination, then records `key` for `book_uuid`'s edition: another
-/// title's acquire taking a key once the grant no longer holds it.
-async fn take_granted_key(
-    store: &bookclerk_library::LibraryStore,
-    key: &str,
-    upload_id: &str,
-    book_uuid: &str,
-) {
-    store
-        .release_edition_file("local", key, upload_id, None)
-        .await
-        .unwrap();
-    record_for_book(store, "local", key, book_uuid)
-        .await
-        .unwrap();
-}
-
 async fn record_for_book(
     store: &bookclerk_library::LibraryStore,
     destination: &str,
@@ -7122,31 +6283,4 @@ fn the_host_writes_a_title_only_to_its_target_set() {
     );
     assert!(target_set(&target(Some(vec!["s3"])), &planned, &parsed).is_err());
     assert!(target_set(&target(Some(vec!["nas", "local"])), &planned, &parsed).is_err());
-}
-
-/// An upload's destinations are taken from this node's in the grant's
-/// order; one no longer deployed (or named twice) gives none.
-#[test]
-fn an_uploads_destinations_come_back_in_grant_order_or_not_at_all() {
-    use crate::node_api::uploads::{destination_ids, granted_destinations, OwnerDestination};
-
-    let root = tempfile::tempdir().unwrap();
-    let deployed = || -> Vec<OwnerDestination> {
-        ["local", "nas", "s3"]
-            .into_iter()
-            .map(|id| OwnerDestination {
-                id: id.into(),
-                backend: Box::new(
-                    bookclerk_storage::LocalFsBackend::new(root.path().to_path_buf()).unwrap(),
-                ),
-                options: bookclerk_source::DownloadOptions::default(),
-                config_revision: 0,
-            })
-            .collect()
-    };
-    let granted = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| id.to_string()).collect() };
-    let picked = granted_destinations(deployed(), &granted(&["s3", "local"])).unwrap();
-    assert_eq!(destination_ids(&picked), ["s3", "local"]);
-    assert!(granted_destinations(deployed(), &granted(&["r2"])).is_none());
-    assert!(granted_destinations(deployed(), &granted(&["nas", "nas"])).is_none());
 }

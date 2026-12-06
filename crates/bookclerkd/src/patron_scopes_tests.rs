@@ -579,7 +579,7 @@ async fn discover_answers_drop_prices_for_a_patron_who_may_not_see_them() {
 
     // The wishlist routes drop them too: create, list and remove a wish.
     let (status, wish) = send(&app, "POST", "/api/wishlist", &member_cookie, Some(query)).await;
-    assert_eq!(status, StatusCode::OK, "{wish}");
+    assert_eq!(status, StatusCode::ACCEPTED, "{wish}");
     let (status, body) = send(&app, "GET", "/api/wishlist", &member_cookie, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body.as_array().map(Vec::len), Some(1), "{body}");

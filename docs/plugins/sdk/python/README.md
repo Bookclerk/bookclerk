@@ -129,7 +129,9 @@ and the TypeScript SDK. `bookclerk_plugin_sdk.storefront` (injected into
 isolates too) holds the record helpers (`credits_from_display`,
 `split_display_names`, `decode_html_entities`, `identifier`,
 `normalize_identifier`, `series_entries`, `sample_url`,
-`normalize_language`, `language_rank`, `abridgement_from_flag`).
+`normalize_language`, `language_rank`, `abridgement_from_flag`, and
+`entity_page_window`, which slices a whole series or author list into the
+page a `listSeries` / `listContributor` call asked for).
 `bookclerk_plugin_sdk.html_tree` (injected too) is the TypeScript SDK's HTML
 reader ported line by line: `parse_html(text)` gives a tree of
 `HtmlElement`s and never raises, `select` / `select_first` take the same

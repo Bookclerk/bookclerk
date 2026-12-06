@@ -5,12 +5,15 @@
  */
 
 import {
+  entityPageWindow,
   normalizeLanguage,
   type CatalogHit,
+  type EntityListing,
   type ExpandCandidatesParams,
   type PricedRecord,
   type PurchaseHint,
   type PurchaseHintAnswer,
+  type ListSeriesParams,
   type PurchaseHintParams,
   type SearchCatalogParams,
 } from "@bookclerk/plugin-sdk/workerd";
@@ -146,6 +149,35 @@ export async function catalogDetail(
   if (id === "" || id.length > MAX_PRODUCT_ID_DIGITS || !/^[0-9]+$/.test(id)) return null;
   const answer = await client.audiobookDetail(id);
   return answer === undefined ? null : audiobookDetailRecord(answer);
+}
+
+/**
+ * One page of a series' titles by its slug (the `storeSeriesId` this store's
+ * hits carry), in the order Chirp's series page lists them.
+ *
+ * Chirp answers the whole series page at once, so the page is a slice of it.
+ *
+ * @param client - The API client.
+ * @param params - The series and page the host asked for.
+ * @returns The page; `found` is false for a slug Chirp does not know.
+ */
+export async function listSeries(
+  client: ChirpClient,
+  params: ListSeriesParams,
+): Promise<EntityListing> {
+  const catalog = await client.seriesCatalog(params.storeSeriesId);
+  if (catalog === undefined) return { found: false, profile: {}, hits: [] };
+  const books = catalog.audiobooks;
+  const window = entityPageWindow(books.length, params.page, params.limit);
+  const origin = `chirp series (“${catalog.series.name}”)`;
+  const listing: EntityListing = {
+    found: true,
+    profile: { name: catalog.series.name },
+    hits: books.slice(window.start, window.end).map((book) => catalogHit(book, origin)),
+    total: books.length,
+  };
+  if (window.nextPage !== undefined) listing.nextPage = window.nextPage;
+  return listing;
 }
 
 /**

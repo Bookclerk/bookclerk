@@ -1979,6 +1979,27 @@ export interface ContentSource {
    * @returns {@link SignInResponseReply}
    */
   loginRequest(params: SignInRequest): Promise<SignInResponseReply>;
+  /**
+   * Every book of one series the store lists, by the store's own series id
+   * (`SeriesEntry.storeSeriesId`), with the series' own text. Asked only of a
+   * store that declares `CatalogCapabilities.seriesListing`; the SDK default
+   * answers `unsupported`.
+   *
+   * @param params - Store series id, name hint, region, page.
+   * @returns {@link EntityListingReply}
+   */
+  listSeries(params: ListSeriesParams): Promise<EntityListingReply>;
+  /**
+   * The books the store lists for one contributor, by the store's own id for
+   * them (`Credit.storeContributorId`), with the store's biography and photo.
+   * Asked only of a store that declares
+   * `CatalogCapabilities.contributorListing`; the SDK default answers
+   * `unsupported`.
+   *
+   * @param params - Store contributor id, hints, page.
+   * @returns {@link EntityListingReply}
+   */
+  listContributor(params: ListContributorParams): Promise<EntityListingReply>;
 }
 
 /**
@@ -2379,6 +2400,17 @@ export interface CatalogCapabilities {
    * that declare it.
    */
   qualityOffers: boolean;
+  /**
+   * True when `listSeries` answers the books of a series by the store's own
+   * series id. The host fills series from this store's ids only when set.
+   */
+  seriesListing: boolean;
+  /**
+   * True when `listContributor` answers the books of a contributor by the
+   * store's own contributor id. The host fills people from this store's ids
+   * only when set.
+   */
+  contributorListing: boolean;
 }
 
 /**
@@ -2867,6 +2899,13 @@ export interface Credit {
   role: CreditRole;
   /** Level the credit attaches to. */
   level: CreditLevel;
+  /**
+   * The store's own id for this contributor (an Audible author ASIN) when
+   * it has one. Two credits with one store id are one person to the host;
+   * a name alone never joins two people (docs/adr/entity-identity.md).
+   * Omitted when absent (wire zero value).
+   */
+  storeContributorId?: string;
 }
 
 /** One piece of a genre label path, as the source names it. */
@@ -3436,6 +3475,104 @@ export interface CatalogDetail {
 /** Result union of `ContentSource.catalogDetail`. */
 export type CatalogDetailReply =
   | { kind: "ok"; value: CatalogDetail } // Success: detail record or not-found marker.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `ContentSource.listSeries`. */
+export interface ListSeriesParams {
+  /**
+   * The store's own id for the series, as its `SeriesEntry.storeSeriesId`
+   * gave it; never empty.
+   */
+  storeSeriesId: string;
+  /**
+   * The series name the host knows it by; a hint only.
+   * Omitted when absent (wire zero value).
+   */
+  name?: string;
+  /** Storefront region / marketplace code. */
+  region: string;
+  /** 1-based page; 0 means the first. */
+  page: number;
+  /** Maximum books per page; 0 means the storefront default. */
+  limit: number;
+}
+
+/** Params of `ContentSource.listContributor`. */
+export interface ListContributorParams {
+  /**
+   * The store's own id for the contributor, as its
+   * `Credit.storeContributorId` gave it; never empty.
+   */
+  storeContributorId: string;
+  /**
+   * The name the host knows the contributor by; a hint only.
+   * Omitted when absent (wire zero value).
+   */
+  name?: string;
+  /**
+   * The role the host is filling (an author's or a narrator's books); a hint
+   * for stores that list them apart.
+   */
+  role: CreditRole;
+  /** Storefront region / marketplace code. */
+  region: string;
+  /** 1-based page; 0 means the first. */
+  page: number;
+  /** Maximum books per page; 0 means the storefront default. */
+  limit: number;
+}
+
+/** What a store says about a series or contributor itself. */
+export interface EntityProfile {
+  /**
+   * The name as the store prints it.
+   * Omitted when absent (wire zero value).
+   */
+  name?: string;
+  /**
+   * The store's description of a series, or biography of a person.
+   * Omitted when absent (wire zero value).
+   */
+  description?: string;
+  /**
+   * Absolute `https://` URL of the series' artwork or the person's photo.
+   * Omitted when absent (wire zero value).
+   */
+  imageUrl?: string;
+  /**
+   * The store's page for the series or person.
+   * Omitted when absent (wire zero value).
+   */
+  url?: string;
+}
+
+/** Success payload of `listSeries` and `listContributor`. */
+export interface EntityListing {
+  /** False when the store does not know the id (`hits` is empty). */
+  found: boolean;
+  /** The store's text for the series or person. */
+  profile: EntityProfile;
+  /**
+   * One page of the entity's books, in the store's order (series order for a
+   * series). Each hit carries its credits and series entries, so the host
+   * places it in the series or under the person.
+   */
+  hits: CatalogHit[];
+  /**
+   * The next page to ask for; 0 when this is the last.
+   * Omitted when absent (wire zero value).
+   */
+  nextPage?: number;
+  /**
+   * How many books the store lists for the entity, when it says.
+   * Omitted when absent (wire zero value).
+   */
+  total?: number;
+}
+
+/** Result union of `listSeries` / `listContributor`. */
+export type EntityListingReply =
+  | { kind: "ok"; value: EntityListing } // Success: one page of the entity's books.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** Purchase hint for SPA / CLI purchase deep-links. */

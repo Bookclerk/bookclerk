@@ -67,20 +67,34 @@ impl AcquireRun {
     /// where an earlier run recorded a file of another of the `guarded`
     /// copies ([`LibraryStore::key_held_by_another_copy`]).
     pub(crate) fn guarding(guarded: Vec<OutputCopy>) -> Arc<Self> {
-        Self::with_guard(guarded, UnlabelledAudio::Replaceable)
+        Self::with_guard(
+            AcquireWriter::for_run(),
+            guarded,
+            UnlabelledAudio::Replaceable,
+        )
+    }
+
+    /// [`Self::guarding`], recording under `writer` instead of a writer of
+    /// its own ([`crate::AcquireRequest::record_as`]).
+    pub(crate) fn guarding_as(writer: AcquireWriter, guarded: Vec<OutputCopy>) -> Arc<Self> {
+        Self::with_guard(writer, guarded, UnlabelledAudio::Replaceable)
     }
 
     /// A run that adds a copy to a stored edition (a convert): as
     /// [`Self::guarding`], and it never writes over the edition's audio
     /// recorded with no copy either.
     pub(crate) fn converting(guarded: Vec<OutputCopy>) -> Arc<Self> {
-        Self::with_guard(guarded, UnlabelledAudio::Guarded)
+        Self::with_guard(AcquireWriter::for_run(), guarded, UnlabelledAudio::Guarded)
     }
 
-    /// A new run with a writer id of its own and the given guard.
-    fn with_guard(guarded: Vec<OutputCopy>, unlabelled: UnlabelledAudio) -> Arc<Self> {
+    /// A new run recording under `writer`, with the given guard.
+    fn with_guard(
+        writer: AcquireWriter,
+        guarded: Vec<OutputCopy>,
+        unlabelled: UnlabelledAudio,
+    ) -> Arc<Self> {
         Arc::new(Self {
-            writer: AcquireWriter::for_run(),
+            writer,
             copy_keys: Mutex::default(),
             guarded,
             unlabelled,

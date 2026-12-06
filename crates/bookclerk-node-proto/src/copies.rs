@@ -24,7 +24,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{is_marketplace, is_product_id, is_store_id};
+use crate::catalog::{is_marketplace, is_product_id, is_store_id, CatalogRef};
 use crate::frames::{is_storage_key, UploadProbe};
 use crate::window::WindowCopy;
 
@@ -254,7 +254,7 @@ pub fn copy_tracks_problem(files: &[CopyFile]) -> Option<&'static str> {
 }
 
 /// One file of a copy a branch offers its library
-/// ([`crate::Body::CopyOffer`]): what the file is, as the branch's own
+/// ([`crate::Body::CopyOffer`], [`crate::Body::CatalogOffer`]): what the file is, as the branch's own
 /// acquire recorded it, and the digest the library checks the streamed
 /// bytes against.
 ///
@@ -321,16 +321,38 @@ impl OfferedFile {
 }
 
 /// Why a [`crate::Body::CopyOffer`] is malformed, or `None`: a non-empty
-/// holding id of at most 128 bytes with no control character, and 1 to
-/// [`crate::MAX_UPLOAD_FILES`] well-formed files ([`OfferedFile::is_well_formed`])
-/// with distinct names, exactly one of them the primary audio
-/// ([`CopyRole::Audio`]), in a well-formed playing order
-/// ([`copy_tracks_problem`]).
+/// holding id of at most 128 bytes with no control character, and
+/// well-formed files: 1 to [`crate::MAX_UPLOAD_FILES`] of them
+/// ([`OfferedFile::is_well_formed`]) with distinct names, exactly one the
+/// primary audio, in a well-formed playing order.
 #[must_use]
 pub fn copy_offer_problem(holding_id: &str, files: &[OfferedFile]) -> Option<&'static str> {
     if holding_id.is_empty() || holding_id.len() > 128 || holding_id.chars().any(char::is_control) {
         return Some("invalid_holding");
     }
+    offered_files_problem(files)
+}
+
+/// Why a [`crate::Body::CatalogOffer`] is malformed, or `None`: a
+/// well-formed catalog reference ([`CatalogRef::is_well_formed`]), and
+/// well-formed files, as [`copy_offer_problem`] wants them.
+#[must_use]
+pub fn catalog_offer_problem(
+    reference: &CatalogRef,
+    files: &[OfferedFile],
+) -> Option<&'static str> {
+    if !reference.is_well_formed() {
+        return Some("unknown_title");
+    }
+    offered_files_problem(files)
+}
+
+/// Why the files of an offer are malformed, or `None`: 1 to
+/// [`crate::MAX_UPLOAD_FILES`] well-formed files
+/// ([`OfferedFile::is_well_formed`]) with distinct names, exactly one of
+/// them the primary audio ([`CopyRole::Audio`]), in a well-formed playing
+/// order ([`copy_tracks_problem`]).
+fn offered_files_problem(files: &[OfferedFile]) -> Option<&'static str> {
     if files.is_empty() || files.len() > crate::MAX_UPLOAD_FILES {
         return Some("invalid_files");
     }
@@ -694,6 +716,54 @@ mod tests {
             )
             .collect();
         assert_eq!(copy_offer_problem("h", &too_many), Some("invalid_files"));
+    }
+
+    /// A catalog offer names a well-formed catalog reference and offers
+    /// files under the rules of a job's copy offer.
+    #[test]
+    fn a_catalog_offer_is_checked_as_a_copy_offer_is() {
+        let reference = |store: &str, product_id: &str, marketplace: &str| CatalogRef {
+            store: store.into(),
+            product_id: product_id.into(),
+            marketplace: marketplace.into(),
+        };
+        let audio = offered("T.m4b", CopyRole::Audio, Some(1));
+        let cover = offered("T.jpg", CopyRole::Cover, None);
+        let good = reference("audible", "B1", "us");
+        assert_eq!(
+            catalog_offer_problem(&good, &[audio.clone(), cover.clone()]),
+            None
+        );
+        assert_eq!(
+            catalog_offer_problem(
+                &reference("audible", "B1", ""),
+                std::slice::from_ref(&audio)
+            ),
+            None
+        );
+        for bad in [
+            reference("", "B1", "us"),
+            reference("Audible", "B1", "us"),
+            reference("audible", "", "us"),
+            reference("audible", " B1", "us"),
+            reference("audible", "B1", "US"),
+        ] {
+            assert_eq!(
+                catalog_offer_problem(&bad, std::slice::from_ref(&audio)),
+                Some("unknown_title"),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(catalog_offer_problem(&good, &[]), Some("invalid_files"));
+        assert_eq!(
+            catalog_offer_problem(&good, std::slice::from_ref(&cover)),
+            Some("invalid_files")
+        );
+        let unnumbered = offered("T - 02.m4b", CopyRole::Part, None);
+        assert_eq!(
+            catalog_offer_problem(&good, &[audio, unnumbered]),
+            Some("invalid_tracks")
+        );
     }
 
     /// An offered file parses only with the fields it declares.

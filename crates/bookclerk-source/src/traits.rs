@@ -11,10 +11,10 @@ use bookclerk_library::{secret_kind, LibraryStore, SourceScope};
 
 use crate::SourceBrand;
 use crate::{
-    CatalogHit, CatalogSearchOpts, ExpandSeed, FetchOptions, ImportCredentialsOptions,
-    LoginOptions, OAuthProgress, PricedAnswer, PurchaseHintOpts, ScanOptions, ScanSummary,
-    SignInHttpRequest, SignInHttpResponse, SourceAccount, SourceConfigOption, SourceFetch,
-    SourcePurchaseHint,
+    CatalogHit, CatalogSearchOpts, EntityKind, EntityPage, EntityQuery, ExpandSeed, FetchOptions,
+    ImportCredentialsOptions, LoginOptions, OAuthProgress, PricedAnswer, PurchaseHintOpts,
+    ScanOptions, ScanSummary, SignInHttpRequest, SignInHttpResponse, SourceAccount,
+    SourceConfigOption, SourceFetch, SourcePurchaseHint,
 };
 use crate::{Result, SourceError};
 
@@ -340,6 +340,30 @@ pub trait ContentSource: Send + Sync {
             .into_iter()
             .map(PricedAnswer::from)
             .collect())
+    }
+
+    /// Whether [`Self::list_entity`] answers `kind` by this store's own ids
+    /// (the guest's declared `CatalogCapabilities.seriesListing` /
+    /// `contributorListing`).
+    ///
+    /// Default: `false`, so the catalog fill never asks the store.
+    fn answers_entity_listing(&self, kind: EntityKind) -> bool {
+        let _ = kind;
+        false
+    }
+
+    /// One page of the books the store lists for a series or contributor,
+    /// by the store's own id (`listSeries` / `listContributor`).
+    ///
+    /// Default: `Ok(None)` (the store lists no entities).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SourceError::RateLimited`] when the store asked to slow
+    /// down, and another error when the call or its reply fails.
+    async fn list_entity(&self, query: &EntityQuery) -> Result<Option<EntityPage>> {
+        let _ = query;
+        Ok(None)
     }
 
     /// Whether [`Self::quality_offers`] answers which stream an account

@@ -430,6 +430,7 @@ async fn a_patron_holding_acquires_its_edition() {
             credits: Vec::new(),
             series: Vec::new(),
             parent_product_id: None,
+            store_ids: Vec::new(),
         };
         let listing = Listing::from_draft(&draft).unwrap();
         let plan = store

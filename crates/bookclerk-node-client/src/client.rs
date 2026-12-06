@@ -75,10 +75,10 @@ use bookclerk_node_proto::{
     ArtifactRequest, AuthContext, Body, BranchRequest, CarriedAccount, CatalogRef, CatalogTitle,
     ClaimFilter, ClaimScope, Frame, HeldFence, KeeperOutcome, LookupAnswer, LookupWork,
     OfferedFile, RequestOutcome, SealError, SecretEntry, SecretRef, SecretValue, SigningKey,
-    UploadAnswer, UploadCommitRequest, UploadFile, WindowCursor, WindowWork,
-    ACCOUNT_BUNDLE_VERSION, ARTIFACTS_PATH, CATALOG_ITEM, CLOSE_PROTOCOL, CLOSE_REVOKED,
-    HANDSHAKE_TIMEOUT_SECS, IDLE_TIMEOUT_SECS, ITEM_JOB, PING_INTERVAL_SECS, SEND_QUEUE_FRAMES,
-    UPLOADS_PATH, UPLOAD_AUTH_SCHEME, UPLOAD_PART_BYTES,
+    UploadAnswer, UploadCommitRequest, WindowCursor, WindowWork, ACCOUNT_BUNDLE_VERSION,
+    ARTIFACTS_PATH, CATALOG_ITEM, CLOSE_PROTOCOL, CLOSE_REVOKED, HANDSHAKE_TIMEOUT_SECS,
+    IDLE_TIMEOUT_SECS, ITEM_JOB, PING_INTERVAL_SECS, SEND_QUEUE_FRAMES, UPLOADS_PATH,
+    UPLOAD_AUTH_SCHEME, UPLOAD_PART_BYTES,
 };
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt as _, StreamExt as _};
@@ -1333,8 +1333,8 @@ pub struct CatalogBatchAccepted {
 }
 
 impl HostClientHandle {
-    /// Sends one `catalog.*` request on the live connection; `lost` and
-    /// `refused` map onto [`OwnerCallError`].
+    /// Sends one `catalog.*` request on the live connection; `lost`,
+    /// `refused` and `unsupported` map onto [`OwnerCallError`].
     async fn catalog_call(&self, body: Body) -> Result<Body, OwnerCallError> {
         let shared = &self.shared;
         let conn = shared
@@ -1349,6 +1349,11 @@ impl HostClientHandle {
             Body::Lost { .. } => Err(OwnerCallError::Lost),
             Body::Error { code, message } if code == "refused" => {
                 Err(OwnerCallError::Refused(message))
+            }
+            // A library that does not know the frame (one that predates
+            // catalog offers) says so, and the caller can tell the person.
+            Body::Error { code, .. } if code == UNSUPPORTED => {
+                Err(OwnerCallError::Refused(UNSUPPORTED.into()))
             }
             Body::Error { .. } => Err(OwnerCallError::Unavailable),
             other => Ok(other),
@@ -1658,29 +1663,35 @@ impl HostClientHandle {
         .await
     }
 
-    /// `catalog.upload`: opens an upload of one shared title's `files` and
-    /// opens its sealed token (bound to this node, [`CATALOG_ITEM`], the
-    /// fence and the upload).
+    /// `catalog.offer`: offers the copy of one shared title, which the
+    /// library takes through its own acquire, and opens the upload of its
+    /// `files` and its sealed token (bound to this node, [`CATALOG_ITEM`],
+    /// the fence and the upload): stream each with
+    /// [`Self::upload_catalog_file`], then [`Self::commit_catalog_offer`].
+    /// `digest` is the manifest digest of the title as `files` were read.
     ///
     /// # Errors
     ///
-    /// Returns [`OwnerCallError`].
-    pub async fn catalog_upload(
+    /// Returns [`OwnerCallError`]: `Refused` with reason
+    /// [`crate::UNSUPPORTED`] from a library that predates catalog offers.
+    pub async fn catalog_offer(
         &self,
         fence: i64,
         title: &CatalogRef,
-        files: Vec<UploadFile>,
+        digest: &str,
+        files: Vec<OfferedFile>,
     ) -> Result<HostUpload, OwnerCallError> {
         let Body::UploadGranted {
             upload_id,
             sealed_token,
             ..
         } = self
-            .catalog_call(Body::CatalogUpload {
+            .catalog_call(Body::CatalogOffer {
                 fence,
                 store: title.store.clone(),
                 product_id: title.product_id.clone(),
                 marketplace: title.marketplace.clone(),
+                digest: digest.to_string(),
                 files,
             })
             .await?
@@ -1697,14 +1708,14 @@ impl HostClientHandle {
             &sealed_token,
         )
         .map_err(|_| {
-            tracing::warn!(fence, %upload_id, "the catalog upload token does not open with this node's box key");
+            tracing::warn!(fence, %upload_id, "the catalog offer token does not open with this node's box key");
             OwnerCallError::Unavailable
         })?;
         Ok(HostUpload::new(upload_id, token))
     }
 
-    /// Maps a catalog upload answer (409 is a lost catalog fence).
-    fn catalog_upload_answer(status: u16, body: &[u8]) -> Result<UploadAnswer, OwnerCallError> {
+    /// Maps a catalog offer's upload answer (409 is a lost catalog fence).
+    fn catalog_offer_answer(status: u16, body: &[u8]) -> Result<UploadAnswer, OwnerCallError> {
         let answer: UploadAnswer = serde_json::from_slice(body).unwrap_or_default();
         match status {
             200 => Ok(answer),
@@ -1716,7 +1727,7 @@ impl HostClientHandle {
         }
     }
 
-    /// Streams declared file `index` of a catalog `upload` (`length` bytes
+    /// Streams offered file `index` of a catalog `upload` (`length` bytes
     /// read from `source`) to the library's upload endpoint, resuming an
     /// interrupted file where the library stands.
     ///
@@ -1738,18 +1749,24 @@ impl HostClientHandle {
             .put_file(&path, &authorization, length, UPLOAD_PART_BYTES, source)
             .await
             .map_err(|err| {
-                tracing::warn!(upload_id = %upload.upload_id, index, error = %err, "a catalog upload request failed");
+                tracing::warn!(upload_id = %upload.upload_id, index, error = %err, "a catalog offer request failed");
                 OwnerCallError::Unavailable
             })?;
-        Self::catalog_upload_answer(status, &answer).map(|_| ())
+        Self::catalog_offer_answer(status, &answer).map(|_| ())
     }
 
-    /// Commits a catalog `upload`.
+    /// Commits a catalog offer's `upload` once; the library answers
+    /// [`OfferCommit::Taking`] while its acquire of the copy runs, and the
+    /// caller commits again to wait.
     ///
     /// # Errors
     ///
-    /// Returns [`OwnerCallError`].
-    pub async fn commit_catalog_upload(&self, upload: &HostUpload) -> Result<(), OwnerCallError> {
+    /// Returns [`OwnerCallError`]: `Refused` when the library could not
+    /// take the copy, `Lost` when the catalog fence moved on.
+    pub async fn commit_catalog_offer(
+        &self,
+        upload: &HostUpload,
+    ) -> Result<OfferCommit, OwnerCallError> {
         let authorization = Shared::upload_authorization(upload)?;
         let body = serde_json::to_vec(&UploadCommitRequest::default())
             .map_err(|_| OwnerCallError::Unavailable)?;
@@ -1760,7 +1777,10 @@ impl HostClientHandle {
             .post_json_authorized(&path, &authorization, &body)
             .await
             .map_err(|_| OwnerCallError::Unavailable)?;
-        Self::catalog_upload_answer(status, &answer).map(|_| ())
+        if status == 202 {
+            return Ok(OfferCommit::Taking);
+        }
+        Self::catalog_offer_answer(status, &answer).map(|_| OfferCommit::Taken)
     }
 }
 

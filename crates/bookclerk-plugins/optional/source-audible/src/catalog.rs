@@ -3,8 +3,8 @@
 //! Uses [`bookclerk_audible_catalog`] public catalog HTTP — no account required.
 
 use bookclerk_audible_catalog::{
-    catalog_origin, fetch_products_by_asins, is_valid_asin, normalize_region, public_http_client,
-    region_tld, search_catalog_by_genre_name, search_catalog_by_narrator,
+    catalog_origin, fetch_products_by_asins, fetch_series_listing, is_valid_asin, normalize_region,
+    public_http_client, region_tld, search_catalog_by_genre_name, search_catalog_by_narrator,
     search_catalog_by_series_asin, search_catalog_products, search_catalog_products_paged,
     search_catalog_storefront, search_similar_products, CatalogProduct, GenreRung,
 };
@@ -811,6 +811,226 @@ pub async fn catalog_detail(product_id: &str) -> bookclerk_storefront::Result<Op
     }
 }
 
+/// Default books per entity page when the host sends no page size.
+const ENTITY_PAGE: usize = 20;
+
+/// Most ASINs one catalog lookup asks for.
+const LOOKUP_BATCH: usize = 25;
+
+/// The page of `total` items that `page` (1-based) and `limit` name, and
+/// whether a page follows it.
+fn page_window(total: usize, page: u32, limit: u32) -> (std::ops::Range<usize>, bool) {
+    let size = match usize::try_from(limit) {
+        Ok(0) | Err(_) => ENTITY_PAGE,
+        Ok(n) => n.min(bookclerk_plugin_sdk::MAX_ENTITY_PAGE),
+    };
+    let index = usize::try_from(page.max(1) - 1).unwrap_or(usize::MAX);
+    let start = index.saturating_mul(size).min(total);
+    let end = start.saturating_add(size).min(total);
+    (start..end, end < total)
+}
+
+/// A public catalog failure as a store error: a 429 stays a rate limit,
+/// with the wait Audible sent, so a caller listing many ids stops.
+fn catalog_error(err: bookclerk_audible_catalog::CatalogError) -> SourceError {
+    match err {
+        bookclerk_audible_catalog::CatalogError::RateLimited(retry_after) => {
+            SourceError::from_rate_limit(429, retry_after.as_deref())
+                .unwrap_or(SourceError::RateLimited(None))
+        }
+        bookclerk_audible_catalog::CatalogError::Http(message) => {
+            SourceError::Api(format!("Audible catalog error: {message}"))
+        }
+    }
+}
+
+/// One page of a series' books, by Audible's series ASIN, in series order,
+/// each placed in the series at its position.
+///
+/// # Arguments
+///
+/// * `series_asin` - Audible's ASIN for the series.
+/// * `region` - Marketplace (`us`, `uk`, ...).
+/// * `page` - 1-based page.
+/// * `limit` - Books per page; 0 is `ENTITY_PAGE`.
+///
+/// # Errors
+///
+/// Returns [`SourceError::Api`] when a catalog request fails.
+pub async fn list_series(
+    series_asin: &str,
+    region: &str,
+    page: u32,
+    limit: u32,
+) -> bookclerk_storefront::Result<bookclerk_storefront::EntityPage> {
+    let http = public_http_client().map_err(|err| SourceError::Api(err.to_string()))?;
+    let region = normalize_region(if region.trim().is_empty() {
+        "us"
+    } else {
+        region
+    });
+    let origin = catalog_origin(&region);
+    list_series_from(&http, &origin, &region, series_asin, page, limit).await
+}
+
+/// [`list_series`] against the catalog at `origin`, for marketplace
+/// `region` (already normalized; it names the series page's site).
+///
+/// # Errors
+///
+/// Returns [`SourceError::Api`] when a catalog request fails.
+async fn list_series_from(
+    http: &bookclerk_plugin_sdk::http::Client,
+    origin: &str,
+    region: &str,
+    series_asin: &str,
+    page: u32,
+    limit: u32,
+) -> bookclerk_storefront::Result<bookclerk_storefront::EntityPage> {
+    let Some(series) = fetch_series_listing(http, origin, series_asin)
+        .await
+        .map_err(catalog_error)?
+    else {
+        return Ok(bookclerk_storefront::EntityPage::default());
+    };
+    let (window, more) = page_window(series.books.len(), page, limit);
+    let wanted = &series.books[window];
+    let mut found = Vec::new();
+    for chunk in wanted.chunks(LOOKUP_BATCH) {
+        let asins: Vec<&str> = chunk.iter().map(|(asin, _)| asin.as_str()).collect();
+        found.extend(
+            fetch_products_by_asins(http, origin, &asins)
+                .await
+                .map_err(catalog_error)?,
+        );
+    }
+    let series_asin = series_asin.trim().to_ascii_uppercase();
+    let name = series.title.clone();
+    let hits = wanted
+        .iter()
+        .filter_map(|(asin, position)| {
+            let mut product = found
+                .iter()
+                .find(|p| p.asin.eq_ignore_ascii_case(asin))?
+                .clone();
+            // The listing is the series' own, so each book is in it at the
+            // position the series gives, whatever series it names first.
+            if let Some(name) = &name {
+                product.series = Some(name.clone());
+                product.series_asin = Some(series_asin.clone());
+                product.series_sequence = position.clone().or(product.series_sequence);
+            }
+            Some(product_to_hit(
+                product,
+                format!("audible series ({series_asin})"),
+            ))
+        })
+        .collect();
+    Ok(bookclerk_storefront::EntityPage {
+        found: true,
+        profile: bookclerk_plugin_sdk::EntityProfile {
+            name,
+            description: series.description,
+            image_url: series.image_url,
+            url: Some(format!(
+                "https://www.audible{}/series/{series_asin}",
+                region_tld(region)
+            )),
+        },
+        hits,
+        next_page: more.then(|| page.max(1) + 1),
+        total: u32::try_from(series.books.len()).ok(),
+    })
+}
+
+/// One page of an author's books, by Audible's author ASIN.
+///
+/// Audible's public catalog searches authors by name, so this searches by
+/// the name the host knows and keeps only the books that credit the author
+/// with that ASIN; without a name nothing can be listed.
+///
+/// # Arguments
+///
+/// * `author_asin` - Audible's ASIN for the author.
+/// * `name` - The author's name, as the host knows it.
+/// * `region` - Marketplace (`us`, `uk`, ...).
+/// * `page` - 1-based page.
+/// * `limit` - Books per page; 0 is `ENTITY_PAGE`.
+///
+/// # Errors
+///
+/// Returns [`SourceError::Api`] when the catalog search fails.
+pub async fn list_author(
+    author_asin: &str,
+    name: Option<&str>,
+    region: &str,
+    page: u32,
+    limit: u32,
+) -> bookclerk_storefront::Result<bookclerk_storefront::EntityPage> {
+    let asin = author_asin.trim().to_ascii_uppercase();
+    let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) else {
+        return Ok(bookclerk_storefront::EntityPage::default());
+    };
+    if !is_valid_asin(&asin) {
+        return Ok(bookclerk_storefront::EntityPage::default());
+    }
+    let http = public_http_client().map_err(|err| SourceError::Api(err.to_string()))?;
+    let region = normalize_region(if region.trim().is_empty() {
+        "us"
+    } else {
+        region
+    });
+    let (window, _) = page_window(usize::MAX, 1, limit);
+    let size = window.len();
+    let products = search_catalog_products_paged(
+        &http,
+        &region,
+        "",
+        Some(name),
+        None,
+        None,
+        None,
+        None,
+        page.max(1),
+        "Relevance",
+        false,
+        size,
+        false,
+    )
+    .await
+    .map_err(catalog_error)?;
+    let full = products.len() >= size;
+    let credited: Vec<CatalogProduct> = products
+        .into_iter()
+        .filter(|p| p.author_asins.iter().any(|(_, a)| *a == asin))
+        .collect();
+    let profile_name = credited.iter().find_map(|p| {
+        p.author_asins
+            .iter()
+            .find(|(_, a)| *a == asin)
+            .map(|(n, _)| n.clone())
+    });
+    // The name search, not the credits, says whether more follows: a full
+    // page may credit only a namesake while later pages hold the author's
+    // books, so a full page keeps the listing going (and an author the
+    // search has not ruled out stays found).
+    let found = profile_name.is_some() || page > 1 || full;
+    Ok(bookclerk_storefront::EntityPage {
+        found,
+        profile: bookclerk_plugin_sdk::EntityProfile {
+            name: profile_name,
+            url: found.then(|| format!("https://www.audible{}/author/{asin}", region_tld(&region))),
+            ..Default::default()
+        },
+        hits: credited
+            .into_iter()
+            .map(|p| product_to_hit(p, format!("audible author ({asin})")))
+            .collect(),
+        next_page: full.then(|| page.max(1) + 1),
+        total: None,
+    })
+}
+
 /// Maps an Audible catalog product to a [`CatalogHit`] (the ASIN is both `product_id` and an identifier).
 ///
 /// The catalog product carries display strings, so names are split with
@@ -822,6 +1042,13 @@ fn product_to_hit(p: CatalogProduct, origin: String) -> CatalogHit {
         credits: {
             let mut credits =
                 records::credits_from_display(p.authors.as_deref(), CreditRole::Author);
+            for credit in &mut credits {
+                credit.store_contributor_id = p
+                    .author_asins
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(credit.name.trim()))
+                    .map(|(_, asin)| asin.clone());
+            }
             credits.extend(records::credits_from_display(
                 p.narrators.as_deref(),
                 CreditRole::Narrator,
@@ -1172,9 +1399,35 @@ fn format_money_label(cents: i64, currency: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        listing_records, seed_audible_asin, similar_origin, CatalogProduct, ExpandSeed,
-        OrderedHits, TITLE_RECORDS,
+        listing_records, page_window, product_to_hit, seed_audible_asin, similar_origin,
+        CatalogProduct, ExpandSeed, OrderedHits, ENTITY_PAGE, TITLE_RECORDS,
     };
+
+    #[test]
+    fn entity_pages_slice_the_list_and_say_whether_more_follow() {
+        assert_eq!(page_window(45, 1, 20), (0..20, true));
+        assert_eq!(page_window(45, 3, 20), (40..45, false));
+        assert_eq!(page_window(45, 0, 0), (0..ENTITY_PAGE, true));
+        assert_eq!(page_window(45, 9, 20), (45..45, false));
+        assert_eq!(
+            page_window(500, 1, 10_000).0.len(),
+            bookclerk_plugin_sdk::MAX_ENTITY_PAGE
+        );
+    }
+
+    #[test]
+    fn author_credits_carry_their_asins() {
+        let mut product = titled("B0TEST0001", "Book");
+        product.authors = Some("Ann Leckie, Someone Else".into());
+        product.author_asins = vec![("ann leckie".into(), "B001AUTHOR".into())];
+        let hit = product_to_hit(product, "test".into());
+        let ids: Vec<Option<&str>> = hit
+            .credits
+            .iter()
+            .map(|c| c.store_contributor_id.as_deref())
+            .collect();
+        assert_eq!(ids, vec![Some("B001AUTHOR"), None]);
+    }
 
     /// A catalog product with only an ASIN and a title.
     fn titled(asin: &str, title: &str) -> CatalogProduct {
@@ -1205,6 +1458,7 @@ mod tests {
             rating_count: None,
             is_explicit: None,
             sample_url: None,
+            author_asins: Vec::new(),
         }
     }
 
@@ -1453,6 +1707,98 @@ mod tests {
             .await
             .unwrap();
         assert!(found.is_empty());
+    }
+
+    /// A series page asks for the series, then its window of books by ASIN,
+    /// and places each book in the series at the series' position; an ASIN
+    /// the store does not know is an unknown series.
+    #[tokio::test]
+    async fn a_series_page_lists_its_window_of_books_in_place() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path("/1.0/catalog/products/B0SERIES01"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "product": {
+                    "asin": "B0SERIES01",
+                    "title": "The Expanse",
+                    "publisher_summary": "Space opera.",
+                    "relationships": [
+                        {"asin": "B000000001", "relationship_to_product": "child",
+                         "relationship_type": "series", "sequence": "1", "sort": "1"},
+                        {"asin": "B000000002", "relationship_to_product": "child",
+                         "relationship_type": "series", "sequence": "2", "sort": "2"},
+                        {"asin": "B000000003", "relationship_to_product": "child",
+                         "relationship_type": "series", "sequence": "3", "sort": "3"}
+                    ]
+                }})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(query_param("asins", "B000000001,B000000002"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "products": [
+                    { "asin": "B000000002", "title": "Caliban's War" },
+                    { "asin": "B000000001", "title": "Leviathan Wakes" }
+                ]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path("/1.0/catalog/products/B0UNKNOWN1"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let http = public_http_client().unwrap();
+        let page = list_series_from(&http, &server.uri(), "uk", "b0series01", 1, 2)
+            .await
+            .unwrap();
+        assert!(page.found);
+        assert_eq!(page.profile.name.as_deref(), Some("The Expanse"));
+        assert_eq!(page.profile.description.as_deref(), Some("Space opera."));
+        assert_eq!(
+            page.profile.url.as_deref(),
+            Some("https://www.audible.co.uk/series/B0SERIES01")
+        );
+        assert_eq!(page.total, Some(3));
+        assert_eq!(page.next_page, Some(2));
+        let titles: Vec<&str> = page.hits.iter().map(|h| h.title.as_str()).collect();
+        assert_eq!(titles, ["Leviathan Wakes", "Caliban's War"]);
+        let positions: Vec<(Option<String>, Option<String>)> = page
+            .hits
+            .iter()
+            .map(|h| (h.series(), h.series_index()))
+            .collect();
+        assert_eq!(
+            positions,
+            [
+                (Some("The Expanse".into()), Some("1".into())),
+                (Some("The Expanse".into()), Some("2".into())),
+            ]
+        );
+
+        let unknown = list_series_from(&http, &server.uri(), "us", "B0UNKNOWN1", 1, 2)
+            .await
+            .unwrap();
+        assert!(!unknown.found);
+        assert!(unknown.hits.is_empty());
+    }
+
+    /// An author page needs the author's name and a valid ASIN; without
+    /// either nothing is asked and the author is unknown.
+    #[tokio::test]
+    async fn an_author_page_without_a_name_or_valid_asin_is_unknown() {
+        let nameless = list_author("B0AUTHOR01", None, "us", 1, 10).await.unwrap();
+        assert!(!nameless.found);
+        let blank = list_author("B0AUTHOR01", Some("  "), "us", 1, 10)
+            .await
+            .unwrap();
+        assert!(!blank.found);
+        let invalid = list_author("nope", Some("James S. A. Corey"), "us", 1, 10)
+            .await
+            .unwrap();
+        assert!(!invalid.found);
     }
 
     #[tokio::test]

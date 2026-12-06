@@ -2790,6 +2790,8 @@ STOREFRONT_METHODS: tuple[str, ...] = (
     "revokeAccount",
     "qualityOffers",
     "refreshCredentials",
+    "listSeries",
+    "listContributor",
     "diagnose",
     "health",
 )
@@ -2987,6 +2989,26 @@ class StorefrontEntrypoint(NamedEntrypoint):
         raises unsupported (``QualityOffersParams`` → ``QualityOffersResult``).
         """
         raise _unsupported("qualityOffers")
+
+    async def listSeries(self, _params: abi.ListSeriesParams) -> abi.EntityListing:
+        """One page of the books of a series, by the store's own series id.
+
+        The id is the ``storeSeriesId`` the store's series entries carry; the
+        answer carries the series' profile and the next page. The host asks
+        only a store that declares ``catalog.seriesListing``; the default
+        raises unsupported (``ListSeriesParams`` → ``EntityListing``).
+        """
+        raise _unsupported("listSeries")
+
+    async def listContributor(self, _params: abi.ListContributorParams) -> abi.EntityListing:
+        """One page of the books of a contributor, by the store's own id for them.
+
+        The id is the ``storeContributorId`` the store's credits carry; the
+        answer carries the person's biography and photo. The host asks only
+        a store that declares ``catalog.contributorListing``; the default
+        raises unsupported (``ListContributorParams`` → ``EntityListing``).
+        """
+        raise _unsupported("listContributor")
 
     async def refreshCredentials(
         self, _params: abi.RefreshCredentialsParams

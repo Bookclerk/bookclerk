@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use bookclerk_plugin_sdk::http::{Client, RequestBuilder, StatusCode};
+use bookclerk_plugin_sdk::http::{Client, RequestBuilder, Response, StatusCode};
 use serde_json::Value;
 
 use crate::error::{CatalogError, Result};
@@ -206,6 +206,9 @@ pub struct CatalogProduct {
     /// for); `None` when the reply has none or it is not an absolute
     /// `https` URL.
     pub sample_url: Option<String>,
+    /// Each credited author's name with Audible's author ASIN, in billing
+    /// order, for the authors the reply gives one (`authors[].asin`).
+    pub author_asins: Vec<(String, String)>,
 }
 
 /// Search the public Audible catalog by title/author; returns ASINs (relevance order).
@@ -955,17 +958,37 @@ async fn catalog_products_from_response(req: RequestBuilder) -> Result<Vec<Catal
     catalog_list_from_response(req, CatalogList::Products).await
 }
 
+/// `response` when it succeeded: a 429 is [`CatalogError::RateLimited`]
+/// with the `Retry-After` it sent, another failure status
+/// [`CatalogError::Http`].
+///
+/// # Errors
+///
+/// As above.
+fn checked(response: Response) -> Result<Response> {
+    if response.status() == StatusCode::TOO_MANY_REQUESTS {
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        return Err(CatalogError::RateLimited(retry_after));
+    }
+    response
+        .error_for_status()
+        .map_err(|err| CatalogError::Http(err.to_string()))
+}
+
 /// Sends a catalog request and parses the product list `list` names.
 async fn catalog_list_from_response(
     req: RequestBuilder,
     list: CatalogList,
 ) -> Result<Vec<CatalogProduct>> {
-    let body = req
+    let response = req
         .send()
         .await
-        .map_err(|err| CatalogError::Http(err.to_string()))?
-        .error_for_status()
-        .map_err(|err| CatalogError::Http(err.to_string()))?
+        .map_err(|err| CatalogError::Http(err.to_string()))?;
+    let body = checked(response)?
         .bytes()
         .await
         .map_err(|err| CatalogError::Http(err.to_string()))?;
@@ -1309,7 +1332,159 @@ fn parse_catalog_product(p: &Value) -> Option<CatalogProduct> {
         rating_count,
         is_explicit: p.get("is_adult_product").and_then(Value::as_bool),
         sample_url: product_sample_url(p),
+        author_asins: named_asins(p.get("authors")),
     })
+}
+
+/// The `(name, asin)` pairs of a contributor list (`authors`), skipping an
+/// entry without a name or a valid ASIN.
+fn named_asins(value: Option<&Value>) -> Vec<(String, String)> {
+    value
+        .and_then(Value::as_array)
+        .map(|people| {
+            people
+                .iter()
+                .filter_map(|person| {
+                    let name = person.get("name")?.as_str()?.trim();
+                    let asin = person.get("asin")?.as_str()?.trim().to_ascii_uppercase();
+                    (!name.is_empty() && is_valid_asin(&asin)).then(|| (name.to_string(), asin))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A series as Audible's catalog lists it: its own text and its books.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SeriesListing {
+    /// The series title.
+    pub title: Option<String>,
+    /// The series' summary.
+    pub description: Option<String>,
+    /// The series' artwork.
+    pub image_url: Option<String>,
+    /// The series' books in series order: ASIN and the position label.
+    pub books: Vec<(String, Option<String>)>,
+}
+
+/// Groups for a series product: its own text and its child relationships.
+const SERIES_RESPONSE_GROUPS: &str = "product_attrs,product_desc,media,relationships";
+
+/// Reads a series product reply (`product`) into its text and books.
+///
+/// Children are the `relationships` whose `relationship_to_product` is
+/// `child` and `relationship_type` is `series`, ordered by their numeric
+/// `sort` (then as listed); a child without a valid ASIN is skipped.
+///
+/// # Arguments
+///
+/// * `product` - The `product` object of the reply.
+///
+/// # Returns
+///
+/// The series, or `None` when the product is not a series with books.
+#[must_use]
+pub fn parse_series_listing(product: &Value) -> Option<SeriesListing> {
+    let relations = product.get("relationships")?.as_array()?;
+    let mut books: Vec<(Option<f64>, usize, String, Option<String>)> = relations
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            r.get("relationship_to_product").and_then(Value::as_str) == Some("child")
+                && r.get("relationship_type").and_then(Value::as_str) == Some("series")
+        })
+        .filter_map(|(index, r)| {
+            let asin = r.get("asin")?.as_str()?.trim().to_ascii_uppercase();
+            if !is_valid_asin(&asin) {
+                return None;
+            }
+            let text = |key: &str| {
+                r.get(key).and_then(|v| {
+                    v.as_str()
+                        .map(|s| s.trim().to_string())
+                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                        .filter(|s| !s.is_empty())
+                })
+            };
+            let sort = text("sort")
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|n| n.is_finite());
+            Some((sort, index, asin, text("sequence")))
+        })
+        .collect();
+    if books.is_empty() {
+        return None;
+    }
+    // Unsorted children follow every sorted one, even one sorted at
+    // `f64::MAX`.
+    books.sort_by(|a, b| {
+        let by_sort = match (a.0, b.0) {
+            (Some(x), Some(y)) => x.total_cmp(&y),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        };
+        by_sort.then(a.1.cmp(&b.1))
+    });
+    let mut seen = std::collections::HashSet::new();
+    books.retain(|(_, _, asin, _)| seen.insert(asin.clone()));
+    let text = |key: &str| {
+        product
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    Some(SeriesListing {
+        title: text("title"),
+        description: text("publisher_summary").or_else(|| text("merchandising_summary")),
+        image_url: product_cover_url(product),
+        books: books
+            .into_iter()
+            .map(|(_, _, asin, sequence)| (asin, sequence))
+            .collect(),
+    })
+}
+
+/// The series `series_asin` names, with its books in series order.
+///
+/// # Arguments
+///
+/// * `http` - Public catalog client.
+/// * `origin` - Catalog origin for the marketplace ([`catalog_origin`]).
+/// * `series_asin` - Audible's ASIN for the series.
+///
+/// # Returns
+///
+/// `None` when the ASIN is invalid or names no series with books.
+///
+/// # Errors
+///
+/// Returns the request or parse error.
+pub async fn fetch_series_listing(
+    http: &Client,
+    origin: &str,
+    series_asin: &str,
+) -> Result<Option<SeriesListing>> {
+    let asin = series_asin.trim().to_ascii_uppercase();
+    if !is_valid_asin(&asin) {
+        return Ok(None);
+    }
+    let response = http
+        .get(format!("{origin}/1.0/catalog/products/{asin}"))
+        .query(&[("response_groups", SERIES_RESPONSE_GROUPS)])
+        .send()
+        .await
+        .map_err(|err| CatalogError::Http(err.to_string()))?;
+    if response.status() == StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let reply: Value = checked(response)?
+        .json()
+        .await
+        .map_err(|err| CatalogError::Http(err.to_string()))?;
+    Ok(reply.get("product").and_then(parse_series_listing))
 }
 
 /// The product's `sample_url`, trimmed, when it looks like an absolute
@@ -2013,6 +2188,69 @@ fn saturating_i64(n: f64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Author ASINs come with their names, upper-cased, skipping an author
+    /// without a valid one.
+    #[test]
+    fn authors_keep_their_asins() {
+        let product = parse_catalog_product(&serde_json::json!({
+            "asin": "B000000001",
+            "title": "Book",
+            "authors": [
+                {"name": "Ann Author", "asin": "b00annauth"},
+                {"name": "No Id"},
+                {"name": "Bad Id", "asin": "short"},
+                {"name": " ", "asin": "B00BLANK01"}
+            ]
+        }))
+        .expect("product");
+        assert_eq!(
+            product.author_asins,
+            vec![("Ann Author".to_string(), "B00ANNAUTH".to_string())]
+        );
+    }
+
+    /// A series product lists its books by their numeric sort, once each,
+    /// with position labels; parents, other relation kinds and invalid
+    /// ASINs are dropped; a product with no books is no series.
+    #[test]
+    fn a_series_lists_its_books_in_order() {
+        let series = parse_series_listing(&serde_json::json!({
+            "asin": "B0SERIES01",
+            "title": "The Expanse",
+            "publisher_summary": "Space opera.",
+            "relationships": [
+                {"asin": "B000000003", "relationship_to_product": "child",
+                 "relationship_type": "series", "sequence": "3", "sort": "3"},
+                {"asin": "B000000001", "relationship_to_product": "child",
+                 "relationship_type": "series", "sequence": "1", "sort": 1},
+                {"asin": "B000000015", "relationship_to_product": "child",
+                 "relationship_type": "series", "sequence": "1.5", "sort": "1.5"},
+                {"asin": "B000000001", "relationship_to_product": "child",
+                 "relationship_type": "series", "sequence": "1", "sort": "1"},
+                {"asin": "B0PARENT01", "relationship_to_product": "parent",
+                 "relationship_type": "series"},
+                {"asin": "B0EPISODE1", "relationship_to_product": "child",
+                 "relationship_type": "episode"},
+                {"asin": "nope", "relationship_to_product": "child",
+                 "relationship_type": "series"},
+                {"asin": "B00NOSORT1", "relationship_to_product": "child",
+                 "relationship_type": "series"}
+            ]
+        }))
+        .expect("series");
+        assert_eq!(series.title.as_deref(), Some("The Expanse"));
+        assert_eq!(series.description.as_deref(), Some("Space opera."));
+        let asins: Vec<&str> = series.books.iter().map(|(a, _)| a.as_str()).collect();
+        assert_eq!(
+            asins,
+            ["B000000001", "B000000015", "B000000003", "B00NOSORT1"]
+        );
+        assert_eq!(series.books[1].1.as_deref(), Some("1.5"));
+        assert_eq!(series.books[3].1, None);
+        assert!(parse_series_listing(&serde_json::json!({"asin": "B000000001"})).is_none());
+        assert!(parse_series_listing(&serde_json::json!({"relationships": []})).is_none());
+    }
 
     /// Every marketplace a detail lookup tries reaches its own catalog, so
     /// none silently falls back to the US one.

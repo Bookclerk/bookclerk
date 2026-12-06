@@ -443,13 +443,21 @@ async fn run_subject_candidates(
         .prune_discover_store_calls(Utc::now() - bookclerk_discover::STORE_CALL_MAX_AGE)
         .await
         .unwrap_or(0);
-    // Catalog listings no candidate, cached call, holding or override
-    // refers to any more, and no store has reported for a while. Every
-    // subject's fetch ends here, so the scan runs at most once an hour per
-    // daemon rather than once per subject.
+    // The shared listing pool keeps every store record until it passes its
+    // size budget; then the listings no store has reported for longest,
+    // among those nothing refers to, go first. Every subject's fetch ends
+    // here, so the check runs at most once an hour per daemon rather than
+    // once per subject.
     let pruned_listings = if catalog_prune_due(Utc::now()) {
+        let budget = state
+            .config
+            .read()
+            .await
+            .discovery
+            .pool_max_listings
+            .max(bookclerk_config::MIN_POOL_MAX_LISTINGS);
         library
-            .prune_catalog_listings(Utc::now() - CATALOG_LISTING_RETENTION)
+            .prune_catalog_listings_over(budget)
             .await
             .unwrap_or(0)
     } else {
@@ -608,12 +616,7 @@ async fn drop_undeployed_stores(
     Ok(stale.len())
 }
 
-/// How long an unreferenced catalog listing is kept after a store last
-/// reported it, so a title that drops off one subject's shelves and comes
-/// back within the week is not resolved again.
-const CATALOG_LISTING_RETENTION: chrono::Duration = chrono::Duration::days(7);
-
-/// Least time between two catalog listing prunes on one daemon.
+/// Least time between two checks of the listing pool's size on one daemon.
 const CATALOG_PRUNE_INTERVAL: chrono::Duration = chrono::Duration::hours(1);
 
 /// Unix seconds of this daemon's last catalog listing prune (0: never).
@@ -1738,7 +1741,7 @@ mod tests {
 
         let wish = |title: &str| serde_json::json!({ "title": title, "authors": "Frank Herbert" });
         let (status, owned) = post_json(&app, "/api/wishlist", wish("Dune")).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{owned}");
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED, "{owned}");
         let dune_work = library.work_of_holding(&book_uuid(&library).await).await;
         assert_eq!(
             owned["work_id"].as_str(),
@@ -1746,9 +1749,231 @@ mod tests {
             "{owned}"
         );
         let (status, sequel) = post_json(&app, "/api/wishlist", wish("Dune Messiah")).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{sequel}");
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED, "{sequel}");
         assert!(sequel["work_id"].is_string(), "{sequel}");
         assert_ne!(sequel["work_id"], owned["work_id"], "{sequel}");
+
+        // Each wish waits in the intake for one drain job, which asks the
+        // stores later and empties the intake.
+        assert_eq!(library.catalog_intake_page(64).await.unwrap().len(), 2);
+        let drains: Vec<_> = library
+            .list_jobs(100)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|job| job.kind == JobKind::IntakeDrain)
+            .collect();
+        assert_eq!(drains.len(), 1, "the two wishes share one drain");
+        assert!(crate::wish_intake::sweep_intake(&state).await.unwrap());
+        let summary = crate::wish_intake::run_intake_drain(&state, None)
+            .await
+            .unwrap();
+        assert_eq!(summary, "drained 2 intake item(s)");
+        assert!(library.catalog_intake_page(64).await.unwrap().is_empty());
+        assert!(!crate::wish_intake::sweep_intake(&state).await.unwrap());
+        let kept = library
+            .get_title_request_by_uuid(owned["uuid"].as_str().unwrap())
+            .await
+            .unwrap()
+            .expect("wish kept");
+        assert_eq!(kept.status, bookclerk_library::RequestStatus::Open);
+        assert_eq!(Some(kept.work_id.as_str()), owned["work_id"].as_str());
+    }
+
+    /// A storefront double that knows one edition and prices another.
+    struct EditionStore;
+
+    #[async_trait::async_trait]
+    impl bookclerk_source::ContentSource for EditionStore {
+        fn id(&self) -> &str {
+            "edstore"
+        }
+
+        fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
+            bookclerk_source::PortalAuthMode::Password
+        }
+
+        fn portal_brand(&self) -> bookclerk_source::SourceBrand {
+            bookclerk_source::SourceBrand {
+                id: "edstore",
+                name: "Edition store",
+                bg: "#000000",
+                fg: "#ffffff",
+                accent: "#111111",
+                icon_url: "https://example.invalid/icon",
+            }
+        }
+
+        async fn login(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::LoginOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceAccount> {
+            Err(bookclerk_source::SourceError::api("not in this test"))
+        }
+
+        async fn list_accounts(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+        ) -> bookclerk_source::Result<Vec<bookclerk_source::SourceAccount>> {
+            Ok(Vec::new())
+        }
+
+        async fn scan(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::ScanOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::ScanSummary> {
+            Err(bookclerk_source::SourceError::api("not in this test"))
+        }
+
+        async fn fetch_title(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _account_id: &str,
+            _title_id: &str,
+            _opts: &bookclerk_source::FetchOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
+            Err(bookclerk_source::SourceError::api("not in this test"))
+        }
+
+        async fn catalog_detail(
+            &self,
+            product_id: &str,
+        ) -> bookclerk_source::Result<Option<bookclerk_source::CatalogHit>> {
+            Ok(Some(bookclerk_source::CatalogHit {
+                product_id: product_id.to_string(),
+                title: "Children of Time".into(),
+                work_kind: bookclerk_source::records::WorkKind::Book,
+                expression_kind: bookclerk_source::records::ExpressionKind::Narration,
+                media_kind: bookclerk_source::records::MediaKind::Audio,
+                ..bookclerk_source::CatalogHit::default()
+            }))
+        }
+
+        async fn purchase_hint(
+            &self,
+            _opts: &bookclerk_source::PurchaseHintOpts,
+        ) -> bookclerk_source::Result<Option<bookclerk_source::SourcePurchaseHint>> {
+            Ok(Some(bookclerk_source::SourcePurchaseHint {
+                product_id: "ED-PRICED".into(),
+                title: Some("Children of Time".into()),
+                price_cents: Some(1499),
+                currency: Some("USD".into()),
+                ..bookclerk_source::SourcePurchaseHint::default()
+            }))
+        }
+    }
+
+    /// Draining a wish asks the stores about the edition it names, pools
+    /// their answers, and keeps the wish open with the stores' rows.
+    #[tokio::test]
+    async fn a_drained_wish_pools_the_editions_its_stores_answer() {
+        let files = tempfile::tempdir().unwrap();
+        let (state, library) = crate::node_api::tests::test_state(&files).await;
+        state
+            .sources
+            .write()
+            .await
+            .register(std::sync::Arc::new(EditionStore));
+        let app = crate::api::router(std::sync::Arc::clone(&state), None);
+        let (status, wish) = post_json(
+            &app,
+            "/api/wishlist",
+            serde_json::json!({
+                "title": "Children of Time",
+                "authors": "Adrian Tchaikovsky",
+                "store_editions": [{ "source": "edstore", "product_id": "ED-NAMED" }],
+            }),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED, "{wish}");
+        let summary = crate::wish_intake::run_intake_drain(&state, None)
+            .await
+            .unwrap();
+        assert_eq!(summary, "drained 1 intake item(s)");
+        let row = library
+            .get_title_request_by_uuid(wish["uuid"].as_str().unwrap())
+            .await
+            .unwrap()
+            .expect("wish kept");
+        assert_eq!(row.status, bookclerk_library::RequestStatus::Open);
+        let sources = library.list_title_request_sources(row.id).await.unwrap();
+        let products: Vec<&str> = sources.iter().map(|s| s.product_id.as_str()).collect();
+        assert!(products.contains(&"ED-NAMED"), "{products:?}");
+        // The price lookup found a further edition, which gains a row too.
+        assert!(products.contains(&"ED-PRICED"), "{products:?}");
+        let pooled = library
+            .pooled_products(&[bookclerk_library::ListedProduct::new(
+                "edstore", "us", "ED-NAMED",
+            )])
+            .await
+            .unwrap();
+        assert_eq!(pooled.len(), 1);
+    }
+
+    /// A wish whose stores place it on a work the wisher already wishes for
+    /// folds into that wish, and the editions it brought move there.
+    #[tokio::test]
+    async fn a_folded_wish_moves_its_editions_to_the_surviving_wish() {
+        let files = tempfile::tempdir().unwrap();
+        let (state, library) = crate::node_api::tests::test_state(&files).await;
+        state
+            .sources
+            .write()
+            .await
+            .register(std::sync::Arc::new(EditionStore));
+        let app = crate::api::router(std::sync::Arc::clone(&state), None);
+        // Both wishes queue before either drains, so the second is not
+        // matched at the door; the drain then finds both name one work.
+        let mut uuids = Vec::new();
+        for (title, own) in [
+            ("Children of Time", "ED-FIRST"),
+            ("Kinder der Zeit", "ED-SECOND"),
+        ] {
+            let (status, wish) = post_json(
+                &app,
+                "/api/wishlist",
+                serde_json::json!({
+                    "title": title,
+                    "store_editions": [
+                        { "source": "edstore", "product_id": "ED-NAMED" },
+                        { "source": "edstore", "product_id": own },
+                    ],
+                }),
+            )
+            .await;
+            assert_eq!(status, axum::http::StatusCode::ACCEPTED, "{wish}");
+            uuids.push(wish["uuid"].as_str().unwrap().to_owned());
+        }
+        assert_ne!(uuids[0], uuids[1]);
+        crate::wish_intake::run_intake_drain(&state, None)
+            .await
+            .unwrap();
+        let mut open = Vec::new();
+        for uuid in &uuids {
+            let row = library
+                .get_title_request_by_uuid(uuid)
+                .await
+                .unwrap()
+                .expect("wish row");
+            if row.status == bookclerk_library::RequestStatus::Open {
+                open.push(row);
+            } else {
+                assert_eq!(row.status, bookclerk_library::RequestStatus::Cancelled);
+            }
+        }
+        assert_eq!(open.len(), 1, "one wish survives the fold");
+        let products: Vec<String> = library
+            .list_title_request_sources(open[0].id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| s.product_id)
+            .collect();
+        for wanted in ["ED-FIRST", "ED-SECOND"] {
+            assert!(products.iter().any(|p| p == wanted), "{products:?}");
+        }
     }
 
     /// A wish whose title is over the listing limits names no work, so it is a

@@ -23,16 +23,21 @@
 //! library administration. Instead each beat logs an error saying the node
 //! was removed, and the node writes no status and queues none of the
 //! node-pinned work a beat queues, until it is stopped, or restarted, which
-//! registers it again. The status write itself also refuses while the row
-//! is gone, so a removal that lands between the beat's check and its write
-//! leaves nothing behind either. The image caches are still kept within
-//! their limits.
+//! registers it again. The status write is what refuses while the row is
+//! gone (it checks the row in the same batch), so no read before it is
+//! needed and a removal that lands at any point leaves nothing behind. The
+//! image caches are still kept within their limits.
+//!
+//! The beat keeps its database requests few, since every node sends them
+//! every interval: the cache limits and the node's runtime document are
+//! read through the control-plane document cache, and the node-pinned
+//! checks that queue work run on one beat in [`HOUSEKEEPING_EVERY`].
 
 use std::sync::Arc;
 use tracing::Instrument as _;
 
 use bookclerk_library::control_plane::{
-    load_cache_settings, load_node, load_node_runtime, load_or_create_node_identity,
+    load_cache_settings_cached, load_node, load_node_runtime_cached, load_or_create_node_identity,
     record_node_heartbeat, NodeRuntimeSettingsV1, NodeSampler, NodeStatus, NODE_HEARTBEAT_INTERVAL,
 };
 use bookclerk_library::{LibraryError, LibraryStore};
@@ -40,14 +45,24 @@ use tracing::warn;
 
 use crate::api::AppState;
 
+/// The node-pinned housekeeping checks (a missing search or library index,
+/// failed taste-row refreshes, unprobed audio files) run on one beat in
+/// this many. Each is a database read that almost always finds nothing,
+/// and none of them is urgent: once a minute is soon enough.
+const HOUSEKEEPING_EVERY: u32 = 2;
+
 /// Starts the heartbeat loop. The first heartbeat is written at once.
 pub fn spawn_heartbeat(state: Arc<AppState>) {
     bookclerk_config::task::spawn_service("heartbeat", async move {
         let files_dir = state.config.read().await.paths().files_dir.clone();
         let mut sampler = Some(NodeSampler::new(&files_dir));
+        let mut beats = 0u32;
         loop {
             if let Some(taken) = sampler.take() {
-                let (back, status) = beat(&state, taken)
+                // The first beat after a start does the housekeeping too.
+                let housekeeping = beats.is_multiple_of(HOUSEKEEPING_EVERY);
+                beats = beats.wrapping_add(1);
+                let (back, status) = beat(&state, taken, housekeeping)
                     .instrument(bookclerk_config::task::pass_span("heartbeat"))
                     .await;
                 sampler = Some(back);
@@ -60,10 +75,12 @@ pub fn spawn_heartbeat(state: Arc<AppState>) {
     });
 }
 
-/// Samples on a blocking thread, then records the heartbeat.
+/// Samples on a blocking thread, then records the heartbeat; with
+/// `housekeeping`, also runs the node-pinned checks that queue work.
 async fn beat(
     state: &AppState,
     mut sampler: NodeSampler,
+    housekeeping: bool,
 ) -> (NodeSampler, anyhow::Result<NodeStatus>) {
     let (sampler, mut heartbeat) = match bookclerk_config::task::spawn_blocking(move || {
         let heartbeat = sampler.sample();
@@ -97,11 +114,9 @@ async fn beat(
     let due = state.covers.maintain(limits).await;
     heartbeat.cache = Some(state.covers.usage());
     // The caches are kept within their limits above whether or not this
-    // node may still write a beat.
-    let status = match refuse_removed_node(&library, &node_id).await {
-        Ok(()) => record_removable_heartbeat(&library, &node_id, &heartbeat).await,
-        Err(err) => Err(err),
-    };
+    // node may still write a beat. The write itself refuses (and logs) when
+    // the node was removed, so no separate check reads the row first.
+    let status = record_removable_heartbeat(&library, &node_id, &heartbeat).await;
     if due {
         if status.is_ok() {
             // Queued only once this beat is on record, so the requirements
@@ -112,11 +127,13 @@ async fn beat(
         }
     }
     if let Ok(recorded) = &status {
-        // Same ordering as the sweep: a node-pinned job only after the beat.
-        crate::search_index::queue_rebuild_if_missing(state, &node_id).await;
-        crate::library_index::queue_rebuild_if_missing(state).await;
-        crate::library_index::refresh_marked_taste_rows(state).await;
-        crate::file_probes::queue_file_probe_if_due(state, &node_id).await;
+        if housekeeping {
+            // Same ordering as the sweep: a node-pinned job only after the beat.
+            crate::search_index::queue_rebuild_if_missing(state, &node_id).await;
+            crate::library_index::queue_rebuild_if_missing(state).await;
+            crate::library_index::refresh_marked_taste_rows(state).await;
+            crate::file_probes::queue_file_probe_if_due(state, &node_id).await;
+        }
         // The libraries this node is a branch of share what its budget
         // fits now.
         state.capacity.record_status(recorded);
@@ -186,11 +203,13 @@ pub(crate) async fn cache_limits(
     library: &LibraryStore,
     node_id: &str,
 ) -> Result<crate::covers::Limits, LibraryError> {
-    let settings = load_cache_settings(library)
+    // Cached: the beat reads both on every beat, and they change rarely
+    // (a local write or a node message drops the cached copies).
+    let settings = load_cache_settings_cached(library)
         .await?
         .map(|doc| doc.body)
         .unwrap_or_default();
-    let node = match load_node_runtime(library, node_id).await {
+    let node = match load_node_runtime_cached(library, node_id).await {
         Ok(doc) => doc.body,
         Err(LibraryError::NotFound(_)) => NodeRuntimeSettingsV1::new(),
         Err(err) => return Err(err),

@@ -186,6 +186,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "entity_listing"
+path = "fuzz_targets/entity_listing.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "quality_offers"
 path = "fuzz_targets/quality_offers.rs"
 test = false
@@ -692,6 +699,13 @@ bench = false
 [[bin]]
 name = "audible_catalog"
 path = "fuzz_targets/audible_catalog.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audible_series"
+path = "fuzz_targets/audible_series.rs"
 test = false
 doc = false
 bench = false

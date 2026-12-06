@@ -10,4 +10,8 @@ pub enum CatalogError {
     /// response did not decode; the message says which.
     #[error("Audible catalog error: {0}")]
     Http(String),
+    /// Audible answered 429: slow down, for the `Retry-After` it sent
+    /// (its raw header value) when it sent one.
+    #[error("Audible catalog asked to slow down")]
+    RateLimited(Option<String>),
 }

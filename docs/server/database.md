@@ -991,7 +991,8 @@ Base statements use `CREATE TABLE/INDEX IF NOT EXISTS`. The tables are
 `accounts`, `ignored_titles`, `saved_filters`,
 `users`, `portal_identities`, `claim_tickets`, `portal_sessions`,
 `operator_sessions`, `account_links`, `patron_controls`, `admin_controls`, `patron_scopes`,
-`patron_scope_keys`, `account_shares`, `account_credential_revisions`, `listening_progress`, `title_requests`, `title_request_sources`,
+`patron_scope_keys`, `account_shares`, `account_credential_revisions`, `listening_progress`, `title_requests`, `title_request_sources`, `catalog_intake`,
+`store_entities`, `catalog_fill_calls`,
 `embeddings`, `discover_candidates`, `discover_store_calls`,
 `discover_store_call_hits`, `discover_feeds`, `discover_feed_parts`, `discover_tastes`, `discover_taste_generations`, `discover_taste_parts`, `discover_input_revisions`,
 `discover_taste_axis_choices`, `discover_taste_exclusions`, `discover_taste_settings`, `discover_fetches`,
@@ -1003,6 +1004,20 @@ Base statements use `CREATE TABLE/INDEX IF NOT EXISTS`. The tables are
 `event_subscriber_nodes`, `event_outbox_stats`, `bookclerk_slots`,
 `plugin_databases` and `bookclerk_schema_migrations`, plus the library
 model tables below.
+
+`catalog_intake` holds store work a route accepted and the `intake_drain`
+job has not done yet: today, the store lookups of a new wish (see
+[Batched intake](../internals/discovery.md#batched-intake)). Its rows are
+transient, so a database migration does not copy them; a wish whose
+lookups are lost keeps its card's own rows.
+
+`store_entities` holds what a store says about one of its series or people
+(name, blurb or biography, image, page, book count), keyed like the
+`series_identifiers` and `contributor_identifiers` row that names the
+entity, and when the `catalog_fill` job wanted and last listed it;
+`catalog_fill_calls` counts that job's listing calls per store and day (see
+[Catalog fill](../internals/discovery.md#catalog-fill)). Both are derived,
+so a database migration does not copy them.
 
 A configuration document (`configuration_documents`) wider than one piece
 the database plugin carries (the smallest of its cell, statement and
@@ -1082,7 +1097,11 @@ library holds as works, expressions and editions:
   Discover's candidates and its storefront call cache refer to listings
   instead of keeping their own copies
   ([Shared listing pool](../internals/discovery.md#shared-listing-pool));
-- `contributors` and `credits`, `series` and `series_entries`;
+- `contributors` and `credits`, `series` and `series_entries`, with
+  `contributor_identifiers` and `series_identifiers` (the store ids that
+  join records into one person or series) and `entity_merges` (rows a
+  store id merged into another). A name alone never joins two records:
+  see [Series and contributor identity](../adr/entity-identity.md);
 - `resolution_overrides` (an Administrator's pins and splits; a pin is
   made with `PUT /api/library/listings/{id}/pin`, which moves the listing
   to the edition in the same batch, and a split with
@@ -1103,7 +1122,7 @@ library holds as works, expressions and editions:
   written only when no claim changed since the resolver read them (the
   edition's highest claim `revision`), with an `edition_updated` event
   in the same batch (see [Chapters](playback.md#chapters));
-- `edition_files`: every key an acquire or a host upload wrote, per
+- `edition_files`: every key an acquire wrote, per
   destination, with the edition it belongs to (a branch's delivered
   title's included), its role (`audio`, `part`,
   `chapter`, `pdf`, `cover`, `sidecar`, `transcript`, `epub`) and, for an
@@ -1126,9 +1145,10 @@ library holds as works, expressions and editions:
   as `m4b` or `mp3`, and `copy_quality`, such as `original` or
   `64k-mono`; see [Keeping several
   copies](output.md#keeping-several-copies)); both are empty for
-  sidecars, the PDF and uploads. `writer` is the host upload that
-  claimed the key last, or the acquire run that wrote it
-  (`acquire:<32 hex>`, one id per run; `acquire` for a title a branch
+  sidecars and the PDF. `writer` is the acquire run that wrote the key
+  last (`acquire:<32 hex>`, one id per run, including a run that took
+  the copy a branch's acquire job offered; the offer's upload id for a
+  run that took a branch's catalog offer; `acquire` for a title a branch
   imports from a library it joined). An acquire records each key just
   before writing it, and when the write fails it removes a record it
   had just made, so a later upload of the same title may claim the key.
@@ -1145,8 +1165,8 @@ library holds as works, expressions and editions:
   error and when the next background attempt is due, `failed` after 8
   failed attempts in a row, or `missing` when its file disappeared from
   the destination and `output.missing_files` is `mark_missing`. An acquire records each destination's outcome
-  before it marks the title acquired, and a branch's upload records the
-  destinations it wrote when it commits. Acquire runs read it to visit an acquired
+  before it marks the title acquired, a branch's offered copy included,
+  since the library's own acquire takes it. Acquire runs read it to visit an acquired
   edition a destination still lacks (see [Several
   destinations](output.md#several-destinations)). Every write of a copy
   sets a fresh `write_id`, so a pass that read a copy changes it only
@@ -1280,13 +1300,12 @@ edition's acquiring title recorded (`edition_acquisitions`) when every
 destination already holds it. The companion PDF is shared the same way
 once it is on the primary destination. Storage matching and reconcile
 walk the titles accounts hold and record what they find on the edition,
-once per edition; only the acquiring title clears or converts it. A host upload never replaces a file of
-its edition that another account's acquire or upload wrote, and an acquire
+once per edition; only the acquiring title clears or converts it. An acquire
 never writes a key another edition holds: the write is refused before it
 reaches storage. A book with
 no edition (a listing the resolver refused or has not resolved yet) is not
-acquired until a scan resolves it. A host upload names the title by its
-account holding, and one that resolves to no edition is refused
+acquired until a scan resolves it. A branch's copy offer names the title by
+its holding, and one that resolves to no edition is refused
 (`unknown_title`).
 
 Every stored title is linked into its work, expression, edition,
@@ -1303,9 +1322,13 @@ show has been scanned. A work first stored from a listing that named no
 author gains its matching key once a listing names one, so other stores'
 listings of the same book can find it. The matching key ignores a trailing
 edition marker in the title (`First Family - Abridged` keys as
-`First Family`), and series are matched with `&` read as `and` after a
-trailing edition marker and the word "Series" are removed from the name, so
-`King and Maxwell` and `King & Maxwell Series` are one series. Likewise, an expression first
+`First Family`). A title's series and contributors are the rows its
+store ids name, else the rows of the same name already on its work, else
+new rows; a name alone never reaches another work's row (see
+[Series and contributor identity](../adr/entity-identity.md)). Series
+names are compared with `&` read as `and` after a trailing edition marker
+and the word "Series" are removed, so on one work `King and Maxwell` and
+`King & Maxwell Series` are one series. Likewise, an expression first
 stored without a language, an abridgement or a narrator gains them from a
 later scan that names them, so another store's listing with the same ISBN
 can join its edition; values already known are never overwritten.

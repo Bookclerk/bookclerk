@@ -288,18 +288,53 @@ pub struct LinkHoldingRow {
     pub purchased_at: Option<String>,
 }
 
-/// A `contributors` row (id derived from the cleaned name).
+/// A store's own id for a series or contributor, keyed as
+/// `series_identifiers` and `contributor_identifiers` key it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntityStoreIdRow {
+    /// The store's plugin key.
+    pub scheme: String,
+    /// Lower-cased marketplace the id was reported in.
+    pub marketplace: String,
+    /// The id, trimmed.
+    pub value: String,
+}
+
+/// A contributor one listing credits, and how its row is found.
+///
+/// The row the credits use is, in order: the contributor `store_id`
+/// already names; the contributor of a credit on `work_id` (or any of its
+/// expressions or editions) with the same `name_key`; or a new row with
+/// `id`. A name alone never joins two works (see
+/// `docs/adr/entity-identity.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContributorRow {
-    /// Contributor id.
+    /// Id of the row made when no stored contributor is found: derived from
+    /// the store id when there is one, else from the cleaned name and work.
     pub id: String,
     /// Display name.
     pub name: String,
     /// Name for sorting.
     pub sort_name: String,
-    /// Cleaned name; unique.
+    /// Cleaned name; the shared-work join compares it.
     pub name_key: String,
+    /// The work the listing's credits are on.
+    #[serde(default)]
+    pub work_id: String,
+    /// The store's own id for the contributor, when it reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_id: Option<EntityStoreIdRow>,
+    /// When set, the batch merges the contributor the shared work names
+    /// into the one the store id names, if the two differ, under this
+    /// `entity_merges` id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_id: Option<String>,
+    /// When true, the batch attaches `store_id` to the contributor found
+    /// by the shared work (or the row made for the listing).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attach: bool,
 }
 
 /// A `credits` row.
@@ -318,16 +353,31 @@ pub struct CreditRow {
     pub position: i64,
 }
 
-/// A `series` row (id derived from the cleaned name).
+/// A series one listing names, and how its row is found: as for
+/// [`ContributorRow`], by store id, then by an entry of `work_id` with the
+/// same `name_key`, else a new row with `id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeriesRow {
-    /// Series id.
+    /// Id of the row made when no stored series is found: derived from the
+    /// store id when there is one, else from the cleaned name and work.
     pub id: String,
     /// Display name.
     pub name: String,
-    /// Cleaned name; unique.
+    /// Cleaned name; the shared-work join compares it.
     pub name_key: String,
+    /// The work the listing places in the series.
+    #[serde(default)]
+    pub work_id: String,
+    /// The store's own id for the series, when it reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_id: Option<EntityStoreIdRow>,
+    /// As [`ContributorRow::merge_id`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_id: Option<String>,
+    /// As [`ContributorRow::attach`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attach: bool,
 }
 
 /// A `series_entries` row.
@@ -345,6 +395,11 @@ pub struct SeriesEntryRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_position: Option<f64>,
 }
+
+/// Statements a merge of two series or contributors takes: the merge
+/// record, moving the loser's credits or entries (two), its store ids and
+/// earlier merges, and deleting the loser.
+pub const MERGE_STATEMENTS: usize = 6;
 
 /// One batch of idempotent credit and series inserts.
 ///
@@ -376,12 +431,34 @@ pub struct CreditBatchParams {
 }
 
 impl CreditBatchParams {
-    /// The number of insert statements the batch compiles to.
+    /// The number of statements the batch compiles to.
     #[must_use]
     pub fn statement_count(&self) -> usize {
-        self.contributors.len()
+        let identity = |merge: bool, made: bool, attach: bool| {
+            (if merge { MERGE_STATEMENTS } else { 0 }) + usize::from(made) + usize::from(attach)
+        };
+        self.contributors
+            .iter()
+            .map(|c| {
+                identity(
+                    c.merge_id.is_some(),
+                    self.credits.iter().any(|cr| cr.contributor_id == c.id),
+                    c.attach && c.store_id.is_some(),
+                )
+            })
+            .sum::<usize>()
+            + self
+                .series
+                .iter()
+                .map(|s| {
+                    identity(
+                        s.merge_id.is_some(),
+                        self.series_entries.iter().any(|e| e.series_id == s.id),
+                        s.attach && s.store_id.is_some(),
+                    )
+                })
+                .sum::<usize>()
             + self.credits.len()
-            + self.series.len()
             + self.series_entries.len()
             + self.events.len()
     }

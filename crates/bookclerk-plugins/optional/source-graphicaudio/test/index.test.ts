@@ -68,6 +68,8 @@ test("describe names the store, its sign-in and its catalog", async () => {
     priceByAsin: false,
     detailByProductId: true,
     qualityOffers: false,
+    seriesListing: true,
+    contributorListing: false,
   });
   assert.ok(plugin.databaseMigrations("SCAN_STATE").length > 0);
   assert.deepEqual(plugin.databaseMigrations("OTHER"), []);

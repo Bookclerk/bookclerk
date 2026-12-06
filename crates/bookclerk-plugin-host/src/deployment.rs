@@ -428,6 +428,10 @@ async fn sweep_unreferenced_versions(
     }
 }
 
+/// A boxed [`record_observation`] write, as [`reconcile_one`]'s `note`
+/// returns it so the caller's poll frame holds only a pointer.
+type ObservationWrite<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>;
+
 /// Installs or spawns one deployment and records the observation.
 async fn reconcile_one(
     store: &LibraryStore,
@@ -440,11 +444,16 @@ async fn reconcile_one(
 ) -> Result<()> {
     let incarnation = current_process_incarnation().to_string();
     let deployment_id = deployment.deployment_id.clone();
-    let note = |status, detail: String, revision| {
+    // Boxed in the closure's own frame: an unboxed future would put a whole
+    // `record_observation` state machine in this function's poll frame for
+    // every `note(..).await` site below, and unoptimized builds give each
+    // site its own slot (over 200 KiB in all, enough to overflow the 1 MiB
+    // main-thread stack of a debug daemon on Windows).
+    let note = |status, detail: String, revision| -> ObservationWrite<'_> {
         let deployment_id = deployment_id.clone();
         let incarnation = incarnation.clone();
         let node_id = node_id.to_string();
-        async move {
+        Box::pin(async move {
             record_observation(
                 store,
                 &deployment_id,
@@ -455,7 +464,7 @@ async fn reconcile_one(
                 revision,
             )
             .await;
-        }
+        })
     };
 
     let Some(instance) = load_plugin_instance(store, &deployment.plugin_instance_id)
