@@ -114,6 +114,7 @@ pub mod settings_schema;
 pub mod sign_in;
 pub mod sockets;
 pub mod sql_desugar;
+#[cfg(feature = "host")]
 mod sql_overflow;
 mod sql_proof;
 mod sql_text;

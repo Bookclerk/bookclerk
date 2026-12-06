@@ -91,9 +91,7 @@ export function JoinCallbackPage({ onOpenLibrary }: JoinCallbackPageProps) {
           // may a shared branch join this server could not use yet (a missing
           // database plugin): the daemon keeps the sign-in.
           retry:
-            !isApiError(err) ||
-            err.code === "join_retry" ||
-            err.code === "database_guest_missing",
+            !isApiError(err) || err.code === "join_retry" || err.code === "database_guest_missing",
         }),
       );
   }, []);
