@@ -61,7 +61,8 @@ struct WishIntake {
 ///
 /// The card's prose (synopsis, note, subtitle) and its price snapshot are
 /// already on the wish's own rows, so when the whole body is too wide for
-/// a database cell the intake copy leaves them out, then its genres and
+/// a database cell the intake copy leaves them out (an edition named only
+/// through a price stays as a named edition), then its genres and
 /// publisher; the lookups need only the title, people, identifiers and
 /// named editions. A body still too wide is encoded whole, and the
 /// library refuses it, leaving the wish saved without its lookups.
@@ -77,7 +78,20 @@ fn intake_payload(mut body: CreateRequestBody, room: usize) -> serde_json::Resul
     body.description = None;
     body.notes = None;
     body.subtitle = None;
-    body.purchase_hints.clear();
+    // An edition the card names only through a price keeps its store and
+    // product id, so the drain still looks it up.
+    for hint in std::mem::take(&mut body.purchase_hints) {
+        let edition = bookclerk_discover::StoreEdition {
+            source: hint.source.trim().to_ascii_lowercase(),
+            product_id: hint.product_id.trim().to_string(),
+        };
+        if !edition.source.is_empty()
+            && !edition.product_id.is_empty()
+            && !body.store_editions.contains(&edition)
+        {
+            body.store_editions.push(edition);
+        }
+    }
     let compact = serde_json::to_string(&WishIntake { body: body.clone() })?;
     if compact.len() <= room {
         return Ok(compact);
@@ -524,10 +538,21 @@ async fn drain_wish(
     };
     match repointed {
         bookclerk_library::Repointed::Unchanged => library.announce_drained_wish(uuid).await?,
-        // Moved announced it; folded or closed, the wish is no longer open.
-        bookclerk_library::Repointed::Moved
-        | bookclerk_library::Repointed::Folded(_)
-        | bookclerk_library::Repointed::Closed => {}
+        // The wish folded into the wisher's earlier wish for the work: the
+        // editions and prices it brought move there, so neither the
+        // wishlist nor the queue loses them.
+        bookclerk_library::Repointed::Folded(survivor) => {
+            if let Some(kept) = library.get_title_request_by_uuid(&survivor).await? {
+                if !sources.is_empty() {
+                    library
+                        .upsert_title_request_sources(kept.id, &sources)
+                        .await?;
+                }
+                library.announce_drained_wish(&survivor).await?;
+            }
+        }
+        // Moved announced it; closed, the wish is no longer open.
+        bookclerk_library::Repointed::Moved | bookclerk_library::Repointed::Closed => {}
     }
     Ok(())
 }
@@ -564,6 +589,24 @@ mod tests {
         assert_eq!(decoded.body.description, None);
         assert_eq!(decoded.body.notes, None);
         assert!(intake_payload(body, 16).unwrap().len() > 16);
+
+        // An edition named only through a price is kept as an edition.
+        let hinted: crate::api::CreateRequestBody = serde_json::from_value(serde_json::json!({
+            "title": "Leviathan Wakes",
+            "description": "x".repeat(4_000),
+            "purchase_hints": [{"source": " Libro ", "product_id": " 9780316129084 "}],
+        }))
+        .unwrap();
+        let compact = intake_payload(hinted, 1_024).unwrap();
+        let decoded: super::WishIntake = serde_json::from_str(&compact).unwrap();
+        assert!(decoded.body.purchase_hints.is_empty());
+        assert_eq!(
+            decoded.body.store_editions,
+            [bookclerk_discover::StoreEdition {
+                source: "libro".into(),
+                product_id: "9780316129084".into(),
+            }]
+        );
     }
 
     /// A wish sent twice before a drain is drained once, with its newest

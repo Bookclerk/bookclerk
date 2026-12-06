@@ -1910,7 +1910,8 @@ run later in one job with every other wish made meanwhile:
    route saves the wish and the card's store rows, appends one
    `catalog_intake` item carrying the wish's body, and answers `202`. A
    body wider than a database cell is queued without its synopsis, note,
-   subtitle and price snapshot (already on the wish's rows), then without
+   subtitle and price snapshot (already on the wish's rows; the editions
+   only those prices named stay on the queued item), then without
    its genres and publisher; one still too wide is saved without lookups.
 2. It admits the library's one `intake_drain` job, claimable two seconds
    later. The job's dedup key covers waiting and running jobs, so a burst
@@ -1927,7 +1928,8 @@ run later in one job with every other wish made meanwhile:
 4. It writes the wish's store rows, points the wish at the work of the
    first edition the stores placed (or cancels it in favour of the
    wisher's earlier open wish for that work, one wish at a time so two
-   that converge on a work fold into one), and publishes
+   that converge on a work fold into one; the store rows of a cancelled
+   wish move to the wish it folded into), and publishes
    `wishlist_changed`, so the wishlist and Discover read the new sources
    and prices. A wish removed or closed meanwhile is skipped.
 

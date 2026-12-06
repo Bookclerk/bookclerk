@@ -1903,6 +1903,70 @@ mod tests {
         assert_eq!(pooled.len(), 1);
     }
 
+    /// A wish whose stores place it on a work the wisher already wishes for
+    /// folds into that wish, and the editions it brought move there.
+    #[tokio::test]
+    async fn a_folded_wish_moves_its_editions_to_the_surviving_wish() {
+        let files = tempfile::tempdir().unwrap();
+        let (state, library) = crate::node_api::tests::test_state(&files).await;
+        state
+            .sources
+            .write()
+            .await
+            .register(std::sync::Arc::new(EditionStore));
+        let app = crate::api::router(std::sync::Arc::clone(&state), None);
+        // Both wishes queue before either drains, so the second is not
+        // matched at the door; the drain then finds both name one work.
+        let mut uuids = Vec::new();
+        for (title, own) in [
+            ("Children of Time", "ED-FIRST"),
+            ("Kinder der Zeit", "ED-SECOND"),
+        ] {
+            let (status, wish) = post_json(
+                &app,
+                "/api/wishlist",
+                serde_json::json!({
+                    "title": title,
+                    "store_editions": [
+                        { "source": "edstore", "product_id": "ED-NAMED" },
+                        { "source": "edstore", "product_id": own },
+                    ],
+                }),
+            )
+            .await;
+            assert_eq!(status, axum::http::StatusCode::ACCEPTED, "{wish}");
+            uuids.push(wish["uuid"].as_str().unwrap().to_owned());
+        }
+        assert_ne!(uuids[0], uuids[1]);
+        crate::wish_intake::run_intake_drain(&state, None)
+            .await
+            .unwrap();
+        let mut open = Vec::new();
+        for uuid in &uuids {
+            let row = library
+                .get_title_request_by_uuid(uuid)
+                .await
+                .unwrap()
+                .expect("wish row");
+            if row.status == bookclerk_library::RequestStatus::Open {
+                open.push(row);
+            } else {
+                assert_eq!(row.status, bookclerk_library::RequestStatus::Cancelled);
+            }
+        }
+        assert_eq!(open.len(), 1, "one wish survives the fold");
+        let products: Vec<String> = library
+            .list_title_request_sources(open[0].id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| s.product_id)
+            .collect();
+        for wanted in ["ED-FIRST", "ED-SECOND"] {
+            assert!(products.iter().any(|p| p == wanted), "{products:?}");
+        }
+    }
+
     /// A wish whose title is over the listing limits names no work, so it is a
     /// bad request.
     #[tokio::test]
