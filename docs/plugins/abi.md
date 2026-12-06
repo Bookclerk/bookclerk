@@ -1259,7 +1259,9 @@ demo).
    `maxSignInRequestBodyBytes` (1 MiB). Of the answer the host keeps only
    `content-type` and `location` (under `path`, or `https://`), at most
    `maxSignInResponseBodyBytes` (8 MiB), and serves it in a sandbox with an
-   opaque origin, no referrer and no caching; it sets no cookies.
+   opaque origin, no referrer, no caching and no
+   `Cross-Origin-Embedder-Policy` (so the store's own scripts and images
+   load); it sets no cookies, and logs show the path without its token.
 4. The host calls `loginComplete({ sessionId })` at once; the guest
    resolves it when the browser flow has given it what it needs (an
    authorization code, say) and returns the account and credentials to

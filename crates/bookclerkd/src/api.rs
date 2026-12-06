@@ -2204,7 +2204,7 @@ fn request_span(request: &Request, signed_in: &SignedInRoutes) -> tracing::Span 
         Level::INFO,
         "http.request",
         method = %request.method(),
-        path = %request.uri().path(),
+        path = traced_path(request.uri().path()),
         route = request_route(request),
     );
     if signed_in.contains(request.uri().path()) {
@@ -2213,6 +2213,27 @@ fn request_span(request: &Request, signed_in: &SignedInRoutes) -> tracing::Span 
         }
     }
     span
+}
+
+/// The path a browser sign-in page's request is traced under: the mount
+/// with `{token}` in place of the token and nothing after it.
+const TRACED_SIGN_IN_PATH: &str = "/api/portal/sign-in/{token}";
+
+/// The request path as the `http.request` span records it.
+///
+/// A browser sign-in page's path carries the token that admits it, and the
+/// page is live while the person signs in, so its span records
+/// [`TRACED_SIGN_IN_PATH`] instead; every other path is recorded as sent.
+///
+/// # Arguments
+///
+/// * `path` - The request's path.
+fn traced_path(path: &str) -> &str {
+    if path.starts_with(bookclerk_integrations::SIGN_IN_MOUNT) {
+        TRACED_SIGN_IN_PATH
+    } else {
+        path
+    }
 }
 
 /// Whether a route group's layer refuses a request without valid
@@ -9889,6 +9910,17 @@ default_port = 5432
 
     /// A response names its request's trace; a request with credentials
     /// continues the caller's trace, and one without starts its own.
+    #[test]
+    fn sign_in_tokens_stay_out_of_traced_paths() {
+        assert!(super::TRACED_SIGN_IN_PATH.starts_with(bookclerk_integrations::SIGN_IN_MOUNT));
+        let page = format!(
+            "{}/0123456789abcdef0123456789abcdef/ap/signin",
+            bookclerk_integrations::SIGN_IN_MOUNT
+        );
+        assert_eq!(super::traced_path(&page), super::TRACED_SIGN_IN_PATH);
+        assert_eq!(super::traced_path("/api/status"), "/api/status");
+    }
+
     #[tokio::test]
     async fn a_response_names_the_trace_a_trusted_caller_continues() {
         use axum::body::Body;

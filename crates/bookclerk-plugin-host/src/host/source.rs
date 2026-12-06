@@ -1048,9 +1048,14 @@ impl ExternalSource {
         let complete = LoginCompleteParams {
             session_id: start.session_id,
         };
+        // `loginComplete` waits for the browser's requests, which arrive as
+        // `loginRequest` calls on the same session, so it must not hold the
+        // session's queue while it waits.
         let result = self
-            .cs_call(move |src| async move { src.login_complete(complete).await })
-            .await?;
+            .session
+            .storefront_detached(move |src| async move { src.login_complete(complete).await })
+            .await
+            .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))?;
         let account = seal_login_result(scope, self.id(), result).await?;
         on_progress(OAuthProgress::Completed {
             account_id: account.account_id.clone(),
