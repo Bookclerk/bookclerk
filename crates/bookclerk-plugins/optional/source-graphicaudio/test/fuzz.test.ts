@@ -124,6 +124,12 @@ const FRAGMENTS = [
   "Dec 1, 2013",
   "6 Hours",
   "9781648812989",
+  '<a href="/our-productions/series/',
+  '<a href="https://www.graphicaudio.net/our-productions/series/k-r/mistborn.html?p=2#top">',
+  '<a href="/our-productions/series/a-e.html">',
+  '<a href="/our-productions/series/../../admin.html">',
+  "OUR-PRODUCTIONS/SERIES/K-R/MISTBORN.HTML",
+  "Stand-Alone Title",
 ];
 
 /**
@@ -247,6 +253,34 @@ function check(data: Uint8Array): void {
   for (const credit of hit.credits) assert.ok(oneLine(credit.name), `credit ${credit.name}`);
   for (const genre of hit.genres) {
     for (const piece of genre.path) assert.ok(oneLine(piece.name), `genre ${piece.name}`);
+  }
+  assert.ok(hit.seriesEntries.length <= 1, "at most one series");
+  for (const entry of hit.seriesEntries) {
+    assert.ok(oneLine(entry.name), `series ${JSON.stringify(entry.name)}`);
+    assert.ok(!/^stand-alone/i.test(entry.name), "the stand-alone pseudo-series");
+    const id = entry.storeSeriesId;
+    if (id === undefined) continue;
+    // A series id is a series page's path under the store origin, written
+    // out here rather than read from the guest's own pattern.
+    assert.match(
+      id,
+      /^our-productions\/series\/[a-z0-9-]+(?:\/[a-z0-9-]+)*\.html$/,
+      `series id ${JSON.stringify(id)}`,
+    );
+    assert.ok(
+      !/^our-productions\/series\/[a-z]-[a-z]\.html$/.test(id),
+      `a letter shelf as a series id: ${id}`,
+    );
+    assert.ok(!id.includes(".."), `series id ${id} climbs`);
+    // It comes from a link on the page: the path is in the page, ignoring
+    // case (a character reference may spell it, so `&` excuses it).
+    assert.ok(lower.includes(id) || page.includes("&"), `series id ${id} is not in the page`);
+  }
+  if (!lower.includes("our-productions/series/") && !page.includes("&")) {
+    assert.ok(
+      hit.seriesEntries.every((e) => e.storeSeriesId === undefined),
+      "a series id from a page with no series link",
+    );
   }
   for (const ident of hit.identifiers) {
     assert.equal(ident.scheme, "isbn", "only an ISBN is read");
@@ -373,6 +407,15 @@ test("named graphicaudio_catalog seeds keep their meaning", () => {
   assert.equal(page("page_search_no_product"), undefined);
   assert.equal(page("page_bad_id_blank_title"), undefined);
   assert.deepEqual(page("page_stand_alone")?.seriesEntries, []);
+  assert.equal(live?.seriesEntries[0]?.storeSeriesId, "our-productions/series/k-r/mistborn.html");
+  // A letter shelf linked first is an index; the series page after it is
+  // the id.
+  assert.equal(
+    page("page_series_after_shelf")?.seriesEntries[0]?.storeSeriesId,
+    "our-productions/series/s-z/the-shadow.html",
+  );
+  // A link that climbs out of the series pages names no series id.
+  assert.equal(page("page_series_climbing_link")?.seriesEntries[0]?.storeSeriesId, undefined);
   assert.ok(page("page_sample_player")?.sampleUrl?.startsWith("https://"));
   assert.notEqual(page("page_upper_case_attribute"), undefined);
 });

@@ -17,6 +17,7 @@
 
 mod availability;
 mod candidates;
+mod catalog_fill;
 mod catalog_search;
 mod embed;
 /// Discover crate error types for shelves, embeddings, and catalog search.
@@ -55,6 +56,7 @@ pub use candidates::{
     gather_storefront_candidates, select_taste_seeds, CandidateFetchOptions, SeedTitle,
     StorefrontCandidate,
 };
+pub use catalog_fill::{fill_target, FillEnd, FillReport, FILL_PAGE_SIZE, MAX_FILL_PAGES};
 pub use catalog_search::{
     catalog_search, catalog_search_page, catalog_search_with_field, CatalogSearchFilters,
     CatalogSearchHit, CatalogSearchPage, CatalogSearchPageOpts,

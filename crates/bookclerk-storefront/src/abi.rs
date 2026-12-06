@@ -18,9 +18,9 @@ use bookclerk_plugin_abi::genre_labels::{
 };
 
 use crate::types::{
-    CatalogHit, CatalogSearchField, CatalogSearchOpts, CatalogSearchSort, ExpandSeed, LoginOptions,
-    PlainAudioPart, PlainFetch, PricedAnswer, PricedListing, PurchaseHintOpts, SourceAccount,
-    SourcePurchaseHint, StoreRecords,
+    CatalogHit, CatalogSearchField, CatalogSearchOpts, CatalogSearchSort, EntityPage, ExpandSeed,
+    LoginOptions, PlainAudioPart, PlainFetch, PricedAnswer, PricedListing, PurchaseHintOpts,
+    SourceAccount, SourcePurchaseHint, StoreRecords,
 };
 
 /// `limit` sent for the host's `ContentSource::list_deals` when the caller omits one.
@@ -410,6 +410,20 @@ fn cleaned_series(entries: Vec<abi::SeriesEntry>) -> Vec<abi::SeriesEntry> {
             (!entry.name.is_empty()).then_some(entry)
         })
         .collect()
+}
+
+/// A guest's entity page as the wire `EntityListing` (each hit converted as a
+/// catalog hit; a missing next page goes out as absent).
+impl From<EntityPage> for abi::EntityListing {
+    fn from(page: EntityPage) -> Self {
+        Self {
+            found: page.found,
+            profile: page.profile,
+            hits: page.hits.into_iter().map(Into::into).collect(),
+            next_page: page.next_page.filter(|n| *n != 0),
+            total: page.total,
+        }
+    }
 }
 
 impl From<SourcePurchaseHint> for abi::PurchaseHint {

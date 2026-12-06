@@ -2195,6 +2195,24 @@
             "kind": "bool"
           },
           "offset": 4
+        },
+        {
+          "name": "seriesListing",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 5
+        },
+        {
+          "name": "contributorListing",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 6
         }
       ]
     },
@@ -3424,6 +3442,46 @@
         }
       ]
     },
+    "ContentSource.listContributor$Params": {
+      "name": "ContentSource.listContributor$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ListContributorParams"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ContentSource.listContributor$Results": {
+      "name": "ContentSource.listContributor$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "EntityListingReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "ContentSource.listDeals$Params": {
       "name": "ContentSource.listDeals$Params",
       "file": "plugin.capnp",
@@ -3459,6 +3517,46 @@
           "type": {
             "kind": "struct",
             "name": "CatalogHitsReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ContentSource.listSeries$Params": {
+      "name": "ContentSource.listSeries$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ListSeriesParams"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ContentSource.listSeries$Results": {
+      "name": "ContentSource.listSeries$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "EntityListingReply"
           },
           "offset": 0
         }
@@ -4084,7 +4182,7 @@
       "name": "Credit",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 1,
+      "pointerCount": 2,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -4114,6 +4212,15 @@
           "type": {
             "kind": "enum",
             "name": "CreditLevel"
+          },
+          "offset": 1
+        },
+        {
+          "name": "storeContributorId",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
           },
           "offset": 1
         }
@@ -6028,6 +6135,142 @@
             "name": "PluginError"
           },
           "offset": 0
+        }
+      ]
+    },
+    "EntityListing": {
+      "name": "EntityListing",
+      "file": "plugin.capnp",
+      "dataWords": 2,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "found",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 0
+        },
+        {
+          "name": "profile",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "EntityProfile"
+          },
+          "offset": 0
+        },
+        {
+          "name": "hits",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "CatalogHit"
+            }
+          },
+          "offset": 1
+        },
+        {
+          "name": "nextPage",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 1
+        },
+        {
+          "name": "total",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 2
+        }
+      ]
+    },
+    "EntityListingReply": {
+      "name": "EntityListingReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "EntityListing"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "EntityProfile": {
+      "name": "EntityProfile",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 4,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "name",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "description",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "imageUrl",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "url",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
         }
       ]
     },
@@ -9716,6 +9959,71 @@
         }
       ]
     },
+    "ListContributorParams": {
+      "name": "ListContributorParams",
+      "file": "plugin.capnp",
+      "dataWords": 2,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "storeContributorId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "name",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "role",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "CreditRole"
+          },
+          "offset": 0
+        },
+        {
+          "name": "region",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "page",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 1
+        },
+        {
+          "name": "limit",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 2
+        }
+      ]
+    },
     "ListDealsParams": {
       "name": "ListDealsParams",
       "file": "plugin.capnp",
@@ -9867,6 +10175,61 @@
             "name": "PluginError"
           },
           "offset": 0
+        }
+      ]
+    },
+    "ListSeriesParams": {
+      "name": "ListSeriesParams",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "storeSeriesId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "name",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "region",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "page",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
+        },
+        {
+          "name": "limit",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 1
         }
       ]
     },
@@ -20334,6 +20697,18 @@
           "ordinal": 17,
           "params": "ContentSource.loginRequest$Params",
           "results": "ContentSource.loginRequest$Results"
+        },
+        {
+          "name": "listSeries",
+          "ordinal": 18,
+          "params": "ContentSource.listSeries$Params",
+          "results": "ContentSource.listSeries$Results"
+        },
+        {
+          "name": "listContributor",
+          "ordinal": 19,
+          "params": "ContentSource.listContributor$Params",
+          "results": "ContentSource.listContributor$Results"
         }
       ]
     },

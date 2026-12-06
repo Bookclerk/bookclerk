@@ -676,61 +676,412 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
     out
 }
 
-/// Compiles `p` into idempotent inserts; the last is the outcome `SELECT`.
+/// Which entity table an identity statement addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntityTable {
+    /// `contributors`, found through `credits`.
+    Contributor,
+    /// `series`, found through `series_entries`.
+    Series,
+}
+
+impl EntityTable {
+    /// The `entity_merges.kind` value.
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Contributor => "contributor",
+            Self::Series => "series",
+        }
+    }
+
+    /// The entity table.
+    fn table(self) -> &'static str {
+        match self {
+            Self::Contributor => "contributors",
+            Self::Series => "series",
+        }
+    }
+
+    /// The store-id table.
+    fn identifiers(self) -> &'static str {
+        match self {
+            Self::Contributor => "contributor_identifiers",
+            Self::Series => "series_identifiers",
+        }
+    }
+
+    /// The entity id column of the store-id table and of the rows that
+    /// reference it.
+    fn column(self) -> &'static str {
+        match self {
+            Self::Contributor => "contributor_id",
+            Self::Series => "series_id",
+        }
+    }
+}
+
+/// The ways one listing's series or contributor can be found, as SQL
+/// scalar subqueries with their binds (see [`ContributorRow`]).
+///
+/// [`ContributorRow`]: crate::library_link::ContributorRow
+struct EntityLookup {
+    /// Which table.
+    table: EntityTable,
+    /// The entity the store id names, when there is a store id.
+    identified: Option<(String, Vec<DbValue>)>,
+    /// The entity of a credit (or entry) on the same work with the same
+    /// cleaned name.
+    on_work: (String, Vec<DbValue>),
+    /// The row made for the listing, when it exists.
+    made: (String, Vec<DbValue>),
+}
+
+impl EntityLookup {
+    /// The lookups for one row.
+    fn new(
+        table: EntityTable,
+        id: &str,
+        name_key: &str,
+        work_id: &str,
+        store_id: Option<&crate::library_link::EntityStoreIdRow>,
+    ) -> Self {
+        let identified = store_id.map(|sid| {
+            (
+                format!(
+                    "(SELECT {column} FROM {ids} \
+                     WHERE scheme = ? AND marketplace = ? AND value = ?)",
+                    column = table.column(),
+                    ids = table.identifiers(),
+                ),
+                vec![
+                    j_str(&sid.scheme),
+                    j_str(&sid.marketplace),
+                    j_str(&sid.value),
+                ],
+            )
+        });
+        let on_work = match table {
+            // Any credit on the work, its expressions or its editions.
+            EntityTable::Contributor => (
+                "(SELECT cr.contributor_id FROM credits cr \
+                 JOIN contributors c ON c.id = cr.contributor_id \
+                 WHERE c.name_key = ? AND (\
+                    (cr.target_kind = 'work' AND cr.target_id = ?) \
+                    OR (cr.target_kind = 'expression' AND cr.target_id IN \
+                        (SELECT id FROM expressions WHERE work_id = ?)) \
+                    OR (cr.target_kind = 'edition' AND cr.target_id IN \
+                        (SELECT e.id FROM editions e \
+                         JOIN expressions x ON x.id = e.expression_id \
+                         WHERE x.work_id = ?))\
+                 ) ORDER BY cr.contributor_id LIMIT 1)"
+                    .to_string(),
+                vec![
+                    j_str(name_key),
+                    j_str(work_id),
+                    j_str(work_id),
+                    j_str(work_id),
+                ],
+            ),
+            EntityTable::Series => (
+                "(SELECT se.series_id FROM series_entries se \
+                 JOIN series s ON s.id = se.series_id \
+                 WHERE s.name_key = ? AND se.work_id = ? \
+                 ORDER BY se.series_id LIMIT 1)"
+                    .to_string(),
+                vec![j_str(name_key), j_str(work_id)],
+            ),
+        };
+        let made = (
+            format!("(SELECT id FROM {} WHERE id = ?)", table.table()),
+            vec![j_str(id)],
+        );
+        Self {
+            table,
+            identified,
+            on_work,
+            made,
+        }
+    }
+
+    /// `COALESCE` of `parts` with their binds in order.
+    fn coalesce(parts: &[&(String, Vec<DbValue>)]) -> (String, Vec<DbValue>) {
+        let sql = parts
+            .iter()
+            .map(|(sql, _)| sql.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let binds = parts.iter().flat_map(|(_, b)| b.iter().cloned()).collect();
+        (format!("COALESCE({sql})"), binds)
+    }
+
+    /// The entity rows that reference it use: the store id's, else the
+    /// shared work's, else the row made for the listing.
+    fn chosen(&self) -> (String, Vec<DbValue>) {
+        match &self.identified {
+            Some(identified) => Self::coalesce(&[identified, &self.on_work, &self.made]),
+            None => Self::coalesce(&[&self.on_work, &self.made]),
+        }
+    }
+
+    /// The entity a new store id is attached to: the shared work's, else
+    /// the row made for the listing.
+    fn attached(&self) -> (String, Vec<DbValue>) {
+        Self::coalesce(&[&self.on_work, &self.made])
+    }
+
+    /// The statements that merge the shared work's entity into the store
+    /// id's when the two differ, under `merge_id`: record the merge, move
+    /// the loser's credits (or entries) and store ids, re-point earlier
+    /// merges into the loser, and delete the loser.
+    fn merge(&self, merge_id: &str, now: &str) -> Vec<SqlStmt> {
+        let Some(identified) = &self.identified else {
+            return Vec::new();
+        };
+        let (work_sql, work_binds) = &self.on_work;
+        let (id_sql, id_binds) = identified;
+        let mut binds = vec![j_str(merge_id), j_str(self.table.kind())];
+        binds.extend(work_binds.iter().cloned());
+        binds.extend(id_binds.iter().cloned());
+        binds.push(j_str(now));
+        binds.extend(work_binds.iter().cloned());
+        binds.extend(id_binds.iter().cloned());
+        binds.extend(work_binds.iter().cloned());
+        binds.extend(id_binds.iter().cloned());
+        let column = self.table.column();
+        let loser = "(SELECT loser_id FROM entity_merges WHERE id = ?)";
+        let survivor = "(SELECT survivor_id FROM entity_merges WHERE id = ?)";
+        let moved = match self.table {
+            EntityTable::Contributor => sql(
+                "INSERT OR IGNORE INTO credits \
+                 (target_kind, target_id, contributor_id, role, position, created_at) \
+                 SELECT cr.target_kind, cr.target_id, m.survivor_id, cr.role, cr.position, \
+                        cr.created_at \
+                 FROM credits cr JOIN entity_merges m ON m.loser_id = cr.contributor_id \
+                 WHERE m.id = ?",
+                vec![j_str(merge_id)],
+            ),
+            EntityTable::Series => sql(
+                "INSERT OR IGNORE INTO series_entries \
+                 (series_id, work_id, position, sort_position, created_at) \
+                 SELECT m.survivor_id, se.work_id, se.position, se.sort_position, \
+                        se.created_at \
+                 FROM series_entries se JOIN entity_merges m ON m.loser_id = se.series_id \
+                 WHERE m.id = ?",
+                vec![j_str(merge_id)],
+            ),
+        };
+        let referencing = match self.table {
+            EntityTable::Contributor => "credits",
+            EntityTable::Series => "series_entries",
+        };
+        vec![
+            sql(
+                &format!(
+                    "INSERT OR IGNORE INTO entity_merges \
+                     (id, kind, loser_id, survivor_id, merged_at) \
+                     SELECT ?, ?, {work_sql}, {id_sql}, ? \
+                     WHERE {work_sql} IS NOT NULL AND {id_sql} IS NOT NULL \
+                       AND {work_sql} <> {id_sql}"
+                ),
+                binds,
+            ),
+            moved,
+            sql(
+                &format!("DELETE FROM {referencing} WHERE {column} IN {loser}"),
+                vec![j_str(merge_id)],
+            ),
+            sql(
+                &format!(
+                    "UPDATE {ids} SET {column} = {survivor} WHERE {column} IN {loser}",
+                    ids = self.table.identifiers()
+                ),
+                vec![j_str(merge_id), j_str(merge_id)],
+            ),
+            sql(
+                "UPDATE entity_merges SET survivor_id = \
+                 (SELECT m.survivor_id FROM entity_merges m WHERE m.id = ?) \
+                 WHERE kind = ? AND survivor_id IN \
+                 (SELECT m.loser_id FROM entity_merges m WHERE m.id = ?)",
+                vec![j_str(merge_id), j_str(self.table.kind()), j_str(merge_id)],
+            ),
+            sql(
+                &format!("DELETE FROM {} WHERE id IN {loser}", self.table.table()),
+                vec![j_str(merge_id)],
+            ),
+        ]
+    }
+
+    /// The guard that the listing's own row is made: no stored entity is
+    /// found by store id or shared work.
+    fn unfound(&self) -> (String, Vec<DbValue>) {
+        let mut parts = Vec::new();
+        let mut binds = Vec::new();
+        if let Some((sql, b)) = &self.identified {
+            parts.push(format!("{sql} IS NULL"));
+            binds.extend(b.iter().cloned());
+        }
+        parts.push(format!("{} IS NULL", self.on_work.0));
+        binds.extend(self.on_work.1.iter().cloned());
+        (parts.join(" AND "), binds)
+    }
+
+    /// Attaches `store_id` to [`Self::attached`] when that exists.
+    fn attach(&self, store_id: &crate::library_link::EntityStoreIdRow, now: &str) -> SqlStmt {
+        let (entity, entity_binds) = self.attached();
+        let mut binds = entity_binds.clone();
+        binds.extend([
+            j_str(&store_id.scheme),
+            j_str(&store_id.marketplace),
+            j_str(&store_id.value),
+            j_str(now),
+        ]);
+        binds.extend(entity_binds);
+        sql(
+            &format!(
+                "INSERT OR IGNORE INTO {ids} \
+                 ({column}, scheme, marketplace, value, created_at) \
+                 SELECT {entity}, ?, ?, ?, ? WHERE {entity} IS NOT NULL",
+                ids = self.table.identifiers(),
+                column = self.table.column(),
+            ),
+            binds,
+        )
+    }
+}
+
+/// Compiles `p` into idempotent writes; the last is the outcome `SELECT`.
+///
+/// Each series and contributor is found the way [`ContributorRow`]
+/// describes, all in SQL so the batch needs no read first: a store id
+/// whose entity differs from the shared work's merges the two (the store
+/// id's survives), the listing's own row is made only when neither is
+/// found, the credits and entries reference the entity found, and a new
+/// store id is attached to it.
+///
+/// [`ContributorRow`]: crate::library_link::ContributorRow
 pub(super) fn plan_write_credits(p: &CreditBatchParams, now: &str) -> Vec<SqlStmt> {
     let mut out = Vec::new();
+    let contributor = |id: &str| p.contributors.iter().find(|c| c.id == id);
+    let contributor_lookup = |c: &crate::library_link::ContributorRow| {
+        EntityLookup::new(
+            EntityTable::Contributor,
+            &c.id,
+            &c.name_key,
+            &c.work_id,
+            c.store_id.as_ref(),
+        )
+    };
     for c in &p.contributors {
+        let lookup = contributor_lookup(c);
+        if let Some(merge_id) = &c.merge_id {
+            out.extend(lookup.merge(merge_id, now));
+        }
+        let (unfound, unfound_binds) = lookup.unfound();
+        let mut binds = vec![
+            j_str(&c.id),
+            j_str(&c.name),
+            j_str(&c.sort_name),
+            j_str(&c.name_key),
+            j_str(now),
+        ];
+        binds.extend(unfound_binds);
+        // Made only for a contributor this batch credits.
+        if p.credits.iter().any(|cr| cr.contributor_id == c.id) {
+            out.push(sql(
+                &format!(
+                    "INSERT OR IGNORE INTO contributors (id, name, sort_name, name_key, created_at) \
+                     SELECT ?, ?, ?, ?, ? WHERE {unfound}"
+                ),
+                binds,
+            ));
+        }
+    }
+    for cr in &p.credits {
+        let (chosen, chosen_binds) = match contributor(&cr.contributor_id) {
+            Some(c) => contributor_lookup(c).chosen(),
+            None => (
+                "(SELECT id FROM contributors WHERE id = ?)".to_string(),
+                vec![j_str(&cr.contributor_id)],
+            ),
+        };
+        let mut binds = vec![j_str(&cr.target_kind), j_str(&cr.target_id)];
+        binds.extend(chosen_binds.iter().cloned());
+        binds.extend([j_str(&cr.role), j_i64(cr.position), j_str(now)]);
+        binds.extend(chosen_binds);
         out.push(sql(
-            "INSERT OR IGNORE INTO contributors (id, name, sort_name, name_key, created_at) \
-             SELECT ?, ?, ?, ?, ?",
-            vec![
-                j_str(&c.id),
-                j_str(&c.name),
-                j_str(&c.sort_name),
-                j_str(&c.name_key),
-                j_str(now),
-            ],
+            &format!(
+                "INSERT OR IGNORE INTO credits \
+                 (target_kind, target_id, contributor_id, role, position, created_at) \
+                 SELECT ?, ?, {chosen}, ?, ?, ? WHERE {chosen} IS NOT NULL"
+            ),
+            binds,
         ));
     }
-    for c in &p.credits {
-        out.push(sql(
-            "INSERT OR IGNORE INTO credits \
-             (target_kind, target_id, contributor_id, role, position, created_at) \
-             SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM contributors WHERE id = ?)",
-            vec![
-                j_str(&c.target_kind),
-                j_str(&c.target_id),
-                j_str(&c.contributor_id),
-                j_str(&c.role),
-                j_i64(c.position),
-                j_str(now),
-                j_str(&c.contributor_id),
-            ],
-        ));
+    for c in p.contributors.iter().filter(|c| c.attach) {
+        if let Some(store_id) = &c.store_id {
+            out.push(contributor_lookup(c).attach(store_id, now));
+        }
     }
+    let one_series = |id: &str| p.series.iter().find(|s| s.id == id);
+    let series_lookup = |s: &crate::library_link::SeriesRow| {
+        EntityLookup::new(
+            EntityTable::Series,
+            &s.id,
+            &s.name_key,
+            &s.work_id,
+            s.store_id.as_ref(),
+        )
+    };
     for s in &p.series {
-        out.push(sql(
-            "INSERT OR IGNORE INTO series (id, name, name_key, created_at) SELECT ?, ?, ?, ?",
-            vec![j_str(&s.id), j_str(&s.name), j_str(&s.name_key), j_str(now)],
-        ));
+        let lookup = series_lookup(s);
+        if let Some(merge_id) = &s.merge_id {
+            out.extend(lookup.merge(merge_id, now));
+        }
+        if p.series_entries.iter().any(|e| e.series_id == s.id) {
+            let (unfound, unfound_binds) = lookup.unfound();
+            let mut binds = vec![j_str(&s.id), j_str(&s.name), j_str(&s.name_key), j_str(now)];
+            binds.extend(unfound_binds);
+            out.push(sql(
+                &format!(
+                    "INSERT OR IGNORE INTO series (id, name, name_key, created_at) \
+                     SELECT ?, ?, ?, ? WHERE {unfound}"
+                ),
+                binds,
+            ));
+        }
     }
     for e in &p.series_entries {
+        let (chosen, chosen_binds) = match one_series(&e.series_id) {
+            Some(s) => series_lookup(s).chosen(),
+            None => (
+                "(SELECT id FROM series WHERE id = ?)".to_string(),
+                vec![j_str(&e.series_id)],
+            ),
+        };
+        let mut binds = chosen_binds.clone();
+        binds.extend([
+            j_str(&e.work_id),
+            j_opt_str(e.position.as_deref()),
+            j_opt_f64(e.sort_position),
+            j_str(now),
+        ]);
+        binds.extend(chosen_binds);
+        binds.push(j_str(&e.work_id));
         out.push(sql(
-            "INSERT OR IGNORE INTO series_entries \
-             (series_id, work_id, position, sort_position, created_at) \
-             SELECT ?, ?, ?, ?, ? \
-             WHERE EXISTS (SELECT 1 FROM series WHERE id = ?) \
-               AND EXISTS (SELECT 1 FROM works WHERE id = ?)",
-            vec![
-                j_str(&e.series_id),
-                j_str(&e.work_id),
-                j_opt_str(e.position.as_deref()),
-                j_opt_f64(e.sort_position),
-                j_str(now),
-                j_str(&e.series_id),
-                j_str(&e.work_id),
-            ],
+            &format!(
+                "INSERT OR IGNORE INTO series_entries \
+                 (series_id, work_id, position, sort_position, created_at) \
+                 SELECT {chosen}, ?, ?, ?, ? \
+                 WHERE {chosen} IS NOT NULL \
+                   AND EXISTS (SELECT 1 FROM works WHERE id = ?)"
+            ),
+            binds,
         ));
+    }
+    for s in p.series.iter().filter(|s| s.attach) {
+        if let Some(store_id) = &s.store_id {
+            out.push(series_lookup(s).attach(store_id, now));
+        }
     }
     for event in &p.events {
         // The event names its edition in its ordering key, and is written

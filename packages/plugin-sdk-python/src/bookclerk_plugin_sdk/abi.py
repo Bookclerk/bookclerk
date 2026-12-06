@@ -3298,6 +3298,35 @@ class ContentSource(Protocol):
         """
         ...
 
+    async def list_series(self, params: ListSeriesParams) -> EntityListingReply:
+        """Every book of one series the store lists, by the store's own series id
+        (`SeriesEntry.storeSeriesId`), with the series' own text. Asked only of a
+        store that declares `CatalogCapabilities.seriesListing`; the SDK default
+        answers `unsupported`.
+
+        Args:
+            params: Store series id, name hint, region, page.
+
+        Returns:
+            ``EntityListingReply``
+        """
+        ...
+
+    async def list_contributor(self, params: ListContributorParams) -> EntityListingReply:
+        """The books the store lists for one contributor, by the store's own id for
+        them (`Credit.storeContributorId`), with the store's biography and photo.
+        Asked only of a store that declares
+        `CatalogCapabilities.contributorListing`; the SDK default answers
+        `unsupported`.
+
+        Args:
+            params: Store contributor id, hints, page.
+
+        Returns:
+            ``EntityListingReply``
+        """
+        ...
+
 
 class RemoteLibrary(Protocol):
     """`remoteLibrary` entrypoint: long-running remote-library lifecycle (start /
@@ -3765,6 +3794,12 @@ class CatalogCapabilities(TypedDict):
         qualityOffers: True when `qualityOffers` answers which audio quality an account
             would download for a title. The host's quality-upgrade check asks only
             stores that declare it.
+        seriesListing: True when `listSeries` answers the books of a series by the
+            store's own series id. The host fills series from this store's ids only when
+            set.
+        contributorListing: True when `listContributor` answers the books of a
+            contributor by the store's own contributor id. The host fills people from
+            this store's ids only when set.
     """
 
     detailByIsbn: bool
@@ -3772,6 +3807,8 @@ class CatalogCapabilities(TypedDict):
     priceByAsin: bool
     detailByProductId: bool
     qualityOffers: bool
+    seriesListing: bool
+    contributorListing: bool
 
 
 class Brand(TypedDict):
@@ -4448,11 +4485,16 @@ class Credit(TypedDict):
         name: Contributor display name as the source prints it, one person or body.
         role: What the contributor did.
         level: Level the credit attaches to.
+        storeContributorId: The store's own id for this contributor (an Audible author
+            ASIN) when it has one. Two credits with one store id are one person to the
+            host; a name alone never joins two people (docs/adr/entity-identity.md).
+            Omitted when absent (wire zero value).
     """
 
     name: str
     role: CreditRole
     level: CreditLevel
+    storeContributorId: NotRequired[str]
 
 
 class GenreLabelPiece(TypedDict):
@@ -5071,6 +5113,125 @@ CatalogDetailReply = Union[
     CatalogDetailReplyErr,
 ]
 """Result union of `ContentSource.catalogDetail`."""
+
+
+class ListSeriesParams(TypedDict):
+    """Params of `ContentSource.listSeries`.
+
+    Attributes:
+        storeSeriesId: The store's own id for the series, as its
+            `SeriesEntry.storeSeriesId` gave it; never empty.
+        name: The series name the host knows it by; a hint only. Omitted when absent
+            (wire zero value).
+        region: Storefront region / marketplace code.
+        page: 1-based page; 0 means the first.
+        limit: Maximum books per page; 0 means the storefront default.
+    """
+
+    storeSeriesId: str
+    name: NotRequired[str]
+    region: str
+    page: int
+    limit: int
+
+
+class ListContributorParams(TypedDict):
+    """Params of `ContentSource.listContributor`.
+
+    Attributes:
+        storeContributorId: The store's own id for the contributor, as its
+            `Credit.storeContributorId` gave it; never empty.
+        name: The name the host knows the contributor by; a hint only. Omitted when
+            absent (wire zero value).
+        role: The role the host is filling (an author's or a narrator's books); a hint
+            for stores that list them apart.
+        region: Storefront region / marketplace code.
+        page: 1-based page; 0 means the first.
+        limit: Maximum books per page; 0 means the storefront default.
+    """
+
+    storeContributorId: str
+    name: NotRequired[str]
+    role: CreditRole
+    region: str
+    page: int
+    limit: int
+
+
+class EntityProfile(TypedDict):
+    """What a store says about a series or contributor itself.
+
+    Attributes:
+        name: The name as the store prints it. Omitted when absent (wire zero value).
+        description: The store's description of a series, or biography of a person.
+            Omitted when absent (wire zero value).
+        imageUrl: Absolute `https://` URL of the series' artwork or the person's photo.
+            Omitted when absent (wire zero value).
+        url: The store's page for the series or person. Omitted when absent (wire zero
+            value).
+    """
+
+    name: NotRequired[str]
+    description: NotRequired[str]
+    imageUrl: NotRequired[str]
+    url: NotRequired[str]
+
+
+class EntityListing(TypedDict):
+    """Success payload of `listSeries` and `listContributor`.
+
+    Attributes:
+        found: False when the store does not know the id (`hits` is empty).
+        profile: The store's text for the series or person.
+        hits: One page of the entity's books, in the store's order (series order for a
+            series). Each hit carries its credits and series entries, so the host places
+            it in the series or under the person.
+        nextPage: The next page to ask for; 0 when this is the last. Omitted when absent
+            (wire zero value).
+        total: How many books the store lists for the entity, when it says. Omitted when
+            absent (wire zero value).
+    """
+
+    found: bool
+    profile: EntityProfile
+    hits: list[CatalogHit]
+    nextPage: NotRequired[int]
+    total: NotRequired[int]
+
+
+class EntityListingReplyOk(TypedDict):
+    """``EntityListingReply`` member ``ok``.
+
+    Success: one page of the entity's books.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: one page of the entity's books.
+    """
+
+    kind: Literal["ok"]
+    value: EntityListing
+
+
+class EntityListingReplyErr(TypedDict):
+    """``EntityListingReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+EntityListingReply = Union[
+    EntityListingReplyOk,
+    EntityListingReplyErr,
+]
+"""Result union of `listSeries` / `listContributor`."""
 
 
 class PurchaseHint(TypedDict):
@@ -10015,6 +10176,13 @@ __all__ = [
     "CatalogDetailReplyOk",
     "CatalogDetailReplyErr",
     "CatalogDetailReply",
+    "ListSeriesParams",
+    "ListContributorParams",
+    "EntityProfile",
+    "EntityListing",
+    "EntityListingReplyOk",
+    "EntityListingReplyErr",
+    "EntityListingReply",
     "PurchaseHint",
     "PurchaseHintResult",
     "PricedRecord",

@@ -99,6 +99,9 @@ a later change supersedes one, its **Status** says so.
 - [Sealed CI reports](sealed-ci-reports.md): private output of the fuzzing
   and OSV advisory workflows goes to the diagnostics collector, encrypted
   at rest, and only repository maintainers can download it.
+- [Series and contributor identity](entity-identity.md): a series or a
+  person joins another record only through a store id or a work they
+  share, never by name alone, and a store id merges what names made.
 
 ## Adding a record
 

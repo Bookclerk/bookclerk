@@ -112,6 +112,8 @@ paths = [
     "fuzz/oracles/scan_page.rs",
     "fuzz/corpus/quality_offers/**",
     "fuzz/oracles/quality_offers.rs",
+    "fuzz/corpus/entity_listing/**",
+    "fuzz/oracles/entity_listing.rs",
     "fuzz/corpus/fetch_format/**",
     "fuzz/oracles/fetch_format.rs",
     "fuzz/corpus/fetch_resume/**",
@@ -480,6 +482,8 @@ package = "bookclerk-audible-catalog"
 paths = [
     "fuzz/corpus/audible_catalog/**",
     "fuzz/oracles/audible_catalog.rs",
+    "fuzz/corpus/audible_series/**",
+    "fuzz/oracles/audible_series.rs",
     "fuzz/corpus/accept_language/**",
     "fuzz/oracles/accept_language.rs",
 ]

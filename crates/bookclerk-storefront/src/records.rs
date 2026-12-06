@@ -31,6 +31,7 @@ pub fn credit(name: &str, role: CreditRole) -> Option<Credit> {
         name: name.to_string(),
         role,
         level: CreditLevel::RoleDefault,
+        store_contributor_id: None,
     })
 }
 

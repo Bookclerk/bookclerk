@@ -48,6 +48,8 @@ pub const METHOD_NAMES: &[&str] = &[
     quality_offers::NAME,
     refresh_credentials::NAME,
     list_deals::NAME,
+    list_series::NAME,
+    list_contributor::NAME,
     list_accounts::NAME,
     catalog_detail::NAME,
     revoke_account::NAME,
@@ -435,6 +437,22 @@ pub mod quality_offers {
     pub const NAME: &str = "qualityOffers";
 }
 
+/// List the books of one series by the store's own series id.
+///
+/// Params: [`crate::ListSeriesParams`]. Result: [`crate::EntityListing`].
+pub mod list_series {
+    /// Wire method name `"listSeries"`.
+    pub const NAME: &str = "listSeries";
+}
+
+/// List the books of one contributor by the store's own contributor id.
+///
+/// Params: [`crate::ListContributorParams`]. Result: [`crate::EntityListing`].
+pub mod list_contributor {
+    /// Wire method name `"listContributor"`.
+    pub const NAME: &str = "listContributor";
+}
+
 /// Refresh one account's sign-in ahead of its expiry.
 ///
 /// Params: [`crate::RefreshCredentialsParams`]. Result:
@@ -563,8 +581,12 @@ pub mod names {
     pub use super::list::NAME as LIST;
     /// Alias of [`super::list_accounts::NAME`] (`"listAccounts"`).
     pub use super::list_accounts::NAME as LIST_ACCOUNTS;
+    /// Alias of [`super::list_contributor::NAME`] (`"listContributor"`).
+    pub use super::list_contributor::NAME as LIST_CONTRIBUTOR;
     /// Alias of [`super::list_deals::NAME`] (`"listDeals"`).
     pub use super::list_deals::NAME as LIST_DEALS;
+    /// Alias of [`super::list_series::NAME`] (`"listSeries"`).
+    pub use super::list_series::NAME as LIST_SERIES;
     /// Alias of [`super::login::NAME`] (`"login"`).
     pub use super::login::NAME as LOGIN;
     /// Alias of [`super::login_complete::NAME`] (`"loginComplete"`).

@@ -363,9 +363,31 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         sort_name TEXT NOT NULL,
-        name_key TEXT NOT NULL UNIQUE,
+        name_key TEXT NOT NULL,
         created_at TEXT NOT NULL
     )",
+    ),
+    // A cleaned name is not an identity: two people may share one. It stays
+    // indexed for search and for the shared-work join.
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_contributors_name_key ON contributors(name_key)",
+    ),
+    // A store's own id for a contributor (an Audible author ASIN, an Open
+    // Library author key): each names one contributor, and a contributor
+    // may carry several (stores list duplicates). See
+    // docs/adr/entity-identity.md.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS contributor_identifiers (
+        contributor_id TEXT NOT NULL REFERENCES contributors(id) ON DELETE CASCADE,
+        scheme TEXT NOT NULL,
+        marketplace TEXT NOT NULL DEFAULT '',
+        value TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (scheme, marketplace, value)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_contributor_identifiers_contributor ON contributor_identifiers(contributor_id)",
     ),
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS credits (
@@ -385,9 +407,44 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         r"CREATE TABLE IF NOT EXISTS series (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
-        name_key TEXT NOT NULL UNIQUE,
+        name_key TEXT NOT NULL,
         created_at TEXT NOT NULL
     )",
+    ),
+    MigrationOp::Schema(r"CREATE INDEX IF NOT EXISTS idx_series_name_key ON series(name_key)"),
+    // A store's own id for a series (an Audible series ASIN): each names
+    // one series, as `contributor_identifiers` does for people.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS series_identifiers (
+        series_id TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+        scheme TEXT NOT NULL,
+        marketplace TEXT NOT NULL DEFAULT '',
+        value TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (scheme, marketplace, value)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_series_identifiers_series ON series_identifiers(series_id)",
+    ),
+    // Two series or two contributors found to be one: the loser's entries,
+    // credits and ids moved to the survivor and the loser row was deleted.
+    // An id handed out before the merge still opens the survivor's page
+    // through this row; a later merge of the survivor re-points it.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS entity_merges (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('series', 'contributor')),
+        loser_id TEXT NOT NULL,
+        survivor_id TEXT NOT NULL,
+        merged_at TEXT NOT NULL
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_entity_merges_loser ON entity_merges(kind, loser_id)",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_entity_merges_survivor ON entity_merges(kind, survivor_id)",
     ),
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS series_entries (
@@ -561,6 +618,56 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_title_requests_identity_status ON title_requests(identity_id, status)",
+    ),
+    // Store work waiting for the `intake_drain` job: a wish saved at once
+    // with the card's own text, whose store lookups and prices the job does
+    // in batches (`store::catalog_intake`).
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS catalog_intake (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('wish')),
+        subject TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_catalog_intake_created ON catalog_intake(created_at, id)",
+    ),
+    // What a store says about one of its series or people, keyed by the
+    // store's own id for it (`series_identifiers` / `contributor_identifiers`
+    // name the entity), and when the `catalog_fill` job last listed it
+    // (`store::store_entities`). A row with no `filled_at` is waiting for
+    // its first listing.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS store_entities (
+        kind TEXT NOT NULL CHECK (kind IN ('series', 'contributor')),
+        scheme TEXT NOT NULL,
+        marketplace TEXT NOT NULL DEFAULT '',
+        value TEXT NOT NULL,
+        name TEXT,
+        description TEXT,
+        image_url TEXT,
+        page_url TEXT,
+        book_count INTEGER,
+        found INTEGER NOT NULL DEFAULT 1,
+        wanted_at TEXT NOT NULL,
+        filled_at TEXT,
+        PRIMARY KEY (kind, scheme, marketplace, value)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_store_entities_due ON store_entities(scheme, filled_at, wanted_at)",
+    ),
+    // Listing calls the `catalog_fill` job made to one store on one UTC day,
+    // held to `discovery.catalog_fill_daily_calls`.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS catalog_fill_calls (
+        scheme TEXT NOT NULL,
+        day TEXT NOT NULL,
+        calls INTEGER NOT NULL,
+        PRIMARY KEY (scheme, day)
+    )",
     ),
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS title_request_sources (

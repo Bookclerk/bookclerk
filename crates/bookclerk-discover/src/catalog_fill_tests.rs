@@ -1,0 +1,234 @@
+//! A fill lists a store id page by page, pools each page, and stops at the
+//! last page, a rate limit or its call budget.
+
+use std::sync::{Arc, Mutex};
+
+use bookclerk_library::{FillTarget, StoreEntityKey, StoreEntityKindKey};
+use bookclerk_source::{CatalogHit, ContentSource, EntityKind, EntityPage, EntityQuery};
+
+use super::{fill_target, FillEnd, FillReport};
+
+/// A store that lists one series in pages of two books.
+struct Store {
+    /// Books of the series, in order.
+    books: Vec<CatalogHit>,
+    /// Whether it lists series at all.
+    lists_series: bool,
+    /// When true every listing is refused as a rate limit.
+    limited: bool,
+    /// A page the store fails with an API error, when set.
+    fail_page: Option<u32>,
+    /// The pages it was asked for.
+    asked: Arc<Mutex<Vec<u32>>>,
+}
+
+#[async_trait::async_trait]
+impl ContentSource for Store {
+    fn id(&self) -> &str {
+        "audible"
+    }
+
+    fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
+        bookclerk_source::PortalAuthMode::Password
+    }
+
+    fn portal_brand(&self) -> bookclerk_source::SourceBrand {
+        bookclerk_source::SourceBrand {
+            id: "fake",
+            name: "Fake",
+            bg: "#000000",
+            fg: "#ffffff",
+            accent: "#000000",
+            icon_url: "",
+        }
+    }
+
+    async fn login(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _opts: bookclerk_source::LoginOptions,
+    ) -> bookclerk_source::Result<bookclerk_source::SourceAccount> {
+        Err(bookclerk_source::SourceError::api("unused"))
+    }
+
+    async fn list_accounts(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+    ) -> bookclerk_source::Result<Vec<bookclerk_source::SourceAccount>> {
+        Ok(Vec::new())
+    }
+
+    async fn scan(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _opts: bookclerk_source::ScanOptions,
+    ) -> bookclerk_source::Result<bookclerk_source::ScanSummary> {
+        Ok(bookclerk_source::ScanSummary::default())
+    }
+
+    async fn fetch_title(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _account_id: &str,
+        _title_id: &str,
+        _opts: &bookclerk_source::FetchOptions,
+    ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
+        Err(bookclerk_source::SourceError::api("unused"))
+    }
+
+    fn answers_entity_listing(&self, kind: EntityKind) -> bool {
+        self.lists_series && kind == EntityKind::Series
+    }
+
+    async fn list_entity(
+        &self,
+        query: &EntityQuery,
+    ) -> bookclerk_source::Result<Option<EntityPage>> {
+        self.asked.lock().unwrap().push(query.page);
+        if self.limited {
+            return Err(bookclerk_source::SourceError::RateLimited(None));
+        }
+        if self.fail_page == Some(query.page) {
+            return Err(bookclerk_source::SourceError::api("store down"));
+        }
+        if query.store_id != "SERIES1" {
+            return Ok(Some(EntityPage::default()));
+        }
+        let start = usize::try_from(query.page - 1).unwrap() * 2;
+        let page: Vec<CatalogHit> = self.books.iter().skip(start).take(2).cloned().collect();
+        let more = start + 2 < self.books.len();
+        Ok(Some(EntityPage {
+            found: true,
+            profile: bookclerk_plugin_abi::EntityProfile {
+                name: Some("The Expanse".into()),
+                description: Some("A blurb.".into()),
+                ..Default::default()
+            },
+            hits: page,
+            next_page: more.then_some(query.page + 1),
+            total: u32::try_from(self.books.len()).ok(),
+        }))
+    }
+}
+
+/// Book `n` of the series.
+fn book(n: usize) -> CatalogHit {
+    CatalogHit {
+        product_id: format!("B00000000{n}"),
+        title: format!("Book {n}"),
+        work_kind: bookclerk_source::records::WorkKind::Book,
+        expression_kind: bookclerk_source::records::ExpressionKind::Narration,
+        media_kind: bookclerk_source::records::MediaKind::Audio,
+        ..CatalogHit::default()
+    }
+}
+
+/// A store listing five books.
+fn store(lists_series: bool, limited: bool) -> Store {
+    Store {
+        books: (1..=5).map(book).collect(),
+        lists_series,
+        limited,
+        fail_page: None,
+        asked: Arc::new(Mutex::new(Vec::new())),
+    }
+}
+
+/// The audible series id `value`.
+fn target(kind: StoreEntityKindKey, value: &str) -> FillTarget {
+    FillTarget {
+        key: StoreEntityKey {
+            kind,
+            scheme: "audible".into(),
+            marketplace: "us".into(),
+            value: value.into(),
+        },
+        name: Some("The Expanse".into()),
+    }
+}
+
+#[tokio::test]
+async fn a_series_is_listed_to_its_last_page_and_pooled() {
+    let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        .await
+        .unwrap();
+    let store = store(true, false);
+    let report = fill_target(
+        &store,
+        &library,
+        &target(StoreEntityKindKey::Series, "SERIES1"),
+        50,
+    )
+    .await;
+    assert_eq!(report.calls, 3);
+    assert_eq!(report.books, 5);
+    let FillEnd::Listed(profile) = report.end else {
+        panic!("listed: {report:?}");
+    };
+    assert!(profile.found);
+    assert_eq!(profile.name.as_deref(), Some("The Expanse"));
+    assert_eq!(profile.book_count, Some(5));
+    assert_eq!(*store.asked.lock().unwrap(), [1, 2, 3]);
+    let ids: Vec<String> = (1..=5).map(|n| format!("B00000000{n}")).collect();
+    let pooled = library
+        .pooled_products(
+            &ids.iter()
+                .map(|id| bookclerk_library::ListedProduct::new("audible", "us", id))
+                .collect::<Vec<_>>(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pooled.len(), 5);
+}
+
+#[tokio::test]
+async fn a_fill_stops_at_its_budget_a_rate_limit_or_an_unlisted_kind() {
+    let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        .await
+        .unwrap();
+    let series = target(StoreEntityKindKey::Series, "SERIES1");
+
+    let report = fill_target(&store(true, false), &library, &series, 2).await;
+    assert_eq!((report.calls, report.books), (2, 4));
+    // A third page remained, so the series is not listed whole.
+    assert!(matches!(report.end, FillEnd::Interrupted(_)), "{report:?}");
+
+    let none = fill_target(&store(true, false), &library, &series, 0).await;
+    assert_eq!(
+        none,
+        FillReport {
+            calls: 0,
+            books: 0,
+            end: FillEnd::OutOfCalls
+        }
+    );
+
+    let limited = fill_target(&store(true, true), &library, &series, 5).await;
+    assert_eq!(limited.end, FillEnd::RateLimited);
+    assert_eq!(limited.calls, 1);
+
+    let person = target(StoreEntityKindKey::Contributor, "AUTHOR1");
+    let unsupported = fill_target(&store(true, false), &library, &person, 5).await;
+    assert_eq!(unsupported.end, FillEnd::Unsupported);
+    assert_eq!(unsupported.calls, 0);
+
+    let unknown = fill_target(
+        &store(true, false),
+        &library,
+        &target(StoreEntityKindKey::Series, "NOPE"),
+        5,
+    )
+    .await;
+    let FillEnd::Listed(profile) = unknown.end else {
+        panic!("listed: {unknown:?}");
+    };
+    assert!(!profile.found);
+
+    // A store failing after pages that were listed counts every call made.
+    let mut failing = store(true, false);
+    failing.fail_page = Some(2);
+    let failed = fill_target(&failing, &library, &series, 5).await;
+    assert_eq!(failed.calls, 2);
+    assert_eq!(failed.books, 2);
+    assert!(matches!(failed.end, FillEnd::Failed(_)), "{failed:?}");
+}

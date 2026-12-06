@@ -84,6 +84,10 @@ struct Identity {
     answers_price_by_asin: bool,
     /// Whether the store answers quality offers.
     answers_quality_offers: bool,
+    /// Whether the store lists series by its own series ids.
+    answers_series_listing: bool,
+    /// Whether the store lists contributors by its own ids for them.
+    answers_contributor_listing: bool,
     /// The declared `[acquire]` pace.
     acquire_pace: bookclerk_library::pacing::AcquirePace,
 }
@@ -106,6 +110,10 @@ impl Identity {
             answers_price_by_isbn: guest.answers_price_by_isbn(),
             answers_price_by_asin: guest.answers_price_by_asin(),
             answers_quality_offers: guest.answers_quality_offers(),
+            answers_series_listing: guest
+                .answers_entity_listing(bookclerk_source::EntityKind::Series),
+            answers_contributor_listing: guest
+                .answers_entity_listing(bookclerk_source::EntityKind::Contributor),
             acquire_pace: guest.acquire_pace(),
         }
     }
@@ -385,6 +393,24 @@ impl ContentSource for OnDemandSource {
 
     fn answers_quality_offers(&self) -> bool {
         self.identity.answers_quality_offers
+    }
+
+    fn answers_entity_listing(&self, kind: bookclerk_source::EntityKind) -> bool {
+        match kind {
+            bookclerk_source::EntityKind::Series => self.identity.answers_series_listing,
+            bookclerk_source::EntityKind::Contributor => self.identity.answers_contributor_listing,
+        }
+    }
+
+    async fn list_entity(
+        &self,
+        query: &bookclerk_source::EntityQuery,
+    ) -> bookclerk_source::Result<Option<bookclerk_source::EntityPage>> {
+        if !self.answers_entity_listing(query.kind) {
+            return Ok(None);
+        }
+        let (guest, _busy) = self.awake().await?;
+        guest.list_entity(query).await
     }
 
     async fn quality_offers(

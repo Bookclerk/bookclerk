@@ -9,7 +9,7 @@
  * module.
  */
 import { BookclerkEntrypoint, FEATURE_SCALAR_LIMITS, FEATURE_STREAMS, StorefrontEntrypoint, decodeExtensibleConfig, scanDeltaMigrationsFor, } from "@bookclerk/plugin-sdk/workerd";
-import { DEFAULT_LIST_DEALS_LIMIT, ID, catalogDetail, expandCandidates, listDeals, purchaseAnswers, searchCatalog, } from "./catalog.js";
+import { DEFAULT_LIST_DEALS_LIMIT, ID, catalogDetail, expandCandidates, listDeals, listSeries, purchaseAnswers, searchCatalog, } from "./catalog.js";
 import { ChirpClient, graphqlUrl } from "./client.js";
 import { fetchTitle, login, scan } from "./library.js";
 /** `storefront` entrypoint: one line per storefront method. */
@@ -82,6 +82,15 @@ export class Storefront extends StorefrontEntrypoint {
     purchaseHints(params) {
         return purchaseAnswers(this.#catalog(), params.queries);
     }
+    /**
+     * One page of a series by its slug.
+     *
+     * @param params - The series and page.
+     * @returns The page.
+     */
+    listSeries(params) {
+        return listSeries(this.#catalog(), params);
+    }
     /** @inheritDoc */
     listDeals(params) {
         return listDeals(this.#catalog(), params.limit ?? DEFAULT_LIST_DEALS_LIMIT);
@@ -116,6 +125,10 @@ export default class ChirpPlugin extends BookclerkEntrypoint {
                 priceByAsin: false,
                 detailByProductId: true,
                 qualityOffers: false,
+                // Series pages answer by slug; author pages need a slug the
+                // display-name credits do not carry.
+                seriesListing: true,
+                contributorListing: false,
             },
         });
     }

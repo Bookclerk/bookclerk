@@ -339,7 +339,7 @@ fn text_trim(value: Option<&str>) -> bookclerk_plugin_abi::DbValue {
 
 /// The widest listing text, in bytes, that reads back as one cell under
 /// `max_cell_bytes` (`0` = unbounded).
-fn cell_room(max_cell_bytes: u32) -> usize {
+pub(super) fn cell_room(max_cell_bytes: u32) -> usize {
     match usize::try_from(max_cell_bytes) {
         Ok(0) | Err(_) => usize::MAX,
         Ok(cap) => cap,
@@ -1459,10 +1459,9 @@ impl LibraryStore {
     /// Deletes catalog listings nothing refers to any more.
     ///
     /// A listing is deleted when no store reported it since `cutoff` and
-    /// nobody holds it, no Discover subject has it as a candidate, no
-    /// cached storefront call lists it, no wish names it and no resolution
-    /// override names it. Its offers go with it. The edition, expression and work it
-    /// made stay, since other rows (a wish, a later scan) may use them.
+    /// nothing refers to it. Its offers go with
+    /// it. The edition, expression and work it made stay, since other rows
+    /// (a wish, a later scan) may use them.
     ///
     /// # Returns
     ///
@@ -1479,28 +1478,85 @@ impl LibraryStore {
                 &format!(
                     "DELETE FROM store_listings WHERE id IN (\
                      SELECT l.id FROM store_listings l WHERE l.observed_at < ? \
-                     AND NOT EXISTS (SELECT 1 FROM holdings h WHERE h.listing_id = l.id) \
-                     AND NOT EXISTS (SELECT 1 FROM discover_candidates c WHERE c.listing_id = l.id) \
-                     AND NOT EXISTS (SELECT 1 FROM discover_store_call_hits s WHERE s.listing_id = l.id) \
-                     AND NOT EXISTS (SELECT 1 FROM title_request_sources w WHERE w.listing_id = l.id) \
-                     AND NOT EXISTS (SELECT 1 FROM resolution_overrides o \
-                       WHERE o.subject_kind = 'listing' AND o.subject_id = l.id) \
-                     LIMIT {PRUNE_BATCH})"
+                     AND {UNREFERENCED_LISTING} LIMIT {PRUNE_BATCH})"
                 ),
                 vec![batch::text(&cutoff)],
             );
-            let operation_id = format!("catalog-prune-{}", uuid::Uuid::new_v4());
-            let reply = self
-                .execute_host_batch(batch::request(&operation_id, vec![statement]))
-                .await?;
-            let deleted = batch::rows_affected(&reply, 0);
+            let deleted = self.run_prune(statement).await?;
             total += deleted;
             if deleted < PRUNE_BATCH {
                 return Ok(total);
             }
         }
     }
+
+    /// Keeps the shared listing pool within `max_listings`: when it holds
+    /// more, the listings no store has reported for longest, among those
+    /// nothing refers to, are deleted until it
+    /// fits or none is left to delete. Their offers go with them; editions,
+    /// expressions and works stay.
+    ///
+    /// # Returns
+    ///
+    /// How many listings were deleted.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn prune_catalog_listings_over(&self, max_listings: u64) -> Result<u64> {
+        use sea_orm::PaginatorTrait as _;
+        let held = store_listings::Entity::find().count(&self.db).await?;
+        let mut excess = held.saturating_sub(max_listings);
+        let mut total = 0;
+        while excess > 0 {
+            let take = excess.min(PRUNE_BATCH);
+            let statement = batch::exec(
+                &format!(
+                    "DELETE FROM store_listings WHERE id IN (\
+                     SELECT l.id FROM store_listings l WHERE {UNREFERENCED_LISTING} \
+                     ORDER BY l.observed_at ASC, l.id ASC LIMIT {take})"
+                ),
+                Vec::new(),
+            );
+            let deleted = self.run_prune(statement).await?;
+            total += deleted;
+            if deleted < take {
+                break;
+            }
+            excess -= deleted;
+        }
+        Ok(total)
+    }
+
+    /// Runs one prune `statement` in its own host batch.
+    ///
+    /// # Returns
+    ///
+    /// How many rows it deleted.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn run_prune(&self, statement: TypedDbStatement) -> Result<u64> {
+        let operation_id = format!("catalog-prune-{}", uuid::Uuid::new_v4());
+        let reply = self
+            .execute_host_batch(batch::request(&operation_id, vec![statement]))
+            .await?;
+        Ok(batch::rows_affected(&reply, 0))
+    }
 }
+
+/// The condition (on a `store_listings` row aliased `l`) that nothing
+/// refers to the listing: nobody holds it, no Discover subject has it as a
+/// candidate, no cached storefront call lists it, no wish names it and no
+/// resolution override names it.
+const UNREFERENCED_LISTING: &str =
+    "NOT EXISTS (SELECT 1 FROM holdings h WHERE h.listing_id = l.id) \
+     AND NOT EXISTS (SELECT 1 FROM discover_candidates c WHERE c.listing_id = l.id) \
+     AND NOT EXISTS (SELECT 1 FROM discover_store_call_hits s WHERE s.listing_id = l.id) \
+     AND NOT EXISTS (SELECT 1 FROM title_request_sources w WHERE w.listing_id = l.id) \
+     AND NOT EXISTS (SELECT 1 FROM resolution_overrides o \
+       WHERE o.subject_kind = 'listing' AND o.subject_id = l.id)";
 
 /// A catalog answer resolved through rows read ahead.
 #[cfg(test)]
@@ -1941,6 +1997,112 @@ mod tests {
             1,
             "the pruned listing's offer went with it"
         );
+    }
+
+    /// Over its size budget, the pool loses its longest-unseen listings
+    /// nothing refers to, and never one a candidate names.
+    #[tokio::test]
+    async fn the_pool_keeps_its_size_budget_unseen_first() {
+        use sea_orm::{ActiveModelTrait as _, Set};
+        let store = store().await;
+        let ids: Vec<String> = store
+            .record_catalog_listings(&[
+                title("9780000000001"),
+                title("9780000000002"),
+                title("9780000000003"),
+                title("9780000000004"),
+            ])
+            .await
+            .unwrap()
+            .ids
+            .into_iter()
+            .map(Option::unwrap)
+            .collect();
+        // Seen long ago, in order: 0 (a candidate), 1, 2; 3 is fresh.
+        for (index, days) in [(0usize, 40i64), (1, 30), (2, 20)] {
+            let row = store_listings::Entity::find_by_id(ids[index].clone())
+                .one(store.db())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut row: store_listings::ActiveModel = row.into();
+            row.observed_at = Set((Utc::now() - chrono::Duration::days(days)).to_rfc3339());
+            row.update(store.db()).await.unwrap();
+        }
+        store
+            .replace_discover_candidates(
+                &DiscoverSubject::User(1),
+                crate::CandidateStore::standalone("libro"),
+                SeedScope::Own,
+                &[CandidateRef {
+                    listing_id: ids[0].clone(),
+                    origin: String::new(),
+                    seed_title: None,
+                    seed_categories: None,
+                    starter_genre: None,
+                }],
+            )
+            .await
+            .unwrap();
+        // Within budget: nothing goes.
+        assert_eq!(store.prune_catalog_listings_over(4).await.unwrap(), 0);
+        // One over: the oldest unreferenced one (1) goes, not the candidate.
+        assert_eq!(store.prune_catalog_listings_over(3).await.unwrap(), 1);
+        let left: Vec<String> = store
+            .catalog_listings(&ids)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|l| l.id)
+            .collect();
+        assert!(
+            left.contains(&ids[0]) && !left.contains(&ids[1]),
+            "{left:?}"
+        );
+        // Far over: everything unreferenced goes, the candidate stays.
+        assert_eq!(store.prune_catalog_listings_over(0).await.unwrap(), 2);
+        let left = store.catalog_listings(&ids).await.unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, ids[0]);
+    }
+
+    /// The pool answers each product with its listing in the product's own
+    /// marketplace, else any marketplace's, and leaves out what it lacks.
+    #[tokio::test]
+    async fn pooled_products_prefer_their_own_marketplace() {
+        let store = store().await;
+        let mut uk = title("9780000000011");
+        uk.draft.marketplace = Some(String::from("uk"));
+        uk.draft.product_id = String::from("P-11");
+        let mut us = title("9780000000011");
+        us.draft.product_id = String::from("P-11");
+        let ids: Vec<String> = store
+            .record_catalog_listings(&[us, uk])
+            .await
+            .unwrap()
+            .ids
+            .into_iter()
+            .map(Option::unwrap)
+            .collect();
+        let in_uk = ListedProduct::new("libro", "uk", "P-11");
+        let in_ca = ListedProduct::new("libro", "ca", "P-11");
+        let unknown = ListedProduct::new("libro", "us", "P-99");
+        let other_store = ListedProduct::new("chirp", "us", "P-11");
+        let pooled = store
+            .pooled_products(&[
+                in_uk.clone(),
+                in_ca.clone(),
+                unknown.clone(),
+                other_store.clone(),
+            ])
+            .await
+            .unwrap();
+        assert_eq!(pooled[&in_uk].id, ids[1]);
+        assert_eq!(pooled[&in_uk].marketplace, "uk");
+        assert!(ids.contains(&pooled[&in_ca].id));
+        assert!(!pooled.contains_key(&unknown));
+        assert!(!pooled.contains_key(&other_store));
+        assert!(store.pooled_products(&[]).await.unwrap().is_empty());
     }
 
     /// A wish names its pooled listing, keeps the browser's text on its own

@@ -11,11 +11,14 @@
 
 import {
   decodeHtmlEntities,
+  entityPageWindow,
   parseHtml,
   seriesEntries,
   type CatalogHit,
+  type EntityListing,
   type ExpandCandidatesParams,
   type HtmlElement,
+  type ListSeriesParams,
   type PricedRecord,
   type PurchaseHint,
   type PurchaseHintAnswer,
@@ -25,7 +28,15 @@ import {
 
 import { DEFAULT_STORE_URL } from "./magento.ts";
 import { MAX_PRICE_CENTS, parseProductDetail } from "./detail.ts";
-import { asciiLower, collapse, isRateLimited, rateLimited, storeError, trim } from "./util.ts";
+import {
+  asciiLower,
+  collapse,
+  isRateLimited,
+  rateLimited,
+  seriesPath,
+  storeError,
+  trim,
+} from "./util.ts";
 
 /** This guest's id, as seeds and purchase queries name it. */
 export const ID = "graphicaudio";
@@ -75,6 +86,8 @@ export interface CatalogProduct {
   url?: string;
   /** The series, when the page is a series page. */
   series?: string;
+  /** The series page's path (the store's series id), when known. */
+  seriesPath?: string;
   /** The cover image. */
   coverUrl?: string;
   /**
@@ -574,7 +587,7 @@ export function gaCatalogHit(p: CatalogProduct, origin: string): CatalogHit {
     mediaKind: "audio",
     identifiers: [],
     credits: [],
-    seriesEntries: seriesEntries(p.series),
+    seriesEntries: seriesEntries(p.series, undefined, p.seriesPath),
     explicitness: "unknown",
   };
   if (p.url !== undefined) hit.url = p.url;
@@ -692,6 +705,33 @@ export class Catalog {
     const limited = rateLimited(response);
     if (limited) throw limited;
     const body = await response.text();
+    if (!response.ok) throw storeError(`catalog fetch failed (${response.status})`);
+    return body;
+  }
+
+  /**
+   * {@link Catalog.page}, with only a page the store says is gone (404 or
+   * 410) read as no page.
+   *
+   * A listing the host records as done must not be one the store failed
+   * to answer, so an outage or a network failure is thrown and the host
+   * keeps the series due.
+   *
+   * @param url - The page.
+   * @returns Its HTML, or `undefined` when the store has no such page.
+   * @throws `rate_limited` for a 429; `unavailable` for another failure.
+   */
+  async pageOrGone(url: string): Promise<string | undefined> {
+    let response: Response;
+    try {
+      response = await fetch(url);
+    } catch (err) {
+      throw storeError(`catalog fetch failed (${err instanceof Error ? err.message : "network"})`);
+    }
+    const limited = rateLimited(response);
+    if (limited) throw limited;
+    const body = await response.text();
+    if (response.status === 404 || response.status === 410) return undefined;
     if (!response.ok) throw storeError(`catalog fetch failed (${response.status})`);
     return body;
   }
@@ -821,12 +861,59 @@ export class Catalog {
     if (seriesUrl !== undefined) {
       const page = await this.page(seriesUrl);
       const series = seriesNameFromPage(page);
+      const path = seriesPath(seriesUrl);
       for (const p of parseCatalogGrid(page)) {
-        if (series !== undefined) p.series = series;
+        if (series !== undefined) {
+          p.series = series;
+          if (path !== undefined) p.seriesPath = path;
+        }
         if (!out.has(p.productId)) out.set(p.productId, p);
       }
     }
     return [...out.values()];
+  }
+
+  /**
+   * One page of a series by its page's path (the `storeSeriesId` this
+   * store's hits carry), in the order the series page lists it.
+   *
+   * The store's series page answers its titles at once, so the page is a
+   * slice of it.
+   *
+   * @param params - The series and page the host asked for.
+   * @returns The page; `found` is false for a path that names no series
+   *   page or a page the store says is gone.
+   * @throws `rate_limited` when the store asks to slow down; `unavailable`
+   *   when it fails, so the series stays due.
+   */
+  async listSeries(params: ListSeriesParams): Promise<EntityListing> {
+    const missing: EntityListing = { found: false, profile: {}, hits: [] };
+    const path = seriesPath(params.storeSeriesId);
+    if (path === undefined) return missing;
+    const url = `${this.base}/${path}`;
+    const html = await this.pageOrGone(url);
+    if (html === undefined) return missing;
+    const name = seriesNameFromPage(html);
+    const products = parseCatalogGrid(html).filter(
+      (p) => trim(p.productId) !== "" && !isSeriesSet(p),
+    );
+    if (name === undefined && products.length === 0) return missing;
+    for (const p of products) {
+      if (name !== undefined) {
+        p.series = name;
+        p.seriesPath = path;
+      }
+    }
+    const window = entityPageWindow(products.length, params.page, params.limit);
+    const origin = `graphicaudio series (“${name ?? path}”)`;
+    const listing: EntityListing = {
+      found: true,
+      profile: name === undefined ? { url } : { name, url },
+      hits: products.slice(window.start, window.end).map((p) => gaCatalogHit(p, origin)),
+      total: products.length,
+    };
+    if (window.nextPage !== undefined) listing.nextPage = window.nextPage;
+    return listing;
   }
 
   /**

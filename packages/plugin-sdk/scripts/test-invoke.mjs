@@ -250,6 +250,23 @@ class Storefront extends StorefrontEntrypoint {
       validUntilUnixMs: 1_700_000_000_000,
     };
   }
+  async listSeries(params) {
+    calls.storefront.push(["listSeries", params.storeSeriesId, params.page]);
+    return {
+      found: true,
+      profile: { name: params.name, imageUrl: "https://img.example/s.jpg" },
+      hits: [
+        {
+          productId: "B1",
+          title: "Book One",
+          credits: [{ name: "Ann", role: "author", storeContributorId: "A1" }],
+          seriesEntries: [{ name: "Saga", position: "1", storeSeriesId: params.storeSeriesId }],
+        },
+      ],
+      nextPage: 2,
+      total: 7,
+    };
+  }
   async qualityOffers(params) {
     calls.storefront.push(["qualityOffers", params.accountId, params.titleIds]);
     return {
@@ -1062,6 +1079,30 @@ function decodeReply(reply, resultsCodec, caps) {
     W.ContentSourceRevokeAccountResultsCodec,
   );
   assert.equal(refused.kind, "err");
+}
+
+{
+  const page = decodeReply(
+    await invoke("ContentSource", "listSeries", W.ContentSourceListSeriesParamsCodec, {
+      params: { storeSeriesId: "S1", name: "Saga", region: "us", page: 1, limit: 20 },
+    }),
+    W.ContentSourceListSeriesResultsCodec,
+  );
+  assert.equal(page.kind, "ok");
+  assert.deepEqual(calls.storefront.at(-1), ["listSeries", "S1", 1]);
+  assert.equal(page.value.found, true);
+  assert.equal(page.value.profile.name, "Saga");
+  assert.equal(page.value.nextPage, 2);
+  assert.equal(page.value.hits[0].credits[0].storeContributorId, "A1");
+  assert.equal(page.value.hits[0].seriesEntries[0].storeSeriesId, "S1");
+  const unsupported = decodeReply(
+    await invoke("ContentSource", "listContributor", W.ContentSourceListContributorParamsCodec, {
+      params: { storeContributorId: "A1", region: "us", page: 1, limit: 20 },
+    }),
+    W.ContentSourceListContributorResultsCodec,
+  );
+  assert.equal(unsupported.kind, "err");
+  assert.equal(unsupported.value.code, "unsupported");
 }
 
 {

@@ -3,7 +3,7 @@
  * Discover, purchase lookups with prices, and deals. None of these need the
  * account's token.
  */
-import { normalizeLanguage, } from "@bookclerk/plugin-sdk/workerd";
+import { entityPageWindow, normalizeLanguage, } from "@bookclerk/plugin-sdk/workerd";
 import { RateLimited, asciiEqualIgnoreCase, readCatalogAudiobook, } from "./client.js";
 import { pointer, shapeError, trim } from "./parse.js";
 import { WEB_ORIGIN, applyPricing, catalogHit, languageMatches, listingHint, primaryAuthor, purchaseTitleMatches, } from "./records.js";
@@ -107,6 +107,33 @@ export async function catalogDetail(client, productId) {
         return null;
     const answer = await client.audiobookDetail(id);
     return answer === undefined ? null : audiobookDetailRecord(answer);
+}
+/**
+ * One page of a series' titles by its slug (the `storeSeriesId` this store's
+ * hits carry), in the order Chirp's series page lists them.
+ *
+ * Chirp answers the whole series page at once, so the page is a slice of it.
+ *
+ * @param client - The API client.
+ * @param params - The series and page the host asked for.
+ * @returns The page; `found` is false for a slug Chirp does not know.
+ */
+export async function listSeries(client, params) {
+    const catalog = await client.seriesCatalog(params.storeSeriesId);
+    if (catalog === undefined)
+        return { found: false, profile: {}, hits: [] };
+    const books = catalog.audiobooks;
+    const window = entityPageWindow(books.length, params.page, params.limit);
+    const origin = `chirp series (“${catalog.series.name}”)`;
+    const listing = {
+        found: true,
+        profile: { name: catalog.series.name },
+        hits: books.slice(window.start, window.end).map((book) => catalogHit(book, origin)),
+        total: books.length,
+    };
+    if (window.nextPage !== undefined)
+        listing.nextPage = window.nextPage;
+    return listing;
 }
 /**
  * Titles to suggest beside a seed title: Chirp's related titles and series

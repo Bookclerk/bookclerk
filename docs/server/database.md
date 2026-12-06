@@ -973,7 +973,8 @@ Base statements use `CREATE TABLE/INDEX IF NOT EXISTS`. The tables are
 `accounts`, `ignored_titles`, `saved_filters`,
 `users`, `portal_identities`, `claim_tickets`, `portal_sessions`,
 `operator_sessions`, `account_links`, `patron_controls`, `admin_controls`, `patron_scopes`,
-`patron_scope_keys`, `account_shares`, `account_credential_revisions`, `listening_progress`, `title_requests`, `title_request_sources`,
+`patron_scope_keys`, `account_shares`, `account_credential_revisions`, `listening_progress`, `title_requests`, `title_request_sources`, `catalog_intake`,
+`store_entities`, `catalog_fill_calls`,
 `embeddings`, `discover_candidates`, `discover_store_calls`,
 `discover_store_call_hits`, `discover_feeds`, `discover_feed_parts`, `discover_tastes`, `discover_taste_generations`, `discover_taste_parts`, `discover_input_revisions`,
 `discover_taste_axis_choices`, `discover_taste_exclusions`, `discover_taste_settings`, `discover_fetches`,
@@ -985,6 +986,20 @@ Base statements use `CREATE TABLE/INDEX IF NOT EXISTS`. The tables are
 `event_subscriber_nodes`, `event_outbox_stats`, `bookclerk_slots`,
 `plugin_databases` and `bookclerk_schema_migrations`, plus the library
 model tables below.
+
+`catalog_intake` holds store work a route accepted and the `intake_drain`
+job has not done yet: today, the store lookups of a new wish (see
+[Batched intake](../internals/discovery.md#batched-intake)). Its rows are
+transient, so a database migration does not copy them; a wish whose
+lookups are lost keeps its card's own rows.
+
+`store_entities` holds what a store says about one of its series or people
+(name, blurb or biography, image, page, book count), keyed like the
+`series_identifiers` and `contributor_identifiers` row that names the
+entity, and when the `catalog_fill` job wanted and last listed it;
+`catalog_fill_calls` counts that job's listing calls per store and day (see
+[Catalog fill](../internals/discovery.md#catalog-fill)). Both are derived,
+so a database migration does not copy them.
 
 A configuration document (`configuration_documents`) wider than one piece
 the database plugin carries (the smallest of its cell, statement and
@@ -1064,7 +1079,11 @@ library holds as works, expressions and editions:
   Discover's candidates and its storefront call cache refer to listings
   instead of keeping their own copies
   ([Shared listing pool](../internals/discovery.md#shared-listing-pool));
-- `contributors` and `credits`, `series` and `series_entries`;
+- `contributors` and `credits`, `series` and `series_entries`, with
+  `contributor_identifiers` and `series_identifiers` (the store ids that
+  join records into one person or series) and `entity_merges` (rows a
+  store id merged into another). A name alone never joins two records:
+  see [Series and contributor identity](../adr/entity-identity.md);
 - `resolution_overrides` (an Administrator's pins and splits; a pin is
   made with `PUT /api/library/listings/{id}/pin`, which moves the listing
   to the edition in the same batch, and a split with
@@ -1285,9 +1304,13 @@ show has been scanned. A work first stored from a listing that named no
 author gains its matching key once a listing names one, so other stores'
 listings of the same book can find it. The matching key ignores a trailing
 edition marker in the title (`First Family - Abridged` keys as
-`First Family`), and series are matched with `&` read as `and` after a
-trailing edition marker and the word "Series" are removed from the name, so
-`King and Maxwell` and `King & Maxwell Series` are one series. Likewise, an expression first
+`First Family`). A title's series and contributors are the rows its
+store ids name, else the rows of the same name already on its work, else
+new rows; a name alone never reaches another work's row (see
+[Series and contributor identity](../adr/entity-identity.md)). Series
+names are compared with `&` read as `and` after a trailing edition marker
+and the word "Series" are removed, so on one work `King and Maxwell` and
+`King & Maxwell Series` are one series. Likewise, an expression first
 stored without a language, an abridgement or a narrator gains them from a
 later scan that names them, so another store's listing with the same ISBN
 can join its edition; values already known are never overwritten.

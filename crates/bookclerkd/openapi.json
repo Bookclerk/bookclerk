@@ -37808,8 +37808,8 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "description": "The new request.",
+          "202": {
+            "description": "The wish is saved with the card's own text and identifiers; its store lookups and prices follow from a batched job, announced on the live socket.",
             "content": {
               "application/json": {
                 "schema": {
@@ -66122,6 +66122,8 @@
           "discover_candidates",
           "discover_feed",
           "discover_request_queue",
+          "intake_drain",
+          "catalog_fill",
           "discover_embed",
           "cache_sweep",
           "search_index_rebuild",

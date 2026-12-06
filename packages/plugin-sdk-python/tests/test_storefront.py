@@ -8,9 +8,11 @@ import unittest
 from pathlib import Path
 
 from bookclerk_plugin_sdk.storefront import (
+    MAX_ENTITY_PAGE,
     abridgement_from_flag,
     credits_from_display,
     decode_html_entities,
+    entity_page_window,
     identifier,
     language_rank,
     normalize_identifier,
@@ -75,6 +77,16 @@ class ShapeTests(unittest.TestCase):
         self.assertEqual(identifier("isbn", "978", " "), {"scheme": "isbn", "value": "978"})
         self.assertIsNone(identifier("isbn", "  "))
         self.assertEqual(series_entries(" Saga ", " 3 "), [{"name": "Saga", "position": "3"}])
+        self.assertEqual(
+            series_entries("Saga", None, " saga "), [{"name": "Saga", "storeSeriesId": "saga"}]
+        )
+
+    def test_entity_page_window(self) -> None:
+        self.assertEqual(entity_page_window(45, 1, 20), (0, 20, 2))
+        self.assertEqual(entity_page_window(45, 3, 20), (40, 45, None))
+        self.assertEqual(entity_page_window(45, 0, 0), (0, 20, 2))
+        self.assertEqual(entity_page_window(45, 9, 20), (45, 45, None))
+        self.assertEqual(entity_page_window(500, 1, 10_000)[1], MAX_ENTITY_PAGE)
         self.assertEqual(series_entries("Saga", " "), [{"name": "Saga"}])
         self.assertEqual(series_entries(None, "1"), [])
         self.assertEqual(language_rank("english", "en"), 0)

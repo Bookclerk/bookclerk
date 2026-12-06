@@ -7479,6 +7479,7 @@ pub(crate) mod account_mail;
 pub(crate) mod acquire_state_sql;
 pub(crate) mod acquire_title;
 pub(crate) mod acquired_keys;
+pub(crate) mod catalog_intake;
 pub(crate) mod catalog_listings;
 pub(crate) mod chapters;
 pub(crate) mod chapters_request;
@@ -7509,6 +7510,7 @@ pub(crate) mod request_queue;
 pub(crate) mod retention;
 pub(crate) mod scan_state;
 pub(crate) mod storage_scan;
+pub(crate) mod store_entities;
 pub(crate) mod taste_choices;
 pub(crate) mod taste_inputs;
 mod taste_request;
@@ -7571,6 +7573,8 @@ pub use acquired_keys::{AcquiredTitleKey, AcquiredTitleKeyPage, ACQUIRED_KEYS_MA
 
 #[cfg(test)]
 mod account_mail_tests;
+#[cfg(test)]
+mod entity_identity_tests;
 #[cfg(test)]
 mod notifications_tests;
 #[cfg(test)]

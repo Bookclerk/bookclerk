@@ -48,6 +48,40 @@ pub const MAX_CREDITS: usize = 128;
 /// series and series entries are written in one credit batch, so they are
 /// never left part-written.
 pub const MAX_SERIES: usize = 12;
+/// Most store ids one listing may carry for its credits and series.
+pub const MAX_STORE_IDS: usize = MAX_CREDITS + MAX_SERIES;
+/// Longest store id for a series or contributor kept, in bytes; a longer
+/// one is dropped (the entity then joins by a shared work only).
+pub const MAX_STORE_ID_BYTES: usize = 128;
+
+/// Which kind of entity a store's own id names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StoreEntityKind {
+    /// A series (an Audible series ASIN).
+    Series,
+    /// A contributor (an Audible author ASIN).
+    Contributor,
+}
+
+/// A store's own id for one of a draft's series or credited contributors,
+/// matched to it by cleaned name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DraftStoreId {
+    /// Which kind of entity it names; `None` is refused as missing.
+    pub kind: Option<StoreEntityKind>,
+    /// The series or contributor name the id belongs to, as on the draft.
+    pub name: String,
+    /// The id as the store reports it.
+    pub value: String,
+}
+
+/// `raw` trimmed as a store id, or `None` when it is blank, longer than
+/// [`MAX_STORE_ID_BYTES`] or holds control characters.
+fn clean_store_id(raw: &str) -> Option<String> {
+    let value = raw.trim();
+    (!value.is_empty() && value.len() <= MAX_STORE_ID_BYTES && !value.chars().any(char::is_control))
+        .then(|| value.to_string())
+}
 
 /// What a store sells, keyed the way `store_listings` is.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -109,6 +143,8 @@ pub struct Credit {
     pub role: CreditRole,
     /// The level the credit attaches to.
     pub level: Level,
+    /// The store's own id for the contributor, when it reported one.
+    pub store_id: Option<String>,
 }
 
 impl Credit {
@@ -126,6 +162,8 @@ pub struct SeriesEntry {
     pub name: String,
     /// Position label (`1`, `2.5`, `1-3`) when known.
     pub position: Option<String>,
+    /// The store's own id for the series, when it reported one.
+    pub store_id: Option<String>,
 }
 
 impl SeriesEntry {
@@ -197,6 +235,9 @@ pub struct ListingDraft {
     pub credits: Vec<(String, CreditRole, Option<Level>)>,
     /// Series entries: name and position label.
     pub series: Vec<(String, Option<String>)>,
+    /// The store's own ids for the series and credited contributors above,
+    /// each matched to its entry by cleaned name.
+    pub store_ids: Vec<DraftStoreId>,
     /// Parent show's product id, for a podcast episode (a podcast that names
     /// its show).
     pub parent_product_id: Option<String>,
@@ -328,6 +369,30 @@ impl Listing {
         if draft.series.len() > MAX_SERIES {
             return Err(ListingError::TooMany("series"));
         }
+        if draft.store_ids.len() > MAX_STORE_IDS {
+            return Err(ListingError::TooMany("store_ids"));
+        }
+        if draft.store_ids.iter().any(|id| id.kind.is_none()) {
+            return Err(ListingError::MissingKind("store_ids"));
+        }
+        // The first usable id for each cleaned name wins.
+        let store_id = |kind: StoreEntityKind, key: &str| -> Option<String> {
+            draft.store_ids.iter().find_map(|id| {
+                if id.kind != Some(kind) || id.name.len() > MAX_TEXT_BYTES {
+                    return None;
+                }
+                let name = id.name.split_whitespace().collect::<Vec<_>>().join(" ");
+                let id_key = match kind {
+                    StoreEntityKind::Contributor => clean_author(&name),
+                    StoreEntityKind::Series => {
+                        crate::labels::series_key(&crate::labels::clean_series_name(&name))
+                    }
+                };
+                (!id_key.is_empty() && id_key == key)
+                    .then(|| clean_store_id(&id.value))
+                    .flatten()
+            })
+        };
         if draft.duration_minutes.is_some_and(|m| m < 0) {
             return Err(ListingError::NegativeDuration);
         }
@@ -355,14 +420,16 @@ impl Listing {
             if name.is_empty() {
                 continue;
             }
-            let credit = Credit {
+            let mut credit = Credit {
                 name,
                 role: *role,
                 level: level.unwrap_or_else(|| role.default_level()),
+                store_id: None,
             };
             if credit.name_key().is_empty() {
                 continue;
             }
+            credit.store_id = store_id(StoreEntityKind::Contributor, &credit.name_key());
             if seen_credits.insert((credit.name_key(), credit.role, credit.level)) {
                 credits.push(credit);
             }
@@ -371,13 +438,15 @@ impl Listing {
         let mut seen_series = BTreeSet::new();
         let mut series = Vec::new();
         for (name, position) in &draft.series {
-            let entry = SeriesEntry {
+            let mut entry = SeriesEntry {
                 name: crate::labels::clean_series_name(&clean_text(name, "series")?),
                 position: clean_optional(position.as_deref(), "series")?,
+                store_id: None,
             };
             if entry.name_key().is_empty() {
                 continue;
             }
+            entry.store_id = store_id(StoreEntityKind::Series, &entry.name_key());
             if seen_series.insert(entry.name_key()) {
                 series.push(entry);
             }
@@ -580,6 +649,64 @@ mod tests {
     }
 
     #[test]
+    fn store_ids_attach_to_their_entries_by_cleaned_name() {
+        let id = |kind, name: &str, value: &str| DraftStoreId {
+            kind: Some(kind),
+            name: name.into(),
+            value: value.into(),
+        };
+        let mut d = draft();
+        d.store_ids = vec![
+            // Matched by cleaned name; the first usable id wins.
+            id(StoreEntityKind::Contributor, "frank   HERBERT", " AU1 "),
+            id(StoreEntityKind::Contributor, "Frank Herbert", "AU2"),
+            // A blank, an overlong or a control-character id is dropped.
+            id(StoreEntityKind::Contributor, "Scott Brick", "  "),
+            id(
+                StoreEntityKind::Contributor,
+                "Scott Brick",
+                &"x".repeat(MAX_STORE_ID_BYTES + 1),
+            ),
+            id(StoreEntityKind::Contributor, "Scott Brick", "a\u{7}b"),
+            // A series id names the series, never a person of the same name.
+            id(StoreEntityKind::Series, "Dune", "SER1"),
+            id(StoreEntityKind::Contributor, "Dune", "AU3"),
+            // An id for a name the listing does not credit is ignored.
+            id(StoreEntityKind::Contributor, "Brian Herbert", "AU4"),
+        ];
+        let l = Listing::from_draft(&d).unwrap();
+        assert_eq!(l.credits[0].store_id.as_deref(), Some("AU1"));
+        assert_eq!(l.credits[1].store_id, None);
+        assert_eq!(l.series[0].store_id.as_deref(), Some("SER1"));
+    }
+
+    #[test]
+    fn store_ids_need_a_kind_and_stay_within_their_limit() {
+        let mut d = draft();
+        d.store_ids = vec![DraftStoreId {
+            kind: None,
+            name: "Dune".into(),
+            value: "SER1".into(),
+        }];
+        assert_eq!(
+            Listing::from_draft(&d),
+            Err(ListingError::MissingKind("store_ids"))
+        );
+        d.store_ids = vec![
+            DraftStoreId {
+                kind: Some(StoreEntityKind::Series),
+                name: "Dune".into(),
+                value: "SER1".into(),
+            };
+            MAX_STORE_IDS + 1
+        ];
+        assert_eq!(
+            Listing::from_draft(&d),
+            Err(ListingError::TooMany("store_ids"))
+        );
+    }
+
+    #[test]
     fn drafts_normalise_and_deduplicate() {
         let l = Listing::from_draft(&draft()).unwrap();
         assert_eq!(l.key.product_id, "B001");
@@ -709,6 +836,7 @@ mod tests {
             SeriesEntry {
                 name: "S".into(),
                 position: Some(p.into()),
+                store_id: None,
             }
             .sort_position()
         };

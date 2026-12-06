@@ -1,0 +1,757 @@
+//! Catalog fill: list the series and people of the books the library holds
+//! or wishes for, through each storefront that lists them, so their pages
+//! show every book the stores sell and the stores' own text.
+//!
+//! A held or wished book makes a `store_entities` row for each store id of
+//! its series and people ([`want_works`]): when a holding is added or a
+//! wish opens (through Discover's event consumer, [`on_event`]), and in a
+//! weekly pass over the whole library ([`spawn_fill_loop`]). Each storefront
+//! instance has one `catalog_fill` job at a time, its slow lane
+//! ([`enqueue_catalog_fill`]): the job lists the store's due ids one after
+//! another, pools every book, records what the store said, and keeps the
+//! store within `discovery.catalog_fill_daily_calls` listing calls a day.
+//! See `docs/internals/discovery.md`, *Catalog fill*.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bookclerk_library::{
+    DomainEventRecord, EnqueueJobSpec, JobKind, JobPayload, JobTrigger, LibraryStore,
+    RequestStatus, WISHLIST_CHANGED,
+};
+use bookclerk_source::{ContentSource, EntityKind};
+use chrono::Utc;
+use serde::Deserialize;
+use tracing::{debug, info, warn, Instrument as _};
+
+use crate::api::AppState;
+use crate::job_handler::JobExecCtx;
+use crate::jobs::{admit, job_cancelled, queue_limits, AdmitJob};
+
+/// How long a listing stays current; an older one is listed again.
+pub(crate) const FILL_STALE: chrono::Duration = chrono::Duration::days(30);
+
+/// Store ids one job reads at a time.
+const TARGETS_PER_READ: u64 = 20;
+
+/// Most store ids one job lists; the next trigger continues.
+const TARGETS_PER_RUN: usize = 200;
+
+/// Pause between two listings of one store, so a fill never bursts.
+const FILL_PAUSE: Duration = Duration::from_secs(1);
+
+/// How long a fill queued by an event waits, so the holdings of one scan
+/// fold into one job per store.
+const EVENT_DEBOUNCE: Duration = Duration::from_secs(60);
+
+/// How often the fill loop looks for due ids and runs the weekly pass.
+const FILL_CHECK: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// How often every held and wished book is looked at again.
+const FULL_PASS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Holdings read at a time by the weekly pass.
+const PASS_PAGE: u64 = 500;
+
+/// Most open wishes the weekly pass reads.
+const PASS_WISHES: u64 = 10_000;
+
+/// The local storefronts that list series or people, with the kinds each
+/// lists.
+async fn listing_sources(state: &AppState) -> Vec<(Arc<dyn ContentSource>, Vec<EntityKind>)> {
+    state
+        .sources
+        .read()
+        .await
+        .all()
+        .into_iter()
+        .filter_map(|source| {
+            let kinds: Vec<EntityKind> = [EntityKind::Series, EntityKind::Contributor]
+                .into_iter()
+                .filter(|kind| source.answers_entity_listing(*kind))
+                .collect();
+            (!kinds.is_empty() && source.plugin_instance_id().is_some()).then_some((source, kinds))
+        })
+        .collect()
+}
+
+/// Admits the catalog fill of one storefront instance, claimable after
+/// `delay`; a fill already queued or running for it takes the new ids.
+///
+/// # Errors
+///
+/// Returns the admission error.
+pub(crate) async fn enqueue_catalog_fill(
+    state: &AppState,
+    plugin_key: &str,
+    instance_id: &str,
+    trigger: JobTrigger,
+    delay: Duration,
+) -> anyhow::Result<AdmitJob> {
+    let (max_pending, max_attempts) = queue_limits(state).await;
+    let run_after = (!delay.is_zero())
+        .then(|| chrono::Duration::from_std(delay).ok())
+        .flatten()
+        .map(|d| Utc::now() + d);
+    admit(
+        state,
+        EnqueueJobSpec {
+            kind: JobKind::CatalogFill,
+            payload: JobPayload {
+                trigger,
+                plugin_instance_id: Some(instance_id.to_string()),
+                plugin_id: Some(plugin_key.to_string()),
+                ..JobPayload::default()
+            },
+            priority: 0,
+            max_attempts,
+            max_pending,
+            run_after,
+        },
+    )
+    .await
+}
+
+/// Makes the store-id rows of `works` and queues a fill for each local
+/// storefront whose ids they carry.
+///
+/// # Errors
+///
+/// Returns the library or admission error.
+pub(crate) async fn want_works(
+    state: &AppState,
+    library: &LibraryStore,
+    works: &[String],
+    trigger: JobTrigger,
+    delay: Duration,
+) -> anyhow::Result<usize> {
+    if state.config.read().await.discovery.catalog_fill_daily_calls == 0 {
+        return Ok(0);
+    }
+    let schemes = library
+        .want_store_entities_for_works(works, Utc::now())
+        .await?;
+    queue_fills(state, &schemes, trigger, delay).await
+}
+
+/// Queues a fill for each local listing storefront whose plugin key is in
+/// `schemes`.
+///
+/// # Returns
+///
+/// How many fills were admitted (or folded into one already queued).
+///
+/// # Errors
+///
+/// Returns the admission error.
+async fn queue_fills(
+    state: &AppState,
+    schemes: &BTreeSet<String>,
+    trigger: JobTrigger,
+    delay: Duration,
+) -> anyhow::Result<usize> {
+    let mut queued = 0;
+    for (source, _) in listing_sources(state).await {
+        if !schemes.contains(source.plugin_key()) {
+            continue;
+        }
+        if let Some(instance) = source.plugin_instance_id() {
+            enqueue_catalog_fill(state, source.plugin_key(), instance, trigger, delay).await?;
+            queued += 1;
+        }
+    }
+    Ok(queued)
+}
+
+/// The part of a `holding_added` payload the fill reads.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HoldingPayload {
+    /// The listing now held.
+    listing_id: String,
+}
+
+/// The part of a `wishlist_changed` payload the fill reads.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WishPayload {
+    /// The wish's uuid.
+    request_id: String,
+    /// `open`, `cancelled` or `deleted`.
+    #[serde(default)]
+    status: String,
+}
+
+/// Wants the series and people of the book an event names: a holding
+/// added, or a wish opened. Best effort: a failure is logged and the
+/// weekly pass covers the book.
+///
+/// # Arguments
+///
+/// * `state` - Daemon state.
+/// * `library` - Open library store.
+/// * `event` - A taste event Discover's consumer received.
+pub(crate) async fn on_event(state: &AppState, library: &LibraryStore, event: &DomainEventRecord) {
+    let works = match event_works(library, event).await {
+        Ok(works) => works,
+        Err(err) => {
+            debug!(event_id = %event.id, error = %err, "catalog fill skipped an event");
+            return;
+        }
+    };
+    if works.is_empty() {
+        return;
+    }
+    if let Err(err) = want_works(
+        state,
+        library,
+        &works,
+        JobTrigger::Scheduler,
+        EVENT_DEBOUNCE,
+    )
+    .await
+    {
+        warn!(event_id = %event.id, error = %err, "catalog fill not queued for an event");
+    }
+}
+
+/// The works an event's book belongs to: none for an event that names no
+/// held or newly wished book.
+///
+/// # Errors
+///
+/// Returns a decode or library error.
+async fn event_works(
+    library: &LibraryStore,
+    event: &DomainEventRecord,
+) -> anyhow::Result<Vec<String>> {
+    match event.event_type.as_str() {
+        "holding_added" => {
+            let p: HoldingPayload = serde_json::from_str(&event.payload)?;
+            Ok(library.works_of_listings(&[p.listing_id]).await?)
+        }
+        WISHLIST_CHANGED => {
+            let p: WishPayload = serde_json::from_str(&event.payload)?;
+            if p.status != RequestStatus::Open.as_str() {
+                return Ok(Vec::new());
+            }
+            Ok(library
+                .get_title_request_by_uuid(&p.request_id)
+                .await?
+                .map(|row| row.work_id)
+                .filter(|w| !w.is_empty())
+                .into_iter()
+                .collect())
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// Runs a `catalog_fill` job: lists the due store ids of the job's
+/// storefront instance, one at a time, until none is due, the store's
+/// daily calls are spent, the store asks to slow down or
+/// [`TARGETS_PER_RUN`] were listed.
+///
+/// # Errors
+///
+/// Returns a library error or a cancellation; a store's failure on one id
+/// is logged and the next id is tried.
+pub(crate) async fn run_catalog_fill(
+    state: &AppState,
+    payload: &JobPayload,
+    ctx: Option<&JobExecCtx>,
+) -> anyhow::Result<String> {
+    let Some(instance) = payload.plugin_instance_id.as_deref() else {
+        return Ok(String::from("no storefront instance named"));
+    };
+    let Some((source, kinds)) = listing_sources(state)
+        .await
+        .into_iter()
+        .find(|(source, _)| source.plugin_instance_id() == Some(instance))
+    else {
+        // Routing sends the job where the instance runs; an instance no
+        // longer served here, or no longer listing, has nothing to fill.
+        return Ok(format!("instance={instance} lists nothing on this node"));
+    };
+    let cap = u64::from(state.config.read().await.discovery.catalog_fill_daily_calls);
+    if cap == 0 {
+        return Ok(format!("instance={instance} catalog fill off"));
+    }
+    let library = state.library_snapshot().await;
+    let scheme = source.plugin_key().to_string();
+    let mut listed = 0usize;
+    let mut books = 0usize;
+    let mut tried: BTreeSet<(String, String, String, String)> = BTreeSet::new();
+    'run: while listed < TARGETS_PER_RUN {
+        let day = Utc::now().format("%Y-%m-%d").to_string();
+        let used = library.catalog_fill_calls_on(&scheme, &day).await?;
+        let mut remaining = cap.saturating_sub(used);
+        if remaining == 0 {
+            break;
+        }
+        let due = library
+            .due_store_entities(&scheme, &kinds, Utc::now() - FILL_STALE, TARGETS_PER_READ)
+            .await?;
+        // An id that failed earlier in this run stays due; it is not tried
+        // twice in one run.
+        let due: Vec<_> = due
+            .into_iter()
+            .filter(|t| {
+                !tried.contains(&(
+                    t.key.kind.as_str().to_string(),
+                    t.key.scheme.clone(),
+                    t.key.marketplace.clone(),
+                    t.key.value.clone(),
+                ))
+            })
+            .collect();
+        if due.is_empty() {
+            break;
+        }
+        for target in due {
+            if job_cancelled(ctx, &library).await {
+                anyhow::bail!("catalog fill cancelled after {listed} listing(s)");
+            }
+            // A target starts only with calls enough to list it whole
+            // (or the whole cap, when that is less).
+            if remaining < cap.min(u64::from(bookclerk_discover::MAX_FILL_PAGES))
+                || remaining == 0
+                || listed >= TARGETS_PER_RUN
+            {
+                break 'run;
+            }
+            tried.insert((
+                target.key.kind.as_str().to_string(),
+                target.key.scheme.clone(),
+                target.key.marketplace.clone(),
+                target.key.value.clone(),
+            ));
+            let report =
+                bookclerk_discover::fill_target(source.as_ref(), &library, &target, remaining)
+                    .await;
+            remaining = remaining.saturating_sub(report.calls);
+            library
+                .add_catalog_fill_calls(&scheme, &day, report.calls)
+                .await?;
+            match report.end {
+                bookclerk_discover::FillEnd::Listed(profile) => {
+                    library
+                        .record_store_entity_fill(&target.key, &profile, Utc::now())
+                        .await?;
+                    listed += 1;
+                    books += report.books;
+                }
+                bookclerk_discover::FillEnd::RateLimited => {
+                    info!(%scheme, "catalog fill paused: the store asked to slow down");
+                    break 'run;
+                }
+                bookclerk_discover::FillEnd::Interrupted(profile) => {
+                    // A cap below a whole listing can never list it whole:
+                    // what it reached is the listing. Otherwise the id stays
+                    // due and today's calls are spent.
+                    if cap < u64::from(bookclerk_discover::MAX_FILL_PAGES) {
+                        library
+                            .record_store_entity_fill(&target.key, &profile, Utc::now())
+                            .await?;
+                        listed += 1;
+                        books += report.books;
+                    }
+                    break 'run;
+                }
+                bookclerk_discover::FillEnd::OutOfCalls => break 'run,
+                bookclerk_discover::FillEnd::Unsupported => {}
+                bookclerk_discover::FillEnd::Failed(err) => {
+                    warn!(%scheme, id = %target.key.value, error = %err, "catalog fill of one store id failed");
+                    // To the back of the queue, so ids that keep failing do
+                    // not hold the front of every later read.
+                    library.defer_store_entity(&target.key, Utc::now()).await?;
+                }
+            }
+            tokio::time::sleep(FILL_PAUSE).await;
+        }
+    }
+    Ok(format!(
+        "instance={instance} listed {listed} series or people, pooled {books} book(s)"
+    ))
+}
+
+/// Every [`FILL_CHECK`], queues a fill for each local listing storefront
+/// with due ids, and every [`FULL_PASS`] first wants the series and people
+/// of every held and wished book.
+pub(crate) fn spawn_fill_loop(state: Arc<AppState>) {
+    bookclerk_config::task::spawn_service("scheduler.catalog_fill", async move {
+        let mut last_pass: Option<tokio::time::Instant> = None;
+        // A restart looks back over one check's worth of new holdings.
+        let mut recent_since = Utc::now() - chrono::Duration::hours(6);
+        loop {
+            tokio::time::sleep(crate::job_worker::jittered_delay(FILL_CHECK)).await;
+            fill_check(&state, &mut last_pass, &mut recent_since)
+                .instrument(bookclerk_config::task::pass_span("scheduler.catalog_fill"))
+                .await;
+        }
+    });
+}
+
+/// One check of [`spawn_fill_loop`]: the weekly pass when due, else a pass
+/// over the holdings added since the last check, then a fill for each local
+/// store with due ids.
+///
+/// The pass over new holdings catches a book whose store ids were written
+/// after its `holding_added` event was handled (a scan writes credits and
+/// store ids in batches after the holding).
+async fn fill_check(
+    state: &AppState,
+    last_pass: &mut Option<tokio::time::Instant>,
+    recent_since: &mut chrono::DateTime<Utc>,
+) {
+    if state.config.read().await.discovery.catalog_fill_daily_calls == 0 {
+        return;
+    }
+    let library = state.library_snapshot().await;
+    let started = Utc::now();
+    if last_pass.is_none_or(|at| at.elapsed() >= FULL_PASS) {
+        match full_pass(&library).await {
+            Ok(works) => {
+                info!(works, "catalog fill pass wanted held and wished books");
+                *last_pass = Some(tokio::time::Instant::now());
+                *recent_since = started;
+            }
+            Err(err) => warn!(error = %err, "catalog fill pass failed"),
+        }
+    } else {
+        match recent_pass(&library, *recent_since).await {
+            Ok(works) => {
+                debug!(works, "catalog fill wanted newly held books");
+                *recent_since = started;
+            }
+            Err(err) => warn!(error = %err, "catalog fill pass over new holdings failed"),
+        }
+    }
+    if let Err(err) = queue_due(state, &library).await {
+        warn!(error = %err, "catalog fill check failed");
+    }
+}
+
+/// Wants the series and people of every held and wished book.
+///
+/// # Returns
+///
+/// How many works were looked at.
+///
+/// # Errors
+///
+/// Returns the library error.
+async fn full_pass(library: &LibraryStore) -> anyhow::Result<usize> {
+    let mut total = 0usize;
+    let mut after: Option<String> = None;
+    loop {
+        let (works, next) = library.held_works_page(after.as_deref(), PASS_PAGE).await?;
+        total += works.len();
+        library
+            .want_store_entities_for_works(&works, Utc::now())
+            .await?;
+        match next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    let wished = library.wished_works(PASS_WISHES).await?;
+    total += wished.len();
+    for chunk in wished.chunks(usize::try_from(PASS_PAGE).unwrap_or(500)) {
+        library
+            .want_store_entities_for_works(chunk, Utc::now())
+            .await?;
+    }
+    Ok(total)
+}
+
+/// Wants the series and people of the books held since `since`.
+///
+/// # Returns
+///
+/// How many works were looked at.
+///
+/// # Errors
+///
+/// Returns the library error.
+async fn recent_pass(
+    library: &LibraryStore,
+    since: chrono::DateTime<Utc>,
+) -> anyhow::Result<usize> {
+    let mut total = 0usize;
+    let mut after: Option<(String, String)> = None;
+    loop {
+        let (works, next) = library
+            .works_held_since(since, after.as_ref(), PASS_PAGE)
+            .await?;
+        total += works.len();
+        library
+            .want_store_entities_for_works(&works, Utc::now())
+            .await?;
+        match next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    Ok(total)
+}
+
+/// Queues a fill for each local listing storefront that has due ids.
+///
+/// # Errors
+///
+/// Returns the library or admission error.
+async fn queue_due(state: &AppState, library: &LibraryStore) -> anyhow::Result<()> {
+    for (source, kinds) in listing_sources(state).await {
+        let due = library
+            .due_store_entities(source.plugin_key(), &kinds, Utc::now() - FILL_STALE, 1)
+            .await?;
+        if due.is_empty() {
+            continue;
+        }
+        if let Some(instance) = source.plugin_instance_id() {
+            enqueue_catalog_fill(
+                state,
+                source.plugin_key(),
+                instance,
+                JobTrigger::Scheduler,
+                Duration::ZERO,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use bookclerk_library::{DomainEventRecord, JobKind, JobPayload, JobTrigger};
+    use bookclerk_resolve as resolve;
+    use bookclerk_source::{CatalogHit, EntityKind, EntityPage, EntityQuery};
+
+    use super::{event_works, run_catalog_fill, want_works};
+
+    /// A storefront that lists one series of two books.
+    struct SeriesStore;
+
+    #[async_trait::async_trait]
+    impl bookclerk_source::ContentSource for SeriesStore {
+        fn id(&self) -> &str {
+            "audible"
+        }
+
+        fn plugin_instance_id(&self) -> Option<&str> {
+            Some("inst-audible")
+        }
+
+        fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
+            bookclerk_source::PortalAuthMode::Oauth
+        }
+
+        fn portal_brand(&self) -> bookclerk_source::SourceBrand {
+            bookclerk_source::SourceBrand {
+                id: "audible",
+                name: "Audible",
+                bg: "#000000",
+                fg: "#ffffff",
+                accent: "#111111",
+                icon_url: "https://example.invalid/icon",
+            }
+        }
+
+        async fn login(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::LoginOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceAccount> {
+            Err(bookclerk_source::SourceError::api("not in this test"))
+        }
+
+        async fn list_accounts(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+        ) -> bookclerk_source::Result<Vec<bookclerk_source::SourceAccount>> {
+            Ok(Vec::new())
+        }
+
+        async fn scan(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::ScanOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::ScanSummary> {
+            Err(bookclerk_source::SourceError::api("not in this test"))
+        }
+
+        async fn fetch_title(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _account_id: &str,
+            _title_id: &str,
+            _opts: &bookclerk_source::FetchOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
+            Err(bookclerk_source::SourceError::api("not in this test"))
+        }
+
+        fn answers_entity_listing(&self, kind: EntityKind) -> bool {
+            kind == EntityKind::Series
+        }
+
+        async fn list_entity(
+            &self,
+            _query: &EntityQuery,
+        ) -> bookclerk_source::Result<Option<EntityPage>> {
+            let book = |n: u32| CatalogHit {
+                product_id: format!("B00000000{n}"),
+                title: format!("Book {n}"),
+                work_kind: bookclerk_source::records::WorkKind::Book,
+                expression_kind: bookclerk_source::records::ExpressionKind::Narration,
+                media_kind: bookclerk_source::records::MediaKind::Audio,
+                ..CatalogHit::default()
+            };
+            Ok(Some(EntityPage {
+                found: true,
+                profile: bookclerk_plugin_abi::EntityProfile {
+                    name: Some("The Expanse".into()),
+                    ..Default::default()
+                },
+                hits: vec![book(1), book(2)],
+                next_page: None,
+                total: Some(2),
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_books_series_is_listed_once_by_its_stores_fill() {
+        let files = tempfile::tempdir().unwrap();
+        let (state, library) = crate::node_api::tests::test_state(&files).await;
+        state
+            .sources
+            .write()
+            .await
+            .register(std::sync::Arc::new(SeriesStore));
+        let draft = resolve::ListingDraft {
+            plugin_key: "audible".into(),
+            marketplace: Some("us".into()),
+            product_id: "B000000001".into(),
+            work_kind: Some(resolve::WorkKind::Book),
+            expression_kind: Some(resolve::ExpressionKind::Narration),
+            media_kind: Some(resolve::MediaKind::Audio),
+            title: "Book 1".into(),
+            series: vec![("The Expanse".into(), Some("1".into()))],
+            store_ids: vec![resolve::DraftStoreId {
+                kind: Some(resolve::StoreEntityKind::Series),
+                name: "The Expanse".into(),
+                value: "SERIES1".into(),
+            }],
+            ..resolve::ListingDraft::default()
+        };
+        let listing = resolve::Listing::from_draft(&draft).unwrap();
+        let recorded = library
+            .record_catalog_listings(&[bookclerk_library::CatalogListing {
+                draft,
+                detail: bookclerk_library::ListingDetail::default(),
+                offers: Vec::new(),
+            }])
+            .await
+            .unwrap();
+        let works = library
+            .works_of_listings(&[recorded.ids[0].clone().unwrap()])
+            .await
+            .unwrap();
+        assert_eq!(works.len(), 1, "{listing:?}");
+
+        let queued = want_works(
+            &state,
+            &library,
+            &works,
+            JobTrigger::Scheduler,
+            std::time::Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        assert_eq!(queued, 1);
+        let fills: Vec<_> = library
+            .list_jobs(100)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|job| job.kind == JobKind::CatalogFill)
+            .collect();
+        assert_eq!(fills.len(), 1);
+        let payload = JobPayload {
+            plugin_instance_id: Some("inst-audible".into()),
+            ..JobPayload::default()
+        };
+        let summary = run_catalog_fill(&state, &payload, None).await.unwrap();
+        assert!(summary.contains("listed 1 series"), "{summary}");
+        assert!(summary.contains("pooled 2 book(s)"), "{summary}");
+        let day = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        assert_eq!(
+            library
+                .catalog_fill_calls_on("audible", &day)
+                .await
+                .unwrap(),
+            1
+        );
+        // Listed now, so not again until it is stale.
+        let again = run_catalog_fill(&state, &payload, None).await.unwrap();
+        assert!(again.contains("listed 0 series"), "{again}");
+        // An instance this node does not serve lists nothing.
+        let elsewhere = JobPayload {
+            plugin_instance_id: Some("inst-other".into()),
+            ..JobPayload::default()
+        };
+        let none = run_catalog_fill(&state, &elsewhere, None).await.unwrap();
+        assert!(none.contains("lists nothing on this node"), "{none}");
+    }
+
+    #[tokio::test]
+    async fn only_a_new_holding_or_an_open_wish_names_works() {
+        let files = tempfile::tempdir().unwrap();
+        let (_state, library) = crate::node_api::tests::test_state(&files).await;
+        let event = |event_type: &str, payload: &str| -> DomainEventRecord {
+            serde_json::from_value(serde_json::json!({
+                "id": "e",
+                "event_type": event_type,
+                "schema_version": 1,
+                "occurred_at": chrono::Utc::now(),
+                "account_id": "",
+                "correlation_id": "",
+                "causation_id": "",
+                "dedup_key": "",
+                "payload": payload,
+                "ordering_key": "",
+                "dispatch_state": "pending",
+                "created_at": chrono::Utc::now(),
+            }))
+            .expect("record")
+        };
+        let cancelled = event(
+            "wishlist_changed",
+            r#"{"requestId":"r1","identityId":null,"status":"cancelled"}"#,
+        );
+        assert!(event_works(&library, &cancelled).await.unwrap().is_empty());
+        let unknown_wish = event(
+            "wishlist_changed",
+            r#"{"requestId":"r1","identityId":null,"status":"open"}"#,
+        );
+        assert!(event_works(&library, &unknown_wish)
+            .await
+            .unwrap()
+            .is_empty());
+        let unknown_listing = event("holding_added", r#"{"listingId":"nope","holder":"x"}"#);
+        assert!(event_works(&library, &unknown_listing)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(event_works(&library, &event("holding_added", "{}"))
+            .await
+            .is_err());
+        assert!(event_works(&library, &event("book_acquired", "{}"))
+            .await
+            .unwrap()
+            .is_empty());
+    }
+}

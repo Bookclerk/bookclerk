@@ -25,7 +25,13 @@ test("a product page reads as a full record", () => {
   const narrators = hit.credits.filter((c) => c.role === "narrator").map((c) => c.name);
   assert.deepEqual(narrators.slice(0, 2), ["Terence Aselford", "David Jourdan"]);
   assert.deepEqual(hit.identifiers, [{ scheme: "isbn", value: "9781648812989" }]);
-  assert.deepEqual(hit.seriesEntries, [{ name: "Mistborn", position: "1" }]);
+  assert.deepEqual(hit.seriesEntries, [
+    {
+      name: "Mistborn",
+      position: "1",
+      storeSeriesId: "our-productions/series/k-r/mistborn.html",
+    },
+  ]);
   assert.equal(hit.lengthMinutes, 360n);
   assert.equal(hit.publishedAt, "2013-12-01");
   assert.deepEqual(hit.genres, [{ path: [{ name: "Fantasy" }] }]);

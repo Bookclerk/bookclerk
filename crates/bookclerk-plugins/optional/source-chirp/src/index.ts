@@ -18,10 +18,12 @@ import {
   scanDeltaMigrationsFor,
   type CatalogDetailParams,
   type CatalogHit,
+  type EntityListing,
   type ExpandCandidatesParams,
   type FetchTitleParams,
   type HealthOk,
   type ListDealsParams,
+  type ListSeriesParams,
   type LoginParams,
   type LoginResult,
   type PluginDescribe,
@@ -43,6 +45,7 @@ import {
   catalogDetail,
   expandCandidates,
   listDeals,
+  listSeries,
   purchaseAnswers,
   searchCatalog,
 } from "./catalog.ts";
@@ -123,6 +126,15 @@ export class Storefront extends StorefrontEntrypoint<Env> {
   ): Promise<Array<PurchaseHint | PurchaseHintAnswer | null>> {
     return purchaseAnswers(this.#catalog(), params.queries);
   }
+  /**
+   * One page of a series by its slug.
+   *
+   * @param params - The series and page.
+   * @returns The page.
+   */
+  override listSeries(params: ListSeriesParams): Promise<EntityListing> {
+    return listSeries(this.#catalog(), params);
+  }
   /** @inheritDoc */
   override listDeals(params: ListDealsParams): Promise<CatalogHit[]> {
     return listDeals(this.#catalog(), params.limit ?? DEFAULT_LIST_DEALS_LIMIT);
@@ -158,6 +170,10 @@ export default class ChirpPlugin extends BookclerkEntrypoint<Env> {
         priceByAsin: false,
         detailByProductId: true,
         qualityOffers: false,
+        // Series pages answer by slug; author pages need a slug the
+        // display-name credits do not carry.
+        seriesListing: true,
+        contributorListing: false,
       },
     });
   }

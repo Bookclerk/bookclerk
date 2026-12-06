@@ -137,6 +137,8 @@ const INTERFACES: &[InterfaceEntry] = &[
             "qualityOffers",
             "refreshCredentials",
             "loginRequest",
+            "listSeries",
+            "listContributor",
         ],
     },
     InterfaceEntry {
@@ -1176,7 +1178,15 @@ mod tests {
             method_headers(content_source, 17),
             Some(("ContentSource", "loginRequest"))
         );
-        assert_eq!(method_headers(content_source, 18), None);
+        assert_eq!(
+            method_headers(content_source, 18),
+            Some(("ContentSource", "listSeries"))
+        );
+        assert_eq!(
+            method_headers(content_source, 19),
+            Some(("ContentSource", "listContributor"))
+        );
+        assert_eq!(method_headers(content_source, 20), None);
         let source = <plugin_capnp::source::Client as HasTypeId>::TYPE_ID;
         assert_eq!(
             method_headers(source, 0),
