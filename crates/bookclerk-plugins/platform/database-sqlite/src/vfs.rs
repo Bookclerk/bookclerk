@@ -1,0 +1,149 @@
+//! A SQLite VFS that truncates journal files instead of deleting them.
+//!
+//! The jailed sqlite guest holds file-level grants for the library file and
+//! its `-journal`, `-wal` and `-shm` sidecars, not for the directory around
+//! them, so it may write those files but never unlink them. SQLite deletes
+//! sidecars in a few places: the rollback journal when a connection switches
+//! to WAL or rolls back a hot journal in DELETE mode, and `-wal` when the
+//! last connection closes. Each of those goes through the VFS's `xDelete`
+//! and would fail with `SQLITE_IOERR_DELETE` inside the jail. (The `-shm`
+//! file is removed at close by the shared-memory code itself, which ignores
+//! a failed unlink, so inside the jail it simply stays.)
+//!
+//! This VFS is the platform default VFS with one method replaced: `xDelete`
+//! truncates the file to zero bytes and syncs it. SQLite treats a zero-length
+//! journal, WAL or shared-memory file the same as a missing one (its
+//! `xAccess` reports an empty file as absent, and a new first connection
+//! re-initializes an empty `-shm`), so nothing else changes. Every other
+//! method, and the default VFS's private `pAppData`, is copied unchanged.
+
+// Registering a VFS is a C API over raw pointers; this module is the only
+// place the crate crosses it.
+#![allow(unsafe_code)]
+
+use std::ffi::{c_char, c_int, CStr};
+use std::path::Path;
+use std::sync::OnceLock;
+
+use rusqlite::ffi;
+
+/// Name the VFS is registered under; pass it to `open_with_flags_and_vfs`.
+pub(crate) const NAME: &CStr = c"bookclerk-truncate";
+
+/// Registration outcome, computed once per process.
+static REGISTERED: OnceLock<Result<(), String>> = OnceLock::new();
+
+/// Registers the truncating VFS (once per process) and reports whether it is available.
+///
+/// # Errors
+///
+/// Returns a message when SQLite cannot initialize, has no default VFS, or
+/// refuses the registration. Callers must then refuse to open the library
+/// rather than fall back to a VFS that unlinks files.
+pub(crate) fn ensure_registered() -> Result<(), String> {
+    REGISTERED.get_or_init(register).clone()
+}
+
+/// Copies the default VFS, swaps in [`truncate_delete`] and registers the copy.
+///
+/// # Errors
+///
+/// See [`ensure_registered`].
+fn register() -> Result<(), String> {
+    // SAFETY: `sqlite3_initialize` is safe to call at any time and from any
+    // thread. `sqlite3_vfs_find(NULL)` returns the default VFS, which SQLite
+    // keeps for the life of the process; it is only read here. The copy is
+    // leaked so the registered struct, and the static name it points to,
+    // outlive every connection, as `sqlite3_vfs_register` requires.
+    unsafe {
+        let rc = ffi::sqlite3_initialize();
+        if rc != ffi::SQLITE_OK {
+            return Err(format!("sqlite3_initialize failed ({rc})"));
+        }
+        let base = ffi::sqlite3_vfs_find(std::ptr::null());
+        if base.is_null() {
+            return Err("SQLite has no default VFS".into());
+        }
+        let mut vfs = *base;
+        vfs.pNext = std::ptr::null_mut();
+        vfs.zName = NAME.as_ptr();
+        vfs.xDelete = Some(truncate_delete);
+        let vfs = Box::into_raw(Box::new(vfs));
+        let rc = ffi::sqlite3_vfs_register(vfs, 0);
+        if rc != ffi::SQLITE_OK {
+            drop(Box::from_raw(vfs));
+            return Err(format!("sqlite3_vfs_register failed ({rc})"));
+        }
+    }
+    Ok(())
+}
+
+/// `xDelete`: truncate `name` to zero bytes instead of unlinking it.
+///
+/// Answers `SQLITE_IOERR_DELETE_NOENT` for a missing file, which SQLite
+/// treats as already deleted, and `SQLITE_IOERR_DELETE` when the file cannot
+/// be opened for writing or truncated.
+///
+/// # Safety
+///
+/// SQLite calls this with a NUL-terminated UTF-8 path (or NULL).
+unsafe extern "C" fn truncate_delete(
+    _vfs: *mut ffi::sqlite3_vfs,
+    name: *const c_char,
+    _sync_dir: c_int,
+) -> c_int {
+    if name.is_null() {
+        return ffi::SQLITE_IOERR_DELETE;
+    }
+    // SAFETY: SQLite passes a valid NUL-terminated string that lives for the call.
+    let Ok(name) = unsafe { CStr::from_ptr(name) }.to_str() else {
+        return ffi::SQLITE_IOERR_DELETE;
+    };
+    match truncate_file(Path::new(name)) {
+        Ok(true) => ffi::SQLITE_OK,
+        Ok(false) => ffi::SQLITE_IOERR_DELETE_NOENT,
+        Err(err) => {
+            tracing::warn!(path = name, error = %err, "sqlite could not truncate a journal file");
+            ffi::SQLITE_IOERR_DELETE
+        }
+    }
+}
+
+/// Truncates `path` to zero bytes and syncs it.
+///
+/// The sync makes the truncation durable before SQLite relies on it, as it
+/// would rely on a delete (a DELETE-mode commit is the journal's removal).
+///
+/// # Returns
+///
+/// `false` when the file does not exist.
+///
+/// # Errors
+///
+/// Returns the I/O error when the file exists but cannot be opened for
+/// writing, truncated or synced.
+fn truncate_file(path: &Path) -> std::io::Result<bool> {
+    let file = match std::fs::OpenOptions::new().write(true).open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    file.set_len(0)?;
+    file.sync_all()?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn delete_truncates_and_a_missing_file_is_already_deleted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("x.db-journal");
+        std::fs::write(&path, b"journal").expect("write");
+        assert!(super::truncate_file(&path).expect("truncate"));
+        assert_eq!(std::fs::metadata(&path).expect("still there").len(), 0);
+        assert!(!super::truncate_file(&dir.path().join("missing")).expect("missing"));
+        super::ensure_registered().expect("register");
+        super::ensure_registered().expect("second call reuses the registration");
+    }
+}
