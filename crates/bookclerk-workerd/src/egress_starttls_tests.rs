@@ -103,3 +103,21 @@ fn only_a_named_host_before_the_suffix_asks_for_framing() {
     assert_eq!(strip_starttls_suffix("smtp.example.com"), None);
     assert_eq!(strip_starttls_suffix("starttls.bookclerk.invalid"), None);
 }
+
+#[test]
+fn a_connect_to_the_suffix_with_no_name_before_it_is_refused() {
+    use crate::egress_relay::{parse_request_head, HeadError};
+    for host in [
+        "a..starttls.bookclerk.invalid",
+        ".starttls.bookclerk.invalid",
+    ] {
+        let head = format!("CONNECT {host}:587 HTTP/1.1\r\n\r\n");
+        assert!(
+            matches!(
+                parse_request_head(head.as_bytes()),
+                Err(HeadError::BadTarget)
+            ),
+            "{host}"
+        );
+    }
+}

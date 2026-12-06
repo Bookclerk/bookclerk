@@ -55764,7 +55764,7 @@
         },
         "responses": {
           "200": {
-            "description": "The file was stored (`received`), or a part that is not the file's last was taken, or a status query was answered, with the offset the owner needs next (`partial`).",
+            "description": "The file was kept aside for the library's acquire (`received`), or a part that is not the file's last was taken, or a status query was answered, with the offset the owner needs next (`partial`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -55779,7 +55779,7 @@
                     }
                   },
                   "received": {
-                    "summary": "The whole file was stored.",
+                    "summary": "The whole file was received.",
                     "value": {
                       "status": "received"
                     }
@@ -55789,7 +55789,7 @@
             }
           },
           "401": {
-            "description": "The upload token is missing or wrong, or names no live upload (`unauthorized`).",
+            "description": "The upload id is unknown, its token is missing, wrong or expired, or the upload is no longer open (committed, aborted or superseded by a newer offer) (`unauthorized`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -55855,7 +55855,7 @@
             }
           },
           "422": {
-            "description": "The file was refused (`refused`): not in the upload (`unknown_file`), a `Content-Range` that is not exactly a part of the declared file (`invalid_range`), a size or content mismatch (`size_mismatch`, `content_mismatch`), the destinations or their configuration changed (`destinations_changed`), or a granted storage key now belongs to another title or writer (`key_taken`).",
+            "description": "The file was refused (`refused`): not in the upload (`unknown_file`), a `Content-Range` that is not exactly a part of the declared file (`invalid_range`), or a size or content mismatch (`size_mismatch`, `content_mismatch`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -55869,24 +55869,10 @@
                       "status": "refused"
                     }
                   },
-                  "destinations_changed": {
-                    "summary": "The destinations changed since the grant.",
-                    "value": {
-                      "reason": "destinations_changed",
-                      "status": "refused"
-                    }
-                  },
                   "invalid_range": {
                     "summary": "The range is not a part of the declared file.",
                     "value": {
                       "reason": "invalid_range",
-                      "status": "refused"
-                    }
-                  },
-                  "key_taken": {
-                    "summary": "The storage key now belongs to another title or writer.",
-                    "value": {
-                      "reason": "key_taken",
                       "status": "refused"
                     }
                   },
@@ -55909,7 +55895,7 @@
             }
           },
           "503": {
-            "description": "Storage or the upload record is unavailable, or the file lock timed out; retry (`unavailable`). With reason `resume`, a part did not start where the open file stands, or broke part way: send the file from `offset` (0 when no write is open here).",
+            "description": "Staging or the upload record is unavailable, or the file lock timed out; retry (`unavailable`). With reason `resume`, a part did not start where the open file stands, or broke part way: send the file from `offset` (0 when no write is open here).",
             "content": {
               "application/json": {
                 "schema": {
@@ -55973,7 +55959,7 @@
         },
         "responses": {
           "200": {
-            "description": "The upload was committed to the destinations (`committed`).",
+            "description": "The commit is recorded (`committed`): the library's own acquire took the offered copy, or found the title's copy already in its destinations and kept that. For a branch's catalog offer of a title this library already holds, the library keeps its own copy. A catalog title is recorded as delivered only while the branch still shares the manifest the offer was granted for; otherwise the branch offers the title again after listing it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -55999,7 +55985,7 @@
             }
           },
           "401": {
-            "description": "The upload token is missing or wrong, or names no live upload (`unauthorized`).",
+            "description": "The upload id is unknown, or its token is missing, wrong or expired (`unauthorized`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -56065,22 +56051,29 @@
             }
           },
           "422": {
-            "description": "The commit was refused (`refused`), with the cause in `reason`: the body does not parse (`invalid_body`); the upload is unknown, aborted, or its job was cancelled (`unknown_upload`, `upload_aborted`, `job_cancelled`); not every granted file arrived (`files_missing`); the destinations or their configuration changed since the grant (`destinations_changed`); a storage key now belongs to another title or writer, or the title's holding is gone (`key_taken`, `unknown_title`); the title now resolves to another edition than the one its keys were granted under (`edition_changed`). For an offered copy, the library's own acquire could not take the copy and nothing of it was written, so the title fails on the branch (`copy_not_taken`); the acquire failed after it took the copy, or whether it did is unknown (`take_failed`); no output destination is deployed here any more (`no_destination`); the library took the copy but could not record the commit (`commit_failed`); or an earlier take already acquired the title, so the branch shares its files (`edition_acquired`).",
+            "description": "The commit was refused (`refused`), with the cause in `reason`: the body does not parse (`invalid_body`); the upload is unknown, aborted (superseded, or already ended by an answered refusal), or its job was cancelled (`unknown_upload`, `upload_aborted`, `job_cancelled`); the upload is not an offer (`not_an_offer`); not every offered file arrived (`files_missing`); the title's holding is gone (`unknown_title`); the library's own acquire could not take the copy, so the title fails on the branch; the acquire may have written part of it before it failed (`copy_not_taken`); the acquire failed after it took the copy, or whether it did is unknown (`take_failed`); no output destination is deployed here any more (`no_destination`); the commit could not be recorded, after the acquire took the copy, kept a copy already in its destinations, or, for a catalog title this library already held, without taking it (`commit_failed`); the title's listing now sells another edition than the one the offer was granted for (`edition_changed`); or an earlier take already acquired the title, so the branch shares its files (`edition_acquired`).",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UploadAnswer"
                 },
                 "examples": {
-                  "destinations_changed": {
-                    "summary": "The destinations changed since the grant.",
+                  "copy_not_taken": {
+                    "summary": "The library's acquire could not take the copy.",
                     "value": {
-                      "reason": "destinations_changed",
+                      "reason": "copy_not_taken",
+                      "status": "refused"
+                    }
+                  },
+                  "edition_acquired": {
+                    "summary": "An earlier take already acquired the title.",
+                    "value": {
+                      "reason": "edition_acquired",
                       "status": "refused"
                     }
                   },
                   "files_missing": {
-                    "summary": "Not every granted file was received.",
+                    "summary": "Not every offered file was received.",
                     "value": {
                       "reason": "files_missing",
                       "status": "refused"
@@ -56097,20 +56090,6 @@
                     "summary": "The job was cancelled before the commit.",
                     "value": {
                       "reason": "job_cancelled",
-                      "status": "refused"
-                    }
-                  },
-                  "key_taken": {
-                    "summary": "A storage key now belongs to another title or writer.",
-                    "value": {
-                      "reason": "key_taken",
-                      "status": "refused"
-                    }
-                  },
-                  "unknown_title": {
-                    "summary": "The holding the upload was granted for no longer exists.",
-                    "value": {
-                      "reason": "unknown_title",
                       "status": "refused"
                     }
                   },

@@ -96,11 +96,12 @@ pub use artifacts::{load_artifact_blob, put_artifact_blob, MAX_ARTIFACT_BLOB_BYT
 pub use branch_catalog::{
     accept_catalog_batch, begin_catalog, branch_provenance, branch_title_counts,
     catalog_fence_live, detach_branch_titles, forwardable_branch_title,
-    forwardable_branch_title_keys_page, grant_catalog_upload, list_branch_titles,
-    listing_from_catalog_title, pending_deliveries, remove_detached_branch_titles, BranchTitle,
-    BranchTitleCounts, CatalogAccept, CatalogBegin, CatalogSessionOpened, ForwardableBranchKey,
-    ForwardableBranchTitle, DETACHED_LEFT, DETACHED_STOPPED_SHARING, DETACHED_WITHDRAWN,
-    FORWARDABLE_KEYS_MAX_PAGE, FULL_CATALOG_PASS_EVERY,
+    forwardable_branch_title_keys_page, grant_catalog_offer, list_branch_titles,
+    listing_from_catalog_title, pending_deliveries, refuse_catalog_title,
+    remove_detached_branch_titles, BranchTitle, BranchTitleCounts, CatalogAccept, CatalogBegin,
+    CatalogSessionOpened, ForwardableBranchKey, ForwardableBranchTitle, DETACHED_LEFT,
+    DETACHED_STOPPED_SHARING, DETACHED_WITHDRAWN, FORWARDABLE_KEYS_MAX_PAGE,
+    FULL_CATALOG_PASS_EVERY,
 };
 pub use branch_members_books::{
     parse_members_books_request, set_branch_members_books, MembersBooksBody, MembersBooksChoice,
@@ -379,12 +380,10 @@ pub use trust::{
     ScanRequester,
 };
 pub use uploads::{
-    abort_job_uploads, abort_upload, authorize_upload, commit_copy_offer, commit_upload,
-    copy_offer_scope, extend_job_uploads, grant_copy_offer, grant_upload, job_titles, load_upload,
-    mark_discarded, record_offer_download, record_upload_file, upload_fence_live, upload_owns_key,
-    uploads_to_sweep, GrantedDestination, TitleNames, UploadCommit, UploadDestination, UploadGrant,
-    UploadGrantRequest, UploadSession, UPLOAD_NAME_WILDCARD, UPLOAD_NUMBER_WILDCARD,
-    UPLOAD_SWEEP_BATCH, UPLOAD_TOKEN_TTL_SECS,
+    abort_job_uploads, abort_upload, authorize_upload, commit_copy_offer, copy_offer_scope,
+    extend_job_uploads, grant_copy_offer, job_titles, load_upload, mark_discarded,
+    record_offer_download, record_upload_file, upload_fence_live, uploads_to_sweep, UploadCommit,
+    UploadGrant, UploadSession, UPLOAD_SWEEP_BATCH, UPLOAD_TOKEN_TTL_SECS,
 };
 pub use versions::{
     activate_version, add_plugin_version, approve_version_grant, clear_install, list_installs,

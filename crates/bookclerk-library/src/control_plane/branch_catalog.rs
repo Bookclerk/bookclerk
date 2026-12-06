@@ -20,12 +20,14 @@
 //! the node is still a branch (kind `branch`, live credential, active owner
 //! user), and the branch still shares. A title A already holds for that
 //! user in its own library is skipped, so nothing B got from A comes back
-//! as B's. Files reuse the upload endpoint: [`grant_catalog_upload`] opens
-//! an upload bound to the catalog fence (job id
-//! [`bookclerk_node_proto::CATALOG_ITEM`]) whose files are the holding's
-//! edition's, and its commit records the delivered manifest in one batch
-//! gated on that fence. A title whose edition already has audio here from
-//! another writer (an acquire, another branch) is not asked for: the
+//! as B's. A wanted title's files come as a copy offer, like an acquire
+//! job's (`docs/adr/copy-sources.md`): [`grant_catalog_offer`] opens an
+//! offer bound to the catalog fence (job id
+//! [`bookclerk_node_proto::CATALOG_ITEM`]), the receiving node takes the
+//! files through the library's own acquire, which names and records them
+//! under the offer, and the commit records the delivered manifest in one
+//! batch gated on that fence. A title whose edition already has audio here
+//! from another writer (an acquire, another branch) is not asked for: the
 //! library delivers each edition once.
 //!
 //! When a full pass ends, B's holdings it did not name are removed; when B
@@ -36,13 +38,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bookclerk_node_proto::{
-    CatalogRef, CatalogTitle, UploadFile, CATALOG_ITEM, MAX_CATALOG_BATCH_TITLES,
+    CatalogRef, CatalogTitle, OfferedFile, CATALOG_ITEM, MAX_CATALOG_BATCH_TITLES,
     MAX_CATALOG_CURSOR_BYTES, MAX_CATALOG_TITLE_BYTES, MAX_CATALOG_WANTED,
 };
 use bookclerk_plugin_abi::{DbValue, TypedDbStatement};
 use bookclerk_resolve as resolve;
 use chrono::Utc;
-use sea_orm::sea_query::{Expr, LikeExpr, Query};
+use sea_orm::sea_query::{Expr, Query};
 use sea_orm::{
     ColumnTrait, Condition, EntityTrait, FromQueryResult, PaginatorTrait, QueryFilter, QueryOrder,
     QuerySelect,
@@ -52,17 +54,13 @@ use serde::Serialize;
 use super::batch::{self, exec, request, text};
 use super::enrollment::load_node_credential;
 use super::trust::accounts_owned_by;
-use super::uploads::{
-    claims_another_titles_key, granted_key_count, open_upload_session, upload_holds_its_keys,
-    GrantedDestination, OpenAs, UploadDestination, UploadGrant, UploadGrantRequest, UploadSession,
-};
+use super::uploads::{open_offer, OfferToOpen, UploadGrant, UploadSession};
 use crate::entities::{
-    accounts, edition_acquisitions, edition_files, editions, holdings, node_upload_sessions, nodes,
-    plugin_versions, store_listings, users,
+    accounts, edition_files, editions, holdings, node_upload_sessions, nodes, plugin_versions,
+    store_listings, users,
 };
 use crate::error::{LibraryError, Result};
 use crate::models::UserStatus;
-use crate::store::edition_files::like_escaped;
 use crate::store::holdings::{find_holdings, share_title_of};
 use crate::store::write_batches::WriteBatches;
 use crate::store::{LibraryStore, NewBook, NodeHoldingSelection};
@@ -1122,14 +1120,14 @@ const PENDING_PAGE: u64 = 200;
 
 /// Up to `limit` of `node_id`'s shared titles whose files have not
 /// arrived (or changed since), leaving out titles whose edition already
-/// has audio here from another writer, and titles whose current manifest
-/// this library refused for good less than a day ago (a key or folder
-/// another title holds here).
+/// has audio here from another writer, and titles whose current manifest's
+/// copy this library could not take less than a day ago
+/// ([`refuse_catalog_title`]).
 ///
-/// A left-out title whose edition's files on record are exactly its own
-/// manifest, left behind by a branch that no longer holds the title while
-/// no node holding of that edition is delivered, is recorded as delivered
-/// by those files, so it can still be passed on after that branch left.
+/// A left-out title whose edition's audio on record was all left behind by
+/// a branch that no longer holds the title, while no node holding of that
+/// edition is delivered, is recorded as delivered by those files, so it
+/// can still be passed on after that branch left.
 ///
 /// # Errors
 ///
@@ -1198,9 +1196,10 @@ pub async fn pending_deliveries(
     Ok(out)
 }
 
-/// How long a title whose upload was refused for good is left out of the
-/// files asked for: the key or folder in the way may be freed meanwhile
-/// (that title removed or moved), so it is asked for again after this.
+/// How long a title whose copy this library could not take is left out of
+/// the files asked for ([`refuse_catalog_title`]): what was in the way (a
+/// full destination, a failing probe) may be fixed meanwhile, so it is
+/// asked for again after this.
 const REFUSAL_RETRY_AFTER: chrono::Duration = chrono::Duration::days(1);
 
 /// True when node holding `row` had manifest `digest` refused for good
@@ -1214,41 +1213,25 @@ fn refusal_stands(row: &holdings::Model, digest: &str, now: chrono::DateTime<Utc
             .is_some_and(|at| now - at.with_timezone(&Utc) < REFUSAL_RETRY_AFTER)
 }
 
-/// Refuses an upload of node holding `row`'s title for a lasting `reason`
-/// (a key or folder another title holds here), recording the refusal
-/// against the holding's current manifest digest so the title is not asked
-/// for again on every session (#321). A changed manifest, or a day, lifts
-/// it. The refusal is returned whether or not it could be recorded
-/// ([`record_refusal`]).
-async fn refused_for_good(
-    store: &LibraryStore,
-    row: &holdings::Model,
-    reason: &'static str,
-) -> UploadGrant {
-    if let Err(err) = record_refusal(store, row).await {
-        tracing::warn!(
-            holding_id = %row.id,
-            reason,
-            error = %err,
-            "a lasting upload refusal was not recorded; the title is asked for again"
-        );
-    }
-    UploadGrant::Refused(reason)
-}
-
-/// Records a lasting refusal of node holding `row`'s current manifest, as
-/// one write guarded on the same digest. Nothing is recorded while the
-/// holding has an open upload of an unexpired token (checked in the same
-/// write): that upload may still commit, and a refusal recorded beside it
-/// would only hide its title.
+/// Records that this library could not take the copy a branch offered of
+/// node holding `holding_id`'s title (its probe failed, a destination
+/// refused it, or the acquire failed), against `digest`, the manifest
+/// digest the failed offer was granted for, so the title is not asked for
+/// again on every session (#321). A changed manifest, or a day, lifts it:
+/// nothing is recorded once the holding has moved on to another manifest,
+/// which this library has not tried. A holding that is gone records
+/// nothing, and neither does one with an open offer of an unexpired token
+/// (checked in the same write): that offer may still commit, and a
+/// refusal recorded beside it would only hide its title.
 ///
 /// # Errors
 ///
 /// Returns the write error.
-async fn record_refusal(store: &LibraryStore, row: &holdings::Model) -> Result<()> {
-    let Some(digest) = row.share_digest.as_deref() else {
-        return Ok(());
-    };
+pub async fn refuse_catalog_title(
+    store: &LibraryStore,
+    holding_id: &str,
+    digest: &str,
+) -> Result<()> {
     let now = stamp();
     let statements = vec![exec(
         "UPDATE holdings SET refused_digest = ?, refused_at = ?, updated_at = ? \
@@ -1260,7 +1243,7 @@ async fn record_refusal(store: &LibraryStore, row: &holdings::Model) -> Result<(
             text(digest),
             text(&now),
             text(&now),
-            text(&row.id),
+            text(holding_id),
             text(digest),
             text(&now),
         ],
@@ -1268,7 +1251,7 @@ async fn record_refusal(store: &LibraryStore, row: &holdings::Model) -> Result<(
     batch::execute_host_batch(
         store,
         request(
-            &format!("catalog-upload-refused:{}:{now}", row.id),
+            &format!("catalog-offer-refused:{holding_id}:{now}"),
             statements,
         ),
     )
@@ -1277,24 +1260,25 @@ async fn record_refusal(store: &LibraryStore, row: &holdings::Model) -> Result<(
 }
 
 /// Records node holding `row` (shared, not delivered) as delivered by the
-/// files edition `edition_id` already has here, when another branch wrote
-/// them and no longer delivers the edition (#942).
+/// files edition `edition_id` already has here, when another branch's
+/// offer left them and that branch no longer delivers the edition (#942).
 ///
-/// The manifest-identity rule: the files are adopted only when every key
-/// of the holding's shared manifest is on record for the edition, every
-/// audio key on record for the edition is in that manifest, and each media
-/// type both sides state agrees. Sizes and hashes are not compared:
-/// `edition_files` keeps no size, and an upload's digest is checked when
-/// it commits.
+/// Only files a branch left behind are adopted: the edition must have
+/// audio on record, and every audio file on record must have been written
+/// by a committed catalog offer whose holding is gone (its branch stopped
+/// sharing the title). Audio of an acquire, of a job's offer, of an
+/// aborted or open offer, of a branch that was removed (its upload
+/// sessions go with it), or of a holding still held (its branch still
+/// shares the title, under any digest) is never adopted. A holding
+/// delivered before under another digest is not either: its own earlier
+/// files are not the left-behind ones. The files are the library's own,
+/// named by its acquire, so a title passed on from here lists them as they
+/// are stored, not as the branch named them.
 ///
-/// Only files a branch left behind are adopted: every audio file on record
-/// must have been written by a committed catalog upload whose holding is
-/// gone (its branch stopped sharing the title). Audio of an acquire, of an
-/// upload for a job, of an aborted or open upload, of a branch that was
-/// removed (its upload sessions go with it), or of a holding still held (its branch still shares the title, under any
-/// digest) is never adopted. A holding delivered before under another
-/// digest is not either: its own earlier files are not the left-behind
-/// ones.
+/// The edition's audio is enough, whatever companion files the manifest
+/// lists: as for an offer of a title this library already holds, the
+/// library keeps its own copy, and a companion it lacks comes from its own
+/// later acquire, not from the branch.
 ///
 /// The write is one guarded statement: it lands only while
 /// the holding still shares the digest read here and no node holding of
@@ -1316,19 +1300,15 @@ async fn adopt_left_behind_files(
     {
         return Ok(());
     }
-    let Some(title) = share_title_of(store, &row.id, digest)
-        .await?
-        .and_then(|text| serde_json::from_str::<CatalogTitle>(&text).ok())
-    else {
-        return Ok(());
-    };
+    let audio = crate::store::FileRole::Audio.as_str();
     let recorded = edition_files::Entity::find()
         .filter(edition_files::Column::OwnerKind.eq("edition"))
         .filter(edition_files::Column::OwnerId.eq(edition_id))
+        .filter(edition_files::Column::Role.eq(audio))
         .all(store.db())
         .await
         .map_err(LibraryError::Orm)?;
-    if !manifest_matches_files(&title, &recorded) || !left_behind(store, &recorded).await? {
+    if recorded.is_empty() || !left_behind(store, &recorded).await? {
         return Ok(());
     }
     let now = stamp();
@@ -1402,8 +1382,8 @@ async fn edition_delivered_elsewhere(
 
 /// True when every audio file in `recorded` is one a branch left behind,
 /// as [`adopt_left_behind_files`] requires: its writer is a committed
-/// catalog upload whose holding no longer exists. A writer with no upload
-/// session on record (an acquire, a pruned job upload, an upload of a
+/// catalog offer whose holding no longer exists. A writer with no upload
+/// session on record (an acquire, a pruned job offer, an offer of a
 /// removed node) never is.
 ///
 /// # Errors
@@ -1427,8 +1407,8 @@ async fn left_behind(store: &LibraryStore, recorded: &[edition_files::Model]) ->
         .all(store.db())
         .await
         .map_err(LibraryError::Orm)?;
-    // A writer with no session can't be shown to be a catalog upload: a
-    // job's upload session is pruned while its files stay, and a removed
+    // A writer with no session can't be shown to be a catalog offer: a
+    // job's offer session is pruned while its files stay, and a removed
     // node takes its sessions with it.
     if sessions.len() != writers.len() {
         return Ok(false);
@@ -1446,41 +1426,6 @@ async fn left_behind(store: &LibraryStore, recorded: &[edition_files::Model]) ->
         .await
         .map_err(LibraryError::Orm)?;
     Ok(held == 0)
-}
-
-/// The manifest-identity rule of [`adopt_left_behind_files`]: `title`'s
-/// files are the edition's files on record (`recorded`, every destination).
-///
-/// True when every manifest key is recorded, every recorded audio key is in
-/// the manifest, at least one audio key is recorded, and a media type both
-/// name is the same.
-fn manifest_matches_files(title: &CatalogTitle, recorded: &[edition_files::Model]) -> bool {
-    let audio = crate::store::FileRole::Audio.as_str();
-    let manifest: BTreeMap<&str, Option<&str>> = title
-        .files
-        .iter()
-        .map(|file| (file.key.as_str(), file.content_type.as_deref()))
-        .collect();
-    let mut any_audio = false;
-    for file in recorded {
-        let in_manifest = manifest.get(file.storage_key.as_str());
-        if file.role == audio {
-            any_audio = true;
-            if in_manifest.is_none() {
-                return false;
-            }
-        }
-        if let (Some(Some(offered)), Some(stored)) = (in_manifest, file.content_type.as_deref()) {
-            if !offered.eq_ignore_ascii_case(stored) {
-                return false;
-            }
-        }
-    }
-    let on_record: BTreeSet<&str> = recorded
-        .iter()
-        .map(|file| file.storage_key.as_str())
-        .collect();
-    any_audio && manifest.keys().all(|key| on_record.contains(key))
 }
 
 /// The node holding through which `node_id` shares the title it names
@@ -1521,198 +1466,67 @@ async fn shared_holding(
     Ok(Some((row, listing.edition_id, title)))
 }
 
-/// Opens an upload of one shared title's files, bound to `node_id`'s
-/// catalog `fence` and received by `receiving_node_id`.
+/// Opens the upload of the copy `node_id` offers of one title it shares
+/// (`catalog.offer`), bound to its catalog `fence` and received by
+/// `receiving_node_id`, for the receiving node to take through the
+/// library's own acquire ([`super::commit_copy_offer`]).
 ///
-/// Granted only while the fence is live, for a title the branch holds
-/// here, when every file is copied to each of `destinations` (this node's,
-/// the primary first) under its manifest key, the files are exactly the
-/// shared manifest, the title's edition has no audio here from another
-/// writer (`edition_has_files`), no key is one another title here already
-/// uses (`key_in_use`: another edition's file, or a file beside one of its
-/// audio files with the same stem; `key_of_another_title`: any of a
-/// library book's keys or their sidecars), and no key lies in or below a
-/// folder holding another title's audio (`folder_of_another_book`). The
-/// keys are then claimed for this upload as the edition's in
-/// `edition_files`, refused when another title holds one there.
+/// Granted only while the fence is live, for a title the branch shares
+/// here, with well-formed files (`catalog_offer_problem`) read as the
+/// manifest `digest` the holding shares (`manifest_changed` otherwise),
+/// when the title's edition has no audio here from another writer
+/// (`edition_has_files`). The offer names no storage key: the library's
+/// acquire names every file itself, so a branch never chooses where a
+/// file goes. The newest offer of a title from the branch wins, as for a
+/// job's offers.
 ///
 /// # Errors
 ///
 /// Returns an error when a read or the insert fails.
-#[allow(clippy::too_many_arguments)]
-pub async fn grant_catalog_upload(
+pub async fn grant_catalog_offer(
     store: &LibraryStore,
     node_id: &str,
     fence: i64,
     receiving_node_id: &str,
     reference: &CatalogRef,
-    files: &[UploadFile],
-    destinations: &[GrantedDestination],
+    digest: &str,
+    files: &[OfferedFile],
 ) -> Result<UploadGrant> {
     if live_catalog(store, node_id, fence).await?.is_none() {
         return Ok(UploadGrant::Lost);
     }
-    if !reference.is_well_formed() {
-        return Ok(UploadGrant::Refused("unknown_title"));
+    if let Some(problem) = bookclerk_node_proto::catalog_offer_problem(reference, files) {
+        return Ok(UploadGrant::Refused(problem));
     }
-    let Some((row, edition_id, shared)) = shared_holding(store, node_id, reference).await? else {
+    let Some((row, edition_id, _)) = shared_holding(store, node_id, reference).await? else {
         return Ok(UploadGrant::Refused("unknown_title"));
     };
-    let declared: BTreeMap<&str, u64> = shared
-        .files
-        .iter()
-        .map(|file| (file.key.as_str(), file.size))
-        .collect();
-    let mut offered = BTreeMap::new();
-    for file in files {
-        // One key on every destination: a catalog title keeps the
-        // branch's layout.
-        let mut keys: BTreeSet<&str> = file.copies.iter().map(|copy| copy.key.as_str()).collect();
-        let (Some(key), true) = (keys.pop_first(), keys.is_empty()) else {
-            return Ok(UploadGrant::Refused("invalid_manifest"));
-        };
-        if file.copies.len() != destinations.len() || offered.insert(key, file.size).is_some() {
-            return Ok(UploadGrant::Refused("invalid_manifest"));
-        }
-    }
-    if offered != declared {
+    // The branch read the offered files as manifest `digest`: files it
+    // changed since it last listed the title are not this manifest's, and
+    // wait until it lists the title again.
+    if row.share_digest.as_deref() != Some(digest) {
         return Ok(UploadGrant::Refused("manifest_changed"));
     }
     if edition_has_other_audio(store, node_id, &edition_id, &row.id).await? {
         return Ok(UploadGrant::Refused("edition_has_files"));
     }
-    let keys: Vec<String> = declared.keys().map(|key| (*key).to_string()).collect();
-    if keys_in_use(store, &edition_id, &shared.primary_key, &keys).await? {
-        return Ok(refused_for_good(store, &row, "key_in_use").await);
-    }
-    // Any declared key, not only the primary's stem: a sidecar such as
-    // another title's cover, `.cue`, chapter JSON or metadata file, or that
-    // title's audio or PDF itself, even where no `edition_files` record says
-    // who wrote it.
-    if claims_another_titles_key(store, None, files).await? {
-        return Ok(refused_for_good(store, &row, "key_of_another_title").await);
-    }
-    // The branch's own keys are the title's scope on every destination:
-    // the folders they lie in, each key checked against the shared
-    // manifest above (and claimed for this upload when it opens).
-    let title_folders: Vec<String> = declared
-        .keys()
-        .map(|key| key_folder(key).to_string())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    // A folder another title's audio lies in is that title's: a branch
-    // writes nothing there or below it, whatever the file is named.
-    if folders_of_another_title(store, &edition_id, node_id, &title_folders).await? {
-        return Ok(refused_for_good(store, &row, "folder_of_another_book").await);
-    }
-    let scoped: Vec<UploadDestination> = destinations
-        .iter()
-        .map(|destination| UploadDestination {
-            id: destination.id.clone(),
-            title_folders: title_folders.clone(),
-            title_names: None,
-            config_revision: destination.config_revision,
-        })
-        .collect();
-    let digest = row.share_digest.clone().unwrap_or_default();
-    let request = UploadGrantRequest {
-        holding_id: &row.id,
-        primary_key: &shared.primary_key,
-        pdf_key: shared.pdf_key.as_deref(),
-        files,
-        destinations: &scoped,
-    };
-    open_upload_session(
+    open_offer(
         store,
-        node_id,
-        CATALOG_ITEM,
-        fence,
-        receiving_node_id,
-        &request,
-        OpenAs::Catalog { digest: &digest },
+        &OfferToOpen {
+            node_id,
+            job_id: CATALOG_ITEM,
+            generation: fence,
+            receiving_node_id,
+            holding_id: &row.id,
+            files,
+            catalog_digest: Some(digest),
+            catalog_edition: Some(&edition_id),
+        },
     )
     .await
 }
 
-/// A `LIKE` pattern for keys beside `primary` sharing its stem
-/// (`dir/stem.%`), wildcards in the key escaped with `\`. `LIKE` compares
-/// case-sensitively on Postgres, so there a stem differing only in case
-/// does not match.
-fn stem_pattern(primary: &str) -> String {
-    let (dir, name) = primary
-        .rsplit_once('/')
-        .map_or(("", primary), |(d, n)| (d, n));
-    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    let base = if dir.is_empty() {
-        stem.to_string()
-    } else {
-        format!("{dir}/{stem}")
-    };
-    let mut pattern = like_escaped(&base);
-    pattern.push_str(".%");
-    pattern
-}
-
-/// The folder `key` lies in (everything before its last `/`); `""` for a
-/// key at the top of the outputs.
-fn key_folder(key: &str) -> &str {
-    key.rsplit_once('/').map_or("", |(dir, _)| dir)
-}
-
-/// The condition that `column` (a storage key) lies directly in `folder`,
-/// not in a folder below it: `folder/%` but not `folder/%/%`, or, for the
-/// top of the outputs (`""`), no `/` at all.
-fn directly_in<C: ColumnTrait>(column: C, folder: &str) -> Condition {
-    if folder.is_empty() {
-        return Condition::all().add(column.not_like("%/%"));
-    }
-    let base = like_escaped(folder);
-    Condition::all()
-        .add(column.like(LikeExpr::new(format!("{base}/%")).escape('\\')))
-        .add(column.not_like(LikeExpr::new(format!("{base}/%/%")).escape('\\')))
-}
-
-/// Folder probes per read of [`folders_of_another_title`], keeping each
-/// read's binds well under the smallest guest bind cap.
-const FOLDER_PROBES_PER_READ: usize = 32;
-
-/// The folders a catalog title's `folders` (the folders its keys lie in)
-/// are probed for another title's audio at: each folder itself (the top of
-/// the outputs, `""`, included), and every non-empty folder above it
-/// (`A/Book/Extras` → `A/Book/Extras`, `A/Book`, `A`), each once.
-fn folder_probes(folders: &[String]) -> BTreeSet<&str> {
-    let mut probes = BTreeSet::new();
-    for folder in folders {
-        probes.insert(folder.as_str());
-        let mut above = folder.as_str();
-        while let Some((parent, _)) = above.rsplit_once('/') {
-            if !parent.is_empty() {
-                probes.insert(parent);
-            }
-            above = parent;
-        }
-    }
-    probes
-}
-
-/// The condition that a file record is another live title's: an edition
-/// in the library other than `edition_id`.
-fn another_live_edition(edition_id: &str) -> Condition {
-    Condition::all()
-        .add(edition_files::Column::OwnerKind.eq("edition"))
-        .add(edition_files::Column::OwnerId.ne(edition_id))
-        .add(
-            edition_files::Column::OwnerId.in_subquery(
-                Query::select()
-                    .column(editions::Column::Id)
-                    .from(editions::Entity)
-                    .to_owned(),
-            ),
-        )
-}
-
-/// The upload ids of `node_id`'s catalog uploads.
+/// The upload ids of `node_id`'s catalog offers.
 fn catalog_uploads_of(node_id: &str) -> sea_orm::sea_query::SelectStatement {
     Query::select()
         .column(node_upload_sessions::Column::UploadId)
@@ -1722,141 +1536,30 @@ fn catalog_uploads_of(node_id: &str) -> sea_orm::sea_query::SelectStatement {
         .to_owned()
 }
 
-/// True when one of `folders`, or a folder above one of them, directly
-/// holds the primary audio of another title in this library: an edition's
-/// acquired audio key (`edition_acquisitions`, whatever holds it, in any
-/// state), or any file key `edition_files`
-/// records there for another edition (one an acquire wrote, or another
-/// branch's delivered or granted title). A catalog upload writes into no
-/// folder another title lives in, nor below one, so no declared name,
-/// however chosen, can replace that title's files, recorded in
-/// `edition_files` or not.
+/// Commits a catalog offer the receiving node's acquire took: records the
+/// shared manifest as delivered on the node holding. One batch, each
+/// statement gated on the offer being open, the catalog fence still being
+/// the node's with its sharing on, and its credential live; the delivered
+/// digest is written only while the holding still shares the digest the
+/// offer was granted for and its listing still sells the edition it sold
+/// at grant (refused `edition_changed` otherwise). A concurrent identical
+/// commit that landed first answers committed.
 ///
-/// `node_id`'s own titles never hold a folder against it: a branch may
-/// lay several of its titles out in one folder (a flat
-/// `{Author}/{Title}.m4b` template, or podcast episodes saved together),
-/// and the key checks keep their files apart. Another branch's title holds
-/// a folder only once one of its uploads claimed a key there, so a
-/// declared title whose files never arrive (one refused here, say) squats
-/// no folder.
-///
-/// The folder match is `LIKE`, which compares case-sensitively on
-/// Postgres (and case-insensitively for ASCII on SQLite): on Postgres a
-/// folder differing from another title's only in case is not that title's.
-///
-/// # Errors
-///
-/// Returns an error when a read fails.
-async fn folders_of_another_title(
-    store: &LibraryStore,
-    edition_id: &str,
-    node_id: &str,
-    folders: &[String],
-) -> Result<bool> {
-    let probes: Vec<&str> = folder_probes(folders).into_iter().collect();
-    for chunk in probes.chunks(FOLDER_PROBES_PER_READ) {
-        let acquired_here = chunk.iter().fold(Condition::any(), |any, folder| {
-            any.add(directly_in(
-                edition_acquisitions::Column::StorageKey,
-                folder,
-            ))
-        });
-        let acquired = edition_acquisitions::Entity::find()
-            .filter(edition_acquisitions::Column::StorageKey.is_not_null())
-            .filter(acquired_here)
-            .count(store.db())
-            .await
-            .map_err(LibraryError::Orm)?;
-        if acquired > 0 {
-            return Ok(true);
-        }
-        // Any file another live title wrote or was granted there holds the
-        // folder too, so of two titles reaching one folder before either
-        // is delivered, whoever claims a key in it first keeps it.
-        let files_here = chunk.iter().fold(Condition::any(), |any, folder| {
-            any.add(directly_in(edition_files::Column::StorageKey, folder))
-        });
-        let files = edition_files::Entity::find()
-            .filter(another_live_edition(edition_id))
-            .filter(edition_files::Column::Writer.not_in_subquery(catalog_uploads_of(node_id)))
-            .filter(files_here)
-            .count(store.db())
-            .await
-            .map_err(LibraryError::Orm)?;
-        if files > 0 {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// True when a catalog title's files would land on a key another title
-/// already uses in this library: an edition's acquired audio or PDF key
-/// (`edition_acquisitions`, or a file beside that audio with the same
-/// stem), or
-/// another edition's recorded file (its audio or any other key, or a file
-/// beside the primary with the same stem). A branch's keys never
-/// overwrite what is already in the outputs.
-async fn keys_in_use(
-    store: &LibraryStore,
-    edition_id: &str,
-    primary: &str,
-    keys: &[String],
-) -> Result<bool> {
-    let pattern = stem_pattern(primary);
-    let acquired = edition_acquisitions::Entity::find()
-        .filter(
-            Condition::any()
-                .add(edition_acquisitions::Column::StorageKey.is_in(keys.iter().cloned()))
-                .add(edition_acquisitions::Column::PdfStorageKey.is_in(keys.iter().cloned()))
-                .add(
-                    edition_acquisitions::Column::StorageKey
-                        .like(LikeExpr::new(pattern.clone()).escape('\\')),
-                ),
-        )
-        .count(store.db())
-        .await
-        .map_err(LibraryError::Orm)?;
-    if acquired > 0 {
-        return Ok(true);
-    }
-    let files = edition_files::Entity::find()
-        .filter(another_live_edition(edition_id))
-        .filter(
-            Condition::any()
-                .add(edition_files::Column::StorageKey.is_in(keys.iter().cloned()))
-                .add(
-                    Condition::all()
-                        .add(edition_files::Column::Role.eq(crate::store::FileRole::Audio.as_str()))
-                        .add(
-                            edition_files::Column::StorageKey
-                                .like(LikeExpr::new(pattern).escape('\\')),
-                        ),
-                ),
-        )
-        .count(store.db())
-        .await
-        .map_err(LibraryError::Orm)?;
-    Ok(files > 0)
-}
-
-/// Commits a catalog upload whose every file arrived: records the
-/// delivered manifest on the node holding. One batch, each statement
-/// gated on the upload being open, the catalog fence still being the
-/// node's and its sharing on, its credential live, the upload still
-/// holding every key it was granted (`edition_files`; a key another title
-/// took since is refused as `key_taken`), and the title's manifest
-/// unchanged since the grant. A concurrent identical commit that landed
-/// first answers committed.
+/// The acquire already recorded the title, so a fence lost meanwhile does
+/// not undo it: the library holds the copy, and the branch's next pass
+/// finds the title delivered by those files or offers it again.
 ///
 /// # Errors
 ///
 /// Returns an error when a read or the batch fails.
-pub(super) async fn commit_catalog_upload(
+pub(super) async fn commit_catalog_offer(
     store: &LibraryStore,
     session: &UploadSession,
 ) -> Result<super::uploads::UploadCommit> {
     use super::uploads::UploadCommit;
+    if session.state == super::uploads::STATE_COMMITTED {
+        return Ok(UploadCommit::Committed);
+    }
     if live_catalog(store, &session.node_id, session.generation)
         .await?
         .is_none()
@@ -1869,26 +1572,13 @@ pub(super) async fn commit_catalog_upload(
     ) else {
         return Ok(UploadCommit::Refused("unknown_title"));
     };
-    // The upload wrote under the keys of the edition the holding's listing
-    // sold at grant; once the listing sells another, those files are not
-    // the holding's and nothing is recorded as delivered. The batch
-    // re-checks this in its gate.
+    // The take stored the files of the edition the holding's listing sold
+    // at grant; once the listing sells another (an Administrator pinned
+    // it elsewhere meanwhile), those files do not deliver the title.
     if !holding_sells_edition(store, &session.holding_id, edition).await? {
         return Ok(UploadCommit::Refused("edition_changed"));
     }
-    // A key another title (or an acquire) took since the grant is not
-    // recorded for this one; the batch re-checks this in its gate. Checked
-    // only once the fence is known live, so a lost fence answers `Lost`.
-    if !upload_holds_its_keys(store, session).await? {
-        return Ok(UploadCommit::Refused("key_taken"));
-    }
     let now = stamp();
-    // The title still holds every key it was granted: each is recorded
-    // for it with this upload as its latest writer (the keys are unique,
-    // so the count says all of them). Gated in the same statement, so a
-    // key taken between the check above and the batch is never recorded
-    // as delivered.
-    let granted_keys = granted_key_count(session);
     let statements = vec![
         exec(
             "UPDATE node_upload_sessions SET state = 'committed', committed_at = ? \
@@ -1897,9 +1587,9 @@ pub(super) async fn commit_catalog_upload(
                              AND share_books = 1) \
                 AND EXISTS (SELECT 1 FROM node_credentials \
                              WHERE node_id = ? AND revoked_at IS NULL) \
-                AND EXISTS (SELECT 1 FROM holdings WHERE id = ? AND listing_id IN \
-                             (SELECT id FROM store_listings WHERE edition_id = ?)) \
-                AND (SELECT COUNT(*) FROM edition_files WHERE writer = ?) = ?",
+                AND EXISTS (SELECT 1 FROM holdings WHERE holdings.id = ? \
+                               AND holdings.listing_id IN \
+                                   (SELECT id FROM store_listings WHERE edition_id = ?))",
             vec![
                 text(&now),
                 text(&session.upload_id),
@@ -1908,13 +1598,13 @@ pub(super) async fn commit_catalog_upload(
                 text(&session.node_id),
                 text(&session.holding_id),
                 text(edition),
-                text(&session.upload_id),
-                batch::int(i64::try_from(granted_keys).unwrap_or(i64::MAX)),
             ],
         ),
         exec(
             "UPDATE holdings SET delivered_digest = ?, delivered_at = ?, updated_at = ? \
-              WHERE id = ? AND share_digest = ? AND EXISTS (\
+              WHERE id = ? AND share_digest = ? \
+                AND listing_id IN (SELECT id FROM store_listings WHERE edition_id = ?) \
+                AND EXISTS (\
                 SELECT 1 FROM node_upload_sessions \
                  WHERE upload_id = ? AND state = 'committed' AND committed_at = ?)",
             vec![
@@ -1923,6 +1613,7 @@ pub(super) async fn commit_catalog_upload(
                 text(&now),
                 text(&session.holding_id),
                 text(digest),
+                text(edition),
                 text(&session.upload_id),
                 text(&now),
             ],
@@ -1931,46 +1622,38 @@ pub(super) async fn commit_catalog_upload(
     let reply = batch::execute_host_batch(
         store,
         request(
-            &format!("catalog-upload-commit:{}:{now}", session.upload_id),
+            &format!("catalog-offer-commit:{}:{now}", session.upload_id),
             statements,
         ),
     )
     .await?;
     if batch::rows_affected(&reply, 0) != 1 {
-        // A concurrent identical commit may have landed in between; as for
-        // a job's upload, it answers committed. Otherwise the fence first,
-        // as before the batch: a lost fence is `Lost`.
+        // A concurrent identical commit may have landed in between.
+        // Or the listing moved to another edition since the check above.
         let again = super::uploads::load_upload(store, &session.upload_id).await?;
-        return match again {
-            Some(row) if row.state == super::uploads::STATE_COMMITTED => {
-                Ok(UploadCommit::Committed)
-            }
+        return Ok(match again {
+            Some(row) if row.state == super::uploads::STATE_COMMITTED => UploadCommit::Committed,
             Some(row)
-                if catalog_fence_live(store, &row.node_id, row.generation).await?
-                    && !holding_sells_edition(store, &row.holding_id, edition).await? =>
+                if row.state == "open"
+                    && !holding_sells_edition(store, &session.holding_id, edition).await? =>
             {
-                Ok(UploadCommit::Refused("edition_changed"))
+                UploadCommit::Refused("edition_changed")
             }
-            Some(row)
-                if catalog_fence_live(store, &row.node_id, row.generation).await?
-                    && !upload_holds_its_keys(store, &row).await? =>
-            {
-                Ok(UploadCommit::Refused("key_taken"))
-            }
-            _ => Ok(UploadCommit::Lost),
-        };
+            Some(row) if row.state == "open" => UploadCommit::Lost,
+            _ => UploadCommit::Refused("upload_aborted"),
+        });
     }
     tracing::info!(
         node_id = %session.node_id,
         fence = session.generation,
         upload_id = %session.upload_id,
         delivered = batch::rows_affected(&reply, 1) == 1,
-        "committed a branch's shared title"
+        "took a branch's shared title into the library"
     );
     Ok(UploadCommit::Committed)
 }
 
-/// True while holding `holding_id`'s listing still sells `edition_id`.
+/// True while holding `holding_id`'s listing sells edition `edition_id`.
 ///
 /// # Errors
 ///
@@ -1982,7 +1665,7 @@ async fn holding_sells_edition(
 ) -> Result<bool> {
     Ok(matches!(
         store.file_owner_of_holding(holding_id).await?,
-        Some(crate::store::FileOwner::Edition(owner)) if owner == edition_id
+        Some(crate::FileOwner::Edition(owner)) if owner == edition_id
     ))
 }
 
@@ -2021,7 +1704,7 @@ async fn detach(
 }
 
 /// The condition that a file record is one `node_id`'s (or, with `None`,
-/// any branch's) catalog uploads delivered for an edition nothing here holds any more: an entry left by
+/// any branch's) catalog offers delivered for an edition nothing here holds any more: an entry left by
 /// a branch that stopped sharing, withdrew the title or left. An edition
 /// an account or another branch still holds keeps the records, since its
 /// files are still that edition's.
@@ -2076,9 +1759,16 @@ async fn editions_left_behind(store: &LibraryStore, node_id: Option<&str>) -> Re
 
 /// Forgets the files branches left behind (entries "from a branch that
 /// left" and the like), of one branch or of every one: the
-/// `edition_files` records its catalog uploads wrote for editions nothing
+/// `edition_files` records its catalog offers wrote for editions nothing
 /// here holds any more. Answers how many editions' entries went. The files
 /// themselves stay in this library's outputs.
+///
+/// An edition left with no file on record also loses its acquire state in
+/// the same batch: the library no longer knows a copy of it, so a branch
+/// that shares the title again is asked for its files and its take
+/// acquires them, rather than finding the edition acquired and recording
+/// a delivery with no files behind it. An edition that keeps files of
+/// another writer (an acquire, another branch's offer) keeps its state.
 ///
 /// # Errors
 ///
@@ -2088,20 +1778,64 @@ pub async fn remove_detached_branch_titles(
     node_id: Option<&str>,
 ) -> Result<u64> {
     let removed = editions_left_behind(store, node_id).await?;
-    if removed > 0 {
-        edition_files::Entity::delete_many()
-            .filter(left_behind_by(node_id))
-            .exec(store.db())
-            .await
-            .map_err(LibraryError::Orm)?;
+    if removed == 0 {
+        return Ok(0);
     }
+    // The catalog offers whose files are forgotten: the branch's, or every
+    // branch's.
+    let (writers, writer_params) = match node_id {
+        Some(node_id) => (
+            "SELECT upload_id FROM node_upload_sessions WHERE node_id = ? AND job_id = ?",
+            vec![text(node_id), text(CATALOG_ITEM)],
+        ),
+        None => (
+            "SELECT upload_id FROM node_upload_sessions WHERE job_id = ?",
+            vec![text(CATALOG_ITEM)],
+        ),
+    };
+    let held = "SELECT edition_id FROM store_listings \
+                WHERE id IN (SELECT listing_id FROM holdings)";
+    let left_behind =
+        format!("owner_kind = 'edition' AND writer IN ({writers}) AND owner_id NOT IN ({held})");
+    let reset_params: Vec<DbValue> = writer_params
+        .iter()
+        .chain(writer_params.iter())
+        .cloned()
+        .collect();
+    let statements = vec![
+        exec(
+            &format!(
+                "DELETE FROM edition_acquisitions \
+                 WHERE edition_id IN (SELECT owner_id FROM edition_files WHERE {left_behind}) \
+                   AND edition_id NOT IN (SELECT owner_id FROM edition_files \
+                     WHERE owner_kind = 'edition' AND writer NOT IN ({writers}))"
+            ),
+            reset_params,
+        ),
+        exec(
+            &format!("DELETE FROM edition_files WHERE {left_behind}"),
+            writer_params,
+        ),
+    ];
+    batch::execute_host_batch(
+        store,
+        request(
+            &format!(
+                "branch-titles-forgotten:{}:{}",
+                node_id.unwrap_or("*"),
+                stamp()
+            ),
+            statements,
+        ),
+    )
+    .await?;
     Ok(removed)
 }
 
 /// One title a branch shares, as the owner's Settings → Branches lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BranchTitle {
-    /// The node holding's id (a catalog upload's `holding_id`).
+    /// The node holding's id (a catalog offer's `holding_id`).
     pub uuid: String,
     /// `node:<node_id>`.
     pub provenance: String,

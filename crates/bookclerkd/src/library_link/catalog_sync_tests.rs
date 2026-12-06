@@ -4,8 +4,8 @@
 //! C shares its book with B over the node socket; B then shares its own
 //! book and the one C gave it with A. Every title on A is attributed to
 //! B's owner user there with provenance `node:<B>` (A never learns C), its
-//! files land in A's destination through the upload endpoint without
-//! staging, no store account or downstream user crosses a link, a second
+//! files are offered through the upload endpoint and taken by A's own
+//! acquire, no store account or downstream user crosses a link, a second
 //! pass resends nothing, a title A holds for that user is not echoed back,
 //! "Include books from my own branches" off withdraws C's title from A,
 //! sharing off marks B's titles on A, C leaving marks its titles on B, and
@@ -50,10 +50,11 @@ impl JobTransport for NoJobs {
 struct DirShelf(PathBuf);
 
 impl BranchShelf for DirShelf {
-    async fn primary(&self) -> Option<Box<dyn StorageBackend>> {
-        Some(Box::new(
-            bookclerk_storage::LocalFsBackend::new(self.0.clone()).ok()?,
-        ))
+    async fn primary(&self) -> Option<PrimaryShelf> {
+        Some(PrimaryShelf {
+            id: "local".into(),
+            backend: Box::new(bookclerk_storage::LocalFsBackend::new(self.0.clone()).ok()?),
+        })
     }
 }
 
@@ -152,9 +153,11 @@ async fn acquired_book(
     let primary = format!("Author/{product_id}/{product_id}.m4b");
     let dir = shelf.join(format!("Author/{product_id}"));
     std::fs::create_dir_all(&dir).unwrap();
+    // A real tagged M4B: the library that receives the title takes it
+    // through its own acquire, which reads its tags.
     std::fs::write(
         dir.join(format!("{product_id}.m4b")),
-        payload(product_id, 200_000),
+        bookclerk_tags::fixtures::tagged_m4b(),
     )
     .unwrap();
     std::fs::write(
@@ -173,6 +176,24 @@ async fn acquired_book(
         )
         .await
         .unwrap();
+    // The install recorded what it stored, as its acquire does.
+    let owner = store
+        .file_owner_of_holding(&book.holding_id)
+        .await
+        .unwrap()
+        .unwrap();
+    for (key, role) in [
+        (primary.clone(), bookclerk_library::FileRole::Audio),
+        (
+            format!("Author/{product_id}/{product_id}.jpg"),
+            bookclerk_library::FileRole::Cover,
+        ),
+    ] {
+        assert!(store
+            .record_edition_file("local", &key, &owner, role)
+            .await
+            .unwrap());
+    }
     primary
 }
 
@@ -225,6 +246,19 @@ async fn shares(store: &LibraryStore, product_id: &str) -> bool {
 
 /// Every file under `dir`, relative, sorted (the local backend's own
 /// metadata sidecars left out).
+/// The extensions of the files under `dir` in the folder of the title
+/// `title` (as a library's own acquire names it), sorted.
+fn title_files(dir: &Path, title: &str) -> Vec<String> {
+    let prefix = format!("{title}/");
+    tree(dir)
+        .into_iter()
+        .filter_map(|key| {
+            let name = key.strip_prefix(&prefix)?;
+            Some(name.rsplit_once('.')?.1.to_string())
+        })
+        .collect()
+}
+
 fn tree(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
@@ -288,35 +322,7 @@ async fn a_tree_of_libraries_shares_books_one_hop_at_a_time() {
         .unwrap();
     let b_out = tempfile::tempdir().unwrap();
     crate::node_api::uploads::set_test_destination(b_files.path(), b_out.path());
-    let b1_key = own_book(&b, b_out.path(), "libro", "b-store-acct", "b1").await;
-    // B probed b1 when it stored it; the values travel with the upload.
-    let b1_probe = bookclerk_library::FileProbe {
-        content_type: "audio/mp4".into(),
-        bitrate_kbps: Some(64),
-        lossless: false,
-        source_store: Some("libro".into()),
-    };
-    {
-        let plugin = "path:file:///tmp/libro";
-        let b1 = b
-            .scope(plugin, "libro")
-            .upsert_book(&new_book(plugin, "libro", "b-store-acct", "b1"))
-            .await
-            .unwrap();
-        let owner = b
-            .file_owner_of_holding(&b1.holding_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(b
-            .record_edition_file("local", &b1_key, &owner, bookclerk_library::FileRole::Audio)
-            .await
-            .unwrap());
-        assert!(b
-            .set_edition_file_probe("local", &b1_key, &owner, &b1_probe)
-            .await
-            .unwrap());
-    }
+    own_book(&b, b_out.path(), "libro", "b-store-acct", "b1").await;
     // A title B holds that A also holds for Riley: it came from A.
     own_book(&b, b_out.path(), "test", "riley-acct", "echo1").await;
     a.scope(super::super::tests::PLUGIN, "test")
@@ -353,12 +359,9 @@ async fn a_tree_of_libraries_shares_books_one_hop_at_a_time() {
     let report = c_sync.sync_once().await.unwrap();
     assert_eq!((report.sent, report.upserted, report.delivered), (1, 1, 1));
     assert_eq!(
-        tree(b_out.path())
-            .into_iter()
-            .filter(|key| key.starts_with("Author/c1/"))
-            .collect::<Vec<_>>(),
-        vec!["Author/c1/c1.jpg", "Author/c1/c1.m4b"],
-        "C's title arrived on B under its own keys, without unrelated files"
+        title_files(b_out.path(), "Title c1"),
+        vec!["jpg", "m4b"],
+        "C's title arrived on B, named by B's own acquire, without unrelated files"
     );
     let on_b = list_branch_titles(&b, None, 10).await.unwrap();
     assert_eq!(on_b.len(), 1);
@@ -381,7 +384,10 @@ async fn a_tree_of_libraries_shares_books_one_hop_at_a_time() {
     for entry in b_sync.entries(true, false).await.unwrap() {
         let shelf = b_sync.shelf.primary().await.unwrap();
         let loaded = b_sync.load(&entry).await.unwrap().unwrap();
-        let title = b_sync.title(shelf.as_ref(), &entry, &loaded).await.unwrap();
+        let title = b_sync
+            .title(shelf.backend.as_ref(), &entry, &loaded)
+            .await
+            .unwrap();
         let json = serde_json::to_value(&title).unwrap();
         for key in json.as_object().unwrap().keys() {
             assert!(
@@ -423,38 +429,23 @@ async fn a_tree_of_libraries_shares_books_one_hop_at_a_time() {
     assert_eq!(report.sent, 3, "b1, c1 and echo1 are named");
     assert_eq!((report.upserted, report.skipped), (2, 1));
     assert_eq!(report.delivered, 2);
-    assert_eq!(
-        tree(a_out.path()),
-        vec![
-            "Author/b1/b1.jpg",
-            "Author/b1/b1.m4b",
-            "Author/c1/c1.jpg",
-            "Author/c1/c1.m4b",
-        ],
-        "both titles reached A's destination; the echo did not"
-    );
-    for key in ["Author/b1/b1.m4b", "Author/c1/c1.m4b"] {
+    for title in ["Title b1", "Title c1"] {
         assert_eq!(
-            std::fs::read(a_out.path().join(key)).unwrap(),
-            std::fs::read(b_out.path().join(key)).unwrap()
+            title_files(a_out.path(), title),
+            vec!["jpg", "m4b"],
+            "{title} reached A's destination through A's own acquire"
         );
     }
-    // B's probe of b1 is on A's row for it; c1, which B never probed, and
-    // the cover have none.
-    assert_eq!(
-        a.edition_file_probe("local", &b1_key).await.unwrap(),
-        Some(b1_probe)
+    assert!(
+        title_files(a_out.path(), "Title echo1").is_empty(),
+        "the echo did not"
     );
-    for key in ["Author/c1/c1.m4b", "Author/b1/b1.jpg"] {
-        assert_eq!(a.edition_file_probe("local", key).await.unwrap(), None);
-    }
-    // Upload reuse: every file went through the upload endpoint under the
-    // catalog item (C's to B, B's two to A), and nothing was staged under
-    // A's files dir.
+    // Every file was offered through the upload endpoint under the catalog
+    // item (C's two to B, B's four to A), kept aside, and gone once taken.
     let captured = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
     let received = captured
         .lines()
-        .filter(|line| line.contains("a host's uploaded file reached every destination"))
+        .filter(|line| line.contains("a host's offered file is kept aside"))
         .collect::<Vec<_>>();
     assert_eq!(received.len(), 6, "{received:#?}");
     assert!(received
@@ -464,12 +455,10 @@ async fn a_tree_of_libraries_shares_books_one_hop_at_a_time() {
         !captured.contains("Bookclerk-Upload "),
         "an upload token reached the logs"
     );
-    let big = payload("c1", 200_000);
-    for file in tree(a_files.path()) {
-        assert_ne!(
-            std::fs::read(a_files.path().join(&file)).unwrap(),
-            big,
-            "A staged {file}"
+    for files in [a_files.path(), b_files.path()] {
+        assert!(
+            tree(&files.join("offers")).is_empty(),
+            "nothing stays aside once taken"
         );
     }
 
@@ -536,7 +525,7 @@ async fn a_tree_of_libraries_shares_books_one_hop_at_a_time() {
     let shelf = b_sync.shelf.primary().await.unwrap();
     let first_loaded = b_sync.load(&first).await.unwrap().unwrap();
     let first_title = b_sync
-        .title(shelf.as_ref(), &first, &first_loaded)
+        .title(shelf.backend.as_ref(), &first, &first_loaded)
         .await
         .unwrap();
     assert!(matches!(
@@ -552,7 +541,7 @@ async fn a_tree_of_libraries_shares_books_one_hop_at_a_time() {
     );
     assert!(!shares(&a, "c1").await, "C's title was withdrawn");
     assert!(shares(&a, "b1").await);
-    assert!(a_out.path().join("Author/c1/c1.m4b").exists());
+    assert_eq!(title_files(a_out.path(), "Title c1"), vec!["jpg", "m4b"]);
 
     // Sharing off: B's titles on A go, nothing new arrives, and the owner
     // forgets the files B left behind in bulk; the files stay.
@@ -566,7 +555,7 @@ async fn a_tree_of_libraries_shares_books_one_hop_at_a_time() {
     assert!(list_branch_titles(&a, None, 10).await.unwrap().is_empty());
     assert_eq!(remove_detached_branch_titles(&a, None).await.unwrap(), 2);
     assert!(list_branch_titles(&a, None, 10).await.unwrap().is_empty());
-    assert!(a_out.path().join("Author/b1/b1.m4b").exists());
+    assert_eq!(title_files(a_out.path(), "Title b1"), vec!["jpg", "m4b"]);
 
     let listed = b_sync.entries(true, false).await.unwrap();
     // C leaves B: B no longer holds its title.
@@ -696,9 +685,119 @@ impl StorageBackend for FlakyList {
 }
 
 impl BranchShelf for FlakyList {
-    async fn primary(&self) -> Option<Box<dyn StorageBackend>> {
-        Some(self.clone_box())
+    async fn primary(&self) -> Option<PrimaryShelf> {
+        Some(PrimaryShelf {
+            id: "local".into(),
+            backend: self.clone_box(),
+        })
     }
+}
+
+/// A branch that changes the files of a title the library already took
+/// is not asked for them again on every pass: the library keeps its own
+/// copy and records the new files as delivered. A title the library's
+/// acquire cannot take is refused for a while rather than offered again
+/// on every pass.
+#[tokio::test]
+async fn a_changed_or_untakeable_title_is_not_offered_on_every_pass() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let logs = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_ansi(false)
+        .with_writer(logs.clone())
+        .finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+    let offered = || {
+        String::from_utf8_lossy(&logs.0.lock().unwrap())
+            .lines()
+            .filter(|line| line.contains("a host's offered file is kept aside"))
+            .count()
+    };
+    let a_files = tempfile::tempdir().unwrap();
+    let (a_state, a) = crate::node_api::tests::test_state(&a_files).await;
+    let a_addr = serve(crate::api::router(Arc::clone(&a_state), None)).await;
+    let a_origin = public_origin(&a_state, &format!("http://127.0.0.1:{}", a_addr.port())).await;
+    let (riley, _token) = owner_account(&a, b"riley-token-v1").await;
+    let a_out = tempfile::tempdir().unwrap();
+    crate::node_api::uploads::set_test_destination(a_files.path(), a_out.path());
+
+    let b_files = tempfile::tempdir().unwrap();
+    let b = host_store(b_files.path()).await;
+    let b_out = tempfile::tempdir().unwrap();
+    own_book(&b, b_out.path(), "libro", "b-store-acct", "b1").await;
+    // b2's audio is no audio file the library's acquire can read.
+    own_book(&b, b_out.path(), "libro", "b-store-acct", "b2").await;
+    std::fs::write(b_out.path().join("Author/b2/b2.m4b"), payload("b2", 4096)).unwrap();
+    let b_link = join(&a, &b, riley, &a_origin, None).await.unwrap();
+    let (b_handle, _b_stop) = start(&b, &b_link).await;
+    let b_sync = CatalogSync::new(
+        b.clone(),
+        b_link.parent_library_id.clone(),
+        b_handle,
+        DirShelf(b_out.path().to_path_buf()),
+    );
+    let report = b_sync.sync_once().await.unwrap();
+    assert_eq!((report.sent, report.delivered), (2, 1));
+    assert_eq!(title_files(a_out.path(), "Title b1"), vec!["jpg", "m4b"]);
+    assert!(title_files(a_out.path(), "Title b2").is_empty());
+    let taken = std::fs::read(
+        a_out.path().join(
+            tree(a_out.path())
+                .into_iter()
+                .find(|key| key.starts_with("Title b1/") && key.ends_with(".jpg"))
+                .unwrap(),
+        ),
+    )
+    .unwrap();
+
+    // b2 was refused: the next pass does not offer it again.
+    let before = offered();
+    let report = b_sync.sync_once().await.unwrap();
+    assert_eq!(report.delivered, 0);
+    assert_eq!(offered(), before, "the refused title was offered again");
+
+    // B changes b1's cover: the change is offered once and recorded as
+    // delivered; A keeps the copy it took.
+    std::fs::write(
+        b_out.path().join("Author/b1/b1.jpg"),
+        payload("b1-new", 1200),
+    )
+    .unwrap();
+    // B records the change, as its acquire would (the title's change time
+    // moves past the sync cursor).
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let plugin = "path:file:///tmp/libro";
+    let b1 = b
+        .scope(plugin, "libro")
+        .upsert_book(&new_book(plugin, "libro", "b-store-acct", "b1"))
+        .await
+        .unwrap();
+    b.set_acquire_status(
+        &b1.holding_id,
+        "b-store-acct",
+        AcquireStatus::Acquired,
+        Some("Author/b1/b1.m4b"),
+        None,
+    )
+    .await
+    .unwrap();
+    let report = b_sync.sync_once().await.unwrap();
+    assert_eq!((report.sent, report.delivered), (1, 1));
+    let after_change = offered();
+    assert!(after_change > before);
+    let report = b_sync.sync_once().await.unwrap();
+    assert_eq!((report.sent, report.delivered), (0, 0));
+    assert_eq!(
+        offered(),
+        after_change,
+        "the changed title was offered again"
+    );
+    let kept = tree(a_out.path())
+        .into_iter()
+        .find(|key| key.starts_with("Title b1/") && key.ends_with(".jpg"))
+        .unwrap();
+    assert_eq!(std::fs::read(a_out.path().join(kept)).unwrap(), taken);
 }
 
 /// A title whose files cannot be listed for a moment is not taken as gone:
@@ -768,6 +867,26 @@ async fn a_title_that_cannot_be_listed_now_is_not_withdrawn() {
     let report = b_sync.sync_once().await.unwrap();
     assert_eq!(report.sent, 2, "the pass resumed before {first}");
     assert!(shares(&a, &first).await);
+    assert_eq!(b_sync.sync_once().await.unwrap().sent, 0);
+
+    // A title whose files changed after a pass listed them (its delivery
+    // found a file's size moved) is sent again on the next pass, though
+    // the cursor is past it, and once only: the cursor does not move back.
+    let first_ref = b_sync
+        .entries(false, false)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.reference.product_id == first)
+        .unwrap()
+        .reference;
+    b_sync.relist.lock().unwrap().insert(first_ref);
+    assert_eq!(
+        b_sync.sync_once().await.unwrap().sent,
+        1,
+        "{first} listed again"
+    );
+    assert!(b_sync.relist.lock().unwrap().is_empty());
     assert_eq!(b_sync.sync_once().await.unwrap().sent, 0);
 
     // While the destination lists nothing (it is down), no title runs out

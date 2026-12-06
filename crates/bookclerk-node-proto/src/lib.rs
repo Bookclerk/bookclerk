@@ -49,8 +49,10 @@
 //!
 //! A branch shares the titles of its own library with the library it
 //! joined ([`Body::CatalogBegin`], [`Body::CatalogSync`],
-//! [`Body::CatalogUpload`]; see [`CatalogTitle`]): titles carry no account
-//! or user field, and files reuse the upload endpoint.
+//! [`Body::CatalogOffer`]; see [`CatalogTitle`]): titles carry no account
+//! or user field, and a wanted title's copy is offered as an acquire's is,
+//! over the upload endpoint, for the library to take through its own
+//! acquire.
 //!
 //! A library asks its branches whether they can supply works it knows
 //! ([`LookupWork`], by strong identifiers, never titles): it stores the
@@ -138,22 +140,22 @@ pub use clerk_socket::{
     CLERK_SUBPROTOCOL, MAX_CLERK_FRAME_BYTES, MAX_CLERK_TOPICS, MAX_CLERK_TOPIC_BYTES,
 };
 pub use copies::{
-    copy_answer_head_end, copy_grant_problem, copy_granted_problem, copy_offer_problem,
-    copy_tracks_problem, is_copy_id, parse_copy_answer, parse_copy_range, CopyAnswer, CopyFile,
-    CopyGrantedFrame, CopyRange, CopyRole, OfferedFile, COPIES_PATH, COPY_AUTH_SCHEME,
-    MAX_COPY_ANSWER_HEAD_BYTES, MAX_COPY_FILES, MAX_COPY_FILE_BYTES, MAX_COPY_NAME_BYTES,
-    MAX_COPY_TOKEN_SECS,
+    catalog_offer_problem, copy_answer_head_end, copy_grant_problem, copy_granted_problem,
+    copy_offer_problem, copy_tracks_problem, is_copy_id, parse_copy_answer, parse_copy_range,
+    CopyAnswer, CopyFile, CopyGrantedFrame, CopyRange, CopyRole, OfferedFile, COPIES_PATH,
+    COPY_AUTH_SCHEME, MAX_COPY_ANSWER_HEAD_BYTES, MAX_COPY_FILES, MAX_COPY_FILE_BYTES,
+    MAX_COPY_NAME_BYTES, MAX_COPY_TOKEN_SECS,
 };
 pub use ed25519_dalek::SigningKey;
 pub use frames::{
     deployments_page_problem, is_destination_id, is_storage_key, scan_pass_end_problem,
     scan_removed_problem, target_destinations_problem, AcquireTarget, Body, CallNumber,
-    ClaimFilter, ClaimScope, FileCopy, Frame, FrameError, HeldFence, JobStatusEntry, KeeperOutcome,
+    ClaimFilter, ClaimScope, Frame, FrameError, HeldFence, JobStatusEntry, KeeperOutcome,
     PlanDestination, RemoteArtifact, RemoteDeployment, RemoteVersion, ScanImport, ScanToken,
-    TargetTitle, UploadAnswer, UploadCommitRequest, UploadFile, UploadProbe, WorkJob, ITEM_JOB,
+    TargetTitle, UploadAnswer, UploadCommitRequest, UploadProbe, WorkJob, ITEM_JOB,
     MAX_CALL_NUMBER_BYTES, MAX_DESTINATION_ID_BYTES, MAX_PROBE_BITRATE_KBPS, MAX_SCAN_BATCH_ROWS,
     MAX_SCAN_PRODUCT_ID_BYTES, MAX_SCAN_REMOVED_IDS, MAX_SCAN_ROW_BYTES, MAX_SCAN_SYNC_TOKEN_BYTES,
-    MAX_SCAN_TOKENS, MAX_STATUS_JOBS, MAX_UPLOAD_COPIES, MAX_UPLOAD_FILES, MAX_UPLOAD_FILE_BYTES,
+    MAX_SCAN_TOKENS, MAX_STATUS_JOBS, MAX_UPLOAD_FILES, MAX_UPLOAD_FILE_BYTES,
     MAX_UPLOAD_KEY_BYTES, REFRESH_KEPT_ELSEWHERE,
 };
 pub use join::{

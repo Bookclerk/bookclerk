@@ -904,16 +904,17 @@ destination as it was delivered.
    for the primary audio and parts their place in playing order
    (`track`, the primary 1 and its parts 2 to n). A copy whose parts
    can't be numbered that way fails on the host. The library answers
-   `upload.granted`, as for an upload. A title whose edition the library
+   `upload.granted`. A title whose edition the library
    already holds is answered `edition_acquired`, and the host counts it as
    acquired. A copy larger in total than the library's
    `jobs.temp_quota_bytes` is answered `copy_too_large` before anything is
    kept aside, since its acquire could never hold it, and the title fails
    on the host.
-2. **Send.** The host sends each file to the upload endpoint, as for an
-   upload, in parts and resumably. The receiving shared node checks the
-   size, digest and fence the same way, but keeps the files aside in
-   `offers/<upload id>/` under its files folder until the commit.
+2. **Send.** The host sends each file to the
+   [upload endpoint](#the-upload-endpoint), in parts and resumably. The
+   receiving shared node checks each file's size, digest and fence and
+   keeps the files aside in `offers/<upload id>/` under its files folder
+   until the commit.
 3. **Commit.** The host sends the commit. The shared node starts its own
    acquire of the title with the offered files as its copy, which never
    asks the store, and answers `202 taking`. The host commits again every
@@ -931,8 +932,8 @@ destination as it was delivered.
 The acquire writes to the destinations reachable at the time, with their
 filters. It stores each companion the host offered for every
 destination that keeps it, and doesn't fetch one the host didn't offer. An offer that's aborted (its fence
-lost, or the title offered again) has its files deleted by the same
-sweep as an upload's.
+lost, or the title offered again) has its files deleted by the
+upload endpoint's sweep.
 
 Once no title of the job is left, the host sends `complete`. The library
 accepts it only when it finds every title of the job acquired itself,
@@ -940,69 +941,33 @@ and otherwise answers `refused` with `titles_remaining`, so the host's
 word alone never ends the job. A job whose cancel was requested ends
 cancelled instead.
 
-A host no longer uploads a title it acquired. Uploads still carry the
-files of a branch's own books (see
-[Branches of branches](#branches-of-branches)), until those move to
-offers too.
+A branch's own books reach the library the same way (see
+[Branches of branches](#branches-of-branches)): every copy a branch
+sends goes through the library's own acquire, which names, records and
+stores the files itself.
 
-## Uploads
+## The upload endpoint
 
-> [!NOTE]
-> A host delivers the titles it acquires as [copy offers](#copy-offers).
-> Uploads now carry only the files of a branch's own books, and are
-> removed once those move to offers.
+Every offered file, a job's or a branch's own book's, goes through the
+same two routes on the shared node that received the offer. Nothing
+reaches a destination from here: the files are kept aside until the
+commit runs the library's own acquire on them.
 
-Files stream **through** the owner to its destinations. Nothing is staged
-on a shared node's disk.
-
-A branch's book goes to every output destination deployed on the shared
-node that receives it.
-
-1. **Grant.** The branch sends `catalog.upload` over the node socket,
-   naming the title and carrying a manifest. The manifest lists each distinct file content once (`size`,
-   `sha256`, `content_type`), with a list of **copies**, one
-   `{destination, key}` per destination the title goes to, and no
-   other. An audio file the host
-   could probe also carries `probe` (`bitrate_kbps`, `lossless`,
-   `source_store`), which the owner keeps on the file's row once the
-   upload commits (see [What a stored file's row
-   says](media.md#what-a-stored-files-row-says)). The owner answers
-   `upload.granted` with an upload id and a bearer token **sealed to the
-   host's box key**. Only its hash is stored, and it lives one hour.
-
-   The grant pins each destination's configuration revision as well as
-   its id. A title another account's holding of the same edition has
-   already acquired is answered `edition_acquired`: the library holds
-   it, so the host counts it as acquired and sends nothing. The
-   exception is a **better copy**: when the host's probe of the primary
-   audio is better than the probe the library recorded for that key
-   (lossless over lossy, then the higher bitrate), the upload replaces
-   the edition's files.
-2. **Send.** The host sends
-   `PUT /api/node/v1/uploads/{upload_id}/files/{n}` per file, with
-   `Authorization: Bookclerk-Upload <token>`. The owner tees the body,
-   chunk by chunk, into each of those destinations under that
-   destination's key. If the title's destinations change before the
-   commit (one is deployed or undeployed, a filter is edited, or a
-   destination's configuration changes, such as a moved root or bucket),
-   the upload is refused with `destinations_changed` and the title fails
-   on the host.
-
-   A better copy is written under a temporary name beside each key
-   (ending `.bookclerk-staged-<upload id>`), and moved onto the key only
-   at the commit. Until then the library's copy, and what its rows say about
-   it, stay as they were.
-   It checks the size and SHA-256 as it streams, and re-checks the job's
-   fence about once a second.
+1. **Send.** The host sends
+   `PUT /api/node/v1/uploads/{upload_id}/files/{n}` per offered file, with
+   `Authorization: Bookclerk-Upload <token>` (the token the grant sealed
+   to the host's box key; only its hash is stored, and it lives one hour
+   past its latest extension). The shared node checks the size and SHA-256
+   as the file streams, re-checks the job's fence about once a second,
+   and keeps the file in `offers/<upload id>/` under its files folder.
 
    A file larger than 64 MiB goes in parts, so a relay that caps
    request bodies (such as an ingress plugin's Cloudflare Worker, 100 MB
    on the Free plan) passes it. Each part is its own `PUT` of the same
    URL with `Content-Range: bytes <first>-<last>/<size>`, in order. The
    owner answers `200 partial` with the `offset` it needs next until the
-   last part, which is answered like a whole file. The parts feed one
-   write per destination, so the file is still never staged and the
-   checks cover the whole file.
+   last part, which is answered like a whole file. The checks cover the
+   whole file.
 
    An interrupted file resumes. Before sending, and after a part breaks,
    the host sends an empty `PUT` with `Content-Range: bytes */<size>`;
@@ -1013,42 +978,34 @@ node that receives it.
    without a part; after that, or once the owner restarts, it starts
    again from byte 0. A file small enough to send whole starts again
    too.
-3. **Commit.** The host sends `POST /api/node/v1/uploads/{upload_id}/commit`.
-   A better copy's files move onto their keys first. The commit is
-   refused with `edition_changed` when the title's listing now sells
-   another edition than the one the upload's keys belong to. One
-   canonical batch, gated on the live fence, marks the title
-   acquired, records a stored copy of the edition on each destination
-   the primary audio was written to (`edition_copies`), publishes
-   `book_acquired`. A commit never completes a job.
+2. **Commit.** The host sends `POST /api/node/v1/uploads/{upload_id}/commit`,
+   which starts the library's acquire of the offered copy and answers
+   `202 taking` until it ends (see [Copy offers](#copy-offers)).
 
-A destination sees the end of its stream only after the whole body
-matched. A mismatch or a lost fence ends every destination's stream with
-an error, so each discards what it wrote. So does a broken connection
-while a file is sent whole. A part whose connection breaks keeps the
+A mismatch, a lost fence or a broken connection while a file is sent
+whole leaves nothing kept aside. A part whose connection breaks keeps the
 bytes that arrived: the file stays open at that offset until its last
 part, an abort, or 10 minutes without a part.
 
-An aborted upload's files are deleted by the shared node that received
-them. Each shared node sweeps its uploads every 5 minutes. It aborts an
-open upload whose host is gone (its job's lease ran out), and deletes
-the files of one aborted on another node. An upload stays `discarding`
-until every file is deleted, so a delete that fails is tried again on
+An aborted offer's files are deleted by the shared node that received
+them. Each shared node sweeps its offers every 5 minutes. It aborts an
+open offer whose host is gone (its job's lease ran out), and a catalog
+offer the branch abandoned (its token expired with no take running), and
+deletes the files of one aborted on another node. An offer stays `discarding`
+until its files are deleted, so a delete that fails is tried again on
 the next sweep. If the receiving node is removed from the library first,
-retention drops the upload.
+retention drops the offer.
 
 | Refusal | Meaning |
 | --- | --- |
-| `401 unauthorized` | Unknown upload, or a wrong or expired token |
+| `401 unauthorized` | Unknown offer, or a wrong or expired token |
 | `421 misdirected` | Another shared node granted it |
 | `409 lost` | The fence is gone |
-| `422 refused`, `422 destinations_changed` | The shared node's destinations, or their configuration, aren't the ones the manifest was written for. The upload is aborted and the title fails on the host, to be retried |
-| `422 refused`, reason `edition_changed` | At the commit, the title's listing sells another edition than the one the upload's keys belong to. The title fails on the host, to be retried |
-| `422 invalid_range` | A part's `Content-Range` isn't exactly a part of the declared file |
+| `422 refused`, reason `content_mismatch` or `size_mismatch` | The file isn't the one offered |
+| `422 invalid_range` | A part's `Content-Range` isn't exactly a part of the offered file |
 | `503 unavailable`, reason `resume` | A part didn't start where the open file stands; send from `offset` |
 
-Limits: 512 files per title, 8 GiB per file, 16 copies per file and 1 KiB
-keys.
+Limits: 512 files per title and 8 GiB per file.
 
 These routes sit outside the cookie and operator-auth layers, because the
 sealed token is the credential. They run the transport policy first.
@@ -1251,34 +1208,41 @@ C is B's.
   store scan would, and records B as holding it, so C's books are simply
   B's books there, belonging to the A user who owns B. A title B got from
   A, or acquired for A and added to its own library, isn't sent back.
-- **Files** stream to A's outputs through the same upload endpoint a
-  branch's acquire uses (nothing staged on A), under the keys they have on
-  B. A title whose files would land on a key another book in A already
-  uses is recorded, but its files aren't sent. A asks for them again only
-  after a day or once B's file list for that title changes, not on every
-  sync. While B still has an upload of that title open, the refusal isn't
-  recorded. The files of an edition A already has aren't sent either (acquired there, or delivered by another branch),
-  so each edition arrives once. If the branch that delivered an edition
-  stops sharing it, its files stay on A, and another branch's title of the
-  same edition counts as delivered by them when they are exactly that
-  title's files: every key the title lists is on record for the edition,
-  every audio key on record is in the title's list, and their media types
-  agree. That title can still be passed on to A's own library. Only
-  files a branch left behind when it stopped sharing count this way: not
-  files A acquired itself, not a job's upload, not files of a branch that
-  was removed, and not files whose branch still holds the title. A title that was delivered before under another file list
-  doesn't take them over either. If A has no output deployed, it records
+- **Files** reach A as a [copy offer](#copy-offers) of the title
+  (`catalog.offer`): B lists the files its primary destination recorded
+  for the edition, with their roles, playing order, sizes, digests and
+  probes, sends them to A's [upload endpoint](#the-upload-endpoint), and
+  commits. The offer carries the digest of the title's file list as B
+  read it: A refuses it (`manifest_changed`) unless that is the list B
+  last shared, so files B changed since then wait until B lists the title
+  again. A takes them through its own acquire, which names and stores
+  every destination's copy itself, so a file never lands under a name B
+  chose. A title A's acquire can't take is recorded, and A asks for its
+  files again only after a day or once B's file list for that title
+  changes, not on every sync. The files of an edition A already has
+  aren't sent (acquired there, or delivered by another branch), so each
+  edition arrives once. If the branch that delivered an edition stops
+  sharing it, its files stay on A, and another branch's title of the
+  same edition counts as delivered by them. Only files a branch's offer
+  left behind when it stopped sharing count this way: not files A
+  acquired itself, not a job's copy, not files of a branch that was
+  removed, and not files whose branch still holds the title.
+  If A has no output deployed, it records
   the titles without files. If a title A already has the files of later
   moves to another edition (an Administrator pins its listing there, or
   the listing is linked again to another edition), those files belong to
   the edition it matched before: A counts the title as not delivered
-  again and asks B for its files.
+  again and asks B for its files. A move while an offer is being taken
+  refuses that offer (`edition_changed`), before the take writes or at its
+  commit, rather than storing or counting its files as the new edition's.
 - **Sync** runs when the branch connects, every 5 minutes, and at once
   when a setting changes. Each file a title lists carries a content
   version from B's storage (its change signature, entity tag or
   modification time), so a file B replaces under the same name and size
-  is sent to A again once B lists the title again (at the latest on the
-  next full pass). It is incremental and resumes after a
+  is offered to A again once B lists the title again (at the latest on
+  the next full pass). A title A already took keeps A's own copy: A
+  records B's new files as delivered without taking them again, so the
+  title isn't offered on every pass. It is incremental and resumes after a
   reconnect. A full pass (after a setting changes, and once a day) also
   withdraws titles B no longer has. If B can't list a title's files (its
   destination is briefly unreachable), the pass keeps the title and tries
@@ -1358,7 +1322,8 @@ counts it as holding those titles. Files it already delivered are kept.
 When nothing else in A holds that book either, its files are marked as
 from a branch that left, until the owner removes the entries with
 **Remove** (or `POST /api/config/branches/titles/remove {node_id?}`). The
-files themselves stay in A's outputs. A book a store account or another
+files themselves stay in A's outputs. A book left with no files on record
+is no longer marked acquired in A either. A book a store account or another
 branch in A still holds keeps its files as that book's. If the branch
 shares the title again later, it is delivered again.
 

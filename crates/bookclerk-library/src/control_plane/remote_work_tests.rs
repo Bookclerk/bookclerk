@@ -21,7 +21,7 @@ use crate::models::{EnqueueJobSpec, EnqueueOutcome, JobKind, JobPayload, JobReso
 use crate::secrets::{
     build_sealed_record, get_secret, secret_account_type, secret_kind, unseal_secret, upsert_secret,
 };
-use crate::store::{FileOwner, FileRole, LibraryStore, ACQUIRE_WRITER};
+use crate::store::LibraryStore;
 
 const PLUGIN: &str = "path:file:///tmp/store#store";
 const HOST: &str = "host-riley";
@@ -1020,74 +1020,6 @@ async fn a_pinned_job_without_an_account_passes_no_filter() {
     assert!(consented.admits(&w.store, &record).await.unwrap());
 }
 
-/// A title's commit is refused `edition_changed` when a rescan moved its
-/// listing to another edition after the grant: the keys stay filed under
-/// the edition they were claimed for, and the title is not marked acquired
-/// over them (#688).
-#[tokio::test]
-async fn an_upload_commit_is_refused_once_the_title_moved_to_another_edition() {
-    let _guard = master_key_test_lock_async().await;
-    let w = world().await;
-    let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
-    let (book_uuid, files) = riley_title(&w.store).await;
-    let other = w
-        .store
-        .scope(PLUGIN, "test")
-        .upsert_book(&crate::store::NewBook {
-            ..scanned("riley-acct", "t8")
-        })
-        .await
-        .unwrap();
-    let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    let UploadGrant::Granted { upload_id, .. } =
-        grant_title(&w.store, &job_id, fence, &book_uuid, &files).await
-    else {
-        panic!("granted");
-    };
-    for index in 0..files.len() {
-        assert!(record_upload_file(&w.store, &upload_id, index)
-            .await
-            .unwrap());
-    }
-    // A rescan resolved the title's listing to the other title's edition.
-    let FileOwner::Edition(moved_to) = owner_of(&w.store, &other.holding_id).await;
-    let listing = crate::entities::holdings::Entity::find_by_id(book_uuid.clone())
-        .one(w.store.db())
-        .await
-        .unwrap()
-        .unwrap()
-        .listing_id;
-    crate::entities::store_listings::Entity::update_many()
-        .col_expr(
-            crate::entities::store_listings::Column::EditionId,
-            Expr::value(moved_to),
-        )
-        .filter(crate::entities::store_listings::Column::Id.eq(listing))
-        .exec(w.store.db())
-        .await
-        .unwrap();
-    assert_eq!(
-        commit_upload(&w.store, &upload_id).await.unwrap(),
-        UploadCommit::Refused("edition_changed")
-    );
-    let book = w
-        .store
-        .acquire_title_of_holding(&book_uuid)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_ne!(book.status, crate::models::AcquireStatus::Acquired);
-    assert_eq!(
-        load_upload(&w.store, &upload_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .state,
-        "open",
-        "nothing was committed"
-    );
-}
-
 /// A job naming its account by label, or by its id in another case, is
 /// filtered by that account's plugin, as the executor resolves it.
 #[tokio::test]
@@ -1673,7 +1605,7 @@ async fn pass_reports_keep_sync_state(w: World, name: &str) {
     );
 }
 
-/// A results batch or an upload grant under a fence that expired and was
+/// A results batch or a copy offer under a fence that expired and was
 /// reclaimed is refused, and writes nothing.
 #[tokio::test]
 async fn a_stale_fence_cannot_write_scan_rows_or_open_uploads() {
@@ -1714,26 +1646,17 @@ async fn a_stale_fence_cannot_write_scan_rows_or_open_uploads() {
 
     let acquire = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
     let (book_uuid, files) = riley_title(&w.store).await;
-    let primary_key = files[0].copies[0].key.as_str();
-    let folder = primary_key
-        .rsplit_once('/')
-        .map_or("", |(folder, _)| folder);
     let stale = claim(&w.store).await.unwrap().job.lease_generation;
     expire_lease(&w.store, &acquire).await;
     assert!(matches!(
-        grant_upload(
+        grant_copy_offer(
             &w.store,
             HOST,
             &acquire,
             stale,
             "shared-node",
-            &UploadGrantRequest {
-                holding_id: &holding_of(&w.store, &book_uuid).await,
-                primary_key,
-                pdf_key: None,
-                files: &files,
-                destinations: &local(folder),
-            }
+            &holding_of(&w.store, &book_uuid).await,
+            &files,
         )
         .await
         .unwrap(),
@@ -1759,16 +1682,6 @@ async fn complete(store: &LibraryStore, job_id: &str, fence: i64, detail: &str) 
     .unwrap()
 }
 
-/// The owner's one `local` destination, its title scope `folder`.
-fn local(folder: &str) -> Vec<UploadDestination> {
-    vec![UploadDestination {
-        id: "local".into(),
-        title_folders: vec![folder.into()],
-        title_names: None,
-        config_revision: 0,
-    }]
-}
-
 /// The account holding of the books row `book_uuid` (the id an upload is
 /// granted for); empty for a uuid with no holding, which no grant accepts.
 async fn holding_of(store: &LibraryStore, book_uuid: &str) -> String {
@@ -1780,41 +1693,38 @@ async fn holding_of(store: &LibraryStore, book_uuid: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Grants, receives and commits one title's upload.
-async fn upload_title(
+/// Grants, receives and commits one title's copy offer, marking the
+/// title acquired first as the library's take of it would.
+async fn take_title(
     store: &LibraryStore,
     job_id: &str,
     fence: i64,
     book_uuid: &str,
-    files: &[bookclerk_node_proto::UploadFile],
+    files: &[bookclerk_node_proto::OfferedFile],
 ) {
-    let primary_key = files[0].copies[0].key.as_str();
-    let folder = primary_key
-        .rsplit_once('/')
-        .map_or("", |(folder, _)| folder);
-    let UploadGrant::Granted { upload_id, .. } = grant_upload(
-        store,
-        HOST,
-        job_id,
-        fence,
-        "owner",
-        &UploadGrantRequest {
-            holding_id: &holding_of(store, book_uuid).await,
-            primary_key,
-            pdf_key: None,
-            files,
-            destinations: &local(folder),
-        },
-    )
-    .await
-    .unwrap() else {
+    let holding = holding_of(store, book_uuid).await;
+    let UploadGrant::Granted { upload_id, .. } =
+        grant_copy_offer(store, HOST, job_id, fence, "owner", &holding, files)
+            .await
+            .unwrap()
+    else {
         panic!("granted");
     };
     for index in 0..files.len() {
         assert!(record_upload_file(store, &upload_id, index).await.unwrap());
     }
+    let key = format!("Author/{book_uuid}/{}", files[0].name);
+    store
+        .set_holding_acquire_status(
+            &holding,
+            crate::models::AcquireStatus::Acquired,
+            Some(&key),
+            None,
+        )
+        .await
+        .unwrap();
     assert_eq!(
-        commit_upload(store, &upload_id).await.unwrap(),
+        commit_copy_offer(store, &upload_id).await.unwrap(),
         UploadCommit::Committed
     );
 }
@@ -1838,7 +1748,7 @@ async fn an_acquire_completes_only_once_every_title_is_in() {
         .unwrap()
         .holding_id;
     let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    upload_title(&w.store, &job_id, fence, &first, &files).await;
+    take_title(&w.store, &job_id, fence, &first, &files).await;
     assert_eq!(
         complete(&w.store, &job_id, fence, "all done").await,
         RemoteFinish::Refused("titles_remaining"),
@@ -1853,9 +1763,7 @@ async fn an_acquire_completes_only_once_every_title_is_in() {
             .is_empty(),
         "the job keeps its permits"
     );
-    let mut second_files = files.clone();
-    second_files[0].copies[0].key = "Author/Title 2/Title 2.m4b".into();
-    upload_title(&w.store, &job_id, fence, &second, &second_files).await;
+    take_title(&w.store, &job_id, fence, &second, &files).await;
     assert_eq!(
         complete(&w.store, &job_id, fence, "all done").await,
         RemoteFinish::Done
@@ -1897,19 +1805,14 @@ async fn a_live_fence_keeps_its_upload_token_alive() {
     let fence = claim(&w.store).await.unwrap().job.lease_generation;
     let UploadGrant::Granted {
         upload_id, token, ..
-    } = grant_upload(
+    } = grant_copy_offer(
         &w.store,
         HOST,
         &job_id,
         fence,
         "owner",
-        &UploadGrantRequest {
-            holding_id: &holding_of(&w.store, &book_uuid).await,
-            primary_key: "Author/Title/Title.m4b",
-            pdf_key: None,
-            files: &files,
-            destinations: &local("Author/Title"),
-        },
+        &holding_of(&w.store, &book_uuid).await,
+        &files,
     )
     .await
     .unwrap()
@@ -1962,23 +1865,17 @@ async fn an_abort_answers_the_files_it_had_received() {
     let w = world().await;
     let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
     let (book_uuid, mut files) = riley_title(&w.store).await;
-    files.push(bookclerk_node_proto::UploadFile {
-        copies: vec![bookclerk_node_proto::FileCopy {
-            destination: "local".into(),
-            key: "Author/Title/cover.jpg".into(),
-        }],
+    files.push(bookclerk_node_proto::OfferedFile {
+        name: "cover.jpg".into(),
+        role: bookclerk_node_proto::CopyRole::Cover,
+        content_type: None,
+        track: None,
         ..files[0].clone()
     });
     let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    let request = UploadGrantRequest {
-        holding_id: &holding_of(&w.store, &book_uuid).await,
-        primary_key: "Author/Title/Title.m4b",
-        pdf_key: None,
-        files: &files,
-        destinations: &local("Author/Title"),
-    };
+    let holding = holding_of(&w.store, &book_uuid).await;
     let UploadGrant::Granted { upload_id, .. } =
-        grant_upload(&w.store, HOST, &job_id, fence, "owner", &request)
+        grant_copy_offer(&w.store, HOST, &job_id, fence, "owner", &holding, &files)
             .await
             .unwrap()
     else {
@@ -1990,7 +1887,7 @@ async fn an_abort_answers_the_files_it_had_received() {
         upload_id: again,
         superseded,
         ..
-    } = grant_upload(&w.store, HOST, &job_id, fence, "owner", &request)
+    } = grant_copy_offer(&w.store, HOST, &job_id, fence, "owner", &holding, &files)
         .await
         .unwrap()
     else {
@@ -2021,7 +1918,7 @@ async fn an_abort_answers_the_files_it_had_received() {
     assert_eq!(aborted[0].upload_id, again);
     assert_eq!(aborted[0].received, [1usize].into_iter().collect());
     assert_eq!(
-        commit_upload(&w.store, &again).await.unwrap(),
+        commit_copy_offer(&w.store, &again).await.unwrap(),
         UploadCommit::Refused("upload_aborted")
     );
 }
@@ -2038,15 +1935,9 @@ async fn a_moved_lease_supersedes_the_old_hosts_upload() {
     let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
     let (book_uuid, files) = riley_title(&w.store).await;
     let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    let request = UploadGrantRequest {
-        holding_id: &holding_of(&w.store, &book_uuid).await,
-        primary_key: "Author/Title/Title.m4b",
-        pdf_key: None,
-        files: &files,
-        destinations: &local("Author/Title"),
-    };
+    let holding = holding_of(&w.store, &book_uuid).await;
     let UploadGrant::Granted { upload_id, .. } =
-        grant_upload(&w.store, HOST, &job_id, fence, "owner", &request)
+        grant_copy_offer(&w.store, HOST, &job_id, fence, "owner", &holding, &files)
             .await
             .unwrap()
     else {
@@ -2068,7 +1959,7 @@ async fn a_moved_lease_supersedes_the_old_hosts_upload() {
         upload_id: again,
         superseded,
         ..
-    } = grant_upload(&w.store, OTHER, &job_id, moved, "owner", &request)
+    } = grant_copy_offer(&w.store, OTHER, &job_id, moved, "owner", &holding, &files)
         .await
         .unwrap()
     else {
@@ -2084,8 +1975,8 @@ async fn a_moved_lease_supersedes_the_old_hosts_upload() {
     assert!(record_upload_file(&w.store, &again, 0).await.unwrap());
 }
 
-/// The title Riley's acquire uploads, with its one file declared.
-async fn riley_title(store: &LibraryStore) -> (String, Vec<bookclerk_node_proto::UploadFile>) {
+/// The title Riley's acquire offers, with its one file.
+async fn riley_title(store: &LibraryStore) -> (String, Vec<bookclerk_node_proto::OfferedFile>) {
     let book = store
         .scope(PLUGIN, "test")
         .upsert_book(&crate::store::NewBook {
@@ -2093,183 +1984,7 @@ async fn riley_title(store: &LibraryStore) -> (String, Vec<bookclerk_node_proto:
         })
         .await
         .unwrap();
-    let files = vec![bookclerk_node_proto::UploadFile {
-        copies: vec![bookclerk_node_proto::FileCopy {
-            destination: "local".into(),
-            key: "Author/Title/Title.m4b".into(),
-        }],
-        size: 3,
-        sha256: "ab".repeat(32),
-        content_type: Some("audio/mp4".into()),
-        probe: None,
-    }];
-    (book.holding_id, files)
-}
-
-/// The probe a branch states for an uploaded audio file reaches its file
-/// row when the upload commits, not before: a granted or aborted upload
-/// leaves the row unprobed, and so does a committed file that states no
-/// probe or no media type.
-#[tokio::test]
-async fn a_committed_uploads_probe_is_kept_on_the_file_row() {
-    let _guard = master_key_test_lock_async().await;
-    let key = "Author/Title/Title.m4b";
-    let stated = bookclerk_node_proto::UploadProbe {
-        bitrate_kbps: Some(125),
-        lossless: false,
-        source_store: Some("audible".into()),
-    };
-    // (probe, media type, whether the upload commits) -> the row's probe.
-    let cases = [
-        (Some(stated.clone()), Some("audio/mp4"), true, true),
-        (Some(stated.clone()), Some("audio/mp4"), false, false),
-        (None, Some("audio/mp4"), true, false),
-        (Some(stated), None, true, false),
-    ];
-    for (probe, content_type, commits, kept) in cases {
-        let w = world().await;
-        let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
-        let (book_uuid, mut files) = riley_title(&w.store).await;
-        let fence = claim(&w.store).await.unwrap().job.lease_generation;
-        let destinations = local("Author/Title");
-        files[0].probe = probe;
-        files[0].content_type = content_type.map(str::to_string);
-        let request = UploadGrantRequest {
-            holding_id: &holding_of(&w.store, &book_uuid).await,
-            primary_key: key,
-            pdf_key: None,
-            files: &files,
-            destinations: &destinations,
-        };
-        let UploadGrant::Granted { upload_id, .. } =
-            grant_upload(&w.store, HOST, &job_id, fence, "owner", &request)
-                .await
-                .unwrap()
-        else {
-            panic!("granted");
-        };
-        assert_eq!(
-            w.store.edition_file_probe("local", key).await.unwrap(),
-            None,
-            "a granted upload has proved nothing yet"
-        );
-        if commits {
-            assert!(record_upload_file(&w.store, &upload_id, 0).await.unwrap());
-            assert!(matches!(
-                commit_upload(&w.store, &upload_id).await.unwrap(),
-                UploadCommit::Committed
-            ));
-        } else {
-            assert!(abort_upload(&w.store, &upload_id).await.unwrap().is_some());
-        }
-        let expected = kept.then(|| crate::FileProbe {
-            content_type: "audio/mp4".into(),
-            bitrate_kbps: Some(125),
-            lossless: false,
-            source_store: Some("audible".into()),
-        });
-        assert_eq!(
-            w.store.edition_file_probe("local", key).await.unwrap(),
-            expected
-        );
-    }
-}
-
-/// A title's commit and its pace ledger row land in one batch under every
-/// database profile: a batch the database refuses leaves neither the
-/// commit nor the row, and the retry records exactly one. A batch cut off
-/// after any of its statements (the ledger row among them) leaves nothing
-/// of the commit either.
-#[tokio::test]
-async fn a_refused_commit_records_no_download_and_its_retry_records_one() {
-    let _guard = master_key_test_lock_async().await;
-    for profile in crate::test_support::Profile::ALL {
-        let name = profile.name();
-        let dir = tempfile::tempdir().unwrap();
-        crate::configure_master_key(dir.path()).expect("master key");
-        let kit = crate::test_support::sqlite::memory(profile).await;
-        let w = world_on(dir, kit.store().clone()).await;
-        let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
-        let (book_uuid, files) = riley_title(&w.store).await;
-        let fence = claim(&w.store).await.unwrap().job.lease_generation;
-        let UploadGrant::Granted { upload_id, .. } = grant_upload(
-            &w.store,
-            HOST,
-            &job_id,
-            fence,
-            "owner",
-            &UploadGrantRequest {
-                holding_id: &holding_of(&w.store, &book_uuid).await,
-                primary_key: "Author/Title/Title.m4b",
-                pdf_key: None,
-                files: &files,
-                destinations: &local("Author/Title"),
-            },
-        )
-        .await
-        .unwrap() else {
-            panic!("granted ({name})");
-        };
-        for index in 0..files.len() {
-            assert!(record_upload_file(&w.store, &upload_id, index)
-                .await
-                .unwrap());
-        }
-        let nothing_landed = |why: String| {
-            let store = w.store.clone();
-            let book_uuid = book_uuid.clone();
-            async move {
-                assert_eq!(ledger_len(&store, "riley-acct").await, 0, "{why}");
-                let book = store
-                    .acquire_title_of_holding(&book_uuid)
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_ne!(
-                    book.status,
-                    crate::models::AcquireStatus::Acquired,
-                    "{why}: nothing of the failed commit landed"
-                );
-            }
-        };
-        kit.lock_next_requests(1);
-        assert!(
-            commit_upload(&w.store, &upload_id).await.is_err(),
-            "{name}: the refused batch fails the commit"
-        );
-        nothing_landed(format!("{name}: refused")).await;
-        // Cut the commit's batch off after each statement in turn, until
-        // the cut lands past the last one: every cut short, including one
-        // right after the ledger row, rolls the whole commit back.
-        for skip in 0..64u32 {
-            crate::inject_atomic_interrupt_after(
-                crate::AtomicInterruptPhase::BetweenStatements,
-                crate::AtomicInterruptKind::Cancel,
-                skip,
-            );
-            let cut = commit_upload(&w.store, &upload_id).await;
-            // The injection is spent or left over; clear any left over.
-            let _ = crate::proxy_txn::consume_atomic_interrupt(
-                crate::AtomicInterruptPhase::BetweenStatements,
-            );
-            match cut {
-                Err(_) => nothing_landed(format!("{name}: cut after {skip}")).await,
-                Ok(committed) => {
-                    assert_eq!(committed, UploadCommit::Committed, "{name}");
-                    assert!(skip > 0, "{name}: the commit ran no statement");
-                    break;
-                }
-            }
-        }
-        for _ in 0..2 {
-            assert_eq!(
-                commit_upload(&w.store, &upload_id).await.unwrap(),
-                UploadCommit::Committed,
-                "{name}"
-            );
-            assert_eq!(ledger_len(&w.store, "riley-acct").await, 1, "{name}");
-        }
-    }
+    (book.holding_id, offered_audio())
 }
 
 /// How many downloads `account` has in its pace window now.
@@ -2281,315 +1996,6 @@ async fn ledger_len(store: &LibraryStore, account: &str) -> usize {
         .window
         .starts
         .len()
-}
-
-#[tokio::test]
-async fn an_upload_commit_acquires_the_title_and_completes_the_job() {
-    let _guard = master_key_test_lock_async().await;
-    let w = world().await;
-    let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
-    let (book_uuid, files) = riley_title(&w.store).await;
-    let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    let sam_book = w
-        .store
-        .scope(PLUGIN, "test")
-        .upsert_book(&crate::store::NewBook {
-            ..scanned("sam-acct", "s1")
-        })
-        .await
-        .unwrap();
-    let destinations = local("Author/Title");
-    let sams = UploadGrantRequest {
-        holding_id: &holding_of(&w.store, &sam_book.holding_id).await,
-        primary_key: "Author/Title/Title.m4b",
-        pdf_key: None,
-        files: &files,
-        destinations: &destinations,
-    };
-    assert!(matches!(
-        grant_upload(&w.store, HOST, &job_id, fence, "owner", &sams)
-            .await
-            .unwrap(),
-        UploadGrant::Refused("title_not_in_job")
-    ));
-    let riley = UploadGrantRequest {
-        holding_id: &holding_of(&w.store, &book_uuid).await,
-        ..sams
-    };
-    let bad = UploadGrantRequest {
-        primary_key: "elsewhere.m4b",
-        ..riley
-    };
-    assert!(matches!(
-        grant_upload(&w.store, HOST, &job_id, fence, "owner", &bad)
-            .await
-            .unwrap(),
-        UploadGrant::Refused("invalid_manifest")
-    ));
-    let s3 = UploadDestination {
-        id: "s3".into(),
-        title_folders: vec!["Title".into()],
-        title_names: None,
-        config_revision: 0,
-    };
-    let two = vec![destinations[0].clone(), s3.clone()];
-    let unwritten = UploadGrantRequest {
-        destinations: &two,
-        ..riley
-    };
-    assert!(
-        matches!(
-            grant_upload(&w.store, HOST, &job_id, fence, "owner", &unwritten)
-                .await
-                .unwrap(),
-            UploadGrant::Refused("destinations_changed")
-        ),
-        "every destination of the receiving node must be written"
-    );
-    let s3_first = vec![s3, destinations[0].clone()];
-    let elsewhere = vec![bookclerk_node_proto::UploadFile {
-        copies: vec![bookclerk_node_proto::FileCopy {
-            destination: "s3".into(),
-            key: "Title/Title.m4b".into(),
-        }],
-        ..files[0].clone()
-    }];
-    let off_primary = UploadGrantRequest {
-        files: &elsewhere,
-        destinations: &destinations,
-        ..riley
-    };
-    assert!(
-        matches!(
-            grant_upload(&w.store, HOST, &job_id, fence, "owner", &off_primary)
-                .await
-                .unwrap(),
-            UploadGrant::Refused("destinations_changed")
-        ),
-        "a copy on a destination the node lacks is refused"
-    );
-    let mut both = files.clone();
-    both[0].copies.push(bookclerk_node_proto::FileCopy {
-        destination: "s3".into(),
-        key: "Title/Title.m4b".into(),
-    });
-    let wrong_primary = UploadGrantRequest {
-        files: &both,
-        destinations: &s3_first,
-        ..riley
-    };
-    assert!(
-        matches!(
-            grant_upload(&w.store, HOST, &job_id, fence, "owner", &wrong_primary)
-                .await
-                .unwrap(),
-            UploadGrant::Refused("invalid_manifest")
-        ),
-        "the primary key is the primary destination's"
-    );
-    let UploadGrant::Granted {
-        upload_id, token, ..
-    } = grant_upload(&w.store, HOST, &job_id, fence, "owner", &riley)
-        .await
-        .unwrap()
-    else {
-        panic!("granted");
-    };
-    assert!(authorize_upload(&w.store, &upload_id, "wrong", false)
-        .await
-        .unwrap()
-        .is_none());
-    let session = authorize_upload(&w.store, &upload_id, &token, false)
-        .await
-        .unwrap()
-        .expect("the token opens its upload");
-    assert_eq!(session.receiving_node_id, "owner");
-    assert_eq!(session.destinations, vec!["local".to_string()]);
-    assert!(upload_fence_live(&w.store, &session).await.unwrap());
-    assert_eq!(
-        commit_upload(&w.store, &upload_id).await.unwrap(),
-        UploadCommit::Refused("files_missing")
-    );
-    assert!(record_upload_file(&w.store, &upload_id, 0).await.unwrap());
-    assert_eq!(
-        commit_upload(&w.store, &upload_id).await.unwrap(),
-        UploadCommit::Committed
-    );
-    assert_eq!(
-        ledger_len(&w.store, "riley-acct").await,
-        1,
-        "the Host's download counts toward the account's pace"
-    );
-    assert_eq!(
-        commit_upload(&w.store, &upload_id).await.unwrap(),
-        UploadCommit::Committed
-    );
-    assert_eq!(
-        ledger_len(&w.store, "riley-acct").await,
-        1,
-        "a repeated commit records nothing more"
-    );
-    let book = w
-        .store
-        .acquire_title_of_holding(&book_uuid)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(book.status, crate::models::AcquireStatus::Acquired);
-    assert_eq!(book.storage_key.as_deref(), Some("Author/Title/Title.m4b"));
-    assert_eq!(
-        w.store.get_job(&job_id).await.unwrap().unwrap().state,
-        crate::models::JobState::Running
-    );
-    assert_eq!(
-        complete(&w.store, &job_id, fence, "1 title").await,
-        RemoteFinish::Done
-    );
-    let done = w.store.get_job(&job_id).await.unwrap().unwrap();
-    assert_eq!(done.state, crate::models::JobState::Succeeded);
-    assert_eq!(done.progress.as_deref(), Some("1 title"));
-    // `book_acquired` names the uploading holding.
-    let holding = holding_of(&w.store, &book_uuid).await;
-    assert!(w
-        .store
-        .list_domain_events(50)
-        .await
-        .unwrap()
-        .iter()
-        .any(|event| event.event_type == "book_acquired" && event.correlation_id == holding));
-    assert!(
-        live_permits(&w.store, &class_semaphore(JobResourceClass::Network), 8)
-            .await
-            .unwrap()
-            .is_empty(),
-        "permits are given back at the completion"
-    );
-    assert_eq!(
-        complete(&w.store, &job_id, fence, "1 title").await,
-        RemoteFinish::Done,
-        "a repeat answers the completion again"
-    );
-    assert!(
-        authorize_upload(&w.store, &upload_id, &token, false)
-            .await
-            .unwrap()
-            .is_none(),
-        "a committed upload takes no more files"
-    );
-}
-
-/// A fence lost after the files arrived but before the commit leaves the
-/// title unacquired and the job unfinished.
-#[tokio::test]
-async fn a_fence_lost_before_the_commit_writes_nothing() {
-    let _guard = master_key_test_lock_async().await;
-    let w = world().await;
-    let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
-    let (book_uuid, files) = riley_title(&w.store).await;
-    let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    let UploadGrant::Granted { upload_id, .. } = grant_upload(
-        &w.store,
-        HOST,
-        &job_id,
-        fence,
-        "owner",
-        &UploadGrantRequest {
-            holding_id: &holding_of(&w.store, &book_uuid).await,
-            primary_key: "Author/Title/Title.m4b",
-            pdf_key: None,
-            files: &files,
-            destinations: &local("Author/Title"),
-        },
-    )
-    .await
-    .unwrap() else {
-        panic!("granted");
-    };
-    assert!(record_upload_file(&w.store, &upload_id, 0).await.unwrap());
-    expire_lease(&w.store, &job_id).await;
-    assert_eq!(
-        commit_upload(&w.store, &upload_id).await.unwrap(),
-        UploadCommit::Lost
-    );
-    let book = w
-        .store
-        .acquire_title_of_holding(&book_uuid)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_ne!(book.status, crate::models::AcquireStatus::Acquired);
-    assert_ne!(
-        w.store.get_job(&job_id).await.unwrap().unwrap().state,
-        crate::models::JobState::Succeeded
-    );
-}
-
-/// A title's upload records its companion PDF on the edition too, under
-/// the uploading holding, so later grants see that key as the title's.
-#[tokio::test]
-async fn an_upload_records_its_pdf_on_the_edition() {
-    let _guard = master_key_test_lock_async().await;
-    let w = world().await;
-    let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
-    let (book_uuid, mut files) = riley_title(&w.store).await;
-    files.push(bookclerk_node_proto::UploadFile {
-        copies: vec![bookclerk_node_proto::FileCopy {
-            destination: "local".into(),
-            key: "Author/Title/Title.pdf".into(),
-        }],
-        sha256: "cd".repeat(32),
-        content_type: Some("application/pdf".into()),
-        ..files[0].clone()
-    });
-    let holding_id = holding_of(&w.store, &book_uuid).await;
-    let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    let UploadGrant::Granted { upload_id, .. } = grant_upload(
-        &w.store,
-        HOST,
-        &job_id,
-        fence,
-        "owner",
-        &UploadGrantRequest {
-            holding_id: &holding_id,
-            primary_key: "Author/Title/Title.m4b",
-            pdf_key: Some("Author/Title/Title.pdf"),
-            files: &files,
-            destinations: &local("Author/Title"),
-        },
-    )
-    .await
-    .unwrap() else {
-        panic!("granted");
-    };
-    for index in 0..files.len() {
-        assert!(record_upload_file(&w.store, &upload_id, index)
-            .await
-            .unwrap());
-    }
-    assert_eq!(
-        commit_upload(&w.store, &upload_id).await.unwrap(),
-        UploadCommit::Committed
-    );
-    let edition = w
-        .store
-        .edition_of_holding(&book_uuid)
-        .await
-        .unwrap()
-        .unwrap();
-    let state = w
-        .store
-        .edition_acquisition(&edition)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(state.storage_key.as_deref(), Some("Author/Title/Title.m4b"));
-    assert_eq!(state.holding_id, holding_id);
-    assert_eq!(state.pdf_status, crate::models::AcquireStatus::Acquired);
-    assert_eq!(
-        state.pdf_storage_key.as_deref(),
-        Some("Author/Title/Title.pdf")
-    );
-    assert_eq!(state.pdf_holding_id.as_deref(), Some(holding_id.as_str()));
 }
 
 /// A title whose edition a sibling title acquired first is answered
@@ -2820,7 +2226,7 @@ async fn a_repeated_completion_gives_back_left_permits() {
     let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
     let (book_uuid, files) = riley_title(&w.store).await;
     let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    upload_title(&w.store, &job_id, fence, &book_uuid, &files).await;
+    take_title(&w.store, &job_id, fence, &book_uuid, &files).await;
     assert_eq!(
         complete(&w.store, &job_id, fence, "done").await,
         RemoteFinish::Done
@@ -2882,473 +2288,6 @@ async fn a_repeated_completion_gives_back_left_permits() {
     );
 }
 
-/// Sets the recorded audio and PDF keys of the edition the title (holding)
-/// `uuid` holds.
-async fn set_book_keys(store: &LibraryStore, uuid: &str, audio: &str, pdf: Option<&str>) {
-    // The edition's acquire state, which the upload checks read.
-    store
-        .set_holding_acquire_status(
-            uuid,
-            crate::models::AcquireStatus::Acquired,
-            Some(audio),
-            None,
-        )
-        .await
-        .unwrap();
-    if let Some(pdf) = pdf {
-        store
-            .set_holding_pdf_status(uuid, crate::models::AcquireStatus::Acquired, Some(pdf))
-            .await
-            .unwrap();
-    }
-}
-
-/// A Host can write a title only under that title's own key scope on each
-/// destination, which the owner computes: a key outside it (another
-/// title's folder, a root-level file, another destination's scope) is
-/// refused, and so is a key inside it that another title already has (its
-/// audio, its PDF, or a sidecar of its audio). Nothing is granted.
-#[tokio::test]
-async fn an_upload_is_bound_to_its_titles_key_scope() {
-    let _guard = master_key_test_lock_async().await;
-    let w = world().await;
-    let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
-    let (book_uuid, files) = riley_title(&w.store).await;
-    // Another title of the same account, already acquired: one in another
-    // folder, and one sharing this title's folder (a folder template
-    // without the title, or podcast episodes in their parent's folder).
-    let elsewhere = w
-        .store
-        .scope(PLUGIN, "test")
-        .upsert_book(&crate::store::NewBook {
-            ..scanned("riley-acct", "t9")
-        })
-        .await
-        .unwrap();
-    set_book_keys(
-        &w.store,
-        &elsewhere.holding_id,
-        "Author/Other/Other.m4b",
-        Some("Author/Other/Other.pdf"),
-    )
-    .await;
-    let neighbour = w
-        .store
-        .scope(PLUGIN, "test")
-        .upsert_book(&crate::store::NewBook {
-            ..scanned("riley-acct", "t8")
-        })
-        .await
-        .unwrap();
-    set_book_keys(
-        &w.store,
-        &neighbour.holding_id,
-        "Author/Title/Neighbour.m4b",
-        Some("Author/Title/Neighbour booklet.pdf"),
-    )
-    .await;
-    let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    let destinations = local("Author/Title");
-    let with_extra = |key: &str| {
-        let mut out = files.clone();
-        out.push(bookclerk_node_proto::UploadFile {
-            copies: vec![bookclerk_node_proto::FileCopy {
-                destination: "local".into(),
-                key: key.into(),
-            }],
-            sha256: "cd".repeat(32),
-            ..files[0].clone()
-        });
-        out
-    };
-    let refused = |files: Vec<bookclerk_node_proto::UploadFile>, primary: &'static str| {
-        let store = w.store.clone();
-        let job_id = job_id.clone();
-        let book_uuid = book_uuid.clone();
-        let destinations = destinations.clone();
-        async move {
-            match grant_upload(
-                &store,
-                HOST,
-                &job_id,
-                fence,
-                "owner",
-                &UploadGrantRequest {
-                    holding_id: &holding_of(&store, &book_uuid).await,
-                    primary_key: primary,
-                    pdf_key: None,
-                    files: &files,
-                    destinations: &destinations,
-                },
-            )
-            .await
-            .unwrap()
-            {
-                UploadGrant::Refused(reason) => reason,
-                other => panic!("expected a refusal: {other:?}"),
-            }
-        }
-    };
-    for key in [
-        "Author/Other/Other.m4b",
-        "Author/Other/cover.jpg",
-        "Author/Titles/Title.m4b",
-        "Author/Title",
-        "Title.m4b",
-        "Elsewhere/Author/Title/Title.m4b",
-    ] {
-        assert_eq!(
-            refused(with_extra(key), "Author/Title/Title.m4b").await,
-            "key_out_of_scope",
-            "{key}"
-        );
-    }
-    let mut moved = files.clone();
-    moved[0].copies[0].key = "Author/Other/Other.m4b".into();
-    assert_eq!(
-        refused(moved, "Author/Other/Other.m4b").await,
-        "key_out_of_scope",
-        "the primary key is bound too"
-    );
-    for key in [
-        "Author/Title/Neighbour.m4b",
-        "Author/Title/Neighbour.jpg",
-        "Author/Title/Neighbour.chapters.flat.json",
-        "Author/Title/Neighbour booklet.pdf",
-    ] {
-        assert_eq!(
-            refused(with_extra(key), "Author/Title/Title.m4b").await,
-            "key_of_another_title",
-            "{key}"
-        );
-    }
-    let mut overwrite = files.clone();
-    overwrite[0].copies[0].key = "Author/Title/Neighbour.m4b".into();
-    assert_eq!(
-        refused(overwrite, "Author/Title/Neighbour.m4b").await,
-        "key_of_another_title",
-        "another title's audio cannot be the primary either"
-    );
-    let unscoped = vec![UploadDestination {
-        id: "local".into(),
-        title_folders: Vec::new(),
-        title_names: None,
-        config_revision: 0,
-    }];
-    assert!(matches!(
-        grant_upload(
-            &w.store,
-            HOST,
-            &job_id,
-            fence,
-            "owner",
-            &UploadGrantRequest {
-                holding_id: &holding_of(&w.store, &book_uuid).await,
-                primary_key: "Author/Title/Title.m4b",
-                pdf_key: None,
-                files: &files,
-                destinations: &unscoped,
-            },
-        )
-        .await
-        .unwrap(),
-        UploadGrant::Refused("key_out_of_scope")
-    ));
-    assert!(
-        node_upload_sessions::Entity::find()
-            .all(w.store.db())
-            .await
-            .unwrap()
-            .is_empty(),
-        "nothing was granted"
-    );
-    // The title's own files and sidecars, a re-acquire of its own recorded
-    // key included, are granted, and so is a name another title's key only
-    // matches as a `LIKE` pattern (its `_` is no wildcard to the check).
-    set_book_keys(&w.store, &book_uuid, "Author/Title/Title.m4b", None).await;
-    let mut own = with_extra("Author/Title/Title.jpg");
-    own.push(bookclerk_node_proto::UploadFile {
-        copies: vec![bookclerk_node_proto::FileCopy {
-            destination: "local".into(),
-            key: "Author/Title/Neighbou_.jpg".into(),
-        }],
-        sha256: "ef".repeat(32),
-        ..files[0].clone()
-    });
-    assert!(matches!(
-        grant_upload(
-            &w.store,
-            HOST,
-            &job_id,
-            fence,
-            "owner",
-            &UploadGrantRequest {
-                holding_id: &holding_of(&w.store, &book_uuid).await,
-                primary_key: "Author/Title/Title.m4b",
-                pdf_key: None,
-                files: &own,
-                destinations: &destinations,
-            },
-        )
-        .await
-        .unwrap(),
-        UploadGrant::Granted { .. }
-    ));
-}
-
-/// A destination's title scope: below a folder, or top level for the
-/// root; never the folder itself or a sibling with the same prefix.
-#[test]
-fn a_destination_scope_admits_only_keys_below_its_folders() {
-    let folder = UploadDestination {
-        id: "local".into(),
-        title_folders: vec!["A/T".into()],
-        title_names: None,
-        config_revision: 0,
-    };
-    assert!(folder.admits("A/T/T.m4b"));
-    assert!(folder.admits("A/T/sub/c1.mp3"));
-    assert!(!folder.admits("A/T"));
-    assert!(!folder.admits("A/T2/T.m4b"));
-    assert!(!folder.admits("B/A/T/T.m4b"));
-    let root = UploadDestination {
-        id: "local".into(),
-        title_folders: vec![String::new()],
-        title_names: None,
-        config_revision: 0,
-    };
-    assert!(root.admits("T.m4b"));
-    assert!(!root.admits("A/T.m4b"));
-    let none = UploadDestination {
-        id: "local".into(),
-        title_folders: Vec::new(),
-        title_names: None,
-        config_revision: 0,
-    };
-    assert!(!none.admits("T.m4b"));
-}
-
-/// The planned names of title `One [B00ONE]` by `Ann Author` in `folder`
-/// (empty for the root), as the owner renders them for a template whose
-/// folder other titles share: its audio stem, its plain parts and its
-/// split chapters (`<title> - <ch#> - <chapter title>`).
-fn shared_scope(folder: &str) -> UploadDestination {
-    let at = |name: String| {
-        if folder.is_empty() {
-            name
-        } else {
-            format!("{folder}/{name}")
-        }
-    };
-    UploadDestination {
-        id: "local".into(),
-        title_folders: vec![folder.into()],
-        title_names: Some(TitleNames {
-            audio_stems: vec![at("One [B00ONE]".into())],
-            part_patterns: vec![
-                at(format!(
-                    "One — {UPLOAD_NAME_WILDCARD} [B00ONE-p{UPLOAD_NUMBER_WILDCARD}]"
-                )),
-                at(format!(
-                    "One - {UPLOAD_NUMBER_WILDCARD} - {UPLOAD_NAME_WILDCARD}"
-                )),
-            ],
-        }),
-        config_revision: 0,
-    }
-}
-
-/// In a folder several titles share (`<first author>`) and at the root, an
-/// upload's scope is the title's planned names, not the folder: its audio
-/// with any extension, its sidecars, its parts and its chapters are
-/// admitted; another title's planned name and an arbitrary name are not,
-/// and only audio names (not a sidecar's) may be the primary key.
-#[test]
-fn an_upload_into_a_shared_folder_admits_only_the_titles_planned_names() {
-    for folder in ["Ann Author", ""] {
-        let scope = shared_scope(folder);
-        let at = |name: &str| {
-            if folder.is_empty() {
-                name.to_string()
-            } else {
-                format!("{folder}/{name}")
-            }
-        };
-        for name in [
-            "One [B00ONE].m4b",
-            "One [B00ONE].mp3",
-            "One [B00ONE].jpg",
-            "One [B00ONE].pdf",
-            "One [B00ONE].cue",
-            "One [B00ONE].chapters.flat.json",
-            "One [B00ONE].chapters.tree.json",
-            "One [B00ONE].m4b.bookclerk-meta.json",
-            "One — Part 1 [B00ONE-p001].mp3",
-            "One — Part 1 [B00ONE-p001].jpg",
-            "One - 3 - The Storm.mp3",
-            "One - 12 - A. B. Sea.m4a",
-        ] {
-            assert!(scope.admits(&at(name)), "{folder:?}: {name}");
-        }
-        for name in [
-            "One [B00ONE].m4b",
-            "One [B00ONE].flac",
-            "One — Part 1 [B00ONE-p001].mp3",
-            "One - 3 - The Storm.mp3",
-        ] {
-            assert!(scope.admits_primary(&at(name)), "{folder:?}: {name}");
-        }
-        for name in [
-            // Another title's planned audio and sidecar, and its parts.
-            "Two [B00TWO].m4b",
-            "Two [B00TWO].jpg",
-            "Two — Part 1 [B00TWO-p001].mp3",
-            // Arbitrary names, and near misses of this title's.
-            "cover.jpg",
-            "anything.m4b",
-            "One [B00ONE]",
-            "One [B00ONE]x.m4b",
-            "One.m4b",
-            "One — Part 1 [B00ONE-pX].mp3",
-            "One - x - The Storm.mp3",
-            "One - 3 - .mp3",
-            "One [B00ONE]/inside.m4b",
-        ] {
-            assert!(!scope.admits(&at(name)), "{folder:?}: {name}");
-        }
-        assert!(
-            !scope.admits_primary(&at("One [B00ONE].m4b.bookclerk-meta.json")),
-            "{folder:?}: a sidecar is not the audio"
-        );
-        // The title's own stem, but not an audio file (#314).
-        for name in ["One [B00ONE].jpg", "One [B00ONE].pdf", "One [B00ONE].cue"] {
-            assert!(!scope.admits_primary(&at(name)), "{folder:?}: {name}");
-        }
-    }
-    assert!(
-        !shared_scope("Ann Author").admits("Ann Author Two/One [B00ONE].m4b"),
-        "still bound to the folder"
-    );
-}
-
-/// In a folder of the title's own, any name under it is the title's, but
-/// only an audio file may be the primary key (#314).
-#[test]
-fn the_primary_in_a_titles_own_folder_must_be_audio() {
-    let scope = UploadDestination {
-        id: "local".into(),
-        title_folders: vec!["Ann Author/One [B00ONE]".into()],
-        title_names: None,
-        config_revision: 0,
-    };
-    for name in ["One.m4b", "Part 1.mp3", "any.flac", "x.OPUS"] {
-        assert!(
-            scope.admits_primary(&format!("Ann Author/One [B00ONE]/{name}")),
-            "{name}"
-        );
-    }
-    for name in [
-        "cover.jpg",
-        "One.pdf",
-        "One.cue",
-        "One.m4b.bookclerk-meta.json",
-        "One",
-    ] {
-        let key = format!("Ann Author/One [B00ONE]/{name}");
-        assert!(scope.admits(&key), "{name} is in scope");
-        assert!(!scope.admits_primary(&key), "{name} is not audio");
-    }
-}
-
-/// A Host trusted with one title cannot claim another title's not yet
-/// acquired name in a folder they share: the grant is refused
-/// (`key_out_of_scope`) for another title's planned name, an arbitrary
-/// name or a primary that is not the title's audio, and granted for the
-/// title's own audio and sidecars.
-#[tokio::test]
-async fn an_upload_grant_into_a_shared_folder_is_bound_to_the_titles_names() {
-    let _guard = master_key_test_lock_async().await;
-    let w = world().await;
-    let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
-    let (book_uuid, mut files) = riley_title(&w.store).await;
-    files[0].copies[0].key = "Ann Author/One [B00ONE].m4b".into();
-    let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    let destinations = vec![shared_scope("Ann Author")];
-    let with_extra = |key: &str| {
-        let mut out = files.clone();
-        out.push(bookclerk_node_proto::UploadFile {
-            copies: vec![bookclerk_node_proto::FileCopy {
-                destination: "local".into(),
-                key: key.into(),
-            }],
-            sha256: "cd".repeat(32),
-            ..files[0].clone()
-        });
-        out
-    };
-    let grant = |files: Vec<bookclerk_node_proto::UploadFile>, primary: &'static str| {
-        let store = w.store.clone();
-        let job_id = job_id.clone();
-        let book_uuid = book_uuid.clone();
-        let destinations = destinations.clone();
-        async move {
-            grant_upload(
-                &store,
-                HOST,
-                &job_id,
-                fence,
-                "owner",
-                &UploadGrantRequest {
-                    holding_id: &holding_of(&store, &book_uuid).await,
-                    primary_key: primary,
-                    pdf_key: None,
-                    files: &files,
-                    destinations: &destinations,
-                },
-            )
-            .await
-            .unwrap()
-        }
-    };
-    for key in ["Ann Author/Two [B00TWO].m4b", "Ann Author/anything.m4b"] {
-        assert!(
-            matches!(
-                grant(with_extra(key), "Ann Author/One [B00ONE].m4b").await,
-                UploadGrant::Refused("key_out_of_scope")
-            ),
-            "{key}"
-        );
-    }
-    let sidecar_primary = with_extra("Ann Author/One [B00ONE].m4b.bookclerk-meta.json");
-    assert!(
-        matches!(
-            grant(
-                sidecar_primary,
-                "Ann Author/One [B00ONE].m4b.bookclerk-meta.json"
-            )
-            .await,
-            UploadGrant::Refused("key_out_of_scope")
-        ),
-        "the primary must be the title's audio"
-    );
-    assert!(
-        node_upload_sessions::Entity::find()
-            .all(w.store.db())
-            .await
-            .unwrap()
-            .is_empty(),
-        "nothing was granted"
-    );
-    assert!(matches!(
-        grant(
-            with_extra("Ann Author/One [B00ONE].jpg"),
-            "Ann Author/One [B00ONE].m4b"
-        )
-        .await,
-        UploadGrant::Granted { .. }
-    ));
-}
-
 /// A job whose cancel was requested never succeeds on a Host's word: a
 /// scan's or an acquire's `complete` ends it cancelled, even with every
 /// title of the acquire delivered.
@@ -3383,7 +2322,7 @@ async fn a_cancelled_remote_job_never_succeeds() {
     let acquire = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
     let (book_uuid, files) = riley_title(&w.store).await;
     let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    upload_title(&w.store, &acquire, fence, &book_uuid, &files).await;
+    take_title(&w.store, &acquire, fence, &book_uuid, &files).await;
     w.store.request_job_cancel(&acquire).await.unwrap();
     assert_eq!(
         complete(&w.store, &acquire, fence, "done").await,
@@ -4062,216 +3001,6 @@ async fn a_leftover_permit_of_an_earlier_generation_is_not_the_claims() {
     );
 }
 
-/// One extra `local` file at `key` added to `files`.
-fn with_local_file(
-    files: &[bookclerk_node_proto::UploadFile],
-    key: &str,
-) -> Vec<bookclerk_node_proto::UploadFile> {
-    let mut out = files.to_vec();
-    out.push(bookclerk_node_proto::UploadFile {
-        copies: vec![bookclerk_node_proto::FileCopy {
-            destination: "local".into(),
-            key: key.into(),
-        }],
-        sha256: "cd".repeat(32),
-        ..files[0].clone()
-    });
-    out
-}
-
-/// In a folder several titles share, a key recorded for another library
-/// title on that destination (a chapter file its acquire wrote, or a key
-/// another title's open upload claimed) is refused; the same key recorded
-/// only on another destination, or for a title no longer in the library,
-/// is granted, and the grant claims it for its own title.
-#[tokio::test]
-async fn a_shared_folder_never_grants_another_titles_recorded_file() {
-    let _guard = master_key_test_lock_async().await;
-    let w = world().await;
-    let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
-    let (book_uuid, files) = riley_title(&w.store).await;
-    let neighbour = w
-        .store
-        .scope(PLUGIN, "test")
-        .upsert_book(&crate::store::NewBook {
-            ..scanned("riley-acct", "t8")
-        })
-        .await
-        .unwrap();
-    // The neighbour's acquire wrote a chapter file into the shared folder
-    // on `local`, and a cover there on `s3` only.
-    record_for_book(
-        &w.store,
-        "local",
-        "Author/Title/Neighbour - 01.mp3",
-        &neighbour.holding_id,
-    )
-    .await
-    .unwrap();
-    record_for_book(
-        &w.store,
-        "s3",
-        "Author/Title/cover.jpg",
-        &neighbour.holding_id,
-    )
-    .await
-    .unwrap();
-    record_for_book(&w.store, "local", "Author/Title/Gone.jpg", "no-such-title")
-        .await
-        .unwrap();
-    let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    let destinations = local("Author/Title");
-    let grant = |uuid: String, files: Vec<bookclerk_node_proto::UploadFile>| {
-        let store = w.store.clone();
-        let job_id = job_id.clone();
-        let destinations = destinations.clone();
-        async move {
-            grant_upload(
-                &store,
-                HOST,
-                &job_id,
-                fence,
-                "owner",
-                &UploadGrantRequest {
-                    holding_id: &holding_of(&store, &uuid).await,
-                    primary_key: "Author/Title/Title.m4b",
-                    pdf_key: None,
-                    files: &files,
-                    destinations: &destinations,
-                },
-            )
-            .await
-            .unwrap()
-        }
-    };
-    assert!(matches!(
-        grant(
-            book_uuid.clone(),
-            with_local_file(&files, "Author/Title/Neighbour - 01.mp3")
-        )
-        .await,
-        UploadGrant::Refused("key_of_another_title")
-    ));
-    let granted = grant(
-        book_uuid.clone(),
-        with_local_file(
-            &with_local_file(&files, "Author/Title/cover.jpg"),
-            "Author/Title/Gone.jpg",
-        ),
-    )
-    .await;
-    let UploadGrant::Granted { upload_id, .. } = granted else {
-        panic!("a key recorded only on another destination is granted: {granted:?}");
-    };
-    for key in [
-        "Author/Title/Title.m4b",
-        "Author/Title/cover.jpg",
-        "Author/Title/Gone.jpg",
-    ] {
-        let file = w.store.edition_file("local", key).await.unwrap().unwrap();
-        assert_eq!(file.owner, owner_of(&w.store, &book_uuid).await, "{key}");
-        assert_eq!(file.writer, upload_id, "{key}");
-    }
-    let session = load_upload(&w.store, &upload_id).await.unwrap().unwrap();
-    assert!(
-        upload_owns_key(&w.store, &session, "local", "Author/Title/cover.jpg")
-            .await
-            .unwrap()
-    );
-    assert!(
-        !upload_owns_key(&w.store, &session, "s3", "Author/Title/cover.jpg")
-            .await
-            .unwrap(),
-        "the neighbour's s3 cover is not this upload's"
-    );
-    // Another title of the job asking for a key that open upload claimed
-    // is refused, though nothing is acquired yet.
-    assert!(matches!(
-        grant(neighbour.holding_id.clone(), files.clone()).await,
-        UploadGrant::Refused("key_of_another_title")
-    ));
-    // An acquire on the owner that writes the key afterwards takes it
-    // over, so the upload no longer owns it.
-    record_for_book(&w.store, "local", "Author/Title/cover.jpg", &book_uuid)
-        .await
-        .unwrap();
-    assert!(
-        !upload_owns_key(&w.store, &session, "local", "Author/Title/cover.jpg")
-            .await
-            .unwrap()
-    );
-}
-
-/// The commit's gate admits the node only while it is still trusted with
-/// the title: its owning user active and still linked to the title's
-/// account. Unlinking the account fails a title's gate, and disabling the
-/// user fails the gate without a title too.
-#[tokio::test]
-async fn the_commit_gate_carries_the_nodes_trust() {
-    let _guard = master_key_test_lock_async().await;
-    let w = world().await;
-    let (book_uuid, _) = riley_title(&w.store).await;
-    let book = w
-        .store
-        .acquire_title_of_holding(&book_uuid)
-        .await
-        .unwrap()
-        .unwrap();
-    let sam_book = w
-        .store
-        .scope(PLUGIN, "test")
-        .upsert_book(&scanned("sam-acct", "s1"))
-        .await
-        .unwrap();
-    let passes = |book: Option<crate::AcquireTitle>| {
-        let store = w.store.clone();
-        async move {
-            let (sql, binds) = uploads::commit_trust_gate(
-                HOST,
-                book.as_ref()
-                    .map(|book| (book.plugin_key.as_str(), book.account_id.as_str())),
-            );
-            let reply = batch::execute_host_batch(
-                &store,
-                batch::request(
-                    &format!("trust-gate-test:{}", uuid::Uuid::new_v4()),
-                    vec![batch::query(
-                        &format!("SELECT node_id FROM nodes WHERE {sql}"),
-                        binds,
-                        1,
-                    )],
-                ),
-            )
-            .await
-            .unwrap();
-            batch::rows(&reply, 0).len() == 1
-        }
-    };
-    assert!(passes(Some(book.clone())).await);
-    assert!(passes(None).await);
-    assert!(
-        !passes(Some(sam_book)).await,
-        "another user's account is never admitted"
-    );
-    account_links::Entity::delete_many()
-        .filter(account_links::Column::AccountId.eq("riley-acct"))
-        .exec(w.store.db())
-        .await
-        .unwrap();
-    assert!(!passes(Some(book.clone())).await, "an unlinked account");
-    assert!(passes(None).await);
-    crate::entities::users::Entity::update_many()
-        .col_expr(
-            crate::entities::users::Column::Status,
-            Expr::value("disabled"),
-        )
-        .filter(crate::entities::users::Column::Id.eq(w.riley))
-        .exec(w.store.db())
-        .await
-        .unwrap();
-    assert!(!passes(None).await, "a disabled owner");
-}
-
 /// Queues a job of `kind` with `payload`.
 async fn enqueue_payload(store: &LibraryStore, kind: JobKind, payload: JobPayload) -> String {
     match store
@@ -4358,391 +3087,19 @@ async fn grant_title(
     job_id: &str,
     fence: i64,
     book_uuid: &str,
-    files: &[bookclerk_node_proto::UploadFile],
+    files: &[bookclerk_node_proto::OfferedFile],
 ) -> UploadGrant {
-    grant_upload(
+    grant_copy_offer(
         store,
         HOST,
         job_id,
         fence,
         "owner",
-        &UploadGrantRequest {
-            holding_id: &holding_of(store, book_uuid).await,
-            primary_key: "Author/Title/Title.m4b",
-            pdf_key: None,
-            files,
-            destinations: &local("Author/Title"),
-        },
+        &holding_of(store, book_uuid).await,
+        files,
     )
     .await
     .unwrap()
-}
-
-/// A title whose edition another account's title acquired since the plan
-/// (two hosts raced for one edition) is answered `edition_acquired`, so
-/// the host counts it as shared instead of failing it on the edition's
-/// keys (#689).
-#[tokio::test]
-async fn an_upload_of_an_edition_another_title_acquired_is_answered_shared() {
-    let _guard = master_key_test_lock_async().await;
-    let w = world().await;
-    let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
-    let (book_uuid, files) = riley_title(&w.store).await;
-    let sibling = w
-        .store
-        .scope(PLUGIN, "test")
-        .upsert_book(&crate::store::NewBook {
-            ..scanned("sam-acct", "t1")
-        })
-        .await
-        .unwrap();
-    let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    record_for_book(
-        &w.store,
-        "local",
-        "Author/Title/Title.m4b",
-        &sibling.holding_id,
-    )
-    .await
-    .unwrap();
-    w.store
-        .set_holding_acquire_status(
-            &sibling.holding_id,
-            crate::models::AcquireStatus::Acquired,
-            Some("Author/Title/Title.m4b"),
-            None,
-        )
-        .await
-        .unwrap();
-    assert!(matches!(
-        grant_title(&w.store, &job_id, fence, &book_uuid, &files).await,
-        UploadGrant::Refused("edition_acquired")
-    ));
-}
-
-/// A better copy of an edition replaces the one the library holds (#300):
-/// an upload of the edition's own audio key that states a better probe
-/// than the recorded copy (lossless over lossy, then a higher bitrate) may
-/// take over every key of the edition another account wrote, sidecars
-/// included; an equal or worse copy, or one stating no probe, is refused.
-#[tokio::test]
-async fn a_better_copy_replaces_its_editions_files_and_a_worse_one_does_not() {
-    let _guard = master_key_test_lock_async().await;
-    let w = world().await;
-    let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
-    let (book_uuid, files) = riley_title(&w.store).await;
-    let sibling = w
-        .store
-        .scope(PLUGIN, "test")
-        .upsert_book(&crate::store::NewBook {
-            ..scanned("sam-acct", "t1")
-        })
-        .await
-        .unwrap();
-    let owner = owner_of(&w.store, &book_uuid).await;
-    for key in ["Author/Title/Title.m4b", "Author/Title/cover.jpg"] {
-        record_for_book(&w.store, "local", key, &sibling.holding_id)
-            .await
-            .unwrap();
-    }
-    assert!(w
-        .store
-        .set_edition_file_probe(
-            "local",
-            "Author/Title/Title.m4b",
-            &owner,
-            &crate::FileProbe {
-                content_type: "audio/mp4".into(),
-                bitrate_kbps: Some(64),
-                lossless: false,
-                source_store: Some("audible".into()),
-            },
-        )
-        .await
-        .unwrap());
-    let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    let stating = |bitrate: Option<u32>, lossless: bool| {
-        let mut files = with_local_file(&files, "Author/Title/cover.jpg");
-        files[0].probe = bitrate.map(|kbps| bookclerk_node_proto::UploadProbe {
-            bitrate_kbps: Some(kbps),
-            lossless,
-            source_store: Some("libro".into()),
-        });
-        files
-    };
-    for (bitrate, lossless) in [(None, false), (Some(64), false), (Some(32), false)] {
-        assert!(
-            matches!(
-                grant_title(
-                    &w.store,
-                    &job_id,
-                    fence,
-                    &book_uuid,
-                    &stating(bitrate, lossless)
-                )
-                .await,
-                UploadGrant::Refused("key_of_another_title")
-            ),
-            "{bitrate:?} {lossless}"
-        );
-    }
-    let UploadGrant::Granted { upload_id, .. } = grant_title(
-        &w.store,
-        &job_id,
-        fence,
-        &book_uuid,
-        &stating(Some(128), false),
-    )
-    .await
-    else {
-        panic!("a better copy is granted");
-    };
-    for key in ["Author/Title/Title.m4b", "Author/Title/cover.jpg"] {
-        let held = w.store.edition_file("local", key).await.unwrap().unwrap();
-        assert_eq!(held.writer, upload_id, "{key}");
-        assert_eq!(held.owner, owner, "{key}");
-    }
-}
-
-/// The account rows of one edition share its files, but one account's
-/// node may not replace them: a key another account's acquire of the same
-/// edition recorded is refused to this title's upload, while the title's
-/// own keys are claimed for the edition with their role and digest.
-#[tokio::test]
-async fn an_upload_never_replaces_its_editions_file_another_account_wrote() {
-    let _guard = master_key_test_lock_async().await;
-    let w = world().await;
-    let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
-    let (book_uuid, files) = riley_title(&w.store).await;
-    // The same product on another account: the same edition.
-    let sibling = w
-        .store
-        .scope(PLUGIN, "test")
-        .upsert_book(&crate::store::NewBook {
-            ..scanned("sam-acct", "t1")
-        })
-        .await
-        .unwrap();
-    let owner = owner_of(&w.store, &book_uuid).await;
-    assert_eq!(owner_of(&w.store, &sibling.holding_id).await, owner);
-    record_for_book(
-        &w.store,
-        "local",
-        "Author/Title/cover.jpg",
-        &sibling.holding_id,
-    )
-    .await
-    .unwrap();
-    let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    assert!(matches!(
-        grant_title(
-            &w.store,
-            &job_id,
-            fence,
-            &book_uuid,
-            &with_local_file(&files, "Author/Title/cover.jpg"),
-        )
-        .await,
-        UploadGrant::Refused("key_of_another_title")
-    ));
-    let cover = w
-        .store
-        .edition_file("local", "Author/Title/cover.jpg")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(cover.writer, ACQUIRE_WRITER, "the acquired file stays");
-    let granted = grant_title(&w.store, &job_id, fence, &book_uuid, &files).await;
-    let UploadGrant::Granted { upload_id, .. } = granted else {
-        panic!("the title's own keys are granted: {granted:?}");
-    };
-    let audio = w
-        .store
-        .edition_file("local", "Author/Title/Title.m4b")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(audio.owner, owner);
-    assert_eq!(audio.writer, upload_id);
-    assert_eq!(audio.role, FileRole::Audio);
-    assert_eq!(audio.sha256.as_deref(), Some("ab".repeat(32).as_str()));
-}
-
-/// A title whose account holding is gone (its listing was removed since
-/// the plan) has nothing to record its keys for, so its upload is refused.
-#[tokio::test]
-async fn an_upload_of_a_removed_holding_is_refused() {
-    let _guard = master_key_test_lock_async().await;
-    let w = world().await;
-    let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
-    let (book_uuid, files) = riley_title(&w.store).await;
-    let holding_id = holding_of(&w.store, &book_uuid).await;
-    assert!(!holding_id.is_empty());
-    crate::entities::store_listings::Entity::delete_many()
-        .filter(crate::entities::store_listings::Column::ProductId.eq("t1"))
-        .exec(w.store.db())
-        .await
-        .unwrap();
-    assert!(w
-        .store
-        .edition_of_holding(&book_uuid)
-        .await
-        .unwrap()
-        .is_none());
-    let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    let granted = grant_upload(
-        &w.store,
-        HOST,
-        &job_id,
-        fence,
-        "owner",
-        &UploadGrantRequest {
-            holding_id: &holding_id,
-            primary_key: "Author/Title/Title.m4b",
-            pdf_key: None,
-            files: &files,
-            destinations: &local("Author/Title"),
-        },
-    )
-    .await
-    .unwrap();
-    assert!(
-        matches!(granted, UploadGrant::Refused("unknown_title")),
-        "{granted:?}"
-    );
-    assert!(w
-        .store
-        .edition_file("local", "Author/Title/Title.m4b")
-        .await
-        .unwrap()
-        .is_none());
-}
-
-/// A grant refused once claiming began leaves every key as it was: a key
-/// it claimed fresh is unrecorded again, a key an open upload of the
-/// title held is that upload's again (it is neither superseded nor robbed
-/// of its keys), and no upload of the refused grant stays open.
-#[tokio::test]
-async fn a_refused_upload_grant_gives_back_the_keys_it_claimed() {
-    let _guard = master_key_test_lock_async().await;
-    let w = world().await;
-    let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
-    let (book_uuid, files) = riley_title(&w.store).await;
-    let neighbour = w
-        .store
-        .scope(PLUGIN, "test")
-        .upsert_book(&crate::store::NewBook {
-            ..scanned("riley-acct", "t8")
-        })
-        .await
-        .unwrap();
-    record_for_book(
-        &w.store,
-        "local",
-        "Author/Title/Neighbour - 01.mp3",
-        &neighbour.holding_id,
-    )
-    .await
-    .unwrap();
-    let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    let UploadGrant::Granted {
-        upload_id: first, ..
-    } = grant_title(&w.store, &job_id, fence, &book_uuid, &files).await
-    else {
-        panic!("the title's first upload is granted");
-    };
-    // Title.m4b (the open upload's), then a fresh key, then the
-    // neighbour's key, which refuses the grant after two claims.
-    let refused = with_local_file(
-        &with_local_file(&files, "Author/Title/fresh.jpg"),
-        "Author/Title/Neighbour - 01.mp3",
-    );
-    assert!(matches!(
-        grant_title(&w.store, &job_id, fence, &book_uuid, &refused).await,
-        UploadGrant::Refused("key_of_another_title")
-    ));
-    let primary = w
-        .store
-        .edition_file("local", "Author/Title/Title.m4b")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(primary.writer, first, "the open upload holds its key again");
-    assert_eq!(primary.owner, owner_of(&w.store, &book_uuid).await);
-    assert!(
-        w.store
-            .edition_file("local", "Author/Title/fresh.jpg")
-            .await
-            .unwrap()
-            .is_none(),
-        "a key the refused grant claimed fresh is unrecorded again"
-    );
-    assert_eq!(
-        w.store
-            .edition_file("local", "Author/Title/Neighbour - 01.mp3")
-            .await
-            .unwrap()
-            .unwrap()
-            .owner,
-        owner_of(&w.store, &neighbour.holding_id).await
-    );
-    let open: Vec<String> = node_upload_sessions::Entity::find()
-        .filter(node_upload_sessions::Column::JobId.eq(&job_id))
-        .filter(node_upload_sessions::Column::State.eq("open"))
-        .all(w.store.db())
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|row| row.upload_id)
-        .collect();
-    assert_eq!(open, vec![first], "only the first upload is open");
-}
-
-/// A title's commit records its keys only while the upload still holds
-/// every one: once another writer took a key since the grant, the commit
-/// is refused `key_taken` and the title is not marked acquired.
-#[tokio::test]
-async fn an_upload_commit_is_refused_once_a_key_was_taken() {
-    let _guard = master_key_test_lock_async().await;
-    let w = world().await;
-    let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
-    let (book_uuid, files) = riley_title(&w.store).await;
-    let files = with_local_file(&files, "Author/Title/cover.jpg");
-    let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    let UploadGrant::Granted { upload_id, .. } =
-        grant_title(&w.store, &job_id, fence, &book_uuid, &files).await
-    else {
-        panic!("granted");
-    };
-    for index in 0..files.len() {
-        assert!(record_upload_file(&w.store, &upload_id, index)
-            .await
-            .unwrap());
-    }
-    // An acquire on the owner wrote the cover since.
-    record_for_book(&w.store, "local", "Author/Title/cover.jpg", &book_uuid)
-        .await
-        .unwrap();
-    assert_eq!(
-        commit_upload(&w.store, &upload_id).await.unwrap(),
-        UploadCommit::Refused("key_taken")
-    );
-    let book = w
-        .store
-        .acquire_title_of_holding(&book_uuid)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_ne!(book.status, crate::models::AcquireStatus::Acquired);
-    assert_eq!(
-        load_upload(&w.store, &upload_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .state,
-        "open",
-        "nothing was committed"
-    );
 }
 
 /// A job naming its account by label, or by its id in another case,
@@ -4784,9 +3141,9 @@ async fn label_riley(store: &LibraryStore) {
 }
 
 /// A lease that ran out no longer owns its job, even before the reclaim
-/// runs: no upload is granted under it and an open upload cannot commit.
+/// runs: no offer is granted under it and an open offer cannot commit.
 #[tokio::test]
-async fn an_expired_lease_neither_grants_nor_commits_an_upload() {
+async fn an_expired_lease_neither_grants_nor_commits_an_offer() {
     let _guard = master_key_test_lock_async().await;
     let w = world().await;
     let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
@@ -4812,7 +3169,7 @@ async fn an_expired_lease_neither_grants_nor_commits_an_upload() {
     let session = load_upload(&w.store, &upload_id).await.unwrap().unwrap();
     assert!(!upload_fence_live(&w.store, &session).await.unwrap());
     assert_eq!(
-        commit_upload(&w.store, &upload_id).await.unwrap(),
+        commit_copy_offer(&w.store, &upload_id).await.unwrap(),
         UploadCommit::Lost
     );
     let book = w
@@ -4891,11 +3248,10 @@ async fn a_label_named_scans_results_validate_under_the_canonical_id() {
 }
 
 /// Of two grants of one title, the newest wins: an older grant never
-/// aborts a newer one. A grant that finds a newer open upload of the title
-/// is refused `superseded`, gives back what it claimed, and leaves the
-/// newer upload open and holding its keys.
+/// aborts a newer one. A grant that finds a newer open offer of the title
+/// is refused `superseded` and leaves the newer offer open.
 #[tokio::test]
-async fn an_older_upload_grant_never_aborts_a_newer_one() {
+async fn an_older_offer_grant_never_aborts_a_newer_one() {
     let _guard = master_key_test_lock_async().await;
     let w = world().await;
     let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
@@ -4926,155 +3282,6 @@ async fn an_older_upload_grant_never_aborts_a_newer_one() {
         load_upload(&w.store, &newer).await.unwrap().unwrap().state,
         "open"
     );
-    assert_eq!(
-        w.store
-            .edition_file("local", "Author/Title/Title.m4b")
-            .await
-            .unwrap()
-            .unwrap()
-            .writer,
-        newer,
-        "the newer upload holds its key again"
-    );
-}
-
-/// A commit whose fence is lost answers `Lost` (so the receiving node
-/// discards the upload), even when one of its keys was also taken.
-#[tokio::test]
-async fn a_lost_fence_upload_commit_answers_lost_before_key_taken() {
-    let _guard = master_key_test_lock_async().await;
-    let w = world().await;
-    let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
-    let (book_uuid, files) = riley_title(&w.store).await;
-    let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    let UploadGrant::Granted { upload_id, .. } =
-        grant_title(&w.store, &job_id, fence, &book_uuid, &files).await
-    else {
-        panic!("granted");
-    };
-    assert!(record_upload_file(&w.store, &upload_id, 0).await.unwrap());
-    record_for_book(&w.store, "local", "Author/Title/Title.m4b", &book_uuid)
-        .await
-        .unwrap();
-    let past = (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
-    jobs::Entity::update_many()
-        .col_expr(jobs::Column::LeaseExpiresAt, Expr::value(Some(past)))
-        .filter(jobs::Column::Id.eq(&job_id))
-        .exec(w.store.db())
-        .await
-        .unwrap();
-    assert_eq!(
-        commit_upload(&w.store, &upload_id).await.unwrap(),
-        UploadCommit::Lost
-    );
-}
-
-/// A Host job's upload of a library book may take over the keys a
-/// branch's delivered copy of the same edition holds (as an acquire run on
-/// the owner would): the grant is not refused as another title's key, and
-/// the upload commits.
-#[tokio::test]
-async fn a_job_upload_takes_over_a_branch_delivered_copy_of_its_edition() {
-    let _guard = master_key_test_lock_async().await;
-    let w = world().await;
-    let branch = "branch-kim";
-    let kim = w
-        .store
-        .create_user(UserRole::Member, Some("Kim"), None)
-        .await
-        .unwrap();
-    add_branch_node(&w.store, branch, kim.id).await;
-    let (book_uuid, files) = riley_title(&w.store).await;
-    let key = files[0].copies[0].key.clone();
-
-    // Kim's branch shares the same store listing at the same key and
-    // delivers it.
-    let CatalogBegin::Opened(opened) = begin_catalog(&w.store, branch, true, true).await.unwrap()
-    else {
-        panic!("a catalog session opens");
-    };
-    let shared = bookclerk_node_proto::CatalogTitle {
-        store: "test".into(),
-        product_id: "t1".into(),
-        marketplace: "us".into(),
-        metadata: bookclerk_node_proto::CatalogMetadata {
-            title: "Branch title".into(),
-            ..Default::default()
-        },
-        primary_key: key.clone(),
-        pdf_key: None,
-        files: vec![bookclerk_node_proto::CatalogFile {
-            key: key.clone(),
-            size: files[0].size,
-            content_type: None,
-            version: None,
-        }],
-    };
-    assert!(matches!(
-        accept_catalog_batch(&w.store, branch, opened.fence, "c", false, &[shared])
-            .await
-            .unwrap(),
-        CatalogAccept::Accepted { upserted: 1, .. }
-    ));
-    let UploadGrant::Granted {
-        upload_id: delivery,
-        ..
-    } = grant_catalog_upload(
-        &w.store,
-        branch,
-        opened.fence,
-        "owner",
-        &bookclerk_node_proto::CatalogRef {
-            store: "test".into(),
-            product_id: "t1".into(),
-            marketplace: "us".into(),
-        },
-        &files,
-        &[GrantedDestination::new("local", 0)],
-    )
-    .await
-    .unwrap()
-    else {
-        panic!("the branch's upload is granted");
-    };
-    assert!(record_upload_file(&w.store, &delivery, 0).await.unwrap());
-    assert_eq!(
-        commit_upload(&w.store, &delivery).await.unwrap(),
-        UploadCommit::Committed
-    );
-
-    // The Host job's upload of the library book at that key.
-    let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
-    let fence = claim(&w.store).await.unwrap().job.lease_generation;
-    upload_title(&w.store, &job_id, fence, &book_uuid, &files).await;
-    let held = w.store.edition_file("local", &key).await.unwrap().unwrap();
-    assert_eq!(held.owner, owner_of(&w.store, &book_uuid).await);
-}
-
-/// The edition owner `book_uuid`'s files are recorded under; a uuid with no
-/// edition (no such book) reads as an edition id that does not exist, so
-/// its record is a stale owner's.
-async fn owner_of(store: &LibraryStore, book_uuid: &str) -> FileOwner {
-    store
-        .file_owner_of_holding(book_uuid)
-        .await
-        .unwrap()
-        .unwrap_or_else(|| FileOwner::Edition(book_uuid.to_owned()))
-}
-
-/// Records `key` on `destination` as an acquire of `book_uuid`'s edition
-/// wrote it.
-async fn record_for_book(
-    store: &LibraryStore,
-    destination: &str,
-    key: &str,
-    book_uuid: &str,
-) -> crate::Result<()> {
-    let owner = owner_of(store, book_uuid).await;
-    store
-        .record_edition_file(destination, key, &owner, FileRole::for_key(key, None))
-        .await
-        .map(|recorded| assert!(recorded, "{key} is another edition's"))
 }
 
 /// An Administrator's branch takes only its owner's work unless its claim
@@ -5218,11 +3425,10 @@ fn offered_audio() -> Vec<bookclerk_node_proto::OfferedFile> {
 }
 
 /// A host's copy offer is granted under the job's live fence for one of
-/// its titles, claims no key, supersedes the title's earlier offer, is
-/// refused by the upload commit, and commits only through
+/// its titles, supersedes the title's earlier offer, and commits through
 /// `commit_copy_offer`, which records the account's download once.
 #[tokio::test]
-async fn a_copy_offer_is_granted_and_committed_apart_from_uploads() {
+async fn a_copy_offer_is_granted_and_committed() {
     let _guard = master_key_test_lock_async().await;
     let w = world().await;
     let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
@@ -5287,8 +3493,7 @@ async fn a_copy_offer_is_granted_and_committed_apart_from_uploads() {
         "the newer offer supersedes the older"
     );
     let session = load_upload(&w.store, &second).await.unwrap().unwrap();
-    assert_eq!(session.offer.as_deref(), Some(files.as_slice()));
-    assert!(session.files.iter().all(|file| file.copies.is_empty()));
+    assert_eq!(session.files, files);
 
     assert!(record_upload_file(&w.store, &second, 0).await.unwrap());
     // A take that wrote its copy and then failed records the download
@@ -5305,10 +3510,6 @@ async fn a_copy_offer_is_granted_and_committed_apart_from_uploads() {
     assert_eq!(
         load_upload(&w.store, &second).await.unwrap().unwrap().state,
         "open"
-    );
-    assert_eq!(
-        commit_upload(&w.store, &second).await.unwrap(),
-        UploadCommit::Refused("not_an_upload")
     );
     assert_eq!(
         commit_copy_offer(&w.store, &first).await.unwrap(),

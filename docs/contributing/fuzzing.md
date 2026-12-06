@@ -923,9 +923,11 @@ only that. The others check:
   `scan.pass_end` that passes its validator names an account and carries
   at most 500 product ids, each non-blank, at most 512 bytes and free of
   control characters, or a sync token of at most 4096 bytes with no
-  control characters. A file of a `catalog.upload`
-  that passes its validator states a probe only with a bitrate of at most
-  20,000 kbps and a plain store id. A file of a `catalog.sync` title that
+  control characters. A file of a `catalog.offer`
+  that passes its validator is a well-formed copy file (as a
+  `copy.offer`'s), states a probe only with a bitrate of at most
+  20,000 kbps and a plain store id, and names a title by a well-formed
+  store, product id and marketplace. A file of a `catalog.sync` title that
   passes its validator carries a content version of at most 128 bytes with
   no control byte, when it carries one. A `copy.grant` that passes its
   validator names a plain store id, a lowercase marketplace and a product

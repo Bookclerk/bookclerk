@@ -93,10 +93,11 @@ fn node_frame_corpus_keeps_every_invariant() {
             .ok()
             .and_then(|text| bookclerk_node_proto::Frame::parse(text).ok());
         accepted += usize::from(parsed.is_some());
-        // A copy seed's name says whether the library or the branch takes
-        // the frame, so the oracle's copy rules run on frames of both kinds.
+        // A copy or catalog offer seed's name says whether the library or
+        // the branch takes the frame, so the oracle's copy rules run on
+        // frames of both kinds.
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name.starts_with("copy_") {
+        if name.starts_with("copy_") || name.starts_with("catalog_offer") {
             assert_eq!(
                 parsed.as_ref().is_some_and(copy_frame_is_taken),
                 !name.ends_with("_refused"),
@@ -108,13 +109,29 @@ fn node_frame_corpus_keeps_every_invariant() {
     assert!(accepted > 0, "no corpus frame parsed");
 }
 
-/// True when `frame` is a `copy.grant`, `copy.granted` or `copy.offer`
-/// its receiver would act on.
+/// True when `frame` is a `copy.grant`, `copy.granted`, `copy.offer` or
+/// `catalog.offer` its receiver would act on.
 fn copy_frame_is_taken(frame: &bookclerk_node_proto::Frame) -> bool {
     use bookclerk_node_proto::{
-        copy_grant_problem, copy_granted_problem, copy_offer_problem, Body, CopyGrantedFrame,
+        catalog_offer_problem, copy_grant_problem, copy_granted_problem, copy_offer_problem, Body,
+        CatalogRef, CopyGrantedFrame,
     };
     match &frame.body {
+        Body::CatalogOffer {
+            store,
+            product_id,
+            marketplace,
+            files,
+            ..
+        } => catalog_offer_problem(
+            &CatalogRef {
+                store: store.clone(),
+                product_id: product_id.clone(),
+                marketplace: marketplace.clone(),
+            },
+            files,
+        )
+        .is_none(),
         Body::CopyOffer {
             holding_id, files, ..
         } => copy_offer_problem(holding_id, files).is_none(),
