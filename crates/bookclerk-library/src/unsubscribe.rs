@@ -211,7 +211,7 @@ pub fn is_one_click_body(content_type: Option<&str>, body: &[u8]) -> bool {
         return false;
     }
     let media = content_type
-        .and_then(|t| t.split(';').next())
+        .map(|t| t.split_once(';').map_or(t, |(media, _params)| media))
         .map(|t| t.trim().to_ascii_lowercase());
     match media.as_deref() {
         None | Some("application/x-www-form-urlencoded") => body
