@@ -46,7 +46,7 @@ async fn postgres_a_receipt_claimed_meanwhile_rolls_the_batch_back() {
     let wrapped = wrap_guest_typed_request(req, &slots_env()).expect("wrap");
     let attempt = {
         let db = db.clone();
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             let caps = bookclerk_plugin_abi::DbCapabilities::advertised_postgres();
             bookclerk_db_exec::execute_typed_envelope(
                 bookclerk_db_exec::PhysicalEngine::postgres(),

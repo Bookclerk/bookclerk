@@ -652,7 +652,7 @@ mod tests {
             "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
-        let server = std::thread::spawn(move || {
+        let server = crate::task::thread(move || {
             let (mut stream, _) = listener.accept().expect("accept");
             let mut raw = Vec::new();
             let mut buf = [0u8; 4096];

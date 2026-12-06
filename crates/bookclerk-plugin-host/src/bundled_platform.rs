@@ -49,8 +49,10 @@ pub async fn install_bundled_platform_plugins(files_dir: &Path) {
     attempted.push(files_dir.to_path_buf());
     let files = files_dir.to_path_buf();
     let worker_bundle = bundle.clone();
-    let result =
-        tokio::task::spawn_blocking(move || sync_bundled_platform(&worker_bundle, &files)).await;
+    let result = bookclerk_config::task::spawn_blocking(move || {
+        sync_bundled_platform(&worker_bundle, &files)
+    })
+    .await;
     match result {
         Ok(Ok(rows)) => rows.iter().for_each(log_row),
         Ok(Err(err)) => tracing::warn!(

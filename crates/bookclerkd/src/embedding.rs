@@ -417,6 +417,71 @@ pub(crate) async fn enqueue_discover_embed(
     .await
 }
 
+/// Most works without a vector of this node's model for which a ranking
+/// waits for the embedding ([`ranking_waits_for_embedding`]) instead of
+/// ranking on the stand-in: a few minutes of embedding on a small machine.
+pub(crate) const RANKING_WAIT_MAX_MISSING: u64 = 256;
+
+/// How long after a failed embedding turn rankings stop waiting for the
+/// embedding and rank on what serves, as they did before waiting existed.
+const EMBED_FAILURE_HOLD: chrono::Duration = chrono::Duration::hours(1);
+
+/// Whether a subject's ranking should wait for the `discover_embed` job
+/// rather than rank on the stand-in's vectors, and so leave its stored
+/// shelves (or the page's placeholders) as they are.
+///
+/// A ranking on the stand-in scores no similarity truly and is replaced
+/// as soon as the embedding ends, so the shelves are poor for a minute and
+/// then reshuffle (the hosted demo's first shelves did both: a session's
+/// first fetch adds store works the baked vectors do not cover). It waits
+/// when this node serves a model that already covers some of the library,
+/// at most [`RANKING_WAIT_MAX_MISSING`] works lack its vector, too many for
+/// the model's space to serve on its own (`library_meaning::nearly_covering`),
+/// and the embedding is queued or running. A new library, or one that a new
+/// model has hardly started on, ranks on the stand-in as before. So does a
+/// ranking within [`EMBED_FAILURE_HOLD`] of a failed embedding turn: it
+/// does not wait on a job that may keep failing. The embedding job ranks
+/// every stored feed again when it ends, also when it fails, and a page
+/// with no feed yet asks for a ranking on its next read.
+///
+/// # Errors
+///
+/// Returns the library read error or the node identity error.
+pub(crate) async fn ranking_waits_for_embedding(
+    state: &AppState,
+    library: &LibraryStore,
+) -> anyhow::Result<bool> {
+    let node = node_embedder(state).await;
+    let current = node.space().clone();
+    if bookclerk_discover::is_stand_in(&current) || embed_failed_lately(state, Utc::now()) {
+        return Ok(false);
+    }
+    let works = library.count_works().await?;
+    let covered = library
+        .work_vector_spaces()
+        .await?
+        .into_iter()
+        .filter(|coverage| coverage.space.same_as(&current))
+        .map(|coverage| coverage.works)
+        .max()
+        .unwrap_or(0);
+    let missing = works.saturating_sub(covered);
+    if covered == 0 || missing == 0 || missing > RANKING_WAIT_MAX_MISSING {
+        return Ok(false);
+    }
+    if crate::library_meaning::nearly_covering(library, &current)
+        .await?
+        .is_some_and(|space| space.same_as(&current))
+    {
+        // The ranking reads the model's vectors already.
+        return Ok(false);
+    }
+    Ok(matches!(
+        enqueue_discover_embed(state, JobTrigger::Scheduler).await?,
+        AdmitJob::Created(_) | AdmitJob::Duplicate(_)
+    ))
+}
+
 /// Whether a ranking that found `current` already serving should admit a
 /// `discover_embed` job anyway, claiming the slot when it should: at most
 /// one an [`EMBED_RECHECK_INTERVAL`] on this daemon.
@@ -484,7 +549,7 @@ pub(crate) async fn run_discover_embed(
     payload: &JobPayload,
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
-    run_embed_turn(
+    let turn = run_embed_turn(
         state,
         payload,
         ctx,
@@ -492,7 +557,31 @@ pub(crate) async fn run_discover_embed(
         EMBED_TURN,
         bookclerk_discover::serving_space,
     )
-    .await
+    .await;
+    embed_turn_ended(state, turn.is_err(), Utc::now()).await;
+    turn
+}
+
+/// Records how an embedding turn ended. After a failure, rankings stop
+/// waiting for the embedding for [`EMBED_FAILURE_HOLD`], and the feeds
+/// whose rankings waited for it are ranked now, on what serves.
+async fn embed_turn_ended(state: &AppState, failed: bool, now: chrono::DateTime<Utc>) {
+    let failed_at = if failed { now.timestamp() } else { 0 };
+    state
+        .work_vectors
+        .embed_failed_at
+        .store(failed_at, Ordering::Relaxed);
+    if failed {
+        let library = state.library_snapshot().await;
+        rerank_every_feed(state, &library).await;
+    }
+}
+
+/// Whether this daemon's embedding failed within [`EMBED_FAILURE_HOLD`]
+/// of `now`.
+fn embed_failed_lately(state: &AppState, now: chrono::DateTime<Utc>) -> bool {
+    let failed_at = state.work_vectors.embed_failed_at.load(Ordering::Relaxed);
+    failed_at != 0 && now.timestamp().saturating_sub(failed_at) < EMBED_FAILURE_HOLD.num_seconds()
 }
 
 /// Runs slices with fenced progress until completion or a waiting
@@ -645,7 +734,7 @@ pub(crate) fn spawn_model_watcher(state: Arc<AppState>) {
     // have been listed before this task subscribed, and nothing would
     // report it again.
     changes.mark_changed();
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("embedding.model_watcher", async move {
         while changes.changed().await.is_ok() {
             let router = Arc::clone(&state.deployment_runtime().ai);
             if ModelEmbedder::current(&router).await.is_none() {
@@ -956,6 +1045,52 @@ pub(crate) mod tests {
         assert!(summary.contains("written=0"), "{summary}");
         assert!(summary.contains("reranked=0"), "{summary}");
         assert_eq!(model.texts.load(Ordering::SeqCst), 40);
+    }
+
+    /// A ranking waits for the embedding when a few new works lack the
+    /// model's vector, and ranks on the stand-in when the model has not
+    /// started on the library or nearly covers it already.
+    #[tokio::test]
+    async fn a_ranking_waits_for_an_embedding_that_is_nearly_done() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let titles: Vec<String> = (0..10).map(|n| format!("A Dragon Tale {n}")).collect();
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let (state, library) = daemon(&files, &titles, Some(&model)).await;
+        // Nothing embedded with the model yet: rank on the stand-in.
+        assert!(!ranking_waits_for_embedding(&state, &library).await.unwrap());
+        run_discover_embed(&state, &payload(&state).await, None)
+            .await
+            .unwrap();
+        // Every work embedded: nothing to wait for.
+        assert!(!ranking_waits_for_embedding(&state, &library).await.unwrap());
+
+        // Three new works: 10 of 13 is too few for the model to serve, so
+        // the ranking waits and the embedding is queued.
+        for n in 10..13 {
+            let id = format!("B{n:06}");
+            let mut book = NewBook::minimal(&id, "acct", "us", format!("Sea Song {n}"));
+            book.source = "libro".into();
+            book.plugin_key = "libro".into();
+            library.upsert_book(&book).await.unwrap();
+        }
+        assert!(ranking_waits_for_embedding(&state, &library).await.unwrap());
+        assert_eq!(pending(&library, JobKind::DiscoverEmbed).await, 1);
+        // An embedding that just failed is not waited for; one that failed
+        // longer ago than the hold is again.
+        embed_turn_ended(&state, true, Utc::now()).await;
+        assert!(!ranking_waits_for_embedding(&state, &library).await.unwrap());
+        embed_turn_ended(&state, true, Utc::now() - EMBED_FAILURE_HOLD).await;
+        assert!(ranking_waits_for_embedding(&state, &library).await.unwrap());
+        run_discover_embed(&state, &payload(&state).await, None)
+            .await
+            .unwrap();
+        assert!(!ranking_waits_for_embedding(&state, &library).await.unwrap());
+
+        // No model on the node: the stand-in serves, nothing waits.
+        let files = tempfile::tempdir().unwrap();
+        let (state, library) = daemon(&files, &["Dune"], None).await;
+        assert!(!ranking_waits_for_embedding(&state, &library).await.unwrap());
     }
 
     /// A second worker restores a committed checkpoint after the first claim

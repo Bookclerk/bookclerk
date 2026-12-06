@@ -845,13 +845,101 @@ async function openFetchStream(id) {
   }
   try {
     const value = await entry.open();
-    return bodyStream(value, entry.startOffset, entry.validator);
+    return recordingFailure(id, bodyStream(value, entry.startOffset, entry.validator));
   } catch (err) {
     queueRelease(id, entry);
     forgetReply(reply);
     await flushReleases();
     throw err;
   }
+}
+var FETCH_STREAM_FAILURE_TTL_MS = 5 * 60 * 1e3;
+var failures = /* @__PURE__ */ new Map();
+function isTypedFailure(err) {
+  return err !== null && typeof err === "object" && typeof err.wireCode === "string";
+}
+function recordFailure(id, err) {
+  const now = Date.now();
+  for (const [key, recorded] of failures) {
+    if (recorded.expires <= now)
+      failures.delete(key);
+  }
+  failures.delete(id);
+  if (!isTypedFailure(err))
+    return;
+  while (failures.size >= MAX_PENDING_FETCH_STREAMS) {
+    const oldest = failures.keys().next().value;
+    if (oldest === void 0)
+      break;
+    failures.delete(oldest);
+  }
+  failures.set(id, { failure: settledFailure(err), expires: now + FETCH_STREAM_FAILURE_TTL_MS });
+}
+function recordingFailure(id, source) {
+  const reader = source.getReader();
+  return new ReadableStream({
+    type: "bytes",
+    async pull(controller) {
+      let next;
+      try {
+        next = await reader.read();
+      } catch (err) {
+        recordFailure(id, err);
+        throw err;
+      }
+      if (next.done) {
+        controller.close();
+        controller.byobRequest?.respond(0);
+        return;
+      }
+      if (next.value.length > 0)
+        controller.enqueue(new Uint8Array(next.value));
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    }
+  });
+}
+function takeFetchStreamFailure(id) {
+  const recorded = failures.get(id);
+  failures.delete(id);
+  if (!recorded || recorded.expires <= Date.now())
+    return null;
+  return recorded.failure;
+}
+function withRemoteFailure(source, lookup) {
+  const reader = source.getReader();
+  return new ReadableStream({
+    type: "bytes",
+    async pull(controller) {
+      let next;
+      try {
+        next = await reader.read();
+      } catch (err) {
+        let recorded = null;
+        try {
+          recorded = await lookup();
+        } catch {
+          recorded = null;
+        }
+        const failure = recorded;
+        if (failure && typeof failure === "object" && typeof failure.code === "string") {
+          throw PluginError.fromWire(failure.code || "internal", typeof failure.message === "string" ? failure.message : "", typeof failure.details === "string" ? failure.details : "");
+        }
+        throw err;
+      }
+      if (next.done) {
+        controller.close();
+        controller.byobRequest?.respond(0);
+        return;
+      }
+      if (next.value.length > 0)
+        controller.enqueue(new Uint8Array(next.value));
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    }
+  });
 }
 function settledFailure(err) {
   const e = err;
@@ -6561,7 +6649,7 @@ var NotificationFieldCodec = {
 };
 var NotificationMessageCodec = {
   dataWords: 1,
-  pointerCount: 11,
+  pointerCount: 12,
   write(s, v, caps) {
     s.setText(0, v.notificationId ?? "");
     s.setText(1, v.notificationType ?? "");
@@ -6594,6 +6682,9 @@ var NotificationMessageCodec = {
     s.setBool(32, v.sensitive ?? false);
     if (v.libraryOrigin !== void 0) {
       s.setText(10, v.libraryOrigin ?? "");
+    }
+    if (v.unsubscribeUrl !== void 0) {
+      s.setText(11, v.unsubscribeUrl ?? "");
     }
   },
   read(s, caps) {
@@ -6631,6 +6722,10 @@ var NotificationMessageCodec = {
     if (!(libraryOriginValue === "")) {
       out.libraryOrigin = libraryOriginValue;
     }
+    const unsubscribeUrlValue = s.getText(11);
+    if (!(unsubscribeUrlValue === "")) {
+      out.unsubscribeUrl = unsubscribeUrlValue;
+    }
     return out;
   }
 };
@@ -6657,7 +6752,7 @@ var NotifySendParamsCodec = {
   pointerCount: 2,
   write(s, v, caps) {
     if (v.message != null) {
-      NotificationMessageCodec.write(s.initStruct(0, 1, 11), v.message, caps);
+      NotificationMessageCodec.write(s.initStruct(0, 1, 12), v.message, caps);
     }
     if (v.destination != null) {
       NotifyDestinationCodec.write(s.initStruct(1, 1, 2), v.destination, caps);
@@ -6665,7 +6760,7 @@ var NotifySendParamsCodec = {
   },
   read(s, caps) {
     return {
-      message: NotificationMessageCodec.read(s.getStruct(0, 1, 11), caps),
+      message: NotificationMessageCodec.read(s.getStruct(0, 1, 12), caps),
       destination: NotifyDestinationCodec.read(s.getStruct(1, 1, 2), caps)
     };
   }
@@ -6796,12 +6891,12 @@ var NotifyDeliverabilityParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.message != null) {
-      NotificationMessageCodec.write(s.initStruct(0, 1, 11), v.message, caps);
+      NotificationMessageCodec.write(s.initStruct(0, 1, 12), v.message, caps);
     }
   },
   read(s, caps) {
     return {
-      message: NotificationMessageCodec.read(s.getStruct(0, 1, 11), caps)
+      message: NotificationMessageCodec.read(s.getStruct(0, 1, 12), caps)
     };
   }
 };
@@ -13531,7 +13626,9 @@ var METHODS = {
           marked,
           // The storefront settles the open: its failure arrives as data, with
           // its code and details, and is thrown again here.
-          async (id) => openedFetchBody(await named(s, opener, "openFetchStream", [id])),
+          // A body that breaks after sending bytes loses its error on the
+          // hop too, so it is read back from the storefront by id.
+          async (id) => withRemoteFailure(openedFetchBody(await named(s, opener, "openFetchStream", [id])), () => named(s, opener, "fetchStreamFailure", [id])),
           async (ids) => {
             await named(s, opener, "releaseFetchStreams", [ids]);
           }
@@ -14083,6 +14180,27 @@ function requirePluginMigrationRegistration(migrations) {
       if (total > MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES) {
         throw migrationTooLarge(`plugin migration registration is ${total} bytes; exceeds maxPluginMigrationRegistrationBytes (${MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES})`);
       }
+    }
+  }
+  return migrations;
+}
+var PLUGIN_MIGRATION_APPLY_OVERHEAD = 3;
+var HOST_MIN_STATEMENTS = 40;
+function requirePluginMigrationApplyFits(migrations, maxStatements = HOST_MIN_STATEMENTS) {
+  if (!Array.isArray(migrations) || maxStatements === 0) {
+    return Array.isArray(migrations) ? migrations : [];
+  }
+  for (const migration of migrations) {
+    const operations = Array.isArray(migration.operations) ? migration.operations.length : 0;
+    const batch = operations + PLUGIN_MIGRATION_APPLY_OVERHEAD;
+    if (batch > maxStatements) {
+      const err = PluginError.limitExceeded({
+        limit: "maxStatements",
+        cap: maxStatements,
+        used: batch
+      });
+      err.message = `${err.message}; plugin migration \`${migration.id}\` applies ${operations} operations plus ${PLUGIN_MIGRATION_APPLY_OVERHEAD} host statements in one batch: split it into migrations of at most ${Math.max(0, maxStatements - PLUGIN_MIGRATION_APPLY_OVERHEAD)} operations`;
+      throw err;
     }
   }
   return migrations;
@@ -15912,11 +16030,12 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
    * Adapter dispatch with the streamed fetch hand-off: a `fetchTitle` reply's
    * bodies stay in this isolate behind markers, and `openFetchStream` opens
    * one when the host reads that file; `releaseFetchStreams` drops the ones
-   * the host let go of unopened.
+   * the host let go of unopened; `fetchStreamFailure` answers what a body
+   * failed with after sending bytes.
    *
    * @param context - Granted bindings for this invocation.
-   * @param method - Method name from the static allowlist, `openFetchStream`
-   *   or `releaseFetchStreams`.
+   * @param method - Method name from the static allowlist, `openFetchStream`,
+   *   `releaseFetchStreams` or `fetchStreamFailure`.
    * @param args - Method arguments.
    * @returns Method result.
    * @internal
@@ -15929,6 +16048,9 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
       const ids = Array.isArray(args[0]) ? args[0].map(String) : [];
       releaseFetchStreams(ids);
       return null;
+    }
+    if (method === "fetchStreamFailure") {
+      return takeFetchStreamFailure(String(args[0] ?? ""));
     }
     const result = await super.bookclerkInvoke(context, method, ...args);
     return method === "fetchTitle" ? prepareFetchReply(result) : result;
@@ -18146,6 +18268,17 @@ function createInvocationAdapter() {
      */
     async releaseFetchStream(id) {
       await releaseFetchStream(String(id ?? ""));
+    }
+    /**
+     * `GET /fetch/stream/failure` route: what one opened file body failed
+     * with after sending bytes, which the bridge cannot put in a reply it
+     * already answered `200`.
+     *
+     * @param id - The `fetchStream` capability id from the reply.
+     * @returns The failure as data, or `null` when none is recorded.
+     */
+    async fetchStreamFailure(id) {
+      return takeFetchStreamFailure(String(id ?? ""));
     }
     /**
      * `/source/open` route → `storage.get`.
@@ -20837,6 +20970,7 @@ export {
   GUEST_RECEIPT_STUB_SUFFIX,
   GUEST_RECEIPT_WRAP_PREFIX,
   GUEST_REPLAY_PAYLOAD_MAX_BYTES,
+  HOST_MIN_STATEMENTS,
   HtmlElement,
   IngressEntrypoint,
   InvokeError,
@@ -20867,6 +21001,7 @@ export {
   NotifierEntrypoint,
   ObjectStoreDestination,
   OidcEntrypoint,
+  PLUGIN_MIGRATION_APPLY_OVERHEAD,
   PRODUCT_API_VERSION,
   PluginError,
   ProgressSink,
@@ -20949,6 +21084,7 @@ export {
   rawStreamCeiling,
   readKeyed,
   requireDisjointPrefixes,
+  requirePluginMigrationApplyFits,
   requirePluginMigrationRegistration,
   responseValidator,
   resumableBody,

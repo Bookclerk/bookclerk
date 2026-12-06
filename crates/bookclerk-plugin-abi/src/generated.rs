@@ -4332,6 +4332,18 @@ pub struct NotificationMessage {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_origin: Option<String>,
+    /// One-click unsubscribe link (RFC 8058) for a patron notification sent to
+    /// one patron's personal address, built from the public origin like `link`:
+    /// a POST of `List-Unsubscribe=One-Click` to it turns this notification
+    /// type off at this address, and a GET shows a confirmation page. Absent
+    /// for channel destinations, account mail and when the public origin is
+    /// not set or not `https`. Email notifiers put it in `List-Unsubscribe`
+    /// with `List-Unsubscribe-Post` and link it from the footer. The URL is a
+    /// credential (its token turns the type off without signing in): the
+    /// plugin and SDKs must never log it, even when `sensitive` is false.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsubscribe_url: Option<String>,
 }
 
 /// Where a `Notifier.send` goes.
@@ -10025,6 +10037,9 @@ pub fn write_notification_message(
     if let Some(value) = &v.library_origin {
         b.set_library_origin(value);
     }
+    if let Some(value) = &v.unsubscribe_url {
+        b.set_unsubscribe_url(value);
+    }
     Ok(())
 }
 
@@ -10055,6 +10070,7 @@ pub fn read_notification_message(
         alert_key: opt_text(r.get_alert_key()?)?,
         sensitive: r.get_sensitive(),
         library_origin: opt_text(r.get_library_origin()?)?,
+        unsubscribe_url: opt_text(r.get_unsubscribe_url()?)?,
     })
 }
 

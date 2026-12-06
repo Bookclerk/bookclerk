@@ -13,6 +13,7 @@
 //! bulk Discover expand stays lean. Written reviews are loaded on demand via
 //! [`resolve_title_reviews`] (paginated) so title-meta / shelf expand stay light.
 
+use bookclerk_config::task::JoinSetExt as _;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -1297,7 +1298,7 @@ pub async fn resolve_title_meta_batch(
         let sources = sources.clone();
         let providers = Arc::clone(&providers);
         let slots = Arc::clone(&slots);
-        set.spawn(async move {
+        set.spawn_traced(async move {
             // The semaphore is never closed, so a slot always comes.
             let _slot = slots.acquire_owned().await.ok();
             (

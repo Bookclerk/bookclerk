@@ -20,9 +20,11 @@ pub(crate) struct AuthSession {
 /// LoginDefaults for the Audible LoginServer (Android + plain authfile).
 ///
 /// Android registration is required for Widevine L3 drmlicense grants.
-pub(crate) fn login_defaults(marketplace: &str) -> LoginDefaults {
+pub(crate) fn login_defaults(marketplace: Option<&str>) -> LoginDefaults {
     LoginDefaults {
-        country_code: Some(marketplace.to_string()),
+        // No marketplace from the host: the sign-in page preselects one from
+        // the browser's language and asks.
+        country_code: marketplace.map(str::to_string),
         device: DeviceKind::Android,
         username: false,
         // Account identity is the Audible customer id after login — do not
@@ -31,6 +33,8 @@ pub(crate) fn login_defaults(marketplace: &str) -> LoginDefaults {
         marketplaces: None,
         default_marketplaces: None,
         plain: true,
+        embedded: true,
+        preselect: Some(bookclerk_audible_catalog::marketplace_for_languages),
     }
 }
 
@@ -46,6 +50,9 @@ pub(crate) fn session_from_authenticator(
         .map(str::to_string)
         .or_else(|| label.clone())
         .unwrap_or_else(|| marketplace.clone());
+    // Without a label from the person, name the account after its holder
+    // rather than showing the opaque customer id.
+    let label = label.or_else(|| auth.customer_name().map(str::to_string));
     AuthSession {
         account_id,
         marketplace,
@@ -84,8 +91,10 @@ mod tests {
 
     #[test]
     fn login_registers_an_android_device_with_a_plain_authfile() {
-        let defaults = login_defaults("de");
+        let defaults = login_defaults(Some("de"));
         assert_eq!(defaults.country_code.as_deref(), Some("de"));
+        assert!(defaults.embedded, "served inside the library's own pages");
+        assert!(login_defaults(None).country_code.is_none(), "the page asks");
         assert!(matches!(defaults.device, DeviceKind::Android));
         assert!(defaults.plain);
         assert!(!defaults.username);
@@ -98,6 +107,28 @@ mod tests {
         assert_eq!(session.account_id, "amzn1.account.TEST");
         assert_eq!(session.marketplace, "uk");
         assert_eq!(session.label.as_deref(), Some("Main"));
+    }
+
+    #[test]
+    fn an_unlabelled_session_is_named_after_its_holder() {
+        let auth = Authenticator::from_value(serde_json::json!({
+            "country_code": "us",
+            "identity": {"customer_id": "amzn1.account.TEST", "name": " Jane Doe "},
+            "bearer": {
+                "access_token": "Atna|synthetic",
+                "refresh_token": "Atnr|synthetic",
+                "expires": 9999999999.0
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            session_from_authenticator(&auth, None).label.as_deref(),
+            Some("Jane Doe")
+        );
+        assert_eq!(
+            session_from_authenticator(&synthetic_auth(), None).label,
+            None
+        );
     }
 
     #[test]

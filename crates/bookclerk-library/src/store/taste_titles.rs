@@ -128,7 +128,7 @@ impl TasteTitlesCache {
         // titles kept too long.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let slot = Arc::clone(&self.model);
-            runtime.spawn(async move {
+            bookclerk_config::task::spawn_on(&runtime, async move {
                 tokio::time::sleep(TASTE_TITLES_KEPT).await;
                 let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
                 if slot.as_ref().is_some_and(|held| held.kept == kept) {

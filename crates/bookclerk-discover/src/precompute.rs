@@ -24,6 +24,7 @@
 //!
 //! See `docs/internals/discovery.md`, *Precomputed shelves*.
 
+use bookclerk_config::task::JoinSetExt as _;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -1008,6 +1009,9 @@ pub async fn fetch_allocated_subject_candidates(
     // Every taste also browses the genres it leans to, so a store's shelf
     // is not only what the store relates to single books.
     let genres = taste_genres(&seeds);
+    // Every genre this fetch browses; a stored title browsed for any other
+    // genre is not kept.
+    let browsed: Vec<String> = starter.iter().chain(&genres).cloned().collect();
     let mut report = FetchReport {
         seeds: seeds.len(),
         ..FetchReport::default()
@@ -1039,7 +1043,7 @@ pub async fn fetch_allocated_subject_candidates(
         let library = library.clone();
         let region = opts.region.clone();
         let exclude_sets = opts.exclude_graphicaudio_series_sets;
-        tasks.spawn(async move {
+        tasks.spawn_traced(async move {
             let id = source.id().to_string();
             let allowance = fetch_id.as_deref().map(|fetch_id| CallAllowance {
                 fetch_id,
@@ -1081,6 +1085,10 @@ pub async fn fetch_allocated_subject_candidates(
             continue;
         };
         if !fetched.answered {
+            // The store's earlier rows stay, except titles browsed for a
+            // genre this fetch no longer browses (a starter genre once the
+            // taste filled in): those would keep their shelf forever.
+            prune_unbrowsed_genres(library, subject, &store_id, &browsed).await?;
             report.stores_failed.push(store);
             continue;
         }
@@ -1111,7 +1119,9 @@ pub async fn fetch_allocated_subject_candidates(
                 .list_discover_candidates(subject)
                 .await?
                 .into_iter()
-                .filter(|c| c.store_key == store_id && seen.insert(c.listing.id.clone()))
+                .filter(|c| c.store_key == store_id)
+                .filter(|c| still_browsed(c.starter_genre.as_deref(), &browsed))
+                .filter(|c| seen.insert(c.listing.id.clone()))
                 .map(|c| CandidateRef {
                     listing_id: c.listing.id,
                     origin: c.origin,
@@ -1144,6 +1154,50 @@ pub async fn fetch_allocated_subject_candidates(
         "stored discover candidates"
     );
     Ok(report)
+}
+
+/// True when a stored candidate browsed for `genre` (`None`: found by a
+/// seed or a deal) may stay: its genre is one of `browsed`, compared
+/// ignoring ASCII case.
+fn still_browsed(genre: Option<&str>, browsed: &[String]) -> bool {
+    genre.is_none_or(|genre| browsed.iter().any(|b| b.eq_ignore_ascii_case(genre)))
+}
+
+/// Drops a store's stored candidates that were browsed for a genre the
+/// current fetch no longer browses, keeping the rest as stored (their seed
+/// scope included), when the store did not answer this time.
+///
+/// # Arguments
+///
+/// * `store_id` - The store's candidate key.
+/// * `browsed` - The genres the fetch browses.
+///
+/// # Errors
+///
+/// Returns the library error from reading or deleting the rows.
+async fn prune_unbrowsed_genres(
+    library: &LibraryStore,
+    subject: &DiscoverSubject,
+    store_id: &str,
+    browsed: &[String],
+) -> Result<()> {
+    let mut obsolete: Vec<String> = library
+        .list_discover_candidates(subject)
+        .await?
+        .into_iter()
+        .filter(|c| c.store_key == store_id)
+        .filter_map(|c| c.starter_genre)
+        .filter(|genre| !still_browsed(Some(genre), browsed))
+        .collect();
+    obsolete.sort();
+    obsolete.dedup();
+    if obsolete.is_empty() {
+        return Ok(());
+    }
+    library
+        .forget_discover_candidates_of_genres(subject, store_id, &obsolete)
+        .await?;
+    Ok(())
 }
 
 /// Prices one store's candidates, so cards show a price before any live
@@ -6257,6 +6311,54 @@ mod tests {
         assert_eq!(rows[0].listing.product_id, "old");
         // The empty deals answer was not cached, so both fetches asked.
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// A store that does not answer keeps its rows, but not titles browsed
+    /// for a genre the fetch no longer browses: a starter genre from when
+    /// the taste was thin would otherwise keep its shelf for good.
+    #[tokio::test]
+    async fn a_silent_store_drops_titles_of_genres_no_longer_browsed() {
+        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let subject = DiscoverSubject::User(1);
+        let old = pooled_titles(&library, "quiet", &["seeded", "western"]).await;
+        let row = |at: usize, genre: Option<&str>| CandidateRef {
+            listing_id: old[at].listing_id.clone(),
+            origin: String::new(),
+            seed_title: None,
+            seed_categories: None,
+            starter_genre: genre.map(str::to_string),
+        };
+        library
+            .replace_discover_candidates(
+                &subject,
+                CandidateStore::standalone("quiet"),
+                SeedScope::Household,
+                &[row(0, None), row(1, Some("Westerns"))],
+            )
+            .await
+            .unwrap();
+        let mut registry = SourceRegistry::new();
+        registry.register(std::sync::Arc::new(FakeStore {
+            id: "quiet",
+            instance: None,
+            deals: Some(Vec::new()),
+            calls: std::sync::Arc::default(),
+            price_calls: std::sync::Arc::default(),
+        }));
+        let report =
+            fetch_subject_candidates(&library, &registry, &subject, &RecommendOptions::default())
+                .await
+                .unwrap();
+        assert_eq!(report.stores_failed, vec![String::from("quiet")]);
+        let rows = library.list_discover_candidates(&subject).await.unwrap();
+        let kept: Vec<&str> = rows.iter().map(|r| r.listing.product_id.as_str()).collect();
+        assert_eq!(kept, ["seeded"]);
+        assert_eq!(rows[0].seed_scope, SeedScope::Household, "kept as stored");
+        assert!(still_browsed(Some("fantasy"), &[String::from("Fantasy")]));
+        assert!(!still_browsed(Some("Romance"), &[String::from("Fantasy")]));
+        assert!(still_browsed(None, &[]));
     }
 
     /// Two instances of one storefront plugin (other accounts or

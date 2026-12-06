@@ -1332,7 +1332,7 @@ async fn join_as_shared_branch(
         "joined the library as a shared branch; restarting as a shared node"
     );
     // Answer first; the restart waits for in-flight requests.
-    tokio::spawn(async {
+    bookclerk_config::task::spawn(async {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         crate::restart::request("shared_branch_join");
     });
@@ -1401,7 +1401,7 @@ pub async fn post_join_invite(
     // The invite is spent once the library has it, and the node keys exist
     // only in this exchange, so the join runs on its own task: a slow
     // library, or a request cut short, does not drop it half way.
-    let mut joining = tokio::spawn(async move {
+    let mut joining = bookclerk_config::task::spawn(async move {
         let joined = join_library(&join_store, &link_text, env!("CARGO_PKG_VERSION")).await;
         drop(link_text);
         joined
@@ -1421,7 +1421,7 @@ pub async fn post_join_invite(
             let store = store.clone();
             // The page has already answered, so a join that fails after
             // all is reported in this daemon's log.
-            tokio::spawn(async move {
+            bookclerk_config::task::spawn(async move {
                 match joining.await {
                     Ok(Ok(link)) => {
                         replace_card(&store, &link.parent_library_id).await;
@@ -1496,7 +1496,10 @@ pub async fn post_join_leave(
     Json(body): Json<LeaveBody>,
 ) -> Response {
     let library_id = body.library_id.trim().to_string();
-    let leaving = tokio::spawn(async move { super::leave_link(&state, &library_id, None).await });
+    let leaving =
+        bookclerk_config::task::spawn(
+            async move { super::leave_link(&state, &library_id, None).await },
+        );
     let Ok(left) = leaving.await else {
         return join_error(
             StatusCode::INTERNAL_SERVER_ERROR,

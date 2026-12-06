@@ -24,7 +24,7 @@ boundary extends it.
 | `sql_lower` | Adapter lowering of canonical SQL | `bookclerk-db-exec` |
 | `mp4_parse` | ISO-BMFF parse and remux of store downloads | `bookclerk-mp4` |
 | `granted_http` | The granted reverse channel | `bookclerk-workerd::granted_http` |
-| `bridge_error` | The isolate's error body when a fetched file fails to open on the bridge (`GET /fetch/stream`), which keeps its code and details on the host | `bookclerk-workerd::bridge_http` |
+| `bridge_error` | The isolate's error body when a fetched file fails to open on the bridge (`GET /fetch/stream`), or the error it recorded for a file that failed after sending bytes (`GET /fetch/stream/failure`), which keeps its code and details on the host | `bookclerk-workerd::bridge_http` |
 | `workerd_control` | Lines on workerd's stdout, shared with plugin isolates, that report the bridge RPC port on Windows (`--control-fd`) | `bookclerk-workerd::control` |
 | `egress_policy` | The guest egress allowlist | `bookclerk-plugin-manifest::EgressPolicy` |
 | `egress_relay_head` | Request heads workerd sends the launcher's egress relay (plugin code) and response heads from the servers a plugin reached | `bookclerk-workerd::egress_relay` |
@@ -66,6 +66,7 @@ boundary extends it.
 | `notify_address_body` | The `address` object of a patron's `POST /api/me/notifications/destinations` body: a flat object of strings with no key written twice | `bookclerk-plugin-abi::notifications::AddressFields` |
 | `browse_revision` | The `since` token on `GET /api/library/works` and the revisions eligible for a conditional response | `bookclerk_library::reconcile_browse_revision` |
 | `linked_works_page` | The `q` search grammar and matching, `after` cursor, sorted linked holdings and `work_ids` attachment selector of `GET /api/config/join/window` | `bookclerk_library::control_plane::WindowSearch::parse`, `matches`, `WindowSnapshot::page`, `attachments` |
+| `unsubscribe_token` | The token in the unsigned `/unsubscribe/{token}` routes and the one-click `POST` body: which patron, address and notification type one click turns off | `bookclerk-library::unsubscribe::open` and `is_one_click_body` |
 | `notify_cursor` | The `cursor` query parameter of the notification delivery log and a patron's inbox: a token the caller sends back | `bookclerk-library::NotifyCursor::decode` |
 | `event_read` | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds | `bookclerk-plugin-abi::validate_event_read_request` |
 | `delete_if_match` | The object key and provider identity in a `Destination.deleteIfMatch` RPC request | `bookclerk-plugin-abi::read_delete_if_match` |
@@ -96,6 +97,7 @@ boundary extends it.
 | `relayed_log_line` | A jailed helper's or guest's stderr line, which the host relays into its own log at the level the line names (never above WARN) | `bookclerk-config::parse_relayed_line` |
 | `diagnostics_submit_reply` | The diagnostics collector's reply to an uploaded report, whose `report_id` and `access_code` join the install's report history | `bookclerk-config::parse_submit_reply` |
 | `diagnostics_lookup_reply` | The diagnostics collector's answers to a report lookup and deletion, which the daemon and CLI show the operator with issue and pull request links | `bookclerk-config::parse_lookup_reply`, `parse_delete_reply` |
+| `accept_language` | A browser's `Accept-Language`, which preselects the store on the Audible sign-in page the library serves to whoever opens it | `bookclerk-audible-catalog::marketplace_for_languages` |
 | `audible_catalog` | Audible public catalog answers (search results, titles looked up by ASIN and a title's similar titles), which the `audible` guest turns into Discover candidates with their genres and host enrichment reads for ASINs | `bookclerk-audible-catalog::parse_catalog_products` |
 | `download_resume` | A store CDN's `Content-Range` and status when a guest resumes an interrupted download, which decide whether the body is appended to the bytes already on disk | `bookclerk-plugin-sdk::resume` (`parse_content_range`, `next_step`) |
 | `html_parse` | A store's HTML page as a storefront guest reads it: the tree the reader builds (implied ends, void and raw text elements, references, the depth cap) and the elements a selector picks | `bookclerk-plugin-sdk::html` |
@@ -184,7 +186,9 @@ only that. The others check:
   with an independent `serde_json::Value` reading (an `error` object with a
   string `code` and `message` and an object, `null` or absent `details`),
   and every envelope that reading accepts is accepted once re-encoded
-  canonically. The shared oracle is `fuzz/oracles/bridge_error.rs`,
+  canonically. A failure lookup's reply names no error for a success
+  status or a `401`, and for a failure status names exactly what that
+  reading finds. The shared oracle is `fuzz/oracles/bridge_error.rs`,
   replayed from `bookclerk-workerd`.
 - **`workerd_control`**: a port the parser accepts agrees with an
   independent `serde_json::Value` reading, every listen object that reading
@@ -669,6 +673,17 @@ only that. The others check:
   decoder and an untyped reading of the JSON agree. An accepted token
   re-encodes to one that decodes to the same cursor. The shared oracle is
   `fuzz/oracles/notify_cursor.rs`, replayed from `bookclerk-library`.
+- **`unsubscribe_token`**: the input is the token. It opens only when an
+  independent HMAC-SHA256 re-signing of the scope it names (straight from
+  the `hmac` crate) reproduces it byte for byte, so no other spelling,
+  version, shortened tag or foreign key turns a notification off; an
+  opened scope has a positive patron and a routed type id, decided by the
+  oracle byte by byte, and never opens under a second key. From its second
+  byte on the input is also a scope (issue time, patron, destination,
+  type) to mint and round-trip, and the one-click body under the content
+  type its first byte picks: a form body is one exactly when one of its
+  `&`-separated pairs is `List-Unsubscribe=One-Click`. The shared oracle is
+  `fuzz/oracles/unsubscribe_token.rs`, replayed from `bookclerk-library`.
 - **`event_read`**: byte 0 modulo 4 picks a `/events/read` JSON body (0),
   a bare cursor (1), or a Cap'n Proto `EventReadRequest` (2) or
   `EventReadPage` (3). The body parser accepts exactly the JSON objects whose
@@ -785,6 +800,14 @@ only that. The others check:
   its headers pass the response rules and its body is at most 64 KiB. The
   shared oracle is `fuzz/oracles/origin_request.rs`, replayed from
   `bookclerk-plugin-abi`.
+- **`accept_language`**: the input is the header as UTF-8 (other bytes
+  never reach the reader). The answer is `None` or one of the eleven
+  Audible marketplaces, and it equals an independent table walk: the
+  first comma-separated tag (weight ignored, subtags split on `-` or `_`)
+  whose first two-letter alphabetic subtag after the language is a known
+  region, or else whose language is a known language. The shared oracle
+  is `fuzz/oracles/accept_language.rs`, replayed from
+  `bookclerk-audible-catalog`.
 - **`sign_in_answer`**: byte 0 modulo 4 picks a browser request target
   (0), a URL the storefront sends the browser to (1), the storefront's
   `SignInResponse` as JSON (2) or browser header lines (3), all against a
@@ -2101,9 +2124,10 @@ In `dashboard/github.ts`:
   newest parseable update.
 - **Sign-in and token decoders** (`decodeInstallationId`,
   `decodeInstallationToken`, `decodeAccessToken`, `oauthErrorCode`,
-  `decodeUser`). Corpus `corpus/github_auth/`. Oracle: tokens, ids and users
-  accepted only when well-formed; an OAuth error code kept only when it is
-  a short lowercase identifier.
+  `decodeUser`, `retryAfterSeconds`). Corpus `corpus/github_auth/`. Oracle:
+  tokens, ids and users accepted only when well-formed; an OAuth error code
+  kept only when it is a short lowercase identifier; a `Retry-After` wait
+  only when it is 1 to 6 digits, at most a day.
 - **Issue notice** (`parseIssueNotify`) and **single-issue decoder**
   (`decodeIssue`), from the ingest Action, decide which issue is re-read
   and whether it stays linked. Corpora `corpus/issue_notify/` and
@@ -2514,6 +2538,15 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   has trimmed lines and no runs of blank lines. Reader
   `parseProductDetail` in `source-graphicaudio/src/detail.ts`; corpus
   `fuzz/graphicaudio_catalog/`.
+- **`graphicaudio_grid`**: one catalog grid (a search answer, a series page
+  or a related block), read the same way; its products reach Discover cards
+  with the price the grid shows. Reading never throws and gives the same
+  products twice. A grid with no `data-price-amount` attribute (in any
+  case) prices nothing; a price is a whole number of cents from 0 to
+  10,000,000 labelled `FREE` at 0 and in dollars otherwise, and the
+  product's catalog hit carries exactly it, in USD. Reader
+  `parseCatalogGrid` in `source-graphicaudio/src/catalog.ts`; corpus
+  `fuzz/graphicaudio_grid/`.
 
 ### Metadata provider guests
 

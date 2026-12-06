@@ -108,6 +108,49 @@ Routing reads a patron's choice together with their addresses, so a
 choice changed while a notification is routed applies whole, old or
 new.
 
+### One-click unsubscribe
+
+Each copy of a patron notification sent to a patron's own address
+carries an unsubscribe link, so the patron can stop that kind of
+notification at that address without signing in. Copies sent to
+channels, account mail (invites, password resets, verification) and
+libraries whose public origin is not set or is not `https` (RFC 8058
+one-click needs HTTPS, so a loopback `http://` origin gets no link) carry
+none. A copy also goes out without a link when the host cannot read the
+library's master key (the link's signing key comes from it); the
+notification is still sent. The email notifier puts the
+link in the `List-Unsubscribe` header, which mail apps show as an
+Unsubscribe button, and in the footer of both parts of the message.
+
+The link is `https://<public origin>/unsubscribe/<token>`:
+
+- Opening it (`GET`) shows a page with an **Unsubscribe** button and
+  changes nothing, so a link scanner or preview that opens it turns
+  nothing off.
+- The button, or the mail app's own Unsubscribe button, sends `POST` with
+  the body `List-Unsubscribe=One-Click` (RFC 8058). That turns this
+  notification type off at this address. Notifications of that type still
+  waiting to go to the address are dropped from the queue.
+
+One click changes only that type at that address. When the patron had
+no saved choice for the type, the defaults minus this address are saved
+as their choice; otherwise the address is taken out of the saved choice.
+The patron's other types and addresses, and the inbox, stay as they
+were, and the patron can turn the address back on in their settings.
+Repeating the click changes nothing more.
+
+The token names the patron, the address and the type, and is signed with
+a key derived from the library's master key, so it works on every shared
+branch of the library and cannot be changed to name anything else. It
+grants nothing but this one change, and it stops working when the
+address is removed. A link that can't be used gets the same neutral page,
+and repeated bad links from one client are throttled like failed
+sign-ins (in a separate count, so they never lock the client out of
+signing in). Request logs record these paths as `/unsubscribe/{token}`,
+never the token itself, and log redaction removes the token from any
+quoted unsubscribe link, including one a notifier plugin echoes. The design is recorded in the
+[one-click unsubscribe ADR](../adr/one-click-unsubscribe.md).
+
 ## The bell, browser and desktop notifications
 
 Every signed-in library user has a bell in the web app's top bar. It shows
@@ -244,6 +287,20 @@ runs TLS for it, checking the server's certificate for its name against
 the usual public roots. The plugin signs in only after TLS (`AUTH PLAIN`, or `AUTH LOGIN` when that is
 all the server offers), and marks every message `Auto-Submitted:
 auto-generated` so mail clients do not answer it.
+
+A patron's own copy of a patron notification also carries
+`List-Unsubscribe` and `List-Unsubscribe-Post: List-Unsubscribe=One-Click`
+headers and an unsubscribe line in its footer (see
+[One-click unsubscribe](#one-click-unsubscribe)).
+
+> [!NOTE]
+> Patron mail carries the unsubscribe headers and footer link only when
+> the library's public origin is set and is `https`. Separately, large
+> mail providers show their own Unsubscribe button for those headers only
+> on mail whose DKIM signature covers them. The plugin does not sign mail
+> itself, so send through a server that DKIM-signs for your sender domain
+> (most providers' submission servers do); without DKIM the headers and
+> footer link are still sent, but providers may not offer the button.
 
 ### Checking deliverability
 

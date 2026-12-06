@@ -43,6 +43,7 @@
 
 mod index;
 
+use bookclerk_config::task::JoinSetExt as _;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -624,7 +625,7 @@ impl CoverService {
             .try_acquire_owned()
             .map_err(|_| CoverFailure::Unavailable("too many image downloads at once".into()))?;
         let service = Arc::clone(self);
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             let outcome = service.image_for_url(&backend, url, size, refresh).await;
             drop(permit);
             outcome
@@ -653,13 +654,15 @@ impl CoverService {
         refresh: Refresh,
     ) -> Result<Vec<u8>, CoverFailure> {
         let service = Arc::clone(self);
-        tokio::spawn(async move { service.image_for_url(&backend, url, size, refresh).await })
-            .await
-            .unwrap_or_else(|err| {
-                Err(CoverFailure::Unavailable(format!(
-                    "cover task failed: {err}"
-                )))
-            })
+        bookclerk_config::task::spawn(async move {
+            service.image_for_url(&backend, url, size, refresh).await
+        })
+        .await
+        .unwrap_or_else(|err| {
+            Err(CoverFailure::Unavailable(format!(
+                "cover task failed: {err}"
+            )))
+        })
     }
 
     /// The JPEG for `size` of the image at `url`, fetching and processing it
@@ -781,7 +784,7 @@ impl CoverService {
             .is_none_or(|entry| entry.is_stale(now));
         let index = Arc::clone(&self.index);
         let served = key.to_owned();
-        tokio::task::spawn_blocking(move || lock(&index).served(&served, now));
+        bookclerk_config::task::spawn_blocking(move || lock(&index).served(&served, now));
         if stale && refresh == Refresh::WhenStale {
             self.revalidate(Arc::clone(backend), url.to_owned(), key.to_owned());
         }
@@ -803,7 +806,7 @@ impl CoverService {
             return;
         };
         let service = Arc::clone(self);
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             service.refresh_entry(&*backend, url, &key).await;
             drop(guard);
             drop(permit);
@@ -880,7 +883,7 @@ impl CoverService {
         };
         let index = Arc::clone(&self.index);
         let key = key.to_owned();
-        let _ = tokio::task::spawn_blocking(move || {
+        let _ = bookclerk_config::task::spawn_blocking(move || {
             let mut index = lock(&index);
             let Some(old) = index.get(&key).cloned() else {
                 return;
@@ -911,7 +914,7 @@ impl CoverService {
         let index = Arc::clone(&self.index);
         let path = dir.join(key);
         let key = key.to_owned();
-        let _ = tokio::task::spawn_blocking(move || {
+        let _ = bookclerk_config::task::spawn_blocking(move || {
             let removed = lock(&index).remove(&key);
             if let Err(err) = std::fs::remove_dir_all(&path) {
                 if let (true, Some(entry)) = (path.exists(), removed) {
@@ -957,7 +960,7 @@ impl CoverService {
             return;
         };
         let service = Arc::clone(self);
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             let _permit = permit;
             let mut todo = Vec::new();
             for url in wanted {
@@ -993,7 +996,7 @@ impl CoverService {
                 let service = Arc::clone(&service);
                 let backend = Arc::clone(&backend);
                 let dir = dir.clone();
-                work.spawn(async move {
+                work.spawn_traced(async move {
                     let flight = service.flight(&key);
                     // A request is processing it now.
                     let Ok(guard) = Arc::clone(&flight).try_lock_owned() else {
@@ -1080,7 +1083,7 @@ impl CoverService {
             let index = Arc::clone(&self.index);
             let low_disk = Arc::clone(&self.low_disk);
             let disk = self.disk;
-            tokio::task::spawn_blocking(move || {
+            bookclerk_config::task::spawn_blocking(move || {
                 if below_floor(disk, &dir) {
                     low_disk.store(true, Ordering::Release);
                     return Ok(false);
@@ -1175,7 +1178,7 @@ impl CoverService {
         let low_now = {
             let dir = dir.to_path_buf();
             let disk = self.disk;
-            tokio::task::spawn_blocking(move || below_floor(disk, &dir))
+            bookclerk_config::task::spawn_blocking(move || below_floor(disk, &dir))
                 .await
                 .unwrap_or(false)
         };
@@ -1249,7 +1252,7 @@ impl CoverService {
         let index = Arc::clone(&self.index);
         let swept_at = Arc::clone(&self.swept_at);
         let disk = self.disk;
-        Some(tokio::task::spawn_blocking(move || {
+        Some(bookclerk_config::task::spawn_blocking(move || {
             let low = below_floor(disk, &dir);
             low_disk.store(low, Ordering::Release);
             let before = lock(&index).total();
@@ -2258,7 +2261,7 @@ mod tests {
             let service = Arc::clone(&service);
             let backend = Arc::clone(&backend);
             let token = token.clone();
-            tasks.push(tokio::spawn(async move {
+            tasks.push(bookclerk_config::task::spawn(async move {
                 service.image(&backend, &token, size).await
             }));
         }

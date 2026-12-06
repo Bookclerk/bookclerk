@@ -173,10 +173,24 @@ understands it can group the lines without extra setup.
 - **Where they appear.** JSON lines start with `"trace_id"` and
   `"span_id"`; text lines end with `trace_id=… span_id=…`; journald gets
   `F_trace_id` and `F_span_id`; report events carry `trace_id` and
-  `span_id` fields. A line written outside any unit of work has none.
+  `span_id` fields.
 - **Where a trace starts.** Each web request and each CLI command starts
   one. A CLI command's calls to the daemon send its trace along, so a
-  command and the daemon work it caused share one trace id.
+  command and the daemon work it caused share one trace id. In the
+  daemon, each job run (`job`, with `job_id` and `job_kind`), each event
+  delivery (`event.deliver`, with `delivery_id` and `event_id`), each pass
+  of a background service such as the scheduler or the heartbeat
+  (`service.pass`, with `service`) and process start-up
+  (`process.start`, with `daemon.start` under it) start one too. A job a
+  branch runs for its library starts its own trace on the branch.
+- **Background services and plugin output.** Each background service also
+  has a `service` span over its whole life, so a line it writes between
+  passes still has ids. A plugin's output lines share a `plugin.output`
+  trace per plugin process (with `plugin` and `stream`) until each line
+  is filed under the guest call that wrote it. The host's link to each
+  running plugin (`plugin.vat`) and its socket broker (`plugin.sockets`)
+  have a trace of their own, so a plugin ending or failing is still
+  traced.
 - **Following a request.** Every response from the daemon names its
   trace in a `traceparent` header (for example
   `00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01`; the second
@@ -770,6 +784,13 @@ Coming back to a sign-in later doesn't strand the member:
   a restored tab, a reload) opens the dashboard, because its code is spent.
 - A callback whose 10-minute cookie has gone says the link was used or
   took too long, with a **Sign in with GitHub again** button.
+- A code exchange GitHub turns away for load (HTTP 429 or 503) is tried
+  again up to twice, after GitHub's `Retry-After` (1 then 2 seconds when it
+  sends none), as long as that wait is at most 4 seconds. A throttled
+  request does not spend the code. If GitHub is still busy, the page says
+  **GitHub is busy** with a **Sign in with GitHub again** button and
+  answers 503 with GitHub's wait in `Retry-After`. Any other refusal names
+  the step and GitHub's OAuth error code or HTTP status.
 - An open dashboard page that finds its session ended, when its live
   socket closes or a refresh is sent to sign-in, moves to the sign-in
   page with itself as `next`. A page that was hidden for more than 15

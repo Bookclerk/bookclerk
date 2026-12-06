@@ -527,6 +527,9 @@ pub fn check_message(message: &NotificationMessage) -> Result<(), NotificationEr
     if let Some(origin) = message.library_origin.as_deref().filter(|l| !l.is_empty()) {
         check_link(origin)?;
     }
+    if let Some(url) = message.unsubscribe_url.as_deref().filter(|l| !l.is_empty()) {
+        check_link(url)?;
+    }
     check_fields(&message.fields)?;
     check_group_key(message.group_key.as_deref())?;
     check_alert(message.alert_action, message.alert_key.as_deref())
@@ -1298,6 +1301,11 @@ mod tests {
         m.library_origin = Some("https://library.example.com/".into());
         check_message(&m).expect("https home page");
         m.library_origin = Some("javascript:alert(1)".into());
+        assert!(check_message(&m).is_err());
+        let mut m = message();
+        m.unsubscribe_url = Some("https://library.example.com/unsubscribe/abc".into());
+        check_message(&m).expect("https unsubscribe link");
+        m.unsubscribe_url = Some("javascript:alert(1)".into());
         assert!(check_message(&m).is_err());
     }
 

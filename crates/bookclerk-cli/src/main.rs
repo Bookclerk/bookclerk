@@ -199,13 +199,15 @@ enum Commands {
 /// main threads are 8 MiB, which fits the same future.
 fn main() -> ExitCode {
     const CLI_STACK_BYTES: usize = 8 * 1024 * 1024;
-    std::thread::Builder::new()
-        .name("bookclerk-cli".into())
-        .stack_size(CLI_STACK_BYTES)
-        .spawn(cli_main)
-        .expect("spawn bookclerk cli thread")
-        .join()
-        .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+    bookclerk_config::task::spawn_thread(
+        std::thread::Builder::new()
+            .name("bookclerk-cli".into())
+            .stack_size(CLI_STACK_BYTES),
+        cli_main,
+    )
+    .expect("spawn bookclerk cli thread")
+    .join()
+    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
 }
 
 /// Parses arguments and dispatches one CLI invocation.

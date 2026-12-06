@@ -93,6 +93,7 @@ mod startup_tests;
 mod taste_radar;
 mod totp;
 mod tray_companion;
+mod unsubscribe;
 mod uploads;
 mod webhooks;
 mod work_tags;
@@ -100,10 +101,12 @@ mod work_vectors;
 
 pub mod embedded;
 
+use bookclerk_config::task::JoinSetExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use bookclerk_config::{
     init_tracing_with, Config, ListenAddrs, LogFormat, LoggingHandle, ProcessRole,
@@ -193,8 +196,13 @@ pub async fn run(args: Args) -> anyhow::Result<()> {
             .map_err(|err| anyhow::anyhow!("invalid --listen / BOOKCLERK_DAEMON_LISTEN: {err}"))?;
     }
 
-    init_logging(&config, "bookclerkd", ProcessRole::Daemon);
-    serve_listeners(start_host(config, HostMode::Listening).await?).await
+    let started = init_logging(&config, "bookclerkd", ProcessRole::Daemon);
+    let host = start_host(config, HostMode::Listening)
+        .instrument(tracing::info_span!(parent: &started, "daemon.start"))
+        .await?;
+    serve_listeners(host)
+        .instrument(bookclerk_config::root_span!("daemon.serve"))
+        .await
 }
 
 /// Installs the process-wide tracing subscriber for `config` and logs where
@@ -206,10 +214,15 @@ pub async fn run(args: Args) -> anyhow::Result<()> {
 /// * `syslog_identifier` - The name the OS log facility records
 ///   (`bookclerkd`, or the desktop window's binary name).
 ///
+/// # Returns
+///
+/// The process's start-up span; the host's start-up runs in a child of it,
+/// so every start-up line shares one trace.
+///
 /// The logging handle is kept in [`LOGGING`] for the rest of the process,
 /// so stderr logging keeps running after this returns. A second call keeps
 /// the first handle; its own subscriber is not installed either.
-fn init_logging(config: &Config, syslog_identifier: &str, role: ProcessRole) {
+fn init_logging(config: &Config, syslog_identifier: &str, role: ProcessRole) -> tracing::Span {
     let log_format = if config.daemon.json_logs {
         LogFormat::Json
     } else {
@@ -225,6 +238,8 @@ fn init_logging(config: &Config, syslog_identifier: &str, role: ProcessRole) {
         role,
         statement_trace: StatementTraceMode::AlwaysOn,
     });
+    let started = logging.start.clone();
+    let _entered = started.enter();
     // After subscriber install so startup guidance is not dropped.
     config.warn_unsupported_options();
     // Before any acquire can start, so codec work never runs unconfined.
@@ -244,6 +259,8 @@ fn init_logging(config: &Config, syslog_identifier: &str, role: ProcessRole) {
     // and where they go, once, when logging starts.
     start_usage_checkins(config, &logging.diagnostics, role);
     keep_logging(logging);
+    drop(_entered);
+    started
 }
 
 /// How often the check-in thread looks whether a weekly check-in is due.
@@ -285,9 +302,9 @@ fn start_usage_checkins(
     }
     let settings = config.diagnostics.clone();
     let handle = diagnostics.clone();
-    let spawned = std::thread::Builder::new()
-        .name("bookclerk-checkin".into())
-        .spawn(move || {
+    let spawned = bookclerk_config::task::spawn_thread_detached(
+        std::thread::Builder::new().name("bookclerk-checkin".into()),
+        move || {
             let mut checkin: Option<bookclerk_config::CheckIn> = None;
             let mut was_on = false;
             let mut last_pass: Option<std::time::Instant> = None;
@@ -296,13 +313,16 @@ fn start_usage_checkins(
                 let due = last_pass.is_none_or(|at| at.elapsed() >= CHECKIN_POLL);
                 // A pass right away when the switch turns on, then every poll.
                 if on && (!was_on || due) {
-                    checkin_pass(&files_dir, &settings, &handle, role, &mut checkin);
+                    bookclerk_config::task::pass_span("checkin").in_scope(|| {
+                        checkin_pass(&files_dir, &settings, &handle, role, &mut checkin);
+                    });
                     last_pass = Some(std::time::Instant::now());
                 }
                 was_on = on;
                 std::thread::sleep(SHARING_POLL);
             }
-        });
+        },
+    );
     if let Err(err) = spawned {
         tracing::warn!(error = %err, "usage check-ins off: the thread could not start");
     }
@@ -835,7 +855,7 @@ async fn serve_listeners(host: HostParts) -> anyhow::Result<()> {
             let app = node_api::transport::ConnAddrsMakeService::new(app);
             let reload = listen_reload.clone();
             let shutdown_flag = process_shutdown.clone();
-            set.spawn(async move {
+            set.spawn_traced(async move {
                 axum::serve(listener, app)
                     .with_graceful_shutdown(serve_shutdown(reload, shutdown_flag))
                     .await
@@ -903,7 +923,7 @@ async fn serve_shutdown(listen_reload: Arc<Notify>, process_shutdown: Arc<Atomic
 fn spawn_config_reload_signals(state: Arc<AppState>) {
     #[cfg(unix)]
     {
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn_service("config_reload_signals", async move {
             let mut stream =
                 match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
                     Ok(s) => s,
@@ -913,7 +933,10 @@ fn spawn_config_reload_signals(state: Arc<AppState>) {
                     }
                 };
             while stream.recv().await.is_some() {
-                match reload_daemon_config(&state).await {
+                match reload_daemon_config(&state)
+                    .instrument(bookclerk_config::task::pass_span("config_reload"))
+                    .await
+                {
                     Ok(detail) => tracing::info!(%detail, "SIGHUP config reload"),
                     Err(err) => tracing::error!(error = %err, "SIGHUP config reload failed"),
                 }
@@ -964,10 +987,10 @@ mod logging_tests {
     fn logging_outlives_its_setup_and_a_second_setup_keeps_the_first() {
         let files = tempfile::tempdir().unwrap();
         let config = Config::load(Some(files.path().to_path_buf()), None).unwrap();
-        init_logging(&config, "bookclerkd-test", super::ProcessRole::Daemon);
+        let _ = init_logging(&config, "bookclerkd-test", super::ProcessRole::Daemon);
         let first = kept();
         assert!(first.is_some(), "the handle must outlive init_logging");
-        init_logging(&config, "bookclerkd-test", super::ProcessRole::Daemon);
+        let _ = init_logging(&config, "bookclerkd-test", super::ProcessRole::Daemon);
         assert_eq!(kept(), first, "a second setup keeps the first handle");
     }
 }
@@ -982,7 +1005,7 @@ mod checkin_tests {
     fn accept_once() -> (String, std::thread::JoinHandle<String>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
+        let server = bookclerk_config::task::thread(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut raw = Vec::new();
             let mut buf = [0_u8; 4096];

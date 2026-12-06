@@ -1484,10 +1484,16 @@ struct BindingPluginMigrationHost<'a> {
     binding: &'a str,
     /// Proven registration used to stamp `plugin_binding_type_env`.
     registered: &'a PluginMigrationSequence,
+    /// The binding's advertised `maxStatements`.
+    max_statements: u32,
 }
 
 #[async_trait]
 impl super::plugin_migration_apply::PluginMigrationApplyHost for BindingPluginMigrationHost<'_> {
+    fn max_statements(&self) -> u32 {
+        self.max_statements
+    }
+
     async fn load_plugin_migration_history(&self) -> PluginResult<PluginMigrationHistory> {
         let cancel = Arc::new(AtomicBool::new(false));
         let select = plugin_journal_select_request(
@@ -1630,8 +1636,14 @@ impl ExternalDatabase {
                 .map_err(|err| PluginError::message(err.to_string()))?;
             let sequence = prove_plugin_migration_sequence(registered)
                 .map_err(|err| PluginError::message(err.to_string()))?;
-            self.ensure_plugin_migrations(&key, owner_plugin_id, binding, &sequence)
-                .await?;
+            self.ensure_plugin_migrations(
+                &key,
+                owner_plugin_id,
+                binding,
+                &sequence,
+                binding_caps.max_statements,
+            )
+            .await?;
             let expected_history = self
                 .binding_plugin_history(&key, owner_plugin_id, binding)
                 .await?;
@@ -1771,13 +1783,15 @@ impl ExternalDatabase {
     ///
     /// Durable history is the outer progress loop. Each expected migration has
     /// its own bounded retry loop. A matching `(id, checksum)` at the expected
-    /// ordinal after an ambiguous reply is success.
+    /// ordinal after an ambiguous reply is success. A migration whose apply
+    /// batch exceeds the binding's `max_statements` is refused before it runs.
     async fn ensure_plugin_migrations(
         &self,
         key: &str,
         owner: &str,
         binding: &str,
         registered: &bookclerk_library::PluginMigrationSequence,
+        max_statements: u32,
     ) -> PluginResult<()> {
         let host = BindingPluginMigrationHost {
             session: &self.session,
@@ -1785,6 +1799,7 @@ impl ExternalDatabase {
             owner,
             binding,
             registered,
+            max_statements,
         };
         super::plugin_migration_apply::apply_registered_plugin_migrations(
             &host, owner, binding, registered,
@@ -3090,12 +3105,13 @@ impl bookclerk_library::AtomicTxnBackend for RpcAtomicBackend {
     async fn take_oidc_rp_state(
         &self,
         state_hash: &str,
+        call: &bookclerk_library::ConsumeCallId,
     ) -> bookclerk_library::Result<Option<(String, String, String, String, Option<i64>)>> {
-        let result = self
-            .call(DbAtomicParams::TakeOidcRpState {
-                state_hash: state_hash.to_string(),
-            })
-            .await?;
+        let params = DbAtomicParams::TakeOidcRpState {
+            state_hash: state_hash.to_string(),
+        };
+        let operation_id = bookclerk_library::db_consume_operation_id(&params, call);
+        let result = self.call_with_id(operation_id, params).await?;
         if result.status == atomic_status::EMPTY {
             return Ok(None);
         }
@@ -3119,13 +3135,14 @@ impl bookclerk_library::AtomicTxnBackend for RpcAtomicBackend {
         &self,
         challenge_id: &str,
         kind: &str,
+        call: &bookclerk_library::ConsumeCallId,
     ) -> bookclerk_library::Result<Option<(Option<i64>, String)>> {
-        let result = self
-            .call(DbAtomicParams::TakeWebauthnChallenge {
-                challenge_id: challenge_id.to_string(),
-                kind: kind.to_string(),
-            })
-            .await?;
+        let params = DbAtomicParams::TakeWebauthnChallenge {
+            challenge_id: challenge_id.to_string(),
+            kind: kind.to_string(),
+        };
+        let operation_id = bookclerk_library::db_consume_operation_id(&params, call);
+        let result = self.call_with_id(operation_id, params).await?;
         if result.status == atomic_status::EMPTY {
             return Ok(None);
         }
@@ -4216,14 +4233,20 @@ mode = "deny"
     }
 
     #[test]
-    fn consume_once_rpc_payload_reuses_stable_operation_id() {
+    fn consume_once_rpc_payload_keys_on_the_request_call_id() {
         let params = DbAtomicParams::TakeOidcRpState {
             state_hash: "abc".into(),
         };
-        let first = bookclerk_library::db_atomic_operation_id(&params);
-        let second = bookclerk_library::db_atomic_operation_id(&params);
-        assert_eq!(first, second);
-        assert_eq!(first, "takeOidcRpState:abc");
+        let call = bookclerk_library::ConsumeCallId::new();
+        let first = bookclerk_library::db_consume_operation_id(&params, &call);
+        let second = bookclerk_library::db_consume_operation_id(&params, &call);
+        assert_eq!(first, second, "a retry of one request reuses its receipt");
+        assert_eq!(first, format!("takeOidcRpState:abc:{call}"));
+        let other = bookclerk_library::db_consume_operation_id(
+            &params,
+            &bookclerk_library::ConsumeCallId::new(),
+        );
+        assert_ne!(first, other, "another request gets its own receipt");
     }
 
     #[test]

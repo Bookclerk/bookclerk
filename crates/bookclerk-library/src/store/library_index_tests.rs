@@ -2007,7 +2007,9 @@ pub(crate) async fn verify_postgres_facet_continuation(old: LibraryStore, winner
         super::build_work_row(&inputs, next_stamp),
         vec![(WorkFacet::Author, "winner".into(), "Winner".into())],
     )];
-    let task = tokio::spawn(async move { winner.write_work_rows(&winner_rows, next_stamp).await });
+    let task = bookclerk_config::task::spawn(async move {
+        winner.write_work_rows(&winner_rows, next_stamp).await
+    });
     // A separate connection sees fresh pg_stat_activity snapshots. A failed
     // fence lets the winner finish before the older transaction can publish.
     tokio::time::timeout(Duration::from_secs(30), async {

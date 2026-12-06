@@ -1515,7 +1515,7 @@ struct FolderClock {
 /// node runs whose listing is due, whose change feed has news, or whose
 /// settling item may now be ready.
 pub(crate) fn spawn_intake_runner(state: Arc<AppState>) {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("intake", async move {
         let mut clocks: BTreeMap<String, FolderClock> = BTreeMap::new();
         loop {
             tokio::time::sleep(TICK).await;

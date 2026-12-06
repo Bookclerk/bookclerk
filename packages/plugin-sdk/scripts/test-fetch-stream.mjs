@@ -1175,4 +1175,96 @@ const separately = (files) =>
   }
 }
 
+// A body that fails after sending bytes records its error by id, answered
+// once; the far side of an RPC hop reads it back and fails with it.
+{
+  fs.clearFetchStreams();
+  const [ref] = fs.registerFetchReply([
+    {
+      open: () =>
+        new ReadableStream({
+          type: "bytes",
+          start(c) {
+            c.enqueue(text("par"));
+          },
+          pull() {
+            throw new PluginError("rate_limited", "slow down", { retryAfterMs: 30000 });
+          },
+        }),
+      startOffset: 0,
+    },
+  ]);
+  const opened = await fs.openFetchStream(ref.id);
+  // As it crosses the hop: the bytes, then a plain error with no code.
+  const plain = opened.getReader();
+  const crossed = new ReadableStream({
+    async pull(c) {
+      try {
+        const { done, value } = await plain.read();
+        if (done) c.close();
+        else c.enqueue(value);
+      } catch {
+        throw new Error("Network connection lost.");
+      }
+    },
+  });
+  const typed = fs.withRemoteFailure(crossed, async () => fs.takeFetchStreamFailure(ref.id));
+  const reader = typed.getReader();
+  const first = await reader.read();
+  assert.equal(decode(first.value), "par");
+  await assert.rejects(
+    reader.read(),
+    (err) => err.wireCode === "rate_limited" && err.details?.retryAfterMs === 30000,
+  );
+  assert.equal(fs.takeFetchStreamFailure(ref.id), null, "answered once");
+  // With nothing recorded, the error as it arrived stands.
+  const bare = fs.withRemoteFailure(
+    new ReadableStream({
+      pull() {
+        throw new Error("Network connection lost.");
+      },
+    }),
+    async () => null,
+  );
+  await assert.rejects(bare.getReader().read(), /Network connection lost/);
+  // A lookup that fails itself leaves the arriving error too.
+  const failingLookup = fs.withRemoteFailure(
+    new ReadableStream({
+      pull() {
+        throw new Error("gone");
+      },
+    }),
+    async () => {
+      throw new Error("lookup failed");
+    },
+  );
+  await assert.rejects(failingLookup.getReader().read(), /gone/);
+  // An untyped failure (a dropped connection) records nothing, so the host
+  // keeps the transport error its read failed with.
+  const [untyped] = fs.registerFetchReply([
+    {
+      open: () =>
+        new ReadableStream({
+          type: "bytes",
+          start(c) {
+            c.enqueue(text("par"));
+          },
+          pull() {
+            throw new TypeError("Network connection lost.");
+          },
+        }),
+      startOffset: 0,
+    },
+  ]);
+  const untypedReader = (await fs.openFetchStream(untyped.id)).getReader();
+  assert.equal(decode((await untypedReader.read()).value), "par");
+  await assert.rejects(untypedReader.read(), /Network connection lost/);
+  assert.equal(fs.takeFetchStreamFailure(untyped.id), null, "nothing recorded");
+  // A body that ends cleanly records nothing.
+  const [clean] = fs.registerFetchReply([{ open: () => text("whole"), startOffset: 0 }]);
+  assert.equal(await new Response(await fs.openFetchStream(clean.id)).text(), "whole");
+  assert.equal(fs.takeFetchStreamFailure(clean.id), null);
+  fs.clearFetchStreams();
+}
+
 console.log("fetch-stream: ok");

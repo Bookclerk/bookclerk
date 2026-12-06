@@ -434,3 +434,40 @@ fn the_binary_refuses_an_unknown_profile_and_bad_usage() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("stdin closed before the request line"));
 }
+
+/// One migration that creates `tables` tables.
+fn wide_migration(tables: usize) -> Vec<PluginMigration> {
+    vec![PluginMigration {
+        id: "wide-v1".into(),
+        operations: (0..tables)
+            .map(|k| {
+                PluginMigrationOp::Schema(format!(
+                    "CREATE TABLE IF NOT EXISTS wide{k} (id INTEGER PRIMARY KEY NOT NULL)"
+                ))
+            })
+            .collect(),
+    }]
+}
+
+#[tokio::test]
+async fn a_migration_over_the_minimum_statement_cap_is_refused_and_told_to_split() {
+    // 37 operations + 3 host statements fit the host minimum of 40.
+    BindingDatabase::open(Profile::Minimum, wide_migration(37))
+        .await
+        .unwrap();
+    let err = match BindingDatabase::open(Profile::Minimum, wide_migration(38)).await {
+        Ok(_) => panic!("a 41-statement apply batch passed the minimum profile"),
+        Err(err) => err,
+    };
+    assert_eq!(err.code, PluginErrorCode::LimitExceeded, "{err}");
+    let limit = err.limit().expect("typed limit");
+    assert_eq!(
+        (limit.limit.as_str(), limit.cap, limit.used),
+        ("maxStatements", 40, 41)
+    );
+    assert!(err.message.contains("`wide-v1`"), "{}", err.message);
+    // The first-party advertisement runs it as one batch.
+    BindingDatabase::open(Profile::FirstParty, wide_migration(38))
+        .await
+        .unwrap();
+}

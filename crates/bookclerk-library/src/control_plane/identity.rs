@@ -492,7 +492,7 @@ pub async fn heartbeat_process(
     let cgroup = process_cgroup_dir();
     let files = files_dir.to_path_buf();
     let scratch = scratch_dir.to_path_buf();
-    let observation = tokio::task::spawn_blocking(move || {
+    let observation = bookclerk_config::task::spawn_blocking(move || {
         sample_node_observation(cgroup.as_deref(), &files, &scratch)
     })
     .await

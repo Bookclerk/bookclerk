@@ -12,6 +12,7 @@ import {
   MAX_PLUGIN_MIGRATION_TOTAL_OPS,
   MAX_SCALAR_BYTES,
 } from "./abi.js";
+import { PluginError } from "./errors.js";
 import type { PluginMigration, PluginMigrationOp } from "./plugin.js";
 
 const utf8 = new TextEncoder();
@@ -88,6 +89,58 @@ export function requirePluginMigrationRegistration(
           `plugin migration registration is ${total} bytes; exceeds maxPluginMigrationRegistrationBytes (${MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES})`,
         );
       }
+    }
+  }
+  return migrations;
+}
+
+/**
+ * Statements the host adds around a plugin migration's operations when it
+ * applies it: two serialization-slot statements before them and the journal
+ * insert after them.
+ */
+export const PLUGIN_MIGRATION_APPLY_OVERHEAD = 3;
+
+/**
+ * The `maxStatements` every adapter advertises at least (the host minimum).
+ * A migration that fits it applies on every adapter.
+ */
+export const HOST_MIN_STATEMENTS = 40;
+
+/**
+ * Rejects a registration with a migration whose apply batch does not fit an
+ * adapter's `maxStatements`.
+ *
+ * The host applies each pending migration as one atomic batch of its
+ * operations plus {@link PLUGIN_MIGRATION_APPLY_OVERHEAD} statements and
+ * refuses one that does not fit, so a migration may have at most
+ * `maxStatements - 3` operations. Checked against the host minimum by
+ * default, which every adapter accepts.
+ *
+ * @param migrations - Ordered `databaseMigrations` registration.
+ * @param maxStatements - The adapter's advertised `maxStatements` (`0` sets no cap).
+ * @returns The same array when every migration fits.
+ * @throws PluginError with code `limit_exceeded` for `maxStatements`, naming
+ *   the migration to split.
+ */
+export function requirePluginMigrationApplyFits(
+  migrations: PluginMigration[],
+  maxStatements: number = HOST_MIN_STATEMENTS,
+): PluginMigration[] {
+  if (!Array.isArray(migrations) || maxStatements === 0) {
+    return Array.isArray(migrations) ? migrations : [];
+  }
+  for (const migration of migrations) {
+    const operations = Array.isArray(migration.operations) ? migration.operations.length : 0;
+    const batch = operations + PLUGIN_MIGRATION_APPLY_OVERHEAD;
+    if (batch > maxStatements) {
+      const err = PluginError.limitExceeded({
+        limit: "maxStatements",
+        cap: maxStatements,
+        used: batch,
+      });
+      err.message = `${err.message}; plugin migration \`${migration.id}\` applies ${operations} operations plus ${PLUGIN_MIGRATION_APPLY_OVERHEAD} host statements in one batch: split it into migrations of at most ${Math.max(0, maxStatements - PLUGIN_MIGRATION_APPLY_OVERHEAD)} operations`;
+      throw err;
     }
   }
   return migrations;

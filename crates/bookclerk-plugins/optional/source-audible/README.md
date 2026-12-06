@@ -32,7 +32,11 @@ LoginServer under the sign-in path the host offers, the host serves those
 pages on the library's own address and hands each browser request to the
 guest (`loginRequest`), and the guest registers the device as Android
 (needed for Widevine). It works the same on a server reached by its domain
-name, on a branch and in the hosted demo. There is **no** username/password flag: credentials are entered
+name, on a branch and in the hosted demo. The guest runs the server in
+its embedded mode: the first page asks only for the marketplace
+(preselected from the browser's `Accept-Language`), and the finish page
+points back to the library. The account's label is the holder's name from
+Amazon's registration answer. There is **no** username/password flag: credentials are entered
 in the browser. Amazon accounts with **2FA/MFA enabled require completing OTP**
 (or SMS / mobile verification) during that browser step, so headless agents
 need an interactive Desktop session or a TOTP seed.

@@ -3239,19 +3239,26 @@ impl LibraryStore {
     /// Consume (delete) an OIDC RP state by hash if it has not expired.
     ///
     /// Find + delete run in one transaction so concurrent callbacks cannot both
-    /// observe the same unused state.
+    /// observe the same unused state. `call` is the HTTP request's id: an
+    /// attempt whose reply is lost is retried under it and replays the
+    /// payload, while another request presenting the same state gets `None`.
     ///
     /// # Errors
     ///
-    /// Returns an error when the operation fails.
+    /// Returns an error when the operation fails, including
+    /// [`LibraryError::Unavailable`] once the retries are spent.
     pub async fn take_oidc_rp_state(
         &self,
         state_hash: &str,
+        call: &crate::ConsumeCallId,
     ) -> Result<Option<(String, String, String, String, Option<i64>)>> {
-        if let Some(atomic) = &self.atomic {
-            return atomic.take_oidc_rp_state(state_hash).await;
-        }
-        crate::db_atomic::take_oidc_rp_state(&self.db, state_hash).await
+        lock_retry::retry_lost_consume(|| async {
+            if let Some(atomic) = &self.atomic {
+                return atomic.take_oidc_rp_state(state_hash, call).await;
+            }
+            crate::db_atomic::take_oidc_rp_state(&self.db, state_hash, call).await
+        })
+        .await
     }
 
     /// Deletes and returns one-shot OIDC RP state by hash; `None` if missing or already taken.
@@ -3612,18 +3619,29 @@ impl LibraryStore {
 
     /// Consume a WebAuthn ceremony by id (transactional delete-and-return).
     ///
+    /// `call` is the HTTP request's id: an attempt whose reply is lost is
+    /// retried under it and replays the payload, while another request
+    /// presenting the same challenge gets `None`.
+    ///
     /// # Errors
     ///
-    /// Returns an error when the operation fails.
+    /// Returns an error when the operation fails, including
+    /// [`LibraryError::Unavailable`] once the retries are spent.
     pub async fn take_webauthn_challenge(
         &self,
         challenge_id: &str,
         kind: &str,
+        call: &crate::ConsumeCallId,
     ) -> Result<Option<(Option<i64>, String)>> {
-        if let Some(atomic) = &self.atomic {
-            return atomic.take_webauthn_challenge(challenge_id, kind).await;
-        }
-        crate::db_atomic::take_webauthn_challenge(&self.db, challenge_id, kind).await
+        lock_retry::retry_lost_consume(|| async {
+            if let Some(atomic) = &self.atomic {
+                return atomic
+                    .take_webauthn_challenge(challenge_id, kind, call)
+                    .await;
+            }
+            crate::db_atomic::take_webauthn_challenge(&self.db, challenge_id, kind, call).await
+        })
+        .await
     }
 
     /// Deletes and returns a one-shot WebAuthn challenge; `None` if missing or already taken.

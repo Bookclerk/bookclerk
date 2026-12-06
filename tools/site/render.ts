@@ -243,6 +243,7 @@ export const NAV: NavSpec[] = [
       "adr/desktop-window-identity",
       "adr/ingress-plugins",
       "adr/notifications",
+      "adr/one-click-unsubscribe",
       "adr/drop-folders",
       "adr/player-api",
       "adr/book-samples",

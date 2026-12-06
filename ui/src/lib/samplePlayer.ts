@@ -26,6 +26,8 @@ export interface SampleAudio {
   readonly duration: number;
   /** Set once the element failed to load or decode its source. */
   readonly error: unknown;
+  /** True once playback reached the end of the sample. */
+  readonly ended: boolean;
   /** Starts playback. */
   play(): Promise<void>;
   /** Pauses playback. */
@@ -124,6 +126,14 @@ export class SamplePlayer {
   /** True once the loaded target's store fallback was tried. */
   private fellBack = false;
   /**
+   * The audio failed while it was playing what had already arrived (a
+   * streamed sample whose connection dropped): the error is shown once
+   * playback runs out, not while the listener still hears it.
+   */
+  private failedWhilePlaying = false;
+  /** True while the playing element waits for more audio to arrive. */
+  private starved = false;
+  /**
    * True while the listener wants the sample playing: set by play and
    * resume, cleared by pause. A fallback loaded after a pause stays paused.
    */
@@ -174,6 +184,7 @@ export class SamplePlayer {
     audio.addEventListener("pause", () => this.onPaused());
     audio.addEventListener("ended", () => this.onEnded());
     audio.addEventListener("error", () => void this.onError());
+    audio.addEventListener("waiting", () => this.onWaiting());
     this.audio = audio;
     return audio;
   }
@@ -201,6 +212,8 @@ export class SamplePlayer {
   private load(sample: FoundSample): void {
     const audio = this.element();
     this.current = sample;
+    this.failedWhilePlaying = false;
+    this.starved = false;
     const play = this.wantPlay;
     this.set({
       status: play ? "loading" : "paused",
@@ -238,6 +251,13 @@ export class SamplePlayer {
     }
     if (this.state.status === "playing") return;
     this.wantPlay = true;
+    if (this.failedWhilePlaying) {
+      // Paused after the source failed: the failed source cannot carry on,
+      // so settle the failure now (the store's sample, or the error).
+      this.failedWhilePlaying = false;
+      void this.settleFailure();
+      return;
+    }
     this.deps.pauseBook();
     this.start();
   }
@@ -313,11 +333,19 @@ export class SamplePlayer {
   /** The element started playing. */
   private onPlaying(): void {
     if (!this.state.target) return;
+    this.starved = false;
     this.set({ status: "playing", error: null });
   }
 
   /** The element paused. */
   private onPaused(): void {
+    // Stopped by itself after a failure, not by the listener; a pause at
+    // the end of the sample (it comes before `ended`) is no failure.
+    if (this.failedWhilePlaying && this.wantPlay && this.state.target && !this.audio?.ended) {
+      this.failedWhilePlaying = false;
+      void this.settleFailure();
+      return;
+    }
     const status = this.state.status;
     if (status === "playing" || status === "loading") this.set({ status: "paused" });
   }
@@ -325,7 +353,19 @@ export class SamplePlayer {
   /** The sample played to its end: it stays in the bar, paused. */
   private onEnded(): void {
     if (!this.state.target) return;
+    // Everything that arrived was heard: an earlier connection error cut
+    // nothing the listener noticed.
+    this.failedWhilePlaying = false;
     this.set({ status: "paused" });
+  }
+
+  /** The element ran out of audio: after a failure, the failure is settled now. */
+  private onWaiting(): void {
+    this.starved = true;
+    if (this.failedWhilePlaying && this.state.target) {
+      this.failedWhilePlaying = false;
+      void this.settleFailure();
+    }
   }
 
   /**
@@ -334,6 +374,24 @@ export class SamplePlayer {
    * resumed.
    */
   private async onError(): Promise<void> {
+    const target = this.state.target;
+    const failed = this.current;
+    if (!target || !failed) return;
+    if (this.state.status === "playing" && !this.starved) {
+      // What arrived is still playing; settle the failure when it runs out.
+      // Already out of audio, no further `waiting` comes: settle it now.
+      this.failedWhilePlaying = true;
+      return;
+    }
+    await this.settleFailure();
+  }
+
+  /**
+   * Settles a failed load: a held edition's sample falls back once to a
+   * store's, which starts unless the listener paused meanwhile; anything
+   * else shows the error.
+   */
+  private async settleFailure(): Promise<void> {
     const target = this.state.target;
     const failed = this.current;
     if (!target || !failed) return;

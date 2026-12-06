@@ -1843,6 +1843,11 @@ fn public_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(auth::password_login, auth::set_password))
         // The link's token is the proof; no sign-in is needed.
         .routes(routes!(crate::account_mail::post_verify_email))
+        // One-click unsubscribe: the token is the proof (RFC 8058).
+        .routes(routes!(
+            crate::unsubscribe::get_unsubscribe,
+            crate::unsubscribe::post_unsubscribe
+        ))
         .routes(routes!(auth::list_users, auth::create_user))
         .routes(routes!(auth::patch_user, auth::delete_user))
         .routes(routes!(
@@ -2198,10 +2203,14 @@ impl RequestOutcome {
     }
 }
 
-/// The root span of one web request: its method, path and route, and the
-/// caller's trace when [`trusted_traceparent`] allows continuing it.
+/// The root span of one web request: its method, path (see [`traced_path`])
+/// and route, and the caller's trace when [`trusted_traceparent`] allows
+/// continuing it.
 fn request_span(request: &Request, signed_in: &SignedInRoutes) -> tracing::Span {
+    // A root whatever is current: the connection's task may have been
+    // started inside a service's span.
     let span = tracing::span!(
+        parent: None,
         Level::INFO,
         "http.request",
         method = %request.method(),
@@ -2220,11 +2229,17 @@ fn request_span(request: &Request, signed_in: &SignedInRoutes) -> tracing::Span 
 /// with `{token}` in place of the token and nothing after it.
 const TRACED_SIGN_IN_PATH: &str = "/api/portal/sign-in/{token}";
 
+/// The path an `http.request` span records for any one-click unsubscribe
+/// link, in place of the token in it.
+const TRACED_UNSUBSCRIBE_PATH: &str = "/unsubscribe/{token}";
+
 /// The request path as the `http.request` span records it.
 ///
 /// A browser sign-in page's path carries the token that admits it, and the
 /// page is live while the person signs in, so its span records
-/// [`TRACED_SIGN_IN_PATH`] instead; every other path is recorded as sent.
+/// [`TRACED_SIGN_IN_PATH`] instead. A one-click unsubscribe path's segment
+/// is a bearer credential, so its span records [`TRACED_UNSUBSCRIBE_PATH`]
+/// and logs never hold a usable link. Every other path is recorded as sent.
 ///
 /// # Arguments
 ///
@@ -2232,6 +2247,8 @@ const TRACED_SIGN_IN_PATH: &str = "/api/portal/sign-in/{token}";
 fn traced_path(path: &str) -> &str {
     if path.starts_with(bookclerk_integrations::SIGN_IN_MOUNT) {
         TRACED_SIGN_IN_PATH
+    } else if path.starts_with(bookclerk_library::notifications::UNSUBSCRIBE_PATH) {
+        TRACED_UNSUBSCRIBE_PATH
     } else {
         path
     }
@@ -3913,7 +3930,9 @@ async fn discover_plugins_for_settings(
 ) -> Vec<bookclerk_plugin_host::DiscoveredPlugin> {
     const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
     let cfg = config.clone();
-    let task = tokio::task::spawn_blocking(move || bookclerk_plugin_host::discover_plugins(&cfg));
+    let task = bookclerk_config::task::spawn_blocking(move || {
+        bookclerk_plugin_host::discover_plugins(&cfg)
+    });
 
     match timeout(DISCOVERY_TIMEOUT, task).await {
         Ok(Ok(Ok(plugins))) => plugins,
@@ -4775,11 +4794,11 @@ async fn get_diagnostics_reports(
         .as_ref()
         .map(|p| p.files_dir.clone());
     let reports = match files_dir {
-        Some(dir) => {
-            tokio::task::spawn_blocking(move || bookclerk_config::load_report_history(&dir))
-                .await
-                .unwrap_or_default()
-        }
+        Some(dir) => bookclerk_config::task::spawn_blocking(move || {
+            bookclerk_config::load_report_history(&dir)
+        })
+        .await
+        .unwrap_or_default(),
         None => Vec::new(),
     };
     Json(DiagnosticsReportsResponse {
@@ -10030,6 +10049,18 @@ default_port = 5432
         assert!(core.core);
         assert_eq!(core.pending, 0);
         assert!(core.consumers.is_empty());
+    }
+
+    /// A request span never records an unsubscribe token from the path.
+    #[test]
+    fn request_spans_leave_unsubscribe_tokens_out_of_the_path() {
+        assert_eq!(
+            super::traced_path("/unsubscribe/AQID"),
+            "/unsubscribe/{token}"
+        );
+        assert_eq!(super::traced_path("/unsubscribe/"), "/unsubscribe/{token}");
+        assert_eq!(super::traced_path("/api/status"), "/api/status");
+        assert_eq!(super::traced_path("/unsubscribed"), "/unsubscribed");
     }
 
     /// A response names its request's trace; a request with credentials

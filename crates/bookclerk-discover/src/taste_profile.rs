@@ -46,8 +46,11 @@ pub const SEMANTIC_PROFILE_FORMAT: u32 = 1;
 /// works make its scale. Part of a profile's identity, so a release that
 /// calibrates another way builds profiles again instead of reading old
 /// scales as its own. 2: from the seed works alone, where 1 measured
-/// against a corpus of invented books.
-pub const CALIBRATION_VERSION: u32 = 2;
+/// against a corpus of invented books. 3: the lower end at least
+/// `SEED_AXIS_BAND` below halfway between the axis's own works and where a
+/// further book of their kind is expected, where 2 measured it from the
+/// works alone.
+pub const CALIBRATION_VERSION: u32 = 3;
 
 /// The share of a background (numerator, denominator) that sits
 /// no closer to an axis than the cosine at which a book does not fit it
@@ -88,10 +91,12 @@ const AXIS_MIN_BAND: f32 = 0.02;
 
 /// The widest band of an axis measured from the seed works alone: a book
 /// fits it in full as close as its own works and not at all this much
-/// further off, or nearer than that where the works of the taste's other
+/// below halfway between them and where a further book of their kind is
+/// expected, or nearer than that where the works of the taste's other
 /// interests already sit nearer. Measured on three exports of two models
 /// (`docs/internals/taste-evaluation.md`): wider, and books of other
 /// kinds read as similar; narrower, and few books of the taste's own do.
+/// The halfway point was measured on the committed export.
 const SEED_AXIS_BAND: f32 = 0.20;
 
 /// A background of books to measure a taste's axes against, in one
@@ -732,8 +737,10 @@ impl SemanticProfile {
     ///
     /// Each draft becomes an axis with its scale. Without a `reference`,
     /// as on every install, every draft is kept and its scale ends at the
-    /// upper end of where the works of the taste's other interests sit,
-    /// at most `SEED_AXIS_BAND` (0.20) below its own works. With one, an axis
+    /// higher of two points: the upper end of where the works of the
+    /// taste's other interests sit, and `SEED_AXIS_BAND` (0.20) below
+    /// halfway between its own works and where a further book of its kind
+    /// is expected. With one, an axis
     /// whose own works, held out, sit no closer to it than the books of
     /// the background that do not fit is no axis, and its works go to the
     /// unplaced works.
@@ -807,7 +814,18 @@ impl SemanticProfile {
                         .map(|(_, unit)| narrow(cosine(&group.sum, unit)))
                         .collect();
                     cosines.sort_by(f32::total_cmp);
-                    let widest = near - SEED_AXIS_BAND;
+                    // The lower end is at least `SEED_AXIS_BAND` below
+                    // halfway between the axis's own works and where a
+                    // further book of their kind is expected. A small
+                    // axis's own works sit far above any further book, and
+                    // a band measured from the works alone left most books
+                    // of the axis's own kind reading as unrelated. Measured
+                    // on the evaluation's tastes (`taste_eval`): books of
+                    // the taste's kinds read as similar 53 in 100 against
+                    // 41, books of another kind 3 in 100 against 1, and the
+                    // ten best are as relevant (NDCG 0.965 against 0.967).
+                    // Lowering the upper end instead ordered worse (0.954).
+                    let widest = f32::midpoint(expected.min(near), near) - SEED_AXIS_BAND;
                     share_point(&cosines, REFERENCE_FAR_SHARE).map_or(widest, |far| far.max(widest))
                 }
             };

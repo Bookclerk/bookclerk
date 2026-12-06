@@ -450,6 +450,16 @@ enrollment does, and serves the `GuestDatabase` methods the host serves,
 so a plugin's SQL meets the caps, the typed `limit_exceeded` error and the
 binding-owned scope before it meets a real adapter.
 
+Each migration is applied as one batch of its operations plus three host
+statements, held to the profile's `maxStatements` as enrollment holds it
+to the adapter's. Under `Profile::Minimum` a migration of more than 37
+operations is refused with `limit_exceeded` and told to split. The SDKs
+check a registration the same way without a database:
+`require_plugin_migration_apply_fits` (Rust),
+`requirePluginMigrationApplyFits` (TypeScript) and
+`require_plugin_migration_apply_fits` (Python), against the host minimum
+unless you pass an adapter's cap.
+
 The TypeScript and Python SDKs reach the same binding from a test suite.
 `createTestDatabase({ profile })` spawns the `bookclerk-db-testkit` binary
 (`cargo build -p bookclerk-db-testkit` in the workspace; `BOOKCLERK_DB_TESTKIT`

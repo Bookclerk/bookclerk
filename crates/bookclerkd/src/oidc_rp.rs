@@ -1449,7 +1449,10 @@ async fn finish_callback(
     }
     let library = state.library_snapshot().await;
     let Some((provider_id, verifier, nonce, purpose, elevate_user_id)) = library
-        .take_oidc_rp_state(&hash_token(state_raw))
+        .take_oidc_rp_state(
+            &hash_token(state_raw),
+            &bookclerk_library::ConsumeCallId::new(),
+        )
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     else {
@@ -3245,8 +3248,10 @@ mod http_tests {
         });
         let app_a = app.clone();
         let app_b = app;
-        let task_a = tokio::spawn(async move { put_oidc_json(app_a, &body_a).await });
-        let task_b = tokio::spawn(async move { put_oidc_json(app_b, &body_b).await });
+        let task_a =
+            bookclerk_config::task::spawn(async move { put_oidc_json(app_a, &body_a).await });
+        let task_b =
+            bookclerk_config::task::spawn(async move { put_oidc_json(app_b, &body_b).await });
         let (status_a, json_a) = task_a.await.expect("put a");
         let (status_b, json_b) = task_b.await.expect("put b");
         assert_eq!(status_a, StatusCode::OK, "{json_a:?}");
@@ -3300,7 +3305,7 @@ mod http_tests {
 
         let patch_app = app.clone();
         let oidc_app = app;
-        let patch_task = tokio::spawn(async move {
+        let patch_task = bookclerk_config::task::spawn(async move {
             patch_app
                 .oneshot(
                     Request::builder()
@@ -3317,7 +3322,7 @@ mod http_tests {
                 .unwrap()
                 .status()
         });
-        let oidc_task = tokio::spawn(async move {
+        let oidc_task = bookclerk_config::task::spawn(async move {
             put_oidc_json(
                 oidc_app,
                 &serde_json::json!({
@@ -3381,7 +3386,7 @@ mod http_tests {
                 .unwrap(),
         );
         let oidc_app = app;
-        let oidc_task = tokio::spawn(async move {
+        let oidc_task = bookclerk_config::task::spawn(async move {
             put_oidc_json(
                 oidc_app,
                 &serde_json::json!({

@@ -560,11 +560,14 @@ pub fn remaining_plugin_suffix_batches(
 ///
 /// # Errors
 ///
-/// Returns when prefix verification fails, apply exhausts retries, or the
-/// journal is contradictory.
+/// Returns when prefix verification fails, a pending migration's apply batch
+/// (its operations plus the two slot statements and the journal insert)
+/// exceeds `max_statements` (`0` sets no cap), apply exhausts retries, or
+/// the journal is contradictory.
 pub async fn apply_plugin_migrations(
     db: &DatabaseConnection,
     registered: &PluginMigrationSequence,
+    max_statements: u32,
 ) -> Result<PluginMigrationHistory> {
     loop {
         let history = load_plugin_migration_history(db).await?;
@@ -572,6 +575,12 @@ pub async fn apply_plugin_migrations(
         else {
             return Ok(history);
         };
+        bookclerk_plugin_abi::require_plugin_migration_apply_fits(
+            &migration.id,
+            migration.operations.len(),
+            max_statements,
+        )
+        .map_err(|err| LibraryError::Schema(err.message))?;
         let catalog = plugin_binding_type_env(registered, ordinal);
         let ordinal_i64 = i64::try_from(ordinal).unwrap_or(i64::MAX);
         apply_one_plugin_migration(db, ordinal_i64, migration, registered, &catalog).await?;
@@ -992,8 +1001,8 @@ mod tests {
     async fn reregister_identical_history_is_noop() {
         let db = binding_db().await;
         let registered = seq(vec![mig("create-notes", vec![notes_create()])]);
-        let first = apply_plugin_migrations(&db, &registered).await.unwrap();
-        let second = apply_plugin_migrations(&db, &registered).await.unwrap();
+        let first = apply_plugin_migrations(&db, &registered, 0).await.unwrap();
+        let second = apply_plugin_migrations(&db, &registered, 0).await.unwrap();
         assert_eq!(first, second);
         assert_eq!(first.len(), 1);
         assert_eq!(first.entries[0].migration_id, "create-notes");
@@ -1006,7 +1015,7 @@ mod tests {
         let n = MAX_PLUGIN_MIGRATION_APPLY_ATTEMPTS * 2;
         assert!(n > MAX_PLUGIN_MIGRATION_APPLY_ATTEMPTS);
         let registered = seq(n_table_migs(n));
-        let history = apply_plugin_migrations(&db, &registered).await.unwrap();
+        let history = apply_plugin_migrations(&db, &registered, 0).await.unwrap();
         assert_eq!(history.len(), n);
         for (i, entry) in history.entries.iter().enumerate() {
             assert_eq!(entry.ordinal, i64::try_from(i).unwrap());
@@ -1019,7 +1028,7 @@ mod tests {
     async fn append_runs_only_suffix() {
         let db = binding_db().await;
         let v1 = seq(vec![mig("create-notes", vec![notes_create()])]);
-        apply_plugin_migrations(&db, &v1).await.unwrap();
+        apply_plugin_migrations(&db, &v1, 0).await.unwrap();
         sea_orm::ConnectionTrait::execute_raw(
             &db,
             sea_orm::Statement::from_string(
@@ -1038,7 +1047,7 @@ mod tests {
                 )],
             ),
         ]);
-        let after = apply_plugin_migrations(&db, &v2).await.unwrap();
+        let after = apply_plugin_migrations(&db, &v2, 0).await.unwrap();
         assert_eq!(after.len(), 2);
         assert_eq!(after.entries[1].migration_id, "idx");
         let rows = sea_orm::ConnectionTrait::query_all_raw(
@@ -1054,7 +1063,7 @@ mod tests {
     async fn edit_applied_sql_fails() {
         let db = binding_db().await;
         let original = seq(vec![mig("create-notes", vec![notes_create()])]);
-        apply_plugin_migrations(&db, &original).await.unwrap();
+        apply_plugin_migrations(&db, &original, 0).await.unwrap();
         let edited = seq(vec![mig(
             "create-notes",
             vec![schema(
@@ -1065,7 +1074,7 @@ mod tests {
                 )",
             )],
         )]);
-        let err = apply_plugin_migrations(&db, &edited).await.unwrap_err();
+        let err = apply_plugin_migrations(&db, &edited, 0).await.unwrap_err();
         assert!(err.to_string().contains("checksum"), "{err}");
     }
 
@@ -1073,9 +1082,9 @@ mod tests {
     async fn rename_applied_id_fails() {
         let db = binding_db().await;
         let original = seq(vec![mig("create-notes", vec![notes_create()])]);
-        apply_plugin_migrations(&db, &original).await.unwrap();
+        apply_plugin_migrations(&db, &original, 0).await.unwrap();
         let renamed = seq(vec![mig("notes-v1", vec![notes_create()])]);
-        let err = apply_plugin_migrations(&db, &renamed).await.unwrap_err();
+        let err = apply_plugin_migrations(&db, &renamed, 0).await.unwrap_err();
         assert!(
             err.to_string().contains("does not match") || err.to_string().contains("renamed"),
             "{err}"
@@ -1094,7 +1103,7 @@ mod tests {
                 )],
             ),
         ]);
-        apply_plugin_migrations(&db, &original).await.unwrap();
+        apply_plugin_migrations(&db, &original, 0).await.unwrap();
         let reordered = seq(vec![
             mig(
                 "b",
@@ -1104,7 +1113,9 @@ mod tests {
             ),
             mig("a", vec![notes_create()]),
         ]);
-        let err = apply_plugin_migrations(&db, &reordered).await.unwrap_err();
+        let err = apply_plugin_migrations(&db, &reordered, 0)
+            .await
+            .unwrap_err();
         assert!(
             err.to_string().contains("does not match") || err.to_string().contains("reordered"),
             "{err}"
@@ -1123,9 +1134,9 @@ mod tests {
                 )],
             ),
         ]);
-        apply_plugin_migrations(&db, &original).await.unwrap();
+        apply_plugin_migrations(&db, &original, 0).await.unwrap();
         let removed = seq(vec![mig("a", vec![notes_create()])]);
-        let err = apply_plugin_migrations(&db, &removed).await.unwrap_err();
+        let err = apply_plugin_migrations(&db, &removed, 0).await.unwrap_err();
         assert!(err.to_string().contains("longer than"), "{err}");
     }
 
@@ -1138,8 +1149,8 @@ mod tests {
         let b = bookclerk_plugin_database_sqlite::open(&path).await.unwrap();
         let registered = seq(vec![mig("create-notes", vec![notes_create()])]);
         let (ra, rb) = tokio::join!(
-            apply_plugin_migrations(&a, &registered),
-            apply_plugin_migrations(&b, &registered)
+            apply_plugin_migrations(&a, &registered, 0),
+            apply_plugin_migrations(&b, &registered, 0)
         );
         let ha = ra.expect("node a");
         let hb = rb.expect("node b");
@@ -1167,13 +1178,13 @@ mod tests {
             crate::AtomicInterruptKind::Cancel,
             skip,
         );
-        let err = apply_plugin_migrations(&db, &registered)
+        let err = apply_plugin_migrations(&db, &registered, 0)
             .await
             .expect_err("interrupt before journal");
         assert!(err.to_string().to_lowercase().contains("cancel"), "{err}");
         let before = load_plugin_migration_history(&db).await.unwrap();
         assert!(before.is_empty());
-        let after = apply_plugin_migrations(&db, &registered).await.unwrap();
+        let after = apply_plugin_migrations(&db, &registered, 0).await.unwrap();
         assert_eq!(after.len(), 1);
     }
 
@@ -1195,7 +1206,7 @@ mod tests {
         )
         .await
         .expect("durable apply whose reply the caller never saw");
-        let after = apply_plugin_migrations(&db, &registered).await.unwrap();
+        let after = apply_plugin_migrations(&db, &registered, 0).await.unwrap();
         assert_eq!(after.len(), 1);
         assert_eq!(after.entries[0].migration_id, "create-notes");
     }
@@ -1204,7 +1215,7 @@ mod tests {
     async fn stale_session_fails_after_peer_advances() {
         let db = binding_db().await;
         let v1 = seq(vec![mig("create-notes", vec![notes_create()])]);
-        let expected = apply_plugin_migrations(&db, &v1).await.unwrap();
+        let expected = apply_plugin_migrations(&db, &v1, 0).await.unwrap();
         let v2 = seq(vec![
             mig("create-notes", vec![notes_create()]),
             mig(
@@ -1214,7 +1225,7 @@ mod tests {
                 )],
             ),
         ]);
-        apply_plugin_migrations(&db, &v2).await.unwrap();
+        apply_plugin_migrations(&db, &v2, 0).await.unwrap();
         let observed = load_plugin_migration_history(&db).await.unwrap();
         let err = plugin_history_session_matches(&expected.digest(), &observed).unwrap_err();
         assert!(err.to_string().contains("history advanced"), "{err}");
@@ -1229,7 +1240,7 @@ mod tests {
 
         let src = binding_db().await;
         let v1 = seq(vec![mig("create-notes", vec![notes_create()])]);
-        let src_history = apply_plugin_migrations(&src, &v1).await.unwrap();
+        let src_history = apply_plugin_migrations(&src, &v1, 0).await.unwrap();
         let files = tempfile::tempdir().unwrap();
         let repo = BackupRepository::open(files.path()).unwrap();
         let unit = capture_plugin_unit(
@@ -1273,7 +1284,7 @@ mod tests {
                 )],
             ),
         ]);
-        let after = apply_plugin_migrations(&restored, &v2).await.unwrap();
+        let after = apply_plugin_migrations(&restored, &v2, 0).await.unwrap();
         assert_eq!(after.len(), 2);
     }
 
@@ -1289,9 +1300,9 @@ mod tests {
                 )],
             ),
         ]);
-        apply_plugin_migrations(&db, &v2).await.unwrap();
+        apply_plugin_migrations(&db, &v2, 0).await.unwrap();
         let v1 = seq(vec![mig("create-notes", vec![notes_create()])]);
-        let err = apply_plugin_migrations(&db, &v1).await.unwrap_err();
+        let err = apply_plugin_migrations(&db, &v1, 0).await.unwrap_err();
         assert!(err.to_string().contains("longer than"), "{err}");
     }
 
@@ -1398,8 +1409,8 @@ mod tests {
         let db = sea_orm::Database::connect(&db_url).await.expect("connect");
         apply_binding_bootstrap(&db).await.unwrap();
         let registered = seq(vec![mig("create-notes", vec![notes_create()])]);
-        let first = apply_plugin_migrations(&db, &registered).await.unwrap();
-        let second = apply_plugin_migrations(&db, &registered).await.unwrap();
+        let first = apply_plugin_migrations(&db, &registered, 0).await.unwrap();
+        let second = apply_plugin_migrations(&db, &registered, 0).await.unwrap();
         assert_eq!(first.digest(), second.digest());
         assert_eq!(first.len(), 1);
     }

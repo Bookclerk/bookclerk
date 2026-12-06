@@ -409,10 +409,29 @@ export interface MailContent {
   readonly date: string;
   /** MIME boundary; random in a plugin, fixed in tests. */
   readonly boundary: string;
+  /**
+   * One-click unsubscribe URL (RFC 8058), when the message has one: it goes
+   * in `List-Unsubscribe` with `List-Unsubscribe-Post`. Left out unless it
+   * is an `https` URL of printable ASCII with no `<`, `>` or space.
+   */
+  readonly listUnsubscribe?: string | undefined;
 }
 
 /**
- * Builds the message: RFC 5322 headers, then the text alone or a
+ * Whether a URL may go between the angle brackets of a `List-Unsubscribe`
+ * header: `https`, printable ASCII, no `<`, `>` or space, at most 900
+ * characters so the header line stays under SMTP's 998.
+ *
+ * @param url - The URL.
+ * @returns True when it is header-safe.
+ */
+export function isListUnsubscribeUrl(url: string): boolean {
+  return url.length <= 900 && /^https:\/\/[!-;=?-~]+$/.test(url);
+}
+
+/**
+ * Builds the message: RFC 5322 headers (with `List-Unsubscribe` when the
+ * mail has a one-click URL), then the text alone or a
  * `multipart/alternative` of the text and the HTML; with inline images, the
  * HTML and the images form a `multipart/related` inside it. Every line is
  * ASCII, ends in CRLF and runs at most 76 characters in a body.
@@ -430,6 +449,13 @@ export function buildMessage(mail: MailContent): string {
     "MIME-Version: 1.0",
     // RFC 3834: no vacation replies to a notification.
     "Auto-Submitted: auto-generated",
+    // RFC 8058: the mail client's Unsubscribe button posts here.
+    ...(mail.listUnsubscribe !== undefined && isListUnsubscribeUrl(mail.listUnsubscribe)
+      ? [
+          `List-Unsubscribe: <${mail.listUnsubscribe}>`,
+          "List-Unsubscribe-Post: List-Unsubscribe=One-Click",
+        ]
+      : []),
   ].join("\r\n");
   if (mail.html === undefined) {
     return `${headers}\r\n${textPart("text/plain", mail.text)}\r\n`;

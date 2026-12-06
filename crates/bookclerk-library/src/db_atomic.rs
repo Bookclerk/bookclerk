@@ -115,8 +115,9 @@ pub(crate) async fn redeem_claim_ticket_to_session(
 pub(crate) async fn take_oidc_rp_state(
     db: &DatabaseConnection,
     state_hash: &str,
+    call: &ConsumeCallId,
 ) -> Result<Option<(String, String, String, String, Option<i64>)>> {
-    in_process(db).take_oidc_rp_state(state_hash).await
+    in_process(db).take_oidc_rp_state(state_hash, call).await
 }
 
 /// Promotes a sealed TOTP secret to `primary` and sets `totp_enabled` in one atomic transaction.
@@ -140,34 +141,103 @@ pub(crate) async fn take_webauthn_challenge(
     db: &DatabaseConnection,
     challenge_id: &str,
     kind: &str,
+    call: &ConsumeCallId,
 ) -> Result<Option<(Option<i64>, String)>> {
     in_process(db)
-        .take_webauthn_challenge(challenge_id, kind)
+        .take_webauthn_challenge(challenge_id, kind, call)
         .await
 }
 
 /// Caller-owned idempotency key for an atomic attempt.
 ///
-/// Consume-once keys are derived from the operation so an HTTP/RPC retry
-/// resumes the same receipt. Claim redeem includes the session hash; callers
-/// must derive that session from the ticket plus browser nonce (see
+/// Claim redeem includes the session hash; callers must derive that session
+/// from the ticket plus browser nonce (see
 /// [`crate::derive_claim_session_token`]) so a new HTTP request after a lost
-/// reply reuses this id. Other ops mint a UUID for this attempt.
+/// reply reuses this id. Consume-once ops key on their [`ConsumeCallId`]
+/// instead (see [`db_consume_operation_id`]); called here they, like every
+/// other op, mint a UUID for this attempt and never replay.
 #[must_use]
 pub fn db_atomic_operation_id(op: &DbAtomicParams) -> String {
     match op {
-        DbAtomicParams::TakeOidcRpState { state_hash } => {
-            format!("takeOidcRpState:{state_hash}")
-        }
-        DbAtomicParams::TakeWebauthnChallenge { challenge_id, kind } => {
-            format!("takeWebauthnChallenge:{challenge_id}:{kind}")
-        }
         DbAtomicParams::RedeemClaimTicket {
             token_hash,
             session_hash,
             ..
         } => format!("redeemClaimTicket:{token_hash}:{session_hash}"),
         _ => uuid::Uuid::new_v4().to_string(),
+    }
+}
+
+/// Idempotency key of a consume-once op (`takeOidcRpState`,
+/// `takeWebauthnChallenge`) for one request.
+///
+/// The key joins the consumed row's identity with the request's
+/// [`ConsumeCallId`]: a retry of the same request resumes the receipt and
+/// gets the payload again, while an independent request that consumes the
+/// same state or challenge runs the plan afresh and finds it gone. Any other
+/// op falls back to [`db_atomic_operation_id`].
+#[must_use]
+pub fn db_consume_operation_id(op: &DbAtomicParams, call: &ConsumeCallId) -> String {
+    match op {
+        DbAtomicParams::TakeOidcRpState { state_hash } => {
+            format!("takeOidcRpState:{state_hash}:{call}")
+        }
+        DbAtomicParams::TakeWebauthnChallenge { challenge_id, kind } => {
+            format!("takeWebauthnChallenge:{challenge_id}:{kind}:{call}")
+        }
+        // Not consume-once: listed by name so a new op has to choose.
+        other @ (DbAtomicParams::DeleteUser { .. }
+        | DbAtomicParams::SetUserStatus { .. }
+        | DbAtomicParams::SetUserPasswordHash { .. }
+        | DbAtomicParams::SetUserRole { .. }
+        | DbAtomicParams::RedeemClaimTicket { .. }
+        | DbAtomicParams::EnqueueJob { .. }
+        | DbAtomicParams::ReserveJobTemp { .. }
+        | DbAtomicParams::ConfirmTotpEnrollment { .. }
+        | DbAtomicParams::DisableUserTotp { .. }
+        | DbAtomicParams::PublishDomainEvent { .. }
+        | DbAtomicParams::SetAcquireStatus { .. }
+        | DbAtomicParams::DispatchEventDeliveries { .. }
+        | DbAtomicParams::ClaimNextEventDelivery { .. }
+        | DbAtomicParams::LinkListing { .. }
+        | DbAtomicParams::WriteCredits { .. }) => db_atomic_operation_id(other),
+    }
+}
+
+/// One request's identity for a consume-once op, reused by every retry of
+/// that request and never shared between requests.
+///
+/// The HTTP handler mints one per request with [`ConsumeCallId::new`] and
+/// hands it to every attempt of the consume, so a lost reply replays the
+/// stored receipt instead of reporting the state as already used, and two
+/// requests racing for the same state or challenge get one payload between
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ConsumeCallId(String);
+
+impl ConsumeCallId {
+    /// A fresh call id (a random UUID) for one request.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(uuid::Uuid::new_v4().to_string())
+    }
+
+    /// The id as it appears inside the operation id.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for ConsumeCallId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Display for ConsumeCallId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
@@ -345,7 +415,11 @@ mod tests {
         assert_eq!(first.status, atomic_status::OK);
         assert!(!first.replayed);
         assert_eq!(first.payload.as_ref().unwrap()["pkce_verifier"], "verifier");
-        assert!(store.take_oidc_rp_state("abc").await.unwrap().is_none());
+        assert!(store
+            .take_oidc_rp_state("abc", &ConsumeCallId::new())
+            .await
+            .unwrap()
+            .is_none());
 
         let second = execute_named_atomic(
             &db,
@@ -424,7 +498,11 @@ mod tests {
         let taken = taken.expect("a budget the reply fits");
         assert_eq!(taken.status, atomic_status::OK);
         assert!(!taken.replayed, "the refused attempts left no receipt");
-        assert!(store.take_oidc_rp_state("big").await.unwrap().is_none());
+        assert!(store
+            .take_oidc_rp_state("big", &ConsumeCallId::new())
+            .await
+            .unwrap()
+            .is_none());
         // The same reply just over the budget (timing digits vary by a few
         // bytes) is refused and the state stays.
         store
@@ -454,7 +532,11 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("maxAtomicResultBytes"), "{err}");
-        assert!(store.take_oidc_rp_state("bia").await.unwrap().is_some());
+        assert!(store
+            .take_oidc_rp_state("bia", &ConsumeCallId::new())
+            .await
+            .unwrap()
+            .is_some());
     }
 
     #[test]
@@ -462,16 +544,30 @@ mod tests {
         let oidc = DbAtomicParams::TakeOidcRpState {
             state_hash: "abc".into(),
         };
-        assert_eq!(db_atomic_operation_id(&oidc), db_atomic_operation_id(&oidc));
-        assert_eq!(db_atomic_operation_id(&oidc), "takeOidcRpState:abc");
+        let call = ConsumeCallId::new();
+        assert_eq!(
+            db_consume_operation_id(&oidc, &call),
+            db_consume_operation_id(&oidc, &call)
+        );
+        assert_eq!(
+            db_consume_operation_id(&oidc, &call),
+            format!("takeOidcRpState:abc:{call}")
+        );
+        // Another request consuming the same state gets its own receipt.
+        assert_ne!(
+            db_consume_operation_id(&oidc, &call),
+            db_consume_operation_id(&oidc, &ConsumeCallId::new())
+        );
+        // Without a call id a consume never replays.
+        assert_ne!(db_atomic_operation_id(&oidc), db_atomic_operation_id(&oidc));
 
         let webauthn = DbAtomicParams::TakeWebauthnChallenge {
             challenge_id: "chal".into(),
             kind: "login".into(),
         };
         assert_eq!(
-            db_atomic_operation_id(&webauthn),
-            "takeWebauthnChallenge:chal:login"
+            db_consume_operation_id(&webauthn, &call),
+            format!("takeWebauthnChallenge:chal:login:{}", call.as_str())
         );
 
         let redeem = DbAtomicParams::RedeemClaimTicket {

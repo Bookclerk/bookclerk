@@ -236,7 +236,7 @@ pub(crate) async fn append(
 /// Returns the I/O error of a file that could not be read.
 pub(crate) async fn sha256_file(path: &Path) -> std::io::Result<String> {
     let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || {
+    bookclerk_config::task::spawn_blocking(move || {
         use std::io::Read;
         let mut file = std::fs::File::open(path)?;
         let mut hasher = Sha256::new();

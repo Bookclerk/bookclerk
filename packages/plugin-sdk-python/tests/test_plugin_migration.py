@@ -9,7 +9,11 @@ from bookclerk_plugin_sdk._abi import (
     MAX_PLUGIN_MIGRATION_TOTAL_OPS,
     MAX_SCALAR_BYTES,
 )
-from bookclerk_plugin_sdk.plugin_migration import require_plugin_migration_registration
+from bookclerk_plugin_sdk.plugin_migration import (
+    HOST_MIN_STATEMENTS,
+    require_plugin_migration_apply_fits,
+    require_plugin_migration_registration,
+)
 from bookclerk_plugin_sdk.workerd import PluginError
 
 
@@ -83,3 +87,19 @@ def test_aggregate_plus_one_payload_too_large():
         require_plugin_migration_registration([_mig("a", sql=sql), _mig("b", sql=sql)])
     assert exc.value.code == "payload_too_large"
     assert "maxPluginMigrationRegistrationBytes" in str(exc.value)
+
+
+def test_apply_batch_fits_the_host_minimum_by_default():
+    assert HOST_MIN_STATEMENTS == 40
+    require_plugin_migration_apply_fits([_mig("fits", ops=37)])
+    require_plugin_migration_apply_fits([_mig("first-party", ops=97)], 100)
+    require_plugin_migration_apply_fits([_mig("uncapped", ops=1000)], 0)
+
+
+def test_apply_batch_over_max_statements_is_refused_with_advice_to_split():
+    with pytest.raises(PluginError) as exc:
+        require_plugin_migration_apply_fits([_mig("fits"), _mig("wide", ops=38)])
+    assert exc.value.code == "limit_exceeded"
+    assert exc.value.details == {"limit": "maxStatements", "cap": 40, "used": 41}
+    assert "`wide`" in str(exc.value)
+    assert "at most 37 operations" in str(exc.value)

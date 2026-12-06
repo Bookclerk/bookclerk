@@ -1,6 +1,7 @@
 //! Coverage-guided parsing of bridge error bodies
-//! (`bookclerk-workerd::bridge_http::envelope_error`): the isolate's error
-//! when a fetched file fails to open, which the launcher hands the host.
+//! (`bookclerk-workerd::bridge_http::envelope_error` and
+//! `stream_failure_reply`): the isolate's error when a fetched file fails to
+//! open, or fails after sending bytes, which the launcher hands the host.
 //! The oracle in `fuzz/oracles/bridge_error.rs` is shared with the replay
 //! test.
 

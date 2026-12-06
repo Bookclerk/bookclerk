@@ -309,6 +309,40 @@ async fn a_result_over_the_byte_cap_is_a_typed_limit_error() {
     assert_eq!(candidate_keys(&db).await.len(), 8);
 }
 
+/// Rows of control characters whose JSON escaping (six bytes each) passes
+/// `maxResultBytes` while their encoded result fits it are returned, not
+/// refused: the adapter counts the bytes the result carries.
+#[tokio::test]
+async fn control_characters_count_their_own_bytes_toward_the_result_cap() {
+    let db = TestDatabase::open(Profile::FirstParty).await.unwrap();
+    let caps = db.capabilities().clone();
+    let cap = usize::try_from(caps.max_result_bytes).unwrap();
+    let width = (cap / 8).min(usize::try_from(caps.max_cell_bytes).unwrap());
+    let rows = (cap / 3).div_ceil(width);
+    let body = "\u{1}".repeat(width);
+    assert!(rows * width * 6 > cap, "the JSON form must pass the cap");
+    for i in 0..rows {
+        db.execute_batch(request(
+            "one",
+            vec![insert_candidate(&format!("c{i:03}"), &body)],
+        ))
+        .await
+        .unwrap();
+    }
+    let reply = db
+        .execute_batch(request(
+            "read",
+            vec![query(
+                "SELECT feed_json FROM discover_feeds ORDER BY subject_key",
+                vec![],
+                u32::try_from(rows + 1).unwrap(),
+            )],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(reply.statements[0].rows.len(), rows);
+}
+
 #[tokio::test]
 async fn an_empty_batch_is_refused_before_it_reaches_the_engine() {
     let db = TestDatabase::open(Profile::D1).await.unwrap();

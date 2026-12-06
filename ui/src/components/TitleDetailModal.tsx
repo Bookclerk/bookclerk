@@ -566,6 +566,10 @@ export function TitleDetailModal({
   const [coverIndex, setCoverIndex] = useState(0);
   const src = candidates[Math.min(coverIndex, candidates.length - 1)]!;
   const isFallback = src === FALLBACK_COVER;
+  // The card-sized store cover, shown until the full one has loaded.
+  const placeholder = coverSrc(detail.cover_path, 360);
+  const [placeholderFailed, setPlaceholderFailed] = useState(false);
+  const [coverLoaded, setCoverLoaded] = useState(false);
   const wishlisted = Boolean(detail.wishlist_uuid);
   const showCommerce = detail.showCommerce !== false;
 
@@ -576,6 +580,8 @@ export function TitleDetailModal({
     setDetail(initial);
     setHints(initial.purchase_hints ?? []);
     setCoverIndex(0);
+    setPlaceholderFailed(false);
+    setCoverLoaded(false);
     setDescExpanded(false);
     setReviews([]);
     setReviewsPage(0);
@@ -972,16 +978,45 @@ export function TitleDetailModal({
 
         <div ref={scrollBodyRef} className="overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 lg:px-8">
           <div className="flex flex-col gap-5 sm:flex-row sm:gap-6 lg:gap-8">
-            <div className="mx-auto aspect-square h-44 w-44 shrink-0 overflow-hidden rounded-md bg-fold shadow-md sm:mx-0 sm:h-52 sm:w-52 lg:h-60 lg:w-60">
+            <div className="relative mx-auto aspect-square h-44 w-44 shrink-0 overflow-hidden rounded-md bg-fold shadow-md sm:mx-0 sm:h-52 sm:w-52 lg:h-60 lg:w-60">
+              {/* Underneath while the full cover loads: the mark, then the
+                  card-sized cover the shelf or result row most likely
+                  already loaded, so the square is never blank. */}
+              {!isFallback ? (
+                <img
+                  src={FALLBACK_COVER}
+                  alt=""
+                  aria-hidden="true"
+                  className="absolute inset-0 h-full w-full object-contain p-6 opacity-40"
+                />
+              ) : null}
+              {!isFallback && placeholder && !placeholderFailed ? (
+                <img
+                  src={placeholder}
+                  alt=""
+                  aria-hidden="true"
+                  className="absolute inset-0 h-full w-full object-cover"
+                  onError={() => setPlaceholderFailed(true)}
+                />
+              ) : null}
               <img
+                key={src}
                 src={src}
                 alt={isFallback ? "" : `Cover for ${detail.title}`}
                 className={cn(
-                  "h-full w-full",
+                  "relative h-full w-full transition-opacity duration-200",
                   isFallback ? "object-contain p-6 opacity-80" : "object-cover",
+                  !isFallback && !coverLoaded && "opacity-0",
                 )}
+                onLoad={() => setCoverLoaded(true)}
                 onError={() => {
-                  setCoverIndex((i) => Math.min(i + 1, candidates.length - 1));
+                  setCoverLoaded(false);
+                  // A shown card-sized cover is better than the mark.
+                  const next = Math.min(coverIndex + 1, candidates.length - 1);
+                  if (candidates[next] === FALLBACK_COVER && placeholder && !placeholderFailed) {
+                    return;
+                  }
+                  setCoverIndex(next);
                 }}
               />
             </div>
@@ -1072,6 +1107,7 @@ export function TitleDetailModal({
               </dl>
               <TasteRadar
                 workId={detail.work_id}
+                wishWorkId={detail.wish_work_id}
                 title={detail.title}
                 authors={detail.authors}
                 series={detail.series}

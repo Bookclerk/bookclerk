@@ -144,7 +144,7 @@ jobs:
     # Every pull request whose plan was made, even when another's failed.
     if: ${{ !cancelled() && needs.targets.result == 'success' && needs.targets.outputs.count != '0' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     permissions:
       contents: read
     strategy:

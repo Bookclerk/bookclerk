@@ -668,6 +668,43 @@ fn fuzz_corpus_notify_cursor_replays() {
     assert!(refused > 0, "every notify_cursor seed was accepted");
 }
 
+/// The `unsubscribe_token` oracle, shared with the fuzz target: a token
+/// opens only when an independent HMAC-SHA256 re-signing of the scope it
+/// names reproduces it byte for byte.
+#[path = "../../../fuzz/oracles/unsubscribe_token.rs"]
+// The oracle's failed expectations are its findings.
+#[allow(clippy::expect_used)]
+mod unsubscribe_token_oracle;
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_unsubscribe_token_replays() {
+    let (mut accepted, mut refused) = (0, 0);
+    for path in corpus_files("unsubscribe_token") {
+        // An `accepted_*` seed is a token the key issued; every other seed
+        // (`refused_*`, and the `body_*` and `mint_*` inputs) opens none.
+        let expected = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("accepted_"));
+        assert_eq!(
+            unsubscribe_token_oracle::check(&std::fs::read(&path).expect("read")),
+            expected,
+            "{}",
+            path.display()
+        );
+        if expected {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert!(accepted > 0, "no unsubscribe_token seed was accepted");
+    assert!(refused > 0, "every unsubscribe_token seed was accepted");
+}
+
 /// The `chapter_request` oracle, shared with the fuzz target: an
 /// Administrator's chapter edit is accepted exactly when it has the
 /// documented shape and every chapter keeps the rules, and a pin exactly
