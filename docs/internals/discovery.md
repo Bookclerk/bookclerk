@@ -266,7 +266,8 @@ operator, a household user, or a portal identity) has a **subject key**
    old, the policy and the options digest alike, and no candidate fetch
    finished since, and none of the feed's cards is a book the library
    holds now (a purchase moves none of those revisions, so the cards are
-   checked by ASIN, ISBN and product id as a ranking checks them),
+   checked by ASIN, ISBN and product id as a ranking checks them, and
+   by work, so another recording of a shown work counts as held too),
    ranking again would store the same feed. It ranks
    nothing and writes nothing, and the job's summary says `unchanged
    inputs, not ranked`. A feed that records no `ranked_with` is ranked.
@@ -2061,7 +2062,8 @@ holds or wishes for, through each store that can list them (see
 5. **Related lists.** A store that declares `relatedListing` also gets
    one `related` row for each of its own listings of a held or wished
    book. The job asks for that listing's related list with one expand
-   call (a seed that names only the product id, at most 24 books), pools
+   call (a seed that names only the product id and, as its source, the
+   store's alias, as Discover's own seeds do; at most 24 books), pools
    the books it returns and records them, in the store's order, in
    `listing_relations` (`kind` `related`). A new answer replaces the
    listing's earlier list; an empty answer keeps it. The list is read

@@ -223,8 +223,10 @@ async fn fill_related(
         report.end = FillEnd::OutOfCalls;
         return report;
     }
+    // Storefronts recognize their own seeds by the manifest alias, as the
+    // Discover expansion seeds them; the plugin key stays the pool's id.
     let seed = ExpandSeed {
-        source: source.plugin_key().to_string(),
+        source: source.id().to_string(),
         product_id: target.key.value.clone(),
         title: String::new(),
         authors: None,

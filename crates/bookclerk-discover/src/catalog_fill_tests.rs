@@ -24,12 +24,18 @@ struct Store {
     related: Option<Vec<CatalogHit>>,
     /// The seeds its related lists were asked with.
     seeds: Arc<Mutex<Vec<bookclerk_source::ExpandSeed>>>,
+    /// Its durable plugin key; the alias stays `audible`.
+    key: &'static str,
 }
 
 #[async_trait::async_trait]
 impl ContentSource for Store {
     fn id(&self) -> &str {
         "audible"
+    }
+
+    fn plugin_key(&self) -> &str {
+        self.key
     }
 
     fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
@@ -159,6 +165,7 @@ fn store(lists_series: bool, limited: bool) -> Store {
         asked: Arc::new(Mutex::new(Vec::new())),
         related: None,
         seeds: Arc::new(Mutex::new(Vec::new())),
+        key: "audible",
     }
 }
 
@@ -346,4 +353,13 @@ async fn a_related_list_is_pooled_and_kept_in_order() {
     let report = fill_target(&answering, &library, &lost, 5).await;
     assert_eq!(report.calls, 0);
     assert!(matches!(report.end, FillEnd::Listed(_)), "{report:?}");
+
+    // A store whose durable key differs from its alias still recognizes
+    // the seed as its own: the seed names the alias.
+    let mut keyed = store(false, false);
+    keyed.key = "github.com/example/audible";
+    keyed.related = Some(vec![book(4)]);
+    let report = fill_target(&keyed, &library, &related, 5).await;
+    assert!(matches!(report.end, FillEnd::Listed(_)), "{report:?}");
+    assert_eq!(keyed.seeds.lock().unwrap()[0].source, "audible");
 }

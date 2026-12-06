@@ -2262,7 +2262,9 @@ async fn ranked_from_current_inputs(
     // A book bought since moves none of these revisions: the feed's own
     // cards are checked against the library, as a ranking would.
     let (mut asins, mut isbns, mut products) = (Vec::new(), Vec::new(), Vec::new());
+    let mut works = std::collections::BTreeSet::new();
     for card in stored.feed.shelves.iter().flat_map(|s| &s.items) {
+        works.extend(card.work_id.clone());
         asins.extend(card.asin.clone());
         if let Some(isbn) = card.isbn.as_deref() {
             isbns.push(isbn.to_string());
@@ -2278,7 +2280,13 @@ async fn ranked_from_current_inputs(
         }
     }
     let held = library.held_identifiers(&asins, &isbns, &products).await?;
-    Ok(held.asins.is_empty() && held.isbns.is_empty() && held.product_ids.is_empty())
+    if !(held.asins.is_empty() && held.isbns.is_empty() && held.product_ids.is_empty()) {
+        return Ok(false);
+    }
+    // Another recording of a shown work moves no card identifier either:
+    // a ranking drops every card whose work the library now holds.
+    let works: Vec<String> = works.into_iter().collect();
+    Ok(library.held_works(&works).await?.is_empty())
 }
 
 /// Loads `subject`'s taste from the library and stores it, so the next
@@ -6307,6 +6315,44 @@ mod tests {
             .await
             .unwrap();
         assert!(settled.skipped);
+
+        // Another recording of a shown work is held now: no card id moved,
+        // but the work did, so it ranks again.
+        let held_work = library
+            .work_for(&bookclerk_library::TitleQuery {
+                title: "Alice Book",
+                authors: Some("Ann Author"),
+                asin: None,
+                isbn: Some("9780000000001"),
+                series: None,
+                series_index: None,
+            })
+            .await
+            .unwrap()
+            .expect("the held book's work");
+        let stored = stored_subject_feed_state(&library, &subject)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            ranked_from_current_inputs(&library, &subject, &other, &stored)
+                .await
+                .unwrap()
+        );
+        let mut moved_work = stored.clone();
+        let card = moved_work
+            .feed
+            .shelves
+            .iter_mut()
+            .flat_map(|shelf| shelf.items.iter_mut())
+            .next()
+            .expect("a shown card");
+        card.work_id = Some(held_work);
+        assert!(
+            !ranked_from_current_inputs(&library, &subject, &other, &moved_work)
+                .await
+                .unwrap()
+        );
 
         // A new fetch is new input.
         fetch_subject_candidates(&library, &registry, &subject, &other)
