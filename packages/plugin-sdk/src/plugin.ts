@@ -25,6 +25,8 @@ import {
   releaseFetchStream,
   releaseFetchStreams,
   settleOpenFetchStream,
+  takeFetchStreamFailure,
+  type SettledFailure,
   settledFailure,
   type SettledOpen,
   type StreamedFetch,
@@ -225,7 +227,12 @@ export {
   MAX_STREAM_WINDOW_BYTES,
   PRODUCT_API_VERSION,
 } from "./abi.js";
-export { requirePluginMigrationRegistration } from "./plugin-migrations.js";
+export {
+  requirePluginMigrationRegistration,
+  requirePluginMigrationApplyFits,
+  PLUGIN_MIGRATION_APPLY_OVERHEAD,
+  HOST_MIN_STATEMENTS,
+} from "./plugin-migrations.js";
 
 // Typed method payloads are the generated projections of
 // `schema/plugin.capnp`; re-exported so guests can import them beside the
@@ -2724,11 +2731,12 @@ export class StorefrontEntrypoint<
    * Adapter dispatch with the streamed fetch hand-off: a `fetchTitle` reply's
    * bodies stay in this isolate behind markers, and `openFetchStream` opens
    * one when the host reads that file; `releaseFetchStreams` drops the ones
-   * the host let go of unopened.
+   * the host let go of unopened; `fetchStreamFailure` answers what a body
+   * failed with after sending bytes.
    *
    * @param context - Granted bindings for this invocation.
-   * @param method - Method name from the static allowlist, `openFetchStream`
-   *   or `releaseFetchStreams`.
+   * @param method - Method name from the static allowlist, `openFetchStream`,
+   *   `releaseFetchStreams` or `fetchStreamFailure`.
    * @param args - Method arguments.
    * @returns Method result.
    * @internal
@@ -2746,6 +2754,9 @@ export class StorefrontEntrypoint<
       const ids = Array.isArray(args[0]) ? args[0].map(String) : [];
       releaseFetchStreams(ids);
       return null;
+    }
+    if (method === "fetchStreamFailure") {
+      return takeFetchStreamFailure(String(args[0] ?? ""));
     }
     const result = await super.bookclerkInvoke(context, method, ...args);
     return method === "fetchTitle" ? prepareFetchReply(result as StreamedFetch) : result;
@@ -5739,6 +5750,18 @@ function createInvocationAdapter() {
      */
     async releaseFetchStream(id: string): Promise<void> {
       await releaseFetchStream(String(id ?? ""));
+    }
+
+    /**
+     * `GET /fetch/stream/failure` route: what one opened file body failed
+     * with after sending bytes, which the bridge cannot put in a reply it
+     * already answered `200`.
+     *
+     * @param id - The `fetchStream` capability id from the reply.
+     * @returns The failure as data, or `null` when none is recorded.
+     */
+    async fetchStreamFailure(id: string): Promise<SettledFailure | null> {
+      return takeFetchStreamFailure(String(id ?? ""));
     }
 
     /**

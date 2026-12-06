@@ -314,6 +314,14 @@ class FetchTitleDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.code, "unsupported")
         self.assertEqual(called, [])
 
+    async def test_fetch_stream_failure_answers_none(self) -> None:
+        from bookclerk_plugin_sdk import fetch_stream
+
+        fetch_stream.clear_fetch_streams()
+        (stream_id,) = fetch_stream.register_fetch_reply([lambda: b"whole"])
+        store = StorefrontEntrypoint.__new__(StorefrontEntrypoint)
+        self.assertIsNone(await store.bookclerkInvoke(None, "fetchStreamFailure", stream_id))
+
     async def test_release_fetch_streams_drops_bodies_the_host_let_go_of(self) -> None:
         from bookclerk_plugin_sdk import fetch_stream
 

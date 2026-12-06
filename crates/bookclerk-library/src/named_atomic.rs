@@ -182,12 +182,13 @@ impl<R: NamedAtomicRunner> AtomicTxnBackend for NamedAtomicBackend<R> {
     async fn take_oidc_rp_state(
         &self,
         state_hash: &str,
+        call: &crate::ConsumeCallId,
     ) -> Result<Option<(String, String, String, String, Option<i64>)>> {
-        let result = self
-            .call(DbAtomicParams::TakeOidcRpState {
-                state_hash: state_hash.to_string(),
-            })
-            .await?;
+        let params = DbAtomicParams::TakeOidcRpState {
+            state_hash: state_hash.to_string(),
+        };
+        let operation_id = crate::db_consume_operation_id(&params, call);
+        let result = self.call_with_id(operation_id, params).await?;
         if result.status == atomic_status::EMPTY {
             return Ok(None);
         }
@@ -208,13 +209,14 @@ impl<R: NamedAtomicRunner> AtomicTxnBackend for NamedAtomicBackend<R> {
         &self,
         challenge_id: &str,
         kind: &str,
+        call: &crate::ConsumeCallId,
     ) -> Result<Option<(Option<i64>, String)>> {
-        let result = self
-            .call(DbAtomicParams::TakeWebauthnChallenge {
-                challenge_id: challenge_id.to_string(),
-                kind: kind.to_string(),
-            })
-            .await?;
+        let params = DbAtomicParams::TakeWebauthnChallenge {
+            challenge_id: challenge_id.to_string(),
+            kind: kind.to_string(),
+        };
+        let operation_id = crate::db_consume_operation_id(&params, call);
+        let result = self.call_with_id(operation_id, params).await?;
         if result.status == atomic_status::EMPTY {
             return Ok(None);
         }

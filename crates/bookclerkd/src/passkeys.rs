@@ -559,7 +559,11 @@ async fn register_finish(
     let webauthn = origin_webauthn(&state, &headers).await?;
     let library = state.library_snapshot().await;
     let Some((Some(uid), state_json)) = library
-        .take_webauthn_challenge(&body.challenge_id, "register")
+        .take_webauthn_challenge(
+            &body.challenge_id,
+            "register",
+            &bookclerk_library::ConsumeCallId::new(),
+        )
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     else {
@@ -774,7 +778,11 @@ async fn login_finish(
     let webauthn = origin_webauthn(&state, &headers).await?;
     let library = state.library_snapshot().await;
     let Some((Some(uid), state_json)) = library
-        .take_webauthn_challenge(&body.challenge_id, "login")
+        .take_webauthn_challenge(
+            &body.challenge_id,
+            "login",
+            &bookclerk_library::ConsumeCallId::new(),
+        )
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     else {
@@ -899,7 +907,11 @@ async fn elevate_finish(
     let webauthn = origin_webauthn(&state, &headers).await?;
     let library = state.library_snapshot().await;
     let Some((Some(uid), state_json)) = library
-        .take_webauthn_challenge(&body.challenge_id, "elevate")
+        .take_webauthn_challenge(
+            &body.challenge_id,
+            "elevate",
+            &bookclerk_library::ConsumeCallId::new(),
+        )
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     else {
@@ -1006,7 +1018,7 @@ pub(crate) async fn finish_step_up(
     let webauthn = origin_webauthn(state, headers).await?;
     let library = state.library_snapshot().await;
     let Some((Some(uid), state_json)) = library
-        .take_webauthn_challenge(challenge_id, kind)
+        .take_webauthn_challenge(challenge_id, kind, &bookclerk_library::ConsumeCallId::new())
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     else {
