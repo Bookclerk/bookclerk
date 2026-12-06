@@ -1096,6 +1096,15 @@ async fn spawn_siblings(
     })
 }
 
+/// Windows `DETACHED_PROCESS`: start without the host's console.
+///
+/// A process attached to the daemon's console gets its Ctrl+C and dies at
+/// once (0xC000013A), taking the guest with it before the daemon can stop
+/// plugins in order. Detached, plugin processes stop only when the host
+/// stops them. Their stdio are pipes, so nothing needs the console.
+#[cfg(windows)]
+const DETACHED_PROCESS: u32 = 0x0000_0008;
+
 /// `bookclerk-jail -- program args`, or `program args` when unconfined.
 fn command_for_start(start: &Start, program: &std::path::Path, args: &[String]) -> Command {
     match start {
@@ -1107,6 +1116,8 @@ fn command_for_start(start: &Start, program: &std::path::Path, args: &[String]) 
             // jail skips its `Drop` and leaves `workerd` holding the session dir.
             #[cfg(unix)]
             cmd.process_group(0);
+            #[cfg(windows)]
+            cmd.creation_flags(DETACHED_PROCESS);
             cmd
         }
         Start::Unconfined { reason } => {
@@ -1119,6 +1130,8 @@ fn command_for_start(start: &Start, program: &std::path::Path, args: &[String]) 
             cmd.args(args);
             #[cfg(unix)]
             cmd.process_group(0);
+            #[cfg(windows)]
+            cmd.creation_flags(DETACHED_PROCESS);
             cmd
         }
     }
@@ -1135,6 +1148,17 @@ fn command_for_start(start: &Start, program: &std::path::Path, args: &[String]) 
 pub(crate) fn kill_process_group(pid: u32) {
     unsafe {
         libc::kill(-(pid as i32), libc::SIGKILL);
+    }
+}
+
+/// SIGTERM `pid`'s process group: ask every process in it to stop.
+///
+/// Same preconditions as [`kill_process_group`]; callers confirm the pid
+/// still names the leader ([`ProcessIdentity::terminate_if_same`]).
+#[cfg(unix)]
+pub(crate) fn terminate_process_group(pid: u32) {
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGTERM);
     }
 }
 
@@ -1190,6 +1214,13 @@ impl ProcessIdentity {
         kill_process_group(self.pid);
     }
 
+    /// SIGTERM the process group only while `pid` still has this start time.
+    pub(crate) fn terminate_if_same(&self) {
+        if self.still_same() {
+            terminate_process_group(self.pid);
+        }
+    }
+
     /// Same pid with a start time that cannot match a live process.
     #[cfg(test)]
     fn with_bogus_start(mut self) -> Self {
@@ -1216,6 +1247,19 @@ pub(crate) struct SiblingIdentities {
 }
 
 impl SiblingIdentities {
+    /// Ask each recorded group whose start time still matches to stop (SIGTERM).
+    ///
+    /// Unix only: Windows has no SIGTERM, so the vat closes the transport instead.
+    #[cfg(unix)]
+    pub(crate) fn terminate_matching(&self) {
+        if let Some(identity) = &self.gateway {
+            identity.terminate_if_same();
+        }
+        if let Some(identity) = &self.guest {
+            identity.terminate_if_same();
+        }
+    }
+
     /// Signal each recorded group whose start time still matches.
     pub(crate) fn kill_matching(&self) {
         #[cfg(unix)]

@@ -2676,11 +2676,51 @@ where
 
 /// Transaction body for [`execute_typed_on_session`]: run, encode, then COMMIT.
 ///
+/// Runs as one batch scope ([`crate::with_batch_scope`]), so an engine that
+/// shares one connection keys this batch's transaction by the batch, not by
+/// the Tokio task that happens to poll it.
+///
 /// # Errors
 ///
 /// Returns [`DbErr`] when a statement fails, encoding fails, or COMMIT fails.
 #[allow(clippy::too_many_arguments)]
 async fn execute_typed_body<F>(
+    engine: PhysicalEngine,
+    db: &DatabaseConnection,
+    req: &ExecuteRequest,
+    timing_source: &str,
+    caps: ExecCaps,
+    session: AtomicSession,
+    then: Option<F>,
+    guest_hash: Option<String>,
+    stamped: &[ResolvedStatement],
+    require_stamped: bool,
+) -> Result<ExecuteReply, DbErr>
+where
+    F: FnOnce(ExecuteReply) -> Result<Vec<TypedDbStatement>, DbErr>,
+{
+    crate::with_batch_scope(Box::pin(execute_typed_body_in_scope(
+        engine,
+        db,
+        req,
+        timing_source,
+        caps,
+        session,
+        then,
+        guest_hash,
+        stamped,
+        require_stamped,
+    )))
+    .await
+}
+
+/// [`execute_typed_body`] inside its batch scope.
+///
+/// # Errors
+///
+/// See [`execute_typed_body`].
+#[allow(clippy::too_many_arguments)]
+async fn execute_typed_body_in_scope<F>(
     engine: PhysicalEngine,
     db: &DatabaseConnection,
     req: &ExecuteRequest,

@@ -2886,8 +2886,11 @@ async fn claim_heartbeat_and_expired_lease_reclaim() {
         .is_none());
 }
 
+/// The library runs in WAL, so a read is served from the last committed
+/// snapshot while another connection holds the write lock: it neither fails
+/// with `SQLITE_BUSY` nor waits for the peer to commit.
 #[tokio::test]
-async fn list_jobs_waits_out_a_peer_sqlite_lock() {
+async fn list_jobs_reads_through_a_peer_sqlite_lock() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("library.db");
     let db = bookclerk_plugin_database_sqlite::open(&path)
@@ -2909,25 +2912,19 @@ async fn list_jobs_waits_out_a_peer_sqlite_lock() {
         .expect("busy timeout");
     holder.execute_batch("BEGIN EXCLUSIVE").expect("lock");
 
-    let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
-    let listed = bookclerk_config::task::spawn(async move {
-        let result = store.list_jobs(10).await;
-        let _ = done_tx.send(());
-        result
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-    assert!(
-        done_rx.try_recv().is_err(),
-        "list_jobs returned while the peer still held the database file"
-    );
-    holder.execute_batch("COMMIT").expect("unlock");
-
-    let jobs = listed.await.expect("join").expect("list after unlock");
+    let listed = bookclerk_config::task::spawn(async move { store.list_jobs(10).await });
+    let jobs = tokio::time::timeout(std::time::Duration::from_secs(5), listed)
+        .await
+        .expect("list_jobs waited for the peer's write lock")
+        .expect("join")
+        .expect("list while the peer holds the write lock");
     assert_eq!(jobs.len(), 1);
+    holder.execute_batch("COMMIT").expect("unlock");
 }
 
+/// See [`list_jobs_reads_through_a_peer_sqlite_lock`].
 #[tokio::test]
-async fn has_held_titles_waits_out_a_peer_sqlite_lock() {
+async fn has_held_titles_reads_through_a_peer_sqlite_lock() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("library.db");
     let db = bookclerk_plugin_database_sqlite::open(&path)
@@ -2952,21 +2949,14 @@ async fn has_held_titles_waits_out_a_peer_sqlite_lock() {
         .expect("busy timeout");
     holder.execute_batch("BEGIN EXCLUSIVE").expect("lock");
 
-    let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
-    let counted = bookclerk_config::task::spawn(async move {
-        let result = store.has_held_titles().await;
-        let _ = done_tx.send(());
-        result
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-    assert!(
-        done_rx.try_recv().is_err(),
-        "has_held_titles returned while the peer still held the database file"
-    );
-    holder.execute_batch("COMMIT").expect("unlock");
-
-    let held = counted.await.expect("join").expect("read after unlock");
+    let counted = bookclerk_config::task::spawn(async move { store.has_held_titles().await });
+    let held = tokio::time::timeout(std::time::Duration::from_secs(5), counted)
+        .await
+        .expect("has_held_titles waited for the peer's write lock")
+        .expect("join")
+        .expect("read while the peer holds the write lock");
     assert!(held);
+    holder.execute_batch("COMMIT").expect("unlock");
 }
 
 #[tokio::test]

@@ -889,6 +889,13 @@ impl PluginSession {
                 plugin.manifest.id
             )));
         }
+        // Counted until the vat registers (inside `connect_spawned`), so a
+        // host stop that begins meanwhile waits for this guest too.
+        let Some(_launch) = crate::vat_stop::begin_launch() else {
+            return Err(PluginError::unavailable(
+                "the host is stopping; no new plugin guest starts",
+            ));
+        };
         let plan = SpawnPlan::resolve(plugin, services.spawn_transport)?;
         let spawned = crate::spawn_stdio::spawn_stdio_guest(
             plugin,
@@ -1073,6 +1080,18 @@ impl PluginSession {
         let guard = SpawnGuard {
             spawned: Some(spawned),
         };
+        let stop_tx = tx.clone();
+        let registration = crate::vat_stop::register(
+            if manifest.primary_family() == bookclerk_plugin_manifest::PluginFamily::Database {
+                crate::vat_stop::StopWave::Database
+            } else {
+                crate::vat_stop::StopWave::Plugins
+            },
+            Arc::clone(&cancel),
+            Arc::new(move || {
+                let _ = stop_tx.send(Work::Shutdown);
+            }),
+        );
         // The vat outlives the call that started it, so its lifecycle lines
         // (cancel, exit, errors) sit in a trace of their own.
         let vat_span = bookclerk_config::root_span!("plugin.vat", plugin = %id);
@@ -1080,6 +1099,8 @@ impl PluginSession {
             thread::Builder::new().name(vat_thread_name(&id)),
             move || {
                 let _entered = vat_span.enter();
+                // Dropped when the vat (and its process teardown) is done.
+                let _registration = registration;
                 vat_thread(
                     guard,
                     manifest,
@@ -2647,7 +2668,7 @@ pub(crate) fn host_err_to_abi(err: PluginError) -> bookclerk_plugin_abi::PluginE
 }
 
 async fn backup_on_session(
-    session: &mut dyn bookclerk_plugin_sdk::AdapterDatabaseSession,
+    session: &dyn bookclerk_plugin_sdk::AdapterDatabaseSession,
     kind: BackupKind,
 ) -> Result<BackupOutcome> {
     match kind {
@@ -2842,6 +2863,118 @@ impl bookclerk_plugin_abi::AdapterBackupOps for RpcBackupOps {
             .await
             .map_err(host_err_to_abi)
     }
+}
+
+/// Runs one autocommit database call on the vat's `LocalSet`, beside the
+/// work loop, and answers `reply` when it ends.
+///
+/// The guest answers calls on its session concurrently (a SQLite adapter
+/// sends reads to its read connections while the writer is busy), so the vat
+/// must not hold the next statement until this one finishes. Statements of
+/// one caller still run in order: each caller awaits its reply before it
+/// sends the next. Transactions stay on the loop, where `begin`, their
+/// statements and `commit` are ordered. A guest that exits fails the call
+/// through the dropped connection, and a vat that ends drops the task with
+/// its `reply`, which the caller sees as an unavailable plugin.
+///
+/// # Arguments
+///
+/// * `calls` - The vat's count of running calls, which a stopping vat
+///   drains before it asks the guest to stop ([`drain_db_calls`]).
+/// * `session_cancel` - The session's fence; raised, the call answers fenced.
+/// * `cancel` - The caller's cancel flag.
+/// * `reply` - Where the result goes.
+/// * `call` - The adapter call.
+fn spawn_db_call<F>(
+    calls: &DbCallsInFlight,
+    session_cancel: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+    reply: oneshot::Sender<Result<bookclerk_plugin_sdk::ExecuteReply>>,
+    call: F,
+) where
+    F: std::future::Future<Output = Result<bookclerk_plugin_sdk::ExecuteReply>> + 'static,
+{
+    let running = calls.start();
+    bookclerk_config::task::spawn_local(async move {
+        let _running = running;
+        let out = tokio::select! {
+            biased;
+            () = wait_flag(session_cancel) => Err(crate::authority::fenced_error()),
+            () = wait_flag(cancel) => {
+                Err(PluginError::from_abi(Some("cancelled"), "rpc cancelled"))
+            }
+            out = call => out,
+        };
+        let _ = reply.send(out);
+    });
+}
+
+/// How many autocommit database calls a vat has running beside its loop.
+///
+/// Each [`spawn_db_call`] holds a [`DbCallRunning`] until it answers, so a
+/// vat told to stop can let accepted calls finish before it closes the
+/// transport or signals the guest. Single-threaded: the vat and its calls
+/// share one `LocalSet`.
+#[derive(Clone, Default)]
+struct DbCallsInFlight(std::rc::Rc<std::cell::Cell<usize>>);
+
+impl DbCallsInFlight {
+    /// Counts one more running call until the returned guard drops.
+    fn start(&self) -> DbCallRunning {
+        self.0.set(self.0.get() + 1);
+        DbCallRunning(self.clone())
+    }
+
+    /// Calls still running.
+    fn running(&self) -> usize {
+        self.0.get()
+    }
+}
+
+/// One running call of a [`DbCallsInFlight`]; dropping it ends the call.
+struct DbCallRunning(DbCallsInFlight);
+
+impl Drop for DbCallRunning {
+    fn drop(&mut self) {
+        let cell = &(self.0).0;
+        cell.set(cell.get().saturating_sub(1));
+    }
+}
+
+/// How long a stopping vat waits for its running database calls to answer
+/// before it asks the guest to stop anyway.
+///
+/// The database's share of the stop covers this and [`SIBLING_STOP_GRACE`]
+/// after it (see `vat_stop`), so the guest still has time to roll back and
+/// checkpoint.
+pub(crate) const DB_CALL_DRAIN: Duration = Duration::from_secs(3);
+
+/// Waits until every running database call has answered, `budget` passes,
+/// or the session's fence rises.
+///
+/// # Arguments
+///
+/// * `calls` - The vat's running calls.
+/// * `budget` - The longest wait.
+/// * `session_cancel` - The session's fence; raised, the calls are answered
+///   fenced and the wait ends.
+///
+/// # Returns
+///
+/// The calls still running when the wait ended.
+async fn drain_db_calls(
+    calls: &DbCallsInFlight,
+    budget: Duration,
+    session_cancel: &AtomicBool,
+) -> usize {
+    let deadline = tokio::time::Instant::now() + budget;
+    while calls.running() > 0
+        && !session_cancel.load(Ordering::SeqCst)
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    calls.running()
 }
 
 async fn wait_flag(flag: Arc<AtomicBool>) {
@@ -3408,6 +3541,7 @@ async fn reap_siblings(
     guest: &mut Option<tokio::process::Child>,
     identities: &crate::spawn_stdio::SiblingIdentities,
 ) {
+    ask_siblings_to_stop(gateway, guest.as_ref(), identities).await;
     identities.kill_matching();
     let _ = gateway.start_kill();
     if let Some(child) = guest.as_mut() {
@@ -3416,6 +3550,73 @@ async fn reap_siblings(
     let _ = tokio::time::timeout(Duration::from_secs(5), gateway.wait()).await;
     if let Some(child) = guest.as_mut() {
         let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+    }
+}
+
+/// How long a stopping guest gets after its stop request (SIGTERM, or the
+/// transport closing on Windows) before it is killed.
+///
+/// Enough for the SQLite guest to roll back and checkpoint its WAL on a
+/// loaded machine; a guest that is already gone ends the wait at once.
+pub(crate) const SIBLING_STOP_GRACE: Duration = Duration::from_secs(6);
+
+/// Asks both siblings to stop and waits (up to [`SIBLING_STOP_GRACE`]) for
+/// them to exit, without reaping them.
+///
+/// On Unix each recorded process group gets SIGTERM, so a guest can finish
+/// cleanly (the SQLite guest checkpoints its WAL, issue #1655). The leaders
+/// stay unreaped zombies so the SIGKILL that follows in [`reap_siblings`]
+/// still matches their start times and sweeps anything left in the groups.
+/// Windows has no SIGTERM; the vat closes the transport instead before it
+/// gets here (see `wait_for_siblings_to_exit`).
+#[cfg_attr(not(unix), allow(clippy::unused_async))]
+async fn ask_siblings_to_stop(
+    gateway: &tokio::process::Child,
+    guest: Option<&tokio::process::Child>,
+    identities: &crate::spawn_stdio::SiblingIdentities,
+) {
+    #[cfg(unix)]
+    {
+        fn running(child: &tokio::process::Child) -> bool {
+            child
+                .id()
+                .is_some_and(|pid| !crate::spawn_stdio::exited_without_reaping(pid))
+        }
+        if !running(gateway) && !guest.is_some_and(running) {
+            return;
+        }
+        identities.terminate_matching();
+        let deadline = tokio::time::Instant::now() + SIBLING_STOP_GRACE;
+        while (running(gateway) || guest.is_some_and(running))
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (gateway, guest, identities);
+    }
+}
+
+/// Waits up to `grace` for the gateway and the native guest both to exit.
+///
+/// Reaps them, so it is only for Windows, where nothing matches a process
+/// by its unreaped leader afterwards.
+#[cfg(windows)]
+async fn wait_for_siblings_to_exit(
+    gateway: &mut tokio::process::Child,
+    guest: &mut Option<tokio::process::Child>,
+    grace: Duration,
+) {
+    fn gone(child: &mut tokio::process::Child) -> bool {
+        !matches!(child.try_wait(), Ok(None))
+    }
+    let deadline = tokio::time::Instant::now() + grace;
+    while !(gone(gateway) && guest.as_mut().is_none_or(gone))
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -3718,7 +3919,8 @@ fn vat_thread(
                 let stderr_tail = spawned.stderr_tail;
                 let (client, rpc) =
                     connect_plugin(spawned.stdout, spawned.stdin, MAX_STREAM_WINDOW_BYTES);
-                bookclerk_config::task::spawn_local(rpc);
+                #[cfg_attr(not(windows), allow(unused_variables))]
+                let rpc_task = bookclerk_config::task::spawn_local(rpc);
                 // A sibling that exits before describe completes must fail the
                 // spawn. Cap'n Proto does not always surface that EOF (seen on
                 // macOS), so the wait is raced with process exit.
@@ -3739,6 +3941,15 @@ fn vat_thread(
                     biased;
                     () = wait_flag(Arc::clone(&session_cancel)) => {
                         Err(crate::authority::fenced_error())
+                    }
+                    // Callers send work only once `ready` answers, so what
+                    // arrives now is a stop (the shutdown wave or a revoked
+                    // grant) or the last sender going away. A database vat's
+                    // stop raises no fence, so without this arm it would wait
+                    // out the describe.
+                    work = rx.recv() => {
+                        drop(work);
+                        Err(PluginError::unavailable("plugin stopped during startup"))
                     }
                     result = client.describe() => result.map_err(map_abi),
                     () = sibling_exit(&mut child, &mut guest) => {
@@ -3791,11 +4002,19 @@ fn vat_thread(
                 }
                 let mut db_bindings: std::collections::HashMap<String, BindingOpen> =
                     std::collections::HashMap::new();
-                let mut db_session: Option<Box<dyn bookclerk_plugin_sdk::AdapterDatabaseSession>> =
-                    None;
-                let mut db_host_session: Option<
-                    bookclerk_plugin_abi::HostAdapterDatabaseSessionClient,
+                // Shared so autocommit statements run beside the loop (see
+                // `spawn_db_call`) instead of one at a time.
+                let mut db_session: Option<
+                    std::rc::Rc<dyn bookclerk_plugin_sdk::AdapterDatabaseSession>,
                 > = None;
+                let mut db_host_session: Option<
+                    std::rc::Rc<bookclerk_plugin_abi::HostAdapterDatabaseSessionClient>,
+                > = None;
+                let db_calls = DbCallsInFlight::default();
+                // Set when the vat was asked to stop (rather than finding its
+                // guest gone or its session fenced): accepted database calls
+                // then get to answer before the guest is asked to stop.
+                let mut stop_requested = false;
                 let mut db_txn: Option<Box<dyn bookclerk_plugin_abi::AdapterTransaction>> = None;
                 let mut db_binding_txns: std::collections::HashMap<
                     String,
@@ -3827,10 +4046,14 @@ fn vat_thread(
                         work = rx.recv() => work,
                     };
                     let Some(work) = work else {
+                        stop_requested = true;
                         break;
                     };
                     match work {
-                        Work::Shutdown => break,
+                        Work::Shutdown => {
+                            stop_requested = true;
+                            break;
+                        }
                         Work::Describe { reply } => {
                             let described = tokio::select! {
                                 biased;
@@ -4545,8 +4768,8 @@ fn vat_thread(
                             let out = with_session(&session_cancel, &mut child, &mut guest, async {
                                 let db = open_database_adapter(&client, &account_id, values).await?;
                                 let handle = db.open_session_handle().await.map_err(map_abi)?;
-                                db_session = Some(handle.session);
-                                db_host_session = Some(handle.host);
+                                db_session = Some(std::rc::Rc::from(handle.session));
+                                db_host_session = Some(std::rc::Rc::new(handle.host));
                                 db_txn = None;
                                 Ok(())
                             })
@@ -4567,7 +4790,7 @@ fn vat_thread(
                         }
                         Work::DbCapabilities { reply } => {
                             let out = with_session(&session_cancel, &mut child, &mut guest, async {
-                                match db_session.as_mut() {
+                                match db_session.as_deref() {
                                     Some(s) => s.capabilities().await.map_err(map_abi),
                                     None => Err(PluginError::message("database session not open")),
                                 }
@@ -4577,7 +4800,7 @@ fn vat_thread(
                         }
                         Work::DbBootstrap { reply } => {
                             let out = with_session(&session_cancel, &mut child, &mut guest, async {
-                                match db_session.as_mut() {
+                                match db_session.as_deref() {
                                     Some(s) => s.bootstrap().await.map_err(map_abi),
                                     None => Err(PluginError::message("database session not open")),
                                 }
@@ -4621,27 +4844,15 @@ fn vat_thread(
                             cancel,
                             reply,
                         } => {
-                            let out = tokio::select! {
-                                biased;
-                                () = wait_flag(Arc::clone(&session_cancel)) => {
-                                    Err(crate::authority::fenced_error())
-                                }
-                                () = sibling_exit(&mut child, &mut guest) => {
-                                    Err(PluginError::unavailable("plugin process exited"))
-                                }
-                                () = wait_flag(Arc::clone(&cancel)) => {
-                                    Err(PluginError::from_abi(Some("cancelled"), "rpc cancelled"))
-                                }
-                                out = async {
-                                    match db_session.as_mut() {
-                                        Some(s) => s.execute(request).await.map_err(map_abi),
-                                        None => Err(PluginError::message(
-                                            "database session not open",
-                                        )),
+                            let session = db_session.clone();
+                            spawn_db_call(&db_calls, Arc::clone(&session_cancel), cancel, reply, async move {
+                                match session {
+                                    Some(s) => s.execute(request).await.map_err(map_abi),
+                                    None => {
+                                        Err(PluginError::message("database session not open"))
                                     }
-                                } => out,
-                            };
-                            let _ = reply.send(out);
+                                }
+                            });
                         }
                         Work::DbExecuteStreamedRequest {
                             request,
@@ -4649,56 +4860,33 @@ fn vat_thread(
                             cancel,
                             reply,
                         } => {
-                            let out = tokio::select! {
-                                biased;
-                                () = wait_flag(Arc::clone(&session_cancel)) => {
-                                    Err(crate::authority::fenced_error())
-                                }
-                                () = sibling_exit(&mut child, &mut guest) => {
-                                    Err(PluginError::unavailable("plugin process exited"))
-                                }
-                                () = wait_flag(Arc::clone(&cancel)) => {
-                                    Err(PluginError::from_abi(Some("cancelled"), "rpc cancelled"))
-                                }
-                                out = async {
-                                    match db_session.as_mut() {
-                                        Some(s) => collect_streamed(
-                                            s.execute_streamed(request).await,
-                                            limits,
-                                        )
-                                        .await,
-                                        None => Err(PluginError::message(
-                                            "database session not open",
-                                        )),
+                            let session = db_session.clone();
+                            spawn_db_call(&db_calls, Arc::clone(&session_cancel), cancel, reply, async move {
+                                match session {
+                                    Some(s) => {
+                                        collect_streamed(s.execute_streamed(request).await, limits)
+                                            .await
                                     }
-                                } => out,
-                            };
-                            let _ = reply.send(out);
+                                    None => {
+                                        Err(PluginError::message("database session not open"))
+                                    }
+                                }
+                            });
                         }
                         Work::DbExecuteEnvelopeRequest {
                             envelope,
                             cancel,
                             reply,
                         } => {
-                            let out = tokio::select! {
-                                biased;
-                                () = wait_flag(Arc::clone(&session_cancel)) => {
-                                    Err(crate::authority::fenced_error())
+                            let host = db_host_session.clone();
+                            spawn_db_call(&db_calls, Arc::clone(&session_cancel), cancel, reply, async move {
+                                match host {
+                                    Some(h) => h.execute(envelope).await.map_err(map_abi),
+                                    None => {
+                                        Err(PluginError::message("database session not open"))
+                                    }
                                 }
-                                () = sibling_exit(&mut child, &mut guest) => {
-                                    Err(PluginError::unavailable("plugin process exited"))
-                                }
-                                () = wait_flag(Arc::clone(&cancel)) => {
-                                    Err(PluginError::from_abi(Some("cancelled"), "rpc cancelled"))
-                                }
-                                out = async {
-                                    let host = db_host_session.as_ref().ok_or_else(|| {
-                                        PluginError::message("database session not open")
-                                    })?;
-                                    host.execute(envelope).await.map_err(map_abi)
-                                } => out,
-                            };
-                            let _ = reply.send(out);
+                            });
                         }
                         Work::DbTxnExecuteRequest {
                             request,
@@ -4869,8 +5057,8 @@ fn vat_thread(
                                     None => {
                                         if let (Some(txn), false) = (db_txn.as_mut(), handle_call) {
                                             backup_on_txn(txn.as_mut(), kind).await
-                                        } else if let Some(session) = db_session.as_mut() {
-                                            backup_on_session(session.as_mut(), kind).await
+                                        } else if let Some(session) = db_session.as_deref() {
+                                            backup_on_session(session, kind).await
                                         } else {
                                             Err(PluginError::message("database session not open"))
                                         }
@@ -4881,7 +5069,7 @@ fn vat_thread(
                                         {
                                             backup_on_txn(txn.as_mut(), kind).await
                                         } else if let Some(open) = db_bindings.get_mut(name) {
-                                            backup_on_session(open.session.as_mut(), kind).await
+                                            backup_on_session(open.session.as_ref(), kind).await
                                         } else {
                                             Err(PluginError::message(format!(
                                                 "database binding `{name}` session not open",
@@ -4947,8 +5135,26 @@ fn vat_thread(
                         }
                     }
                 }
+                if stop_requested {
+                    let left = drain_db_calls(&db_calls, DB_CALL_DRAIN, &session_cancel).await;
+                    if left > 0 {
+                        tracing::warn!(
+                            calls = left,
+                            "database calls still running when the plugin vat stopped"
+                        );
+                    }
+                }
+                // Windows has no SIGTERM: closing the transport is the stop
+                // request there. The guest's `serve` returns, the SQLite
+                // guest checkpoints, and both siblings exit before the
+                // session Job ends whatever is left (issue #1655).
                 #[cfg(windows)]
-                drop(_session_job);
+                {
+                    rpc_task.abort();
+                    let _ = rpc_task.await;
+                    wait_for_siblings_to_exit(&mut child, &mut guest, SIBLING_STOP_GRACE).await;
+                    drop(_session_job);
+                }
                 reap_siblings(&mut child, &mut guest, &identities).await;
                 drop(child);
                 drop(guest);
@@ -5773,6 +5979,52 @@ fn meta_to_probe(meta: ObjectMetadata) -> bookclerk_storage::Result<ObjectProbe>
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stopping_vat_lets_running_database_calls_answer() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let calls = super::DbCallsInFlight::default();
+                let fence = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let (reply, answer) = tokio::sync::oneshot::channel();
+                super::spawn_db_call(
+                    &calls,
+                    std::sync::Arc::clone(&fence),
+                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    reply,
+                    async {
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        Ok(bookclerk_plugin_sdk::ExecuteReply {
+                            operation_id: "op".into(),
+                            statements: Vec::new(),
+                            timing: bookclerk_plugin_abi::DbTiming::default(),
+                        })
+                    },
+                );
+                assert_eq!(calls.running(), 1);
+                let left =
+                    super::drain_db_calls(&calls, std::time::Duration::from_secs(5), &fence).await;
+                assert_eq!(left, 0);
+                assert!(answer.await.is_ok_and(|out| out.is_ok()));
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_drain_gives_up_after_its_budget_or_at_the_fence() {
+        let calls = super::DbCallsInFlight::default();
+        let _stuck = calls.start();
+        let fence = std::sync::atomic::AtomicBool::new(false);
+        let started = std::time::Instant::now();
+        let left =
+            super::drain_db_calls(&calls, std::time::Duration::from_millis(50), &fence).await;
+        assert_eq!(left, 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        fence.store(true, std::sync::atomic::Ordering::SeqCst);
+        let left = super::drain_db_calls(&calls, std::time::Duration::from_secs(60), &fence).await;
+        assert_eq!(left, 1);
+    }
+
     use super::*;
 
     #[test]
