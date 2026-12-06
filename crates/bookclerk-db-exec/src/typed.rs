@@ -590,8 +590,10 @@ async fn snapshot_key_row(
 /// keeps. Any change by any connection to those rows (a table created,
 /// dropped or renamed, a column added, dropped, renamed or retyped, a
 /// catalog or ledger row edited with or without DDL) changes a digest.
-/// Changes outside them, such as an index, view or constraint, leave the
-/// key alone, as they leave the snapshot alone.
+/// Other changes that rewrite one of those rows (a first index sets
+/// `relhasindex` on the table's `pg_class` row; `SET NOT NULL` rewrites a
+/// `pg_attribute` row) change the key too, which costs one reload and
+/// never a stale snapshot.
 ///
 /// Each row's `xmin` (the transaction that wrote that row version) is
 /// digested too, so a key never comes back once its rows change: a change
