@@ -1304,7 +1304,7 @@ async fn the_socket_signs_in_and_sends_progress() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = world.app.clone();
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn(async move {
         axum::serve(
             listener,
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),

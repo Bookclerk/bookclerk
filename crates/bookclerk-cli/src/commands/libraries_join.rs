@@ -203,7 +203,7 @@ fn open_browser(url: &str) {
     };
     if let Ok(mut child) = spawned {
         // Reap it in the background; its exit status does not matter.
-        std::thread::spawn(move || {
+        bookclerk_config::task::thread(move || {
             let _ = child.wait();
         });
     }
@@ -637,7 +637,7 @@ mod tests {
         let state = "s".repeat(43);
         let waiting = {
             let state = state.clone();
-            tokio::spawn(async move {
+            bookclerk_config::task::spawn(async move {
                 wait_for_callback(&listener, &state, Instant::now() + Duration::from_secs(20)).await
             })
         };
@@ -660,7 +660,7 @@ mod tests {
     async fn a_denied_sign_in_comes_back_as_an_error_and_the_wait_ends() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let waiting = tokio::spawn(async move {
+        let waiting = bookclerk_config::task::spawn(async move {
             wait_for_callback(&listener, "abc", Instant::now() + Duration::from_secs(20)).await
         });
         get(port, "/join/callback?error=access_denied&state=abc").await;

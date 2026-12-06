@@ -16,6 +16,7 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{FromRequestParts as _, Request, State};
@@ -93,7 +94,12 @@ pub(crate) async fn get_socket(State(state): State<Arc<AppState>>, request: Requ
     upgrade
         .max_message_size(MAX_CLIENT_FRAME_BYTES)
         .max_frame_size(MAX_CLIENT_FRAME_BYTES)
-        .on_upgrade(move |socket| run(state, socket))
+        .on_upgrade(move |socket| {
+            run(state, socket).instrument(bookclerk_config::root_span!(
+                "ws.connection",
+                route = "player"
+            ))
+        })
 }
 
 /// Opens the live socket for a client that drops the trailing slash; the

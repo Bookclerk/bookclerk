@@ -2201,7 +2201,10 @@ impl RequestOutcome {
 /// The root span of one web request: its method, path and route, and the
 /// caller's trace when [`trusted_traceparent`] allows continuing it.
 fn request_span(request: &Request, signed_in: &SignedInRoutes) -> tracing::Span {
+    // A root whatever is current: the connection's task may have been
+    // started inside a service's span.
     let span = tracing::span!(
+        parent: None,
         Level::INFO,
         "http.request",
         method = %request.method(),
@@ -3913,7 +3916,9 @@ async fn discover_plugins_for_settings(
 ) -> Vec<bookclerk_plugin_host::DiscoveredPlugin> {
     const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
     let cfg = config.clone();
-    let task = tokio::task::spawn_blocking(move || bookclerk_plugin_host::discover_plugins(&cfg));
+    let task = bookclerk_config::task::spawn_blocking(move || {
+        bookclerk_plugin_host::discover_plugins(&cfg)
+    });
 
     match timeout(DISCOVERY_TIMEOUT, task).await {
         Ok(Ok(Ok(plugins))) => plugins,
@@ -4775,11 +4780,11 @@ async fn get_diagnostics_reports(
         .as_ref()
         .map(|p| p.files_dir.clone());
     let reports = match files_dir {
-        Some(dir) => {
-            tokio::task::spawn_blocking(move || bookclerk_config::load_report_history(&dir))
-                .await
-                .unwrap_or_default()
-        }
+        Some(dir) => bookclerk_config::task::spawn_blocking(move || {
+            bookclerk_config::load_report_history(&dir)
+        })
+        .await
+        .unwrap_or_default(),
         None => Vec::new(),
     };
     Json(DiagnosticsReportsResponse {
@@ -7416,11 +7421,90 @@ async fn discover_title_meta(
         .await
         .map_err(internal_err)?;
     if let Some(meta) = meta.as_mut() {
+        settle_title_meta_cover(&state, &body, meta).await;
         state
             .covers
             .decorate(meta.cover_url.as_deref(), &mut meta.cover_path);
     }
     Ok(Json(meta))
+}
+
+/// Applies the cover rule to one title-meta answer: a cover the library
+/// already stores for the query's store products comes first; otherwise a
+/// cover the lookup found is kept on the stored listings of the products
+/// the answer describes, so the library's rows and later lookups use it.
+///
+/// A found cover is kept only on a product whose id is the answer's own
+/// ASIN or ISBN, so a query cannot pin one title's cover on another's
+/// listing. Failures are logged and leave the answer as it was.
+///
+/// # Arguments
+///
+/// * `state` - The daemon state, for the library.
+/// * `query` - The query answered.
+/// * `meta` - The answer, whose `cover_url` may be replaced.
+pub(crate) async fn settle_title_meta_cover(
+    state: &AppState,
+    query: &bookclerk_discover::TitleMetaQuery,
+    meta: &mut bookclerk_discover::TitleMeta,
+) {
+    // Listings are stored under their storefront's plugin key, which a
+    // plugin installed from a path does not share with its id.
+    let products: Vec<(String, String)> = {
+        let sources = state.sources.read().await;
+        query
+            .store_editions
+            .iter()
+            .filter_map(|e| {
+                let source = e.source.trim();
+                let product = e.product_id.trim();
+                if source.is_empty() || product.is_empty() {
+                    return None;
+                }
+                let key = sources
+                    .get(source)
+                    .map_or_else(|| source.to_string(), |s| s.plugin_key().to_string());
+                Some((key, product.to_string()))
+            })
+            .collect()
+    };
+    if products.is_empty() {
+        return;
+    }
+    let library = state.library_snapshot().await;
+    match library.stored_cover_of_products(&products).await {
+        Ok(Some(stored)) => {
+            meta.cover_url = Some(stored);
+            meta.cover_path = None;
+            return;
+        }
+        Ok(None) => {}
+        Err(err) => {
+            tracing::debug!(error = %err, "title-meta stored cover read failed");
+            return;
+        }
+    }
+    let Some(found) = meta
+        .cover_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| c.starts_with("https://"))
+    else {
+        return;
+    };
+    let own: Vec<String> = [meta.asin.as_deref(), meta.isbn.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(|id| id.trim().to_ascii_uppercase())
+        .filter(|id| !id.is_empty())
+        .collect();
+    let described: Vec<(String, String)> = products
+        .into_iter()
+        .filter(|(_, product)| own.contains(&product.to_ascii_uppercase()))
+        .collect();
+    if let Err(err) = library.keep_found_cover(&described, found).await {
+        tracing::debug!(error = %err, "title-meta found cover was not kept");
+    }
 }
 
 /// Fetches Audnexus reviews for an ASIN; rejects an empty ASIN with 400.
@@ -7518,10 +7602,13 @@ async fn discover_title_meta_batch(
             }
         }
     }
-    for meta in results.iter_mut().flatten() {
-        state
-            .covers
-            .decorate(meta.cover_url.as_deref(), &mut meta.cover_path);
+    for (query, meta) in body.queries.iter().zip(results.iter_mut()) {
+        if let Some(meta) = meta.as_mut() {
+            settle_title_meta_cover(&state, query, meta).await;
+            state
+                .covers
+                .decorate(meta.cover_url.as_deref(), &mut meta.cover_path);
+        }
     }
     Ok(Json(TitleMetaBatchResponse {
         results,

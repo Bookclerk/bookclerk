@@ -242,6 +242,23 @@ fn work_genres(
             });
         }
     }
+    (genre_concepts_of(&texts), store_genres)
+}
+
+/// The genre vocabulary concepts a record's genre texts resolve to, most
+/// specific only: what the library's work details show as a work's genres,
+/// so a store record that is not (yet) a library work shows the same.
+///
+/// # Arguments
+///
+/// * `texts` - Genre texts as stores and metadata sources give them (label
+///   paths split on `,`, `;`, `|` or new lines, pieces joined with `>`).
+///
+/// # Returns
+///
+/// The concepts, most specific only, in the vocabulary's order.
+#[must_use]
+pub fn genre_concepts_of(texts: &[&str]) -> Vec<WorkGenre> {
     let labels: Vec<bookclerk_plugin_abi::GenreLabel> = texts
         .iter()
         .flat_map(|t| bookclerk_plugin_abi::genre_labels::genre_labels_from_text(t))
@@ -259,7 +276,7 @@ fn work_genres(
                 .collect()
         })
         .collect();
-    let genres = bookclerk_genres::Vocabulary::bundled()
+    bookclerk_genres::Vocabulary::bundled()
         .record_concepts(&paths)
         .into_iter()
         .map(|c| WorkGenre {
@@ -267,8 +284,7 @@ fn work_genres(
             label: c.label.clone(),
             facet: c.facet.as_str(),
         })
-        .collect();
-    (genres, store_genres)
+        .collect()
 }
 
 /// Reads a stored holding; `None` when its holder kind or entitlement is

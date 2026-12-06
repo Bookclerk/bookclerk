@@ -76,17 +76,26 @@ operator, a household user, or a portal identity) has a **subject key**
    (Science Fiction, Fantasy, Mystery & Thriller, Romance, History &
    Biography, Self-help) through its catalog search, as far as its call
    budget reaches, so a new library still gets shelves.
-   Every taste is also browsed by **its own genres**: the genre labels its
-   seeds carry are counted (labels that differ only in case are one, a
-   label counts once per seed, and labels every store files most of its
-   catalog under, such as Fiction, are left out), and each store is asked
-   for the popular titles of the three most common through the same catalog
-   search. Without this a store's titles come only from what it relates to
-   single books. A store is asked one of these genres after every second
+   Every taste is also browsed by **its own genres**: each seed's genre
+   labels are resolved to the library's genre vocabulary the way a work's
+   genres are (genre facet only), and each genre and its parents count
+   once per seed, the strongest seeds weighing most. A genre counts only
+   when at least a tenth of the seeds that have genres (and two of them)
+   carry it, so a label a store files a handful of books under, such as
+   Audible's "Paranormal & Urban" on a cyberpunk novel, does not steer the
+   shelves. A more specific genre is browsed instead of its parent while
+   it carries at least half the parent's weight, a broad root genre
+   (Fantasy, Romance) only when none of its children counts, and never two
+   related genres. Each store is asked for the popular titles of the three
+   strongest through the same catalog search. Without this a store's titles
+   come only from what it relates to single books. A store is asked one of these genres after every second
    seed, so with the default budget of 32 calls and four stores each store
    answers for its deals, five seeds and two genres. The titles join the
    ranking like any other candidate and fill the same
-   "Popular in {Genre}" shelves as the starter genres.
+   "Popular in {Genre}" shelves as the starter genres. A title that looks
+   like a compilation of books sold on their own (a box set, an omnibus,
+   "Books 1-3", a complete series or trilogy) is left out of the shelves,
+   since it repeats books they already show; search still lists it.
    Every title a store returns goes into the **shared listing pool**
    (see [Shared listing pool](#shared-listing-pool)), and the person's
    `discover_candidates` rows are references to those listings plus what
@@ -866,13 +875,18 @@ nothing left to chance, so the same taste gives the same axes:
    groups from two to six.
 2. Each split is settled: every work moves to the group whose centre it
    is most like, until none moves.
-3. The split whose groups hold together best is kept. A split holds
-   together when its works sit closer to the works of their own group
-   than to those of the nearest other group (the mean silhouette).
+3. The split whose groups hold together best is kept, of two that hold
+   as well the one with fewer groups. A larger taste then keeps a split
+   with more groups instead, up to one group per 15 works (two to six),
+   the most groups that still hold at least 80% as well as the best. A
+   split holds together when its works sit closer to the works of their
+   own group than to those of the nearest other group (the mean
+   silhouette).
 
-The number of axes so follows from the books, not from how many there
-are. A small taste with one clear leaning has two axes, the leaning and
-the rest, and not three made up to fill a chart.
+The number of axes so follows from the books and grows with them. A
+small taste with one clear leaning has two axes, the leaning and the
+rest, and not three made up to fill a chart, while a library of a
+hundred books shows up to six leanings when its works split that way.
 
 Works are grouped by meaning alone. A model's vectors all point roughly
 the same way, which hides what tells one theme from another, so the
@@ -891,6 +905,7 @@ the taste's one centroid.
 | --- | --- |
 | Groups tried | 2 to 6; fewer when there are not 2 works for each (4 works: 2 groups) |
 | Of two splits that hold together as well | The one with fewer groups |
+| A larger taste | Up to one group per 15 works (2 to 6), the most groups holding at least 80% as well as the best |
 | Works that do not split (best score under 0.05), or fewer than 4 works | One group |
 | Works a group needs | 2; a smaller group is dissolved into the others |
 | Fewer than 2 seed works with a vector | No axes; a model's ranking gives no similarity points |
@@ -1885,7 +1900,17 @@ title is **not** in the household library.
   provider title-meta). Title detail loads Audible reviews via paginated
   `POST /api/discover/title-reviews` (`sort_by=MostHelpful|MostRecent`,
   infinite scroll seeds helpful then continues recent); title-meta carries
-  ratings/counts only. When the provider record is missing or sparse,
+  ratings/counts only. Every answer names its language as a code (`en`,
+  not `english`) and resolves its genre text to the library's genre
+  vocabulary in `genre_concepts`, as a library work's details list them,
+  so a store record shows the same genres in every dialog. **Covers follow
+  one rule:** when the query's store editions name listings the library
+  stores, a cover the library already has for them (the edition's own, its
+  listings', then its work's) is the answer's cover; otherwise a cover the
+  lookup found is kept on those listings (and their editions) that have
+  none, so the Library's rows and later lookups use it without asking
+  again. A found cover is kept only on a listing whose product id is the
+  answer's own ASIN or ISBN. When the provider record is missing or sparse,
   title-meta gap-fills from storefront `catalog_detail` (narrator, runtime,
   description, publisher, genres, abridged): the request carries the title's
   `store_editions` (at most 16), and the host asks each listing store that
@@ -2044,6 +2069,12 @@ already holds and marks them instead (`in_library` on each hit, filled by
   shared listing pool holds for the hit, or else the work the library's
   resolver would place the hit in, as it places a scanned listing. That is
   another recording of the book, or the same recording from another store.
+
+A held hit also carries `library_work_id`, the library work it is a copy
+of. Its dialog loads that work and shows the library's own record of the
+book (normalized genres, language, the stored cover, the patron's state),
+with the Library's Play and Acquire when the viewer may use them, so a
+book looks and acts the same from Search as from the Library.
 
 Stores give ISBNs where they can: Audible's catalog `isbn` attribute and
 Libro.fm's product ids are ISBNs, and Chirp, which lists none, names a

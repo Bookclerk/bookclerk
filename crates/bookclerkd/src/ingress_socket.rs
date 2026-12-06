@@ -95,13 +95,13 @@ pub(super) async fn open(
     http.extensions_mut().clear();
 
     let (client_io, server_io) = tokio::io::duplex(DUPLEX_BYTES);
-    tokio::spawn(serve_router(router, server_io, client));
+    bookclerk_config::task::spawn(serve_router(router, server_io, client));
     let response = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(TokioIo::new(client_io))
                 .await
                 .map_err(unreachable_library)?;
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             if let Err(err) = connection.with_upgrades().await {
                 tracing::debug!(error = %err, "tunnel upgrade connection ended");
             }
@@ -141,7 +141,7 @@ pub(super) async fn open(
         WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Client, Some(config)).await;
     let (outbound_tx, outbound_rx) = mpsc::channel(FRAME_CHANNEL);
     let (inbound_tx, inbound_rx) = mpsc::channel(FRAME_CHANNEL);
-    tokio::spawn(pump(socket, outbound_rx, inbound_tx));
+    bookclerk_config::task::spawn(pump(socket, outbound_rx, inbound_tx));
     Ok(OriginUpgrade::Accepted(LocalSocket {
         runtime: shared.runtime.clone(),
         url: format!("https://{authority}{path}"),

@@ -237,7 +237,7 @@ pub async fn add_package_version(
     let target = request.target.clone();
     let offline = request.offline;
     let inspected: Vec<(ArtifactTarget, Inspected, Option<PathBuf>)> =
-        tokio::task::spawn_blocking(move || -> Result<_> {
+        bookclerk_config::task::spawn_blocking(move || -> Result<_> {
             let mut out = Vec::new();
             if let Some(archive) = archive {
                 let artifact =
@@ -532,7 +532,7 @@ async fn materialize_from(
         None => None,
     };
     let files = files_dir.to_path_buf();
-    tokio::task::spawn_blocking(move || {
+    bookclerk_config::task::spawn_blocking(move || {
         materialize_blocking(&files, &artifact, blob.as_deref(), &cache, origin)
     })
     .await

@@ -93,7 +93,7 @@ pub fn notify_clerk_links_changed() {
 
 /// Starts the clerk-link supervisor.
 pub fn spawn_clerk_links(state: Arc<AppState>) {
-    tokio::spawn(supervise_clerk_links(state));
+    bookclerk_config::task::spawn_service("clerk_link", supervise_clerk_links(state));
 }
 
 /// One running reader.
@@ -154,7 +154,7 @@ async fn supervise_clerk_links(state: Arc<AppState>) {
                             library: library.clone(),
                             library_id: id.clone(),
                         };
-                        let task = tokio::spawn(reader.run(shutdown));
+                        let task = bookclerk_config::task::spawn(reader.run(shutdown));
                         running.insert(id, Running { stop, task });
                     }
                 }

@@ -233,7 +233,7 @@ fn maintenance_ticks() -> tokio::time::Interval {
 
 /// Starts this daemon's maintenance loop.
 pub fn spawn_maintenance(state: Arc<AppState>) {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("maintenance", async move {
         let mut tick = maintenance_ticks();
         let mut maintenance = None;
         loop {

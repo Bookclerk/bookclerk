@@ -6,6 +6,7 @@
 //! over-fetch), then return a page envelope + opaque cursor. Personalized
 //! ranking stays on Discover shelves.
 
+use bookclerk_config::task::JoinSetExt as _;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -166,6 +167,12 @@ pub struct CatalogSearchHit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "this_edition")]
     pub in_library: Option<crate::library_copy::LibraryCopy>,
+    /// The library work this hit is a copy of, when the library holds that
+    /// work (whichever edition), so the hit's dialog can open the library's
+    /// own record. Filled by the daemon after the search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "0e9a4b2c-6d1f-4a8e-b3c5-7f2d1e0a9b84")]
+    pub library_work_id: Option<String>,
 }
 
 /// Paged catalog-search response.
@@ -524,7 +531,7 @@ pub async fn catalog_search_page(
                     language: Some(preferred.clone()),
                 };
                 let id = id.clone();
-                set.spawn(async move {
+                set.spawn_traced(async move {
                     let outcome = timeout(
                         PER_SOURCE_SEARCH_TIMEOUT,
                         source.search_catalog(&search_opts),
@@ -856,7 +863,7 @@ async fn enrich_page_from(
                     .iter()
                     .filter_map(|(p, key)| providers.get(*p).map(|src| (src.clone(), key.clone())))
                     .collect();
-                set.spawn(async move {
+                set.spawn_traced(async move {
                     for (provider, key) in &keys {
                         if let Some(hit) = enrich_lookup(provider, key).await {
                             return (i, Some((provider.id().to_string(), hit)));
@@ -944,6 +951,7 @@ fn candidate_to_hit(work_key: String, c: StorefrontCandidate, region: &str) -> C
         purchase_hints,
         available_through: Vec::new(),
         in_library: None,
+        library_work_id: None,
     }
 }
 

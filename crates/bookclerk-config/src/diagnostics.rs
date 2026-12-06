@@ -558,10 +558,13 @@ impl DiagnosticsHandle {
     /// Spawns a background upload after `upload_in_flight` is already claimed; releases the flag if spawn fails.
     fn spawn_claimed(&self, trigger: &'static str) {
         let handle = self.clone();
-        if std::thread::Builder::new()
-            .name("bookclerk-diag-upload".into())
-            .spawn(move || handle.run_upload(trigger))
-            .is_err()
+        // Detached: it may start from inside the log pipeline, and the
+        // upload writes to stderr rather than the log.
+        if crate::task::spawn_thread_detached(
+            std::thread::Builder::new().name("bookclerk-diag-upload".into()),
+            move || handle.run_upload(trigger),
+        )
+        .is_err()
         {
             self.inner.upload_in_flight.store(false, Ordering::SeqCst);
         }
@@ -1066,7 +1069,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let body = Arc::new(Mutex::new(String::new()));
         let body_thread = Arc::clone(&body);
-        let server = std::thread::spawn(move || {
+        let server = crate::task::thread(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut raw = Vec::new();
             let mut buf = [0u8; 1024];
@@ -1147,7 +1150,7 @@ mod tests {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
+        let server = crate::task::thread(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut raw = Vec::new();
             let mut buf = [0u8; 4096];
@@ -1308,7 +1311,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let body = Arc::new(Mutex::new(String::new()));
         let body_thread = Arc::clone(&body);
-        let server = std::thread::spawn(move || {
+        let server = crate::task::thread(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut raw = Vec::new();
             let mut buf = [0u8; 4096];

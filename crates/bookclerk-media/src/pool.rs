@@ -636,7 +636,7 @@ pub(crate) fn forward_worker_stderr(job: &'static str, stderr: tokio::process::C
             return;
         }
     };
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn(async move {
         let mut lines = BufReader::new(stderr).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             let line = bookclerk_config::strip_ansi_escapes(&line);
@@ -699,7 +699,7 @@ impl Default for MediaPool {
 /// Runs a job on a blocking thread in this process (isolation off only).
 async fn run_in_process(job: MediaJob) -> Result<MediaJobOutput> {
     let label = job.label();
-    tokio::task::spawn_blocking(move || job.run())
+    bookclerk_config::task::spawn_blocking(move || job.run())
         .await
         .map_err(|err| MediaError::Worker {
             job: label,

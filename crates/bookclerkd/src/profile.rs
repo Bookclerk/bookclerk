@@ -620,7 +620,7 @@ pub async fn put_avatar(
     let dir_c = dir.clone();
     let dest_c = dest.clone();
     let bytes = body.to_vec();
-    tokio::task::spawn_blocking(move || write_avatar_atomic(&dir_c, &dest_c, &bytes))
+    bookclerk_config::task::spawn_blocking(move || write_avatar_atomic(&dir_c, &dest_c, &bytes))
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;

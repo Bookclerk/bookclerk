@@ -489,7 +489,7 @@ pub async fn post_plugin_install(
             let coordinate =
                 PackageCoordinate::parse(raw).map_err(|err| error(StatusCode::BAD_REQUEST, err))?;
             let lookup = coordinate.clone();
-            let package = tokio::task::spawn_blocking(move || {
+            let package = bookclerk_config::task::spawn_blocking(move || {
                 bookclerk_plugin_catalog::fetch_manifest_for_coordinate(&lookup, &[])
             })
             .await

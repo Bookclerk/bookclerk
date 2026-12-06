@@ -181,7 +181,7 @@ async fn a_cross_device_archive_retains_the_source_and_preserves_a_later_archive
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn a_blocked_source_open_keeps_the_tokio_worker_available() {
-    use std::{fs::OpenOptions, process::Command, sync::mpsc, thread, time::Duration};
+    use std::{fs::OpenOptions, process::Command, sync::mpsc, time::Duration};
 
     let dir = tempfile::tempdir().unwrap();
     let fifo = dir.path().join("source");
@@ -192,7 +192,7 @@ async fn a_blocked_source_open_keeps_the_tokio_worker_available() {
         .success());
     let backend = LocalFsBackend::new(dir.path().into()).unwrap();
     let (release, wait) = mpsc::channel();
-    let watchdog = thread::spawn(move || {
+    let watchdog = bookclerk_config::task::thread(move || {
         let progressed = wait.recv_timeout(Duration::from_secs(5)).is_ok();
         // The writer stays open in the join handle until the move finishes,
         // even if the blocking worker has not reached the FIFO yet.

@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tracing::Instrument as _;
 
 use std::collections::BTreeMap;
 
@@ -129,10 +130,13 @@ async fn maintain_catalog(state: Arc<AppState>, mut grants: tokio::sync::watch::
 
 /// Dispatch undispatched outbox rows and run configured delivery workers.
 pub fn start_event_runtime(state: Arc<AppState>) {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("event_worker.start", async move {
         let grants = bookclerk_plugin_host::subscribe_grant_changes();
         upsert_event_subscriber_catalog(&state).await;
-        tokio::spawn(maintain_catalog(state.clone(), grants));
+        bookclerk_config::task::spawn_service(
+            "event_worker.catalog",
+            maintain_catalog(state.clone(), grants),
+        );
         let workers = state.config.read().await.events.concurrency.max(1);
         info!(event_workers = workers, "starting durable event dispatcher");
         let deliveries = Arc::new(tokio::sync::Notify::new());
@@ -145,7 +149,7 @@ pub fn start_event_runtime(state: Arc<AppState>) {
 
 /// Tick the outbox dispatcher on notify and a 5s idle interval.
 fn spawn_dispatcher(state: Arc<AppState>, deliveries: Arc<tokio::sync::Notify>) {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("event_worker.dispatcher", async move {
         let mut idle = tokio::time::interval(Duration::from_secs(5));
         idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_catalog_fp = String::new();
@@ -161,6 +165,7 @@ fn spawn_dispatcher(state: Arc<AppState>, deliveries: Arc<tokio::sync::Notify>) 
                 last_reconcile_empty,
                 ticks_since_reconcile,
             )
+            .instrument(bookclerk_config::task::pass_span("event_worker.dispatch"))
             .await
             {
                 Ok((fp, empty, reconciled, more, ready)) => {
@@ -213,7 +218,7 @@ fn host_consumer_ids(files_dir: &std::path::Path, node_id: &str) -> Vec<String> 
 
 /// Claim and run deliveries, reclaiming expired leases between idle waits.
 fn spawn_delivery_worker(state: Arc<AppState>, deliveries: Arc<tokio::sync::Notify>) {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("event_worker.delivery", async move {
         let owner = format!("event-{}", Uuid::new_v4());
         let mut idle = tokio::time::interval(Duration::from_secs(5));
         idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -234,7 +239,16 @@ fn spawn_delivery_worker(state: Arc<AppState>, deliveries: Arc<tokio::sync::Noti
             );
             match claim_delivery(&library, &owner, &groups, max_in_flight, &node_id).await {
                 Ok(Some(delivery)) => {
-                    run_delivery(&state, &library, delivery, &node_id).await;
+                    let span = bookclerk_config::root_span!(
+                        "event.deliver",
+                        delivery_id = %delivery.id,
+                        event_id = %delivery.event_id,
+                        plugin_id = %delivery.plugin_id,
+                        attempt = delivery.attempt_count,
+                    );
+                    run_delivery(&state, &library, delivery, &node_id)
+                        .instrument(span)
+                        .await;
                 }
                 Ok(None) => {
                     tokio::select! {
@@ -309,7 +323,7 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
         .collect();
     let mut granted_by_key =
         std::collections::HashMap::<String, Vec<EventCatalogSubscription>>::new();
-    let discovered = tokio::task::spawn_blocking({
+    let discovered = bookclerk_config::task::spawn_blocking({
         let cfg = cfg.clone();
         move || bookclerk_plugin_host::discover_plugins(&cfg)
     })
@@ -1392,7 +1406,7 @@ fn spawn_delivery_heartbeat(
     cancel: Arc<AtomicBool>,
     operator_cancel: Arc<AtomicBool>,
 ) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn(async move {
         let lease = Duration::from_secs(LEASE_SECS);
         let mut confirmed_until = Instant::now() + lease;
         let mut tick = tokio::time::interval(Duration::from_secs(LEASE_SECS.max(10) / 3));
@@ -2057,7 +2071,7 @@ mod tests {
         let files = tempfile::tempdir().unwrap();
         let (state, _) = crate::node_api::tests::test_state(&files).await;
         let (changed, grants) = tokio::sync::watch::channel(0);
-        let task = tokio::spawn(maintain_catalog(state.clone(), grants));
+        let task = bookclerk_config::task::spawn(maintain_catalog(state.clone(), grants));
         changed.send_replace(1);
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {

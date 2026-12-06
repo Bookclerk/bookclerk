@@ -287,7 +287,7 @@ async fn target(state: &AppState, id: &str) -> Result<Target, Response> {
     drop(cfg);
     let (dir, id) = (files_dir.clone(), report_id.clone());
     let record: Option<ReportRecord> =
-        tokio::task::spawn_blocking(move || bookclerk_config::find_report(&dir, &id))
+        bookclerk_config::task::spawn_blocking(move || bookclerk_config::find_report(&dir, &id))
             .await
             .unwrap_or_default();
     let Some(record) = record else {
@@ -336,7 +336,7 @@ pub(crate) async fn get_diagnostics_report(
         Ok(t) => t,
         Err(answer) => return answer,
     };
-    let fetched = tokio::task::spawn_blocking(move || {
+    let fetched = bookclerk_config::task::spawn_blocking(move || {
         bookclerk_config::fetch_report(&t.config, &t.report_id, &t.code)
     })
     .await
@@ -372,7 +372,7 @@ pub(crate) async fn delete_diagnostics_report(
         Err(answer) => return answer,
     };
     let report_id = t.report_id.clone();
-    let deleted = tokio::task::spawn_blocking(move || {
+    let deleted = bookclerk_config::task::spawn_blocking(move || {
         let at = bookclerk_config::delete_report(&t.config, &t.report_id, &t.code)?;
         // The collector's copy is gone either way; the history note is a
         // convenience for the Settings list.
@@ -406,7 +406,7 @@ mod tests {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let url = format!("http://{}", listener.local_addr().expect("addr"));
-        std::thread::spawn(move || {
+        bookclerk_config::task::thread(move || {
             let (mut stream, _) = listener.accept().expect("accept");
             let mut raw = Vec::new();
             let mut buf = [0u8; 4096];

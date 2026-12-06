@@ -336,7 +336,7 @@ impl ModelDelivery {
             },
         );
         drop(tracked);
-        tokio::spawn(work(Arc::clone(&self.shared), id, receiver));
+        bookclerk_config::task::spawn(work(Arc::clone(&self.shared), id, receiver));
     }
 
     /// Stops following a plugin instance that no longer runs on this node.
@@ -433,7 +433,7 @@ async fn attempt(shared: &Arc<Shared>, want: &ModelWant) -> Attempt {
     let installed = {
         let offer = offer.clone();
         let model_dir = models_dir.join(&model_id);
-        tokio::task::spawn_blocking(move || model_installed(&offer, &model_dir)).await
+        bookclerk_config::task::spawn_blocking(move || model_installed(&offer, &model_dir)).await
     };
     match installed {
         Ok(true) => return Attempt::Installed,
@@ -457,7 +457,7 @@ async fn attempt(shared: &Arc<Shared>, want: &ModelWant) -> Attempt {
         let shared = Arc::clone(shared);
         let instance = want.plugin_instance_id.clone();
         let model_id = model_id.clone();
-        tokio::task::spawn_blocking(move || {
+        bookclerk_config::task::spawn_blocking(move || {
             let progress = |received_bytes: u64, total_bytes: u64| {
                 shared.set_state(
                     &instance,
@@ -485,9 +485,10 @@ async fn attempt(shared: &Arc<Shared>, want: &ModelWant) -> Attempt {
 async fn remove_others(models_dir: &Path, keep: &str) {
     let models_dir = models_dir.to_path_buf();
     let keep = keep.to_owned();
-    let removed =
-        tokio::task::spawn_blocking(move || remove_other_models(&models_dir, &[keep.as_str()]))
-            .await;
+    let removed = bookclerk_config::task::spawn_blocking(move || {
+        remove_other_models(&models_dir, &[keep.as_str()])
+    })
+    .await;
     match removed {
         Ok(Ok(())) => {}
         Ok(Err(err)) => tracing::warn!(error = %err, "unused model files could not be removed"),

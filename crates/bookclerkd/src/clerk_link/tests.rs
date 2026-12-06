@@ -35,7 +35,7 @@ async fn serve(app: axum::Router) -> SocketAddr {
     let app = app.layer(axum::Extension(crate::node_api::transport::LocalAddr(
         local,
     )));
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn(async move {
         axum::serve(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -291,7 +291,7 @@ async fn a_card_signs_in_reads_the_books_and_signs_out_when_the_library_ends_it(
     assert_eq!(cards["cards"][0]["clerk_name"], "Laptop");
 
     let (stop, shutdown) = watch::channel(false);
-    let reader = tokio::spawn(
+    let reader = bookclerk_config::task::spawn(
         ClerkReader {
             library: clerk_store.clone(),
             library_id: library_id.clone(),
@@ -507,10 +507,10 @@ where
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let script = Arc::new(script);
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let script = Arc::clone(&script);
-            tokio::spawn(async move {
+            bookclerk_config::task::spawn(async move {
                 let answer = |_: &Request, mut response: Response| match upgrade {
                     Upgrade::Accept => {
                         response.headers_mut().insert(
@@ -1186,7 +1186,7 @@ async fn the_supervisor_starts_and_stops_readers_and_shutdown_ends_a_session() {
         library: store.clone(),
         library_id: library.clone(),
     };
-    let session = tokio::spawn(async move { reader.session(&mut shutdown).await });
+    let session = bookclerk_config::task::spawn(async move { reader.session(&mut shutdown).await });
     eventually("a read", 20, || async {
         titles(&store).await == vec!["Title B0SUPER001"]
     })
@@ -1397,7 +1397,7 @@ async fn a_grant_is_answered_in_order_and_a_copy_of_another_edition_ends_the_ses
     let (_stop, mut shutdown) = watch::channel(false);
     let session = {
         let store = store.clone();
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             ClerkReader {
                 library: store,
                 library_id: "fake-grants".into(),
@@ -1519,7 +1519,7 @@ async fn a_grant_answered_after_a_new_sign_in_is_not_used() {
     let (_stop, mut shutdown) = watch::channel(false);
     let session = {
         let store = store.clone();
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             ClerkReader {
                 library: store,
                 library_id: "fake-late-grant".into(),
@@ -1535,7 +1535,9 @@ async fn a_grant_answered_after_a_new_sign_in_is_not_used() {
 
     let acquire = {
         let copies = CardCopies::new(store.clone());
-        tokio::spawn(async move { copies.copy_of(listing("B0LATE0001")).await.is_some() })
+        bookclerk_config::task::spawn(async move {
+            copies.copy_of(listing("B0LATE0001")).await.is_some()
+        })
     };
     asked.notified().await;
     // Signed in again while the grant is on its way.
@@ -1649,7 +1651,7 @@ async fn a_card_takes_the_librarys_copy_of_its_persons_book() {
     let clerk = clerk_routes(&clerk_state, UserCaller::Operator);
     let library_id = sign_in(&clerk, &library_state, &origin, member).await;
     let (stop, shutdown) = watch::channel(false);
-    let reader = tokio::spawn(
+    let reader = bookclerk_config::task::spawn(
         ClerkReader {
             library: clerk_store.clone(),
             library_id: library_id.clone(),

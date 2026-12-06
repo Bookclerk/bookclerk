@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acquirableEditions, type Edition, type WorkDetail } from "@/lib/api";
+import { acquirableEditions, workAcquireStatus, type Edition, type WorkDetail } from "@/lib/api";
 import { storeEditionsOf, titleDetailFromWork } from "@/lib/titleDetail";
 
 /**
@@ -201,5 +201,34 @@ describe("acquirableEditions", () => {
       edition("unheld", { listings: [] }),
     ];
     expect(acquirableEditions(work(editions))).toEqual(["todo", "failed"]);
+  });
+});
+
+describe("workAcquireStatus", () => {
+  it("shows the furthest state of a held edition", () => {
+    expect(workAcquireStatus(work([edition("a")]))).toBe("not_acquired");
+    expect(
+      workAcquireStatus(
+        work([
+          edition("a", { acquire_status: "error" }),
+          edition("b", { acquire_status: "queued" }),
+        ]),
+      ),
+    ).toBe("queued");
+    expect(
+      workAcquireStatus(
+        work([
+          edition("a", { acquire_status: "downloading" }),
+          edition("b", { acquire_status: "acquired" }),
+        ]),
+      ),
+    ).toBe("acquired");
+    expect(workAcquireStatus(work([edition("a", { acquire_status: "error" })]))).toBe("error");
+  });
+
+  it("ignores editions the library does not hold", () => {
+    expect(
+      workAcquireStatus(work([edition("unheld", { acquire_status: "acquired", listings: [] })])),
+    ).toBe("not_acquired");
   });
 });

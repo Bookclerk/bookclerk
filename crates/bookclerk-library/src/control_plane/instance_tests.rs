@@ -162,10 +162,10 @@ async fn ensure_shares_one_id_across_two_sqlite_connections() {
         .await
         .expect("write while holding the lock");
     let key = "platform:bookclerk/cross-connection";
-    let left_task = tokio::spawn(async move {
+    let left_task = bookclerk_config::task::spawn(async move {
         ensure_plugin_instance(&left_store, &ConfigActor::Bootstrap, key).await
     });
-    let right_task = tokio::spawn(async move {
+    let right_task = bookclerk_config::task::spawn(async move {
         ensure_plugin_instance(&right_store, &ConfigActor::Bootstrap, key).await
     });
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;

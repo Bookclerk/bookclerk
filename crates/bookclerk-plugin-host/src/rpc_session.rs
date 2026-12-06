@@ -1073,9 +1073,13 @@ impl PluginSession {
         let guard = SpawnGuard {
             spawned: Some(spawned),
         };
-        thread::Builder::new()
-            .name(vat_thread_name(&id))
-            .spawn(move || {
+        // The vat outlives the call that started it, so its lifecycle lines
+        // (cancel, exit, errors) sit in a trace of their own.
+        let vat_span = bookclerk_config::root_span!("plugin.vat", plugin = %id);
+        bookclerk_config::task::spawn_thread_detached(
+            thread::Builder::new().name(vat_thread_name(&id)),
+            move || {
+                let _entered = vat_span.enter();
                 vat_thread(
                     guard,
                     manifest,
@@ -1095,8 +1099,9 @@ impl PluginSession {
                     rx,
                     ready_tx,
                 )
-            })
-            .map_err(|err| PluginError::message(format!("plugin vat thread: {err}")))?;
+            },
+        )
+        .map_err(|err| PluginError::message(format!("plugin vat thread: {err}")))?;
         crate::spawn_stdio::note_spawn_stage(&format!(
             "describe wait plugin={id} gateway_pid={} guest_pid={}",
             gateway_pid.unwrap_or(0),
@@ -3713,7 +3718,7 @@ fn vat_thread(
                 let stderr_tail = spawned.stderr_tail;
                 let (client, rpc) =
                     connect_plugin(spawned.stdout, spawned.stdin, MAX_STREAM_WINDOW_BYTES);
-                tokio::task::spawn_local(rpc);
+                bookclerk_config::task::spawn_local(rpc);
                 // A sibling that exits before describe completes must fail the
                 // spawn. Cap'n Proto does not always surface that EOF (seen on
                 // macOS), so the wait is raced with process exit.
@@ -4091,7 +4096,7 @@ fn vat_thread(
                                     .ok_or_else(|| missing_entrypoint("storefront"))
                             })
                             .map_err(host_err_to_abi);
-                            tokio::task::spawn_local(call(opened));
+                            bookclerk_config::task::spawn_local(call(opened));
                         }
                         Work::Metadata { call } => {
                             let open = run_entrypoint_call(
@@ -6128,7 +6133,7 @@ mode = "deny"
     async fn wait_flag_is_timeout_bounded() {
         let flag = Arc::new(AtomicBool::new(false));
         let wait = wait_flag(Arc::clone(&flag));
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             tokio::time::sleep(Duration::from_millis(20)).await;
             flag.store(true, Ordering::SeqCst);
         });
@@ -6199,9 +6204,9 @@ mode = "deny"
         let flag = Arc::new(AtomicBool::new(false));
         let mut gateway = long_running_child();
         let pid = gateway.id().expect("pid");
-        let killer = tokio::spawn(async move {
+        let killer = bookclerk_config::task::spawn(async move {
             tokio::time::sleep(Duration::from_millis(30)).await;
-            tokio::task::spawn_blocking(move || kill_pid_externally(pid))
+            bookclerk_config::task::spawn_blocking(move || kill_pid_externally(pid))
                 .await
                 .expect("external kill");
         });

@@ -222,7 +222,7 @@ pub(super) async fn commit(
     let session = session.clone();
     let upload_id = session.upload_id.clone();
     let staged_in = files_dir.clone();
-    let run = tokio::spawn(async move {
+    let run = bookclerk_config::task::spawn(async move {
         // The take and its commit run under one admission permit, against
         // the library read under it, so a database reload cannot swap the
         // library between them (as a durable worker holds one).
@@ -243,7 +243,7 @@ pub(super) async fn commit(
     });
     // A take that panics settles as failed, so its offer does not answer
     // `taking` until a restart and its staged files go.
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn(async move {
         if run.await.is_err() {
             tracing::warn!(
                 upload_id,

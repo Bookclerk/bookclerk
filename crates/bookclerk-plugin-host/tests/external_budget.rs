@@ -414,7 +414,7 @@ fn sampler(
     file_peak: Arc<AtomicU64>,
     total_peak: Arc<AtomicU64>,
 ) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
+    bookclerk_config::task::thread(move || {
         while !stop.load(Ordering::SeqCst) {
             let sample = memory_sample(&cgroup);
             anon_peak.fetch_max(sample.anon, Ordering::SeqCst);

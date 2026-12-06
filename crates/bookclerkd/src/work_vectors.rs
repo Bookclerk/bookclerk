@@ -271,10 +271,10 @@ impl WorkMatrix {
                     .shared();
                 cache.running.insert(text.clone(), shared.clone());
                 let matrix = Arc::clone(self);
-                tokio::spawn(async move {
+                bookclerk_config::task::spawn(async move {
                     let worker_matrix = Arc::clone(&matrix);
                     let key = text.clone();
-                    let scored = tokio::task::spawn_blocking(move || {
+                    let scored = bookclerk_config::task::spawn_blocking(move || {
                         let _permit = permit;
                         Ranking::new(key, Arc::new(score(&worker_matrix)))
                     })
@@ -466,7 +466,7 @@ impl WorkVectors {
         space: &VectorSpace,
     ) -> bookclerk_library::Result<Arc<WorkMatrix>> {
         let read = Self::read(Arc::clone(&self.held), library.clone(), space.clone());
-        match tokio::spawn(read).await {
+        match bookclerk_config::task::spawn(read).await {
             Ok(matrix) => matrix,
             Err(stopped) if stopped.is_panic() => std::panic::resume_unwind(stopped.into_panic()),
             Err(stopped) => Err(bookclerk_library::LibraryError::Io(std::io::Error::other(
@@ -715,7 +715,7 @@ mod tests {
             let pool = Arc::clone(&slots);
             let (entered, started) = tokio::sync::oneshot::channel();
             let (release, frozen) = std::sync::mpsc::channel();
-            let rank = tokio::spawn(async move {
+            let rank = bookclerk_config::task::spawn(async move {
                 node.get_or_score(key.into(), &pool, move |_| {
                     entered.send(()).unwrap();
                     frozen.recv_timeout(Duration::from_secs(10)).unwrap();

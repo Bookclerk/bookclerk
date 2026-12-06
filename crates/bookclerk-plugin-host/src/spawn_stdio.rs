@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use tracing::Instrument as _;
 
 use bookclerk_config::Config;
 #[cfg(unix)]
@@ -3296,9 +3297,16 @@ fn forward_guest_stderr(
     stderr: ChildStderr,
     tail: Arc<Mutex<VecDeque<String>>>,
 ) {
-    tokio::spawn(async move {
-        drain_guest_stderr(&plugin, tag, stderr, tail.as_ref()).await;
-    });
+    // Detached: the process outlives the step that started it. Until each
+    // line is filed under the guest call that wrote it, the process's lines
+    // share one trace of their own.
+    let span = bookclerk_config::root_span!("plugin.output", plugin = %plugin, stream = tag);
+    bookclerk_config::task::spawn_detached(
+        async move {
+            drain_guest_stderr(&plugin, tag, stderr, tail.as_ref()).await;
+        }
+        .instrument(span),
+    );
 }
 
 /// Read guest stderr in capped chunks until EOF.
@@ -3919,7 +3927,7 @@ mod tests {
         let token = "guest-café-token";
         let tail = Arc::new(Mutex::new(VecDeque::new()));
         let tail_task = Arc::clone(&tail);
-        let drained = tokio::spawn(async move {
+        let drained = bookclerk_config::task::spawn(async move {
             drain_guest_stderr("probe", "guest", client, tail_task.as_ref()).await;
         });
         let chunk = vec![b'B'; 8192];

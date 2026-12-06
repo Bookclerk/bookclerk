@@ -272,14 +272,13 @@ impl Origin for TunnelOrigin {
     ) -> bookclerk_plugin_abi::Result<OriginReply> {
         let client = tunnel_client(request.client)?;
         let shared = Arc::clone(&self.shared);
-        let answer = self
-            .shared
-            .runtime
-            .spawn(async move { serve(&shared, request, client, body).await })
-            .await
-            .map_err(|err| {
-                PluginError::unavailable(format!("the library dropped the request: {err}"))
-            })??;
+        let answer = bookclerk_config::task::spawn_on(&self.shared.runtime, async move {
+            serve(&shared, request, client, body).await
+        })
+        .await
+        .map_err(|err| {
+            PluginError::unavailable(format!("the library dropped the request: {err}"))
+        })??;
         Ok(OriginReply {
             status: answer.status,
             headers: answer.headers,
@@ -296,13 +295,13 @@ impl LibraryOrigin for TunnelOrigin {
     ) -> bookclerk_plugin_abi::Result<OriginUpgrade> {
         let client = tunnel_client(request.client)?;
         let shared = Arc::clone(&self.shared);
-        self.shared
-            .runtime
-            .spawn(async move { tunnel_socket::open(&shared, request, client).await })
-            .await
-            .map_err(|err| {
-                PluginError::unavailable(format!("the library dropped the upgrade: {err}"))
-            })?
+        bookclerk_config::task::spawn_on(&self.shared.runtime, async move {
+            tunnel_socket::open(&shared, request, client).await
+        })
+        .await
+        .map_err(|err| {
+            PluginError::unavailable(format!("the library dropped the upgrade: {err}"))
+        })?
     }
 }
 
@@ -546,7 +545,7 @@ fn answer(runtime: &tokio::runtime::Handle, response: Response<Body>) -> TunnelA
     } else {
         let (tx, mut rx) =
             tokio::sync::mpsc::channel::<std::io::Result<axum::body::Bytes>>(BODY_CHANNEL_CHUNKS);
-        runtime.spawn(async move {
+        bookclerk_config::task::spawn_on(runtime, async move {
             let mut stream = body.into_data_stream();
             while let Some(chunk) = stream.next().await {
                 let chunk = chunk.map_err(std::io::Error::other);
@@ -786,7 +785,7 @@ pub(crate) async fn post_ingress(
             // Start, stop or re-admit the instance now rather than at the
             // next pass; a slow guest start must not hold the request.
             let reconcile = Arc::clone(&state);
-            tokio::spawn(async move {
+            bookclerk_config::task::spawn(async move {
                 if let Err(err) = crate::config_authority::reconcile_deployments(&reconcile).await {
                     tracing::warn!(error = %err, "deployment reconcile after an ingress change failed");
                 }

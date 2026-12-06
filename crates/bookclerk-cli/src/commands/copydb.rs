@@ -54,7 +54,7 @@ pub async fn run(args: CopyDbArgs, config: &Config) -> anyhow::Result<()> {
     let conn = Connection::open_with_flags(&source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let (mut client, connection) =
         tokio_postgres::connect(&args.connection, tokio_postgres::NoTls).await?;
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn(async move {
         if let Err(err) = connection.await {
             tracing::error!(error = %err, "postgres connection error");
         }

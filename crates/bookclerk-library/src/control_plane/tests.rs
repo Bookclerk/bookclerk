@@ -624,7 +624,7 @@ async fn retry_paused_after_empty_receipt_lookup_replays_without_writes() {
     })
     .await;
     let retry_store = file_store(&path).await;
-    let retry = tokio::spawn(async move {
+    let retry = bookclerk_config::task::spawn(async move {
         replace_events(&retry_store, &operator(), expected, &events(4), "op-retry").await
     });
     arrived_rx
@@ -684,7 +684,7 @@ async fn paused_retry_with_a_different_payload_is_an_idempotency_conflict() {
     })
     .await;
     let retry_store = file_store(&path).await;
-    let retry = tokio::spawn(async move {
+    let retry = bookclerk_config::task::spawn(async move {
         replace_events(
             &retry_store,
             &operator(),
@@ -732,7 +732,7 @@ async fn begin_waits_for_a_peer_sqlite_writer() {
     txn.execute_unprepared("CREATE TABLE hold_lock (id INTEGER PRIMARY KEY)")
         .await
         .unwrap();
-    let waiting = tokio::spawn(async move {
+    let waiting = bookclerk_config::task::spawn(async move {
         #[allow(clippy::disallowed_methods)]
         let txn = waiter.begin().await.expect("waiter begin");
         txn.execute_unprepared("CREATE TABLE IF NOT EXISTS waiter_seen (id INTEGER PRIMARY KEY)")
@@ -752,7 +752,7 @@ async fn concurrent_imports_leave_one_document_and_one_notice() {
     let path = dir.path().join("library.db");
     let store_a = file_store(&path).await;
     let store_b = file_store(&path).await;
-    let left = tokio::spawn(async move {
+    let left = bookclerk_config::task::spawn(async move {
         import_events_if_absent(
             &store_a,
             &ConfigActor::Bootstrap,
@@ -761,7 +761,7 @@ async fn concurrent_imports_leave_one_document_and_one_notice() {
         )
         .await
     });
-    let right = tokio::spawn(async move {
+    let right = bookclerk_config::task::spawn(async move {
         import_events_if_absent(
             &store_b,
             &ConfigActor::Bootstrap,
@@ -909,12 +909,12 @@ async fn first_and_concurrent_secret_initialization_keep_one_root() {
     let left = {
         let store = Arc::clone(&store);
         let path = dir_a.path().to_path_buf();
-        tokio::spawn(async move { align_library_root(&store, &path, None).await })
+        bookclerk_config::task::spawn(async move { align_library_root(&store, &path, None).await })
     };
     let right = {
         let store = Arc::clone(&store);
         let path = dir_b.path().to_path_buf();
-        tokio::spawn(async move { align_library_root(&store, &path, None).await })
+        bookclerk_config::task::spawn(async move { align_library_root(&store, &path, None).await })
     };
     let left = left
         .await
@@ -1059,13 +1059,13 @@ async fn postgres_control_plane_two_pools_share_events_and_reject_one_cas() {
     let expected = session.events.revision;
     let left = {
         let store = store_a.clone();
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             replace_events(&store, &operator(), expected, &events(8), "pg-cas-a").await
         })
     };
     let right = {
         let store = store_b.clone();
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             replace_events(&store, &operator(), expected, &events(9), "pg-cas-b").await
         })
     };
@@ -1169,7 +1169,7 @@ async fn postgres_initial_import_is_atomic_across_connections() {
         .unwrap();
     let left = {
         let store = store_a.clone();
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             import_events_if_absent(
                 &store,
                 &ConfigActor::Bootstrap,
@@ -1181,7 +1181,7 @@ async fn postgres_initial_import_is_atomic_across_connections() {
     };
     let right = {
         let store = store_b.clone();
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             import_events_if_absent(
                 &store,
                 &ConfigActor::Bootstrap,
@@ -1674,7 +1674,7 @@ async fn postgres_connection_killed_mid_commit_replays_once_after_reconnect() {
 
     let write = {
         let store = store_a.clone();
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             replace_events(&store, &operator(), base, &events(17), "pg-midcommit").await
         })
     };

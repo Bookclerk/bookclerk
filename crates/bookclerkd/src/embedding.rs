@@ -734,7 +734,7 @@ pub(crate) fn spawn_model_watcher(state: Arc<AppState>) {
     // have been listed before this task subscribed, and nothing would
     // report it again.
     changes.mark_changed();
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("embedding.model_watcher", async move {
         while changes.changed().await.is_ok() {
             let router = Arc::clone(&state.deployment_runtime().ai);
             if ModelEmbedder::current(&router).await.is_none() {
