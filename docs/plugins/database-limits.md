@@ -265,6 +265,13 @@ interactive transaction fails Clippy; the native-connection tools (backend
 migration, backup restore) and the in-process fallbacks a store without an
 atomic backend takes carry a narrow allow with the reason beside it.
 
+> [!NOTE]
+> [BookclerkSQL v2](../adr/bookclerk-sql-v2.md) keeps batches as the
+> default and adds two adapter-held handles for host code: snapshot reads
+> and read-write transactions reached only through a deadline-bound
+> `LibraryStore` wrapper. Raw `begin()` stays disallowed. Until those
+> handles land, write as a batch.
+
 A store with no database plugin (a local tool, or a test outside the kit)
 runs named atomic operations on its own SQLite connection. It holds each
 plan to the shipped SQLite adapter's advertisement, request limits and

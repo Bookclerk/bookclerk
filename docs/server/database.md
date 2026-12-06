@@ -20,7 +20,7 @@ Bookclerk stores library state (accounts, books, portal, discovery) in a
 | --- | --- |
 | SQLite (`sqlite`, the default) | One server. A local file, `$BOOKCLERK_FILES_DIR/library.db` |
 | PostgreSQL (`postgres`) | A shared database, for example for [shared branches](branches.md#shared-branches) |
-| Cloudflare D1 (`d1`) | Remote SQLite through the Cloudflare HTTP API |
+| Cloudflare D1 (`d1`) | Being retired; see [Cloudflare D1](#cloudflare-d1) |
 
 Which backend to open is **bootstrap** configuration: `[database]` and the
 database environment variables. Once the connection is up, library
@@ -252,6 +252,13 @@ The guest is native-behind-workerd.
   rather than dialing ambient TCP (sqlx has no Unix-socket rewrite there).
 
 ## Cloudflare D1
+
+> [!WARNING]
+> D1 is being retired as a library database (see
+> [BookclerkSQL v2](../adr/bookclerk-sql-v2.md)): its request quota is
+> below what an idle library sends, and it can't hold a transaction. A
+> later release removes the `d1` plugin. Move a library on D1 to SQLite
+> or PostgreSQL with a [recovery point](backups.md) before then.
 
 D1 is SQLite-compatible but reached over HTTP, so latency is higher than
 a local `library.db`. Each HTTP request is its own connection.
