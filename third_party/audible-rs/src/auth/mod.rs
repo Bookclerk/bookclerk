@@ -1098,6 +1098,17 @@ impl Authenticator {
         self.identity.customer_id.as_deref()
     }
 
+    /// The account holder's name as Amazon gave it at registration
+    /// (`customer_info.name`), for labelling the account; `None` for
+    /// imports that carry no name.
+    pub fn customer_name(&self) -> Option<&str> {
+        self.identity
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+    }
+
     /// The registered device type (`X-Device-Type-Id` header, voucher
     /// key derivation). Present once an account was registered/imported.
     pub fn device_type(&self) -> Option<&str> {

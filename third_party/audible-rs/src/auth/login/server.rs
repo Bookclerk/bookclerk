@@ -57,6 +57,12 @@ pub struct LoginDefaults {
     pub marketplaces: Option<String>,
     pub default_marketplaces: Option<String>,
     pub plain: bool,
+    /// Served inside another app's web UI (Bookclerk's library) rather than
+    /// opened from the CLI: the config page asks only for the marketplace,
+    /// preselected from the browser's language when `country_code` is
+    /// `None`, and the finish and error pages point back to that app instead
+    /// of a terminal. The other fields keep their values unasked.
+    pub embedded: bool,
 }
 
 /// The login choice + captured code, returned by [`LoginServer::run`].
@@ -290,7 +296,10 @@ impl LoginHandler {
             .await
             .unwrap_or_else(|error| {
                 tracing::debug!(%error, "login proxy error");
-                html_response(StatusCode::BAD_GATEWAY, BAD_GATEWAY_PAGE)
+                html_response(
+                    StatusCode::BAD_GATEWAY,
+                    pages(self.state.defaults.embedded).bad_gateway,
+                )
             });
         let (parts, body) = response.into_parts();
         // `Full` holds one chunk and never fails.
@@ -420,7 +429,10 @@ async fn handle(
     };
     Ok(routed.unwrap_or_else(|error| {
         tracing::debug!(%error, "login proxy error");
-        html_response(StatusCode::BAD_GATEWAY, BAD_GATEWAY_PAGE)
+        html_response(
+            StatusCode::BAD_GATEWAY,
+            pages(state.defaults.embedded).bad_gateway,
+        )
     }))
 }
 
@@ -431,15 +443,23 @@ async fn route(
 ) -> Result<Response<Full<Bytes>>, LoginError> {
     // Only serve under the unguessable session prefix.
     let Some(rest) = parts.uri.path().strip_prefix(&state.proxy_prefix) else {
-        return Ok(html_response(StatusCode::NOT_FOUND, NOT_FOUND_PAGE));
+        return Ok(html_response(
+            StatusCode::NOT_FOUND,
+            pages(state.defaults.embedded).not_found,
+        ));
     };
 
     // The config page and its submit endpoint.
     if parts.method == Method::GET && (rest.is_empty() || rest == "/") {
         let in_progress = state.session.lock().await.is_some();
+        let preferred = parts
+            .headers
+            .get(hyper::header::ACCEPT_LANGUAGE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(marketplace_for_languages);
         return Ok(html_owned(
             StatusCode::OK,
-            landing_html(state, None, in_progress),
+            landing_html(state, None, in_progress, preferred),
         ));
     }
     if parts.method == Method::POST && rest == "/__start" {
@@ -474,8 +494,9 @@ async fn start_session(
     let mut default_marketplaces = state.defaults.default_marketplaces.clone();
     // Checkboxes are absent when unchecked, so the submitted form is the source
     // of truth (the CLI default only pre-checks the box).
-    let mut username = false;
-    let mut plain = false;
+    // An embedded page never shows the checkboxes, so their defaults stand.
+    let mut username = state.defaults.embedded && state.defaults.username;
+    let mut plain = state.defaults.embedded && state.defaults.plain;
     let mut restart = false;
     let trimmed_opt = |value: std::borrow::Cow<'_, str>| {
         let trimmed = value.trim();
@@ -515,6 +536,7 @@ async fn start_session(
                      restarting abandons the sign-in in progress.",
                 ),
                 true,
+                None,
             ),
         ));
     }
@@ -522,7 +544,12 @@ async fn start_session(
     let Some(locale) = locale::find(&marketplace) else {
         return Ok(html_owned(
             StatusCode::OK,
-            landing_html(state, Some("Please choose a marketplace."), in_progress),
+            landing_html(
+                state,
+                Some("Please choose a marketplace."),
+                in_progress,
+                None,
+            ),
         ));
     };
     if username && !username_login_supported(&locale) {
@@ -532,6 +559,7 @@ async fn start_session(
                 state,
                 Some("Audible-username login is only available for DE, US and UK."),
                 in_progress,
+                None,
             ),
         ));
     }
@@ -582,7 +610,10 @@ async fn proxy(
     // replaying (also covers `br`, whose maplanding 302s onward).
     if let Some(code) = code_from_query(parts.uri.query()) {
         let _ = state.code_tx.try_send(code);
-        return Ok(html_response(StatusCode::OK, SUCCESS_PAGE));
+        return Ok(html_response(
+            StatusCode::OK,
+            pages(state.defaults.embedded).success,
+        ));
     }
 
     let rest = parts
@@ -630,7 +661,10 @@ async fn proxy(
             .and_then(|(_, query)| code_from_query(Some(query)))
         {
             let _ = state.code_tx.try_send(code);
-            return Ok(html_response(StatusCode::OK, SUCCESS_PAGE));
+            return Ok(html_response(
+                StatusCode::OK,
+                pages(state.defaults.embedded).success,
+            ));
         }
         let location = rewrite_location(&location, amazon_base, &state.proxy_prefix);
         return Ok(Response::builder()
@@ -743,9 +777,88 @@ fn rewrite_location(location: &str, amazon_base: &str, proxy_prefix: &str) -> St
 }
 
 /// The Amazon-styled config page (marketplace / device / pre-merger).
-fn landing_html(state: &ProxyState, error: Option<&str>, in_progress: bool) -> String {
+/// The marketplace a browser's `Accept-Language` points to, for preselecting
+/// the embedded config page.
+///
+/// Takes the first language tag (by order, ignoring weights) that names a
+/// known marketplace: by its region subtag (`en-GB` is `uk`, `de-AT` is
+/// `de`), else by its language alone (`ja` is `jp`). Any input is accepted;
+/// the answer is always one of [`locale::LOCALES`]' codes or `None`.
+pub(crate) fn marketplace_for_languages(header: &str) -> Option<&'static str> {
+    header.split(',').find_map(|item| {
+        let tag = item.split(';').next()?.trim();
+        let mut parts = tag.split(['-', '_']);
+        let language = parts.next()?.to_ascii_lowercase();
+        let region = parts
+            .find(|part| part.len() == 2 && part.chars().all(|c| c.is_ascii_alphabetic()))
+            .map(str::to_ascii_uppercase);
+        let by_region = region.as_deref().and_then(|region| match region {
+            "US" => Some("us"),
+            "CA" => Some("ca"),
+            "GB" | "UK" | "IE" => Some("uk"),
+            "AU" | "NZ" => Some("au"),
+            "FR" | "BE" => Some("fr"),
+            "DE" | "AT" | "CH" => Some("de"),
+            "JP" => Some("jp"),
+            "IT" => Some("it"),
+            "IN" => Some("in"),
+            "ES" => Some("es"),
+            "BR" => Some("br"),
+            _ => None,
+        });
+        by_region.or(match language.as_str() {
+            "en" => Some("us"),
+            "de" => Some("de"),
+            "fr" => Some("fr"),
+            "ja" => Some("jp"),
+            "it" => Some("it"),
+            "es" => Some("es"),
+            "pt" => Some("br"),
+            "hi" => Some("in"),
+            _ => None,
+        })
+    })
+}
+
+/// The finish and error pages, worded for the CLI or for an embedding app.
+struct Pages {
+    /// Shown once the authorization code is captured.
+    success: &'static str,
+    /// Shown for a path outside the session prefix.
+    not_found: &'static str,
+    /// Shown when Amazon could not be reached.
+    bad_gateway: &'static str,
+}
+
+/// The pages for [`LoginDefaults::embedded`] or the CLI.
+fn pages(embedded: bool) -> Pages {
+    if embedded {
+        Pages {
+            success: EMBEDDED_SUCCESS_PAGE,
+            not_found: EMBEDDED_NOT_FOUND_PAGE,
+            bad_gateway: EMBEDDED_BAD_GATEWAY_PAGE,
+        }
+    } else {
+        Pages {
+            success: SUCCESS_PAGE,
+            not_found: NOT_FOUND_PAGE,
+            bad_gateway: BAD_GATEWAY_PAGE,
+        }
+    }
+}
+
+fn landing_html(
+    state: &ProxyState,
+    error: Option<&str>,
+    in_progress: bool,
+    preferred: Option<&str>,
+) -> String {
     let defaults = &state.defaults;
-    let default_cc = defaults.country_code.as_deref().unwrap_or("de");
+    let default_cc = defaults
+        .country_code
+        .as_deref()
+        .or(preferred.filter(|_| defaults.embedded))
+        .unwrap_or(if defaults.embedded { "us" } else { "de" });
     let mut options = String::new();
     for entry in locale::LOCALES {
         let selected = if entry.country_code.eq_ignore_ascii_case(default_cc) {
@@ -792,6 +905,41 @@ fn landing_html(state: &ProxyState, error: Option<&str>, in_progress: bool) -> S
         ""
     };
     let action = format!("{}/__start", state.proxy_prefix);
+    let (heading_hint, button) = if defaults.embedded {
+        (
+            "<p class=\"hint\">Choose the Audible store you buy from, then sign in with your Amazon account on the next page.</p>",
+            "Continue to Amazon",
+        )
+    } else {
+        ("", "Continue to sign-in")
+    };
+    let extra_fields = if defaults.embedded {
+        String::new()
+    } else {
+        format!(
+            r##"  <label class="fld" for="device">Device <span class="help" tabindex="0" aria-label="help">?</span><span class="tip">The device profile to register as. iPhone is the default; Android matters for Widevine DRM and Spatial/Atmos audio.</span></label>
+  <select id="device" name="device">
+   <option value="iphone"{iphone}>iPhone</option>
+   <option value="android"{android}>Android</option>
+  </select>
+
+  <label class="fld" for="marketplaces">Marketplaces <span class="hint">(optional)</span> <span class="help" tabindex="0" aria-label="help">?</span><span class="tip">Every marketplace you own audiobooks on, comma-separated (e.g. us,uk,de). Saved for later 'library sync'/'list'; it adds no extra device registrations. Empty = just the registration marketplace.</span></label>
+  <input id="marketplaces" type="text" name="marketplaces" value="{marketplaces}" placeholder="e.g. us,uk,de">
+
+  <label class="fld" for="default_marketplaces">Default marketplaces <span class="hint">(optional)</span> <span class="help" tabindex="0" aria-label="help">?</span><span class="tip">Which of the marketplaces above the global -m defaults to when omitted on later commands (a comma-separated subset). Empty = the registration marketplace.</span></label>
+  <input id="default_marketplaces" type="text" name="default_marketplaces" value="{default_marketplaces}" placeholder="subset of Marketplaces">
+
+  <div class="row"><input id="username" type="checkbox" name="username" value="1"{checked}>
+   <label for="username" class="cbl">Pre-merger Audible username login</label>
+   <span class="help" tabindex="0" aria-label="help">?</span><span class="tip">Sign in with an old Audible username instead of an Amazon email. Only for accounts predating the Amazon merger; DE, US and UK only.</span></div>
+
+  <div class="row"><input id="plain" type="checkbox" name="plain" value="1"{plain_checked}>
+   <label for="plain" class="cbl">Store the auth file unprotected (no password)</label>
+   <span class="help" tabindex="0" aria-label="help">?</span><span class="tip">Store the auth file without a password (no encryption). Convenient, but not recommended — anyone with the file can use your account.</span></div>
+
+"##
+        )
+    };
 
     format!(
         r##"<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -822,32 +970,13 @@ fn landing_html(state: &ProxyState, error: Option<&str>, in_progress: bool) -> S
 </style></head>
 <body><div class="card">
  <h1><span class="brand">audible</span> sign in</h1>
+ {heading_hint}
  {error_block}
  <form method="post" action="{action}">{restart_field}
   <label class="fld" for="marketplace">Marketplace <span class="help" tabindex="0" aria-label="help">?</span><span class="tip">Which Audible marketplace to register this device on. One registration works for your whole account, so pick the store you mainly use.</span></label>
   <select id="marketplace" name="marketplace">{options}</select>
 
-  <label class="fld" for="device">Device <span class="help" tabindex="0" aria-label="help">?</span><span class="tip">The device profile to register as. iPhone is the default; Android matters for Widevine DRM and Spatial/Atmos audio.</span></label>
-  <select id="device" name="device">
-   <option value="iphone"{iphone}>iPhone</option>
-   <option value="android"{android}>Android</option>
-  </select>
-
-  <label class="fld" for="marketplaces">Marketplaces <span class="hint">(optional)</span> <span class="help" tabindex="0" aria-label="help">?</span><span class="tip">Every marketplace you own audiobooks on, comma-separated (e.g. us,uk,de). Saved for later 'library sync'/'list'; it adds no extra device registrations. Empty = just the registration marketplace.</span></label>
-  <input id="marketplaces" type="text" name="marketplaces" value="{marketplaces}" placeholder="e.g. us,uk,de">
-
-  <label class="fld" for="default_marketplaces">Default marketplaces <span class="hint">(optional)</span> <span class="help" tabindex="0" aria-label="help">?</span><span class="tip">Which of the marketplaces above the global -m defaults to when omitted on later commands (a comma-separated subset). Empty = the registration marketplace.</span></label>
-  <input id="default_marketplaces" type="text" name="default_marketplaces" value="{default_marketplaces}" placeholder="subset of Marketplaces">
-
-  <div class="row"><input id="username" type="checkbox" name="username" value="1"{checked}>
-   <label for="username" class="cbl">Pre-merger Audible username login</label>
-   <span class="help" tabindex="0" aria-label="help">?</span><span class="tip">Sign in with an old Audible username instead of an Amazon email. Only for accounts predating the Amazon merger; DE, US and UK only.</span></div>
-
-  <div class="row"><input id="plain" type="checkbox" name="plain" value="1"{plain_checked}>
-   <label for="plain" class="cbl">Store the auth file unprotected (no password)</label>
-   <span class="help" tabindex="0" aria-label="help">?</span><span class="tip">Store the auth file without a password (no encryption). Convenient, but not recommended — anyone with the file can use your account.</span></div>
-
-  <button type="submit">Continue to sign-in</button>
+{extra_fields}  <button type="submit">{button}</button>
  </form>
 </div></body></html>"##
     )
@@ -887,6 +1016,19 @@ const SUCCESS_PAGE: &str = "<!doctype html><html><head><meta charset=utf-8>\
 <h2>&#9989; Login complete</h2>\
 <p>You can close this tab and return to the terminal.</p></body></html>";
 
+const EMBEDDED_SUCCESS_PAGE: &str = "<!doctype html><html><head><meta charset=utf-8>\
+<meta name=viewport content=\"width=device-width,initial-scale=1\">\
+<title>Signed in to Audible</title></head>\
+<body style=\"font-family:sans-serif;text-align:center;padding-top:3rem\">\
+<h2>&#9989; Signed in to Audible</h2>\
+<p>You can close this tab and go back to your library.</p></body></html>";
+
+const EMBEDDED_NOT_FOUND_PAGE: &str = "<!doctype html><html><body><h2>Sign-in not found</h2>\
+<p>This sign-in link has expired. Start again from Accounts in your library.</p></body></html>";
+
+const EMBEDDED_BAD_GATEWAY_PAGE: &str = "<!doctype html><html><body><h2>Could not reach Amazon</h2>\
+<p>Try again in a moment, or start again from Accounts in your library.</p></body></html>";
+
 const NOT_FOUND_PAGE: &str = "<!doctype html><html><body><h2>404</h2>\
 <p>Open the sign-in URL printed in the terminal.</p></body></html>";
 
@@ -917,13 +1059,14 @@ mod tests {
             marketplaces: Some("us,uk".to_owned()),
             default_marketplaces: None,
             plain: true,
+            embedded: false,
         });
-        let html = landing_html(&state, None, false);
+        let html = landing_html(&state, None, false, None);
         assert!(html.contains(r#"action="/tok/__start""#), "{html}");
         // No sign-in running: the form carries no restart marker (an
         // accidental re-submit must be refusable, A7).
         assert!(!html.contains("name=\"restart\""), "{html}");
-        let html = landing_html(&state, None, true);
+        let html = landing_html(&state, None, true, None);
         assert!(html.contains("name=\"restart\""), "{html}");
         assert!(html.contains("already in progress"), "{html}");
         // The marketplaces field is offered and pre-filled; every option has a help tip.
@@ -967,8 +1110,9 @@ mod tests {
             marketplaces: None,
             default_marketplaces: None,
             plain: false,
+            embedded: false,
         });
-        let html = landing_html(&state, Some("bad <x> & \"y\""), false);
+        let html = landing_html(&state, Some("bad <x> & \"y\""), false, None);
         assert!(html.contains("bad &lt;x&gt; &amp; &quot;y&quot;"), "{html}");
         assert!(!html.contains(r#"name="name""#), "{html}");
     }
@@ -1033,5 +1177,65 @@ mod tests {
         // Scheme-relative and path-relative targets are left for the browser.
         assert_eq!(rewrite_location("//cdn/x", base, "/tok"), "//cdn/x");
         assert_eq!(rewrite_location("verify?y=2", base, "/tok"), "verify?y=2");
+    }
+
+    #[test]
+    fn embedded_page_asks_only_for_the_marketplace() {
+        let state = test_state(LoginDefaults {
+            country_code: None,
+            device: DeviceKind::Android,
+            username: false,
+            name: None,
+            marketplaces: None,
+            default_marketplaces: None,
+            plain: true,
+            embedded: true,
+        });
+        let html = landing_html(&state, None, false, Some("uk"));
+        assert!(html.contains(r#"<option value="uk" selected>"#), "{html}");
+        assert!(html.contains("Continue to Amazon"), "{html}");
+        for absent in [
+            "name=\"device\"",
+            "name=\"plain\"",
+            "name=\"username\"",
+            "name=\"marketplaces\"",
+        ] {
+            assert!(!html.contains(absent), "{absent} in {html}");
+        }
+        let html = landing_html(&state, None, false, None);
+        assert!(html.contains(r#"<option value="us" selected>"#), "{html}");
+        assert!(!pages(true).success.contains("terminal"));
+        assert!(!pages(true).not_found.contains("terminal"));
+        assert!(pages(false).success.contains("terminal"));
+    }
+
+    #[test]
+    fn browser_languages_pick_a_known_marketplace() {
+        assert_eq!(marketplace_for_languages("en-GB,en;q=0.9"), Some("uk"));
+        assert_eq!(marketplace_for_languages("de-AT"), Some("de"));
+        assert_eq!(marketplace_for_languages("ja"), Some("jp"));
+        assert_eq!(
+            marketplace_for_languages("zh-Hant-TW, fr-CA;q=0.8"),
+            Some("ca")
+        );
+        assert_eq!(marketplace_for_languages("en_US"), Some("us"));
+        assert_eq!(marketplace_for_languages("xx, *"), None);
+        assert_eq!(marketplace_for_languages(""), None);
+        // Whatever arrives, the answer is a marketplace the page offers.
+        let alphabet = b"enDEgbUS-_,;q=0.9 jaxz\xc3";
+        let mut seed = 0x9e37_79b9_u32;
+        for _ in 0..2000 {
+            let mut header = String::new();
+            for _ in 0..(seed % 24) {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let pick = usize::try_from(seed).unwrap() % alphabet.len();
+                header.push(char::from(alphabet[pick]));
+            }
+            if let Some(code) = marketplace_for_languages(&header) {
+                assert!(locale::find(code).is_some(), "{header:?} -> {code}");
+            }
+        }
     }
 }
