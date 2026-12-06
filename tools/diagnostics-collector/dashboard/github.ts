@@ -65,6 +65,26 @@ const MAX_COMMENT_PAGES = 20;
 /** Time allowed for one GitHub call, in milliseconds. */
 const TIMEOUT_MS = 10_000;
 
+/**
+ * Most extra code-exchange attempts after GitHub answers 429 or 503. The
+ * code is good for ten minutes and a throttled request does not spend it,
+ * so a short retry finishes most sign-ins GitHub only briefly turned away.
+ */
+const EXCHANGE_RETRIES = 2;
+
+/**
+ * Longest wait before one code-exchange retry, in seconds. A longer
+ * `Retry-After` ends the sign-in with a "try again" page instead, so the
+ * member is never left on a blank page.
+ */
+const MAX_EXCHANGE_WAIT_S = 4;
+
+/**
+ * Wait before a code-exchange retry when GitHub sends no usable
+ * `Retry-After`, in seconds, multiplied by the attempt number.
+ */
+const DEFAULT_EXCHANGE_WAIT_S = 1;
+
 /** Installation tokens are refreshed when fewer than this many ms remain. */
 const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
@@ -850,38 +870,101 @@ export function authorizeUrl(
 }
 
 /**
+ * Reads a `Retry-After` header in its delta-seconds form, the form GitHub
+ * sends. The HTTP-date form is not read: a caller treats it like a missing
+ * header.
+ *
+ * @param header - Header value (untrusted), or null when absent.
+ * @returns Whole seconds from 0 to 86400, or null when the value is
+ *   missing, not 1 to 6 ASCII digits, or larger than a day.
+ */
+export function retryAfterSeconds(header: string | null): number | null {
+  if (header === null) return null;
+  const v = header.trim();
+  if (!/^[0-9]{1,6}$/.test(v)) return null;
+  const n = Number(v);
+  return n <= 86_400 ? n : null;
+}
+
+/** Result of a code exchange. */
+export type CodeExchange =
+  /** GitHub issued a user token. */
+  | { token: string }
+  /**
+   * GitHub refused the code: its OAuth error code, or the HTTP status when
+   * it gave none. Neither carries credentials.
+   */
+  | { error: string }
+  /**
+   * GitHub kept answering 429 or 503 (rate limited or unavailable) after
+   * the retries. `status` is its last answer and `retryAfter` its last
+   * `Retry-After` in seconds, or null when it sent none.
+   */
+  | { busy: { status: number; retryAfter: number | null } };
+
+/**
+ * Waits.
+ *
+ * @param ms - Milliseconds.
+ * @returns Resolves after `ms`.
+ */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
  * Trades a sign-in code for a user token.
  *
+ * The code is sent once per attempt. When GitHub answers 429 or 503 the
+ * request is retried at most `EXCHANGE_RETRIES` times, after its
+ * `Retry-After` (or `DEFAULT_EXCHANGE_WAIT_S` times the attempt number when
+ * it sends none), and only while that wait is at most
+ * `MAX_EXCHANGE_WAIT_S` seconds.
+ *
  * @param cfg - Settings.
- * @param p - Code,
- *   callback URL and PKCE verifier.
- * @returns The user token, or
- *   why GitHub refused the code: its OAuth error code, or the HTTP status
- *   when it gave none. Neither carries credentials.
+ * @param p - Code, callback URL and PKCE verifier.
+ * @param wait - Waits the given milliseconds between attempts; tests pass
+ *   one that returns at once.
+ * @returns The user token, GitHub's reason for refusing the code, or that
+ *   GitHub stayed busy.
  */
 export async function exchangeCode(
   cfg: GitHubConfig,
   p: { code: string; redirectUri: string; verifier: string },
-): Promise<{ token: string } | { error: string }> {
-  const res = await gh(`${WEB}/login/oauth/access_token`, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      "User-Agent": "bookclerk-diagnostics-worker",
-    },
-    body: JSON.stringify({
-      client_id: cfg.clientId,
-      client_secret: cfg.clientSecret,
-      code: p.code,
-      redirect_uri: p.redirectUri,
-      code_verifier: p.verifier,
-    }),
-  });
-  const data = await res.json().catch(() => null);
-  const token = res.ok ? decodeAccessToken(data) : null;
-  if (token) return { token };
-  return { error: oauthErrorCode(data) ?? `HTTP ${res.status}` };
+  wait: (ms: number) => Promise<void> = sleep,
+): Promise<CodeExchange> {
+  for (let attempt = 1; ; attempt++) {
+    const res = await gh(`${WEB}/login/oauth/access_token`, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "bookclerk-diagnostics-worker",
+      },
+      body: JSON.stringify({
+        client_id: cfg.clientId,
+        client_secret: cfg.clientSecret,
+        code: p.code,
+        redirect_uri: p.redirectUri,
+        code_verifier: p.verifier,
+      }),
+    });
+    if (res.status === 429 || res.status === 503) {
+      const retryAfter = retryAfterSeconds(res.headers.get("retry-after"));
+      await res.body?.cancel();
+      const delay = retryAfter ?? DEFAULT_EXCHANGE_WAIT_S * attempt;
+      if (attempt > EXCHANGE_RETRIES || delay > MAX_EXCHANGE_WAIT_S) {
+        return { busy: { status: res.status, retryAfter } };
+      }
+      console.warn(`sign-in code exchange got HTTP ${res.status}; retrying in ${delay} s`);
+      await wait(delay * 1000);
+      continue;
+    }
+    const data = await res.json().catch(() => null);
+    const token = res.ok ? decodeAccessToken(data) : null;
+    if (token) return { token };
+    return { error: oauthErrorCode(data) ?? `HTTP ${res.status}` };
+  }
 }
 
 /**
