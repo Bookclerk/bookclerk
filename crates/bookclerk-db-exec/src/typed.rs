@@ -548,14 +548,34 @@ const SQLITE_SNAPSHOT_KEY_SQL: &str = "SELECT \
 
 /// The database a snapshot belongs to and the key it is remembered under,
 /// read on `conn` now: [`sqlite_snapshot_key`] on SQLite,
-/// [`postgres_snapshot_key`] on Postgres. `None` loads the snapshot without
-/// the memo.
+/// [`postgres_snapshot_key`] on Postgres (each answers `None` for the
+/// other engine). `None` loads the snapshot without the memo.
 async fn snapshot_key(conn: &impl ConnectionTrait) -> Option<(String, String)> {
-    match conn.get_database_backend() {
-        sea_orm::DatabaseBackend::Sqlite => sqlite_snapshot_key(conn).await,
-        sea_orm::DatabaseBackend::Postgres => postgres_snapshot_key(conn).await,
-        _ => None,
+    if let Some(key) = sqlite_snapshot_key(conn).await {
+        return Some(key);
     }
+    postgres_snapshot_key(conn).await
+}
+
+/// The one row `sql` answers on `conn`, read as a snapshot key, or `None`
+/// when `conn` is not `backend` or the row cannot be read.
+///
+/// # Arguments
+///
+/// * `conn` - the connection the key is read on, in autocommit.
+/// * `backend` - the engine `sql` is written for.
+/// * `sql` - [`SQLITE_SNAPSHOT_KEY_SQL`] or [`POSTGRES_SNAPSHOT_KEY_SQL`].
+async fn snapshot_key_row(
+    conn: &impl ConnectionTrait,
+    backend: sea_orm::DatabaseBackend,
+    sql: &str,
+) -> Option<sea_orm::QueryResult> {
+    if conn.get_database_backend() != backend {
+        return None;
+    }
+    let _guard = suspend_execute_row_cap();
+    let statement = Statement::from_string(backend, sql.to_string());
+    conn.query_one_raw(statement).await.ok()?
 }
 
 /// What a Postgres catalog snapshot depends on, read in one statement: the
@@ -610,33 +630,22 @@ const POSTGRES_SNAPSHOT_KEY_SQL: &str = "SELECT \
 /// changes that are later rolled back.
 #[doc(hidden)]
 pub async fn postgres_snapshot_key(conn: &impl ConnectionTrait) -> Option<(String, String)> {
-    let backend = conn.get_database_backend();
-    if backend != sea_orm::DatabaseBackend::Postgres {
-        return None;
-    }
-    let _guard = suspend_execute_row_cap();
-    let sql = Statement::from_string(backend, POSTGRES_SNAPSHOT_KEY_SQL.to_string());
-    let row = conn.query_one_raw(sql).await.ok()??;
-    let cell = |name| query_result_text(&row, name);
-    postgres_key_from_cells(
-        cell("db_unit"),
-        [
-            cell("physical_digest"),
-            cell("catalog_digest"),
-            cell("ledger_digest"),
-        ],
-    )
+    let postgres = sea_orm::DatabaseBackend::Postgres;
+    let row = snapshot_key_row(conn, postgres, POSTGRES_SNAPSHOT_KEY_SQL).await?;
+    postgres_key_from_cells(|name| query_result_text(&row, name))
 }
 
 /// The memo unit and key [`postgres_snapshot_key`] builds from the cells of
-/// [`POSTGRES_SNAPSHOT_KEY_SQL`]'s row: the `db_unit` and the physical,
-/// catalog and ledger digests, in that order.
+/// [`POSTGRES_SNAPSHOT_KEY_SQL`]'s row, which `cell` reads by column name:
+/// the `db_unit`, then the physical, catalog and ledger digests joined.
 ///
 /// # Returns
 ///
 /// `None` when any cell is empty (a missing or `NULL` cell reads as empty),
 /// so a row the server could not fully answer never keys the memo.
-fn postgres_key_from_cells(unit: String, digests: [String; 3]) -> Option<(String, String)> {
+fn postgres_key_from_cells(cell: impl Fn(&str) -> String) -> Option<(String, String)> {
+    let unit = cell("db_unit");
+    let digests = ["physical_digest", "catalog_digest", "ledger_digest"].map(&cell);
     if unit.is_empty() || digests.iter().any(String::is_empty) {
         return None;
     }
@@ -649,18 +658,8 @@ fn postgres_key_from_cells(unit: String, digests: [String; 3]) -> Option<(String
 /// the key cannot be read (a library with no catalog yet).
 #[doc(hidden)]
 pub async fn sqlite_snapshot_key(conn: &impl ConnectionTrait) -> Option<(String, String)> {
-    let backend = conn.get_database_backend();
-    if backend != sea_orm::DatabaseBackend::Sqlite {
-        return None;
-    }
-    let _guard = suspend_execute_row_cap();
-    let row = conn
-        .query_one_raw(Statement::from_string(
-            backend,
-            SQLITE_SNAPSHOT_KEY_SQL.to_string(),
-        ))
-        .await
-        .ok()??;
+    let sqlite = sea_orm::DatabaseBackend::Sqlite;
+    let row = snapshot_key_row(conn, sqlite, SQLITE_SNAPSHOT_KEY_SQL).await?;
     let file = query_result_text(&row, "db_file");
     if file.is_empty() {
         return None;
@@ -3139,14 +3138,25 @@ mod tests {
 
     #[test]
     fn a_postgres_key_needs_every_cell() {
-        let cells = |p: &str| [p.to_string(), "c".to_string(), "l".to_string()];
+        let row = |unit: &'static str, physical: &'static str| {
+            let cells = [
+                ("db_unit", unit),
+                ("physical_digest", physical),
+                ("catalog_digest", "c"),
+                ("ledger_digest", "l"),
+            ];
+            move |name: &str| {
+                let found = cells.iter().find(|(column, _)| *column == name);
+                found.map_or_else(String::new, |(_, value)| (*value).to_string())
+            }
+        };
         assert_eq!(
-            postgres_key_from_cells("postgres:local:/db/public".into(), cells("p")),
+            postgres_key_from_cells(row("postgres:local:/db/public", "p")),
             Some(("postgres:local:/db/public".into(), "p:c:l".into()))
         );
-        assert_eq!(postgres_key_from_cells(String::new(), cells("p")), None);
+        assert_eq!(postgres_key_from_cells(row("", "p")), None);
         assert_eq!(
-            postgres_key_from_cells("postgres:local:/db/public".into(), cells("")),
+            postgres_key_from_cells(row("postgres:local:/db/public", "")),
             None
         );
     }
