@@ -8512,7 +8512,7 @@ mod every_profile {
     async fn an_oversized_claim_result_is_a_typed_cell_limit_under_the_minimum() {
         let store = kit(Profile::Minimum).await;
         let mut spec = scan_spec(None, 32);
-        spec.payload.title = Some("t".repeat(1200));
+        spec.payload.title = Some("t".repeat(70_000));
         store.enqueue_job(spec).await.unwrap();
         let err = store
             .claim_next_job(JobResourceClass::Network, "worker", 60)

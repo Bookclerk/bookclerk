@@ -219,7 +219,7 @@ async fn the_minimum_profile_refuses_a_long_batch_and_a_wide_cell() {
         .unwrap();
     assert_eq!(candidate_keys(&db).await, vec!["fits", "wide"]);
 
-    // Eight rows that each fit the payload cap do not fit a one-row result;
+    // Eight rows that each fit a cell do not fit one result together;
     // one row reads back alone.
     let rows: Vec<TypedDbStatement> = fixtures::rows_over_result_cap(&caps, "r", 8)
         .into_iter()
@@ -241,7 +241,7 @@ async fn the_minimum_profile_refuses_a_long_batch_and_a_wide_cell() {
         )
     };
     let err = db.execute_batch(read(8, "r")).await.unwrap_err();
-    assert_eq!(err.limit().unwrap().limit, "maxResultRows", "{err}");
+    assert_eq!(err.limit().unwrap().limit, "maxResultBytes", "{err}");
     let one = db.execute_batch(read(1, "fits")).await.unwrap();
     assert_eq!(one.statements[0].rows.len(), 1);
 }

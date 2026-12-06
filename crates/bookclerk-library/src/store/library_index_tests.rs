@@ -112,7 +112,8 @@ async fn conditional_page_and_delta_keep_the_ownership_used_by_their_token() {
             .is_empty());
         let mut during_link = query.clone();
         let pinned = store.pin_browse_accounts(&mut during_link).await.unwrap();
-        assert_eq!(pinned, profile != Profile::Minimum, "{profile:?}");
+        // Every profile now binds enough values to pin the accounts.
+        assert!(pinned, "{profile:?}");
         store
             .unlink_account(identity.id, "audible", "acct-2")
             .await
@@ -123,25 +124,25 @@ async fn conditional_page_and_delta_keep_the_ownership_used_by_their_token() {
             .unwrap()
             .works
             .is_empty());
-        if pinned {
-            assert_eq!(
-                store
-                    .library_works_page(&during_link)
-                    .await
-                    .unwrap()
-                    .works
-                    .len(),
-                1
-            );
-            assert_eq!(
-                store
-                    .library_works_by_ids(&ids, &during_link)
-                    .await
-                    .unwrap()
-                    .len(),
-                1
-            );
-        }
+        assert_eq!(
+            store
+                .library_works_page(&during_link)
+                .await
+                .unwrap()
+                .works
+                .len(),
+            1,
+            "{profile:?}"
+        );
+        assert_eq!(
+            store
+                .library_works_by_ids(&ids, &during_link)
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "{profile:?}"
+        );
         let mut after_unlink = query;
         assert!(store.pin_browse_accounts(&mut after_unlink).await.unwrap());
         assert_eq!(before_link.owner_accounts, after_unlink.owner_accounts);

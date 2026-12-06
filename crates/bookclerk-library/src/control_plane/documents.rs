@@ -1370,6 +1370,15 @@ mod tests {
 
     /// A JSON document of about `bytes` bytes, multibyte so a piece's byte
     /// and character counts differ.
+    /// The host minimums with 1 KiB cells: a configuration document fits one
+    /// cell of every adapter, so only caps no adapter may advertise reach
+    /// the piece path.
+    fn narrow_cells() -> bookclerk_plugin_abi::DbCapabilities {
+        let mut caps = bookclerk_plugin_abi::DbCapabilities::host_minimum();
+        caps.max_cell_bytes = 1_024;
+        caps
+    }
+
     fn wide_document(bytes: usize) -> String {
         let mut note = String::new();
         while note.len() < bytes {
@@ -1621,7 +1630,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_piece_batch_drops_the_pieces_it_staged() {
-        let kit = sqlite::memory(Profile::Minimum).await;
+        let kit = sqlite::memory_with(narrow_cells()).await;
         let store = kit.store();
         let key = DocumentKey::library("test.wide");
         let width = super::super::chunk_bytes(store.db_capabilities());
@@ -1803,7 +1812,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_document_missing_a_piece_is_read_again_then_refused() {
-        let store = sqlite::memory(Profile::Minimum).await.into_store();
+        let store = sqlite::memory_with(narrow_cells()).await.into_store();
         let key = DocumentKey::library("test.wide");
         let width = super::super::chunk_bytes(store.db_capabilities());
         let wide = wide_document(width * 3);

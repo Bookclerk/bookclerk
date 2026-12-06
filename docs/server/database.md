@@ -24,11 +24,10 @@ Bookclerk stores library state (accounts, books, portal, discovery) in a
 > [!IMPORTANT]
 > Cloudflare D1 is no longer a library database
 > ([ADR: BookclerkSQL v2](../adr/bookclerk-sql-v2.md)). A configuration
-> that still names `d1` is refused when it loads, with a pointer here. To
-> move a D1 library, take a recovery point with a release that still has
-> the D1 adapter, then restore it onto SQLite or PostgreSQL (see
-> [Switch backends](#switch-backends)). Workers that bind D1 directly,
-> such as the diagnostics collector, are unaffected.
+> that still names `d1` is refused when it loads, with a pointer here.
+> No release ever shipped the D1 adapter, so there is no migration path.
+> Workers that bind D1 directly, such as the diagnostics collector, are
+> unaffected.
 
 Which backend to open is **bootstrap** configuration: `[database]` and the
 database environment variables. Once the connection is up, library
@@ -817,6 +816,7 @@ any step discards the staging unit and leaves the live unit as it was.
 | --- | --- | --- |
 | SQLite | A new file in the guest's temporary directory. | SQLite's online backup copies it over `library.db` in one journaled write. |
 | PostgreSQL | A `bookclerk_restore_*` schema in the same database. | One transaction renames the live schema away, renames the staging schema into its place and drops the old one. |
+
 > [!NOTE]
 > A PostgreSQL restore needs a role with `CREATE` on the database that
 > owns the live schema. Restore fails before it changes anything when the

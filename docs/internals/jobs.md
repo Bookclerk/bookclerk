@@ -34,8 +34,8 @@ missing pairs does a bounded empty `SELECT` and zero dispatch writes. The
 subscriber snapshot an event's first dispatch freezes (so its pages resume
 unchanged after a crash, and a retry that sends the same list replays their
 receipts) covers only that dispatch; a late-join adds deliveries for the
-subscribers it finds now. D1
-dispatch receipts are per pair (`dispatch-{event_id}-{plugin_id}` /
+subscribers it finds now. Dispatch
+receipts are per pair (`dispatch-{event_id}-{plugin_id}` /
 `reconcile-{event_id}-{plugin_id}`). Catalog rows
 follow deployments, not processes: an instance deployed on a node keeps
 its enabled row while its guest is not running, so its deliveries are
@@ -530,10 +530,10 @@ cannot false-pass. TOTP enroll/disable atomic conformance
 (`postgres_totp_*`) is not ignored: the same job provisions Postgres and
 runs those tests automatically (`BOOKCLERK_REQUIRE_POSTGRES_TESTS=1`).
 
-Claim (native and D1) marks pending rows with malformed JSON, an unknown kind,
+Claim marks pending rows with malformed JSON, an unknown kind,
 an unknown `resource_class`, or an unsupported envelope version as
 `invalid_job` before class-specific selection, so a bad row cannot occupy
-`max_pending` forever or abort a D1 batch.
+`max_pending` forever or abort a claim batch.
 
 ### Planners and the CLI
 

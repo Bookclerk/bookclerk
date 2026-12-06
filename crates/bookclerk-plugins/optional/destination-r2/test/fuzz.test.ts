@@ -13,8 +13,8 @@
  *   the Rust target the TypeScript guest replaces, same framing).
  * - `cloudflare_reply`: byte 0 picks a reader (`% 6`: envelope, accounts,
  *   bucket create, permission groups, minted token, bucket name), the rest
- *   is the reply (the guided-setup seeds of the Rust `cloudflare_api`
- *   target, same framing).
+ *   is the reply (seeds carried over from the retired Rust
+ *   `cloudflare_api` target, same framing).
  * - `sidecar`: byte 0 picks the ETag the object has now (`% 4`: a multipart
  *   ETag, another quoted one, an empty one, an unquoted one), the rest is
  *   an integrity sidecar as R2 hands it back.

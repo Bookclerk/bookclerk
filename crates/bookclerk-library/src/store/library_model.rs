@@ -4477,9 +4477,13 @@ mod store_tests {
         assert_eq!(lookup_chunk(32), 24);
         assert_eq!(lookup_chunk(1), 1);
         assert_eq!(lookup_chunk(u32::MAX), LOOKUP_CHUNK);
-        // A reader that probes its statements follows the backend: D1's
-        // cap reads as before, a roomier backend reads ten times as many.
-        assert_eq!(wide_lookup_chunk(100), LOOKUP_CHUNK);
+        // A reader that probes its statements follows the backend, up to
+        // ten times as many ids as a fixed lookup.
+        assert_eq!(wide_lookup_chunk(100), 92);
+        assert_eq!(
+            wide_lookup_chunk(bookclerk_plugin_abi::HOST_MIN_BINDS),
+            WIDE_LOOKUP_CHUNK
+        );
         assert_eq!(wide_lookup_chunk(32), 24);
         assert_eq!(wide_lookup_chunk(1), 1);
         assert_eq!(

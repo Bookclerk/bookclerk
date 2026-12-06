@@ -14,9 +14,16 @@ use crate::test_support::{uncapped, Profile};
 /// A store under the kit with `profile`'s capability advertisement,
 /// holding the two test accounts.
 async fn store_under(profile: Profile) -> LibraryStore {
-    let store = crate::test_support::sqlite::memory(profile)
-        .await
-        .into_store();
+    with_accounts(
+        crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store(),
+    )
+    .await
+}
+
+/// `store` with the two test accounts added.
+async fn with_accounts(store: LibraryStore) -> LibraryStore {
     for account in ["acct-1", "acct-2"] {
         store
             .upsert_account("audible", account, "us", None, true, "audible")
@@ -197,14 +204,31 @@ async fn the_held_counter_moves_only_with_a_title_under_every_profile() {
 
 /// A title wider than one piece is stored in pieces, read back whole, and
 /// its pieces go when a narrower title replaces it.
+///
+/// A title fits one piece of every adapter the host accepts, so the piece
+/// path also runs under 1 KiB cells, which no adapter may advertise.
 #[tokio::test]
 async fn a_wide_title_is_stored_in_pieces_under_every_profile() {
+    let mut narrow = bookclerk_plugin_abi::DbCapabilities::host_minimum();
+    narrow.max_cell_bytes = 1_024;
+    let mut kits = Vec::new();
     for profile in Profile::ALL {
-        let name = profile.name();
-        let store = store_under(profile).await;
+        kits.push((
+            profile.name(),
+            crate::test_support::sqlite::memory(profile).await,
+            false,
+        ));
+    }
+    kits.push((
+        "narrow cells",
+        crate::test_support::sqlite::memory_with(narrow).await,
+        true,
+    ));
+    for (name, kit, must_split) in kits {
+        let store = with_accounts(kit.into_store()).await;
         let width = store.taste_row_piece_bytes();
-        // An ordinary title is already wider than a piece of the smallest
-        // advertisement; a profile whose piece holds it keeps it in one.
+        // An ordinary title is wider than a piece under narrow cells; a
+        // store whose piece holds it keeps it in one.
         let mut wide = book(
             "B020",
             "acct-1",
@@ -227,7 +251,7 @@ async fn a_wide_title_is_stored_in_pieces_under_every_profile() {
             body.len()
         );
         assert_eq!(pieces(&store).await.len(), expected - 1, "{name}");
-        if profile == Profile::Minimum {
+        if must_split {
             assert!(expected > 1, "{name}: {} bytes fit {width}", body.len());
         }
         let stored = store.read_taste_rows().await.unwrap();

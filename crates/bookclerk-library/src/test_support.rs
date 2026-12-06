@@ -391,6 +391,25 @@ impl ProfileStore {
     ) -> Result<Self> {
         let caps = profile.capabilities();
         debug_assert_eq!(caps.capability_failure_reason_opt(), None);
+        Self::open_with_capabilities(engine, backend, profile, caps).await
+    }
+
+    /// Opens `engine` as [`Self::open`] does, but enforcing `caps` instead of
+    /// `profile`'s advertisement; `profile` only names the store.
+    ///
+    /// `caps` may sit below the host minimums, which no adapter can
+    /// advertise: tests use it to reach code that splits values into
+    /// pieces narrower than any accepted cell.
+    ///
+    /// # Errors
+    ///
+    /// Returns the engine or schema error when the database cannot be opened.
+    pub async fn open_with_capabilities(
+        engine: impl ProxyDatabaseTrait + 'static,
+        backend: DbBackend,
+        profile: Profile,
+        caps: DbCapabilities,
+    ) -> Result<Self> {
         let (gate, handle) = BeginGate::new(engine);
         let db = Database::connect_proxy(backend, Arc::new(Box::new(gate)))
             .await
@@ -551,6 +570,16 @@ pub(crate) mod sqlite {
         let conn = rusqlite::Connection::open_in_memory().expect("open sqlite memory");
         let engine = SqliteProxy::new(conn).expect("sqlite proxy");
         ProfileStore::open(engine, DbBackend::Sqlite, profile)
+            .await
+            .expect("profile store")
+    }
+
+    /// An empty in-memory library held to `caps`, which may be narrower than
+    /// any adapter may advertise (see [`ProfileStore::open_with_capabilities`]).
+    pub(crate) async fn memory_with(caps: bookclerk_plugin_abi::DbCapabilities) -> ProfileStore {
+        let conn = rusqlite::Connection::open_in_memory().expect("open sqlite memory");
+        let engine = SqliteProxy::new(conn).expect("sqlite proxy");
+        ProfileStore::open_with_capabilities(engine, DbBackend::Sqlite, Profile::Minimum, caps)
             .await
             .expect("profile store")
     }
