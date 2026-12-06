@@ -35,15 +35,9 @@ fn spawn_copy_retry_loop(state: Arc<AppState>) {
     bookclerk_config::task::spawn_service("scheduler.copy_retry", async move {
         loop {
             tokio::time::sleep(jittered_delay(COPY_RETRY_CHECK)).await;
-            async {
-                match crate::jobs::queue_copy_retries(state.clone()).await {
-                    Ok(0) => {}
-                    Ok(queued) => info!(queued, "copy retries enqueued"),
-                    Err(err) => warn!(error = %err, "copy retry enqueue failed"),
-                }
-            }
-            .instrument(pass_span("scheduler.copy_retry"))
-            .await;
+            copy_retry_pass(&state)
+                .instrument(pass_span("scheduler.copy_retry"))
+                .await;
         }
     });
 }
@@ -82,45 +76,9 @@ fn spawn_scan_loop(state: Arc<AppState>) {
             info!(?sleep_for, "scheduler sleeping until next scan");
             tokio::time::sleep(sleep_for).await;
 
-            async {
-                match enqueue_scan(
-                    state.clone(),
-                    ScanRequester::Operator,
-                    None,
-                    None,
-                    JobTrigger::Scheduler,
-                )
-                .await
-                {
-                    Ok(admit) => info!(?admit, "scheduled scan enqueued"),
-                    Err(err) => warn!(error = %err, "scheduled scan enqueue failed"),
-                }
-
-                let auto = {
-                    let cfg = state.config.read().await;
-                    cfg.library.auto_acquire
-                };
-                if auto {
-                    match enqueue_acquire(
-                        state.clone(),
-                        ScanRequester::Operator,
-                        // Auto-acquire: every download waits for its account's pace.
-                        crate::jobs::AcquireAsk {
-                            paced: true,
-                            convert: None,
-                            ..crate::jobs::AcquireAsk::default()
-                        },
-                        JobTrigger::Scheduler,
-                    )
-                    .await
-                    {
-                        Ok(admit) => info!(?admit, "scheduled auto-acquire enqueued"),
-                        Err(err) => warn!(error = %err, "scheduled auto-acquire enqueue failed"),
-                    }
-                }
-            }
-            .instrument(pass_span("scheduler.scan"))
-            .await;
+            scan_pass(&state)
+                .instrument(pass_span("scheduler.scan"))
+                .await;
         }
     });
 }
@@ -143,16 +101,80 @@ fn spawn_listen_sync_loop(state: Arc<AppState>) {
             info!(?sleep_for, "scheduler sleeping until next listening sync");
             tokio::time::sleep(sleep_for).await;
 
-            async {
-                match enqueue_listen_sync(state.clone(), JobTrigger::Scheduler).await {
-                    Ok(admit) => info!(?admit, "scheduled listening sync enqueued"),
-                    Err(err) => warn!(error = %err, "scheduled listening sync enqueue failed"),
-                }
-            }
-            .instrument(pass_span("scheduler.listen_sync"))
-            .await;
+            listen_sync_pass(&state)
+                .instrument(pass_span("scheduler.listen_sync"))
+                .await;
         }
     });
+}
+
+/// One copy-retry pass: queues an acquire for each due failed copy.
+///
+/// # Arguments
+///
+/// * `state` - The daemon state whose library is checked.
+async fn copy_retry_pass(state: &Arc<AppState>) {
+    match crate::jobs::queue_copy_retries(state.clone()).await {
+        Ok(0) => {}
+        Ok(queued) => info!(queued, "copy retries enqueued"),
+        Err(err) => warn!(error = %err, "copy retry enqueue failed"),
+    }
+}
+
+/// One scheduled scan pass: admits a library scan, then an auto-acquire
+/// when `library.auto_acquire` is on.
+///
+/// # Arguments
+///
+/// * `state` - The daemon state whose library is scanned.
+async fn scan_pass(state: &Arc<AppState>) {
+    match enqueue_scan(
+        state.clone(),
+        ScanRequester::Operator,
+        None,
+        None,
+        JobTrigger::Scheduler,
+    )
+    .await
+    {
+        Ok(admit) => info!(?admit, "scheduled scan enqueued"),
+        Err(err) => warn!(error = %err, "scheduled scan enqueue failed"),
+    }
+    let auto = {
+        let cfg = state.config.read().await;
+        cfg.library.auto_acquire
+    };
+    if !auto {
+        return;
+    }
+    match enqueue_acquire(
+        state.clone(),
+        ScanRequester::Operator,
+        // Auto-acquire: every download waits for its account's pace.
+        crate::jobs::AcquireAsk {
+            paced: true,
+            convert: None,
+            ..crate::jobs::AcquireAsk::default()
+        },
+        JobTrigger::Scheduler,
+    )
+    .await
+    {
+        Ok(admit) => info!(?admit, "scheduled auto-acquire enqueued"),
+        Err(err) => warn!(error = %err, "scheduled auto-acquire enqueue failed"),
+    }
+}
+
+/// One scheduled listening-progress sync pass.
+///
+/// # Arguments
+///
+/// * `state` - The daemon state whose accounts are synced.
+async fn listen_sync_pass(state: &Arc<AppState>) {
+    match enqueue_listen_sync(state.clone(), JobTrigger::Scheduler).await {
+        Ok(admit) => info!(?admit, "scheduled listening sync enqueued"),
+        Err(err) => warn!(error = %err, "scheduled listening sync enqueue failed"),
+    }
 }
 
 #[cfg(test)]
@@ -203,5 +225,27 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(AdmitJob::from(again), AdmitJob::Duplicate(id));
+    }
+
+    /// Each scheduler pass queues its job inside a pass span of its own,
+    /// so its log lines carry trace ids.
+    #[tokio::test]
+    async fn scheduler_passes_queue_their_jobs() {
+        let files = tempfile::tempdir().unwrap();
+        let (state, store) =
+            crate::node_api::tests::test_state_with(&files, "[library]\nauto_acquire = true\n")
+                .await;
+        use tracing::Instrument;
+        super::copy_retry_pass(&state)
+            .instrument(bookclerk_config::task::pass_span("scheduler.copy_retry"))
+            .await;
+        super::scan_pass(&state)
+            .instrument(bookclerk_config::task::pass_span("scheduler.scan"))
+            .await;
+        super::listen_sync_pass(&state)
+            .instrument(bookclerk_config::task::pass_span("scheduler.listen_sync"))
+            .await;
+        let jobs = store.list_jobs(50).await.unwrap();
+        assert!(jobs.iter().any(|job| job.kind == JobKind::Scan), "{jobs:?}");
     }
 }
