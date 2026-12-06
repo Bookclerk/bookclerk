@@ -19353,8 +19353,10 @@ var TreeBuilder = class {
   start(name, attributes) {
     this.settle();
     this.implyEnds(name);
-    if (!VOID.has(name) && this.open.length >= MAX_OPEN)
+    if (!VOID.has(name) && this.open.length >= MAX_OPEN) {
       this.open.pop();
+      this.implyEnds(name);
+    }
     const parent = this.current();
     const el = new HtmlElement(name, attributes, parent);
     parent.children.push(el);

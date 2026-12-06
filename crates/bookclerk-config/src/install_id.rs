@@ -336,7 +336,7 @@ mod tests {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
+        let server = crate::task::thread(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut raw = Vec::new();
             let mut buf = [0_u8; 4096];

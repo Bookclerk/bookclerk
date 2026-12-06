@@ -483,7 +483,7 @@ impl PtyJoin {
 
         let mut err_pipe = child.stderr.take().unwrap();
         let (seen_tx, seen_rx) = mpsc::channel::<()>();
-        let reader = std::thread::spawn(move || {
+        let reader = bookclerk_config::task::thread(move || {
             let mut all = Vec::new();
             let mut buf = [0u8; 256];
             let mut told = false;

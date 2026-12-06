@@ -277,7 +277,7 @@ fn parse_prepare_response(v: &Value) -> anyhow::Result<(String, u64)> {
 async fn post_prepare_async(url: &str, bearer: Option<&str>) -> anyhow::Result<Value> {
     let url = url.to_string();
     let bearer = bearer.map(str::to_owned);
-    tokio::task::spawn_blocking(move || post_prepare(&url, bearer.as_deref()))
+    bookclerk_config::task::spawn_blocking(move || post_prepare(&url, bearer.as_deref()))
         .await
         .map_err(|err| anyhow::anyhow!("daemon POST join: {err}"))?
 }
@@ -333,7 +333,7 @@ pub(crate) async fn operator_bearer(config: &Config) -> anyhow::Result<Option<St
 pub(crate) async fn get_json_async(url: &str, bearer: Option<&str>) -> anyhow::Result<Value> {
     let url = url.to_string();
     let bearer = bearer.map(str::to_owned);
-    tokio::task::spawn_blocking(move || get_json(&url, bearer.as_deref()))
+    bookclerk_config::task::spawn_blocking(move || get_json(&url, bearer.as_deref()))
         .await
         .map_err(|err| anyhow::anyhow!("daemon GET join: {err}"))?
 }
@@ -346,7 +346,7 @@ pub(crate) async fn post_json_async(
 ) -> anyhow::Result<Value> {
     let url = url.to_string();
     let bearer = bearer.map(str::to_owned);
-    tokio::task::spawn_blocking(move || post_json(&url, body, bearer.as_deref()))
+    bookclerk_config::task::spawn_blocking(move || post_json(&url, body, bearer.as_deref()))
         .await
         .map_err(|err| anyhow::anyhow!("daemon POST join: {err}"))?
 }

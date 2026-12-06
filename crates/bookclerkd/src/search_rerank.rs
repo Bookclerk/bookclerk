@@ -346,7 +346,7 @@ pub(crate) async fn by_meaning(
             ));
         };
         let (state, query) = (Arc::clone(state), query.to_string());
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             let _slot = slot;
             scores(&state, &model, &query, &texts, MODEL_DEADLINE).await
         })

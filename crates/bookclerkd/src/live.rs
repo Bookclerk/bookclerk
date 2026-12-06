@@ -50,6 +50,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{FromRequestParts as _, Request, State};
@@ -255,7 +256,12 @@ pub async fn get_live(State(state): State<Arc<AppState>>, request: Request) -> R
         .protocols([LIVE_SUBPROTOCOL])
         .max_message_size(MAX_CLIENT_FRAME)
         .max_frame_size(MAX_CLIENT_FRAME)
-        .on_upgrade(move |socket| run(state, socket, headers, topics))
+        .on_upgrade(move |socket| {
+            run(state, socket, headers, topics).instrument(bookclerk_config::root_span!(
+                "ws.connection",
+                route = "live"
+            ))
+        })
 }
 
 /// A frame naming `topics`.

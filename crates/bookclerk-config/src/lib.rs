@@ -53,6 +53,7 @@ mod relayed_log;
 mod report_history;
 mod report_lookup;
 mod settings;
+pub mod task;
 pub mod trace_context;
 mod uploads;
 

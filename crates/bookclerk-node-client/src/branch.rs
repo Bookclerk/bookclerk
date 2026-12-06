@@ -609,7 +609,7 @@ pub async fn announce_leaving(
         return false;
     };
     let (stop, shutdown) = watch::channel(false);
-    let running = tokio::spawn(client.run(shutdown));
+    let running = bookclerk_config::task::spawn(client.run(shutdown));
     let accepted = matches!(
         tokio::time::timeout(timeout, handle.request(Body::NodeLeaving {})).await,
         Ok(Some(frame)) if matches!(frame.body, Body::Accepted {})

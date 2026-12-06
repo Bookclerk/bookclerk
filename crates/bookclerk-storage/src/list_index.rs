@@ -885,7 +885,6 @@ fn read_page(path: &Path, cursor: Option<&str>, limit: usize) -> Result<ListPage
 mod tests {
     use super::*;
     use std::sync::{Arc, Barrier};
-    use std::thread;
 
     fn write_keys(root: &Path, keys: &[&str]) {
         for key in keys {
@@ -954,7 +953,7 @@ mod tests {
             let root_path = root_path.clone();
             let prefix = prefix.to_string();
             let barrier = Arc::clone(&barrier);
-            joins.push(thread::spawn(move || {
+            joins.push(bookclerk_config::task::thread(move || {
                 REBUILD_GATE.with(|cell| cell.set(Some(barrier)));
                 list_page_indexed(&root_path, "", &prefix, None, 100, CursorSource::LiveObject)
                     .unwrap()
@@ -985,7 +984,7 @@ mod tests {
         let root_path = root.path().to_path_buf();
         let enter_build = Arc::clone(&enter);
         let release_build = Arc::clone(&release);
-        let built = thread::spawn(move || {
+        let built = bookclerk_config::task::thread(move || {
             BEFORE_LOCK_ENTER.with(|cell| cell.set(Some(enter_build)));
             BEFORE_LOCK_RELEASE.with(|cell| cell.set(Some(release_build)));
             list_page_indexed(&root_path, "", "", None, 10, CursorSource::LiveObject)

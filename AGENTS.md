@@ -46,6 +46,14 @@ Types:
   comment, and don't add new sites under a crate-level allow.
 - Exhaustive `match` on project enums (no catch-all `_` that would hide a new
   variant).
+- Host crates start tasks and threads through `bookclerk_config::task`, so
+  log lines keep their trace ids: `spawn`, `spawn_blocking`, `thread` and
+  the `JoinSetExt` methods run work inside the caller's span;
+  `spawn_service` starts a long-lived loop in a span of its own, and each
+  unit of work it handles (a pass, a job, a delivery) opens a root span
+  (`pass_span`, `root_span!`). Never hold `span.enter()` across an
+  `.await`; use `.instrument(span)`. Their `clippy.toml` refuses a bare
+  `tokio::spawn` or `std::thread::spawn`.
 - TypeScript is `strict` with no `any`; Python has type hints on every
   function.
 - Cloudflare Worker code (`tools/site`, `tools/demo`,

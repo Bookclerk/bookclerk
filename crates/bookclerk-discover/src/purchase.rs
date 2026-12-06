@@ -1,5 +1,6 @@
 //! Suggest storefronts where a title might be purchased (with live pricing).
 
+use bookclerk_config::task::JoinSetExt as _;
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
@@ -739,7 +740,7 @@ pub async fn resolve_purchase_hints_batch(
             .iter()
             .map(|&i| store_query_opts(&queries[i], &regions[i], source.as_ref()))
             .collect();
-        set.spawn(async move {
+        set.spawn_traced(async move {
             let outcome =
                 tokio::time::timeout_at(deadline, source.purchase_hint_answers(&opts)).await;
             (id, source.plugin_key().to_string(), opts, outcome)
@@ -1081,7 +1082,7 @@ fn spawn_placement(
         .collect();
     let library = library.clone();
     let regions = regions.to_vec();
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn(async move {
         if listings.is_empty() {
             return Ok(Placement::default());
         }
@@ -1486,7 +1487,7 @@ async fn append_registry_hints(
             // Candidate belongs to another store — still search by title.
             call_opts.product_id = None;
         }
-        set.spawn(async move {
+        set.spawn_traced(async move {
             let outcome =
                 tokio::time::timeout(PER_SOURCE_HINT_TIMEOUT, source.purchase_hint(&call_opts))
                     .await;

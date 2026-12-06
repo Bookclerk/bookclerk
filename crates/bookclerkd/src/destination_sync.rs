@@ -22,6 +22,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use bookclerk_config::MissingFileAction;
 use bookclerk_library::control_plane::{
@@ -119,13 +120,15 @@ pub fn nudge_destination_sync() {
 /// [`SYNC_INTERVAL`] (jittered), or sooner when nudged, and prunes old
 /// tombstones.
 pub fn spawn_destination_sync_loop(state: Arc<AppState>) {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("destination_sync", async move {
         loop {
             tokio::select! {
                 () = tokio::time::sleep(jittered_delay(SYNC_INTERVAL)) => {}
                 () = SYNC_NUDGE.notified() => {}
             }
-            sync_deployed_destinations(&state).await;
+            sync_deployed_destinations(&state)
+                .instrument(bookclerk_config::task::pass_span("destination_sync"))
+                .await;
             tokio::time::sleep(NUDGE_GAP).await;
         }
     });

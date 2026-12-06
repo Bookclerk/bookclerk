@@ -186,7 +186,7 @@ fn start_configured<R: HostJobRunner>(
     .unwrap();
     handle.set_consented_plugins(BTreeSet::from([PLUGIN.to_string()]));
     let (stop, shutdown) = watch::channel(false);
-    let exit = tokio::spawn(client.run(shutdown));
+    let exit = bookclerk_config::task::spawn(client.run(shutdown));
     (handle, stop, exit)
 }
 
@@ -202,6 +202,7 @@ fn work(job_id: &str, fence: i64, lease_secs: u64) -> Body {
             scan_import: None,
             for_node_owner: true,
             scan_tokens: Vec::new(),
+            refresh_kept_elsewhere: Vec::new(),
         },
         fence,
         lease_secs,

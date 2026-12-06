@@ -1204,7 +1204,7 @@ pub async fn sync_plugin_oidc_clients(state: &AppState) -> bookclerk_library::Re
 async fn collect_plugin_oidc_templates(state: &AppState) -> Vec<PluginOidcSync> {
     let mut by_key = std::collections::BTreeMap::<(String, String), PluginOidcSync>::new();
     let cfg = state.config.read().await.clone();
-    let discovered = tokio::task::spawn_blocking(move || {
+    let discovered = bookclerk_config::task::spawn_blocking(move || {
         bookclerk_plugin_host::discover_plugins(&cfg).unwrap_or_default()
     })
     .await

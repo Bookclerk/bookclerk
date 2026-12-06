@@ -462,7 +462,7 @@ where
     write_frame(&mut input, &open).await?;
     let (header_tx, header_rx) = oneshot::channel();
     let (chunk_tx, chunks) = mpsc::channel(CHUNKS_AHEAD);
-    let driver = AbortOnDrop(tokio::spawn(async move {
+    let driver = AbortOnDrop(bookclerk_config::task::spawn(async move {
         // Held so the worker dies with the driver (kill_on_drop).
         let _child = child;
         let mut session = Session {
@@ -691,7 +691,7 @@ mod tests {
     async fn open_on_thread(file: Vec<u8>, start_ms: u64) -> Result<PcmStream> {
         let (host_in, worker_in) = tokio::io::duplex(1 << 20);
         let (worker_out, host_out) = tokio::io::duplex(1 << 20);
-        std::thread::spawn(move || {
+        bookclerk_config::task::thread(move || {
             let input = tokio_util_bridge::Reader(worker_in);
             let output = tokio_util_bridge::Writer(worker_out);
             let _ = crate::pcm_worker::serve_pcm(input, output);
@@ -779,7 +779,7 @@ mod tests {
     ) -> Result<EncodedSample> {
         let (host_in, worker_in) = tokio::io::duplex(1 << 20);
         let (worker_out, host_out) = tokio::io::duplex(1 << 20);
-        std::thread::spawn(move || {
+        bookclerk_config::task::thread(move || {
             let input = tokio_util_bridge::Reader(worker_in);
             let output = tokio_util_bridge::Writer(worker_out);
             let _ = crate::pcm_worker::serve_pcm(input, output);
@@ -850,7 +850,7 @@ mod tests {
             for frame in &frames {
                 bytes.extend(encode_reply(frame).unwrap());
             }
-            tokio::spawn(async move {
+            bookclerk_config::task::spawn(async move {
                 let _ = worker_out.write_all(&bytes).await;
                 tokio::time::sleep(Duration::from_secs(5)).await;
             });
@@ -906,7 +906,7 @@ mod tests {
         for frame in &frames {
             bytes.extend(encode_reply(frame).unwrap());
         }
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             let _ = worker_out.write_all(&bytes).await;
             // Keep the pipe open so the end is the frames', not EOF's.
             tokio::time::sleep(Duration::from_secs(5)).await;

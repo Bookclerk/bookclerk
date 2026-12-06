@@ -466,7 +466,7 @@ mod tests {
             rx: Mutex::new(worker_rx),
         };
         let output = ChannelWriter(Mutex::new(worker_tx));
-        let worker = std::thread::spawn(move || serve_pcm(input, output));
+        let worker = bookclerk_config::task::thread(move || serve_pcm(input, output));
         let size = u64::try_from(file.len()).unwrap();
         to_worker
             .send(encode_request(&PcmRequest::Open { size, start_ms }))
@@ -562,8 +562,9 @@ mod tests {
             pending: Cursor::new(Vec::new()),
             rx: Mutex::new(worker_rx),
         };
-        let worker =
-            std::thread::spawn(move || serve_pcm(input, ChannelWriter(Mutex::new(worker_tx))));
+        let worker = bookclerk_config::task::thread(move || {
+            serve_pcm(input, ChannelWriter(Mutex::new(worker_tx)))
+        });
         to_worker
             .send(encode_request(&PcmRequest::Open {
                 size: 100,

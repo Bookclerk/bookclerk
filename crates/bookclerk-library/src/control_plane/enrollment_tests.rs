@@ -524,7 +524,7 @@ async fn race_two_redeems(stores: [LibraryStore; 2], minted: &MintedLink) {
     for (index, store) in stores.iter().enumerate() {
         let store = store.clone();
         let req = redeem_request(minted, 10 + u8::try_from(index).unwrap() * 2);
-        tasks.push(tokio::spawn(async move {
+        tasks.push(bookclerk_config::task::spawn(async move {
             redeem_enrollment_link(&store, &req).await
         }));
     }
@@ -841,7 +841,9 @@ async fn postgres_removal_and_a_first_heartbeat_order_on_the_node_row() {
         let removal = {
             let (store, node, this) = (store_a.clone(), node_id.clone(), this_node.clone());
             let actor = as_owner.clone();
-            tokio::spawn(async move { remove_shared_node(&store, &actor, &node, &this).await })
+            bookclerk_config::task::spawn(async move {
+                remove_shared_node(&store, &actor, &node, &this).await
+            })
         };
         // Wait until the removal waits on the row, so it is queued first
         // however slow the runner is.
@@ -849,7 +851,9 @@ async fn postgres_removal_and_a_first_heartbeat_order_on_the_node_row() {
         let heartbeat = {
             let (store, node) = (store_b.clone(), node_id.clone());
             let beat = NodeSampler::new(dir.path()).sample();
-            tokio::spawn(async move { record_node_heartbeat(&store, &node, &beat).await })
+            bookclerk_config::task::spawn(async move {
+                record_node_heartbeat(&store, &node, &beat).await
+            })
         };
         waiters_on_the_row(&holder, 2).await;
         holder.commit().await.unwrap();

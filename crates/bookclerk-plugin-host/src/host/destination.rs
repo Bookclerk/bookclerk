@@ -18,6 +18,7 @@ use crate::rpc_session::{PluginSession, PluginStorage};
 use crate::Result as PluginResult;
 
 /// A storage guest that has been spawned and not yet published.
+#[derive(Clone)]
 pub(crate) struct SpawnedDestination {
     /// Guest session.
     pub session: Arc<PluginSession>,
@@ -260,9 +261,15 @@ enum SlotGuest {
 }
 
 impl SlotGuest {
-    /// Owning account of the guest's session.
+    /// Account the guest serves storage lookups for: its session's owning
+    /// account, except that a guest in the integration family too runs
+    /// under the host-shared isolation key ([`storage_account`]) and still
+    /// answers the operator's lookups.
     fn account_id(&self) -> &str {
         match self {
+            Self::Resident(session) if session.account_id() == crate::HOST_SHARED_ACCOUNT => {
+                crate::OPERATOR_ACCOUNT
+            }
             Self::Resident(session) => session.account_id(),
             Self::OnDemand { identity, .. } => &identity.account_id,
         }
@@ -614,6 +621,28 @@ pub(crate) async fn spawn_deployed_storage(
     instance_id: Option<&bookclerk_library::control_plane::PluginInstanceId>,
     prepared: crate::instance_bindings::PreparedOpen,
 ) -> PluginResult<SpawnedDestination> {
+    let services = crate::SessionServices {
+        webhooks: instance_id.cloned(),
+        ..crate::SessionServices::from_outbox(store)
+    };
+    spawn_deployed_storage_with(plugin, config, prepared, services).await
+}
+
+/// [`spawn_deployed_storage`] with the session services the caller built:
+/// the deployment's, for a storage plugin in the integration family too,
+/// so its `AI`, `SOCKETS`, `WEBHOOKS` and `EVENTS` bindings are the ones
+/// an integration spawn would give it. The first-party local output keeps
+/// no event outbox or webhooks unless it is in the integration family too.
+///
+/// # Errors
+///
+/// Returns an error when the guest cannot start or `open` fails.
+pub(crate) async fn spawn_deployed_storage_with(
+    plugin: &DiscoveredPlugin,
+    config: &Config,
+    prepared: crate::instance_bindings::PreparedOpen,
+    services: crate::SessionServices,
+) -> PluginResult<SpawnedDestination> {
     let settings = DestinationSettings {
         config_revision: prepared.config_revision,
         platform_filesystem: crate::is_first_party_local_output(plugin),
@@ -623,8 +652,21 @@ pub(crate) async fn spawn_deployed_storage(
     // the manifest alias: a `local` alias twin spawns as a generic storage
     // guest.
     if settings.platform_filesystem {
+        // A local output that is also an integration keeps every service an
+        // integration spawn would give it (its outbox backs `EVENTS`, queues,
+        // KV and webhooks); a storage-only one keeps none of the outbox side.
+        let services = if is_integration(plugin) {
+            services
+        } else {
+            crate::SessionServices {
+                sockets: services.sockets,
+                ai: services.ai,
+                ..crate::SessionServices::default()
+            }
+        };
         let (storage, session) =
-            super::destination_local::spawn_local_prepared(plugin, config, prepared).await?;
+            super::destination_local::spawn_local_prepared(plugin, config, prepared, services)
+                .await?;
         return Ok(SpawnedDestination {
             session,
             backend: Arc::new(storage),
@@ -636,12 +678,9 @@ pub(crate) async fn spawn_deployed_storage(
             plugin,
             config,
             prepared.spawn_config_table,
-            crate::OPERATOR_ACCOUNT,
+            storage_account(plugin),
             &[],
-            crate::SessionServices {
-                webhooks: instance_id.cloned(),
-                ..crate::SessionServices::from_outbox(store)
-            },
+            services,
         )
         .await?,
     );
@@ -651,6 +690,25 @@ pub(crate) async fn spawn_deployed_storage(
         session,
         settings,
     })
+}
+
+/// True when `plugin` is also in the integration family.
+fn is_integration(plugin: &DiscoveredPlugin) -> bool {
+    plugin
+        .manifest
+        .families()
+        .contains(&crate::PluginFamily::Integration)
+}
+
+/// Isolation key a storage guest runs under: the operator's, or the
+/// host-shared key when its plugin is also in the integration family, since
+/// a guest in an account-bearing family never runs as the operator.
+pub(crate) fn storage_account(plugin: &DiscoveredPlugin) -> &'static str {
+    if is_integration(plugin) {
+        crate::HOST_SHARED_ACCOUNT
+    } else {
+        crate::OPERATOR_ACCOUNT
+    }
 }
 
 #[cfg(test)]

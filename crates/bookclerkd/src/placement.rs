@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use bookclerk_library::control_plane::{
     acquire_lease, load_or_create_node_identity, schedule_placements, ScheduleReport,
@@ -26,9 +27,11 @@ pub const PLACEMENT_INTERVAL: Duration = Duration::from_secs(20);
 
 /// Starts the scheduler loop.
 pub fn spawn_placement_scheduler(state: Arc<AppState>) {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("placement", async move {
         loop {
-            run_placement_pass(&state).await;
+            run_placement_pass(&state)
+                .instrument(bookclerk_config::task::pass_span("placement"))
+                .await;
             tokio::select! {
                 () = crate::node_queue::placement_wakeup() => {}
                 () = tokio::time::sleep(PLACEMENT_INTERVAL) => {}

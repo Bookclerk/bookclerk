@@ -192,6 +192,10 @@ pub struct LoggingHandle {
     pub journald: bool,
     /// Which facility was attached (if any).
     pub os_facility: Option<OsLogFacility>,
+    /// The root span of process start-up, opened once the subscriber is
+    /// installed. Start-up lines logged inside it carry trace ids; the
+    /// host's own start-up work runs in a child of it, in the same trace.
+    pub start: tracing::Span,
     /// Keeps the non-blocking stderr worker alive.
     _stderr_guard: WorkerGuard,
 }
@@ -271,6 +275,8 @@ pub fn init_tracing_with(opts: TracingOptions) -> LoggingHandle {
     };
     let _ = result;
 
+    let start = crate::root_span!("process.start");
+    let _entered = start.enter();
     if opts.diagnostics.share_reports {
         let url = opts.diagnostics.effective_submit_url();
         if url.is_empty() {
@@ -287,10 +293,12 @@ pub fn init_tracing_with(opts: TracingOptions) -> LoggingHandle {
         }
     }
 
+    drop(_entered);
     LoggingHandle {
         diagnostics: diag_handle,
         journald: journald_active,
         os_facility,
+        start,
         _stderr_guard: stderr_guard,
     }
 }

@@ -46,6 +46,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{FromRequestParts as _, Request, State};
@@ -180,7 +181,12 @@ pub async fn get_clerk_connect(State(state): State<Arc<AppState>>, request: Requ
         .protocols([CLERK_SUBPROTOCOL])
         .max_message_size(MAX_CLERK_FRAME_BYTES)
         .max_frame_size(MAX_CLERK_FRAME_BYTES)
-        .on_upgrade(move |socket| run(state, socket, token, person, permit))
+        .on_upgrade(move |socket| {
+            run(state, socket, token, person, permit).instrument(bookclerk_config::root_span!(
+                "ws.connection",
+                route = "clerk"
+            ))
+        })
 }
 
 /// A text frame carrying `frame`.

@@ -313,7 +313,7 @@ impl Drop for StageLease {
         let key = self.key.clone();
         let record = self.journal.take();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
+            bookclerk_config::task::spawn_on(&handle, async move {
                 if dest.delete(&key).await.is_ok() {
                     if let Some(mut record) = record {
                         record.clear();
@@ -1539,7 +1539,7 @@ mod tests {
         .await
         .unwrap();
         let journal = dir.path().join("journal");
-        let task = tokio::spawn({
+        let task = bookclerk_config::task::spawn({
             let src = src.clone();
             let dst = dst.clone();
             let journal = journal.clone();
@@ -1675,7 +1675,7 @@ mod tests {
             inner: src.clone(),
             probes: Arc::clone(&probes),
         };
-        let task = tokio::spawn({
+        let task = bookclerk_config::task::spawn({
             let dst = dst.clone();
             let journal = journal.clone();
             async move {
@@ -2364,7 +2364,7 @@ mod tests {
         .unwrap();
         let dst = LocalFsBackend::new(dir.path().join("dst")).unwrap();
         let started = std::time::Instant::now();
-        let task = std::thread::spawn({
+        let task = bookclerk_config::task::thread({
             let src = src.clone();
             let dst = dst.clone();
             let journal = journal.clone();
@@ -2448,7 +2448,7 @@ mod tests {
         .await
         .unwrap();
         let dst = LocalFsBackend::new(dir.path().join("dst")).unwrap();
-        let task = std::thread::spawn({
+        let task = bookclerk_config::task::thread({
             let src = src.clone();
             let dst = dst.clone();
             let journal = journal.clone();
@@ -2475,7 +2475,7 @@ mod tests {
             }
         });
         wait_for_journal_file(&journal.join("owner-open.entered"), &task);
-        let sweep = std::thread::spawn({
+        let sweep = bookclerk_config::task::thread({
             let dst = dst.clone();
             let journal = journal.clone();
             move || {

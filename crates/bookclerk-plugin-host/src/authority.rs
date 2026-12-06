@@ -412,7 +412,7 @@ pub async fn watch_grants_loop(files_dir: PathBuf, stop: Arc<AtomicBool>) {
 pub fn spawn_grant_watcher(files_dir: PathBuf) -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_task = Arc::clone(&stop);
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("plugin.grant_watcher", async move {
         watch_grants_loop(files_dir, stop_task).await;
     });
     stop
@@ -970,7 +970,7 @@ mod tests {
         let _lock = test_live_lock();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("echo bind");
         let addr = listener.local_addr().expect("echo addr");
-        let server = std::thread::spawn(move || {
+        let server = bookclerk_config::task::thread(move || {
             let (mut stream, _) = listener.accept().expect("echo accept");
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
@@ -1022,9 +1022,10 @@ mod tests {
             &serde_json::to_string_pretty(&next).expect("json"),
         );
 
-        let n = tokio::task::spawn_blocking(move || server.join().expect("server thread"))
-            .await
-            .expect("join blocking");
+        let n =
+            bookclerk_config::task::spawn_blocking(move || server.join().expect("server thread"))
+                .await
+                .expect("join blocking");
         let n = n.expect("idle peer read");
         assert_eq!(
             n, 0,

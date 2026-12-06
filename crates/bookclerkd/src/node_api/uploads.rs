@@ -92,6 +92,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Request, State};
@@ -655,7 +656,7 @@ const UPLOAD_SWEEP_EVERY: Duration = Duration::from_secs(5 * 60);
 /// come) and deletes what each received, and deletes the files of uploads
 /// aborted on another node that this node received ([`sweep_uploads_once`]).
 pub(crate) fn spawn_upload_sweep(state: Arc<AppState>) {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("node_api.upload_sweep", async move {
         let mut tick = tokio::time::interval_at(
             tokio::time::Instant::now() + UPLOAD_SWEEP_EVERY,
             UPLOAD_SWEEP_EVERY,
@@ -663,7 +664,10 @@ pub(crate) fn spawn_upload_sweep(state: Arc<AppState>) {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
-            if let Err(err) = sweep_uploads_once(&state).await {
+            if let Err(err) = sweep_uploads_once(&state)
+                .instrument(bookclerk_config::task::pass_span("node_api.upload_sweep"))
+                .await
+            {
                 tracing::warn!(error = %err, "upload sweep failed");
             }
         }
@@ -881,7 +885,7 @@ impl Drop for Unrecorded {
         };
         let library = self.library.clone();
         let session = self.session.clone();
-        runtime.spawn(async move {
+        bookclerk_config::task::spawn_on(&runtime, async move {
             for write in pending {
                 if let Ok((destination, key, Ok(_))) = write.await {
                     copies.push((destination, key));
@@ -1053,21 +1057,24 @@ async fn tee(
             ..ObjectMeta::default()
         };
         let state = Arc::clone(&state);
-        unrecorded.pending.push(Some(tokio::spawn(async move {
-            let reader = ChannelReader {
-                rx,
-                pending: Bytes::new(),
-                state,
-            };
-            let result = destination
-                .backend
-                .put_stream(&write_key, Box::pin(reader), meta)
-                .await;
-            (destination, key, result)
-        })));
+        unrecorded
+            .pending
+            .push(Some(bookclerk_config::task::spawn(async move {
+                let reader = ChannelReader {
+                    rx,
+                    pending: Bytes::new(),
+                    state,
+                };
+                let result = destination
+                    .backend
+                    .put_stream(&write_key, Box::pin(reader), meta)
+                    .await;
+                (destination, key, result)
+            })));
     }
     let (lost_tx, mut lost_rx) = watch::channel(false);
-    let watcher = tokio::spawn(watch_fence(library.clone(), session.clone(), lost_tx));
+    let watcher =
+        bookclerk_config::task::spawn(watch_fence(library.clone(), session.clone(), lost_tx));
     let mut stream = body.into_data_stream();
     let mut hasher = sha2::Sha256::new();
     let mut seen = 0u64;
@@ -1200,7 +1207,7 @@ pub(crate) async fn drop_tee_waiting_for_its_locks(
             .map_or(0, Arc::strong_count)
     };
     let alone = references();
-    let task = tokio::spawn(async move {
+    let task = bookclerk_config::task::spawn(async move {
         let _ = tee(&library, &session, index, body, destinations).await;
     });
     // A waiter adds its own references to the lock's entry.
@@ -1922,7 +1929,7 @@ async fn start_file(
         let library = library.clone();
         let session = session.clone();
         let key = key.clone();
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             let count = destinations.len();
             let ids = destination_ids(&destinations);
             let outcome = tee(&library, &session, index, part_body(rx), destinations).await;
@@ -1961,7 +1968,7 @@ async fn start_staged_file(
         let library = library.clone();
         let session = session.clone();
         let key = key.clone();
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             let outcome = stage(&library, &session, index, part_body(rx), &path).await;
             let response = settle_staged(&state, &library, &session, index, &path, outcome).await;
             forget_part_stream(&key, generation);
@@ -2005,7 +2012,8 @@ async fn stage(
         }
     };
     let (lost_tx, mut lost_rx) = watch::channel(false);
-    let watcher = tokio::spawn(watch_fence(library.clone(), session.clone(), lost_tx));
+    let watcher =
+        bookclerk_config::task::spawn(watch_fence(library.clone(), session.clone(), lost_tx));
     let mut stream = body.into_data_stream();
     let mut hasher = sha2::Sha256::new();
     let mut seen = 0u64;
@@ -2266,7 +2274,7 @@ mod tests {
     /// the input ends, then answers `received`.
     fn draining_stream(key: &str, size: u64) -> PartStream {
         let (feed, mut rx) = mpsc::channel::<io::Result<Bytes>>(CHANNEL_CHUNKS);
-        let write = tokio::spawn(async move {
+        let write = bookclerk_config::task::spawn(async move {
             while rx.recv().await.is_some() {}
             answer(StatusCode::OK, "received", None)
         });

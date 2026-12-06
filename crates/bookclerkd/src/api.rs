@@ -2207,7 +2207,10 @@ impl RequestOutcome {
 /// and route, and the caller's trace when [`trusted_traceparent`] allows
 /// continuing it.
 fn request_span(request: &Request, signed_in: &SignedInRoutes) -> tracing::Span {
+    // A root whatever is current: the connection's task may have been
+    // started inside a service's span.
     let span = tracing::span!(
+        parent: None,
         Level::INFO,
         "http.request",
         method = %request.method(),
@@ -3927,7 +3930,9 @@ async fn discover_plugins_for_settings(
 ) -> Vec<bookclerk_plugin_host::DiscoveredPlugin> {
     const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
     let cfg = config.clone();
-    let task = tokio::task::spawn_blocking(move || bookclerk_plugin_host::discover_plugins(&cfg));
+    let task = bookclerk_config::task::spawn_blocking(move || {
+        bookclerk_plugin_host::discover_plugins(&cfg)
+    });
 
     match timeout(DISCOVERY_TIMEOUT, task).await {
         Ok(Ok(Ok(plugins))) => plugins,
@@ -4789,11 +4794,11 @@ async fn get_diagnostics_reports(
         .as_ref()
         .map(|p| p.files_dir.clone());
     let reports = match files_dir {
-        Some(dir) => {
-            tokio::task::spawn_blocking(move || bookclerk_config::load_report_history(&dir))
-                .await
-                .unwrap_or_default()
-        }
+        Some(dir) => bookclerk_config::task::spawn_blocking(move || {
+            bookclerk_config::load_report_history(&dir)
+        })
+        .await
+        .unwrap_or_default(),
         None => Vec::new(),
     };
     Json(DiagnosticsReportsResponse {

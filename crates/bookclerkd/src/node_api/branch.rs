@@ -455,7 +455,11 @@ pub(crate) async fn credential_sharing(
     }
     let mut seen: BTreeMap<String, bool> = BTreeMap::new();
     let cfg = state.config.read().await.clone();
-    match tokio::task::spawn_blocking(move || bookclerk_plugin_host::discover_plugins(&cfg)).await {
+    match bookclerk_config::task::spawn_blocking(move || {
+        bookclerk_plugin_host::discover_plugins(&cfg)
+    })
+    .await
+    {
         Ok(Ok(plugins)) => {
             for plugin in plugins {
                 note(

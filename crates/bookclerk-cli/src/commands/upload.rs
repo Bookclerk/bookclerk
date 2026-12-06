@@ -139,7 +139,7 @@ pub async fn run(
     anyhow::ensure!(!files.is_empty(), "no files to upload");
     let base = daemon_base_url(config);
     let token = operator_bearer(config).await?;
-    tokio::task::spawn_blocking(move || {
+    bookclerk_config::task::spawn_blocking(move || {
         upload(&base, token.as_deref(), &files, wait, resume.as_deref())
     })
     .await

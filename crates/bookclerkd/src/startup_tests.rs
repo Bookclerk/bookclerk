@@ -362,7 +362,7 @@ async fn a_listening_host_binds_serves_and_stops_on_shutdown() {
     let state = parts.state.clone();
     let reload = parts.listen_reload.clone();
     let shutdown = parts.process_shutdown.clone();
-    let served = tokio::spawn(serve_listeners(parts));
+    let served = bookclerk_config::task::spawn(serve_listeners(parts));
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while state.last_bound_listen.read().await.is_none() {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -379,4 +379,101 @@ async fn a_listening_host_binds_serves_and_stops_on_shutdown() {
         .expect("the daemon stops")
         .unwrap()
         .unwrap();
+}
+
+/// Every line a started host writes in its first seconds (startup, the
+/// first pass of each background service, a job worker and event worker
+/// idling, a web request) carries a trace id and span id. A line written
+/// outside every span would have none: a background loop without its
+/// service span, or a task started without the caller's span.
+///
+/// Work on blocking threads is not seen here (the capture is this
+/// thread's), and neither are other crates' lines.
+#[tokio::test]
+async fn every_line_a_started_host_writes_carries_trace_ids() {
+    use std::sync::{Arc, Mutex};
+    use tracing::Instrument as _;
+    use tracing_subscriber::layer::{Context, SubscriberExt as _};
+    use tracing_subscriber::registry::LookupSpan;
+    use tracing_subscriber::Layer;
+
+    /// Each Bookclerk line without ids: its target and message.
+    type Untraced = Arc<Mutex<Vec<String>>>;
+
+    /// Records the Bookclerk lines that have no ids in scope.
+    struct Capture(Untraced, Arc<Mutex<usize>>);
+
+    impl<S> Layer<S> for Capture
+    where
+        S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+    {
+        fn on_event(&self, event: &tracing::Event<'_>, ctx: Context<'_, S>) {
+            let target = event.metadata().target();
+            if !(target.starts_with("bookclerk") || target == "sql_trace") {
+                return;
+            }
+            *self.1.lock().unwrap() += 1;
+            let traced = ctx
+                .event_scope(event)
+                .and_then(bookclerk_config::trace_context::ids_in_scope)
+                .is_some();
+            if !traced {
+                /// The event's message.
+                #[derive(Default)]
+                struct Message(String);
+                impl tracing::field::Visit for Message {
+                    fn record_debug(
+                        &mut self,
+                        field: &tracing::field::Field,
+                        value: &dyn std::fmt::Debug,
+                    ) {
+                        if field.name() == "message" {
+                            self.0 = format!("{value:?}");
+                        }
+                    }
+                }
+                let mut message = Message::default();
+                event.record(&mut message);
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(format!("{target}: {}", message.0));
+            }
+        }
+    }
+
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let untraced = Untraced::default();
+    let seen = Arc::new(Mutex::new(0_usize));
+    let subscriber = tracing_subscriber::registry()
+        .with(bookclerk_config::trace_context::otel_layer())
+        .with(bookclerk_config::trace_context::trace_id_layer())
+        .with(Capture(Arc::clone(&untraced), Arc::clone(&seen)));
+    let _default = tracing::subscriber::set_default(subscriber);
+
+    let files = tempfile::tempdir().unwrap();
+    let parts = async {
+        let opened = opened(&files, "[daemon]\ntray = false\n").await;
+        assemble_host(opened, HostMode::Embedded).await.unwrap()
+    }
+    .instrument(bookclerk_config::root_span!("daemon.start"))
+    .await;
+    let response = parts
+        .app
+        .clone()
+        .oneshot(Request::get("/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    // Long enough for each service's first pass and an idle worker tick.
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+
+    let untraced = untraced.lock().unwrap().clone();
+    assert!(*seen.lock().unwrap() > 0, "the host wrote nothing");
+    assert!(
+        untraced.is_empty(),
+        "{} lines without ids:\n{}",
+        untraced.len(),
+        untraced.join("\n")
+    );
 }

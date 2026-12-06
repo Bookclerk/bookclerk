@@ -399,7 +399,7 @@ async fn postgres_a_write_waiting_on_the_edition_sees_an_owner_created_meanwhile
     let title_a = title_of(&store, &a).await;
     let writer = {
         let store = store.clone();
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             store
                 .write_title_acquire_status(&title_a, AcquireStatus::Error, None, Some("late"))
                 .await
@@ -496,7 +496,7 @@ async fn postgres_an_acquire_waiting_on_a_reset_announces_again() {
         .unwrap();
     let writer = {
         let (store, a) = (store.clone(), a.clone());
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             store
                 .set_holding_acquire_status(&a, AcquireStatus::Acquired, Some("A/a.m4b"), None)
                 .await

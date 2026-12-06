@@ -597,7 +597,7 @@ pub async fn post_clerk_callback(
     // (the client gone, or the API deadline) still finishes both once the
     // library has handed over the card.
     let replaces_node = sign_in.replaces_node;
-    let finished = tokio::spawn(async move {
+    let finished = bookclerk_config::task::spawn(async move {
         let left_branch = if let Some(node_id) = replaces_node {
             match crate::library_link::leave_link(&state, exchanged.library_id(), Some(&node_id))
                 .await

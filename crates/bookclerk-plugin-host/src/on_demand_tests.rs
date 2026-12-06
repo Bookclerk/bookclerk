@@ -425,7 +425,7 @@ async fn a_call_in_flight_keeps_the_guest_past_the_idle_timeout() {
     first.held.store(true, Ordering::SeqCst);
     let delivering = {
         let proxy = Arc::clone(&proxy);
-        tokio::spawn(async move { proxy.deliver_domain_event(event()).await })
+        bookclerk_config::task::spawn(async move { proxy.deliver_domain_event(event()).await })
     };
     wait_for("the delivery to start", || {
         proxy.activation.in_flight() == 1
@@ -465,7 +465,7 @@ async fn concurrent_calls_on_a_sleeping_proxy_start_one_guest() {
     let calls: Vec<_> = (0..8)
         .map(|_| {
             let proxy = Arc::clone(&proxy);
-            tokio::spawn(async move { proxy.deliver_domain_event(event()).await })
+            bookclerk_config::task::spawn(async move { proxy.deliver_domain_event(event()).await })
         })
         .collect();
     // Hold the first wake until every call is waiting on it.
@@ -733,7 +733,7 @@ async fn a_call_waiting_on_a_wake_does_not_start_a_guest_after_stop() {
     let slot = proxy.activation.slot().lock().await;
     let waiting = {
         let proxy = Arc::clone(&proxy);
-        tokio::spawn(async move { proxy.deliver_domain_event(event()).await })
+        bookclerk_config::task::spawn(async move { proxy.deliver_domain_event(event()).await })
     };
     wait_for("the call to wait on the slot", || {
         proxy.activation.in_flight() == 1
@@ -761,7 +761,7 @@ async fn a_guest_that_finishes_starting_after_stop_is_stopped_unused() {
     wait_asleep(&proxy, &first).await;
     let waking = {
         let proxy = Arc::clone(&proxy);
-        tokio::spawn(async move { proxy.deliver_domain_event(event()).await })
+        bookclerk_config::task::spawn(async move { proxy.deliver_domain_event(event()).await })
     };
     // The wake holds the slot while the starter waits on the gate.
     wait_for("the wake to hold the slot", || {
