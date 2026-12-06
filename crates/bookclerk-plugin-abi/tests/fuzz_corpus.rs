@@ -1,5 +1,5 @@
 //! Replays the checked-in `sql_parse`, `abi_decode`, `abi_roundtrip`,
-//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer` and `provision_reply` fuzz corpora in PR CI
+//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer` and `provision_reply` fuzz corpora in PR CI
 //! (no libFuzzer required), so an input that once crashed a decoder stays
 //! fixed (`docs/adr/untrusted-input-fuzzing.md`).
 // Test code: a failed assertion or a missing corpus file is the test failing,
@@ -246,13 +246,13 @@ const SCAN_PAGE_SELECTOR: u8 = 37;
 /// See [`SCAN_PAGE_SELECTOR`].
 const CATALOG_HITS_SELECTOR: u8 = 52;
 /// See [`SCAN_PAGE_SELECTOR`].
-const METADATA_RECORDS_SELECTOR: u8 = 106;
+const METADATA_RECORDS_SELECTOR: u8 = 111;
 /// See [`SCAN_PAGE_SELECTOR`].
-const METADATA_CHAPTERS_SELECTOR: u8 = 109;
+const METADATA_CHAPTERS_SELECTOR: u8 = 114;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_FETCH_PARAMS_SELECTOR: u8 = 111;
+const COVER_FETCH_PARAMS_SELECTOR: u8 = 116;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_IMAGES_SELECTOR: u8 = 114;
+const COVER_IMAGES_SELECTOR: u8 = 119;
 
 /// A scan page with every structured book record and paging field filled.
 fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
@@ -285,11 +285,13 @@ fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
                     name: "Host One".into(),
                     role: CreditRole::Host,
                     level: CreditLevel::RoleDefault,
+                    store_contributor_id: None,
                 },
                 Credit {
                     name: "Guest Two".into(),
                     role: CreditRole::Cast,
                     level: CreditLevel::Edition,
+                    store_contributor_id: None,
                 },
             ],
             series_entries: vec![SeriesEntry {
@@ -387,11 +389,13 @@ fn structured_metadata_records() -> bookclerk_plugin_abi::MetadataRecords {
                         name: "Frank Herbert".into(),
                         role: CreditRole::Author,
                         level: CreditLevel::RoleDefault,
+                        store_contributor_id: None,
                     },
                     Credit {
                         name: "Scott Brick".into(),
                         role: CreditRole::Narrator,
                         level: CreditLevel::Expression,
+                        store_contributor_id: None,
                     },
                 ],
                 series_entries: vec![SeriesEntry {
@@ -690,11 +694,11 @@ fn structured_book_record_seeds_are_current() {
 
 /// `read_any_message` selectors of `ContentSource.refreshCredentials`, whose
 /// seeds live in `fuzz/corpus/{abi_decode,abi_roundtrip}/refresh_credentials_*.bin`.
-const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u8 = 187;
+const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u8 = 192;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_RESULT_SELECTOR: u8 = 188;
+const REFRESH_CREDENTIALS_RESULT_SELECTOR: u8 = 193;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_REPLY_SELECTOR: u8 = 189;
+const REFRESH_CREDENTIALS_REPLY_SELECTOR: u8 = 194;
 
 /// The committed `refreshCredentials` seeds (the host's params, a guest's
 /// result with refreshed credentials and an expiry, an empty result, and the
@@ -1216,6 +1220,116 @@ fn scan_page_seeds_are_current() {
         seed.push(u8::try_from(account.len()).expect("short account"));
         seed.extend_from_slice(account.as_bytes());
         seed.extend(encode_scan_page_bytes(&page).expect("encode"));
+        let path = dir.join(name);
+        if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+            std::fs::write(&path, &seed).expect("write seed");
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("read seed"),
+            seed,
+            "{} is stale; rerun with UPDATE_FUZZ_SEEDS=1",
+            path.display()
+        );
+    }
+}
+
+#[path = "../../../fuzz/oracles/entity_listing.rs"]
+mod entity_listing_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/entity_listing.rs` with the shared oracle.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_entity_listing_holds_invariants() {
+    let mut checked = 0;
+    for path in corpus_files("entity_listing") {
+        entity_listing_oracle::check(&std::fs::read(&path).expect("read"));
+        checked += 1;
+    }
+    assert!(checked > 0, "no entity_listing seed");
+}
+
+/// Seeds for `entity_listing`: an accepted series page and last page, and
+/// one reply breaking each rule. Refresh with `UPDATE_FUZZ_SEEDS=1`.
+// Test code: failed I/O or encoding is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn entity_listing_seeds_are_current() {
+    use bookclerk_plugin_abi::{
+        encode_entity_listing_bytes, CatalogHit, Credit, CreditLevel, CreditRole, EntityListing,
+        EntityProfile, SeriesEntry,
+    };
+
+    let hit = |n: u32| CatalogHit {
+        product_id: format!("B{n:09}"),
+        title: format!("Book {n}"),
+        credits: vec![Credit {
+            name: "Ann Author".into(),
+            role: CreditRole::Author,
+            level: CreditLevel::RoleDefault,
+            store_contributor_id: Some("A000000001".into()),
+        }],
+        series_entries: vec![SeriesEntry {
+            name: "Saga".into(),
+            position: Some(n.to_string()),
+            store_series_id: Some("S000000001".into()),
+        }],
+        ..CatalogHit::default()
+    };
+    let profile = EntityProfile {
+        name: Some("Saga".into()),
+        description: Some("A long saga.".into()),
+        image_url: Some("https://img.example/saga.jpg".into()),
+        url: Some("https://store.example/series/saga".into()),
+    };
+    let first = EntityListing {
+        found: true,
+        profile: profile.clone(),
+        hits: vec![hit(1), hit(2)],
+        next_page: Some(2),
+        total: Some(4),
+    };
+    let seeds: Vec<(&str, u8, u8, EntityListing)> = vec![
+        ("series_first_page.bin", 1, 2, first.clone()),
+        (
+            "series_last_page.bin",
+            2,
+            2,
+            EntityListing {
+                hits: vec![hit(3), hit(4)],
+                next_page: None,
+                ..first.clone()
+            },
+        ),
+        ("not_found.bin", 1, 20, EntityListing::default()),
+        ("too_many_books.bin", 1, 1, first.clone()),
+        (
+            "books_when_not_found.bin",
+            1,
+            20,
+            EntityListing {
+                found: false,
+                ..first.clone()
+            },
+        ),
+        ("next_page_behind.bin", 2, 20, first.clone()),
+        (
+            "plain_http_image.bin",
+            1,
+            20,
+            EntityListing {
+                profile: EntityProfile {
+                    image_url: Some("http://img.example/saga.jpg".into()),
+                    ..profile.clone()
+                },
+                ..first.clone()
+            },
+        ),
+    ];
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/entity_listing");
+    for (name, page, limit, listing) in seeds {
+        let mut seed = vec![page, limit];
+        seed.extend(encode_entity_listing_bytes(&listing).expect("encode"));
         let path = dir.join(name);
         if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
             std::fs::write(&path, &seed).expect("write seed");

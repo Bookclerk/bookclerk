@@ -838,6 +838,7 @@ pub(crate) fn request_from_title(
         metadata: crate::AcquireMetadata::default(),
         library_copies: crate::LibraryCopySource::default(),
         destination_keys: crate::DestinationKeys::default(),
+        record_as: None,
     }
 }
 

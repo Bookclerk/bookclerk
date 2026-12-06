@@ -23,6 +23,7 @@ mod backend_migrate;
 mod backup;
 mod binding_schema;
 pub mod column_read;
+pub mod commit_signal;
 pub mod control_plane;
 pub mod database_credential;
 mod db_atomic;
@@ -208,6 +209,7 @@ pub use store::work_tags::{
 pub use store::RecoveryCodeIssue;
 pub use store::{
     apply_user_states,
+    catalog_intake::{IntakeItem, IntakeKind, Repointed},
     catalog_listings::{
         CatalogListing, CatalogListingRecord, ListedProduct, ListingDetail, ListingOffer,
         OfferAudience, RecordedListings, CATALOG_LISTING_REFRESH,
@@ -265,6 +267,7 @@ pub use store::{
         plan_pass, PassStart, QualityCheckState, ScanState, FULL_PASS_INTERVAL, RESUME_CURSOR_TTL,
     },
     set_dispatch_chunk_for_test,
+    store_entities::{FillTarget, StoreEntityKey, StoreEntityKindKey, StoreEntityProfile},
     user_title_state::{FieldEdit, UserStateEdit},
     work_split::{
         parse_work_split_request, SplitOutcome, WorkSplitBody, WorkSplitRequest,

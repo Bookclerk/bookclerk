@@ -486,6 +486,7 @@ pub(crate) fn listing_draft(evidence: &Evidence, product_id: &str) -> ListingDra
             .map(|name| (name.clone(), evidence.series_position.clone()))
             .collect(),
         parent_product_id: None,
+        store_ids: Vec::new(),
     }
 }
 

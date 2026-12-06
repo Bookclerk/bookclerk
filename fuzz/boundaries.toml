@@ -196,6 +196,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.entity_listing]
+crate = "bookclerk-plugin-abi"
+boundary = "One ContentSource.listSeries / listContributor reply: no more books than the page asked for, none when not found, a next page past the one asked for, and a profile within its byte bounds with https links only"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.metadata_file_record]
 crate = "bookclerk-plugin-abi"
 boundary = "A metadata-file dialect's parse reply: what a sidecar says, its field list, credit roles, text and list caps, dates and chapter order, against the dialect's declared fields"
@@ -756,6 +763,14 @@ boundary = "Audible public catalog answers: search results and a title's similar
 input_from = "store"
 # The audible guest parses them for Discover, and host enrichment links the
 # same crate.
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.audible_series]
+crate = "bookclerk-audible-catalog"
+boundary = "Audible's catalog reply for a series product: its child books and their series positions"
+input_from = "store"
+# The audible guest's listSeries parses it for the catalog fill.
 side = "host"
 artifacts = ["bookclerk"]
 

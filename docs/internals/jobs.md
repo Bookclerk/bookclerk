@@ -209,6 +209,8 @@ stateDiagram-v2
 | `discover_candidates` | `discover_candidates:subject={key}` (pinned: `…:instance={id}`) | `network` | `run_discover_candidates`: asks this node's stores, admits one pinned job per storefront instance deployed only elsewhere, then admits the subject's `discover_feed` |
 | `discover_feed` | `discover_feed:subject={key}` | `network` | `run_discover_feed` (no network; ranks stored candidates) |
 | `discover_embed` | `discover_embed:node={id}` | `network` | `run_discover_embed` on the node whose plugin serves the text embedding model (pinned by `payload.node_id`); embeds works whose vector is missing or stale, then admits every stored feed's `discover_feed` (see [Embedding the library](discovery.md#embedding-the-library)) |
+| `intake_drain` | `intake_drain` | `network` | `run_intake_drain`: asks the stores about wishes saved since the last drain (purchase hints, edition lookups), pools their answers, then points each wish at its work and announces it (see [Batched intake](discovery.md#batched-intake)) |
+| `catalog_fill` | `catalog_fill:store={plugin key}` | `network` | `run_catalog_fill` on a node that runs the storefront instance (pinned by `payload.plugin_instance_id`; one fill per store at a time, so its daily call count has one writer): lists that store's due series and people, pools their books and records the store's profile, within the store's daily call cap (see [Catalog fill](discovery.md#catalog-fill)) |
 | `discover_request_queue` | `discover_request_queue` | `network` | `run_discover_request_queue` (no network; ranks the shared request queue) |
 | `cache_sweep` | `cache_sweep:node={id}` | `network` | `run_cache_sweep` (no network; one node's image caches and job scratch) |
 | `search_index_rebuild` | `search_index_rebuild:node={id}` | `network` | `run_search_index_rebuild` (no network; rebuilds one node's search index) |
@@ -597,6 +599,46 @@ settings of the node that claims it.
 A branch node's operator asks its library for a scan with `bookclerk
 libraries scan` ([Libraries and branch nodes](../server/branches.md)).
 
+## Idle waits and commit signals
+
+A worker that finds nothing to do does not poll the database on a short
+timer. It sleeps until the first of:
+
+1. **A commit signal for its tables.** Every write the host commits to the
+   library database through the database plugin (`bookclerk-library`'s
+   `commit_signal` module) signals the topics of the tables it changed:
+   `jobs`, `domain_events`, `event_deliveries`, the control-plane tables
+   (instances, deployments, placements, installs, versions, schemas,
+   nodes and configuration documents) or the library-link tables. A
+   statement that changed no rows, and a row-lock update such as
+   `UPDATE nodes SET heartbeat_at = heartbeat_at`, signal nothing; a
+   write whose table cannot be read off the statement signals every topic.
+   Writes inside a transaction signal only once it commits.
+2. **The next waiting row coming due.** The job and delivery workers read
+   the earliest future `run_after` of their queue (one indexed row) and
+   wake then, no sooner than 250 ms from now.
+3. **The backstop**, 60 seconds.
+
+The first signal after a quiet spell starts a pass at once. While work
+runs, its own lease renewals and progress writes signal its topic too, so a
+signalled pass waits until 5 seconds after the previous pass started: an
+idle worker makes at most one pass per 5 seconds while work runs, and none
+while nothing does. After a failed pass the event dispatcher waits at least
+5 seconds, even when its late-join reconcile is overdue.
+
+The backstop covers what no signal on this node reaches: writes by another
+node or by the CLI (a separate process), leases that expire with time, and
+a signal lost to a failed request. A Postgres change feed (`LISTEN`/`NOTIFY`)
+can later turn other nodes' commits into the same signals through
+`commit_signal::signal_tables`, and the backstop then only covers leases and
+lost notices.
+
+Control-plane documents read on a timer (the heartbeat's `node.runtime`
+and cache settings, a drop folder's `core.intake` settings) come from a
+cache that a control-plane commit on this node, or a node-queue notice of
+one on another node, invalidates, and that re-reads at least every
+minute. Writes that compare and swap still read the stored row.
+
 ## Leases and crash recovery
 
 - Default lease is 60s (`jobs.lease_seconds`); the worker heartbeats at
@@ -612,7 +654,7 @@ libraries scan` ([Libraries and branch nodes](../server/branches.md)).
   releasing an unexecuted lease does not consume `attempt_count`.
   Expired-lease reclaim restores `resume_pending` when a checkpoint exists
   so a crash during resume does not burn an attempt.
-- Startup and each worker tick call `reclaim_expired_leases`.
+- Startup and each worker pass call `reclaim_expired_leases`.
 - Books left `queued` / `downloading` with **no** running acquire job are set
   to `error` (`orphaned_after_restart`). The next acquire job retries them.
 - Scratch dirs under `{cache}/acquire` and `{cache}/acquire-pdf` are reserved
@@ -990,7 +1032,7 @@ visible:
 | OIDC authorization codes, portal sessions | Past `expires_at` |
 | OIDC refresh tokens | Past `expires_at`, or revoked |
 | Claim tickets, user invites, node enrollment links | 30 days past `expires_at` (expired and redeemed ones stay listed until then) |
-| Committed or aborted host uploads | 1 day past `expires_at`; open uploads are kept, since an abort still reads them, and so is a branch's catalog upload while a file record names it as writer, since that is how its files are known to be the branch's |
+| Committed or aborted copy offers | 1 day past `expires_at`; open offers are kept, since an abort still reads them, and so is a branch's catalog offer while a file record names it as writer, since that is how its files are known to be the branch's |
 | Storage-scan inventories | Job terminal or gone; a jobless (CLI) scan silent for 1 day |
 | `security_audit_events`, `configuration_audit` | 365 days old |
 | `configuration_changes` | 30 days old (the document and its audit row keep the content) |

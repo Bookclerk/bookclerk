@@ -21,17 +21,18 @@
 //! 2. branch → library: [`crate::Body::CatalogSync`] batches of titles
 //!    after the cursor, each naming the cursor after it; answered with
 //!    [`crate::Body::CatalogAccepted`] and the titles whose files it wants.
-//! 3. branch → library: [`crate::Body::CatalogUpload`] for one wanted
-//!    title; answered with [`crate::Body::UploadGranted`] (the token sealed
-//!    for job [`CATALOG_ITEM`]), then the files go over the upload endpoint
-//!    exactly as a host acquire's do.
+//! 3. branch → library: [`crate::Body::CatalogOffer`] with the copy of one
+//!    wanted title; answered with [`crate::Body::UploadGranted`] (the token
+//!    sealed for job [`CATALOG_ITEM`]), then the files go over the upload
+//!    endpoint exactly as a host acquire's offered copy does, and the
+//!    commit takes them through the library's own acquire.
 
 use serde::{Deserialize, Serialize};
 
 use crate::frames::{is_storage_key, MAX_UPLOAD_FILES, MAX_UPLOAD_FILE_BYTES};
 
 /// Item kind of the catalog fence (`lost.item`), and the job id a catalog
-/// upload's token is sealed for.
+/// offer's token is sealed for.
 pub const CATALOG_ITEM: &str = "catalog";
 
 /// Most titles one [`crate::Body::CatalogSync`] batch may carry.

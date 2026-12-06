@@ -919,6 +919,7 @@ pub fn acquire_request(
         metadata: bookclerk_acquire::AcquireMetadata::default(),
         library_copies: bookclerk_acquire::LibraryCopySource::default(),
         destination_keys: bookclerk_acquire::DestinationKeys::default(),
+        record_as: None,
     }
 }
 

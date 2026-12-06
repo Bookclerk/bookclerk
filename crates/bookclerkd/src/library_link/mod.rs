@@ -10,7 +10,7 @@
 //! client keeps dialing with the previous store's links and keys. A link
 //! joined while the daemon runs gets a client at once for a join through
 //! this daemon ([`start_link_now`], the SPA's Join wizard and invite tab),
-//! and within [`consent::CONSENT_POLL`] for one the CLI recorded. A link
+//! and within [`LINK_POLL`] for one the CLI recorded. A link
 //! that stops being active while its client runs (Leave library or
 //! `bookclerk libraries leave`, which also delete its keys) stops the client
 //! within [`consent::CONSENT_POLL`]; [`leave_link`] tells the owner first
@@ -185,6 +185,26 @@ enum LinkStop {
     /// dial lease ([`dial_lease_name`]), so it dials the parent now.
     LeaseLost,
 }
+
+/// What one [`start_clients`] round left to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinkStarts {
+    /// Every active link was handled.
+    Complete,
+    /// The links or a link's keys could not be read: try again with a
+    /// growing delay.
+    Retry,
+    /// A sibling install sharing the database holds a link's dial lease:
+    /// look again every [`consent::CONSENT_POLL`], since a released lease
+    /// signals nothing here.
+    SiblingDials,
+}
+
+/// Longest gap between two reads of `library_links` while every link has a
+/// client. A join written by this daemon starts its client at once (and
+/// commits to the table signal the supervisor); this bounds how late a join
+/// the CLI recorded in another process is noticed.
+const LINK_POLL: Duration = Duration::from_secs(30);
 
 /// How long a link's dial lease lasts unrenewed. The watcher renews it
 /// every [`consent::CONSENT_POLL`], so a dialing install that dies hands
@@ -568,8 +588,8 @@ fn public_origin_source(state: &Arc<AppState>) -> capacity::PublicOriginSource {
 /// node never dials twice) and starts the new store's set.
 ///
 /// Links joined while it runs are started at once for a join through this
-/// daemon ([`start_link_now`]) and within [`consent::CONSENT_POLL`] for one
-/// the CLI recorded. When the links or a link's keys could not be read,
+/// daemon ([`start_link_now`]), on the next commit to `library_links` in
+/// this process, and within [`LINK_POLL`] for one the CLI recorded. When the links or a link's keys could not be read,
 /// the read is retried with a growing delay ([`LINK_RETRY_MIN`] to
 /// [`LINK_RETRY_MAX`]) and only the links not yet running are started, so a
 /// transient database error at startup does not leave an enrolled node
@@ -579,6 +599,9 @@ fn public_origin_source(state: &Arc<AppState>) -> capacity::PublicOriginSource {
 async fn supervise_library_links(state: Arc<AppState>) {
     let mut swaps = state.library_swaps.subscribe();
     let mut joins = JOINED.subscribe();
+    let mut link_commits = bookclerk_library::commit_signal::subscribe(
+        bookclerk_library::commit_signal::CommitTopic::Links,
+    );
     loop {
         // Mark the current swap seen before reading the library, so a swap
         // published after this read always wakes the wait below.
@@ -607,13 +630,14 @@ async fn supervise_library_links(state: Arc<AppState>) {
                 &mut clients,
             )
             .await;
-            let wait = if complete {
-                consent::CONSENT_POLL
-            } else {
-                retry
+            let wait = match complete {
+                LinkStarts::Complete => LINK_POLL,
+                LinkStarts::SiblingDials => consent::CONSENT_POLL,
+                LinkStarts::Retry => retry,
             };
             tokio::select! {
                 changed = swaps.changed() => break changed.is_ok(),
+                () = link_commits.changed() => link_commits.mark_seen(),
                 Some(library_id) = relinks.recv() => {
                     running.remove(&library_id);
                     bookclerk_config::task::spawn(purge_after_grace(
@@ -625,7 +649,7 @@ async fn supervise_library_links(state: Arc<AppState>) {
                 }
                 Ok(()) = joins.changed() => {}
                 () = tokio::time::sleep(wait) => {
-                    if !complete {
+                    if complete == LinkStarts::Retry {
                         retry = (retry * 2).min(LINK_RETRY_MAX);
                     }
                 }
@@ -749,9 +773,9 @@ async fn purge_departed_link_state(
 ///
 /// # Returns
 ///
-/// `false` when the links or a link's keys could not be read, so the
-/// caller should try again; `true` when every active link was handled
-/// (started, or refused for a reason a retry would not change).
+/// Whether every active link was handled (started, or refused for a reason
+/// a retry would not change), must be tried again, or waits for a sibling
+/// install's dial lease.
 async fn start_clients(
     state: &Arc<AppState>,
     library: &LibraryStore,
@@ -759,15 +783,16 @@ async fn start_clients(
     relink: &mpsc::UnboundedSender<String>,
     running: &mut BTreeSet<String>,
     clients: &mut Vec<JoinHandle<()>>,
-) -> bool {
+) -> LinkStarts {
     let links = match list_library_links(library).await {
         Ok(links) => links,
         Err(err) => {
             tracing::warn!(error = %err, "could not read library links; retrying");
-            return false;
+            return LinkStarts::Retry;
         }
     };
     let mut complete = true;
+    let mut sibling_dials = false;
     let pending: Vec<_> = {
         let failed = failed();
         links
@@ -780,7 +805,7 @@ async fn start_clients(
             .collect()
     };
     if pending.is_empty() {
-        return complete;
+        return LinkStarts::Complete;
     }
     let (files_dir, config) = {
         let cfg = state.config.read().await;
@@ -792,7 +817,7 @@ async fn start_clients(
         Ok(identity) => identity.node_id,
         Err(err) => {
             tracing::warn!(error = %err, "node identity unavailable; library links not dialed yet");
-            return false;
+            return LinkStarts::Retry;
         }
     };
     // A failed discovery approves no platform plugin automatically.
@@ -814,7 +839,10 @@ async fn start_clients(
             Ok(Some(lease)) => lease,
             // A sibling install sharing this database dials it; this one
             // tries again each poll and takes over once that lease expires.
-            Ok(None) => continue,
+            Ok(None) => {
+                sibling_dials = true;
+                continue;
+            }
             Err(err) => {
                 tracing::warn!(library_id = %link.parent_library_id, error = %err, "library link dial lease unavailable; not connecting yet");
                 complete = false;
@@ -1091,7 +1119,13 @@ async fn start_clients(
             let _ = relink.send(library_id);
         }));
     }
-    complete
+    if !complete {
+        LinkStarts::Retry
+    } else if sibling_dials {
+        LinkStarts::SiblingDials
+    } else {
+        LinkStarts::Complete
+    }
 }
 
 /// Records `run` as the running client of `library_id`. A client still

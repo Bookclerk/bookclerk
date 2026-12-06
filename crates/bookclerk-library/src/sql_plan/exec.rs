@@ -201,6 +201,7 @@ pub async fn execute_compiled_on_with_caps(
     )
     .await
     .map_err(LibraryError::from_db_err)?;
+    crate::commit_signal::signal_committed(&compiled.request, &reply);
     Ok(interpret_typed_exec(&compiled, &reply, &hash))
 }
 
@@ -268,12 +269,15 @@ pub async fn execute_typed_on_session(
         crate::migrations::host_stamp_catalog(),
     )
     .map_err(LibraryError::from_db_err)?;
-    bookclerk_db_exec::execute_typed_envelope_on_connection(
+    let reply = bookclerk_db_exec::execute_typed_envelope_on_connection(
         db,
         &envelope,
         ExecCaps::from(max_result_rows),
         session.with_type_env(crate::migrations::host_sql_type_env()),
     )
     .await
-    .map_err(LibraryError::from_db_err)
+    .map_err(LibraryError::from_db_err)?;
+    // The batch ran as its own transaction on `db`, so it has committed.
+    crate::commit_signal::signal_committed(req, &reply);
+    Ok(reply)
 }

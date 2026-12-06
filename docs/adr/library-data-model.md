@@ -118,9 +118,11 @@ Each enum is a Rust enum matched exhaustively, a capnp enum on the wire, and a
 | --- | --- | --- |
 | `work_identifiers` | One external id of a work (an OpenLibrary work id, for example), shared by all its expressions and editions | `(scheme, value)` |
 | `edition_identifiers` | One external id of an edition: `scheme`, `value`, `marketplace` (empty for global schemes) and `strength` (see below) | `(scheme, value, marketplace)` for strong schemes only |
-| `contributors` | A person or organisation, with a sort name | Surrogate id |
+| `contributors` | A person or organisation, with a sort name; one row per person, joined only by a store id or a shared work ([series and contributor identity](entity-identity.md)) | Surrogate id |
+| `contributor_identifiers`, `series_identifiers` | One store id of a contributor or series: `scheme` (the store's plugin key), `marketplace`, `value` | `(scheme, marketplace, value)` |
+| `entity_merges` | A series or contributor row a store id merged into another (`kind`, `loser_id`, `survivor_id`) | Surrogate id |
 | `credits` | A contributor's `role` on a work, expression or edition, with a position | `(target_kind, target_id, contributor_id, role)` |
-| `series`, `series_entries` | A series and a work's place in it (position text plus a sortable decimal) | `(series_id, work_id)` |
+| `series`, `series_entries` | A series (one row per series, joined like contributors) and a work's place in it (position text plus a sortable decimal) | `(series_id, work_id)` |
 | `store_listings` | What a store sells: `plugin_key`, `marketplace`, `product_id`, the edition, the store's ratings and its own text for the listing as parsed columns (synopsis, cover, credits as printed, series and the store's series or show product id, URL), `observed_at` | `(plugin_key, marketplace, product_id)` |
 | `listing_offers` | What a listing costs one audience (`non_member` or `member`): price, label, currency, `observed_at` | `(listing_id, audience)` |
 | `holdings` | Ownership of a listing by an account (`plugin_key`, `account_id`), by a branch (`node_id`, `node:<node_id>` provenance), or by a patron who uploaded the book (`user_id`, `patron:<user_id>`; see [Uploads and ingest batches](uploads-and-ingest.md)), as typed holder columns with cascading foreign keys, with entitlement (`purchase`, `plus`, `loan`, `free`, or `own` for an upload) and `purchased_at` | Surrogate id; unique `(listing_id, holder)` |

@@ -7,19 +7,13 @@
 //! primary audio and PDF keys, but an acquire also writes chapter or part
 //! files and sidecars, and a naming template may put several titles in one
 //! folder. This table records each of those keys against the edition that
-//! wrote it, so a host upload can be refused a key another edition holds on
-//! that destination, an acquire can give a second edition its own path, and
-//! an aborted upload's copy is deleted only while the key is still that
-//! upload's.
+//! wrote it, so an acquire can give a second edition its own path.
 //!
 //! An acquire run on this node records each key just before it writes the
 //! file ([`LibraryStore::record_edition_file`]; the file is the edition's
-//! from then on, whichever edition had it before). A host upload claims
-//! every key of its manifest when it is granted
-//! ([`LibraryStore::claim_edition_file`]), and only keys no other edition
-//! holds (a Host job's upload of a book may take over keys a branch's
-//! catalog upload wrote); a grant refused part way gives back what it
-//! claimed ([`LibraryStore::release_edition_file`]).
+//! from then on, whichever edition had it before). A copy a branch offers
+//! is taken through such an acquire run, so its keys are recorded the
+//! same way, under the offer's id as writer.
 //!
 //! A title a branch shares here is a node holding of an edition, so its
 //! files are that edition's like any other.
@@ -32,8 +26,7 @@ use sea_orm::{
 use super::keyset::read_keyset;
 use super::{now_str, LibraryStore};
 use crate::entities::{
-    accounts, edition_acquisitions, edition_files, editions, holdings, node_upload_sessions,
-    store_listings,
+    accounts, edition_acquisitions, edition_files, editions, holdings, store_listings,
 };
 use crate::error::{LibraryError, Result};
 use crate::models::AcquireStatus;
@@ -104,12 +97,13 @@ enum Completes {
 }
 
 /// The `writer` one acquire run records its keys under:
-/// `acquire:<32 hex>`, unique to the run.
+/// `acquire:<32 hex>`, unique to the run, or for the run that takes a
+/// branch's catalog offer, the offer's upload id ([`Self::for_offer`]).
 ///
 /// Each run has its own, so a write that fails can release exactly the
 /// record this run made for it ([`LibraryStore::release_run_edition_file`])
-/// and never a concurrent run's record of the same key. It is never a host
-/// upload id, so no upload's claim mistakes a run's key for its own.
+/// and never a concurrent run's record of the same key: one offer is taken
+/// by one run at a time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcquireWriter(String);
 
@@ -121,6 +115,15 @@ impl AcquireWriter {
             "{ACQUIRE_WRITER}:{}",
             uuid::Uuid::new_v4().simple()
         ))
+    }
+
+    /// The writer of the files a branch's catalog offer delivered: the
+    /// offer's upload id, so the files stay known as that branch's
+    /// delivery (a branch that leaves may have them forgotten in bulk, and
+    /// another branch sharing the edition may adopt them).
+    #[must_use]
+    pub fn for_offer(upload_id: &str) -> Self {
+        Self(upload_id.to_string())
     }
 
     /// The stored `writer` value.
@@ -502,45 +505,6 @@ impl ClearStream for sea_orm::UpdateMany<edition_files::Entity> {
     }
 }
 
-/// Forgets what a record said of the copy at its key, for a new copy
-/// written there: its probe is stored once known.
-trait ForgetCopy {
-    /// The update with the probe, the [`AudioStream`] and the copy's
-    /// format and quality cleared.
-    fn forget_copy(self) -> Self;
-}
-
-impl ForgetCopy for sea_orm::UpdateMany<edition_files::Entity> {
-    fn forget_copy(self) -> Self {
-        self.col_expr(edition_files::Column::Lossless, Expr::value(0))
-            .col_expr(
-                edition_files::Column::BitrateKbps,
-                Expr::value(Option::<i64>::None),
-            )
-            .col_expr(
-                edition_files::Column::ContentType,
-                Expr::value(Option::<String>::None),
-            )
-            .col_expr(
-                edition_files::Column::SourceStore,
-                Expr::value(Option::<String>::None),
-            )
-            .col_expr(
-                edition_files::Column::ProbedAt,
-                Expr::value(Option::<String>::None),
-            )
-            .clear_stream()
-            .col_expr(
-                edition_files::Column::CopyFormat,
-                Expr::value(Option::<String>::None),
-            )
-            .col_expr(
-                edition_files::Column::CopyQuality,
-                Expr::value(Option::<String>::None),
-            )
-    }
-}
-
 /// An edition's acquire state (`edition_acquisitions`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditionAcquisition {
@@ -604,14 +568,6 @@ fn edition_file(row: edition_files::Model) -> Option<EditionFile> {
         role: FileRole::parse(&row.role),
         sha256: row.sha256,
     })
-}
-
-/// The condition matching a row that is still exactly `file`.
-fn still(file: &EditionFile) -> Condition {
-    Condition::all()
-        .add(edition_files::Column::OwnerKind.eq(file.owner.kind()))
-        .add(edition_files::Column::OwnerId.eq(file.owner.id()))
-        .add(edition_files::Column::Writer.eq(file.writer.as_str()))
 }
 
 impl LibraryStore {
@@ -918,322 +874,6 @@ impl LibraryStore {
         })
     }
 
-    /// Claims `key` on `destination` for `owner`, with `writer` (a host
-    /// upload id) as its latest writer.
-    ///
-    /// The claim succeeds when the key is unrecorded, already the owner's
-    /// (any account's row of the same edition), or recorded for an owner
-    /// that holds no key against this claim; answers false, changing
-    /// nothing, when another edition holds it. An edition holds its keys
-    /// against every claim while it exists. Each claim
-    /// is one conditional write, so of two uploads of different editions
-    /// racing for one key only one wins.
-    ///
-    /// `expected` is the record the caller read before
-    /// ([`Self::edition_file`]; `None` when unrecorded), which a refused
-    /// claim's release restores: the claim also answers false, changing
-    /// nothing, when the record is no longer that one (an acquire recorded
-    /// the key in between), so a release never removes a record the claim
-    /// did not replace.
-    ///
-    /// # Arguments
-    ///
-    /// * `destination`, `key` - The file's place.
-    /// * `owner` - Who claims it.
-    /// * `writer` - The host upload id.
-    /// * `role`, `sha256` - What the file is and its declared digest.
-    /// * `expected` - The record read before the claim.
-    /// * `title` - What the upload writes for: the
-    ///   account holding (`holdings.id`) of a job upload, or the node holding
-    ///   (`holdings.id`) of a catalog upload. A key its edition already
-    ///   holds is taken over only when this upload or an earlier upload for
-    ///   the same title (or, for a catalog upload, an earlier catalog upload
-    ///   of the same branch) wrote it, never one an acquire or another
-    ///   account's upload wrote: the edition's files are shared, so one node cannot
-    ///   replace them. A job upload may also take over a key a branch's
-    ///   catalog upload wrote (`catalog` false), as an acquire on this node
-    ///   would replace a delivered copy with its own.
-    /// * `catalog` - True for a catalog upload's claim.
-    /// * `upgrade` - True when the upload is a better copy of `owner`'s
-    ///   edition than the library holds: it takes over any key of that
-    ///   edition, whoever wrote it, though still never another edition's.
-    ///   An existing record keeps describing its file (only its writer
-    ///   changes), since the better copy is moved onto the key only at its
-    ///   commit ([`Self::describe_uploaded_file`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a write fails.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn claim_edition_file(
-        &self,
-        destination: &str,
-        key: &str,
-        owner: &FileOwner,
-        writer: &str,
-        role: FileRole,
-        sha256: Option<&str>,
-        expected: Option<&EditionFile>,
-        title: &str,
-        catalog: bool,
-        upgrade: bool,
-    ) -> Result<bool> {
-        let now = now_str();
-        // Only a key read as unrecorded is inserted: a claim expecting a
-        // record that has since gone must change nothing, so its retry
-        // reads the key afresh.
-        if expected.is_none() {
-            edition_files::Entity::insert(edition_files::ActiveModel {
-                destination: Set(destination.to_string()),
-                storage_key: Set(key.to_string()),
-                owner_kind: Set(owner.kind().to_string()),
-                owner_id: Set(owner.id().to_string()),
-                role: Set(role.as_str().to_string()),
-                lossless: Set(0),
-                bitrate_kbps: Set(None),
-                content_type: Set(None),
-                source_store: Set(None),
-                probed_at: Set(None),
-                sha256: Set(sha256.map(str::to_string)),
-                copy_format: Set(None),
-                copy_quality: Set(None),
-                codec: Set(None),
-                aac_profile: Set(None),
-                channels: Set(None),
-                sample_rate_hz: Set(None),
-                duration_ms: Set(None),
-                writer: Set(writer.to_string()),
-                written_at: Set(now.clone()),
-                write_complete: Set(1),
-            })
-            .on_conflict(
-                OnConflict::columns([
-                    edition_files::Column::Destination,
-                    edition_files::Column::StorageKey,
-                ])
-                .do_nothing()
-                .to_owned(),
-            )
-            .exec_without_returning(self.db())
-            .await
-            .map_err(LibraryError::Orm)?;
-        }
-        // A holder is live while its edition is in the library; only a
-        // holder that is not is stale.
-        let live = Condition::all()
-            .add(edition_files::Column::OwnerKind.eq("edition"))
-            .add(
-                edition_files::Column::OwnerId.in_subquery(
-                    Query::select()
-                        .column(editions::Column::Id)
-                        .from(editions::Entity)
-                        .to_owned(),
-                ),
-            );
-        let uploads_for = |cond: Condition| {
-            edition_files::Column::Writer.in_subquery(
-                Query::select()
-                    .column(node_upload_sessions::Column::UploadId)
-                    .from(node_upload_sessions::Entity)
-                    .cond_where(cond)
-                    .to_owned(),
-            )
-        };
-        let mut writers = Condition::any()
-            .add(edition_files::Column::Writer.eq(writer))
-            .add(uploads_for(
-                Condition::all().add(node_upload_sessions::Column::HoldingId.eq(title)),
-            ));
-        if catalog {
-            // The same branch's other catalog uploads: a title it shares
-            // again after a pause is held under a new id, and its earlier
-            // delivery is still its own.
-            writers = writers.add(uploads_for(
-                Condition::all()
-                    .add(node_upload_sessions::Column::JobId.eq(bookclerk_node_proto::CATALOG_ITEM))
-                    .add(
-                        node_upload_sessions::Column::NodeId.in_subquery(
-                            Query::select()
-                                .column(node_upload_sessions::Column::NodeId)
-                                .from(node_upload_sessions::Entity)
-                                .and_where(node_upload_sessions::Column::UploadId.eq(writer))
-                                .to_owned(),
-                        ),
-                    ),
-            ));
-        } else {
-            writers = writers.add(uploads_for(Condition::all().add(
-                node_upload_sessions::Column::JobId.eq(bookclerk_node_proto::CATALOG_ITEM),
-            )));
-        }
-        if upgrade {
-            // A better copy of the edition replaces its files, whoever
-            // wrote them (`writer` is never null, so this takes any).
-            writers = writers.add(edition_files::Column::Writer.is_not_null());
-        }
-        let mine = Condition::all()
-            .add(edition_files::Column::OwnerKind.eq(owner.kind()))
-            .add(edition_files::Column::OwnerId.eq(owner.id()))
-            .add(writers);
-        let claim = edition_files::Entity::update_many()
-            .col_expr(edition_files::Column::Writer, Expr::value(writer))
-            .col_expr(edition_files::Column::WrittenAt, Expr::value(now));
-        // A better copy is staged beside the key and moved onto it only at
-        // its commit, so until then the record keeps describing the file
-        // still there; the commit describes the new one
-        // ([`Self::describe_uploaded_file`]).
-        let claim = if upgrade && expected.is_some() {
-            claim
-        } else {
-            claim
-                .col_expr(edition_files::Column::OwnerKind, Expr::value(owner.kind()))
-                .col_expr(edition_files::Column::OwnerId, Expr::value(owner.id()))
-                .col_expr(edition_files::Column::Role, Expr::value(role.as_str()))
-                .col_expr(
-                    edition_files::Column::Sha256,
-                    Expr::value(sha256.map(str::to_string)),
-                )
-                .forget_copy()
-        };
-        let claimed = claim
-            .filter(edition_files::Column::Destination.eq(destination))
-            .filter(edition_files::Column::StorageKey.eq(key))
-            .filter(Condition::any().add(mine).add(live.not()))
-            // Unrecorded before: only the row the insert above created.
-            .filter(match expected {
-                Some(prior) => still(prior),
-                None => Condition::all()
-                    .add(edition_files::Column::OwnerKind.eq(owner.kind()))
-                    .add(edition_files::Column::OwnerId.eq(owner.id()))
-                    .add(edition_files::Column::Writer.eq(writer)),
-            })
-            .exec(self.db())
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(claimed.rows_affected == 1)
-    }
-
-    /// Gives back a claim `writer` made on `key` on `destination`: the
-    /// record returns to `prior` (who held it before the claim), or is
-    /// removed when `prior` is `None` (the claim created it). Changes
-    /// nothing once someone else has written the key since (its writer is
-    /// no longer `writer`), so a release never takes a key from a later
-    /// claim or acquire.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the write fails.
-    pub async fn release_edition_file(
-        &self,
-        destination: &str,
-        key: &str,
-        writer: &str,
-        prior: Option<&EditionFile>,
-    ) -> Result<()> {
-        let ours = Condition::all()
-            .add(edition_files::Column::Destination.eq(destination))
-            .add(edition_files::Column::StorageKey.eq(key))
-            .add(edition_files::Column::Writer.eq(writer));
-        match prior {
-            None => {
-                edition_files::Entity::delete_many()
-                    .filter(ours)
-                    .exec(self.db())
-                    .await
-                    .map_err(LibraryError::Orm)?;
-            }
-            Some(prior) => {
-                edition_files::Entity::update_many()
-                    .col_expr(
-                        edition_files::Column::OwnerKind,
-                        Expr::value(prior.owner.kind()),
-                    )
-                    .col_expr(
-                        edition_files::Column::OwnerId,
-                        Expr::value(prior.owner.id()),
-                    )
-                    .col_expr(
-                        edition_files::Column::Role,
-                        Expr::value(prior.role.as_str()),
-                    )
-                    .col_expr(
-                        edition_files::Column::Sha256,
-                        Expr::value(prior.sha256.clone()),
-                    )
-                    .col_expr(
-                        edition_files::Column::Writer,
-                        Expr::value(prior.writer.as_str()),
-                    )
-                    // The probe on the row is the given-back upload's, and
-                    // the earlier copy's was cleared by its claim: unknown
-                    // again until the file is probed.
-                    .col_expr(edition_files::Column::Lossless, Expr::value(0))
-                    .col_expr(
-                        edition_files::Column::BitrateKbps,
-                        Expr::value(Option::<i64>::None),
-                    )
-                    .col_expr(
-                        edition_files::Column::ContentType,
-                        Expr::value(Option::<String>::None),
-                    )
-                    .col_expr(
-                        edition_files::Column::SourceStore,
-                        Expr::value(Option::<String>::None),
-                    )
-                    .col_expr(
-                        edition_files::Column::ProbedAt,
-                        Expr::value(Option::<String>::None),
-                    )
-                    .clear_stream()
-                    .filter(ours)
-                    .exec(self.db())
-                    .await
-                    .map_err(LibraryError::Orm)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// How many keys `writer` (a host upload id) holds, on every
-    /// destination together. An upload id is unique and claims keys for one
-    /// owner only, so this is how many keys that upload's title still holds
-    /// through it.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the read fails.
-    pub async fn count_edition_files_by(&self, writer: &str) -> Result<u64> {
-        use sea_orm::PaginatorTrait as _;
-        edition_files::Entity::find()
-            .filter(edition_files::Column::Writer.eq(writer))
-            .count(self.db())
-            .await
-            .map_err(LibraryError::Orm)
-    }
-
-    /// How many keys `writer` (a host upload id) is recorded as the latest
-    /// writer of under `owner`: compared with
-    /// [`Self::count_edition_files_by`], it says whether every key the
-    /// upload holds is still filed under that owner.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the read fails.
-    pub async fn count_edition_files_by_owner(
-        &self,
-        writer: &str,
-        owner: &FileOwner,
-    ) -> Result<u64> {
-        use sea_orm::PaginatorTrait as _;
-        edition_files::Entity::find()
-            .filter(edition_files::Column::Writer.eq(writer))
-            .filter(edition_files::Column::OwnerKind.eq(owner.kind()))
-            .filter(edition_files::Column::OwnerId.eq(owner.id()))
-            .count(self.db())
-            .await
-            .map_err(LibraryError::Orm)
-    }
-
     /// True when a live edition other than `edition` holds `key` on
     /// `destination`, so writing there would replace that edition's file.
     ///
@@ -1529,65 +1169,6 @@ impl LibraryStore {
             .add(edition_files::Column::OwnerKind.eq(owner.kind()))
             .add(edition_files::Column::OwnerId.eq(owner.id()))
             .add(edition_files::Column::Writer.eq(writer.as_str()));
-        self.write_file_probe(destination, key, written, probe, Completes::Yes)
-            .await
-    }
-
-    /// Describes the file the committed upload `writer` moved onto `key` on
-    /// `destination` as a new copy: its digest is `sha256`, and what the
-    /// record said of the copy it replaced (probe, stream, format) is
-    /// cleared. A better copy of an edition claims its keys without
-    /// touching their records ([`Self::claim_edition_file`]), so the commit
-    /// calls this before storing the new probe.
-    ///
-    /// The row is changed only while `writer` is still the upload that
-    /// claimed the key last.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the write fails.
-    pub async fn describe_uploaded_file(
-        &self,
-        destination: &str,
-        key: &str,
-        writer: &str,
-        sha256: &str,
-    ) -> Result<()> {
-        edition_files::Entity::update_many()
-            .col_expr(edition_files::Column::Sha256, Expr::value(sha256))
-            .forget_copy()
-            .filter(edition_files::Column::Destination.eq(destination))
-            .filter(edition_files::Column::StorageKey.eq(key))
-            .filter(edition_files::Column::Writer.eq(writer))
-            .exec(self.db())
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(())
-    }
-
-    /// Stores what a probe found in the file the upload `writer` wrote at
-    /// `key` on `destination`, as [`Self::set_edition_file_probe`] does for
-    /// an owner.
-    ///
-    /// The row is changed only while `writer` is still the upload that
-    /// claimed the key last, so a committed upload never describes a file
-    /// a later write replaced.
-    ///
-    /// # Returns
-    ///
-    /// `true` when the row was `writer`'s and now carries `probe`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when `probe` is not well formed or the write fails.
-    pub async fn set_uploaded_file_probe(
-        &self,
-        destination: &str,
-        key: &str,
-        writer: &str,
-        probe: &FileProbe,
-    ) -> Result<bool> {
-        let written = Condition::all().add(edition_files::Column::Writer.eq(writer));
         self.write_file_probe(destination, key, written, probe, Completes::Yes)
             .await
     }
@@ -1950,7 +1531,7 @@ impl LibraryStore {
     /// them. A longer name that only starts with `stem` (`stem Peaks.m4b`)
     /// is not the same name. A branch title's file, or a file of an edition
     /// no longer in the library, does not count: an acquire takes those
-    /// keys over, as [`LibraryStore::claim_edition_file`] does.
+    /// keys over.
     ///
     /// # Errors
     ///

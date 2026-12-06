@@ -472,6 +472,7 @@ impl ExternalDatabase {
             caps: caps.clone(),
             binding: None,
             handle: None,
+            pending: Arc::default(),
         }));
         let db = Database::connect_proxy(canonical_seaorm_backend(), proxy).await?;
         Ok((db, caps))
@@ -1705,6 +1706,7 @@ impl ExternalDatabase {
             caps: binding_caps.clone(),
             binding: Some(key),
             handle: None,
+            pending: Arc::default(),
         }));
         let db = Database::connect_proxy(canonical_seaorm_backend(), proxy)
             .await
@@ -2186,6 +2188,7 @@ impl RpcUnitHandles {
             caps: self.caps.clone(),
             binding: self.binding.clone(),
             handle: Some(handle.id.clone()),
+            pending: Arc::default(),
         }));
         let bound = Arc::new(RpcHandleOps {
             session: self.session.clone(),
@@ -2328,6 +2331,10 @@ struct RpcDatabaseProxy {
     binding: Option<String>,
     /// Adapter read view or staged unit every statement runs on, if any.
     handle: Option<String>,
+    /// Commit signals of the open library transaction, sent once it
+    /// commits ([`bookclerk_library::commit_signal`]). Unused on bindings
+    /// and handles, whose tables no host worker waits on.
+    pending: Arc<bookclerk_library::commit_signal::PendingCommit>,
 }
 
 impl std::fmt::Debug for RpcDatabaseProxy {
@@ -2516,6 +2523,13 @@ impl RpcDatabaseProxy {
             None => bookclerk_library::validate_execute_reply(&validate_req, &reply, &self.caps),
         }
         .map_err(map_reply_validation_err)?;
+        if self.binding.is_none() {
+            if on_txn {
+                self.pending.record(&validate_req, &reply);
+            } else {
+                bookclerk_library::commit_signal::signal_committed(&validate_req, &reply);
+            }
+        }
         Ok(reply)
     }
 
@@ -2523,12 +2537,20 @@ impl RpcDatabaseProxy {
     async fn commit_rpc(&self) -> crate::Result<()> {
         match self.binding.as_deref() {
             Some(binding) => self.session.db_commit_binding(binding).await,
-            None => self.session.db_commit().await,
+            None => {
+                let committed = self.session.db_commit().await;
+                match &committed {
+                    Ok(()) => self.pending.committed(),
+                    Err(_) => self.pending.discarded(),
+                }
+                committed
+            }
         }
     }
 
     /// Roll back the guest transaction for this proxy's library or binding session.
     async fn rollback_rpc(&self) -> crate::Result<()> {
+        self.pending.discarded();
         match self.binding.as_deref() {
             Some(binding) => self.session.db_rollback_binding(binding).await,
             None => self.session.db_rollback().await,
@@ -2721,6 +2743,7 @@ impl ProxyDatabaseTrait for RpcDatabaseProxy {
         if next != 0 {
             return;
         }
+        self.pending.discarded();
         let session = self.session.clone();
         let binding = self.binding.clone();
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
@@ -2803,6 +2826,7 @@ impl RpcAtomicBackend {
             result = self.session.db_execute_request(stamped, Arc::clone(&cancel)) => match result {
                 Ok(reply) => {
                     bookclerk_library::validate_execute_reply(&validate_req, &reply, &self.caps)?;
+                    bookclerk_library::commit_signal::signal_committed(&validate_req, &reply);
                     Ok(bookclerk_library::interpret_typed_exec(
                         &compiled,
                         &reply,
@@ -2983,6 +3007,7 @@ impl bookclerk_library::TypedAtomicExec for RpcAtomicBackend {
                     &streamed,
                 )
                 .map_err(map_reply_validation_abi)?;
+                bookclerk_library::commit_signal::signal_committed(&validate_req, &reply);
                 return Ok(reply);
             }
             None => self
@@ -2993,6 +3018,7 @@ impl bookclerk_library::TypedAtomicExec for RpcAtomicBackend {
         };
         bookclerk_library::validate_execute_reply(&validate_req, &reply, &self.caps)
             .map_err(map_reply_validation_abi)?;
+        bookclerk_library::commit_signal::signal_committed(&validate_req, &reply);
         Ok(reply)
     }
 }

@@ -30,6 +30,9 @@ __all__ = [
     "normalize_language",
     "sample_url",
     "series_entries",
+    "entity_page_window",
+    "MAX_ENTITY_PAGE",
+    "DEFAULT_ENTITY_PAGE",
     "split_display_names",
 ]
 
@@ -37,6 +40,12 @@ NAME_SEPARATOR = ", "
 """Joins a name and its suffix ("Martin King, Jr.")."""
 
 DEFAULT_PREFERRED_LANGUAGE = "en"
+
+MAX_ENTITY_PAGE = 100
+"""Most books one page of a ``listSeries`` / ``listContributor`` reply may carry."""
+
+DEFAULT_ENTITY_PAGE = 20
+"""Books per entity page when the host sends no page size."""
 """The language a person is assumed to want when they set none."""
 
 _NAME_SUFFIXES = frozenset(
@@ -327,12 +336,16 @@ def normalize_identifier(scheme: str, raw: str) -> str | None:
     return out or None
 
 
-def series_entries(name: str | None, position: str | None = None) -> list[dict[str, Any]]:
+def series_entries(
+    name: str | None, position: str | None = None, store_series_id: str | None = None
+) -> list[dict[str, Any]]:
     """The series a title belongs to, as a list of at most one entry.
 
     Args:
         name: The series name, if any.
         position: The title's place in it ("3", "1.5"), if any.
+        store_series_id: The store's own id for the series, if it has one;
+            the host lists the series by it (``listSeries``).
 
     Returns:
         One entry for a non-blank name, else none.
@@ -340,8 +353,36 @@ def series_entries(name: str | None, position: str | None = None) -> list[dict[s
     series = _trim(name) if name is not None else ""
     if not series:
         return []
+    entry: dict[str, Any] = {"name": series}
     place = _trim(position) if position is not None else ""
-    return [{"name": series, "position": place} if place else {"name": series}]
+    if place:
+        entry["position"] = place
+    sid = _trim(store_series_id) if store_series_id is not None else ""
+    if sid:
+        entry["storeSeriesId"] = sid
+    return [entry]
+
+
+def entity_page_window(total: int, page: int, limit: int) -> tuple[int, int, int | None]:
+    """The slice of a store's full entity list that one page names.
+
+    For a store that answers a whole series or author list at once.
+
+    Args:
+        total: How many books the store listed.
+        page: The page asked for (1-based; 0 is read as 1).
+        limit: The page size asked for; 0 is ``DEFAULT_ENTITY_PAGE``, and it
+            never exceeds ``MAX_ENTITY_PAGE``.
+
+    Returns:
+        ``(start, end, next_page)``: the slice, and the next page when one
+        follows (else ``None``).
+    """
+    size = DEFAULT_ENTITY_PAGE if limit <= 0 else min(limit, MAX_ENTITY_PAGE)
+    index = max(1, page) - 1
+    start = min(index * size, total)
+    end = min(start + size, total)
+    return start, end, (index + 2 if end < total else None)
 
 
 def sample_url(raw: str) -> str | None:

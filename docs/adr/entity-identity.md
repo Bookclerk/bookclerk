@@ -1,0 +1,92 @@
+# ADR: Series and contributor identity
+
+- **Status:** Accepted
+- **Date:** 2026-12-06
+- **Related:** [Library data model](library-data-model.md),
+  [Metadata claims and file sync](metadata-claims-and-file-sync.md),
+  [SQL database contract](sql-database-contract.md)
+
+## Context
+
+The library stored one `contributors` row and one `series` row per name:
+both tables were unique on `name_key`, the folded name. That joined every
+"John Smith" in the library into one person, and every series called
+"Legacy" into one series. A page for an author, a narrator or a series
+needs the opposite: one row per real entity, stable across stores and
+scans, so it can list that entity's books and be followed.
+
+Stores know better than names. Audible lists a series by its own product
+id, Chirp and Libro.fm by theirs, and storefronts can report the series
+id through `SeriesEntry.storeSeriesId` in the plugin ABI. Two listings of
+one book from two stores also already share a work, which the resolver
+decided from strong evidence (see the
+[library data model](library-data-model.md), decision 4).
+
+## Decision
+
+### 1. Two records are one entity only through evidence
+
+A series or contributor record joins an existing row in only two ways:
+
+- **A store id.** The same store, marketplace and id as a row already has.
+- **A shared work.** The row is already credited on the same work (or
+  holds an entry for it) under the same folded name.
+
+A name alone joins nothing. A record with neither makes its own row, even
+when another row has the same name.
+
+### 2. Store ids live in identifier tables
+
+`contributor_identifiers` and `series_identifiers` hold one row per store
+id: the entity, `scheme` (the plugin key of the store that reported it),
+`marketplace` (empty for a store without marketplaces) and `value`. The
+triple is unique, so one store id names one entity. An entity can hold
+several ids, from several stores, and a contributor can even hold two ids
+of one store, because stores list one person twice.
+
+### 3. A store id merges what names made
+
+When a record's store id names one row and its work's credit names
+another, the two are one entity. The work's row merges into the store
+id's row: its credits or entries, identifiers and earlier merges move to
+the survivor, the loser is deleted, and `entity_merges` records the
+loser and survivor, so a link to the loser can be followed to the
+survivor. There is no automatic split; an Administrator's split is the
+way back.
+
+### 4. Identity is written with the credits, without reads
+
+Each new row's id is derived from what made it: from the store id when
+there is one, otherwise from the folded name and the work. The credit and
+series batches choose the row in SQL (the store id's row, else the work's
+row, else the derived row, which is inserted only when nothing was found),
+then attach the store id and run the merge, in the same batches. Planning
+a record that changes anything reads nothing, so identity costs it no
+extra round trips. A record that changes nothing else but reports store
+ids first checks, in a few keyed reads, that its work's series and
+credits carry them, so ids a store starts reporting later are still
+attached; a title whose credits, series and store ids are settled writes
+nothing.
+
+### 5. Store ids reach the host from the ABI
+
+Series ids come from `SeriesEntry.storeSeriesId` and, for Audible titles,
+the series ASIN. Contributor ids come from `Credit.storeContributorId`
+(an Audible author ASIN), added to the ABI with the TypeScript and Python
+SDKs; a credit without one joins only through a shared work. The same ids
+are what a store lists a series or person by (`listSeries`,
+`listContributor`; see
+[Series and people listings](../plugins/abi.md#series-and-people-listings)).
+
+## Consequences
+
+- People who share a name stay apart, and so do series that share one.
+  The cost is a person credited under one name on two unrelated works with
+  no store id: they are two rows until a store id joins them.
+- Series and contributor rows are no longer unique on `name_key`; lookups
+  by name go through the plain `idx_series_name_key` and
+  `idx_contributors_name_key` indexes.
+- Pages for a series, author or narrator can use the row id, and follow
+  `entity_merges` when a merge retired the id they were given.
+- The schema change needs a fresh development library
+  (`cargo reset --yes`), as every unreleased schema change does.

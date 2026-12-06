@@ -3,10 +3,10 @@
 //! stale fence, a branch that stopped sharing, left or is no longer
 //! trusted records nothing; titles the library already holds for that
 //! user are not echoed back; a full pass withdraws what it no longer
-//! names; and catalog uploads commit only under the live fence.
+//! names; and catalog offers commit only under the live fence.
 
 use bookclerk_node_proto::{
-    CatalogFile, CatalogMetadata, CatalogRef, CatalogTitle, FileCopy, UploadFile, CATALOG_ITEM,
+    CatalogFile, CatalogMetadata, CatalogRef, CatalogTitle, CopyRole, OfferedFile, CATALOG_ITEM,
 };
 use sea_orm::{ActiveModelTrait, ActiveValue::Set};
 
@@ -15,7 +15,7 @@ use crate::control_plane::*;
 use crate::entities::{node_credentials, nodes};
 use crate::master_key::master_key_test_lock_async;
 use crate::models::UserRole;
-use crate::store::{FileOwner, FileRole, LibraryStore, NewBook};
+use crate::store::{FileRole, LibraryStore, NewBook};
 
 const PLUGIN: &str = "path:file:///tmp/store#store";
 const BRANCH: &str = "branch-b";
@@ -106,6 +106,20 @@ fn reference(product: &str) -> CatalogRef {
     }
 }
 
+/// The manifest digest `branch`'s holding of `reference` shares here, as
+/// the branch would send it with its offer (empty when none).
+async fn shared_digest(store: &LibraryStore, branch: &str, reference: &CatalogRef) -> String {
+    find_holdings()
+        .filter(holdings::Column::HolderKind.eq("node"))
+        .filter(holdings::Column::NodeId.eq(branch))
+        .filter(holdings::Column::ShareRef.eq(share_ref(reference)))
+        .one(store.db())
+        .await
+        .unwrap()
+        .and_then(|row| row.share_digest)
+        .unwrap_or_default()
+}
+
 async fn open(store: &LibraryStore, share: bool, include: bool) -> CatalogSessionOpened {
     match begin_catalog(store, BRANCH, share, include).await.unwrap() {
         CatalogBegin::Opened(opened) => opened,
@@ -187,7 +201,7 @@ async fn shared_titles_land_as_the_branch_owners_and_deduplicate() {
 }
 
 /// One product sold in two marketplaces is two titles: both are recorded
-/// and asked for, each under its own reference, and an upload names the
+/// and asked for, each under its own reference, and an offer names the
 /// one it delivers.
 #[tokio::test]
 async fn a_second_marketplace_copy_of_a_product_is_its_own_title() {
@@ -226,27 +240,16 @@ async fn a_second_marketplace_copy_of_a_product_is_its_own_title() {
     let mut wanted = again.wanted.clone();
     wanted.sort();
     assert_eq!(wanted, vec![uk_ref.clone(), reference("p1")]);
-    // The upload of the UK copy is checked against the UK manifest.
-    let destinations = vec![GrantedDestination::new("local", 0)];
-    let files = vec![UploadFile {
-        copies: vec![FileCopy {
-            destination: "local".into(),
-            key: uk.primary_key.clone(),
-        }],
-        size: 11,
-        sha256: "ab".repeat(32),
-        content_type: None,
-        probe: None,
-    }];
+    // The offer of the UK copy names the UK title.
     assert!(matches!(
-        grant_catalog_upload(
+        grant_catalog_offer(
             &store,
             BRANCH,
             again.fence,
             "shared-node",
             &uk_ref,
-            &files,
-            &destinations,
+            &shared_digest(&store, BRANCH, &uk_ref).await,
+            &local_files(&[uk.primary_key.as_str()]),
         )
         .await
         .unwrap(),
@@ -683,68 +686,64 @@ async fn a_full_pass_is_asked_for_again_a_day_later() {
 }
 
 #[tokio::test]
-async fn a_catalog_upload_commits_only_under_the_live_fence() {
+async fn a_catalog_offer_commits_only_under_the_live_fence() {
     let _lock = master_key_test_lock_async().await;
     let dir = tempfile::tempdir().unwrap();
     let (store, _member) = world(dir.path()).await;
     let session = open(&store, true, true).await;
     accepted(&store, session.fence, "c", false, &[title("p1", 3)]).await;
-    let destinations = vec![
-        GrantedDestination::new("local", 0),
-        GrantedDestination::new("s3", 0),
-    ];
-    let file = |key: &str, size: u64| UploadFile {
-        copies: destinations
-            .iter()
-            .map(|destination| FileCopy {
-                destination: destination.id.clone(),
-                key: key.into(),
-            })
-            .collect(),
-        size,
-        sha256: "ab".repeat(32),
-        content_type: None,
-        probe: None,
-    };
     let key = "Author/p1/p1.m4b";
-    let grant = |files: Vec<UploadFile>, fence: i64| {
+    let digest = shared_digest(&store, BRANCH, &reference("p1")).await;
+    let grant = |files: Vec<OfferedFile>, fence: i64| {
         let store = store.clone();
-        let destinations = destinations.clone();
+        let digest = digest.clone();
         async move {
-            grant_catalog_upload(
+            grant_catalog_offer(
                 &store,
                 BRANCH,
                 fence,
                 "shared-node",
                 &reference("p1"),
+                &digest,
                 &files,
-                &destinations,
             )
             .await
             .unwrap()
         }
     };
+    // Files read as another manifest than the one shared wait until the
+    // branch lists the title again.
     assert!(matches!(
-        grant(vec![file(key, 4)], session.fence).await,
+        grant_catalog_offer(
+            &store,
+            BRANCH,
+            session.fence,
+            "shared-node",
+            &reference("p1"),
+            "another-manifest",
+            &local_files(&[key]),
+        )
+        .await
+        .unwrap(),
         UploadGrant::Refused("manifest_changed")
     ));
     assert!(matches!(
-        grant(vec![file("other.m4b", 3)], session.fence).await,
-        UploadGrant::Refused("manifest_changed")
+        grant(Vec::new(), session.fence).await,
+        UploadGrant::Refused("invalid_files")
     ));
     assert!(matches!(
-        grant(vec![file(key, 3)], session.fence + 1).await,
+        grant(local_files(&[key]), session.fence + 1).await,
         UploadGrant::Lost
     ));
     assert!(matches!(
-        grant_catalog_upload(
+        grant_catalog_offer(
             &store,
             BRANCH,
             session.fence,
             "shared-node",
             &reference("nope"),
-            &[file(key, 3)],
-            &destinations
+            &digest,
+            &local_files(&[key]),
         )
         .await
         .unwrap(),
@@ -752,7 +751,7 @@ async fn a_catalog_upload_commits_only_under_the_live_fence() {
     ));
     let UploadGrant::Granted {
         upload_id, token, ..
-    } = grant(vec![file(key, 3)], session.fence).await
+    } = grant(local_files(&[key]), session.fence).await
     else {
         panic!("expected a grant");
     };
@@ -764,28 +763,43 @@ async fn a_catalog_upload_commits_only_under_the_live_fence() {
     assert_eq!(upload.job_id, CATALOG_ITEM);
     assert!(upload_fence_live(&store, &upload).await.unwrap());
     assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
+    take_offer(&store, &upload_id, &[key]).await;
     assert_eq!(
-        commit_upload(&store, &upload_id).await.unwrap(),
+        commit_copy_offer(&store, &upload_id).await.unwrap(),
         UploadCommit::Committed
     );
     let rows = list_branch_titles(&store, None, 10).await.unwrap();
     assert!(rows[0].delivered, "the files arrived");
+    let edition = store
+        .edition_of_holding(&rows[0].uuid)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(pending_deliveries(&store, BRANCH, 10)
         .await
         .unwrap()
         .is_empty());
 
-    // A second upload whose fence moves on before the commit is lost.
+    // A second offer whose fence moves on before the commit is lost.
     accepted(&store, session.fence, "c", false, &[title("p1", 5)]).await;
-    let UploadGrant::Granted { upload_id, .. } = grant(vec![file(key, 5)], session.fence).await
-    else {
+    let UploadGrant::Granted { upload_id, .. } = grant_catalog_offer(
+        &store,
+        BRANCH,
+        session.fence,
+        "shared-node",
+        &reference("p1"),
+        &shared_digest(&store, BRANCH, &reference("p1")).await,
+        &local_files(&[key]),
+    )
+    .await
+    .unwrap() else {
         panic!("expected a grant");
     };
     assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
     let reopened = open(&store, true, true).await;
     assert_eq!(reopened.wanted, vec![reference("p1")]);
     assert_eq!(
-        commit_upload(&store, &upload_id).await.unwrap(),
+        commit_copy_offer(&store, &upload_id).await.unwrap(),
         UploadCommit::Lost
     );
     assert!(!list_branch_titles(&store, None, 10).await.unwrap()[0].delivered);
@@ -802,6 +816,14 @@ async fn a_catalog_upload_commits_only_under_the_live_fence() {
         }
     );
     assert_eq!(
+        store
+            .edition_acquisition(&edition)
+            .await
+            .unwrap()
+            .map(|row| row.status),
+        Some(crate::models::AcquireStatus::Acquired)
+    );
+    assert_eq!(
         remove_detached_branch_titles(&store, None).await.unwrap(),
         1
     );
@@ -809,6 +831,9 @@ async fn a_catalog_upload_commits_only_under_the_live_fence() {
         branch_title_counts(&store, BRANCH).await.unwrap().detached,
         0
     );
+    // With no file on record, the edition is no longer acquired here: a
+    // branch sharing it again is asked for its files.
+    assert_eq!(store.edition_acquisition(&edition).await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -942,306 +967,6 @@ async fn a_join_past_the_ancestry_limit_is_refused() {
         .unwrap());
 }
 
-/// A branch's files never land on a key another title here uses: one of
-/// this library's own books (its audio, or a file beside it with the same
-/// stem) or another branch's title; `%` and `_` in a key match only
-/// themselves.
-#[tokio::test]
-async fn a_catalog_upload_never_overwrites_another_titles_files() {
-    let _lock = master_key_test_lock_async().await;
-    let dir = tempfile::tempdir().unwrap();
-    let (store, member) = world(dir.path()).await;
-    add_node(&store, "branch-c", "branch", Some(member)).await;
-    store
-        .upsert_account(PLUGIN, "someone-else", "us", None, true, "test")
-        .await
-        .unwrap();
-    let own = store
-        .scope(PLUGIN, "store")
-        .upsert_book(&NewBook {
-            product_id: "own".into(),
-            plugin_key: PLUGIN.into(),
-            source: "store".into(),
-            account_id: "someone-else".into(),
-            asin: None,
-            isbn: None,
-            marketplace: "us".into(),
-            title: "Own".into(),
-            authors: None,
-            narrators: None,
-            series: None,
-            series_index: None,
-            series_asin: None,
-            purchased_at: None,
-            publisher: None,
-            length_minutes: None,
-            is_abridged: false,
-            content_kind: "book".into(),
-            categories: None,
-            subtitle: None,
-            published_at: None,
-        })
-        .await
-        .unwrap();
-    store
-        .set_acquire_status(
-            &own.holding_id,
-            "someone-else",
-            crate::models::AcquireStatus::Acquired,
-            Some("Author/own/own.mp3"),
-            None,
-        )
-        .await
-        .unwrap();
-    let keyed = |product: &str, key: &str| CatalogTitle {
-        primary_key: key.into(),
-        files: vec![CatalogFile {
-            key: key.into(),
-            size: 1,
-            content_type: None,
-            version: None,
-        }],
-        ..title(product, 1)
-    };
-    let titles = [
-        keyed("same-stem", "Author/own/own.m4b"),
-        keyed("wild", "Author/o_n/o_n.m4b"),
-        keyed("free", "Author/free/free.m4b"),
-    ];
-    let session = open(&store, true, true).await;
-    accepted(&store, session.fence, "c", false, &titles).await;
-    let destinations = vec![GrantedDestination::new("local", 0)];
-    let grant = |branch: &'static str, fence: i64, product: &'static str, key: &'static str| {
-        let store = store.clone();
-        let destinations = destinations.clone();
-        async move {
-            let files = vec![UploadFile {
-                copies: vec![FileCopy {
-                    destination: "local".into(),
-                    key: key.into(),
-                }],
-                size: 1,
-                sha256: "ab".repeat(32),
-                content_type: None,
-                probe: None,
-            }];
-            grant_catalog_upload(
-                &store,
-                branch,
-                fence,
-                "shared-node",
-                &reference(product),
-                &files,
-                &destinations,
-            )
-            .await
-            .unwrap()
-        }
-    };
-    let asked = || {
-        let store = store.clone();
-        async move {
-            pending_deliveries(&store, BRANCH, 10)
-                .await
-                .unwrap()
-                .into_iter()
-                .map(|r| r.product_id)
-                .collect::<Vec<_>>()
-        }
-    };
-    assert!(asked().await.contains(&"same-stem".to_string()));
-    assert!(matches!(
-        grant(BRANCH, session.fence, "same-stem", "Author/own/own.m4b").await,
-        UploadGrant::Refused("key_in_use")
-    ));
-    // Refused for good: not asked for again on every session (#321)...
-    assert!(!asked().await.contains(&"same-stem".to_string()));
-    // ...until a day has passed (or the manifest changes).
-    holdings::Entity::update_many()
-        .col_expr(
-            holdings::Column::RefusedAt,
-            sea_orm::sea_query::Expr::value("2000-01-01T00:00:00Z"),
-        )
-        .filter(holdings::Column::RefusedDigest.is_not_null())
-        .exec(store.db())
-        .await
-        .unwrap();
-    assert!(asked().await.contains(&"same-stem".to_string()));
-    assert!(matches!(
-        grant(BRANCH, session.fence, "wild", "Author/o_n/o_n.m4b").await,
-        UploadGrant::Granted { .. }
-    ));
-    assert!(matches!(
-        grant(BRANCH, session.fence, "free", "Author/free/free.m4b").await,
-        UploadGrant::Granted { .. }
-    ));
-
-    // Another branch offering a key a first branch's title holds.
-    let other = match begin_catalog(&store, "branch-c", true, true).await.unwrap() {
-        CatalogBegin::Opened(opened) => opened,
-        other => panic!("expected a session: {other:?}"),
-    };
-    match accept_catalog_batch(
-        &store,
-        "branch-c",
-        other.fence,
-        "c",
-        false,
-        &[
-            keyed("free", "Author/free/free.m4b"),
-            keyed("free-c", "Author/free/free.m4b"),
-        ],
-    )
-    .await
-    .unwrap()
-    {
-        CatalogAccept::Accepted { upserted: 2, .. } => {}
-        other => panic!("expected the batch accepted: {other:?}"),
-    }
-    // The same edition already has its audio from the first branch: it is
-    // delivered once.
-    assert!(matches!(
-        grant("branch-c", other.fence, "free", "Author/free/free.m4b").await,
-        UploadGrant::Refused("edition_has_files")
-    ));
-    // Another edition on the same key.
-    assert!(matches!(
-        grant("branch-c", other.fence, "free-c", "Author/free/free.m4b").await,
-        UploadGrant::Refused("key_in_use")
-    ));
-}
-
-/// Two branches that pass the once-per-edition check for one edition at
-/// the same moment, under different keys, cannot both be granted: the
-/// grant checks again once its own keys are claimed, so the one that
-/// finds the other's claims gives its own back and is refused.
-#[tokio::test]
-async fn overlapping_grants_of_one_edition_grant_one() {
-    let _lock = master_key_test_lock_async().await;
-    let dir = tempfile::tempdir().unwrap();
-    let (store, member) = world(dir.path()).await;
-    add_node(&store, "branch-c", "branch", Some(member)).await;
-    let keyed = |key: &str| CatalogTitle {
-        primary_key: key.into(),
-        files: vec![CatalogFile {
-            key: key.into(),
-            size: 1,
-            content_type: None,
-            version: None,
-        }],
-        ..title("free", 1)
-    };
-    let fence_b = open_branch(&store, BRANCH, &[keyed("Author/free/free.m4b")]).await;
-    let fence_c = open_branch(&store, "branch-c", &[keyed("Author/free2/free.m4b")]).await;
-    // Branch C's grant read the edition before branch B claimed it: its
-    // preflight passed, and it goes on to open its upload.
-    let (row_c, edition, shared_c) = shared_holding(&store, "branch-c", &reference("free"))
-        .await
-        .unwrap()
-        .expect("branch C shares the title");
-    assert!(
-        !edition_has_other_audio(&store, "branch-c", &edition, &row_c.id)
-            .await
-            .unwrap()
-    );
-    let UploadGrant::Granted { upload_id: b, .. } =
-        grant_branch_local(&store, BRANCH, fence_b, "free", &["Author/free/free.m4b"]).await
-    else {
-        panic!("branch B is granted first");
-    };
-    let files = local_files(&["Author/free2/free.m4b"]);
-    let destinations = [UploadDestination {
-        id: "local".into(),
-        title_folders: vec!["Author/free2".into()],
-        title_names: None,
-        config_revision: 0,
-    }];
-    let request = UploadGrantRequest {
-        holding_id: &row_c.id,
-        primary_key: &shared_c.primary_key,
-        pdf_key: None,
-        files: &files,
-        destinations: &destinations,
-    };
-    let digest = row_c.share_digest.clone().unwrap_or_default();
-    let late = super::super::uploads::open_upload_session(
-        &store,
-        "branch-c",
-        bookclerk_node_proto::CATALOG_ITEM,
-        fence_c,
-        "shared-node",
-        &request,
-        super::super::uploads::OpenAs::Catalog { digest: &digest },
-    )
-    .await
-    .unwrap();
-    assert!(
-        matches!(late, UploadGrant::Refused("edition_has_files")),
-        "{late:?}"
-    );
-    assert!(
-        store
-            .edition_file("local", "Author/free2/free.m4b")
-            .await
-            .unwrap()
-            .is_none(),
-        "the refused grant gave its key back"
-    );
-    let held = store
-        .edition_file("local", "Author/free/free.m4b")
-        .await
-        .unwrap()
-        .expect("branch B keeps its claim");
-    assert_eq!(held.writer, b);
-}
-
-/// Adds a book of `product` to the library under `account`, acquired with
-/// its audio at `key`; answers its uuid.
-async fn acquired_book(store: &LibraryStore, account: &str, product: &str, key: &str) -> String {
-    store
-        .upsert_account(PLUGIN, account, "us", None, true, "test")
-        .await
-        .unwrap();
-    let book = store
-        .scope(PLUGIN, "store")
-        .upsert_book(&NewBook {
-            product_id: product.into(),
-            plugin_key: PLUGIN.into(),
-            source: "store".into(),
-            account_id: account.into(),
-            asin: None,
-            isbn: None,
-            marketplace: "us".into(),
-            title: format!("Title {product}"),
-            authors: None,
-            narrators: None,
-            series: None,
-            series_index: None,
-            series_asin: None,
-            purchased_at: None,
-            publisher: None,
-            length_minutes: None,
-            is_abridged: false,
-            content_kind: "book".into(),
-            categories: None,
-            subtitle: None,
-            published_at: None,
-        })
-        .await
-        .unwrap();
-    store
-        .set_acquire_status(
-            &book.holding_id,
-            account,
-            crate::models::AcquireStatus::Acquired,
-            Some(key),
-            None,
-        )
-        .await
-        .unwrap();
-    book.holding_id
-}
-
 /// A shared title of `product` whose primary audio is `primary`, with
 /// `extra` keys declared beside it, each one byte.
 fn title_with(product: &str, primary: &str, extra: &[&str]) -> CatalogTitle {
@@ -1260,23 +985,39 @@ fn title_with(product: &str, primary: &str, extra: &[&str]) -> CatalogTitle {
     }
 }
 
-/// The upload files of `keys`, each one byte copied to `local`.
-fn local_files(keys: &[&str]) -> Vec<UploadFile> {
+/// The offered files of `keys`, each one byte: the first is the primary
+/// audio, a later audio file a part in order, a PDF, image or other file
+/// its companion.
+fn local_files(keys: &[&str]) -> Vec<OfferedFile> {
+    let mut track = 1u32;
     keys.iter()
-        .map(|key| UploadFile {
-            copies: vec![FileCopy {
-                destination: "local".into(),
-                key: (*key).into(),
-            }],
-            size: 1,
-            sha256: "ab".repeat(32),
-            content_type: None,
-            probe: None,
+        .enumerate()
+        .map(|(index, key)| {
+            let ext = key.rsplit_once('.').map_or("", |(_, ext)| ext);
+            let (role, number) = match ext {
+                _ if index == 0 => (CopyRole::Audio, Some(1)),
+                "m4b" | "m4a" | "mp3" => {
+                    track += 1;
+                    (CopyRole::Part, Some(track))
+                }
+                "pdf" => (CopyRole::Pdf, None),
+                "jpg" | "png" => (CopyRole::Cover, None),
+                _ => (CopyRole::Sidecar, None),
+            };
+            OfferedFile {
+                name: (*key).into(),
+                role,
+                size: 1,
+                sha256: "ab".repeat(32),
+                content_type: None,
+                probe: None,
+                track: number,
+            }
         })
         .collect()
 }
 
-/// Grants [`BRANCH`]'s upload of `product` with `keys` onto `local`.
+/// Grants [`BRANCH`]'s offer of `product` with `keys`.
 async fn grant_local(
     store: &LibraryStore,
     fence: i64,
@@ -1286,7 +1027,7 @@ async fn grant_local(
     grant_branch_local(store, BRANCH, fence, product, keys).await
 }
 
-/// Grants `branch`'s upload of `product` with `keys` onto `local`.
+/// Grants `branch`'s offer of `product` with `keys`.
 async fn grant_branch_local(
     store: &LibraryStore,
     branch: &str,
@@ -1294,21 +1035,56 @@ async fn grant_branch_local(
     product: &str,
     keys: &[&str],
 ) -> UploadGrant {
-    grant_catalog_upload(
+    grant_catalog_offer(
         store,
         branch,
         fence,
         "shared-node",
         &reference(product),
+        &shared_digest(store, branch, &reference(product)).await,
         &local_files(keys),
-        &[GrantedDestination::new("local", 0)],
     )
     .await
     .unwrap()
 }
 
-/// Grants, receives and commits `branch`'s upload of `product` with
-/// `keys` onto `local`: the title is delivered.
+/// Takes offer `upload_id` as the library's acquire would: records each of
+/// `keys` on `local` as written by the offer and marks its title acquired
+/// with the first as its audio.
+async fn take_offer(store: &LibraryStore, upload_id: &str, keys: &[&str]) {
+    let session = load_upload(store, upload_id).await.unwrap().unwrap();
+    let owner = store
+        .file_owner_of_holding(&session.holding_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let writer = crate::store::AcquireWriter::for_offer(upload_id);
+    for key in keys {
+        store
+            .record_run_edition_file(
+                "local",
+                key,
+                &owner,
+                FileRole::for_key(key, keys.first().copied()),
+                None,
+                &writer,
+            )
+            .await
+            .unwrap();
+    }
+    store
+        .set_holding_acquire_status(
+            &session.holding_id,
+            crate::models::AcquireStatus::Acquired,
+            keys.first().copied(),
+            None,
+        )
+        .await
+        .unwrap();
+}
+
+/// Grants, receives, takes and commits `branch`'s offer of `product` with
+/// `keys`: the title is delivered.
 async fn deliver_local(
     store: &LibraryStore,
     branch: &str,
@@ -1324,8 +1100,9 @@ async fn deliver_local(
     for index in 0..keys.len() {
         assert!(record_upload_file(store, &upload_id, index).await.unwrap());
     }
+    take_offer(store, &upload_id, keys).await;
     assert_eq!(
-        commit_upload(store, &upload_id).await.unwrap(),
+        commit_copy_offer(store, &upload_id).await.unwrap(),
         UploadCommit::Committed
     );
 }
@@ -1346,359 +1123,44 @@ async fn open_branch(store: &LibraryStore, branch: &str, titles: &[CatalogTitle]
     opened.fence
 }
 
-/// A branch cannot declare files in another title's folder: neither a
-/// sidecar of a library book (its cover, `.cue`, chapter or metadata JSON,
-/// none recorded in `edition_files`), nor any other name in, or in a folder
-/// below, a folder that holds a library book's audio or another branch's
-/// delivered title's audio.
+/// An open catalog offer is left to its branch while its token lasts,
+/// though its fence never runs out; once the token expired (the branch
+/// stopped renewing it), the receiving node sweeps it and its staging.
 #[tokio::test]
-async fn a_catalog_upload_never_writes_into_another_titles_folder() {
-    let _lock = master_key_test_lock_async().await;
-    let dir = tempfile::tempdir().unwrap();
-    let (store, member) = world(dir.path()).await;
-    add_node(&store, "branch-c", "branch", Some(member)).await;
-    acquired_book(
-        &store,
-        "someone-else",
-        "other",
-        "Other Author/Other Book/Other Book.m4b",
-    )
-    .await;
-    let sidecars = [
-        "Other Author/Other Book/Other Book.jpg",
-        "Other Author/Other Book/Other Book.cue",
-        "Other Author/Other Book/Other Book.chapters.json",
-        "Other Author/Other Book/Other Book.bookclerk-meta.json",
-    ];
-    let mut titles: Vec<CatalogTitle> = sidecars
-        .iter()
-        .enumerate()
-        .map(|(index, key)| {
-            title_with(
-                &format!("side{index}"),
-                &format!("Mine/side{index}/side{index}.m4b"),
-                &[key],
-            )
-        })
-        .collect();
-    titles.push(title_with(
-        "neighbour",
-        "Mine/neighbour/neighbour.m4b",
-        &["Other Author/Other Book/notes.txt"],
-    ));
-    titles.push(title_with(
-        "deep",
-        "Mine/deep/deep.m4b",
-        &["Other Author/Other Book/sub/x"],
-    ));
-    titles.push(title_with(
-        "second",
-        "Mine/second/second.m4b",
-        &["Shared/first/extra.txt"],
-    ));
-    titles.push(title_with(
-        "free",
-        "Mine/free/free.m4b",
-        &["Mine/free/free.jpg"],
-    ));
-    // Another branch's title, delivered.
-    let other = open_branch(
-        &store,
-        "branch-c",
-        &[title_with("first", "Shared/first/first.m4b", &[])],
-    )
-    .await;
-    deliver_local(
-        &store,
-        "branch-c",
-        other,
-        "first",
-        &["Shared/first/first.m4b"],
-    )
-    .await;
-    let session = open(&store, true, true).await;
-    accepted(&store, session.fence, "c", false, &titles).await;
-
-    for (index, key) in sidecars.iter().enumerate() {
-        let primary = format!("Mine/side{index}/side{index}.m4b");
-        assert!(
-            matches!(
-                grant_local(
-                    &store,
-                    session.fence,
-                    &format!("side{index}"),
-                    &[&primary, key]
-                )
-                .await,
-                UploadGrant::Refused("key_of_another_title")
-            ),
-            "{key} is the library book's sidecar"
-        );
-    }
-    assert!(matches!(
-        grant_local(
-            &store,
-            session.fence,
-            "neighbour",
-            &[
-                "Mine/neighbour/neighbour.m4b",
-                "Other Author/Other Book/notes.txt"
-            ],
-        )
-        .await,
-        UploadGrant::Refused("folder_of_another_book")
-    ));
-    assert!(matches!(
-        grant_local(
-            &store,
-            session.fence,
-            "deep",
-            &["Mine/deep/deep.m4b", "Other Author/Other Book/sub/x"],
-        )
-        .await,
-        UploadGrant::Refused("folder_of_another_book")
-    ));
-    assert!(matches!(
-        grant_local(
-            &store,
-            session.fence,
-            "second",
-            &["Mine/second/second.m4b", "Shared/first/extra.txt"],
-        )
-        .await,
-        UploadGrant::Refused("folder_of_another_book")
-    ));
-    assert!(matches!(
-        grant_local(
-            &store,
-            session.fence,
-            "free",
-            &["Mine/free/free.m4b", "Mine/free/free.jpg"],
-        )
-        .await,
-        UploadGrant::Granted { .. }
-    ));
-}
-
-/// A key a shared title's upload claimed is its edition's: another
-/// edition's upload (a branch's or a job's) cannot take it, a job upload of
-/// the same edition takes it over (as an acquire run here would), and a
-/// catalog upload whose key was taken since its grant is refused at
-/// commit.
-#[tokio::test]
-async fn a_shared_titles_keys_stay_its_own() {
+async fn an_abandoned_catalog_offer_is_swept_once_its_token_expired() {
     let _lock = master_key_test_lock_async().await;
     let dir = tempfile::tempdir().unwrap();
     let (store, _member) = world(dir.path()).await;
-    let other = acquired_book(&store, "someone-else", "own", "Own/own/own.m4b").await;
-    // An account of the store the branch names: its book of `p1` is the
-    // same listing, so the same edition, as the shared title.
-    store
-        .upsert_account(PLUGIN, "same-store", "us", None, true, "audible")
-        .await
-        .unwrap();
     let session = open(&store, true, true).await;
     accepted(&store, session.fence, "c", false, &[title("p1", 1)]).await;
-    let same = store
-        .scope(PLUGIN, "audible")
-        .upsert_book(&NewBook {
-            plugin_key: PLUGIN.into(),
-            ..NewBook::minimal("p1", "same-store", "us", "Title p1")
-        })
-        .await
-        .unwrap()
-        .holding_id;
-    assert_eq!(
-        owner_of(&store, &same).await,
-        store
-            .file_owner_of_holding(&list_branch_titles(&store, None, 1).await.unwrap()[0].uuid)
-            .await
-            .unwrap()
-            .unwrap(),
-        "the book and the shared title are one edition"
-    );
-    let key = "Author/p1/p1.m4b";
     let UploadGrant::Granted { upload_id, .. } =
-        grant_local(&store, session.fence, "p1", &[key]).await
+        grant_local(&store, session.fence, "p1", &["Author/p1/p1.m4b"]).await
     else {
         panic!("expected a grant");
     };
-    let held = store.edition_file("local", key).await.unwrap();
-    assert_eq!(
-        held.as_ref().map(|held| held.writer.as_str()),
-        Some(upload_id.as_str())
-    );
-    for (owner, writer, title, catalog) in [
-        (
-            FileOwner::Edition("another-edition".into()),
-            "catalog-upload",
-            "another-holding",
-            true,
-        ),
-        (
-            owner_of(&store, &other).await,
-            "job-upload",
-            other.as_str(),
-            false,
-        ),
-    ] {
-        assert!(
-            !store
-                .claim_edition_file(
-                    "local",
-                    key,
-                    &owner,
-                    writer,
-                    FileRole::Audio,
-                    None,
-                    held.as_ref(),
-                    title,
-                    catalog,
-                    false,
-                )
+    assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
+    let swept = |store: &LibraryStore| {
+        let store = store.clone();
+        async move {
+            uploads_to_sweep(&store, "shared-node")
                 .await
-                .unwrap(),
-            "another edition's upload cannot take the shared title's key ({writer})"
-        );
-        assert_eq!(store.edition_file("local", key).await.unwrap(), held);
-    }
-    assert!(
-        store
-            .claim_edition_file(
-                "local",
-                key,
-                &owner_of(&store, &same).await,
-                "job-upload",
-                FileRole::Audio,
-                None,
-                held.as_ref(),
-                same.as_str(),
-                false,
-                false,
-            )
-            .await
-            .unwrap(),
-        "a job upload of the same edition takes the delivered key over"
-    );
-    store
-        .release_edition_file("local", key, "job-upload", held.as_ref())
+                .unwrap()
+                .into_iter()
+                .map(|session| session.upload_id)
+                .collect::<Vec<_>>()
+        }
+    };
+    assert!(swept(&store).await.is_empty(), "its token still lasts");
+    crate::entities::node_upload_sessions::Entity::update_many()
+        .col_expr(
+            crate::entities::node_upload_sessions::Column::ExpiresAt,
+            sea_orm::sea_query::Expr::value("2000-01-01T00:00:00Z"),
+        )
+        .filter(crate::entities::node_upload_sessions::Column::UploadId.eq(upload_id.as_str()))
+        .exec(store.db())
         .await
         .unwrap();
-    assert_eq!(store.edition_file("local", key).await.unwrap(), held);
-
-    // An acquire of the edition run here writes the key anyway; the catalog
-    // upload no longer holds it and is refused at commit.
-    assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
-    record_for_book(&store, "local", key, &same).await.unwrap();
-    assert_eq!(
-        commit_upload(&store, &upload_id).await.unwrap(),
-        UploadCommit::Refused("key_taken")
-    );
-    assert!(!list_branch_titles(&store, None, 10).await.unwrap()[0].delivered);
-}
-
-/// A branch may lay several of its own titles out in one folder (a flat
-/// `{Author}/{Title}.m4b` template, podcast episodes saved together), and
-/// another branch's declared title whose files never arrived holds no
-/// folder; once delivered, it does.
-#[tokio::test]
-async fn shared_folders_hold_only_against_other_branches_delivered_titles() {
-    let _lock = master_key_test_lock_async().await;
-    let dir = tempfile::tempdir().unwrap();
-    let (store, member) = world(dir.path()).await;
-    add_node(&store, "branch-c", "branch", Some(member)).await;
-    let other = open_branch(
-        &store,
-        "branch-c",
-        &[
-            title_with("theirs", "Theirs/theirs.m4b", &[]),
-            title_with("late", "Late/late.m4b", &[]),
-        ],
-    )
-    .await;
-    let session = open(&store, true, true).await;
-    accepted(
-        &store,
-        session.fence,
-        "c",
-        false,
-        &[
-            title_with("one", "Flat/one.m4b", &["Flat/one.jpg"]),
-            title_with("two", "Flat/two.m4b", &["Flat/two.jpg"]),
-            title_with("near", "Theirs/near.m4b", &[]),
-            title_with("later", "Late/later.m4b", &[]),
-        ],
-    )
-    .await;
-    deliver_local(
-        &store,
-        BRANCH,
-        session.fence,
-        "one",
-        &["Flat/one.m4b", "Flat/one.jpg"],
-    )
-    .await;
-    deliver_local(
-        &store,
-        BRANCH,
-        session.fence,
-        "two",
-        &["Flat/two.m4b", "Flat/two.jpg"],
-    )
-    .await;
-    deliver_local(&store, BRANCH, session.fence, "near", &["Theirs/near.m4b"]).await;
-
-    // This branch's delivered title now holds its folder against
-    // branch-c; and once branch-c's title is delivered in a folder, that
-    // folder is no longer free to this branch.
-    assert!(matches!(
-        grant_branch_local(&store, "branch-c", other, "theirs", &["Theirs/theirs.m4b"]).await,
-        UploadGrant::Refused("folder_of_another_book")
-    ));
-    deliver_local(&store, "branch-c", other, "late", &["Late/late.m4b"]).await;
-    assert!(matches!(
-        grant_local(&store, session.fence, "later", &["Late/later.m4b"]).await,
-        UploadGrant::Refused("folder_of_another_book")
-    ));
-}
-
-/// Of two branches reaching one folder before either delivered there, the
-/// first to write holds it: one branch's extra file in the folder another
-/// branch's undelivered title declares keeps that title out, and the
-/// other way round.
-#[tokio::test]
-async fn the_first_branch_to_write_a_folder_holds_it() {
-    let _lock = master_key_test_lock_async().await;
-    for a_first in [true, false] {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, member) = world(dir.path()).await;
-        add_node(&store, "branch-c", "branch", Some(member)).await;
-        let a_keys = ["Mine/x.m4b", "BAuthor/BBook/evil.mp3"];
-        let b_keys = ["BAuthor/BBook/BBook.m4b"];
-        let b = open_branch(&store, "branch-c", &[title_with("bbook", b_keys[0], &[])]).await;
-        let a = open(&store, true, true).await.fence;
-        accepted(
-            &store,
-            a,
-            "c",
-            false,
-            &[title_with("x", a_keys[0], &a_keys[1..])],
-        )
-        .await;
-        if a_first {
-            deliver_local(&store, BRANCH, a, "x", &a_keys).await;
-            assert!(matches!(
-                grant_branch_local(&store, "branch-c", b, "bbook", &b_keys).await,
-                UploadGrant::Refused("folder_of_another_book")
-            ));
-        } else {
-            deliver_local(&store, "branch-c", b, "bbook", &b_keys).await;
-            assert!(matches!(
-                grant_local(&store, a, "x", &a_keys).await,
-                UploadGrant::Refused("folder_of_another_book")
-            ));
-        }
-    }
+    assert_eq!(swept(&store).await, vec![upload_id]);
 }
 
 /// A catalog commit overtaken by an identical commit that landed first
@@ -1716,42 +1178,71 @@ async fn a_duplicate_catalog_commit_answers_committed() {
         panic!("expected a grant");
     };
     assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
+    take_offer(&store, &upload_id, &["Author/p1/p1.m4b"]).await;
     // Read while still open, as a racing commit would have read it.
     let stale = load_upload(&store, &upload_id).await.unwrap().unwrap();
     assert_eq!(
-        commit_upload(&store, &upload_id).await.unwrap(),
+        commit_copy_offer(&store, &upload_id).await.unwrap(),
         UploadCommit::Committed
     );
     assert_eq!(
-        commit_catalog_upload(&store, &stale).await.unwrap(),
+        commit_catalog_offer(&store, &stale).await.unwrap(),
         UploadCommit::Committed
     );
 }
 
-/// The edition owner `book_uuid`'s files are recorded under; a uuid with no
-/// edition (no such book) reads as an edition id that does not exist, so
-/// its record is a stale owner's.
-async fn owner_of(store: &LibraryStore, book_uuid: &str) -> FileOwner {
+/// A title whose listing was refiled under another edition between the
+/// take and the commit is refused rather than recorded as delivered: the
+/// files taken belong to the edition sold when the offer was granted.
+#[tokio::test]
+async fn a_catalog_commit_after_the_edition_changed_is_refused() {
+    use sea_orm::ConnectionTrait;
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let session = open(&store, true, true).await;
+    accepted(&store, session.fence, "c", false, &[title("p1", 1)]).await;
+    let UploadGrant::Granted { upload_id, .. } =
+        grant_local(&store, session.fence, "p1", &["Author/p1/p1.m4b"]).await
+    else {
+        panic!("expected a grant");
+    };
+    assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
+    take_offer(&store, &upload_id, &["Author/p1/p1.m4b"]).await;
+    let open = load_upload(&store, &upload_id).await.unwrap().unwrap();
+    let Some(crate::FileOwner::Edition(edition)) =
+        store.file_owner_of_holding(&open.holding_id).await.unwrap()
+    else {
+        panic!("the holding sells an edition");
+    };
+    // The listing is filed under a second edition of the same expression.
     store
-        .file_owner_of_holding(book_uuid)
+        .db()
+        .execute_unprepared(&format!(
+            "INSERT INTO editions (id, expression_id, media_kind, title, created_at, \
+             updated_at) SELECT 'moved-edition', expression_id, media_kind, title, \
+             created_at, updated_at FROM editions WHERE id = '{edition}'"
+        ))
+        .await
+        .unwrap();
+    store
+        .db()
+        .execute_unprepared(&format!(
+            "UPDATE store_listings SET edition_id = 'moved-edition' \
+             WHERE edition_id = '{edition}'"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        commit_copy_offer(&store, &upload_id).await.unwrap(),
+        UploadCommit::Refused("edition_changed")
+    );
+    let holding = crate::entities::holdings::Entity::find_by_id(open.holding_id.clone())
+        .one(store.db())
         .await
         .unwrap()
-        .unwrap_or_else(|| FileOwner::Edition(book_uuid.to_owned()))
-}
-
-/// Records `key` on `destination` as an acquire of `book_uuid`'s edition
-/// wrote it.
-async fn record_for_book(
-    store: &LibraryStore,
-    destination: &str,
-    key: &str,
-    book_uuid: &str,
-) -> crate::Result<()> {
-    let owner = owner_of(store, book_uuid).await;
-    store
-        .record_edition_file(destination, key, &owner, FileRole::for_key(key, None))
-        .await
-        .map(|recorded| assert!(recorded, "{key} is another edition's"))
+        .expect("the holding stays");
+    assert_eq!(holding.delivered_digest, None, "nothing recorded delivered");
 }
 
 /// Records `product` as a node holding of [`BRANCH`] straight through the
@@ -2248,169 +1739,6 @@ async fn replaced_holdings_are_found_under_every_profile() {
     }
 }
 
-/// A catalog upload is recorded as delivered only while the holding's
-/// listing still sells the edition whose keys it was granted.
-#[tokio::test]
-async fn a_catalog_upload_is_refused_once_its_listing_sells_another_edition() {
-    let _lock = master_key_test_lock_async().await;
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _member) = world(dir.path()).await;
-    let session = open(&store, true, true).await;
-    accepted(
-        &store,
-        session.fence,
-        "c",
-        false,
-        &[title("p1", 3), title("p2", 3)],
-    )
-    .await;
-    let destinations = vec![GrantedDestination::new("local", 0)];
-    let files = [UploadFile {
-        copies: vec![FileCopy {
-            destination: "local".into(),
-            key: "Author/p1/p1.m4b".into(),
-        }],
-        size: 3,
-        sha256: "ab".repeat(32),
-        content_type: None,
-        probe: None,
-    }];
-    let UploadGrant::Granted { upload_id, .. } = grant_catalog_upload(
-        &store,
-        BRANCH,
-        session.fence,
-        "shared-node",
-        &reference("p1"),
-        &files,
-        &destinations,
-    )
-    .await
-    .unwrap() else {
-        panic!("expected a grant");
-    };
-    assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
-    // p1's listing now sells p2's edition.
-    let edition_of = |product: &str| {
-        let store = store.clone();
-        let product = product.to_string();
-        async move {
-            store_listings::Entity::find()
-                .filter(store_listings::Column::ProductId.eq(product))
-                .one(store.db())
-                .await
-                .unwrap()
-                .unwrap()
-        }
-    };
-    let p1 = edition_of("p1").await;
-    let p2 = edition_of("p2").await;
-    assert_ne!(p1.edition_id, p2.edition_id);
-    store_listings::Entity::update_many()
-        .col_expr(
-            store_listings::Column::EditionId,
-            sea_orm::sea_query::Expr::value(p2.edition_id.clone()),
-        )
-        .filter(store_listings::Column::Id.eq(p1.id.clone()))
-        .exec(store.db())
-        .await
-        .unwrap();
-    assert_eq!(
-        commit_upload(&store, &upload_id).await.unwrap(),
-        UploadCommit::Refused("edition_changed")
-    );
-    assert!(list_branch_titles(&store, None, 10)
-        .await
-        .unwrap()
-        .iter()
-        .all(|row| !row.delivered));
-}
-
-/// A delivered title whose listing then moves to another edition (an
-/// Administrator pins it there) no longer reads as delivered: its files
-/// belong to the edition it sold before.
-#[tokio::test]
-async fn a_delivered_title_whose_listing_moves_is_asked_for_again() {
-    let _lock = master_key_test_lock_async().await;
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _member) = world(dir.path()).await;
-    let session = open(&store, true, true).await;
-    accepted(
-        &store,
-        session.fence,
-        "c",
-        false,
-        &[title("p1", 3), title("p2", 3)],
-    )
-    .await;
-    let files = [UploadFile {
-        copies: vec![FileCopy {
-            destination: "local".into(),
-            key: "Author/p1/p1.m4b".into(),
-        }],
-        size: 3,
-        sha256: "ab".repeat(32),
-        content_type: None,
-        probe: None,
-    }];
-    let UploadGrant::Granted { upload_id, .. } = grant_catalog_upload(
-        &store,
-        BRANCH,
-        session.fence,
-        "shared-node",
-        &reference("p1"),
-        &files,
-        &[GrantedDestination::new("local", 0)],
-    )
-    .await
-    .unwrap() else {
-        panic!("expected a grant");
-    };
-    assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
-    assert!(matches!(
-        commit_upload(&store, &upload_id).await.unwrap(),
-        UploadCommit::Committed
-    ));
-    let delivered = |product: &'static str| {
-        let store = store.clone();
-        async move {
-            list_branch_titles(&store, None, 10)
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|row| row.product_id == product)
-                .unwrap()
-                .delivered
-        }
-    };
-    assert!(delivered("p1").await);
-    let edition_of = |product: &'static str| {
-        let store = store.clone();
-        async move {
-            store_listings::Entity::find()
-                .filter(store_listings::Column::ProductId.eq(product))
-                .one(store.db())
-                .await
-                .unwrap()
-                .unwrap()
-                .edition_id
-        }
-    };
-    let listing = store_listings::Entity::find()
-        .filter(store_listings::Column::ProductId.eq("p1"))
-        .one(store.db())
-        .await
-        .unwrap()
-        .unwrap();
-    let target = edition_of("p2").await;
-    assert_ne!(listing.edition_id, target);
-    assert!(matches!(
-        store.pin_listing(&listing.id, &target, None).await.unwrap(),
-        crate::PinOutcome::Moved { .. }
-    ));
-    assert_eq!(edition_of("p1").await, target, "the listing moved");
-    assert!(!delivered("p1").await, "no longer delivered");
-}
-
 /// Two shared titles of one edition are delivered once: the branch's
 /// delivery for one title it still shares counts as the edition's audio
 /// for the other.
@@ -2587,39 +1915,22 @@ async fn forwardable_branch_titles_delivered(store: &LibraryStore) -> usize {
         .count()
 }
 
-/// Keys claimed by another branch's upload that was abandoned hold no
-/// audio: the edition is still asked for.
+/// An open offer of another branch claims nothing until the library's
+/// acquire takes it: the edition is still asked of every branch sharing
+/// it, and the first take wins.
 #[tokio::test]
-async fn an_abandoned_claim_does_not_suppress_another_branchs_delivery() {
+async fn an_open_offer_does_not_suppress_another_branchs_delivery() {
     let _lock = master_key_test_lock_async().await;
     let dir = tempfile::tempdir().unwrap();
     let (store, member) = world(dir.path()).await;
     add_node(&store, "branch-c", "branch", Some(member)).await;
     let key = "Author/p1/p1.m4b";
     let fence = open_branch(&store, BRANCH, &[title_with("p1", key, &[])]).await;
-    let UploadGrant::Granted { upload_id, .. } =
-        grant_branch_local(&store, BRANCH, fence, "p1", &[key]).await
+    let UploadGrant::Granted { .. } = grant_branch_local(&store, BRANCH, fence, "p1", &[key]).await
     else {
         panic!("expected a grant");
     };
     open_branch(&store, "branch-c", &[title_with("p1", "Other/p1.m4b", &[])]).await;
-    assert!(
-        pending_deliveries(&store, "branch-c", 10)
-            .await
-            .unwrap()
-            .is_empty(),
-        "an open upload's claim stands while it may still arrive"
-    );
-    // The upload's token lapses without its audio.
-    node_upload_sessions::Entity::update_many()
-        .col_expr(
-            node_upload_sessions::Column::ExpiresAt,
-            sea_orm::sea_query::Expr::value("2000-01-01T00:00:00Z"),
-        )
-        .filter(node_upload_sessions::Column::UploadId.eq(upload_id))
-        .exec(store.db())
-        .await
-        .unwrap();
     assert_eq!(
         pending_deliveries(&store, "branch-c", 10).await.unwrap(),
         vec![reference("p1")]

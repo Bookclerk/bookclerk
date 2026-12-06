@@ -1127,6 +1127,11 @@ pub(crate) enum TakeRefused {
     /// take of a superseded offer, say): nothing is taken again, and the
     /// branch shares the files the library holds.
     EditionAcquired,
+    /// A catalog offer's title is now sold as another edition than the one
+    /// the offer was granted for (an Administrator pinned its listing
+    /// elsewhere): nothing is taken, and the branch offers the title again
+    /// on a later pass.
+    EditionChanged,
 }
 
 impl TakeRefused {
@@ -1139,12 +1144,27 @@ impl TakeRefused {
             Self::Failed => "take_failed",
             Self::EditionAcquired => "edition_acquired",
             Self::FenceLost => "fence_lost",
+            Self::EditionChanged => "edition_changed",
         }
     }
 }
 
-/// Takes the copy a branch offered of the title `holding_id` into this
-/// node's destinations through the library's own acquire
+/// Whose offer a [`take_offered_copy`] takes.
+pub(crate) enum TakeFor<'a> {
+    /// A copy offered for the acquire job with this id: the take's
+    /// temporary space counts toward that job's quota, and the files are
+    /// recorded under the run's own writer.
+    Job(&'a str),
+    /// A branch's catalog title: no job runs it (its size was checked
+    /// against the quota when the offer was granted), and its files are
+    /// recorded under this writer, the offer's, so they stay known as the
+    /// branch's delivery.
+    Catalog(bookclerk_library::AcquireWriter),
+}
+
+/// Takes the copy a branch offered of the title `holding_id` (an account
+/// holding of its acquire job, or its own node holding for a catalog
+/// offer) into this node's destinations through the library's own acquire
 /// (`docs/adr/copy-sources.md`): the pipeline asks `copies` for the title,
 /// is handed the branch's files, and converts, names, tags, writes and
 /// records them as it would a store download, so the library never takes a
@@ -1156,10 +1176,10 @@ impl TakeRefused {
 /// Runs against `library`, which the caller read under an
 /// [`admission_permit`] it holds through the commit, and under the node's
 /// work lock, as [`run_acquire`] does; writes to
-/// this node's destinations ([`crate::node_api::uploads::owner_destinations`],
-/// the ones uploads write to) that take the title by their filters; one
-/// that fails to take its copy gets it from a later run, as after a local
-/// acquire.
+/// this node's destinations ([`crate::node_api::uploads::owner_destinations`])
+/// that take the title by their filters; one that fails to take its copy
+/// gets it from a later run, as after a local acquire. `taking_for` says
+/// whose offer it is ([`TakeFor`]).
 ///
 /// # Errors
 ///
@@ -1169,7 +1189,7 @@ pub(crate) async fn take_offered_copy(
     library: &bookclerk_library::LibraryStore,
     upload_id: &str,
     holding_id: &str,
-    job_id: &str,
+    taking_for: TakeFor<'_>,
     copies: Arc<dyn bookclerk_acquire::LibraryCopies>,
     offered_pdf: bool,
 ) -> Result<bookclerk_acquire::AcquireResult, TakeRefused> {
@@ -1184,7 +1204,7 @@ pub(crate) async fn take_offered_copy(
         .ensure_dirs()
         .map_err(|err| fail("could not make the files folders", &err))?;
     let Some(title) = library
-        .acquire_title_of_holding(holding_id)
+        .title_of_holding(holding_id)
         .await
         .map_err(|err| fail("could not read the title", &err))?
     else {
@@ -1204,6 +1224,15 @@ pub(crate) async fn take_offered_copy(
     else {
         return Err(TakeRefused::NotTaken);
     };
+    // The offer's files are the edition its listing sold at grant: once the
+    // listing sells another, they are not written as that one's.
+    if session
+        .catalog_edition
+        .as_deref()
+        .is_some_and(|edition| edition != title.edition_id)
+    {
+        return Err(TakeRefused::EditionChanged);
+    }
     // The fence checked at the commit may have lapsed while this take
     // waited: nothing is written under a lost fence.
     let live = bookclerk_library::control_plane::upload_fence_live(library, &session)
@@ -1256,6 +1285,15 @@ pub(crate) async fn take_offered_copy(
     let placement = placement_facts(library, &title)
         .await
         .map_err(|err| fail("could not read the title's placement", &err))?;
+    // Checked again after the reads above, just before the acquire writes.
+    // A fence lost after this check leaves the copy written, as one lost
+    // mid-acquire does: the library keeps it and the commit answers lost.
+    let live = bookclerk_library::control_plane::upload_fence_live(library, &session)
+        .await
+        .map_err(|err| fail("could not check the offer's fence", &err))?;
+    if !live {
+        return Err(TakeRefused::FenceLost);
+    }
     let req = AcquireRequest {
         asin: title.product_id.clone(),
         holding_id: Some(title.holding_id.clone()),
@@ -1272,7 +1310,10 @@ pub(crate) async fn take_offered_copy(
         force: false,
         write_destinations: None,
         placement: Some(placement),
-        job_id: Some(job_id.to_string()),
+        job_id: match &taking_for {
+            TakeFor::Job(job_id) => Some((*job_id).to_string()),
+            TakeFor::Catalog(_) => None,
+        },
         temp_quota_bytes: Some(cfg.jobs.temp_quota_bytes),
         cancel: None,
         call_number: None,
@@ -1280,6 +1321,10 @@ pub(crate) async fn take_offered_copy(
         metadata: crate::covers::acquire_metadata(state).await,
         library_copies: bookclerk_acquire::LibraryCopySource::new(copies),
         destination_keys: bookclerk_acquire::DestinationKeys::default(),
+        record_as: match taking_for {
+            TakeFor::Job(_) => None,
+            TakeFor::Catalog(writer) => Some(writer),
+        },
     };
     let source = NoStoreFetch {
         plugin_key: title.plugin_key.clone(),
@@ -1301,15 +1346,14 @@ pub(crate) async fn take_offered_copy(
             // A title that cannot be read back may have been written: that
             // is never answered as not taken, so the branch does not upload
             // over it.
-            let written =
-                library
-                    .acquire_title_of_holding(holding_id)
-                    .await
-                    .map_or(true, |after| {
-                        after.is_some_and(|after| {
-                            after.status == bookclerk_library::AcquireStatus::Acquired
-                        })
-                    });
+            let written = library
+                .title_of_holding(holding_id)
+                .await
+                .map_or(true, |after| {
+                    after.is_some_and(|after| {
+                        after.status == bookclerk_library::AcquireStatus::Acquired
+                    })
+                });
             if written {
                 warn!(holding_id, error = %err, "the acquire failed after it took the offered copy");
                 Err(TakeRefused::Failed)
@@ -1668,6 +1712,7 @@ pub async fn run_acquire(
             metadata: metadata.clone(),
             library_copies: library_copies.clone(),
             destination_keys: bookclerk_acquire::DestinationKeys::default(),
+            record_as: None,
         };
         let mut attempts = 0u32;
         loop {
@@ -2044,6 +2089,7 @@ async fn convert_titles(
             metadata: crate::covers::acquire_metadata(state).await,
             library_copies: bookclerk_acquire::LibraryCopySource::default(),
             destination_keys: bookclerk_acquire::DestinationKeys::default(),
+            record_as: None,
         };
         match bookclerk_acquire::convert_copy(&library, destinations, req, copy).await {
             Ok(result) if result.matched_existing => {
@@ -2625,10 +2671,21 @@ pub(crate) async fn placement_facts(
     library: &bookclerk_library::LibraryStore,
     title: &AcquireTitle,
 ) -> bookclerk_library::Result<bookclerk_config::PlacementFacts> {
-    Ok(bookclerk_config::PlacementFacts {
-        patrons: library
+    // A branch's node holding names no account: its patron is the branch's
+    // owner, the person it was shared for.
+    let patrons = if title.account_id.is_empty() {
+        library
+            .node_holding_owner(&title.holding_id)
+            .await?
+            .into_iter()
+            .collect()
+    } else {
+        library
             .users_linked_to_account(&title.plugin_key, &title.account_id)
-            .await?,
+            .await?
+    };
+    Ok(bookclerk_config::PlacementFacts {
+        patrons,
         storefront: title.source.clone(),
         account: title.account_id.clone(),
         media_kind: bookclerk_config::PlacementMediaKind::from_content_kind(title.content_kind),
@@ -2713,6 +2770,7 @@ mod tests {
             TakeRefused::Failed,
             TakeRefused::EditionAcquired,
             TakeRefused::FenceLost,
+            TakeRefused::EditionChanged,
         ]
         .map(TakeRefused::reason);
         assert_eq!(
@@ -2724,6 +2782,7 @@ mod tests {
                 "take_failed",
                 "edition_acquired",
                 "fence_lost",
+                "edition_changed",
             ]
         );
     }
@@ -3307,6 +3366,7 @@ mod tests {
             metadata: bookclerk_acquire::AcquireMetadata::default(),
             library_copies: bookclerk_acquire::LibraryCopySource::default(),
             destination_keys: bookclerk_acquire::DestinationKeys::default(),
+            record_as: None,
         };
         let no_store = NoStoreFetch {
             plugin_key: "audible".into(),

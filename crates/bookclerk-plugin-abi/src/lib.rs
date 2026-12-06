@@ -75,6 +75,7 @@ pub mod db_execute;
 mod db_rpc;
 pub mod db_stream;
 pub mod db_value;
+pub mod entity_listing;
 pub mod error;
 pub mod event_read;
 mod features;
@@ -275,6 +276,11 @@ pub use db_stream::{
     decode_execute_stream, encode_execute_stream, encode_execute_stream_error, ExecuteStream,
     ExecuteStreamBody, ExecuteStreamDecoder, ExecuteStreamFrame, ExecuteStreamLimits,
     STREAM_FRAME_TARGET_BYTES,
+};
+pub use entity_listing::{
+    decode_entity_listing_bytes, encode_entity_listing_bytes, validate_entity_listing,
+    EntityListingError, ProfileField, MAX_ENTITY_DESCRIPTION_BYTES, MAX_ENTITY_NAME_BYTES,
+    MAX_ENTITY_PAGE, MAX_ENTITY_URL_BYTES,
 };
 pub use features::{
     negotiate_rpc_features, RpcFeature, FEATURE_SCALAR_LIMITS, FEATURE_STORAGE_CHANGES,

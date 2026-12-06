@@ -2204,6 +2204,8 @@ def _write_catalog_capabilities(s: _CapnpStruct, v: Any, caps: _CapTable) -> Non
     s.set_bool(2, v["priceByAsin"])
     s.set_bool(3, v["detailByProductId"])
     s.set_bool(4, v["qualityOffers"])
+    s.set_bool(5, v["seriesListing"])
+    s.set_bool(6, v["contributorListing"])
 
 
 def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
@@ -2213,6 +2215,8 @@ def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
         "priceByAsin": s.get_bool(2),
         "detailByProductId": s.get_bool(3),
         "qualityOffers": s.get_bool(4),
+        "seriesListing": s.get_bool(5),
+        "contributorListing": s.get_bool(6),
     }
 
 
@@ -2915,18 +2919,24 @@ def _write_credit(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["name"])
     s.set_u16(0, _ord(A.CREDIT_ROLES, v["role"], "CreditRole"))
     s.set_u16(1, _ord(A.CREDIT_LEVELS, v["level"], "CreditLevel"))
+    if v.get("storeContributorId") is not None:
+        s.set_text(1, v["storeContributorId"])
 
 
 def _read_credit(s: _StructReader, caps: _CapTable) -> Any:
-    return {
+    out: dict[str, Any] = {
         "name": s.get_text(0),
         "role": _from_ord(A.CREDIT_ROLES, s.get_u16(0), "CreditRole"),
         "level": _from_ord(A.CREDIT_LEVELS, s.get_u16(1), "CreditLevel"),
     }
+    store_contributor_id = s.get_text(1)
+    if not (store_contributor_id == ""):
+        out["storeContributorId"] = store_contributor_id
+    return out
 
 
-_credit_codec = _Codec(1, 1, _write_credit, _read_credit)
-"""Wire codec for ``Credit`` (1 data words, 1 pointers)."""
+_credit_codec = _Codec(1, 2, _write_credit, _read_credit)
+"""Wire codec for ``Credit`` (1 data words, 2 pointers)."""
 
 
 def _write_genre_label_piece(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -3008,7 +3018,7 @@ def _write_scan_book(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     items = s.init_struct_list(6, len(v["identifiers"]), 1, 2)
     for item, elem in zip(items, v["identifiers"], strict=True):
         _identifier_codec.write(item, elem, caps)
-    items = s.init_struct_list(7, len(v["credits"]), 1, 1)
+    items = s.init_struct_list(7, len(v["credits"]), 1, 2)
     for item, elem in zip(items, v["credits"], strict=True):
         _credit_codec.write(item, elem, caps)
     items = s.init_struct_list(8, len(v["seriesEntries"]), 0, 3)
@@ -3038,7 +3048,7 @@ def _read_scan_book(s: _StructReader, caps: _CapTable) -> Any:
         "expressionKind": _from_ord(A.EXPRESSION_KINDS, s.get_u16(5), "ExpressionKind"),
         "mediaKind": _from_ord(A.MEDIA_KINDS, s.get_u16(6), "MediaKind"),
         "identifiers": [_identifier_codec.read(item, caps) for item in s.get_struct_list(6, 1, 2)],
-        "credits": [_credit_codec.read(item, caps) for item in s.get_struct_list(7, 1, 1)],
+        "credits": [_credit_codec.read(item, caps) for item in s.get_struct_list(7, 1, 2)],
         "seriesEntries": [_series_entry_codec.read(item, caps) for item in s.get_struct_list(8, 0, 3)],
         "abridgement": _from_ord(A.ABRIDGEMENTS, s.get_u16(7), "Abridgement"),
         "genres": [_genre_label_codec.read(item, caps) for item in s.get_struct_list(13, 0, 1)],
@@ -3517,7 +3527,7 @@ def _write_catalog_hit(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     items = s.init_struct_list(13, len(v["identifiers"]), 1, 2)
     for item, elem in zip(items, v["identifiers"], strict=True):
         _identifier_codec.write(item, elem, caps)
-    items = s.init_struct_list(14, len(v["credits"]), 1, 1)
+    items = s.init_struct_list(14, len(v["credits"]), 1, 2)
     for item, elem in zip(items, v["credits"], strict=True):
         _credit_codec.write(item, elem, caps)
     items = s.init_struct_list(15, len(v["seriesEntries"]), 0, 3)
@@ -3543,7 +3553,7 @@ def _read_catalog_hit(s: _StructReader, caps: _CapTable) -> Any:
         "expressionKind": _from_ord(A.EXPRESSION_KINDS, s.get_u16(18), "ExpressionKind"),
         "mediaKind": _from_ord(A.MEDIA_KINDS, s.get_u16(19), "MediaKind"),
         "identifiers": [_identifier_codec.read(item, caps) for item in s.get_struct_list(13, 1, 2)],
-        "credits": [_credit_codec.read(item, caps) for item in s.get_struct_list(14, 1, 1)],
+        "credits": [_credit_codec.read(item, caps) for item in s.get_struct_list(14, 1, 2)],
         "seriesEntries": [_series_entry_codec.read(item, caps) for item in s.get_struct_list(15, 0, 3)],
         "explicitness": _from_ord(A.EXPLICITNESSS, s.get_u16(22), "Explicitness"),
     }
@@ -3683,6 +3693,150 @@ def _read_catalog_detail_reply(s: _StructReader, caps: _CapTable) -> Any:
 
 _catalog_detail_reply_codec = _Codec(1, 1, _write_catalog_detail_reply, _read_catalog_detail_reply)
 """Wire codec for ``CatalogDetailReply`` (1 data words, 1 pointers)."""
+
+
+def _write_list_series_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["storeSeriesId"])
+    if v.get("name") is not None:
+        s.set_text(1, v["name"])
+    s.set_text(2, v["region"])
+    s.set_u32(0, v["page"])
+    s.set_u32(1, v["limit"])
+
+
+def _read_list_series_params(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "storeSeriesId": s.get_text(0),
+        "region": s.get_text(2),
+        "page": s.get_u32(0),
+        "limit": s.get_u32(1),
+    }
+    name = s.get_text(1)
+    if not (name == ""):
+        out["name"] = name
+    return out
+
+
+_list_series_params_codec = _Codec(1, 3, _write_list_series_params, _read_list_series_params)
+"""Wire codec for ``ListSeriesParams`` (1 data words, 3 pointers)."""
+
+
+def _write_list_contributor_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["storeContributorId"])
+    if v.get("name") is not None:
+        s.set_text(1, v["name"])
+    s.set_u16(0, _ord(A.CREDIT_ROLES, v["role"], "CreditRole"))
+    s.set_text(2, v["region"])
+    s.set_u32(1, v["page"])
+    s.set_u32(2, v["limit"])
+
+
+def _read_list_contributor_params(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "storeContributorId": s.get_text(0),
+        "role": _from_ord(A.CREDIT_ROLES, s.get_u16(0), "CreditRole"),
+        "region": s.get_text(2),
+        "page": s.get_u32(1),
+        "limit": s.get_u32(2),
+    }
+    name = s.get_text(1)
+    if not (name == ""):
+        out["name"] = name
+    return out
+
+
+_list_contributor_params_codec = _Codec(2, 3, _write_list_contributor_params, _read_list_contributor_params)
+"""Wire codec for ``ListContributorParams`` (2 data words, 3 pointers)."""
+
+
+def _write_entity_profile(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("name") is not None:
+        s.set_text(0, v["name"])
+    if v.get("description") is not None:
+        s.set_text(1, v["description"])
+    if v.get("imageUrl") is not None:
+        s.set_text(2, v["imageUrl"])
+    if v.get("url") is not None:
+        s.set_text(3, v["url"])
+
+
+def _read_entity_profile(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+    }
+    name = s.get_text(0)
+    if not (name == ""):
+        out["name"] = name
+    description = s.get_text(1)
+    if not (description == ""):
+        out["description"] = description
+    image_url = s.get_text(2)
+    if not (image_url == ""):
+        out["imageUrl"] = image_url
+    url = s.get_text(3)
+    if not (url == ""):
+        out["url"] = url
+    return out
+
+
+_entity_profile_codec = _Codec(0, 4, _write_entity_profile, _read_entity_profile)
+"""Wire codec for ``EntityProfile`` (0 data words, 4 pointers)."""
+
+
+def _write_entity_listing(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_bool(0, v["found"])
+    if v.get("profile") is not None:
+        _entity_profile_codec.write(s.init_struct(0, 0, 4), v["profile"], caps)
+    items = s.init_struct_list(1, len(v["hits"]), 6, 18)
+    for item, elem in zip(items, v["hits"], strict=True):
+        _catalog_hit_codec.write(item, elem, caps)
+    if v.get("nextPage") is not None:
+        s.set_u32(1, v["nextPage"])
+    if v.get("total") is not None:
+        s.set_u32(2, v["total"])
+
+
+def _read_entity_listing(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "found": s.get_bool(0),
+        "profile": _entity_profile_codec.read(s.get_struct(0, 0, 4), caps),
+        "hits": [_catalog_hit_codec.read(item, caps) for item in s.get_struct_list(1, 6, 18)],
+    }
+    next_page = s.get_u32(1)
+    if not (next_page == 0):
+        out["nextPage"] = next_page
+    total = s.get_u32(2)
+    if not (total == 0):
+        out["total"] = total
+    return out
+
+
+_entity_listing_codec = _Codec(2, 2, _write_entity_listing, _read_entity_listing)
+"""Wire codec for ``EntityListing`` (2 data words, 2 pointers)."""
+
+
+def _write_entity_listing_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _entity_listing_codec.write(s.init_struct(0, 2, 2), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown EntityListingReply union member: {kind}")
+
+
+def _read_entity_listing_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _entity_listing_codec.read(s.get_struct(0, 2, 2), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown EntityListingReply union member: {disc}")
+
+
+_entity_listing_reply_codec = _Codec(1, 1, _write_entity_listing_reply, _read_entity_listing_reply)
+"""Wire codec for ``EntityListingReply`` (1 data words, 1 pointers)."""
 
 
 def _write_purchase_hint(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -4847,7 +5001,7 @@ def _write_metadata_record(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     items = s.init_struct_list(9, len(v["identifiers"]), 1, 2)
     for item, elem in zip(items, v["identifiers"], strict=True):
         _identifier_codec.write(item, elem, caps)
-    items = s.init_struct_list(10, len(v["credits"]), 1, 1)
+    items = s.init_struct_list(10, len(v["credits"]), 1, 2)
     for item, elem in zip(items, v["credits"], strict=True):
         _credit_codec.write(item, elem, caps)
     items = s.init_struct_list(11, len(v["seriesEntries"]), 0, 3)
@@ -4868,7 +5022,7 @@ def _read_metadata_record(s: _StructReader, caps: _CapTable) -> Any:
         "expressionKind": _from_ord(A.EXPRESSION_KINDS, s.get_u16(4), "ExpressionKind"),
         "mediaKind": _from_ord(A.MEDIA_KINDS, s.get_u16(5), "MediaKind"),
         "identifiers": [_identifier_codec.read(item, caps) for item in s.get_struct_list(9, 1, 2)],
-        "credits": [_credit_codec.read(item, caps) for item in s.get_struct_list(10, 1, 1)],
+        "credits": [_credit_codec.read(item, caps) for item in s.get_struct_list(10, 1, 2)],
         "seriesEntries": [_series_entry_codec.read(item, caps) for item in s.get_struct_list(11, 0, 3)],
     }
     subtitle = s.get_text(1)
@@ -5205,7 +5359,7 @@ def _write_metadata_file_record(s: _CapnpStruct, v: Any, caps: _CapTable) -> Non
     items = s.init_struct_list(9, len(v["identifiers"]), 1, 2)
     for item, elem in zip(items, v["identifiers"], strict=True):
         _identifier_codec.write(item, elem, caps)
-    items = s.init_struct_list(10, len(v["credits"]), 1, 1)
+    items = s.init_struct_list(10, len(v["credits"]), 1, 2)
     for item, elem in zip(items, v["credits"], strict=True):
         _credit_codec.write(item, elem, caps)
     s.set_u16_list(11, [_ord(A.CREDIT_ROLES, v, "CreditRole") for v in v["creditRoles"]])
@@ -5228,7 +5382,7 @@ def _read_metadata_file_record(s: _StructReader, caps: _CapTable) -> Any:
         "abridgement": _from_ord(A.ABRIDGEMENTS, s.get_u16(0), "Abridgement"),
         "expressionKind": _from_ord(A.EXPRESSION_KINDS, s.get_u16(1), "ExpressionKind"),
         "identifiers": [_identifier_codec.read(item, caps) for item in s.get_struct_list(9, 1, 2)],
-        "credits": [_credit_codec.read(item, caps) for item in s.get_struct_list(10, 1, 1)],
+        "credits": [_credit_codec.read(item, caps) for item in s.get_struct_list(10, 1, 2)],
         "creditRoles": [_from_ord(A.CREDIT_ROLES, v, "CreditRole") for v in s.get_u16_list(11)],
         "seriesEntries": [_series_entry_codec.read(item, caps) for item in s.get_struct_list(12, 0, 3)],
         "chapters": [_metadata_chapter_codec.read(item, caps) for item in s.get_struct_list(13, 3, 1)],
@@ -10073,6 +10227,66 @@ def _read_content_source_login_request_results(s: _StructReader, caps: _CapTable
 
 _content_source_login_request_results_codec = _Codec(0, 1, _write_content_source_login_request_results, _read_content_source_login_request_results)
 """Wire codec for ``ContentSourceLoginRequestResults`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_list_series_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _list_series_params_codec.write(s.init_struct(0, 1, 3), v["params"], caps)
+
+
+def _read_content_source_list_series_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _list_series_params_codec.read(s.get_struct(0, 1, 3), caps),
+    }
+
+
+_content_source_list_series_params_codec = _Codec(0, 1, _write_content_source_list_series_params, _read_content_source_list_series_params)
+"""Wire codec for ``ContentSourceListSeriesParams`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_list_series_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _entity_listing_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_content_source_list_series_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _entity_listing_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_content_source_list_series_results_codec = _Codec(0, 1, _write_content_source_list_series_results, _read_content_source_list_series_results)
+"""Wire codec for ``ContentSourceListSeriesResults`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_list_contributor_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _list_contributor_params_codec.write(s.init_struct(0, 2, 3), v["params"], caps)
+
+
+def _read_content_source_list_contributor_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _list_contributor_params_codec.read(s.get_struct(0, 2, 3), caps),
+    }
+
+
+_content_source_list_contributor_params_codec = _Codec(0, 1, _write_content_source_list_contributor_params, _read_content_source_list_contributor_params)
+"""Wire codec for ``ContentSourceListContributorParams`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_list_contributor_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _entity_listing_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_content_source_list_contributor_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _entity_listing_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_content_source_list_contributor_results_codec = _Codec(0, 1, _write_content_source_list_contributor_results, _read_content_source_list_contributor_results)
+"""Wire codec for ``ContentSourceListContributorResults`` (0 data words, 1 pointers)."""
 
 
 def _write_remote_library_health_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

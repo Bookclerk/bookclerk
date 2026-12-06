@@ -173,8 +173,36 @@ pub fn scan_book_draft(book: &abi::ScanBook) -> resolve::ListingDraft {
             .iter()
             .map(|s| (decode(&s.name), s.position.clone()))
             .collect(),
+        store_ids: entity_store_ids(&book.credits, &book.series_entries),
         parent_product_id: book.parent_product_id.clone(),
     }
+}
+
+/// The store's own ids for `credits` and `entries`, as draft store ids
+/// matched to each credit or entry by its (decoded) name; those without one
+/// add none.
+fn entity_store_ids(
+    credits: &[abi::Credit],
+    entries: &[abi::SeriesEntry],
+) -> Vec<resolve::DraftStoreId> {
+    let people = credits.iter().filter_map(|credit| {
+        let value = credit.store_contributor_id.as_deref()?;
+        Some(resolve::DraftStoreId {
+            kind: Some(resolve::StoreEntityKind::Contributor),
+            name: decode(&credit.name),
+            value: value.to_string(),
+        })
+    });
+    people
+        .chain(entries.iter().filter_map(|entry| {
+            let value = entry.store_series_id.as_deref()?;
+            Some(resolve::DraftStoreId {
+                kind: Some(resolve::StoreEntityKind::Series),
+                name: decode(&entry.name),
+                value: value.to_string(),
+            })
+        }))
+        .collect()
 }
 
 /// The listing draft a storefront's catalog hit describes, for the shared
@@ -250,6 +278,7 @@ pub fn catalog_hit_draft(hit: &crate::CatalogHit, marketplace: &str) -> resolve:
             .iter()
             .map(|s| (decode(&s.name), s.position.clone()))
             .collect(),
+        store_ids: entity_store_ids(&hit.credits, &hit.series_entries),
         parent_product_id: hit.parent_product_id.clone(),
     }
 }
@@ -306,6 +335,7 @@ mod tests {
                 name: "Frank Herbert".into(),
                 role: abi::CreditRole::Author,
                 level: abi::CreditLevel::RoleDefault,
+                store_contributor_id: None,
             }],
             identifiers: vec![abi::Identifier {
                 scheme: abi::IdentifierScheme::Isbn,
@@ -349,6 +379,7 @@ mod tests {
                 name: "Frank Herbert".into(),
                 role: abi::CreditRole::Author,
                 level: abi::CreditLevel::RoleDefault,
+                store_contributor_id: None,
             }],
             series_entries: vec![abi::SeriesEntry {
                 name: "Dune".into(),
@@ -376,6 +407,7 @@ mod tests {
                 name: "  ".into(),
                 role: abi::CreditRole::Publisher,
                 level: abi::CreditLevel::RoleDefault,
+                store_contributor_id: None,
             }],
             ..abi::ScanBook::default()
         };
@@ -399,6 +431,7 @@ mod tests {
                 name: "Fl&eacute;ur".into(),
                 role: abi::CreditRole::Author,
                 level: abi::CreditLevel::RoleDefault,
+                store_contributor_id: None,
             }],
             series_entries: vec![abi::SeriesEntry {
                 name: "Kings &amp; Queens".into(),

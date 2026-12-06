@@ -31,25 +31,26 @@ use crate::entities::{
     account_pace, account_scan_state, account_shares, accounts, admin_controls, bookclerk_receipts,
     bookmarks, catalog_listing_optouts, catalog_lookups, chapter_list_entries, chapter_lists,
     claim_tickets, clerk_links, configuration_audit, configuration_changes,
-    configuration_document_parts, configuration_documents, contributors, copy_grants, credits,
-    discover_call_slots, discover_taste_axis_choices, discover_taste_exclusions,
-    discover_taste_settings, domain_events, edition_acquisitions, edition_chapters, edition_copies,
-    edition_enrich_attempts, edition_files, edition_identifiers, editions, embeddings,
-    encrypted_secrets, event_deliveries, event_outbox_stats, expressions, holdings, ignored_titles,
-    ingest_batches, ingest_members, intake_items, job_secret_handoffs, job_temp_paths, jobs,
-    library_identity, library_links, link_copy_files, link_imports, link_requests,
-    listening_progress, listing_offers, metadata_claims, node_credentials, node_enrollment_links,
-    node_upload_sessions, nodes, notifications, notify_deliveries, notify_destinations,
-    notify_inbox, notify_inbox_routes, notify_patron_offers, notify_patron_prefs,
-    notify_patron_targets, notify_route_revisions, notify_routes, oidc_auth_codes, oidc_clients,
-    oidc_refresh_tokens, oidc_rp_states, operator_sessions, patron_controls, patron_scope_keys,
-    patron_scopes, pending_joins, playback_progress, playback_sessions, player_card_tokens,
-    player_cards, player_passwords, plugin_artifacts, plugin_cron_cursors, plugin_deployments,
-    plugin_installs, plugin_instance_defaults, plugin_instances, plugin_kv, plugin_placements,
-    plugin_schemas, plugin_versions, plugin_webhooks, portal_identities, portal_sessions,
-    recovery_codes, recovery_notices, recovery_policy, remote_plugin_consents,
-    resolution_conflicts, resolution_overrides, saved_filters, security_audit_events, series,
-    series_entries, store_listings, title_request_sources, title_requests, user_invites,
+    configuration_document_parts, configuration_documents, contributor_identifiers, contributors,
+    copy_grants, credits, discover_call_slots, discover_taste_axis_choices,
+    discover_taste_exclusions, discover_taste_settings, domain_events, edition_acquisitions,
+    edition_chapters, edition_copies, edition_enrich_attempts, edition_files, edition_identifiers,
+    editions, embeddings, encrypted_secrets, entity_merges, event_deliveries, event_outbox_stats,
+    expressions, holdings, ignored_titles, ingest_batches, ingest_members, intake_items,
+    job_secret_handoffs, job_temp_paths, jobs, library_identity, library_links, link_copy_files,
+    link_imports, link_requests, listening_progress, listing_offers, metadata_claims,
+    node_credentials, node_enrollment_links, node_upload_sessions, nodes, notifications,
+    notify_deliveries, notify_destinations, notify_inbox, notify_inbox_routes,
+    notify_patron_offers, notify_patron_prefs, notify_patron_targets, notify_route_revisions,
+    notify_routes, oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states,
+    operator_sessions, patron_controls, patron_scope_keys, patron_scopes, pending_joins,
+    playback_progress, playback_sessions, player_card_tokens, player_cards, player_passwords,
+    plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
+    plugin_instance_defaults, plugin_instances, plugin_kv, plugin_placements, plugin_schemas,
+    plugin_versions, plugin_webhooks, portal_identities, portal_sessions, recovery_codes,
+    recovery_notices, recovery_policy, remote_plugin_consents, resolution_conflicts,
+    resolution_overrides, saved_filters, security_audit_events, series, series_entries,
+    series_identifiers, store_listings, title_request_sources, title_requests, user_invites,
     user_preferences, user_title_state, user_work_tags, users, webauthn_challenges,
     webauthn_credentials, window_book_parts, window_books, work_identifiers, work_tags,
     work_text_parts, works,
@@ -63,6 +64,18 @@ use crate::store::LibraryStore;
 /// the two lists together cover the schema.
 pub const LEFT_BEHIND_TABLES: &[(&str, &str)] = &[
     ("discover_candidates", "derived: Discover jobs refetch it"),
+    (
+        "store_entities",
+        "derived: the catalog fill job lists each store's series and people again",
+    ),
+    (
+        "catalog_fill_calls",
+        "transient: today's count of catalog fill calls per store",
+    ),
+    (
+        "catalog_intake",
+        "transient: store lookups for new wishes, which keep the card's own text without them",
+    ),
     (
         "account_mail",
         "transient: account-mail deliveries, which can be sent again",
@@ -257,9 +270,12 @@ macro_rules! copied_entities {
         $each!(edition_identifiers);
         $each!(edition_enrich_attempts);
         $each!(contributors);
+        $each!(contributor_identifiers);
         $each!(credits);
         $each!(series);
+        $each!(series_identifiers);
         $each!(series_entries);
+        $each!(entity_merges);
         $each!(store_listings);
         $each!(listing_offers);
         $each!(holdings);
@@ -490,7 +506,15 @@ async fn migrate_with_access(
             summary.tables.insert(works::Entity.table_name().into(), n);
         }};
         ($entity:ident) => {{
-            let n = copy_entity(source, &txn, $entity::Entity::find(), max_binds).await?;
+            // Boxed: one inline future per table would grow this function's
+            // future past a thread's default stack in debug builds.
+            let n = Box::pin(copy_entity(
+                source,
+                &txn,
+                $entity::Entity::find(),
+                max_binds,
+            ))
+            .await?;
             summary
                 .tables
                 .insert($entity::Entity.table_name().into(), n);

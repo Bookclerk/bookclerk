@@ -1,0 +1,33 @@
+# A notifier that never answers `send` or `validateDestination`, for the
+# host timeout tests in `tests/workerd_notifier_routes.rs`. Test fixture
+# only: never staged or packaged.
+api_version = 3
+id = "stall"
+name = "Stalling notifier"
+version = "0.1.0"
+runtime = "workerd"
+entrypoints = ["notifier"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+compatibility_flags = []
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[notifier]
+destinations = ["channel", "personal"]
+formats = ["text"]
+
+[[notifier.address_fields]]
+key = "url"
+label = "URL"
+required = true
+
+[capabilities.network]
+mode = "deny"

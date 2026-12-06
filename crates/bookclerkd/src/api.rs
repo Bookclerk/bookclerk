@@ -20,7 +20,7 @@ use bookclerk_integrations::{portal_spa_routes, IntegrationRegistry, PortalState
 use bookclerk_library::control_plane::{AdminControl, ScanRequester};
 use bookclerk_library::{
     hash_token, ClaimTicketRecord, JobRecord, JobTrigger, LibraryError, LibraryStore,
-    NewTitleRequest, NewTitleRequestSource, QueueWisher, RequestStatus, TitleRequestRecord,
+    NewTitleRequestSource, QueueWisher, RequestStatus, TitleRequestRecord,
 };
 use bookclerk_plugin_host::{
     consent_request, consent_summary, cores_to_percent, effective_cpu_cores, format_cpu_cores,
@@ -6803,65 +6803,65 @@ async fn trigger_integration_scan(
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Deserialize, Serialize, utoipa::ToSchema)]
 /// Wishlist / title-request create body from Discover or the portal.
-struct CreateRequestBody {
+pub(crate) struct CreateRequestBody {
     /// Required title text; empty values are rejected with 400.
     #[schema(example = "The Left Hand of Darkness")]
-    title: String,
+    pub(crate) title: String,
     /// Optional author list as a single display string.
     #[schema(example = "Ursula K. Le Guin")]
-    authors: Option<String>,
+    pub(crate) authors: Option<String>,
     /// Optional Audible ASIN used for work-key identity.
     #[schema(example = "B002V0QK4C")]
-    asin: Option<String>,
+    pub(crate) asin: Option<String>,
     /// Optional ISBN used for work-key identity.
     #[schema(example = "9780441478125")]
-    isbn: Option<String>,
+    pub(crate) isbn: Option<String>,
     /// Optional operator or member note stored on the request.
     #[schema(example = "Book club pick for March")]
-    notes: Option<String>,
+    pub(crate) notes: Option<String>,
     /// Known storefront editions to persist as `title_request_sources`.
     #[serde(default)]
-    store_editions: Vec<bookclerk_discover::StoreEdition>,
+    pub(crate) store_editions: Vec<bookclerk_discover::StoreEdition>,
     /// Optional priced storefront links snapshotted at wishlist time.
     #[serde(default)]
-    purchase_hints: Vec<bookclerk_discover::PurchaseHint>,
+    pub(crate) purchase_hints: Vec<bookclerk_discover::PurchaseHint>,
     /// Optional cover image URL snapshotted onto the request.
     #[schema(example = "https://images.example.com/covers/9780441478125.jpg")]
-    cover_url: Option<String>,
+    pub(crate) cover_url: Option<String>,
     /// Optional plot/summary text persisted with the request.
     #[schema(
         example = "An envoy to the planet Gethen must win the trust of a people who have no fixed gender."
     )]
-    description: Option<String>,
+    pub(crate) description: Option<String>,
     /// Optional subtitle stored on the request and source rows.
     #[schema(example = "A Hainish Novel")]
-    subtitle: Option<String>,
+    pub(crate) subtitle: Option<String>,
     /// Optional narrator list as a single display string.
     #[schema(example = "George Guidall")]
-    narrators: Option<String>,
+    pub(crate) narrators: Option<String>,
     /// Optional series name.
     #[schema(example = "Hainish Cycle")]
-    series: Option<String>,
+    pub(crate) series: Option<String>,
     /// Optional series position as a display string.
     #[schema(example = "4")]
-    series_index: Option<String>,
+    pub(crate) series_index: Option<String>,
     /// Optional publisher name.
     #[schema(example = "Blackstone Publishing")]
-    publisher: Option<String>,
+    pub(crate) publisher: Option<String>,
     /// Optional runtime in minutes.
     #[schema(example = 560)]
-    length_minutes: Option<i64>,
+    pub(crate) length_minutes: Option<i64>,
     /// Optional publication date as a display string.
     #[schema(example = "2005-06-21")]
-    published_at: Option<String>,
+    pub(crate) published_at: Option<String>,
     /// Optional genre list as a single display string.
     #[schema(example = "Science Fiction, Classics")]
-    genres: Option<String>,
+    pub(crate) genres: Option<String>,
     /// Optional content language code.
     #[schema(example = "en")]
-    language: Option<String>,
+    pub(crate) language: Option<String>,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema, utoipa::IntoParams)]
@@ -7251,7 +7251,7 @@ async fn discover_purchase_hints(
 /// * `query` - The card the prices are for.
 /// * `response` - The resolved prices, filtered in place.
 /// * `deadline` - When the route must answer.
-async fn check_card_recording(
+pub(crate) async fn check_card_recording(
     library: &LibraryStore,
     sources: &bookclerk_source::SourceRegistry,
     query: &bookclerk_discover::PurchaseHintsQuery,
@@ -7830,7 +7830,7 @@ async fn list_wishlist(
     path = "/api/wishlist",
     request_body = CreateRequestBody,
     responses(
-        (status = 200, description = "The new request.", body = bookclerk_library::TitleRequestRecord),
+        (status = 202, description = "The wish is saved with the card's own text and identifiers; its store lookups and prices follow from a batched job, announced on the live socket.", body = bookclerk_library::TitleRequestRecord),
         (status = 400, description = "The title is missing or invalid.", body = String, content_type = "text/plain", example = json!("title is required")),
         (status = 401, description = "No signed-in caller."),
         (status = 500, description = "The request could not be read or written.", body = String, content_type = "text/plain", example = json!("ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection")),
@@ -7840,15 +7840,15 @@ async fn create_wishlist(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<CreateRequestBody>,
-) -> Result<Json<TitleRequestRecord>, auth::TextRefusal> {
-    let Json(mut row) = create_request_inner(&state, &headers, body).await?;
+) -> Result<(StatusCode, Json<TitleRequestRecord>), auth::TextRefusal> {
+    let mut row = crate::wish_intake::accept_wish(&state, &headers, body).await?;
     state
         .covers
         .decorate(row.cover_url.as_deref(), &mut row.cover_path);
     if !caller_sees_prices(&state, &headers).await {
         row.hide_prices_and_links();
     }
-    Ok(Json(row))
+    Ok((StatusCode::ACCEPTED, Json(row)))
 }
 
 /// Cancels an open wishlist item the caller owns; others get 403.
@@ -8001,193 +8001,8 @@ pub(crate) async fn list_request_queue(
     Ok(Json(rows))
 }
 
-/// Marketplace a wish's store editions are looked up in.
-const WISH_REGION: &str = "us";
-
-/// Total time a new wish spends asking the stores, hints and edition lookups
-/// together.
-///
-/// It stays well under the route's budget (`api_timeout_for_path`, 8 s for
-/// `/api/wishlist`) so the wish is always saved: when the stores are slow the
-/// wish keeps what arrived in time and the browser's own rows.
-const WISH_ENRICH_BUDGET: Duration = Duration::from_secs(5);
-
-/// Inserts a title request after requiring a non-empty title.
-///
-/// The server asks each store about the editions the wish names and places
-/// their answers in the shared listing pool; the wish is for the work the
-/// first such listing resolved to, and otherwise for the work its own text
-/// resolves to.
-async fn create_request_inner(
-    state: &AppState,
-    headers: &HeaderMap,
-    body: CreateRequestBody,
-) -> Result<Json<TitleRequestRecord>, auth::TextRefusal> {
-    if body.title.trim().is_empty() {
-        return Err((StatusCode::BAD_REQUEST, String::from("title is required")).into());
-    }
-    // A wish whose caller cannot be identified is refused rather than
-    // stored as the operator's.
-    let identity_id = auth::caller_portal_identity(state, headers)
-        .await?
-        .map(|identity| identity.id);
-    let library = state.library_snapshot().await;
-
-    // Live prices and further storefronts, from the stores themselves.
-    let hint_query = bookclerk_discover::PurchaseHintsQuery {
-        title: body.title.clone(),
-        authors: body.authors.clone(),
-        asin: body.asin.clone(),
-        isbn: body.isbn.clone(),
-        candidate_source: None,
-        candidate_product_id: None,
-        store_editions: body.store_editions.clone(),
-        region: Some(String::from(WISH_REGION)),
-        preferred_sources: Vec::new(),
-    };
-    let mut sources = wishlist_sources_from_body(&body);
-    // One deadline covers every store call, leaving the rest of the route's
-    // budget to save the wish.
-    let deadline = tokio::time::Instant::now() + WISH_ENRICH_BUDGET;
-    // The editions the wish itself names decide which work it is for, so
-    // they are looked up at the same time as the prices instead of after
-    // them: slow price lookups can no longer leave the wish no time to find
-    // its own editions.
-    let named: Vec<(String, String)> = sources
-        .iter()
-        .map(|s| (s.source.clone(), s.product_id.clone()))
-        .collect();
-    let pooled = {
-        let registry = state.sources.read().await;
-        let hints_lookup = async {
-            let resolve =
-                bookclerk_discover::resolve_purchase_hints(&registry, Some(&library), &hint_query);
-            match tokio::time::timeout_at(deadline, resolve).await {
-                Ok(Ok(mut resolved)) => {
-                    // Keep only prices for the recording the wish names,
-                    // when the listing pool already knows it. The check
-                    // shares the stores' deadline; when it fails or runs
-                    // out the wish keeps the resolved hints.
-                    check_card_recording(&library, &registry, &hint_query, &mut resolved, deadline)
-                        .await;
-                    resolved.hints
-                }
-                Ok(Err(err)) => {
-                    tracing::debug!(error = %err, "wishlist purchase-hint resolve soft-failed");
-                    Vec::new()
-                }
-                Err(_) => {
-                    tracing::debug!(
-                        stores = registry.all().len(),
-                        "wishlist purchase-hint resolve ran out of time"
-                    );
-                    Vec::new()
-                }
-            }
-        };
-        // The server asks each store about the editions the wish names and
-        // keeps only the stores' answers in the shared pool; the browser's
-        // text and prices stay on the wish's own rows.
-        let named_lookup = async {
-            let pool = bookclerk_discover::pool_wish_editions(
-                &library,
-                &registry,
-                &named,
-                &[],
-                WISH_REGION,
-            );
-            match tokio::time::timeout_at(deadline, pool).await {
-                Ok(pooled) => pooled,
-                Err(_) => {
-                    // Each pool write is its own atomic batch, so a lookup
-                    // cut off here leaves only whole store answers; the wish
-                    // then names no listing and resolves by its own text.
-                    tracing::debug!(
-                        editions = named.len(),
-                        "wishlist edition lookup ran out of time"
-                    );
-                    Vec::new()
-                }
-            }
-        };
-        let (hints, mut pooled) = tokio::join!(hints_lookup, named_lookup);
-        // Member prices the stores quoted for the named editions.
-        bookclerk_discover::record_wish_member_offers(&library, &pooled, &hints).await;
-        // Editions only the price lookups found are pooled with what time
-        // is left; they add prices, not the wish's identity.
-        let mut extra: Vec<(String, String)> = Vec::new();
-        for hint in &hints {
-            let source = source_from_purchase_hint(hint, &body);
-            let pair = (source.source.clone(), source.product_id.clone());
-            if !named.contains(&pair) && !extra.contains(&pair) {
-                extra.push(pair);
-            }
-            sources.push(source);
-        }
-        if !extra.is_empty() {
-            let pool = bookclerk_discover::pool_wish_editions(
-                &library,
-                &registry,
-                &extra,
-                &hints,
-                WISH_REGION,
-            );
-            match tokio::time::timeout_at(deadline, pool).await {
-                Ok(more) => pooled.extend(more),
-                Err(_) => tracing::debug!(
-                    editions = extra.len(),
-                    "wishlist price-edition lookup ran out of time"
-                ),
-            }
-        }
-        pooled
-    };
-    for source in &mut sources {
-        let source_id = source.source.trim().to_ascii_lowercase();
-        let product_id = source.product_id.trim();
-        source.listing_id = pooled
-            .iter()
-            .find(|p| p.source == source_id && p.product_id == product_id)
-            .map(|p| p.listing_id.clone());
-    }
-    // The wish is for the work of the first pooled edition it names, as the
-    // pool resolved it; a wish naming none falls back to its own text.
-    let work = pooled.iter().find_map(|p| p.work.clone());
-
-    let mut row = library
-        .create_title_request_for(
-            &NewTitleRequest {
-                uuid: None,
-                identity_id,
-                title: body.title.clone(),
-                authors: body.authors.clone(),
-                asin: body.asin.clone(),
-                isbn: body.isbn.clone(),
-                notes: body.notes.clone(),
-                status: RequestStatus::Open,
-                resolved_edition_id: None,
-                cover_url: body.cover_url.clone(),
-            },
-            work.as_ref(),
-        )
-        .await
-        .map_err(|err| match err {
-            // A title over the listing limits names no work.
-            bookclerk_library::LibraryError::Invalid(message) => (StatusCode::BAD_REQUEST, message),
-            other => internal_err(other),
-        })?;
-
-    if !sources.is_empty() {
-        row = library
-            .upsert_title_request_sources(row.id, &sources)
-            .await
-            .map_err(internal_err)?;
-    }
-    Ok(Json(row))
-}
-
 /// Builds persistable store-edition rows from editions, purchase hints, or ASIN fallback.
-fn wishlist_sources_from_body(body: &CreateRequestBody) -> Vec<NewTitleRequestSource> {
+pub(crate) fn wishlist_sources_from_body(body: &CreateRequestBody) -> Vec<NewTitleRequestSource> {
     let mut out: Vec<NewTitleRequestSource> = Vec::new();
     for ed in &body.store_editions {
         let source = ed.source.trim().to_ascii_lowercase();
@@ -8261,7 +8076,7 @@ fn wishlist_sources_from_body(body: &CreateRequestBody) -> Vec<NewTitleRequestSo
 }
 
 /// Maps one purchase hint onto a `title_request_sources` row, filling bib gaps from the body.
-fn source_from_purchase_hint(
+pub(crate) fn source_from_purchase_hint(
     hint: &bookclerk_discover::PurchaseHint,
     body: &CreateRequestBody,
 ) -> NewTitleRequestSource {
@@ -8605,7 +8420,7 @@ fn prefs_refusal(refusal: auth::CallerRefusal) -> Response {
 }
 
 /// Maps an internal error into HTTP 500 plus the display string.
-fn internal_err(err: impl std::fmt::Display) -> (StatusCode, String) {
+pub(crate) fn internal_err(err: impl std::fmt::Display) -> (StatusCode, String) {
     (StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
 }
 
@@ -8657,14 +8472,6 @@ mod tests {
                 ..quiet
             }
         );
-    }
-
-    /// Asking the stores about a new wish leaves at least two seconds of the
-    /// route's budget to save it.
-    #[test]
-    fn a_wish_asks_the_stores_within_its_route_budget() {
-        let route = super::api_timeout_for_path("/api/wishlist");
-        assert!(super::WISH_ENRICH_BUDGET + std::time::Duration::from_secs(2) <= route);
     }
 
     /// Sample routes outlast the media worker's own limit, and the

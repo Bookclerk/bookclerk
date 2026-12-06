@@ -21,6 +21,7 @@ mod auth;
 mod branch_requests;
 mod cache_jobs;
 mod cache_policy;
+mod catalog_fill;
 mod catalog_lookup;
 mod chapter_align;
 mod clerk_link;
@@ -41,6 +42,7 @@ mod event_worker;
 mod file_probes;
 mod heartbeat;
 mod http_error;
+mod idle_wait;
 mod ingress;
 mod intake;
 mod job_handler;
@@ -96,6 +98,7 @@ mod tray_companion;
 mod unsubscribe;
 mod uploads;
 mod webhooks;
+mod wish_intake;
 mod work_tags;
 mod work_vectors;
 
@@ -168,6 +171,68 @@ pub enum OpenApiVersion {
 /// How many more times the first start after a shared branch join tries the
 /// library's database before undoing the join.
 const SHARED_BRANCH_JOIN_OPEN_RETRIES: u32 = 3;
+
+/// Stack reserved for the thread that drives the daemon's start-up and
+/// listeners, in bytes (8 MiB, the Linux main-thread default).
+///
+/// Windows gives the process main thread 1 MiB. An unoptimized build's
+/// start-up path (`start_host` through the first deployment reconcile and a
+/// guest spawn) needs about 900 KiB of poll frames, so a debug daemon
+/// overflowed there before it bound a listener.
+pub const DAEMON_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+/// Runs [`run`] on its own Tokio runtime, on a thread with
+/// [`DAEMON_STACK_BYTES`] of stack, and waits for it.
+///
+/// The binary calls this instead of running the daemon on the process main
+/// thread, whose stack size differs by OS.
+///
+/// # Arguments
+///
+/// * `args` - The parsed command line.
+///
+/// # Errors
+///
+/// Returns an error when the daemon thread or its runtime cannot start, and
+/// otherwise the daemon's own error (see [`run`]).
+///
+/// # Panics
+///
+/// Resumes a panic raised on the daemon thread.
+pub fn run_on_daemon_thread(args: Args) -> anyhow::Result<()> {
+    on_daemon_thread(move || {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?
+            .block_on(run(args))
+    })
+}
+
+/// Runs `work` on a thread named `bookclerkd` with [`DAEMON_STACK_BYTES`] of
+/// stack and returns its result.
+///
+/// # Errors
+///
+/// Returns an error when the OS refuses to start the thread, and otherwise
+/// what `work` returns.
+///
+/// # Panics
+///
+/// Resumes a panic raised by `work`.
+fn on_daemon_thread<F>(work: F) -> anyhow::Result<()>
+where
+    F: FnOnce() -> anyhow::Result<()> + Send + 'static,
+{
+    bookclerk_config::task::spawn_thread(
+        std::thread::Builder::new()
+            .name("bookclerkd".into())
+            .stack_size(DAEMON_STACK_BYTES),
+        work,
+    )
+    .map_err(|err| anyhow::anyhow!("could not start the daemon thread: {err}"))?
+    .join()
+    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+}
 
 /// Runs the daemon behind its HTTP listeners until the process is asked to
 /// stop (Ctrl+C, SIGTERM) or to restart onto new bootstrap files.
@@ -971,6 +1036,56 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     {
         ctrl_c.await;
+    }
+}
+
+#[cfg(test)]
+mod daemon_thread_tests {
+    use super::{on_daemon_thread, DAEMON_STACK_BYTES};
+
+    /// Recurses `depth` times with a 64 KiB frame each, so it needs about
+    /// `depth * 64` KiB of stack.
+    #[inline(never)]
+    fn deep(depth: usize) -> u8 {
+        let mut frame = [0u8; 64 * 1024];
+        std::hint::black_box(&mut frame);
+        if depth == 0 {
+            frame[0]
+        } else {
+            frame[1].wrapping_add(deep(depth - 1))
+        }
+    }
+
+    #[test]
+    fn the_daemon_thread_has_room_beyond_a_windows_main_thread() {
+        // 4 MiB of frames: four times the 1 MiB a Windows main thread has,
+        // and twice a default Rust thread's 2 MiB.
+        let depth = 4 * 1024 * 1024 / (64 * 1024);
+        assert!(depth * 64 * 1024 < DAEMON_STACK_BYTES);
+        on_daemon_thread(move || {
+            assert_eq!(
+                std::thread::current().name(),
+                Some("bookclerkd"),
+                "work runs on the named daemon thread"
+            );
+            std::hint::black_box(deep(depth));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn the_daemon_runs_its_command_line_on_the_daemon_thread() {
+        use clap::Parser as _;
+        // `--print-openapi` returns before any host starts.
+        let args = super::Args::parse_from(["bookclerkd", "--print-openapi"]);
+        super::run_on_daemon_thread(args).unwrap();
+    }
+
+    #[test]
+    fn the_daemon_thread_returns_the_work_s_error() {
+        let err = on_daemon_thread(|| Err(anyhow::anyhow!("stopped"))).unwrap_err();
+        assert_eq!(err.to_string(), "stopped");
     }
 }
 

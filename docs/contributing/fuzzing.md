@@ -55,6 +55,7 @@ boundary extends it.
 | `abi_roundtrip` | Every generated Cap'n Proto `read_*` / `write_*` codec pair | `bookclerk-plugin-abi` |
 | `scan_page` | One page of a storefront's library scan: its size caps, the cursor it hands back, the account it names, the media kinds of its titles and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_scan_page` |
 | `quality_offers` | A storefront's `qualityOffers` reply: how many titles it answers, the stream bounds of each offer and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_quality_offers` |
+| `entity_listing` | A storefront's `listSeries` / `listContributor` reply: how many books it carries against the page asked for, books for an unknown id, a next page that does not move on, and the profile's byte bounds and `https://` links | `bookclerk-plugin-abi::validate_entity_listing` |
 | `plain_fetch` | A storefront's `fetchTitle` reply: the carrier it fetched, the files it streams by role, how many there are, and each file's key and validator | `bookclerk-plugin-abi::validate_plain_fetch` |
 | `fetch_format` | A streamed fetched file's `contentType` and first bytes: when the host picks the extension, and so the format acquire reads, of a file a guest sent | `bookclerk-plugin-abi::fetch_format` |
 | `fetch_resume` | A streamed fetched file's start offset, validator, declared size and the bytes it sends: when the host appends guest bytes to a file it kept from an earlier attempt | `bookclerk-plugin-abi::fetch_resume` |
@@ -98,7 +99,8 @@ boundary extends it.
 | `diagnostics_submit_reply` | The diagnostics collector's reply to an uploaded report, whose `report_id` and `access_code` join the install's report history | `bookclerk-config::parse_submit_reply` |
 | `diagnostics_lookup_reply` | The diagnostics collector's answers to a report lookup and deletion, which the daemon and CLI show the operator with issue and pull request links | `bookclerk-config::parse_lookup_reply`, `parse_delete_reply` |
 | `accept_language` | A browser's `Accept-Language`, which preselects the store on the Audible sign-in page the library serves to whoever opens it | `bookclerk-audible-catalog::marketplace_for_languages` |
-| `audible_catalog` | Audible public catalog answers (search results, titles looked up by ASIN and a title's similar titles), which the `audible` guest turns into Discover candidates with their genres and host enrichment reads for ASINs | `bookclerk-audible-catalog::parse_catalog_products` |
+| `audible_catalog` | Audible public catalog answers (search results, titles looked up by ASIN and a title's similar titles), which the `audible` guest turns into Discover candidates with their genres and author ASINs, and host enrichment reads for ASINs | `bookclerk-audible-catalog::parse_catalog_products` |
+| `audible_series` | Audible's catalog reply for a series product, whose child books and series positions the `audible` guest's `listSeries` hands the catalog fill | `bookclerk-audible-catalog::parse_series_listing` |
 | `download_resume` | A store CDN's `Content-Range` and status when a guest resumes an interrupted download, which decide whether the body is appended to the bytes already on disk | `bookclerk-plugin-sdk::resume` (`parse_content_range`, `next_step`) |
 | `html_parse` | A store's HTML page as a storefront guest reads it: the tree the reader builds (implied ends, void and raw text elements, references, the depth cap) and the elements a selector picks | `bookclerk-plugin-sdk::html` |
 | `throttle_reason` | A store's refusal text, which the `audible` guest reads from a refused license request to tell throttling (which pauses the whole account) from a plain refusal | `bookclerk-storefront::is_throttle_reason` |
@@ -532,6 +534,17 @@ only that. The others check:
   reply round-trips through the codec and is accepted again. The shared
   oracle is `fuzz/oracles/quality_offers.rs`, replayed from
   `bookclerk-plugin-abi`.
+- **`entity_listing`**: byte 0 is the page the host asked for, byte 1 the
+  page size, and the rest is an `EntityListing` message. The host accepts
+  the reply exactly when an independent check agrees: no more books than
+  the page size asked for or `MAX_ENTITY_PAGE`, no books when the id is
+  not found, a next page (when named) past the one asked for, and a
+  profile whose name, description and links are within
+  `MAX_ENTITY_NAME_BYTES`, `MAX_ENTITY_DESCRIPTION_BYTES` and
+  `MAX_ENTITY_URL_BYTES`, with only `https://` links. An accepted reply
+  round-trips through the codec and is accepted again. The shared oracle
+  is `fuzz/oracles/entity_listing.rs`, replayed from
+  `bookclerk-plugin-abi`.
 - **`plain_fetch`**: the input is a `PlainFetch` message. The host accepts
   it exactly when an independent check agrees, against a fixed declaration
   that fetches audio: the carrier is audio, there are at most 512 files,
@@ -923,9 +936,11 @@ only that. The others check:
   `scan.pass_end` that passes its validator names an account and carries
   at most 500 product ids, each non-blank, at most 512 bytes and free of
   control characters, or a sync token of at most 4096 bytes with no
-  control characters. A file of a `catalog.upload`
-  that passes its validator states a probe only with a bitrate of at most
-  20,000 kbps and a plain store id. A file of a `catalog.sync` title that
+  control characters. A file of a `catalog.offer`
+  that passes its validator is a well-formed copy file (as a
+  `copy.offer`'s), states a probe only with a bitrate of at most
+  20,000 kbps and a plain store id, and names a title by a well-formed
+  store, product id and marketplace. A file of a `catalog.sync` title that
   passes its validator carries a content version of at most 128 bytes with
   no control byte, when it carries one. A `copy.grant` that passes its
   validator names a plain store id, a lowercase marketplace and a product
@@ -2533,7 +2548,11 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   review count comes only with a score; a price is 0 to 10,000,000 cents
   in a three-letter currency, labelled in dollars only for USD; the
   product link, cover and sample are absolute `https` links; the synopsis
-  has trimmed lines and no runs of blank lines. Reader
+  has trimmed lines and no runs of blank lines. A record names at most one
+  series, never the stand-alone pseudo-series; its series id, when it has
+  one, is a lower-case series page path (`our-productions/series/….html`,
+  never a letter shelf or a climbing path) found in the page, and a page
+  with no series link gives none. Reader
   `parseProductDetail` in `source-graphicaudio/src/detail.ts`; corpus
   `fuzz/graphicaudio_catalog/`.
 - **`graphicaudio_grid`**: one catalog grid (a search answer, a series page

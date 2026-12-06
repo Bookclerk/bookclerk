@@ -1454,6 +1454,16 @@ pub enum JobKind {
     /// ranking (`discover_request_queue`); no network. One job serves
     /// everyone, since the queue is not personalized.
     DiscoverRequestQueue,
+    /// Drain the batched intake (`intake_drain`): the store lookups and
+    /// prices of wishes that were saved at once with their card's text.
+    /// One job serves the library; a burst of wishes folds into it.
+    IntakeDrain,
+    /// List the series and people of held and wished books through one
+    /// storefront instance (`catalog_fill`), pooling the books and storing
+    /// what the store says about each. Pinned by
+    /// [`JobPayload::plugin_instance_id`] to that instance, so one runs per
+    /// store at a time: the store's slow lane.
+    CatalogFill,
     /// Embed every work with the model one node serves for text embeddings
     /// (`discover_embed`), after the model lands there or changes; only
     /// the node named by [`JobPayload::node_id`] claims it, since another
@@ -1508,7 +1518,7 @@ pub enum JobKind {
 impl JobKind {
     /// Every kind, in declaration order; the SQL plans derive their kind
     /// lists from it so a new kind cannot be left unclaimable.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 21] = [
         Self::Scan,
         Self::Acquire,
         Self::ListenSync,
@@ -1518,6 +1528,8 @@ impl JobKind {
         Self::DiscoverCandidates,
         Self::DiscoverFeed,
         Self::DiscoverRequestQueue,
+        Self::IntakeDrain,
+        Self::CatalogFill,
         Self::DiscoverEmbed,
         Self::CacheSweep,
         Self::SearchIndexRebuild,
@@ -1543,6 +1555,8 @@ impl JobKind {
             Self::DiscoverCandidates => "discover_candidates",
             Self::DiscoverFeed => "discover_feed",
             Self::DiscoverRequestQueue => "discover_request_queue",
+            Self::IntakeDrain => "intake_drain",
+            Self::CatalogFill => "catalog_fill",
             Self::DiscoverEmbed => "discover_embed",
             Self::CacheSweep => "cache_sweep",
             Self::SearchIndexRebuild => "search_index_rebuild",
@@ -1569,6 +1583,8 @@ impl JobKind {
             "discover_candidates" => Some(Self::DiscoverCandidates),
             "discover_feed" => Some(Self::DiscoverFeed),
             "discover_request_queue" => Some(Self::DiscoverRequestQueue),
+            "intake_drain" => Some(Self::IntakeDrain),
+            "catalog_fill" => Some(Self::CatalogFill),
             "discover_embed" => Some(Self::DiscoverEmbed),
             "cache_sweep" => Some(Self::CacheSweep),
             "search_index_rebuild" => Some(Self::SearchIndexRebuild),
@@ -1683,6 +1699,20 @@ impl JobKind {
             // One active ranking of the shared queue: a burst of taste
             // events folds into the job already queued.
             Self::DiscoverRequestQueue => "discover_request_queue".into(),
+            // One waiting drain for the library: wishes made while one waits
+            // fold into it.
+            Self::IntakeDrain => "intake_drain".into(),
+            // One queued or running fill per store, whichever instance
+            // runs it: the store's slow lane, whose daily call count only
+            // one fill at a time reads and adds to.
+            Self::CatalogFill => format!(
+                "catalog_fill:store={}",
+                payload
+                    .plugin_id
+                    .as_deref()
+                    .or(payload.plugin_instance_id.as_deref())
+                    .unwrap_or("-")
+            ),
             // One queued or running embedding per node: a second model
             // change folds into the pass already waiting.
             Self::DiscoverEmbed => format!(
@@ -1920,7 +1950,8 @@ pub struct JobPayload {
     /// hold the library database).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub force: bool,
-    /// Destination plugin id for [`JobKind::PluginCopy`].
+    /// Destination plugin id for [`JobKind::PluginCopy`]; the storefront's
+    /// plugin key for [`JobKind::CatalogFill`], which keys its dedup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,
     /// Source object key for [`JobKind::PluginCopy`].

@@ -135,8 +135,9 @@ the fuzzed frame checks (`copy_granted_problem`, `copy_offer_problem`, the
   kept them is not needed.
 - A branch's acquire job ends with `complete`, which the library accepts
   only once it finds every title of the job acquired itself; no upload
-  closes a job, so `upload.grant` is gone. `catalog.upload` still carries
-  a branch's catalog files; it and its key checks are removed when those
-  move to offers.
-- Uploaded multi-part books carry no recorded order beyond key order until
-  uploads are replaced.
+  closes a job, so `upload.grant` is gone.
+- A branch's own books go to its library as offers too (`catalog.offer`),
+  taken through the library's acquire, so `catalog.upload` and its name,
+  extension and truncation checks (#314) are gone, and no file reaches a
+  library under a name a branch chose. A branch passing on a title its
+  own branch shared offers the files its own acquire stored for it.

@@ -144,7 +144,10 @@ it changes language. The record helpers (`creditsFromDisplay`,
 `splitDisplayNames`, `decodeHtmlEntities`, `identifier`,
 `normalizeIdentifier`, `seriesEntries`, `sampleUrl`, `normalizeLanguage`,
 `languageRank`, `abridgementFromFlag`) build listings the way the
-first-party storefronts do.
+first-party storefronts do; `seriesEntries(name, position, storeSeriesId)`
+also carries the store's series id, and `entityPageWindow(total, page,
+limit)` slices a whole series or author list into the page a
+`listSeries` / `listContributor` call asked for.
 A storefront that scrapes HTML reads the page with `parseHtml(text)`, which
 gives a tree of `HtmlElement`s (`attr`, `classes`, `text`, `elements`,
 `ancestors`) and never throws, and finds things in it with
