@@ -665,7 +665,12 @@ async fn a_held_listings_related_list_is_stored_and_replaced() {
             .unwrap()
             .is_empty());
         store
-            .record_listing_relations(&held, RelationKind::Related, &[four.clone()], t0)
+            .record_listing_relations(
+                &held,
+                RelationKind::Related,
+                std::slice::from_ref(&four),
+                t0,
+            )
             .await
             .unwrap();
         let read = store
