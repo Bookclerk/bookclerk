@@ -103,9 +103,12 @@ fn named(field: Option<&String>) -> Option<&str> {
 /// Body of `PATCH /api/discover/taste/axes/{axis_id}`: each field left
 /// out stays as it is.
 #[derive(Debug, Default, utoipa::ToSchema)]
+// Read by the schema; JSON reads the body through its shadow below.
+#[serde(deny_unknown_fields)]
 pub struct AxisChoiceBody {
     /// The caller's name for the axis, at most 60 characters; `null`
     /// gives back the profile's name.
+    #[serde(default)]
     #[schema(value_type = Option<String>, example = "Cosy mysteries")]
     pub name: Option<Option<String>>,
     /// How much the axis should count.
@@ -136,6 +139,8 @@ impl AxisChoiceBody {
 
 /// Body of `PATCH /api/discover/taste`.
 #[derive(Debug, utoipa::ToSchema)]
+// Read by the schema; JSON reads the body through its shadow below.
+#[serde(deny_unknown_fields)]
 pub struct TasteSettingsBody {
     /// Whether the library's shelves may stand in while the caller has few
     /// books of their own.
