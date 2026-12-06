@@ -5,7 +5,6 @@
 //!   `bookclerk-plugin-database-sqlite` `typed_conformance` (guest execute)
 //! - PostgreSQL: [`run_typed_conn_vectors`] when `BOOKCLERK_TEST_POSTGRES_URL`
 //!   is set (`typed_shared_vectors_on_postgres`)
-//! - D1 HTTP mock: `database-d1` `executing_mock_typed_shared_vectors`
 //!
 //! Compare typed `DbValue` cells and Bookclerk error classes, not engine
 //! strings. Admission N/N+1 for advertised caps lives in `sql_plan::limits_tests`.
@@ -157,8 +156,7 @@ fn validate_typed_reply(
 
 /// One ~160 KiB TEXT cell without embedding the payload in statement text.
 ///
-/// D1 `maxPayloadBytes` and the 100 KiB physical SQL limit cannot admit a
-/// 150 KiB literal. Doubling CTE: `10 * 2^14 = 163840` bytes. Two such
+/// A 150 KiB literal would not fit `maxPayloadBytes` at the host minimum. Doubling CTE: `10 * 2^14 = 163840` bytes. Two such
 /// statements exceed [`bookclerk_plugin_abi::FIRST_PARTY_MAX_RESULT_BYTES`].
 const LARGE_RESULT_PAD_SQL: &str = "WITH RECURSIVE t(n, s) AS (\
  SELECT 1, 'aaaaaaaaaa' \

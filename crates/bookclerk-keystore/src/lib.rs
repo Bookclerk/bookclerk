@@ -51,7 +51,7 @@ pub use systemd_creds::{SystemdCredsVault, CREDENTIAL_NAME, DATABASE_CREDENTIAL_
 pub const KEYCHAIN_SERVICE: &str = "app.bookclerk.master-key";
 
 /// Keychain service name a database credential item is stored under (the
-/// DEK-sealed API token of a hosted database such as Cloudflare D1).
+/// DEK-sealed connection URL of a shared PostgreSQL library).
 pub const DATABASE_CREDENTIAL_SERVICE: &str = "app.bookclerk.database-credential";
 
 /// What an item holds, which decides the names it is stored under.

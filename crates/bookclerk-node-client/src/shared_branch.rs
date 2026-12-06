@@ -10,7 +10,7 @@
 //!    the browser or a log.
 //! 3. [`apply_shared_branch_bootstrap`] writes them as this install's own
 //!    bootstrap: the database connection into `config.toml`, the database
-//!    plugin's credential (a Postgres URL, D1's API token) sealed into
+//!    plugin's credential (the Postgres URL) sealed into
 //!    `database.credential` in the master key's store, the DEK into `master.key`
 //!    (wrapped with this install's own `BOOKCLERK_AUTH_PASSWORD` or
 //!    `[auth].password` when set), and `node-identity.json` with the node
@@ -28,9 +28,7 @@ use bookclerk_library::control_plane::{
     encode_node_identity_file, library_contents, node_identity_path, LibraryContents,
     LibraryLinkKeys,
 };
-use bookclerk_library::database_credential::{
-    stage_database_credential, DatabaseCredential, StagedDatabaseCredential,
-};
+use bookclerk_library::database_credential::{stage_database_credential, DatabaseCredential};
 use bookclerk_library::LibraryStore;
 use bookclerk_node_proto::{
     open_shared_branch_bootstrap, ConnectionType, SharedBranchBootstrap, SharedBranchDatabase,
@@ -54,9 +52,6 @@ pub const DATABASE_ENV_OVERRIDES: &[&str] = &[
     "BOOKCLERK_DATABASE_SQLITE_PATH",
     "BOOKCLERK_DATABASE_POSTGRES_URL",
     "BOOKCLERK_DATABASE_POSTGRES_URL_FILE",
-    "BOOKCLERK_D1_ACCOUNT_ID",
-    "BOOKCLERK_D1_DATABASE_ID",
-    "BOOKCLERK_D1_API_BASE",
 ];
 
 /// A redeemed shared branch sign-in. `Debug` prints no secret.
@@ -98,7 +93,6 @@ pub async fn install_problem(store: &LibraryStore) -> Result<Option<String>, Joi
 pub fn bootstrap_database_kind(database: &SharedBranchDatabase) -> DatabasePluginKind {
     match database {
         SharedBranchDatabase::Postgres { .. } => DatabasePluginKind::Postgres,
-        SharedBranchDatabase::D1 { .. } => DatabasePluginKind::D1,
     }
 }
 
@@ -122,16 +116,11 @@ pub fn database_guest_installed(config: &Config, kind: DatabasePluginKind) -> bo
     bookclerk_plugin_host::resolve_plugin_ref(&adapters, kind.as_str()).is_ok()
 }
 
-/// True when `Config::apply_env_overrides` applies database override
-/// `name` set to `value`, so it would outrank a shared branch's bootstrap. The D1
-/// account and database ids apply whatever they hold (an empty value
-/// clears the configured id); every other override applies only when it is
-/// not blank after trimming.
-fn database_override_applies(name: &str, value: &str) -> bool {
-    match name {
-        "BOOKCLERK_D1_ACCOUNT_ID" | "BOOKCLERK_D1_DATABASE_ID" => true,
-        _ => !value.trim().is_empty(),
-    }
+/// True when `Config::apply_env_overrides` applies a database override set
+/// to `value`, so it would outrank a shared branch's bootstrap: every
+/// override applies only when it is not blank after trimming.
+fn database_override_applies(value: &str) -> bool {
+    !value.trim().is_empty()
 }
 
 /// The first of [`DATABASE_ENV_OVERRIDES`] that `lookup` (the process
@@ -142,7 +131,7 @@ fn active_database_override(lookup: impl Fn(&str) -> Option<String>) -> Option<&
     DATABASE_ENV_OVERRIDES
         .iter()
         .copied()
-        .find(|name| lookup(name).is_some_and(|value| database_override_applies(name, &value)))
+        .find(|name| lookup(name).is_some_and(|value| database_override_applies(&value)))
 }
 
 /// Redeems an approved shared branch sign-in and opens the bootstrap with the
@@ -202,9 +191,8 @@ pub struct AppliedSharedBranch {
     /// True when `master.key` is wrapped with this install's password.
     pub wrapped: bool,
     /// The store the database plugin's credential went to (this install's
-    /// master key store), or `None` when the library sent none (a D1
-    /// library whose token is only in its environment).
-    pub database_credential: Option<bookclerk_config::KeyStoreKind>,
+    /// master key store).
+    pub database_credential: bookclerk_config::KeyStoreKind,
     /// The config file written.
     pub config_file: PathBuf,
 }
@@ -480,37 +468,6 @@ fn still_published(path: &Path, bytes: &[u8]) -> bool {
         Ok(on_disk) => on_disk == bytes,
         Err(err) => err.kind() != std::io::ErrorKind::NotFound,
     }
-}
-
-/// The only host a shared branch bootstrap may name as its D1 API origin.
-const D1_API_HOST: &str = "api.cloudflare.com";
-
-/// Checks the D1 API origin a library's bootstrap names, and returns it
-/// normalized. Every D1 query carries the joining server's own API token
-/// to that origin, so a shared branch may only be pointed at Cloudflare's API over
-/// HTTPS. The library checks its own origin the same way before it offers
-/// a shared branch join, so a library on another D1 endpoint cannot take shared branches.
-///
-/// # Errors
-///
-/// Returns [`JoinError::Record`] when `api_base` is not an `https` URL on
-/// `api.cloudflare.com` (no other port, user name or password).
-pub fn checked_d1_api_base(api_base: &str) -> Result<String, JoinError> {
-    let refused = || {
-        JoinError::Record(format!(
-            "the library's D1 API origin is not https://{D1_API_HOST}, and a shared branch only sends its D1 token to Cloudflare"
-        ))
-    };
-    let parsed = url::Url::parse(api_base.trim()).map_err(|_| refused())?;
-    let on_cloudflare = parsed.scheme() == "https"
-        && parsed.host_str() == Some(D1_API_HOST)
-        && parsed.port().is_none()
-        && parsed.username().is_empty()
-        && parsed.password().is_none();
-    if !on_cloudflare {
-        return Err(refused());
-    }
-    Ok(parsed.to_string().trim_end_matches('/').to_string())
 }
 
 /// The file, in the install's files directory, that records a shared branch join
@@ -832,14 +789,12 @@ pub fn interrupted_shared_branch_join(files_dir: &Path, config_file: &Path) -> O
 ///
 /// - `node-identity.json`: the node id the library recorded, bound to its
 ///   library;
-/// - `database.credential` (when there is one): the database plugin's
-///   credential (the Postgres URL, or the D1 token the library sent),
-///   sealed with the DEK and put in the store the master key goes to;
+/// - `database.credential`: the database plugin's credential (the Postgres
+///   URL), sealed with the DEK and put in the store the master key goes to;
 /// - `master.key`: the library's DEK, wrapped with `password` (this
 ///   install's `BOOKCLERK_AUTH_PASSWORD` or `[auth].password`) when set;
 /// - `[database]` in `config_file` (other settings kept): `postgres` with
-///   `stored_credential = true` (never the URL itself in the TOML), or `d1`
-///   with its ids.
+///   `stored_credential = true` (never the URL itself in the TOML).
 ///
 /// The files go in as one recoverable step. All the new contents are first
 /// written and synced beside their targets (hidden `.<name>.shared-branch-<hex>`
@@ -888,51 +843,16 @@ pub fn apply_shared_branch_bootstrap(
             .map(str::to_string)
             .map_err(|_| JoinError::Record("malformed database credential".into()))
     };
-    let (database, credential) = match &bootstrap.database {
-        SharedBranchDatabase::Postgres { url } => {
-            if bootstrap.database_credential.is_some() {
-                return Err(JoinError::Record(
-                    "a PostgreSQL bootstrap carries its credential in its URL".into(),
-                ));
-            }
-            let text = Zeroizing::new(secret_text(url)?);
-            let credential = DatabaseCredential::new(DatabasePluginKind::Postgres, &text, None)
-                .map_err(|err| unusable(&err))?;
-            cfg.database.plugin = DatabasePluginKind::Postgres.as_str().into();
-            cfg.database.postgres.url = None;
-            cfg.database.postgres.url_file = None;
-            cfg.database.postgres.stored_credential = true;
-            (DatabasePluginKind::Postgres, Some(credential))
-        }
-        SharedBranchDatabase::D1 {
-            account_id,
-            database_id,
-            api_base,
-        } => {
-            let credential = match &bootstrap.database_credential {
-                Some(sent) => {
-                    let text = Zeroizing::new(secret_text(&sent.secret)?);
-                    Some(
-                        DatabaseCredential::new(
-                            DatabasePluginKind::D1,
-                            &text,
-                            sent.secret_id.as_deref(),
-                        )
-                        .map_err(|err| unusable(&err))?,
-                    )
-                }
-                None => None,
-            };
-            cfg.database.plugin = DatabasePluginKind::D1.as_str().into();
-            cfg.database.d1.account_id.clone_from(account_id);
-            cfg.database.d1.database_id.clone_from(database_id);
-            cfg.database.d1.api_base = checked_d1_api_base(api_base)?;
-            (DatabasePluginKind::D1, credential)
-        }
-    };
-    if let Some(credential) = &credential {
-        bookclerk_config::register_secret(credential.secret());
-    }
+    let SharedBranchDatabase::Postgres { url } = &bootstrap.database;
+    let text = Zeroizing::new(secret_text(url)?);
+    let credential = DatabaseCredential::new(DatabasePluginKind::Postgres, &text, None)
+        .map_err(|err| unusable(&err))?;
+    cfg.database.plugin = DatabasePluginKind::Postgres.as_str().into();
+    cfg.database.postgres.url = None;
+    cfg.database.postgres.url_file = None;
+    cfg.database.postgres.stored_credential = true;
+    let database = DatabasePluginKind::Postgres;
+    bookclerk_config::register_secret(credential.secret());
     let identity = encode_node_identity_file(&bootstrap.node_id, &bootstrap.library_id)
         .map_err(|err| record("node identity", &err))?;
     let password = password.map(str::trim).filter(|p| !p.is_empty());
@@ -945,18 +865,12 @@ pub fn apply_shared_branch_bootstrap(
             .map_err(|err| record("master.key", &err))?;
     // The credential follows the key into the same store, staged the same
     // way: its `database.credential` is published with the other files.
-    let staged = match credential
-        .as_ref()
-        .map(|credential| {
-            stage_database_credential(
-                files_dir,
-                bootstrap.dek.expose(),
-                credential,
-                master_key.store(),
-            )
-        })
-        .transpose()
-    {
+    let staged = match stage_database_credential(
+        files_dir,
+        bootstrap.dek.expose(),
+        &credential,
+        master_key.store(),
+    ) {
         Ok(staged) => staged,
         Err(err) => {
             master_key.discard();
@@ -977,14 +891,12 @@ pub fn apply_shared_branch_bootstrap(
             bytes: &identity,
             private: true,
         });
-        if let Some(staged) = &staged {
-            files.push(NewFile {
-                what: "database credential",
-                target: bookclerk_library::database_credential::database_credential_path(files_dir),
-                bytes: staged.bytes(),
-                private: true,
-            });
-        }
+        files.push(NewFile {
+            what: "database credential",
+            target: bookclerk_library::database_credential::database_credential_path(files_dir),
+            bytes: staged.bytes(),
+            private: true,
+        });
         files.push(NewFile {
             what: "master.key",
             target: bookclerk_library::master_key_path(files_dir),
@@ -1012,16 +924,14 @@ pub fn apply_shared_branch_bootstrap(
         } else {
             master_key.discard();
         }
-        if let Some(staged) = staged {
-            let path = bookclerk_library::database_credential::database_credential_path(files_dir);
-            if still_published(&path, staged.bytes()) {
-                tracing::warn!(
-                    path = %path.display(),
-                    "kept the new database credential because database.credential still names it after a failed join"
-                );
-            } else {
-                staged.discard();
-            }
+        let path = bookclerk_library::database_credential::database_credential_path(files_dir);
+        if still_published(&path, staged.bytes()) {
+            tracing::warn!(
+                path = %path.display(),
+                "kept the new database credential because database.credential still names it after a failed join"
+            );
+        } else {
+            staged.discard();
         }
         return Err(err);
     }
@@ -1030,7 +940,7 @@ pub fn apply_shared_branch_bootstrap(
             files_dir,
         ));
     }
-    let database_credential = staged.as_ref().map(StagedDatabaseCredential::store);
+    let database_credential = staged.store();
     tracing::info!(
         library_id = %bootstrap.library_id,
         node_id = %bootstrap.node_id,
@@ -1057,24 +967,7 @@ mod tests {
             library_id: "library-1".into(),
             node_id: "0b5c3d52-6f1e-4f39-9a3c-1b7f0a2c9e11".into(),
             database,
-            database_credential: None,
             dek: SecretValue::new(vec![5u8; 32]),
-        }
-    }
-
-    /// A D1 bootstrap carrying `secret` (and `id`) as its database
-    /// credential.
-    fn with_credential(secret: &[u8], id: Option<&str>) -> SharedBranchBootstrap {
-        SharedBranchBootstrap {
-            database_credential: Some(bookclerk_node_proto::SharedBranchCredential {
-                secret: SecretValue::new(secret.to_vec()),
-                secret_id: id.map(str::to_string),
-            }),
-            ..bootstrap(SharedBranchDatabase::D1 {
-                account_id: "acct".into(),
-                database_id: "db-uuid".into(),
-                api_base: "https://api.cloudflare.com/client/v4".into(),
-            })
         }
     }
 
@@ -1115,10 +1008,8 @@ mod tests {
         apply_shared_branch_bootstrap(
             files.path(),
             &config,
-            &bootstrap(SharedBranchDatabase::D1 {
-                account_id: "acct".into(),
-                database_id: "db-uuid".into(),
-                api_base: "https://api.cloudflare.com/client/v4".into(),
+            &bootstrap(SharedBranchDatabase::Postgres {
+                url: SecretValue::new(b"postgres://u:pw-1@db/lib".to_vec()),
             }),
             None,
         )
@@ -1157,10 +1048,8 @@ mod tests {
         apply_shared_branch_bootstrap(
             files.path(),
             &config,
-            &bootstrap(SharedBranchDatabase::D1 {
-                account_id: "acct".into(),
-                database_id: "db-uuid".into(),
-                api_base: "https://api.cloudflare.com/client/v4".into(),
+            &bootstrap(SharedBranchDatabase::Postgres {
+                url: SecretValue::new(b"postgres://u:pw-1@db/lib".to_vec()),
             }),
             None,
         )
@@ -1196,25 +1085,6 @@ mod tests {
         )
         .unwrap();
         assert!(pending_shared_branch_join(files.path(), &config).is_none());
-    }
-
-    /// A bootstrap may only name Cloudflare's D1 API over HTTPS.
-    #[test]
-    fn a_bootstrap_d1_origin_must_be_cloudflare_over_https() {
-        assert_eq!(
-            checked_d1_api_base("https://api.cloudflare.com/client/v4/").unwrap(),
-            "https://api.cloudflare.com/client/v4"
-        );
-        for refused in [
-            "http://api.cloudflare.com/client/v4",
-            "https://api.cloudflare.com.evil.example/client/v4",
-            "https://evil.example/client/v4",
-            "https://api.cloudflare.com:8443/client/v4",
-            "https://user:pw@api.cloudflare.com/client/v4",
-            "not a url",
-        ] {
-            assert!(checked_d1_api_base(refused).is_err(), "{refused}");
-        }
     }
 
     /// Log records this test binary's code wrote through the `log` crate.
@@ -1314,7 +1184,7 @@ mod tests {
         assert!(!files.path().join(SHARED_BRANCH_POSTGRES_URL_FILE).exists());
         assert_eq!(
             applied.database_credential,
-            Some(bookclerk_config::KeyStoreKind::File)
+            bookclerk_config::KeyStoreKind::File
         );
         let credential_file =
             bookclerk_library::database_credential::database_credential_path(files.path());
@@ -1366,10 +1236,8 @@ mod tests {
         apply_shared_branch_bootstrap(
             files.path(),
             &config,
-            &bootstrap(SharedBranchDatabase::D1 {
-                account_id: "acct".into(),
-                database_id: "db-uuid".into(),
-                api_base: "https://api.cloudflare.com/client/v4".into(),
+            &bootstrap(SharedBranchDatabase::Postgres {
+                url: SecretValue::new(b"postgres://u:pw-1@db/lib".to_vec()),
             }),
             None,
         )
@@ -1389,37 +1257,37 @@ mod tests {
         }
     }
 
-    /// The library's D1 token is kept in the joined install's master key
-    /// store, so it needs no `BOOKCLERK_D1_API_TOKEN`; undoing the join
-    /// deletes it again.
+    /// The library's database URL is kept in the joined install's master
+    /// key store; undoing the join deletes it again.
     #[test]
-    fn a_d1_join_keeps_the_library_token_and_an_undo_removes_it() {
+    fn a_join_keeps_the_library_credential_and_an_undo_removes_it() {
         let files = tempfile::tempdir().unwrap();
         let config = files.path().join("config.toml");
         let applied = apply_shared_branch_bootstrap(
             files.path(),
             &config,
-            &with_credential(b"library-token", Some("tok_7")),
+            &bootstrap(SharedBranchDatabase::Postgres {
+                url: SecretValue::new(b"postgres://u:library-pw@db/lib".to_vec()),
+            }),
             None,
         )
         .unwrap();
         assert_eq!(
             applied.database_credential,
-            Some(bookclerk_config::KeyStoreKind::File)
+            bookclerk_config::KeyStoreKind::File
         );
         let dek =
             bookclerk_library::master_key::resolve_master_key_with(files.path(), None).unwrap();
         assert_eq!(dek.as_bytes(), &[5u8; 32], "the library's key");
-        let credential =
+        assert!(
             bookclerk_library::database_credential::load_database_credential(files.path(), &dek)
                 .unwrap()
-                .unwrap();
-        assert_eq!(credential.secret(), "library-token");
-        assert_eq!(credential.secret_id(), Some("tok_7"));
+                .is_some()
+        );
         let credential_file =
             bookclerk_library::database_credential::database_credential_path(files.path());
         let raw = std::fs::read(&credential_file).unwrap();
-        assert!(!raw.windows(13).any(|w| w == b"library-token"), "sealed");
+        assert!(!raw.windows(10).any(|w| w == b"library-pw"), "sealed");
         bookclerk_library::uncache_master_key(&dek);
 
         pending_shared_branch_join(files.path(), &config)
@@ -1429,47 +1297,23 @@ mod tests {
         assert!(!credential_file.exists());
     }
 
-    /// A token the joined install can't store refuses the join before any
-    /// file is written.
     #[test]
-    fn a_malformed_d1_token_refuses_the_join() {
-        let files = tempfile::tempdir().unwrap();
-        let config = files.path().join("config.toml");
-        let err = apply_shared_branch_bootstrap(
-            files.path(),
-            &config,
-            &with_credential(b"has space", None),
-            None,
-        )
-        .unwrap_err();
-        assert!(
-            err.to_string().contains("unusable database credential"),
-            "{err}"
-        );
-        assert!(!config.exists());
-        assert!(!bookclerk_library::master_key_path(files.path()).exists());
-    }
-
-    #[test]
-    fn a_d1_bootstrap_without_a_password_writes_an_unwrapped_key() {
+    fn a_bootstrap_without_a_password_writes_an_unwrapped_key() {
         let files = tempfile::tempdir().unwrap();
         let config = files.path().join("config.toml");
         let applied = apply_shared_branch_bootstrap(
             files.path(),
             &config,
-            &bootstrap(SharedBranchDatabase::D1 {
-                account_id: "acct".into(),
-                database_id: "db-uuid".into(),
-                api_base: "https://api.cloudflare.com/client/v4".into(),
+            &bootstrap(SharedBranchDatabase::Postgres {
+                url: SecretValue::new(b"postgres://u:pw-1@db/lib".to_vec()),
             }),
             None,
         )
         .unwrap();
-        assert_eq!(applied.database, DatabasePluginKind::D1);
+        assert_eq!(applied.database, DatabasePluginKind::Postgres);
         assert!(!applied.wrapped);
         let cfg = Config::from_toml_file(&config).unwrap();
-        assert_eq!(cfg.database.plugin, "d1");
-        assert_eq!(cfg.database.d1.database_id, "db-uuid");
+        assert_eq!(cfg.database.plugin, "postgres");
         let raw = std::fs::read(files.path().join("master.key")).unwrap();
         assert_eq!(raw, [b"BCK1".as_slice(), &[5u8; 32]].concat());
     }
@@ -1536,10 +1380,8 @@ mod tests {
         let err = apply_shared_branch_bootstrap(
             files.path(),
             &config,
-            &bootstrap(SharedBranchDatabase::D1 {
-                account_id: "acct".into(),
-                database_id: "db-uuid".into(),
-                api_base: "https://api.cloudflare.com/client/v4".into(),
+            &bootstrap(SharedBranchDatabase::Postgres {
+                url: SecretValue::new(b"postgres://u:pw-1@db/lib".to_vec()),
             }),
             None,
         )
@@ -1563,18 +1405,8 @@ mod tests {
             }
         };
         assert_eq!(active_database_override(env(&[])), None);
-        // The D1 ids apply even when empty (they clear the configured id).
-        for name in ["BOOKCLERK_D1_ACCOUNT_ID", "BOOKCLERK_D1_DATABASE_ID"] {
-            let lookup = move |key: &str| (key == name).then(String::new);
-            assert_eq!(active_database_override(lookup), Some(name));
-        }
-        // Every other override applies only when not blank.
-        for name in DATABASE_ENV_OVERRIDES.iter().copied().filter(|name| {
-            !matches!(
-                *name,
-                "BOOKCLERK_D1_ACCOUNT_ID" | "BOOKCLERK_D1_DATABASE_ID"
-            )
-        }) {
+        // Every override applies only when not blank.
+        for name in DATABASE_ENV_OVERRIDES.iter().copied() {
             for blank in ["", "  "] {
                 let lookup = move |key: &str| (key == name).then(|| blank.to_string());
                 assert_eq!(active_database_override(lookup), None, "{name}={blank:?}");

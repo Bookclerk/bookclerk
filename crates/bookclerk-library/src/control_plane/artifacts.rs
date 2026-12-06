@@ -511,13 +511,7 @@ mod tests {
     #[tokio::test]
     async fn an_archive_over_256_kib_round_trips_under_every_profile() {
         for profile in Profile::ALL {
-            // The host minimum moves 768 bytes a round trip; a full 1 MiB
-            // archive there only makes the test slow.
-            let len = match profile {
-                Profile::FirstParty | Profile::D1 => MAX_ARTIFACT_BLOB_BYTES,
-                Profile::Minimum => 300 * 1024,
-            };
-            let bytes = archive(len);
+            let bytes = archive(MAX_ARTIFACT_BLOB_BYTES);
             let sha = sha256_hex(&bytes);
             let kit = crate::test_support::sqlite::memory(profile).await;
             let store = kit.store();
@@ -586,7 +580,7 @@ mod tests {
 
     #[tokio::test]
     async fn chunks_without_a_header_are_not_an_archive_and_a_retry_completes_it() {
-        let kit = crate::test_support::sqlite::memory(Profile::D1).await;
+        let kit = crate::test_support::sqlite::memory(Profile::FirstParty).await;
         let store = kit.store();
         let bytes = archive(600 * 1024);
         let sha = sha256_hex(&bytes);
@@ -623,7 +617,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_or_altered_chunk_is_an_error_not_an_archive() {
-        let kit = crate::test_support::sqlite::memory(Profile::D1).await;
+        let kit = crate::test_support::sqlite::memory(Profile::FirstParty).await;
         let store = kit.store();
         let bytes = archive(300 * 1024);
         let sha = sha256_hex(&bytes);

@@ -76,7 +76,7 @@ fn pointer(store: PointerStore) -> Vec<u8> {
 
 /// A credential for tests.
 fn credential(token: &str) -> DatabaseCredential {
-    DatabaseCredential::new(DatabasePluginKind::D1, token, Some("tok_123")).unwrap()
+    DatabaseCredential::new(DatabasePluginKind::Postgres, token, Some("tok_123")).unwrap()
 }
 
 #[test]
@@ -247,7 +247,7 @@ fn the_credential_follows_the_master_key_to_another_store() {
 #[test]
 fn secrets_and_ids_are_validated() {
     let new = |secret: &str, id: Option<&str>| {
-        DatabaseCredential::new(DatabasePluginKind::D1, secret, id)
+        DatabaseCredential::new(DatabasePluginKind::Postgres, secret, id)
     };
     assert!(new("", None).is_err());
     assert!(new("   ", None).is_err());
@@ -259,7 +259,7 @@ fn secrets_and_ids_are_validated() {
     let ok = new("  tok  ", Some("  ")).unwrap();
     assert_eq!(ok.secret(), "tok");
     assert_eq!(ok.secret_id(), None);
-    assert_eq!(ok.plugin(), DatabasePluginKind::D1);
+    assert_eq!(ok.plugin(), DatabasePluginKind::Postgres);
     let debug = format!("{:?}", new("hidden", Some("id-1")).unwrap());
     assert!(
         !debug.contains("hidden") && debug.contains("id-1"),
@@ -268,7 +268,7 @@ fn secrets_and_ids_are_validated() {
 }
 
 /// Each credential names its plugin, and is never handed to another; a
-/// version 1 file (D1, before credentials named their plugin) still reads.
+/// version 1 payload (written only for the retired D1 adapter) is refused.
 #[test]
 fn a_credential_belongs_to_its_plugin() {
     let _lock = master_key_test_lock();
@@ -283,21 +283,14 @@ fn a_credential_belongs_to_its_plugin() {
         .unwrap()
         .unwrap();
     assert_eq!(back.secret(), "postgres://u:pw@db/lib");
-    let wrong = load_database_credential_for(dir.path(), &key, DatabasePluginKind::D1).unwrap_err();
+    let wrong =
+        load_database_credential_for(dir.path(), &key, DatabasePluginKind::Sqlite).unwrap_err();
     assert!(wrong.to_string().contains("postgres"), "{wrong}");
-    assert!(resolve_d1_token_with(None, dir.path(), Some(&key)).is_err());
 
-    // A version 1 payload, as the first D1 setup wrote it.
-    let json = br#"{"v":1,"token":"old-token","token_id":"tok_1"}"#;
-    let (ciphertext, nonce) = seal_with_dek(json, &key).unwrap();
-    let mut blob = nonce;
-    blob.extend_from_slice(&ciphertext);
-    let old = unseal(&blob, &key, "test").unwrap();
-    assert_eq!(old.plugin(), DatabasePluginKind::D1);
-    assert_eq!(old.secret(), "old-token");
-    assert_eq!(old.secret_id(), Some("tok_1"));
     for bad in [
         br#"{"v":2,"secret":"no-plugin"}"#.as_slice(),
+        br#"{"v":1,"token":"old-token","token_id":"tok_1"}"#.as_slice(),
+        br#"{"v":2,"plugin":"d1","secret":"x"}"#.as_slice(),
         br#"{"v":1}"#.as_slice(),
         br#"{"v":3,"plugin":"d1","secret":"x"}"#.as_slice(),
     ] {
@@ -306,60 +299,6 @@ fn a_credential_belongs_to_its_plugin() {
         blob.extend_from_slice(&ciphertext);
         assert!(unseal(&blob, &key, "test").is_err());
     }
-}
-
-#[test]
-fn the_d1_token_comes_from_the_environment_or_the_stored_credential() {
-    let _lock = master_key_test_lock();
-    let _stores = Stores::install();
-    let dir = tempdir().unwrap();
-    write_master_key(dir.path(), KeyStoreKind::File);
-    let key = dek();
-    let missing = resolve_d1_token_with(None, dir.path(), Some(&key)).unwrap_err();
-    assert!(
-        missing.to_string().contains("database setup d1"),
-        "{missing}"
-    );
-    store_database_credential(dir.path(), &key, &credential("stored-token")).unwrap();
-    assert!(d1_api_token_configured(dir.path()));
-    assert_eq!(
-        resolve_d1_token_with(None, dir.path(), Some(&key))
-            .unwrap()
-            .as_str(),
-        "stored-token"
-    );
-    assert_eq!(
-        resolve_d1_token_with(Some("from-env".into()), dir.path(), Some(&key))
-            .unwrap()
-            .as_str(),
-        "from-env",
-        "the environment wins"
-    );
-    assert!(resolve_d1_token_with(None, dir.path(), None).is_err());
-}
-
-#[test]
-fn a_joining_shared_branch_gets_the_token_in_use() {
-    let _lock = master_key_test_lock();
-    let _stores = Stores::install();
-    let dir = tempdir().unwrap();
-    write_master_key(dir.path(), KeyStoreKind::File);
-    let key = dek();
-    assert!(current_d1_credential_with(None, dir.path(), &key)
-        .unwrap()
-        .is_none());
-    store_database_credential(dir.path(), &key, &credential("stored-token")).unwrap();
-    let stored = current_d1_credential_with(None, dir.path(), &key)
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.secret(), "stored-token");
-    assert_eq!(stored.secret_id(), Some("tok_123"));
-    let env = current_d1_credential_with(Some("env-token".into()), dir.path(), &key)
-        .unwrap()
-        .unwrap();
-    assert_eq!(env.secret(), "env-token");
-    assert_eq!(env.secret_id(), None, "the environment's token has no id");
-    assert!(current_d1_credential_with(Some("has space".into()), dir.path(), &key).is_err());
 }
 
 /// A joining node stages the credential for the store its master key went

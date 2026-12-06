@@ -33,7 +33,7 @@ const GRANT_LIFETIME: Duration = Duration::from_secs(60 * 60 * 24 * 365);
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Serve {
-    /// Profile name (`first-party`, `d1` or `minimum`).
+    /// Profile name (`first-party` or `minimum`).
     profile: String,
     /// The plugin's `databaseMigrations` registration, applied before the
     /// URL is announced.
@@ -121,7 +121,7 @@ async fn serve() -> Result<(), String> {
         serde_json::from_str(&line).map_err(|err| format!("request line: {err}"))?;
     let profile = Profile::parse(&request.profile).ok_or_else(|| {
         format!(
-            "unknown profile `{}` (one of first-party, d1, minimum)",
+            "unknown profile `{}` (one of first-party, minimum)",
             request.profile
         )
     })?;

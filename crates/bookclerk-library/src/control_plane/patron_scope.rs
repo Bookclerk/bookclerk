@@ -1525,7 +1525,7 @@ mod tests {
                 .map(|(_, revision)| revision.0)
                 .unwrap()
         };
-        let kit = sqlite::memory(Profile::D1).await;
+        let kit = sqlite::memory(Profile::FirstParty).await;
         let store = kit.store();
         let sam = store
             .create_user(UserRole::Member, Some("Sam"), None)

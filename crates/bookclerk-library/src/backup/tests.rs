@@ -2805,9 +2805,6 @@ async fn postgres_sqlite_plugin_restores_to_postgres() {
 
 #[test]
 fn every_first_party_adapter_advertises_backup_and_restore() {
-    let d1 = bookclerk_plugin_abi::DbCapabilities::advertised_d1();
-    assert!(d1.supports_consistent_backup_read());
-    assert!(d1.supports_atomic_unit_restore());
     let sqlite = bookclerk_plugin_abi::DbCapabilities::advertised_sqlite();
     assert!(sqlite.supports_consistent_backup_read());
     assert!(sqlite.supports_atomic_unit_restore());

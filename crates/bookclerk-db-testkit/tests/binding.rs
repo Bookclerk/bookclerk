@@ -200,7 +200,7 @@ async fn a_result_cell_past_the_profile_cap_is_a_typed_limit_error() {
 
 #[tokio::test]
 async fn a_batch_is_one_transaction() {
-    let db = BindingDatabase::open(Profile::D1, migrations())
+    let db = BindingDatabase::open(Profile::Minimum, migrations())
         .await
         .unwrap();
     db.execute(request(vec![insert_note(1, "first")]))

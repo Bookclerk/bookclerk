@@ -160,7 +160,7 @@ async fn requests_round_trip_through_pull_and_ack() {
 async fn an_expired_request_is_dropped_and_reported_missed_once() {
     let _dek = master_key_test_read_lock_async().await;
     ensure_shared_test_dek();
-    let kit = crate::test_support::sqlite::memory(Profile::D1).await;
+    let kit = crate::test_support::sqlite::memory(Profile::FirstParty).await;
     let store = kit.store();
     let instance = PluginInstanceId::mint();
     webhook_url_token(store, &instance, "events").await.unwrap();

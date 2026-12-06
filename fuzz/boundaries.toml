@@ -295,20 +295,6 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
-[targets.cloudflare_api]
-crate = "bookclerk-storage"
-boundary = "Cloudflare API replies (accounts, D1 database lists and create, permission groups, token create and delete) read by the d1 guest's guided setup, the D1 export replies it reads for a backup, and the database info reply it reads for a staged restore's jurisdiction"
-input_from = "storage"
-side = "guest"
-artifacts = ["bookclerk"]
-
-[targets.d1_export_dump]
-crate = "bookclerk-plugin-database-d1"
-boundary = "The SQL dump of a D1 export, loaded into a local SQLite file by the d1 guest for a consistent backup read"
-input_from = "storage"
-side = "guest"
-artifacts = ["bookclerk"]
-
 [targets.socket_request]
 crate = "bookclerk-plugin-abi"
 boundary = "A guest's host-brokered socket request: the Sockets.connect URL, headers, subprotocols, heartbeat pairs and attachment, and the SocketMessage the host delivers to a SocketHandler"

@@ -3,26 +3,24 @@
 //! (`docs/adr/untrusted-input-fuzzing.md`).
 //!
 //! The input is the opened plaintext of a shared branch bootstrap: the
-//! library's `[database]` connection, the database plugin's own credential
-//! (D1's API token; a Postgres URL is its own) and its data-encryption key,
-//! which a joining shared branch writes as its own bootstrap and keeps in
-//! its master key store. The invariants are:
+//! library's `[database]` connection (a Postgres URL, which carries its
+//! credential) and its data-encryption key, which a joining shared branch
+//! writes as its own bootstrap and keeps in its master key store. The
+//! invariants are:
 //!
 //! - parsing never panics, and refuses bytes over the size limit, another
 //!   version, and a bootstrap for another library or node;
 //! - an accepted bootstrap's DEK is exactly 32 bytes;
-//! - an accepted credential secret, and an accepted Postgres URL, is 1 to
-//!   its limit in bytes of UTF-8 with no whitespace or control character,
-//!   and an accepted credential id is 1 to its limit of ASCII letters,
-//!   digits, `-` and `_`, checked here rather than through the parser's own
-//!   rule;
-//! - a Postgres bootstrap never carries a separate credential;
+//! - an accepted Postgres URL is 1 to its limit in bytes of UTF-8 with no
+//!   whitespace or control character, checked here rather than through the
+//!   parser's own rule;
+//! - only a Postgres database is accepted, and a bootstrap with any field
+//!   this version does not know (such as a separate credential) is refused;
 //! - an accepted bootstrap serializes and parses back to an equal one.
 
 use bookclerk_node_proto::{
     parse_shared_branch_bootstrap, SharedBranchDatabase, DEK_LEN, MAX_BOOTSTRAP_CREDENTIAL_BYTES,
-    MAX_BOOTSTRAP_CREDENTIAL_ID_BYTES, MAX_SHARED_BRANCH_BOOTSTRAP_BYTES,
-    SHARED_BRANCH_BOOTSTRAP_VERSION,
+    MAX_SHARED_BRANCH_BOOTSTRAP_BYTES, SHARED_BRANCH_BOOTSTRAP_VERSION,
 };
 
 /// The library the oracle opens bootstraps for (seeds name it).
@@ -47,32 +45,8 @@ pub fn check(data: &[u8]) {
     assert_eq!(bootstrap.library_id, LIBRARY_ID, "another library parsed");
     assert_eq!(bootstrap.node_id, NODE_ID, "another node parsed");
     assert_eq!(bootstrap.dek.len(), DEK_LEN, "a short or long DEK parsed");
-    match &bootstrap.database {
-        SharedBranchDatabase::Postgres { url } => {
-            assert!(
-                bootstrap.database_credential.is_none(),
-                "a Postgres bootstrap with a separate credential parsed"
-            );
-            check_secret(url.expose(), "Postgres URL");
-        }
-        SharedBranchDatabase::D1 { .. } => {}
-    }
-    if let Some(credential) = &bootstrap.database_credential {
-        check_secret(credential.secret.expose(), "credential");
-        if let Some(id) = &credential.secret_id {
-            assert!(
-                !id.is_empty() && id.len() <= MAX_BOOTSTRAP_CREDENTIAL_ID_BYTES,
-                "a credential id of {} bytes parsed",
-                id.len()
-            );
-            for byte in id.bytes() {
-                assert!(
-                    byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_',
-                    "a credential id with byte {byte:#04x} parsed"
-                );
-            }
-        }
-    }
+    let SharedBranchDatabase::Postgres { url } = &bootstrap.database;
+    check_secret(url.expose(), "Postgres URL");
     let Ok(text) = serde_json::to_vec(&bootstrap) else {
         panic!("an accepted bootstrap did not serialize");
     };

@@ -2460,7 +2460,7 @@ mod tests {
     /// writes go to the plugin as atomic batches instead.
     #[tokio::test]
     async fn candidates_replace_without_an_interactive_transaction() {
-        let (store, sizes) = batch_store(DbCapabilities::advertised_d1()).await;
+        let (store, sizes) = batch_store(DbCapabilities::advertised_sqlite()).await;
         let alice = DiscoverSubject::User(1);
         let pool = refs(&store, &["a", "b", "c"]).await;
         store
@@ -2511,7 +2511,7 @@ mod tests {
     /// and the replace still keeps only the new rows of that store.
     #[tokio::test]
     async fn candidates_replace_in_batches_past_the_statement_cap() {
-        let mut caps = DbCapabilities::advertised_d1();
+        let mut caps = DbCapabilities::advertised_sqlite();
         caps.max_statements = bookclerk_plugin_abi::HOST_MIN_STATEMENTS;
         let (store, sizes) = batch_store(caps).await;
         let alice = DiscoverSubject::User(1);

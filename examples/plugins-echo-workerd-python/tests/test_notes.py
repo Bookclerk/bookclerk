@@ -5,7 +5,7 @@ profile. Run through ``bookclerk-plugin test .`` (``cargo plugin -- test
 examples/plugins-echo-workerd-python`` in the workspace), which runs this
 suite once per profile and names the kit binary and the profile in the
 environment. Every assertion is sized from the profile's own limits, so the
-same tests prove the code on the shipped adapters, on D1 and on the smallest
+same tests prove the code on the shipped adapters and on the smallest
 advertisement a host accepts.
 """
 
@@ -113,8 +113,8 @@ class NotesTests(unittest.IsolatedAsyncioTestCase):
     async def note_budget(self) -> int:
         """The most bytes one note may hold under the profile.
 
-        A statement's SQL and binds share ``maxPayloadBytes`` (3,667 bytes
-        on D1), and a reply cell is held to ``maxCellBytes``.
+        A statement's SQL and binds share ``maxPayloadBytes``, and a reply
+        cell is held to ``maxCellBytes``.
         """
         caps = await self.db.limits()
         return min(caps["maxCellBytes"], caps["maxPayloadBytes"])

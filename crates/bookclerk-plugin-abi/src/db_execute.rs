@@ -9,13 +9,11 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::db_value::{DbType, DbValue};
-use crate::sql_overflow::{apply_integer_overflow, OverflowDialect};
 use crate::sql_proof::ResolvedStatement;
 use crate::sql_text::{
     require_function_args_within, require_like_patterns_within, require_portable_text,
-    require_portable_text_binds, D1_PORTABLE_LIKE_PATTERN_BYTES,
+    require_portable_text_binds,
 };
-use crate::sql_types::SqlTypeEnv;
 use crate::MAX_SCALAR_BYTES;
 
 /// SQLite family bind cap advertised by the platform sqlite guest.
@@ -24,27 +22,11 @@ pub const SQLITE_MAX_BINDS: u32 = 32_766;
 /// PostgreSQL bind cap advertised by the optional postgres guest.
 pub const POSTGRES_MAX_BINDS: u32 = 65_535;
 
-/// Cloudflare D1 bound-parameter limit.
-///
-/// <https://developers.cloudflare.com/d1/platform/limits/>
-pub const D1_MAX_BINDS: u32 = 100;
-
-/// Cloudflare D1 physical SQL statement length (bytes) after adapter lowering.
-pub const D1_MAX_SQL_STATEMENT_BYTES: u32 = 100_000;
-
-/// Cloudflare D1 maximum arguments to one physical SQL function.
-///
-/// Portable SQL-v1 `json_object` uses this same ceiling (16 key/value pairs).
-pub const D1_MAX_FUNCTION_ARGS: u32 = 32;
-
 /// SQLite default `SQLITE_MAX_FUNCTION_ARG`.
 pub const SQLITE_MAX_FUNCTION_ARGS: u32 = 127;
 
 /// PostgreSQL maximum function arguments.
 pub const POSTGRES_MAX_FUNCTION_ARGS: u32 = 100;
-
-/// Cloudflare D1 maximum columns per table.
-pub const D1_MAX_SCHEMA_COLUMNS: u32 = 100;
 
 /// SQLite default `SQLITE_MAX_COLUMN`.
 pub const SQLITE_MAX_SCHEMA_COLUMNS: u32 = 2_000;
@@ -55,175 +37,55 @@ pub const POSTGRES_MAX_SCHEMA_COLUMNS: u32 = 1_600;
 /// SQLite default `SQLITE_MAX_LIKE_PATTERN_LENGTH`.
 pub const SQLITE_MAX_PATTERN_BYTES: u32 = 50_000;
 
-/// Host refuses guests that cannot accept at least this many function args.
+/// Host refuses guests that cannot accept at least this many function args
+/// (BookclerkSQL v2; PostgreSQL's own limit).
 ///
-/// The host's own plans build result rows with `json_object` calls up to
-/// the SQL-v1 portable maximum
-/// ([`crate::SQL_V1_JSON_OBJECT_MAX_ARGS`], D1's physical ceiling), so a
-/// guest below it could not run a job claim or an outbox publish.
-pub const HOST_MIN_FUNCTION_ARGS: u32 = crate::SQL_V1_JSON_OBJECT_MAX_ARGS as u32;
+/// The portable `json_object` maximum stays
+/// [`crate::SQL_V1_JSON_OBJECT_MAX_ARGS`]: raising this minimum does not
+/// raise it.
+pub const HOST_MIN_FUNCTION_ARGS: u32 = 100;
 
-/// Host refuses guests whose schema-column cap is below the library schema.
-///
-/// The widest host table (`books`) currently has 41 columns.
-pub const HOST_MIN_SCHEMA_COLUMNS: u32 = 64;
+/// Host refuses guests whose schema-column cap is below this (BookclerkSQL
+/// v2).
+pub const HOST_MIN_SCHEMA_COLUMNS: u32 = 1_000;
 
-/// Host refuses guests that cannot prove a LIKE pattern of this many bytes.
-pub const HOST_MIN_PATTERN_BYTES: u32 = 8;
+/// Host refuses guests that cannot prove a LIKE pattern of this many bytes
+/// (BookclerkSQL v2).
+pub const HOST_MIN_PATTERN_BYTES: u32 = 4_096;
 
-/// D1 / first-party batch statement cap (D1 HTTP batch is 100 queries).
+/// First-party batch statement cap.
 pub const FIRST_PARTY_MAX_STATEMENTS: u32 = 100;
 
 /// First-party row cap advertised for one query statement.
 pub const FIRST_PARTY_MAX_RESULT_ROWS: u32 = 1_000;
 
-/// Host refuses guests that cannot bind at least this many parameters.
-pub const HOST_MIN_BINDS: u32 = 32;
+/// Host refuses guests that cannot bind at least this many parameters
+/// (BookclerkSQL v2; SQLite's historical default).
+pub const HOST_MIN_BINDS: u32 = 999;
 
-/// Host refuses guests that cannot run at least this many statements per batch.
-pub const HOST_MIN_STATEMENTS: u32 = 40;
+/// Host refuses guests that cannot run at least this many statements per
+/// batch (BookclerkSQL v2).
+pub const HOST_MIN_STATEMENTS: u32 = 100;
 
-/// Host refuses guests that do not bound result rows (`0` is unspecified).
-pub const HOST_MIN_RESULT_ROWS: u32 = 1;
+/// Host refuses guests that cannot return at least this many rows from one
+/// statement (BookclerkSQL v2).
+pub const HOST_MIN_RESULT_ROWS: u32 = 1_000;
 
-/// Smallest canonical SQL+binds cap the D1 payload proof searches from.
-const PAYLOAD_SEARCH_FLOOR: u32 = 1024;
+/// Host refuses guests that bound encoded statement payload bytes (SQL text
+/// plus binds) below this, or not at all (BookclerkSQL v2: 128 KiB).
+pub const HOST_MIN_PAYLOAD_BYTES: u32 = 128 * 1024;
 
-/// Host refuses guests that bound encoded statement payload bytes below
-/// this, or not at all.
-///
-/// The host's own named plans (job claims, outbox publish and dispatch,
-/// acquire status) are single statements sized for D1's proven cap, so a
-/// guest below it could not run them. The minimum is therefore D1's.
-pub const HOST_MIN_PAYLOAD_BYTES: u32 = D1_MAX_PAYLOAD_BYTES;
-
-/// `?` → `unhex(?)` for D1 BLOB binds.
-const D1_UNHEX_PLACEHOLDER_EXTRA: usize = 7;
-
-/// `cap_query_sql` wrap using a 10-digit LIMIT (`u32::MAX + 1`).
-const D1_QUERY_CAP_WRAP_MAX_EXTRA: usize =
-    "SELECT * FROM (".len() + ") AS _bc_cap LIMIT ".len() + 10;
-
-/// Standardized Bookclerk sqlite-family lowering upper bound for a canonical
-/// statement of `canonical_len` bytes: mechanical LIKE / `NULLIF` /
-/// `INSERT OR IGNORE`, the query LIMIT wrap, and `unhex(?)` for every
-/// advertised sqlite-family bind slot.
-///
-/// This length-only formula does **not** include proof-directed INTEGER
-/// overflow CASE wraps: a worst-case `1+1+…` payload of the 1,024-byte
-/// search floor already exceeds [`D1_MAX_SQL_STATEMENT_BYTES`] after
-/// wrapping. Overflow is charged by proven preflight from
-/// `integer_arith_sites` (or a typecheck of literal-only SQL in
-/// [`DbCapabilities::admit_statement`]). Hosts compare the proven bound to
-/// [`DbCapabilities::max_lowered_statement_bytes`], not engine identity.
-#[must_use]
-pub const fn lowered_statement_upper_bound_len(canonical_len: usize) -> usize {
-    crate::sql_text::sqlite_family_like_divmod_insert_upper_bound(canonical_len)
-        .saturating_add(D1_QUERY_CAP_WRAP_MAX_EXTRA)
-        .saturating_add((D1_MAX_BINDS as usize).saturating_mul(D1_UNHEX_PLACEHOLDER_EXTRA))
-}
-
-/// Deterministic lowered-statement preflight without a typed proof.
-///
-/// Mechanical sqlite-family lowering plus the query LIMIT wrap and `unhex(?)`
-/// for each bind. INTEGER overflow wraps are omitted unless the caller uses
-/// proven preflight with `integer_arith_sites`.
-///
-/// # Errors
-///
-/// Returns [`crate::PluginError::invalid_params`] when the pack lexer rejects
-/// `sql`.
-pub fn lowered_statement_preflight_len(sql: &str, bind_count: usize) -> crate::Result<usize> {
-    lowered_statement_preflight(sql, bind_count, None)
-}
-
-/// [`lowered_statement_preflight_len`] after applying sqlite-family INTEGER
-/// overflow wraps from `proof` (innermost-first, then mechanical `/` `%`
-/// NULLIF / LIKE→GLOB / `INSERT OR IGNORE`).
-///
-/// # Errors
-///
-/// Returns when `proof` does not validate against `sql`, overflow wrapping
-/// fails, or the pack lexer rejects the post-overflow SQL.
-#[cfg(feature = "host")]
-pub fn lowered_statement_preflight_len_proven(
-    sql: &str,
-    bind_count: usize,
-    proof: Option<&crate::ResolvedStatement>,
-) -> crate::Result<usize> {
-    if let Some(proof) = proof {
-        proof.validate_for(sql)?;
-    }
-    lowered_statement_preflight(sql, bind_count, proof)
-}
-
-/// Apply overflow wraps when `proof` has INTEGER sites, then the mechanical bound.
-///
-/// # Errors
-///
-/// Returns [`crate::PluginError::internal`] when overflow wrapping fails, or
-/// [`crate::PluginError::invalid_params`] when the pack lexer rejects the
-/// post-overflow SQL.
-fn lowered_statement_preflight(
-    sql: &str,
-    bind_count: usize,
-    proof: Option<&ResolvedStatement>,
-) -> crate::Result<usize> {
-    let after_overflow = match proof {
-        Some(proof) if !proof.integer_arith_sites.is_empty() => apply_integer_overflow(
-            OverflowDialect::SqliteFamily,
-            sql,
-            &proof.integer_arith_sites,
-        )?,
-        _ => sql.to_string(),
-    };
-    let binds = bind_count.min(D1_MAX_BINDS as usize);
-    Ok(
-        crate::sql_text::sqlite_family_mechanical_len_upper_bound(&after_overflow)?
-            .saturating_add(D1_QUERY_CAP_WRAP_MAX_EXTRA)
-            .saturating_add(binds.saturating_mul(D1_UNHEX_PLACEHOLDER_EXTRA)),
-    )
-}
-
-/// Largest canonical payload that [`lowered_statement_upper_bound_len`] still
-/// proves against [`D1_MAX_SQL_STATEMENT_BYTES`].
-const fn proven_d1_max_payload_bytes() -> u32 {
-    let physical = D1_MAX_SQL_STATEMENT_BYTES as usize;
-    let mut n = PAYLOAD_SEARCH_FLOOR as usize;
-    let mut best = n;
-    while n <= physical {
-        if lowered_statement_upper_bound_len(n) <= physical {
-            best = n;
-            n += 1;
-        } else {
-            break;
-        }
-    }
-    best as u32
-}
-
-/// Canonical SQL+binds cap advertised for D1.
-///
-/// Largest `n` at or above the 1,024-byte search floor such that
-/// [`lowered_statement_upper_bound_len`]`(n) <= `[`D1_MAX_SQL_STATEMENT_BYTES`].
-/// Host admission uses generic [`DbCapabilities::max_payload_bytes`] plus
-/// [`DbCapabilities::max_lowered_statement_bytes`]; it does not name D1.
-pub const D1_MAX_PAYLOAD_BYTES: u32 = proven_d1_max_payload_bytes();
-
-/// Host refuses guests that do not bound JSON bytes of one statement's rows.
-pub const HOST_MIN_RESULT_BYTES: u32 = 4_096;
+/// Host refuses guests that bound one statement's encoded rows, or a whole
+/// atomic reply, below this (BookclerkSQL v2: 128 KiB).
+pub const HOST_MIN_RESULT_BYTES: u32 = 128 * 1024;
 
 /// Host refuses guests that bound one encoded request below this, or not at
-/// all.
-///
-/// The host's named plans are one request each: a job claim with its
-/// receipt encodes to about 5 KiB, and a dispatch page of `maxStatements`
-/// delivery inserts to tens of KiB. 64 KiB carries every one of them at the
-/// host-minimum statement and bind caps.
-pub const HOST_MIN_REQUEST_BYTES: u32 = 65_536;
+/// all (BookclerkSQL v2): every request up to the scalar ceiling.
+pub const HOST_MIN_REQUEST_BYTES: u32 = MAX_SCALAR_BYTES;
 
-/// Host refuses guests that do not bound one result cell (`0` is unspecified).
-pub const HOST_MIN_CELL_BYTES: u32 = 1_024;
+/// Host refuses guests that bound one result cell below this
+/// (BookclerkSQL v2: 64 KiB).
+pub const HOST_MIN_CELL_BYTES: u32 = 64 * 1024;
 
 /// First-party JSON-byte budget for one statement's rows and for one atomic
 /// request/result scalar. Must stay at or below [`crate::MAX_SCALAR_BYTES`].
@@ -246,15 +108,6 @@ pub const HOST_MAX_STREAMED_RESULT_BYTES: u32 = FIRST_PARTY_MAX_STREAMED_RESULT_
 
 /// Largest streamed per-statement row budget the host accepts from an adapter.
 pub const HOST_MAX_STREAMED_RESULT_ROWS: u32 = FIRST_PARTY_MAX_STREAMED_RESULT_ROWS;
-
-/// Cloudflare D1 budget for one `executeStreamed` reply: 8 MiB. D1 answers
-/// one HTTP request with the whole result, so the adapter stays well under
-/// what one REST reply carries.
-pub const D1_MAX_STREAMED_RESULT_BYTES: u32 = 8 * 1024 * 1024;
-
-/// Cloudflare D1 row budget for one statement answered through
-/// `executeStreamed`.
-pub const D1_MAX_STREAMED_RESULT_ROWS: u32 = 50_000;
 
 /// Bookclerk SQL contract version advertised by first-party adapters.
 ///
@@ -399,7 +252,7 @@ pub struct ExecuteRequest {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum IsolationReq {
-    /// One atomic batch (`BEGIN` / D1 HTTP batch).
+    /// One atomic batch (`BEGIN` … `COMMIT`).
     #[default]
     AtomicBatch,
     /// Nested savepoint inside an already-open transaction.
@@ -600,8 +453,9 @@ pub struct DbCapabilities {
     /// `0` is unspecified.
     #[serde(default)]
     pub max_pattern_bytes: u32,
-    /// Maximum UTF-8 bytes of sqlite-family lowered SQL for one statement.
-    /// `0` is unspecified (host does not enforce a lowered-size ceiling).
+    /// Retired in BookclerkSQL v2: the host no longer checks it. It bounded
+    /// lowered SQL for an engine with a physical statement-length cap;
+    /// adapters send `0`. The wire field keeps its ordinal.
     #[serde(default)]
     pub max_lowered_statement_bytes: u32,
     /// Adapter can expose one stable logical database state while the host
@@ -847,36 +701,6 @@ impl DbCapabilities {
         }
     }
 
-    /// First-party Cloudflare D1 capability advertisement (`bookclerk_schema_migrations`).
-    ///
-    /// D1 HTTP has no interactive transaction and no complete per-unit
-    /// replacement primitive on sequential REST statements, so it does **not**
-    /// advertise consistent backup read or atomic unit restore.
-    ///
-    /// Numeric limits are the Cloudflare D1 table plus lowering headroom —
-    /// not a copy of the SQLite advertisement. LIKE patterns use
-    /// [`D1_PORTABLE_LIKE_PATTERN_BYTES`] so GLOB expansion stays inside the
-    /// 50-byte physical cap.
-    #[must_use]
-    pub fn advertised_d1() -> Self {
-        Self {
-            schema_migrations: true,
-            max_binds: D1_MAX_BINDS,
-            max_payload_bytes: D1_MAX_PAYLOAD_BYTES,
-            max_function_args: D1_MAX_FUNCTION_ARGS,
-            max_schema_columns: D1_MAX_SCHEMA_COLUMNS,
-            max_pattern_bytes: D1_PORTABLE_LIKE_PATTERN_BYTES,
-            max_lowered_statement_bytes: D1_MAX_SQL_STATEMENT_BYTES,
-            // A backup reads a local copy of a D1 export (one bookmark).
-            consistent_backup_read: true,
-            // Restore stages into a new D1 database the host rebinds to.
-            atomic_unit_restore: true,
-            max_streamed_result_bytes: D1_MAX_STREAMED_RESULT_BYTES,
-            max_streamed_result_rows: D1_MAX_STREAMED_RESULT_ROWS,
-            ..Self::advertised_sqlite()
-        }
-    }
-
     /// First-party PostgreSQL capability advertisement (`bookclerk_schema_migrations` rows).
     #[must_use]
     pub fn advertised_postgres() -> Self {
@@ -928,20 +752,15 @@ impl DbCapabilities {
     /// catalog must use [`Self::admit_statement_proven`] / [`Self::admit_proven_execute`]
     /// after the host has a [`ResolvedStatement`].
     ///
-    /// Lowered-size admission compares the standardized Bookclerk lowering
-    /// upper bound to [`Self::max_lowered_statement_bytes`] (`0` skips that
-    /// check). Canonical `maxPayloadBytes` is unchanged.
-    ///
     /// # Errors
     ///
     /// Returns a typed `limit_exceeded` error (see [`crate::LimitExceeded`])
     /// when a statement exceeds the `maxPatternBytes`, `maxFunctionArgs`,
-    /// `maxSchemaColumns` or `maxLoweredStatementBytes` cap, and
+    /// or `maxSchemaColumns` cap, and
     /// [`crate::PluginError::invalid_params`] when it leaves the portable TEXT
     /// domain or a LIKE pattern length cannot be proven.
     pub fn admit_statement(&self, sql: &str, parameters: &[crate::DbValue]) -> crate::Result<()> {
-        let proof = admit_literal_proof(sql, parameters);
-        self.admit_statement_proven(sql, parameters, proof.as_ref())
+        self.admit_statement_proven(sql, parameters, None)
     }
 
     /// [`Self::admit_statement`] using a host-resolved proof when present.
@@ -975,23 +794,14 @@ impl DbCapabilities {
                 ));
             }
         }
-        let pre = lowered_statement_preflight(sql, parameters.len(), proof)?;
-        if self.max_lowered_statement_bytes > 0 {
-            let cap = self.max_lowered_statement_bytes as usize;
-            if pre > cap {
-                return Err(crate::PluginError::limit_exceeded(
-                    crate::LimitExceeded::new(
-                        "maxLoweredStatementBytes",
-                        u64::from(self.max_lowered_statement_bytes),
-                        u64::try_from(pre).unwrap_or(u64::MAX),
-                    ),
-                ));
-            }
+        if let Some(proof) = proof {
+            proof.validate_for(sql)?;
         }
         Ok(())
     }
 
-    /// Rejects a resolved batch whose proven lowered size exceeds this advertisement.
+    /// Rejects a resolved batch any of whose statements exceeds this
+    /// advertisement.
     ///
     /// Call after the host has 1:1 [`ResolvedStatement`] proofs and before
     /// adapter dispatch. Does not inspect engine identity.
@@ -1020,27 +830,6 @@ impl DbCapabilities {
     }
 }
 
-/// Typecheck `sql` against an empty catalog so literal INTEGER arithmetic
-/// (dense `1+1+…`) contributes overflow wrap cost at admission.
-fn admit_literal_proof(sql: &str, parameters: &[crate::DbValue]) -> Option<ResolvedStatement> {
-    let req = ExecuteRequest {
-        operation_id: "admit".into(),
-        request_hash: String::new(),
-        statements: vec![TypedDbStatement {
-            sql: sql.to_string(),
-            parameters: parameters.to_vec(),
-            kind: DbPlanStatementKind::Execute,
-            max_rows: 0,
-            result_selection: DbResultSelection::Discard,
-        }],
-        deadline_unix_ms: 0,
-    };
-    crate::sql_types::typecheck_execute_request_resolved(&req, &SqlTypeEnv::new())
-        .ok()?
-        .into_iter()
-        .next()
-}
-
 /// UTF-8 bytes of SQL text plus JSON binds (ordinary query/execute payload).
 #[must_use]
 pub fn sql_payload_bytes(sql: &str, values_json: &str) -> usize {
@@ -1063,16 +852,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_d1_payload_cap_is_the_largest_payload_the_lowering_bound_proves() {
-        let cap = proven_d1_max_payload_bytes();
-        assert_eq!(cap, D1_MAX_PAYLOAD_BYTES);
-        let physical = D1_MAX_SQL_STATEMENT_BYTES as usize;
-        let cap = cap as usize;
-        assert!(lowered_statement_upper_bound_len(cap) <= physical);
-        assert!(lowered_statement_upper_bound_len(cap + 1) > physical);
-    }
-
-    #[test]
     fn host_minimum_meets_the_host_minimums_and_nothing_more() {
         let caps = DbCapabilities::host_minimum();
         assert_eq!(caps.capability_failure_reason_opt(), None);
@@ -1082,7 +861,6 @@ mod tests {
         assert_eq!(caps.max_streamed_result_bytes, 0);
         for profile in [
             DbCapabilities::advertised_sqlite(),
-            DbCapabilities::advertised_d1(),
             DbCapabilities::advertised_postgres(),
         ] {
             assert!(profile.max_result_bytes >= caps.max_result_bytes);
@@ -1121,7 +899,6 @@ mod tests {
         for caps in [
             DbCapabilities::advertised_sqlite(),
             DbCapabilities::advertised_postgres(),
-            DbCapabilities::advertised_d1(),
         ] {
             assert!(
                 caps.meets_host_minimums(),
@@ -1146,30 +923,10 @@ mod tests {
             DbCapabilities::advertised_postgres().max_binds,
             POSTGRES_MAX_BINDS
         );
-        assert_eq!(DbCapabilities::advertised_d1().max_binds, D1_MAX_BINDS);
-        assert_eq!(
-            DbCapabilities::advertised_d1().max_payload_bytes,
-            D1_MAX_PAYLOAD_BYTES
-        );
-        assert_eq!(
-            DbCapabilities::advertised_d1().max_function_args,
-            D1_MAX_FUNCTION_ARGS
-        );
-        assert_eq!(
-            DbCapabilities::advertised_d1().max_schema_columns,
-            D1_MAX_SCHEMA_COLUMNS
-        );
-        assert_eq!(
-            DbCapabilities::advertised_d1().max_pattern_bytes,
-            D1_PORTABLE_LIKE_PATTERN_BYTES
-        );
-        assert!(DbCapabilities::advertised_d1().max_payload_bytes < MAX_SCALAR_BYTES);
         assert!(DbCapabilities::advertised_sqlite().supports_consistent_backup_read());
         assert!(DbCapabilities::advertised_sqlite().supports_atomic_unit_restore());
         assert!(DbCapabilities::advertised_postgres().supports_consistent_backup_read());
         assert!(DbCapabilities::advertised_postgres().supports_atomic_unit_restore());
-        assert!(DbCapabilities::advertised_d1().supports_consistent_backup_read());
-        assert!(DbCapabilities::advertised_d1().supports_atomic_unit_restore());
     }
 
     #[test]
@@ -1310,7 +1067,7 @@ mod tests {
 
     #[test]
     fn admit_statement_enforces_pattern_and_column_n_plus_one() {
-        let mut caps = DbCapabilities::advertised_d1();
+        let mut caps = DbCapabilities::host_minimum();
         let n = caps.max_pattern_bytes as usize;
         let ok_pat = "a".repeat(n);
         let sql_ok = format!("SELECT * FROM t WHERE x LIKE '{ok_pat}'");
@@ -1355,290 +1112,34 @@ mod tests {
     }
 
     #[test]
-    fn advertised_d1_payload_is_proven_physical_bound() {
-        const { assert!(D1_MAX_PAYLOAD_BYTES >= HOST_MIN_PAYLOAD_BYTES) };
-        const {
-            assert!(
-                lowered_statement_upper_bound_len(D1_MAX_PAYLOAD_BYTES as usize)
-                    <= D1_MAX_SQL_STATEMENT_BYTES as usize
-            )
-        };
-        const {
-            assert!(
-                lowered_statement_upper_bound_len(D1_MAX_PAYLOAD_BYTES as usize + 1)
-                    > D1_MAX_SQL_STATEMENT_BYTES as usize
-            )
-        };
-        const {
-            assert!(lowered_statement_upper_bound_len(25_000) > D1_MAX_SQL_STATEMENT_BYTES as usize)
-        };
-        let sql =
-            "SELECT json_extract(ifnull(body, '{}'), '$.k') FROM t WHERE x LIKE '[%]_?*' AND 1/2";
-        let pre = lowered_statement_preflight_len(sql, 0).expect("preflight");
-        assert!(pre <= lowered_statement_upper_bound_len(sql.len()), "{pre}");
-        assert!(pre <= D1_MAX_SQL_STATEMENT_BYTES as usize, "{pre}");
-        assert_eq!(
-            DbCapabilities::advertised_d1().max_lowered_statement_bytes,
-            D1_MAX_SQL_STATEMENT_BYTES
-        );
-        assert_eq!(
-            DbCapabilities::advertised_sqlite().max_lowered_statement_bytes,
-            0
-        );
-    }
-
-    fn dense_add_sql(adds: usize) -> String {
-        let mut sql = String::from("SELECT 1");
-        for _ in 0..adds {
-            sql.push_str("+1");
-        }
-        sql
-    }
-
-    fn dense_sub_sql(ops: usize) -> String {
-        let mut sql = String::from("SELECT 1");
-        for _ in 0..ops {
-            sql.push_str("-1");
-        }
-        sql
-    }
-
-    fn dense_mul_sql(ops: usize) -> String {
-        let mut sql = String::from("SELECT 1");
-        for _ in 0..ops {
-            sql.push_str("*1");
-        }
-        sql
-    }
-
-    fn nested_abs_add_sql(depth: usize) -> String {
-        let mut expr = String::from("1");
-        for _ in 0..depth {
-            expr = format!("abs({expr}+1)");
-        }
-        format!("SELECT {expr}")
-    }
-
-    fn mixed_like_json_add_sql(adds: usize) -> String {
-        let mut sql = String::from("SELECT json_extract('{}', '$.k'), 1");
-        for _ in 0..adds {
-            sql.push_str("+1");
-        }
-        sql.push_str(" WHERE 'x' LIKE 'x'");
-        sql
-    }
-
-    fn max_d1_admitted(build: impl Fn(usize) -> String, params: &[DbValue], cap: usize) -> usize {
-        let caps = DbCapabilities::advertised_d1();
-        let mut lo = 0usize;
-        let mut hi = 1usize;
-        while hi < cap {
-            let sql = build(hi);
-            if sql.len() > caps.max_payload_bytes as usize
-                || caps.admit_statement(&sql, params).is_err()
-            {
-                break;
-            }
-            lo = hi;
-            hi = (hi.saturating_mul(2)).min(cap);
-        }
-        while lo + 1 < hi {
-            let mid = lo + (hi - lo) / 2;
-            let sql = build(mid);
-            if sql.len() <= caps.max_payload_bytes as usize
-                && caps.admit_statement(&sql, params).is_ok()
-            {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        lo
-    }
-
-    fn assert_overflow_n_plus_one(
-        label: &str,
-        build: impl Fn(usize) -> String,
-        params: &[DbValue],
-        cap: usize,
-    ) {
-        let caps = DbCapabilities::advertised_d1();
-        let n_ok = max_d1_admitted(&build, params, cap);
-        assert!(n_ok >= 1, "{label}: expected at least one admitted chain");
-        let sql_ok = build(n_ok);
-        let proof = admit_literal_proof(&sql_ok, params);
-        assert!(
-            proof
-                .as_ref()
-                .is_some_and(|p| !p.integer_arith_sites.is_empty()),
-            "{label}: admitted SQL must typecheck with arith sites"
-        );
-        let pre_ok =
-            lowered_statement_preflight(&sql_ok, params.len(), proof.as_ref()).expect("pre N");
-        let ceiling = caps.max_lowered_statement_bytes as usize;
-        assert!(
-            pre_ok <= ceiling,
-            "{label} N preflight {pre_ok} > {ceiling}"
-        );
-        assert!(
-            pre_ok <= D1_MAX_SQL_STATEMENT_BYTES as usize,
-            "{label} N preflight {pre_ok}"
-        );
-
-        let sql_over = build(n_ok + 1);
-        let mechanical = lowered_statement_preflight_len(&sql_over, params.len()).expect("mech");
-        assert!(
-            mechanical <= D1_MAX_SQL_STATEMENT_BYTES as usize,
-            "{label}: N+1 must still fit the mechanical-only bound ({mechanical})"
-        );
-        let err = caps.admit_statement(&sql_over, params).unwrap_err();
-        assert!(
-            err.to_string().contains("maxLoweredStatementBytes"),
-            "{label}: first over-limit case must be admission/preflight, got {err}"
-        );
+    fn host_minimums_are_the_v2_floor() {
+        let caps = DbCapabilities::host_minimum();
+        assert_eq!(caps.max_binds, 999);
+        assert_eq!(caps.max_statements, 100);
+        assert_eq!(caps.max_cell_bytes, 64 * 1024);
+        assert_eq!(caps.max_payload_bytes, 128 * 1024);
+        assert_eq!(caps.max_request_bytes, MAX_SCALAR_BYTES);
+        assert_eq!(caps.max_result_rows, 1_000);
+        assert_eq!(caps.max_result_bytes, 128 * 1024);
+        assert_eq!(caps.max_function_args, 100);
+        assert_eq!(caps.max_schema_columns, 1_000);
+        assert_eq!(caps.max_pattern_bytes, 4_096);
+        // A largest-allowed cell fits in a statement, and a statement in a
+        // request, with room for their overhead.
+        const { assert!(HOST_MIN_CELL_BYTES < HOST_MIN_PAYLOAD_BYTES) };
+        const { assert!(HOST_MIN_PAYLOAD_BYTES < HOST_MIN_REQUEST_BYTES) };
+        let mut lower = caps.clone();
+        lower.max_binds = HOST_MIN_BINDS - 1;
+        assert!(lower.capability_failure_reason().contains("maxBinds"));
     }
 
     #[test]
-    fn d1_overflow_chains_fail_closed_at_portable_admission() {
-        assert_overflow_n_plus_one("add", dense_add_sql, &[], 800);
-        assert_overflow_n_plus_one("sub", dense_sub_sql, &[], 800);
-        assert_overflow_n_plus_one("mul", dense_mul_sql, &[], 800);
-        assert_overflow_n_plus_one("like+json+add", mixed_like_json_add_sql, &[], 800);
-        let blob = [DbValue::Bytes(vec![0, 1, 2])];
-        assert_overflow_n_plus_one(
-            "add+blob",
-            |n| format!("{}, ?", dense_add_sql(n)),
-            &blob,
-            800,
-        );
-    }
-
-    #[test]
-    fn d1_nested_overflow_sites_are_charged_before_mechanical() {
-        let caps = DbCapabilities::advertised_d1();
-        let sql = nested_abs_add_sql(6);
-        caps.admit_statement(&sql, &[])
-            .expect("shallow nested abs/add must admit");
-        let proof = admit_literal_proof(&sql, &[]).expect("typecheck");
-        assert!(
-            proof.integer_arith_sites.len() >= 12,
-            "each abs(+1) records abs and add: {:?}",
-            proof.integer_arith_sites.len()
-        );
-        let mechanical = lowered_statement_preflight_len(&sql, 0).expect("mech");
-        let proven = lowered_statement_preflight(&sql, 0, Some(&proof)).expect("proven");
-        assert!(
-            proven > mechanical,
-            "nested overflow wraps must exceed mechanical-only ({proven} vs {mechanical})"
-        );
-        assert!(proven <= caps.max_lowered_statement_bytes as usize);
-    }
-
-    fn integer_column_env() -> SqlTypeEnv {
-        let mut env = SqlTypeEnv::new();
-        env.insert_table("t", vec![("n".into(), crate::sql_types::SqlType::Integer)]);
-        env
-    }
-
-    fn dense_column_add_sql(adds: usize) -> String {
-        let mut sql = String::from("SELECT n");
-        for _ in 0..adds {
-            sql.push_str("+n");
-        }
-        sql.push_str(" FROM t");
-        sql
-    }
-
-    fn column_add_request(sql: &str) -> ExecuteRequest {
-        ExecuteRequest {
-            operation_id: "col".into(),
-            request_hash: String::new(),
-            statements: vec![TypedDbStatement {
-                sql: sql.to_string(),
-                parameters: Vec::new(),
-                kind: DbPlanStatementKind::Select,
-                max_rows: 0,
-                result_selection: DbResultSelection::Rows,
-            }],
-            deadline_unix_ms: 0,
-        }
-    }
-
-    #[test]
-    fn lowered_size_n_plus_one_uses_integer_column_proofs() {
+    fn the_lowered_statement_field_is_no_longer_checked() {
         let mut caps = DbCapabilities::advertised_sqlite();
-        caps.max_lowered_statement_bytes = D1_MAX_SQL_STATEMENT_BYTES;
-        let env = integer_column_env();
-        let mut lo = 0usize;
-        let mut hi = 1usize;
-        while hi < 800 {
-            let sql = dense_column_add_sql(hi);
-            let req = column_add_request(&sql);
-            let Ok(proofs) = crate::sql_types::typecheck_execute_request_resolved(&req, &env)
-            else {
-                break;
-            };
-            if sql.len() > caps.max_payload_bytes as usize
-                || caps.admit_proven_execute(&req, &proofs).is_err()
-            {
-                break;
-            }
-            lo = hi;
-            hi = (hi.saturating_mul(2)).min(800);
-        }
-        while lo + 1 < hi {
-            let mid = lo + (hi - lo) / 2;
-            let sql = dense_column_add_sql(mid);
-            let req = column_add_request(&sql);
-            let ok = sql.len() <= caps.max_payload_bytes as usize
-                && crate::sql_types::typecheck_execute_request_resolved(&req, &env)
-                    .ok()
-                    .and_then(|proofs| caps.admit_proven_execute(&req, &proofs).ok())
-                    .is_some();
-            if ok {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        assert!(lo >= 1, "expected an admitted INTEGER column chain");
-
-        let sql_ok = dense_column_add_sql(lo);
-        let req_ok = column_add_request(&sql_ok);
-        let proofs_ok = crate::sql_types::typecheck_execute_request_resolved(&req_ok, &env)
-            .expect("typecheck N");
-        assert!(
-            !proofs_ok[0].integer_arith_sites.is_empty(),
-            "column arithmetic must produce overflow sites"
-        );
-        caps.admit_statement(&sql_ok, &[])
-            .expect("canonical empty-catalog admit still succeeds (no column types)");
-        caps.admit_proven_execute(&req_ok, &proofs_ok)
-            .expect("N proven lowered size");
-
-        let sql_over = dense_column_add_sql(lo + 1);
-        let req_over = column_add_request(&sql_over);
-        let proofs_over = crate::sql_types::typecheck_execute_request_resolved(&req_over, &env)
-            .expect("typecheck N+1");
-        assert!(
-            sql_over.len() <= caps.max_payload_bytes as usize,
-            "N+1 canonical SQL must still fit maxPayloadBytes ({})",
-            sql_over.len()
-        );
-        caps.admit_statement(&sql_over, &[])
-            .expect("empty-catalog admit must not charge column INTEGER overflow");
-        let err = caps
-            .admit_proven_execute(&req_over, &proofs_over)
-            .expect_err("N+1 proven lowered size");
-        assert!(
-            err.to_string().contains("maxLoweredStatementBytes"),
-            "host proven admission must reject without engine identity, got {err}"
-        );
-        let mechanical = lowered_statement_preflight_len(&sql_over, 0).expect("mech");
-        assert!(
-            mechanical <= D1_MAX_SQL_STATEMENT_BYTES as usize,
-            "N+1 mechanical-only still fits ({mechanical})"
-        );
+        caps.max_lowered_statement_bytes = 16;
+        assert!(caps.meets_host_minimums());
+        caps.admit_statement("SELECT 1+1+1+1+1+1+1+1+1+1", &[])
+            .expect("no lowered-size admission");
     }
 
     #[test]

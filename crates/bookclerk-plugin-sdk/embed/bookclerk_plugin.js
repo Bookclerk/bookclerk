@@ -14421,7 +14421,7 @@ function requirePluginMigrationRegistration(migrations) {
   return migrations;
 }
 var PLUGIN_MIGRATION_APPLY_OVERHEAD = 3;
-var HOST_MIN_STATEMENTS = 40;
+var HOST_MIN_STATEMENTS = 100;
 function requirePluginMigrationApplyFits(migrations, maxStatements = HOST_MIN_STATEMENTS) {
   if (!Array.isArray(migrations) || maxStatements === 0) {
     return Array.isArray(migrations) ? migrations : [];

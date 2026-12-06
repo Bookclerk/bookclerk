@@ -218,11 +218,11 @@ mod tests {
         }
     }
 
-    /// An empty in-memory library with the host schema, advertising D1's
-    /// limits with the smallest statement cap a plugin may advertise, so
-    /// writes split into several batches.
+    /// An empty in-memory library with the host schema, advertising the
+    /// shipped limits with the smallest statement cap a plugin may
+    /// advertise, so writes split into several batches.
     async fn store() -> LibraryStore {
-        let mut caps = bookclerk_plugin_abi::DbCapabilities::advertised_d1();
+        let mut caps = bookclerk_plugin_abi::DbCapabilities::advertised_sqlite();
         caps.max_statements = bookclerk_plugin_abi::HOST_MIN_STATEMENTS;
         LibraryStore::from_connection(
             bookclerk_plugin_database_sqlite::open_memory()

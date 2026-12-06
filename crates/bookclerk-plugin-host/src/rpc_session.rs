@@ -587,7 +587,7 @@ impl ExecutorIdentity {
 
     /// Folds overlay-relevant host config into [`Self::configuration_revision`].
     ///
-    /// Changing a Postgres URL / D1 API origin / S3 endpoint must not reuse a
+    /// Changing a Postgres URL / S3 endpoint must not reuse a
     /// session that was spawned under the old overlay.
     #[must_use]
     pub fn with_overlay_config(mut self, config: &Config) -> Self {

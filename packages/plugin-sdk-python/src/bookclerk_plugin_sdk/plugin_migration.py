@@ -32,7 +32,7 @@ PLUGIN_MIGRATION_APPLY_OVERHEAD = 3
 Two serialization-slot statements before them and the journal insert after.
 """
 
-HOST_MIN_STATEMENTS = 40
+HOST_MIN_STATEMENTS = 100
 """The ``maxStatements`` every adapter advertises at least (the host minimum)."""
 
 

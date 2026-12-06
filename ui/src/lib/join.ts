@@ -188,7 +188,7 @@ export interface SharedBranchJoined {
   library_id: string;
   node_id: string;
   library_name: string;
-  /** `postgres` or `d1`. */
+  /** The library database plugin: `postgres`. */
   database: string;
   /** master.key was wrapped with this server's own password. */
   master_key_wrapped: boolean;
@@ -1345,8 +1345,6 @@ export function joinErrorMessage(error: unknown, fallback: string): string {
         return "The joining server did not offer to join as a shared branch.";
       case "database_guest_missing":
         return "This server doesn't have the library's database plugin installed. Install it, then try again within 10 minutes.";
-      case "d1_token_missing":
-        return "The library sent no Cloudflare D1 API token. Set this server's own (BOOKCLERK_D1_API_TOKEN), then try again within 10 minutes.";
       default:
         return error.message || fallback;
     }

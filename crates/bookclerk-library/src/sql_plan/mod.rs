@@ -691,8 +691,8 @@ mod limits_tests {
     }
 
     #[test]
-    fn advertised_d1_rejects_more_than_max_binds() {
-        let caps = DbCapabilities::advertised_d1();
+    fn host_minimum_rejects_more_than_max_binds() {
+        let caps = DbCapabilities::host_minimum();
         let binds = vec![DbValue::Int64(1); (caps.max_binds as usize) + 1];
         let plan = compiled(vec![stmt("SELECT 1", binds)], 0);
         let err = validate_plan(&plan, &caps).unwrap_err();
@@ -701,7 +701,7 @@ mod limits_tests {
 
     #[test]
     fn validate_execute_request_n_plus_one_pattern_columns_function_args() {
-        let mut caps = DbCapabilities::advertised_d1();
+        let mut caps = DbCapabilities::host_minimum();
         let n = caps.max_pattern_bytes as usize;
         let ok = ExecuteRequest {
             operation_id: "op".into(),
@@ -774,7 +774,6 @@ mod limits_tests {
         for mut advertised in [
             DbCapabilities::advertised_sqlite(),
             DbCapabilities::advertised_postgres(),
-            DbCapabilities::advertised_d1(),
         ] {
             advertised.max_binds = advertised.max_binds.min(8);
             advertised.max_statements = advertised.max_statements.min(4);

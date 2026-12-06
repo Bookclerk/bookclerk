@@ -13,7 +13,7 @@ use crate::test_support::Profile;
 
 /// A store under the kit.
 async fn store() -> LibraryStore {
-    store_under(Profile::D1).await
+    store_under(Profile::FirstParty).await
 }
 
 /// A store under the kit with `profile`'s capability advertisement, holding

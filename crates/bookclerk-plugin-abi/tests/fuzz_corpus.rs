@@ -43,7 +43,7 @@ fn fuzz_corpus_sql_parse_does_not_panic() {
         let _ = bookclerk_plugin_abi::require_like_patterns_within(
             &sql,
             &[],
-            bookclerk_plugin_abi::D1_PORTABLE_LIKE_PATTERN_BYTES,
+            bookclerk_plugin_abi::HOST_MIN_PATTERN_BYTES,
         );
         let _ = bookclerk_plugin_abi::require_function_args_within(&sql, 32);
     }

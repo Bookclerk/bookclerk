@@ -2487,8 +2487,8 @@ async fn delete_user_removes_webauthn_and_oidc_rows() {
 }
 
 /// A store that behaves like one opened on an external database plugin:
-/// `begin()` is refused and every host batch is checked against the D1
-/// advertisement.
+/// `begin()` is refused and every host batch is checked against the
+/// shipped adapters' advertisement.
 async fn kit_store() -> LibraryStore {
     crate::test_support::sqlite::store().await
 }
@@ -8303,7 +8303,7 @@ fn plugin_err_from_db_keeps_a_cap_failure_typed() {
 /// Every named atomic operation, admitted, run and decoded under each
 /// test-kit profile.
 ///
-/// The tests above run on the D1 profile. These run each operation once
+/// The tests above run on the first-party profile. These run each operation once
 /// under [`crate::test_support::Profile::ALL`], so a plan that only fits the
 /// shipped advertisements fails here under the host minimum.
 mod every_profile {

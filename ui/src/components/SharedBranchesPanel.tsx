@@ -79,8 +79,8 @@ export function SharedBranchesPanel({ onSessionExpired, canRemove }: SharedBranc
         <p className="text-sm text-ink/70">
           Shared branches share this library's database and keys, so they serve the same library as
           this server. Only an Owner can let a server join this way, and only when the database is
-          PostgreSQL or Cloudflare D1. To add one, choose <strong>Join a library</strong> on an
-          empty server and pick <strong>shared branch</strong> when you approve it here.
+          PostgreSQL. To add one, choose <strong>Join a library</strong> on an empty server and pick{" "}
+          <strong>shared branch</strong> when you approve it here.
         </p>
         {canRemove ? null : (
           <p className="text-sm text-ink/70">

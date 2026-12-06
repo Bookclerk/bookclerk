@@ -248,7 +248,7 @@ async fn the_minimum_profile_refuses_a_long_batch_and_a_wide_cell() {
 
 #[tokio::test]
 async fn a_lost_reply_leaves_the_batch_applied() {
-    let db = TestDatabase::open(Profile::D1).await.unwrap();
+    let db = TestDatabase::open(Profile::Minimum).await.unwrap();
     db.lose_next_replies(1);
     let err = db
         .execute_batch(request("lost", vec![insert_candidate("a", "{}")]))
@@ -345,7 +345,7 @@ async fn control_characters_count_their_own_bytes_toward_the_result_cap() {
 
 #[tokio::test]
 async fn an_empty_batch_is_refused_before_it_reaches_the_engine() {
-    let db = TestDatabase::open(Profile::D1).await.unwrap();
+    let db = TestDatabase::open(Profile::Minimum).await.unwrap();
     let err = db
         .execute_batch(request("empty", Vec::new()))
         .await

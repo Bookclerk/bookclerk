@@ -4,11 +4,9 @@
 //! A database plugin needs its credential before the library can open, so
 //! it can't live in `encrypted_secrets` like a store login or a storage
 //! plugin's keys. Whatever the plugin, it is kept here instead of in an
-//! environment variable or a plaintext file: the API token
-//! `bookclerk config database setup d1` mints for Cloudflare D1, and the
-//! database credential a joining shared branch receives from its library
-//! (D1's token, or the connection URL of a PostgreSQL library). Each is
-//! tagged with the plugin it belongs to, so it is never handed to another:
+//! environment variable or a plaintext file: the database credential a
+//! joining shared branch receives from its library (the connection URL of a
+//! PostgreSQL library). Each is tagged with the plugin it belongs to, so it is never handed to another:
 //!
 //! 1. The credential is sealed with the data-encryption key (XChaCha20-Poly1305),
 //!    so its bytes are never stored in the clear anywhere.
@@ -60,16 +58,14 @@ const FINGERPRINT_LEN: usize = 32;
 const NONCE_LEN: usize = 24;
 /// Length of a keychain item id.
 const ITEM_LEN: usize = 16;
-/// The longest secret accepted, in bytes: a Cloudflare token is about 40,
-/// a PostgreSQL URL rarely past a few hundred.
+/// The longest secret accepted, in bytes: a PostgreSQL URL is rarely past
+/// a few hundred.
 pub const MAX_SECRET_LEN: usize = 4096;
 /// The longest secret id accepted, in bytes.
 pub const MAX_SECRET_ID_LEN: usize = 128;
-/// Version of the sealed payload: 2 names the plugin; 1 (D1 only) did not.
+/// Version of the sealed payload. Version 2 names the plugin; version 1
+/// was written only for the retired D1 adapter and is no longer read.
 const PAYLOAD_VERSION: u8 = 2;
-/// The first payload version, written for D1 before credentials named their
-/// plugin.
-const PAYLOAD_VERSION_D1: u8 = 1;
 
 /// A database plugin's credential (an API token, a connection URL), the
 /// plugin it belongs to, and the provider's id for it.
@@ -161,11 +157,10 @@ impl std::fmt::Debug for DatabaseCredential {
     }
 }
 
-/// The sealed payload's JSON shape: version 2 names the plugin and holds
-/// `secret` / `secret_id`; version 1 (D1 only) held `token` / `token_id`.
+/// The sealed payload's JSON shape: the plugin, `secret` and `secret_id`.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Payload {
-    /// [`PAYLOAD_VERSION`], or [`PAYLOAD_VERSION_D1`] for an older file.
+    /// [`PAYLOAD_VERSION`].
     v: u8,
     /// The database plugin (version 2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -176,17 +171,11 @@ struct Payload {
     /// The provider's id for the secret (version 2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     secret_id: Option<String>,
-    /// The D1 token (version 1).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    token: Option<String>,
-    /// The provider's id for the D1 token (version 1).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    token_id: Option<String>,
 }
 
 impl Drop for Payload {
     fn drop(&mut self) {
-        for secret in [&mut self.secret, &mut self.token].into_iter().flatten() {
+        if let Some(secret) = &mut self.secret {
             zeroize::Zeroize::zeroize(secret);
         }
     }
@@ -296,8 +285,6 @@ fn seal(credential: &DatabaseCredential, dek: &MasterKey) -> Result<Zeroizing<Ve
         plugin: Some(credential.plugin),
         secret: Some(credential.secret().to_string()),
         secret_id: credential.secret_id.clone(),
-        token: None,
-        token_id: None,
     };
     let json = Zeroizing::new(
         serde_json::to_vec(&payload).map_err(|err| LibraryError::Other(err.into()))?,
@@ -334,12 +321,6 @@ fn unseal(blob: &[u8], dek: &MasterKey, source: &str) -> Result<DatabaseCredenti
                 DatabaseCredential::new(plugin, secret, payload.secret_id.as_deref())
             }
             _ => Err(unreadable()),
-        },
-        PAYLOAD_VERSION_D1 => match payload.token.as_deref() {
-            Some(token) => {
-                DatabaseCredential::new(DatabasePluginKind::D1, token, payload.token_id.as_deref())
-            }
-            None => Err(unreadable()),
         },
         _ => Err(unreadable()),
     }
@@ -656,8 +637,8 @@ pub fn load_database_credential(
     };
     if record.fingerprint != fingerprint(dek) {
         return Err(LibraryError::Other(anyhow::anyhow!(
-            "database credential {} was sealed under a different master key; run the \
-             database setup again (`bookclerk config database setup d1`) or join the library again",
+            "database credential {} was sealed under a different master key; join the \
+             library again",
             path.display()
         )));
     }
@@ -758,105 +739,6 @@ pub fn rehome_database_credential(files_dir: &Path, dek: &MasterKey) -> Result<(
         return Ok(());
     };
     store_database_credential(files_dir, dek, &credential).map(|_| ())
-}
-
-/// The Cloudflare D1 API token: `BOOKCLERK_D1_API_TOKEN` or
-/// `CLOUDFLARE_API_TOKEN` when set, else the credential
-/// `bookclerk config database setup d1` stored. A stored token is registered for
-/// log redaction.
-///
-/// The master key is loaded only when a stored credential exists, so a
-/// host without one never mints a key here.
-///
-/// # Arguments
-///
-/// * `files_dir` - the files directory holding `master.key` and
-///   `database.credential`.
-///
-/// # Errors
-///
-/// Returns an error when no token is configured, or the stored one can't
-/// be read.
-pub fn resolve_d1_api_token(files_dir: &Path) -> Result<Zeroizing<String>> {
-    let env = bookclerk_config::resolve_d1_api_token().ok();
-    if env.is_none() && database_credential_path(files_dir).is_file() {
-        let dek = crate::master_key::require_master_key(Some(files_dir))?;
-        return resolve_d1_token_with(None, files_dir, Some(&dek));
-    }
-    resolve_d1_token_with(env, files_dir, None)
-}
-
-/// The D1 credential this install uses, for a shared branch joining it:
-/// the environment's token (with no id) when one is set, else the stored
-/// credential, else `None`.
-///
-/// # Arguments
-///
-/// * `files_dir` - the files directory holding `database.credential`.
-/// * `dek` - the library's data-encryption key.
-///
-/// # Errors
-///
-/// [`LibraryError`] when the environment's token is malformed or the stored
-/// credential can't be read.
-pub fn current_d1_credential(
-    files_dir: &Path,
-    dek: &MasterKey,
-) -> Result<Option<DatabaseCredential>> {
-    current_d1_credential_with(
-        bookclerk_config::resolve_d1_api_token().ok(),
-        files_dir,
-        dek,
-    )
-}
-
-/// [`current_d1_credential`] with the environment's token passed in.
-fn current_d1_credential_with(
-    env_token: Option<String>,
-    files_dir: &Path,
-    dek: &MasterKey,
-) -> Result<Option<DatabaseCredential>> {
-    match env_token {
-        Some(token) => DatabaseCredential::new(DatabasePluginKind::D1, &token, None).map(Some),
-        None => load_database_credential_for(files_dir, dek, DatabasePluginKind::D1),
-    }
-}
-
-/// [`resolve_d1_api_token`] with the environment's token passed in.
-fn resolve_d1_token_with(
-    env_token: Option<String>,
-    files_dir: &Path,
-    dek: Option<&MasterKey>,
-) -> Result<Zeroizing<String>> {
-    if let Some(token) = env_token {
-        return Ok(Zeroizing::new(token));
-    }
-    let stored = match dek {
-        Some(dek) => load_database_credential_for(files_dir, dek, DatabasePluginKind::D1)?,
-        None => None,
-    };
-    match stored {
-        Some(credential) => {
-            bookclerk_config::register_secret(credential.secret());
-            Ok(Zeroizing::new(credential.secret().to_string()))
-        }
-        None => Err(LibraryError::Invalid(
-            "D1 API token not configured: run `bookclerk config database setup d1`, or set \
-             BOOKCLERK_D1_API_TOKEN or CLOUDFLARE_API_TOKEN (see docs/server/database.md)"
-                .into(),
-        )),
-    }
-}
-
-/// True when a D1 token is available: from the environment or stored.
-///
-/// # Arguments
-///
-/// * `files_dir` - the files directory holding `database.credential`.
-#[must_use]
-pub fn d1_api_token_configured(files_dir: &Path) -> bool {
-    bookclerk_config::resolve_d1_api_token().is_ok()
-        || database_credential_path(files_dir).is_file()
 }
 
 /// The PostgreSQL connection URL: `[database.postgres].url_file` or
