@@ -238,8 +238,10 @@ async fn sweep_dir(root: &Path, keep: &HashSet<PathBuf>, min_age: Duration) -> u
 fn spawn_network_worker(state: Arc<AppState>, index: u32) {
     bookclerk_config::task::spawn_service("job_worker", async move {
         let owner = format!("network-{index}-{}", Uuid::new_v4());
-        let mut idle = tokio::time::interval(Duration::from_secs(5));
-        idle.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut idle = crate::idle_wait::IdleWait::new(
+            bookclerk_library::commit_signal::CommitTopic::Jobs,
+            crate::idle_wait::WORKER_BACKSTOP,
+        );
         let mut scan_reclaim_after: Option<String> = None;
         loop {
             let permit = state.job_runtime.read().await;
@@ -275,6 +277,7 @@ fn spawn_network_worker(state: Arc<AppState>, index: u32) {
                 filter: None,
                 node_bound: Some(crate::jobs::is_node_bound_key),
             };
+            let claim_started = chrono::Utc::now();
             match claim_with_replay(&library, &claim).await {
                 Ok(Some(claimed)) => {
                     // Own work comes first: the libraries this node is a
@@ -293,10 +296,20 @@ fn spawn_network_worker(state: Arc<AppState>, index: u32) {
                 }
                 Ok(None) => {
                     drop(permit);
-                    tokio::select! {
-                        () = state.job_notify.notified() => {}
-                        _ = idle.tick() => {}
-                    }
+                    // Nothing claimable: sleep until a job is queued or
+                    // released here (notify), any `jobs` write commits
+                    // (signal), a delayed job comes due, or the backstop.
+                    let due = match library
+                        .next_job_due(JobResourceClass::Network, claim_started)
+                        .await
+                    {
+                        Ok(due) => due,
+                        Err(err) => {
+                            warn!(error = %err, "next job due time unreadable");
+                            None
+                        }
+                    };
+                    idle.wait(due, state.job_notify.notified()).await;
                 }
                 Err(err) => {
                     drop(permit);

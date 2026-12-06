@@ -9,7 +9,7 @@
 //! parse), have no `probed_at`; comparing two copies of an edition treats
 //! such a row as unknown quality.
 //!
-//! Every heartbeat, at most once per [`PROBE_INTERVAL`], checks whether a
+//! Every other heartbeat (once a minute), at most once per [`PROBE_INTERVAL`], checks whether a
 //! destination deployed on this node has such a row and, when one does,
 //! queues a `file_probe` job pinned to this node. The job walks those rows
 //! in `(destination, storage_key)` pages, reads each file's tags through

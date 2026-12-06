@@ -23,6 +23,7 @@ mod backend_migrate;
 mod backup;
 mod binding_schema;
 pub mod column_read;
+pub mod commit_signal;
 pub mod control_plane;
 pub mod database_credential;
 mod db_atomic;

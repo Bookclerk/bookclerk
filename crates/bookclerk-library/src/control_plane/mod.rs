@@ -113,10 +113,10 @@ pub use branch_requests::{
     REQUEST_LEASE_SECS, REQUEST_NOT_LISTED, REQUEST_WORK_GONE,
 };
 pub use cache::{
-    is_cache_setting_key, load_cache_settings, update_cache_settings, CacheSettingsV1,
-    CACHE_NAMESPACE, CACHE_SCHEMA_VERSION, CACHE_SETTING_KEYS, DEFAULT_CACHE_BUDGET_BYTES,
-    DEFAULT_CACHE_UNVIEWED_DAYS, MAX_CACHE_BUDGET_BYTES, MAX_CACHE_UNVIEWED_DAYS,
-    MIN_CACHE_BUDGET_BYTES,
+    is_cache_setting_key, load_cache_settings, load_cache_settings_cached, update_cache_settings,
+    CacheSettingsV1, CACHE_NAMESPACE, CACHE_SCHEMA_VERSION, CACHE_SETTING_KEYS,
+    DEFAULT_CACHE_BUDGET_BYTES, DEFAULT_CACHE_UNVIEWED_DAYS, MAX_CACHE_BUDGET_BYTES,
+    MAX_CACHE_UNVIEWED_DAYS, MIN_CACHE_BUDGET_BYTES,
 };
 pub use carried_accounts::{
     account_share_peers, accounts_to_carry, accounts_to_carry_where, branch_person,
@@ -227,8 +227,8 @@ pub use instances::{
     PluginInstanceId,
 };
 pub use intake::{
-    intake_key, intake_settings, load_intake_role, set_intake, set_intake_at, IntakeRoleV1,
-    INTAKE_NAMESPACE, INTAKE_SCHEMA_VERSION,
+    intake_key, intake_settings, intake_settings_cached, load_intake_role, set_intake,
+    set_intake_at, IntakeRoleV1, INTAKE_NAMESPACE, INTAKE_SCHEMA_VERSION,
 };
 pub use intake_items::{
     apply_intake_writes, finish_intake_item, intake_item_hash, load_intake_items, CleanupAction,
@@ -858,6 +858,30 @@ pub async fn load_node_runtime(
                 format!("node.runtime of node {node_id}"),
             )
         })?;
+    parse_node_runtime(stored)
+}
+
+/// [`load_node_runtime`] answered from memory while no control-plane
+/// write committed here and the read is fresh
+/// (`load_document_cached`): for the heartbeat, which reads it
+/// on every beat.
+///
+/// # Errors
+///
+/// As [`load_node_runtime`].
+pub async fn load_node_runtime_cached(
+    store: &LibraryStore,
+    node_id: &str,
+) -> Result<ConfigurationDocument<NodeRuntimeSettingsV1>> {
+    let stored =
+        documents::load_document_cached(store, &DocumentKey::node(node_id, NODE_RUNTIME_NAMESPACE))
+            .await?
+            .ok_or_else(|| {
+                LibraryError::not_found(
+                    EntityKind::Configuration,
+                    format!("node.runtime of node {node_id}"),
+                )
+            })?;
     parse_node_runtime(stored)
 }
 

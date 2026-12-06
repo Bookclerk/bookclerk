@@ -37,7 +37,12 @@ use crate::error::{LibraryError, Result};
 use crate::store::LibraryStore;
 
 /// How often a daemon heartbeats.
-pub const NODE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
+///
+/// Thirty seconds, so a node is seen as gone 90 s
+/// ([`NODE_LIVE_INTERVALS`] intervals) after its last beat. Each beat is a
+/// handful of database requests on every node, so the interval is a large
+/// share of what an idle install asks of its database.
+pub const NODE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 
 /// A node whose last heartbeat is older than this many intervals is not live.
 pub const NODE_LIVE_INTERVALS: i64 = 3;
@@ -415,7 +420,7 @@ pub async fn record_node_heartbeat(
     let now = Utc::now();
     let now_ms = now.timestamp_millis();
     let interval_ms = i64::try_from(heartbeat.interval.as_millis()).unwrap_or(i64::MAX);
-    let runtime = match super::load_node_runtime(store, node_id).await {
+    let runtime = match super::load_node_runtime_cached(store, node_id).await {
         Ok(document) => document.body,
         Err(LibraryError::NotFound(_)) => super::NodeRuntimeSettingsV1::new(),
         Err(err) => return Err(err),
