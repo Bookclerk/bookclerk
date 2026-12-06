@@ -131,6 +131,8 @@ export class SamplePlayer {
    * playback runs out, not while the listener still hears it.
    */
   private failedWhilePlaying = false;
+  /** True while the playing element waits for more audio to arrive. */
+  private starved = false;
   /**
    * True while the listener wants the sample playing: set by play and
    * resume, cleared by pause. A fallback loaded after a pause stays paused.
@@ -211,6 +213,7 @@ export class SamplePlayer {
     const audio = this.element();
     this.current = sample;
     this.failedWhilePlaying = false;
+    this.starved = false;
     const play = this.wantPlay;
     this.set({
       status: play ? "loading" : "paused",
@@ -323,6 +326,7 @@ export class SamplePlayer {
   /** The element started playing. */
   private onPlaying(): void {
     if (!this.state.target) return;
+    this.starved = false;
     this.set({ status: "playing", error: null });
   }
 
@@ -350,6 +354,7 @@ export class SamplePlayer {
 
   /** The element ran out of audio: after a failure, the failure is settled now. */
   private onWaiting(): void {
+    this.starved = true;
     if (this.failedWhilePlaying && this.state.target) {
       this.failedWhilePlaying = false;
       void this.settleFailure();
@@ -365,8 +370,9 @@ export class SamplePlayer {
     const target = this.state.target;
     const failed = this.current;
     if (!target || !failed) return;
-    if (this.state.status === "playing") {
+    if (this.state.status === "playing" && !this.starved) {
       // What arrived is still playing; settle the failure when it runs out.
+      // Already out of audio, no further `waiting` comes: settle it now.
       this.failedWhilePlaying = true;
       return;
     }
