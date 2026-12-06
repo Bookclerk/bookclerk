@@ -144,7 +144,7 @@ operator, a household user, or a portal identity) has a **subject key**
    for the person's current seeds (their own, or the household's), and none
    when `discovery.storefront_candidates` is off. A feed wider than one
    cell or statement of the database plugin (the stored feed may reach
-   192 KiB, and D1 statements are much smaller) is stored in
+   512 KiB, and D1 statements are much smaller) is stored in
    `discover_feed_parts` pieces that the feed row names by version.
 
    The fetch reads the library once: the taste and the set of titles the
@@ -214,14 +214,22 @@ operator, a household user, or a portal identity) has a **subject key**
    `GET /api/discover/status` needs only whether a feed exists and when it
    was ranked, so it reads the feed without the join.
 
-   The stored feed carries a format number. A feed in another format, such
-   as the whole cards an older release stored, reads as missing and is
-   ranked again. The ranking job logs the stored feed's size and card count
-   (`stored discover feed`). As a backstop the stored feed is kept under
-   192 KiB in that escaped form: if it is ever larger, long descriptions
-   left on cards are shortened to 300 characters, then each card keeps
-   three reasons and drops `seed_categories`, then every shelf is cut to
-   its best items (down to four), and last the final shelves are dropped.
+   A title on several shelves is stored once: the feed keeps a list of
+   distinct cards, and each shelf names its cards by their place in it
+   (`refs`), so a shelf of 200 titles costs 200 small numbers where its
+   titles repeat other shelves'.
+
+   The stored feed carries a format number (4 since cards are stored once).
+   A feed in another format, such as the whole cards an older release
+   stored, reads as missing and is ranked again. The ranking job logs the
+   stored feed's size and card count (`stored discover feed`). As a
+   backstop the stored feed is kept under 512 KiB in that escaped form: if
+   it is ever larger, every shelf is first cut towards the 20 titles a row
+   shows (a quarter at a time), then each card keeps three reasons and
+   drops `seed_categories`, then long descriptions left on cards are
+   shortened to 300 characters, then every shelf is cut to its best items
+   (down to four), and last the final shelves are dropped. A shelf's
+   `total` follows each cut, so See all never promises titles it lost.
    Writing a
    feed replaces the old row without reading it, so an old feed that is too
    large to read cannot block its replacement.
@@ -274,7 +282,9 @@ operator, a household user, or a portal identity) has a **subject key**
    the library works the heading comes from (`seeds` in the stored feed,
    at most 32 per heading, never sent to the page). On a scoped answer,
    a shelf goes when the library holds every one of those works and the
-   caller's scope hides them all (`drop_hidden_seed_shelves`). A heading
+   caller's scope hides them all (`drop_hidden_seed_shelves`), before
+   the first screens are handed out again across the shelves left, so
+   a dropped shelf claims none of their titles. A heading
    also named by something that is not a library work, such as a listen
    with no work, records none and stays. So does a wish for a book
    nobody holds, which has no row for the scope to judge.
@@ -365,8 +375,26 @@ instance), so a burst of triggers folds into
 the job already waiting.
 
 `GET /api/discover/recommendations` reads the stored feed and returns at once,
-filtering the caller's hidden shelves. Its `state` says what the page is
-seeing:
+filtering the caller's hidden shelves and scope. Each shelf comes back cut to
+its first 20 titles (`ROW_LEN`), with `total` saying how many it holds, so the
+page's rows stay small however deep the stored shelves are.
+`GET /api/discover/shelves/{shelf_id}` is a shelf's **See all** view: the same
+stored feed, filtered the same way, but only that shelf, ordered by `sort`
+(`best`, the stored order; `newest`; `price`, lowest member or list price on
+the card, read as `best` for a patron who may not see prices; `shortest`;
+`longest`) and cut to `offset` (at most 10,000) and `limit` (48 by
+default, at most 96). A malformed id or query (an unknown `sort`, a
+repeated parameter, a non-numeric number) is a 400; the request is read
+by `parse_shelf_page_request`, a fuzzed boundary. Every id the ranking
+makes fits it: a name's slug past 120 bytes is cut and ends with a short
+hash of the name. It answers `next_offset` until the last page, the
+ranking's `computed_at` and a `revision` of the whole shelf's order under
+that sort for that caller, so the page stops adding pages once the order
+changed (a newer ranking, or a catalog refresh that changed a date or
+runtime) and offers to reload the shelf instead; it answers 404
+when the caller's stored feed holds no such shelf (hidden, or replaced by a
+newer ranking). Neither route ranks anything on the request. Its `state`
+says what the page is seeing:
 
 | `state` | Meaning |
 | --- | --- |
@@ -375,7 +403,18 @@ seeing:
 | `preparing` | No feed yet (or the stored one does not decode); shelves are empty and the page shows placeholders. |
 
 When a ranking job stores someone's shelves, the live socket's `discover`
-topic changes and an open Discover page reads its feed again in place.
+topic changes and an open Discover page reads its feed again. Rows already
+on screen are not replaced by that read: the page notes that newer shelves
+are ready and shows them when the viewer presses **Refresh** or reloads.
+Only a page with no shelves yet, or one waiting on the ranking its own
+Refresh queued, takes the new shelves as they land; a read that answers
+ahead of the Refresh read keeps the Refresh's intent. A read that finds
+the feed withheld (`preparing` with no shelves, after the viewer's
+visibility changed) clears the rows and the page reads again until the
+new shelves arrive. A newer ranking with no shelves is still noted as
+ready. Adding or removing a
+wish re-reads the wishlist, not the feed, so the wished card stays in its
+row.
 While the socket is down and the state is `preparing` or `refreshing`, the
 page reads the feed every 4 seconds instead, up to 15 times. A `preparing`
 page then keeps reading every 30 seconds until shelves arrive. With the
@@ -1760,20 +1799,42 @@ dropped when the feed is ranked. Another store's edition of an owned book
 (a different ASIN, ISBN or narrator) therefore never reaches a shelf, such
 as **Because you wishlisted**, while a sequel stays.
 
-Shelves then partition the ranked list so that **every title lands on one
-shelf**. Shelves claim titles in page order: the wishlist first,
-then the series shelves, the person's own wishes, authors, narrators,
-genres, starter genres, similar taste, Chirp deals, then one **Picked for
-you on {Store}** shelf per store for whatever is left, each title under the
+Shelves are then built from the ranked list in page order: the wishlist
+first, then the series shelves, the person's own wishes, similar taste,
+authors, narrators, genres, starter genres, one **Picked for you on
+{Store}** shelf per store, then Chirp deals. Each stored shelf keeps up to
+200 titles (`SHELF_DEPTH`) for See all, and the page shows the first 20 of
+each as a row. The **first six titles of each shelf** (`FIRST_SCREEN`)
+are ones no earlier shelf put in its first six, so the top of the page
+never repeats a title; past that a title may also sit on another shelf. A
+shelf with fewer than six titles no earlier shelf opened with holds only
+those. A shelf needs **eight titles** (`MIN_ROW_ITEMS`) to be stored,
+except the wishlist, finish-series and keep-listening shelves, which need
+one, and the Top picks fallback, stored only when no other shelf is and
+then however short, so a small new library still sees its picks. The store shelves hold every title that is not wished, each under the
 store where it costs the person least (member price on stores they have an
-account with, list price elsewhere, its own store when no price is known on
-the card). A wished title shows on the wishlist shelf alone (every wish
-shows, however many share a series; wishes past the shelf's size are
-claimed too, and shown nowhere). A shelf that is not about series keeps at
-most **two titles of one series**, so a long series cannot crowd the others
-out; the two series shelves and the wishlist instead rotate between series,
-so their first cards show several series rather than one in
-a row.
+account with, list price elsewhere, its own store when no price is known
+on the card). A wished title shows on the wishlist shelf alone (every wish
+shows, however many share a series, up to the shelf's 200; wishes past
+that show on no shelf). A shelf that is not about series
+keeps at most **two titles of one series**, so a long series cannot crowd
+the others out; the two series shelves and the wishlist instead rotate
+between series, so their first cards show several series rather than one
+in a row.
+
+For a patron with a scope, the read drops the cards outside it and then
+hands the first six places of each shelf out again in page order, by the
+same rule, so a scoped page does not repeat titles at the top either.
+
+Headings are kept from one ranking to the next. The ranking reads the
+shelf ids of the feed it replaces: an author, narrator, genre or wish
+whose shelf was shown keeps it while it stays among the first ten
+(`HEADING_POOL`), unless the name that would take its place weighs at
+least 1.25 times as much (`HEADING_MARGIN`). So a small change in taste
+does not swap the rows' headings. A wish can only keep its shelf while
+it is one of the four newest wishes asked of the stores
+(`WISHLIST_SEED_LIMIT`), since only those bring titles for its row. The CLI's `discover recommend` still
+partitions, as before: each title lands on one shelf.
 
 ## Wishlist (no approval flow)
 
@@ -2096,8 +2157,8 @@ still resolve by ASIN (e.g. English *A Game of Thrones* `B002UZZ93G`).
 | Surface | Commands / routes |
 | --- | --- |
 | CLI | `bookclerk discover recommend` (prints shelves), `embed`, `sync-listening`, `wishlist …` |
-| Daemon | `GET /api/discover/recommendations` (stored feed), `GET /api/discover/status`, `POST /api/discover/refresh`, `GET /api/discover/search?q=` (paged multi-store catalog browse + typeahead), `POST /api/discover/taste/radar` (one book on the viewer's taste radar), `GET`/`PATCH /api/discover/taste` and the [My Taste](#my-taste) routes, `POST /api/discover/purchase-hints` (+ `/batch`), `GET`/`POST` `/api/wishlist`, `DELETE /api/wishlist/{uuid}`, `GET /api/request-queue`, `GET`/`PATCH /api/preferences` |
-| GUI | **Discover** — personalized shelves + catalog search (filter rail, sort + direction, language, Hide Virtual Voice); **My taste** (`/taste`) — the viewer's taste and their choices for it; **Wishlist** — personal list with global queue sidebar |
+| Daemon | `GET /api/discover/recommendations` (stored feed, rows of 20), `GET /api/discover/shelves/{shelf_id}` (one shelf's See all page), `GET /api/discover/status`, `POST /api/discover/refresh`, `GET /api/discover/search?q=` (paged multi-store catalog browse + typeahead), `POST /api/discover/taste/radar` (one book on the viewer's taste radar), `GET`/`PATCH /api/discover/taste` and the [My Taste](#my-taste) routes, `POST /api/discover/purchase-hints` (+ `/batch`), `GET`/`POST` `/api/wishlist`, `DELETE /api/wishlist/{uuid}`, `GET /api/request-queue`, `GET`/`PATCH /api/preferences` |
+| GUI | **Discover** — personalized rows with **See all** (`/discover?shelf={id}`) + catalog search (filter rail, sort + direction, language, Hide Virtual Voice); **My taste** (`/taste`) — the viewer's taste and their choices for it; **Wishlist** — personal list with global queue sidebar |
 
 A patron's scope ([ADR](../adr/patron-scopes.md)) filters the feed and
 catalog search on each answer, after the stored feed is read or the

@@ -70,9 +70,11 @@ boundary extends it.
 | `event_read` | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds | `bookclerk-plugin-abi::validate_event_read_request` |
 | `delete_if_match` | The object key and provider identity in a `Destination.deleteIfMatch` RPC request | `bookclerk-plugin-abi::read_delete_if_match` |
 | `storage_reply` | A storage plugin's replies to intent operations: `moveMany`, `deleteMany`, `headMany`, `translateKeys` and `changes` replies, the hinted `list` page and the streamed `put` result, checked against the request that asked for them | `bookclerk-plugin-abi::validate_move_many_page` and siblings |
-| `cloudflare_api` | What the `d1` guest's guided setup reads from the Cloudflare API (the bucket readers are the ones the `r2` guest used before it moved to workerd): the v4 envelope and its errors, account lists, bucket create replies, D1 database lists and create replies, permission group lists and token create replies, and the bucket and database names they send | `bookclerk-storage::cloudflare_api` |
+| `cloudflare_api` | What the `d1` guest's guided setup reads from the Cloudflare API (the bucket readers are the ones the `r2` guest used before it moved to workerd): the v4 envelope and its errors, account lists, bucket create replies, D1 database lists and create replies, permission group lists and token create replies, and the bucket and database names they send, the D1 export replies the guest reads for a backup (state, bookmark, download link), and the live database's jurisdiction it reads to stage a restore beside it | `bookclerk-storage::cloudflare_api` |
+| `d1_export_dump` | The SQL dump of a D1 export, which the `d1` guest loads into a local SQLite file for a consistent backup read | `bookclerk-plugin-database-d1::dump::load_dump` |
 | `socket_request` | A plugin's host-brokered socket request (`Sockets.connect`): its URL (`ws://`, `wss://` or `tls://host:port`), headers, subprotocols or ALPN ids, heartbeat pairs, attachment, trust anchors' DER shape and `tls://` server name, and the `SocketMessage` the host delivers to a socket handler | `bookclerk-plugin-abi::sockets` |
 | `origin_request` | What a relay ingress plugin hands the host: the framed `POST /origin/fetch` body on the isolate bridge, request heads (method, target, headers, client address), response heads, and the public origin `Ingress.start` reports | `bookclerk-plugin-abi::origin` |
+| `sign_in_answer` | The browser sign-in the host serves on the library's own origin: request targets and headers it forwards to a storefront, and the storefront's answer and the URLs it sends the browser to | `bookclerk-plugin-abi::sign_in` |
 | `socket_broker` | What the socket broker does with a remote WebSocket server's frames and closes and a plugin's socket requests: heartbeat answers, deliveries, attachments, the per-instance limit and close reporting | `bookclerk-workerd::socket_table` |
 | `socket_route` | A workerd plugin's `env.SOCKETS` calls on the granted reverse channel: the `POST /sockets/<op>` JSON body for `connect`, `send`, `close`, `attachment` and `list` | `bookclerk-workerd::granted_sockets` |
 | `webhook_route` | A workerd plugin's `env.WEBHOOKS` calls on the granted reverse channel: the `POST /webhooks/<op>` JSON body for `url`, `pull` and `ack` | `bookclerk-workerd::granted_webhooks` |
@@ -128,6 +130,7 @@ boundary extends it.
 | `account_mail_request` | Account mail's notifier, the body of `PUT /api/notifications/account-mail`, and the token of a verification link, the body of `POST /api/auth/verify-email` | `bookclerk-library::notifications::parse_account_mail_settings`, `parse_verify_email_request` (the routes read the same request types with the JSON extractor) |
 | `password_reset_request` | Self-service password reset and recovery: the address from `POST /api/auth/password-reset`, a link's token from `/check` and `/passkey`, the finish body from `/finish`, the recovery body from `/recovery`, a cancel link's token from `POST /api/auth/recovery/cancel`, and the Owner's waits from `PUT /api/auth/recovery-policy` | `bookclerk-library::notifications::parse_password_reset_ask`, `parse_password_reset_link`, `parse_password_reset_finish`, `parse_password_reset_recovery`, `parse_recovery_cancel`, `parse_recovery_policy` (the routes read the same request types with the JSON extractor) |
 | `pace_request` | A person's pace for one of their store accounts, the body of `POST /api/portal/sources/{source}/connections/{account_id}/pace` | `bookclerk-library::pacing::parse_pace_request` |
+| `shelf_request` | What a patron sends a Discover shelf's See all route: the shelf id path part and the `offset`, `limit` and `sort` query parameters of `GET /api/discover/shelves/{shelf_id}` | `bookclerk-discover::parse_shelf_page_request` |
 | `title_meta_fill` | A signed-in user's title-meta query (the body of `POST /api/discover/title-meta`, each entry of its batch route, and the body of `POST /api/discover/title-sample`) and the storefront catalog-detail lookups its store editions and ISBN plan | `bookclerk-discover::check_title_meta_query`, `plan_title_meta_fill` |
 | `window_policy` | Requests a page sends on the desktop window's custom scheme, which reach the router with the window's own credential (the operator token or its patron's session cookies) unless refused, the URLs the window is asked to open, and which pages may start the window's live updates | `bookclerk-window-policy` |
 
@@ -698,12 +701,14 @@ only that. The others check:
   exactly as the raw message carries it, so a probed write never reads as
   atomic. The shared oracle is `fuzz/oracles/storage_reply.rs`,
   replayed from `bookclerk-plugin-abi`.
-- **`cloudflare_api`**: byte 0 modulo 10 picks the reader: the bare
+- **`cloudflare_api`**: byte 0 modulo 12 picks the reader: the bare
   envelope (0), an account list (1), a bucket create reply (2), a
   permission group list searched for the bucket item group (3), a token
   create reply (4), a bucket name (5), a D1 database list searched for
-  `books` (6), a D1 create reply (7), a D1 database name (8) or a
-  permission group list searched for the D1 write group (9). Reading never panics and answers
+  `books` (6), a D1 create reply (7), a D1 database name (8), a
+  permission group list searched for the D1 write group (9), a D1
+  export reply (10) or a D1 database info reply read for its
+  jurisdiction (11). Reading never panics and answers
   the same twice; a reply over 1 MiB is refused as too large. A refusal
   keeps at most 4 errors, each message within 160 characters without
   control characters, and only for a reply whose `success` is not `true`.
@@ -715,8 +720,23 @@ only that. The others check:
   code 10004. A D1 database id is the reply's own UUID, lowercased, and a
   list search yields the first entry named exactly `books`. A bucket name
   or a D1 database name passes exactly when the oracle's own reading of
-  the naming rules accepts it. The shared oracle is
-  `fuzz/oracles/cloudflare_api.rs`, replayed from `bookclerk-storage`.
+  the naming rules accepts it. A D1 export reply yields the state its own
+  `status` names: a complete export's link is the reply's own
+  `result.signed_url`, an `https` link on a plain lowercase host under
+  `.r2.cloudflarestorage.com` with no user info or port; an active
+  export's bookmark is the reply's own `at_bookmark`; a failure's message
+  is short and single-line. A D1 jurisdiction is the reply's own
+  `result.jurisdiction`, 1 to 16 lowercase ASCII letters, and none
+  exactly when that field is missing, `null` or empty. The shared oracle
+  is `fuzz/oracles/cloudflare_api.rs`, replayed from `bookclerk-storage`.
+- **`d1_export_dump`**: the input is a D1 export script, loaded into an
+  empty in-memory SQLite database by the `d1` guest's loader. Loading
+  never panics, and a refusal names the refused action. Whatever the
+  verdict, the database holds only tables and indexes in `main`: no
+  trigger, view, virtual table, `_cf_` table, `temp` object or attached
+  database. Loading the same script again gives the same verdict and
+  schema. The shared oracle is `fuzz/oracles/d1_export_dump.rs`, replayed
+  from `bookclerk-plugin-database-d1`.
 - **`provision_reply`**: byte 0 bit 0 picks the form (clear: a Cap'n
   Proto `ProvisionReply`; set: NUL-separated settings JSON, credential
   pairs up to `--`, then summary lines) and bit 1 whether the run had a
@@ -764,6 +784,23 @@ only that. The others check:
   `-accept`). A refusal is accepted exactly when its status is 200 to 599,
   its headers pass the response rules and its body is at most 64 KiB. The
   shared oracle is `fuzz/oracles/origin_request.rs`, replayed from
+  `bookclerk-plugin-abi`.
+- **`sign_in_answer`**: byte 0 modulo 4 picks a browser request target
+  (0), a URL the storefront sends the browser to (1), the storefront's
+  `SignInResponse` as JSON (2) or browser header lines (3), all against a
+  fixed sign-in path. A target is accepted exactly when an independent
+  restatement holds (the path, then nothing, `/` or `?`; no `.`, `..`,
+  `%` or backslash before the query; at most 8 KiB), and a WHATWG URL
+  parser (the `url` crate) resolves every accepted target against the
+  library's origin to the sign-in path or below it. A URL is accepted
+  exactly when it is such a target or a restated `https://` URL, and every
+  accepted absolute URL the `url` crate parses is `https` with no user
+  name or password. A response is accepted exactly when the restated
+  status, size, count and syntax rules hold, and keeps its status, body
+  and exactly its `content-type` and `location` fields. Forwarded request
+  headers are an in-order subset of the browser's within the caps, and
+  never a credential, the authority, forwarding or connection field. The
+  shared oracle is `fuzz/oracles/sign_in_answer.rs`, replayed from
   `bookclerk-plugin-abi`.
 - **`socket_broker`**: the input is a script of operations on the broker's
   socket table (connect requests, handshake outcomes, frames and closes
@@ -863,7 +900,7 @@ only that. The others check:
   `scan.pass_end` that passes its validator names an account and carries
   at most 500 product ids, each non-blank, at most 512 bytes and free of
   control characters, or a sync token of at most 4096 bytes with no
-  control characters. A file of an `upload.grant` or `catalog.upload`
+  control characters. A file of a `catalog.upload`
   that passes its validator states a probe only with a bitrate of at most
   20,000 kbps and a plain store id. A file of a `catalog.sync` title that
   passes its validator carries a content version of at most 128 bytes with
@@ -1213,6 +1250,15 @@ only that. The others check:
   (else an empty token), and any other event's name is at most 64 bytes.
   The shared oracle is `fuzz/oracles/player_socket.rs`, replayed from
   `bookclerk-player-api`.
+- **`shelf_request`**: an input is the shelf id, a zero byte, then the
+  raw query string. The oracle splits and percent-decodes the query
+  itself. A request is accepted exactly when the id is 1 to 200 bytes of
+  ASCII lowercase letters, digits, `:`, `_` or `-`, no parameter of
+  `offset`, `limit` and `sort` is given twice, `offset` and `limit` are 1
+  to 6 ASCII digits, `offset` is at most 10,000 and `sort` is one of the
+  five orders; `limit` is cut to 1 to 96. A refusal names the first rule
+  broken. The shared oracle is `fuzz/oracles/shelf_request.rs`, replayed
+  from `bookclerk-discover`.
 - **`taste_request`**: the first byte picks a radar body, an axis body, a
   taste settings body, an axis id or a work id. The oracle reads a body
   key by key as untyped JSON values. A radar body is accepted exactly
@@ -2224,8 +2270,8 @@ fuzzing in `npm test`.
 
 `tools/demo/test/inputs.fuzz.test.ts` replays the corpora under
 `tools/demo/corpus/` and runs seeded mutation fuzzing in `npm test`. The
-inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts` and
-`src/live.ts`.
+inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts`,
+`src/sign-in-pages.ts` and `src/live.ts`.
 
 - **Route check** (`classify`) decides whether a visitor's request may
   reach their container. Corpus `route/`. Oracle: a forwarded path decodes
@@ -2235,6 +2281,14 @@ inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts` and
   `cookie/`. Oracle: the session cookie is found exactly when a separate
   walk finds a well-formed `__Host-demo`, and no `__Host-` or `__Secure-`
   cookie is forwarded.
+- **Sign-in page routing** (`signInPageToken`, `routedSession`). A store's
+  sign-in page sends its requests without the demo's cookies, so its path's
+  token picks the session. Corpus `sign_in_path/`. Oracle: the token is
+  exactly a separate walk's 32-lowercase-hex first segment after the
+  mount, and over random request sequences (paths, cookies, times) a
+  request without a cookie reaches only the session whose cookie request
+  first opened that token's page, and only for six minutes; the store
+  holds token hashes, never tokens.
 - **Container `Set-Cookie` lines** (`rewriteSetCookie`,
   `portalSessionFrom`). Corpus `set_cookie/`. Oracle: a rewritten
   `Set-Cookie` keeps its name, has no `Domain`, ends in exactly one

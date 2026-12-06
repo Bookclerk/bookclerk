@@ -59,7 +59,6 @@ mod activation;
 mod ai_binding;
 mod authority;
 mod bundled_platform;
-mod callback_proxy;
 mod consent;
 mod crates_io;
 mod deployment;
@@ -126,7 +125,6 @@ pub use bookclerk_plugin_manifest::{
 };
 pub use bookclerk_plugin_sdk::{JobCheckpoint, JobInvocationLease, JobOutcome};
 pub use bundled_platform::install_bundled_platform_plugins;
-pub use callback_proxy::CallbackProxy;
 pub use consent::{
     active_processes_for, ai_task_grant, canonical_event_filter, consent_request,
     consent_request_alias, consent_summary, consumers_cover, cores_to_percent, cron_grant,
@@ -177,12 +175,13 @@ pub use event_publisher::{
     OutboxEventPublisher,
 };
 pub use host::{
-    backup_adapter_id, database_connect_bindings, export_registered_plugin_units,
-    load_external_database, migrate_database_plugin, migrate_library_schema, open_library_store,
-    open_library_store_for_plugin, restore_plugin_backup_units, storage_role, DatabaseRegistry,
-    DeployedDestination, DeployedIntake, DestinationRegistry, DestinationSession,
-    DestinationSettings, ExternalDatabase, ExternalIntegration, ExternalSource, HandedPass,
-    HandedScan, MigrationPreviewError, RefreshedCredentialSink, StorageRole,
+    backup_adapter_id, capture_live_binding_units, database_connect_bindings,
+    export_registered_plugin_units, load_external_database, migrate_database_plugin,
+    migrate_library_schema, open_library_store, open_library_store_for_plugin,
+    restore_plugin_backup_units, storage_role, DatabaseRegistry, DeployedDestination,
+    DeployedIntake, DestinationRegistry, DestinationSession, DestinationSettings, ExternalDatabase,
+    ExternalIntegration, ExternalSource, HandedPass, HandedScan, LiveBindingUnits,
+    MigrationPreviewError, RefreshedCredentialSink, StorageRole,
 };
 pub use host_control_plane::{
     allow_credential_login, enroll_node, open_host_control_plane,

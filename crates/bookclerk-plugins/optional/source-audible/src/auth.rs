@@ -1,9 +1,7 @@
 //! OAuth helpers for the guest login flow via audible-rs (LoginServer).
 
-use std::net::SocketAddr;
-
 use audible_rs::auth::device::DeviceKind;
-use audible_rs::auth::login::{LoginDefaults, LoginServer};
+use audible_rs::auth::login::LoginDefaults;
 use audible_rs::auth::Authenticator;
 
 use crate::error::{AudibleError, Result};
@@ -34,21 +32,6 @@ pub(crate) fn login_defaults(marketplace: &str) -> LoginDefaults {
         default_marketplaces: None,
         plain: true,
     }
-}
-
-/// Browser URL + bound addr for a live [`LoginServer`].
-pub(crate) fn login_server_url(server: &LoginServer, bind: SocketAddr) -> (String, SocketAddr) {
-    let port = server.local_port();
-    let path = server.landing_path();
-    let ip = bind.ip();
-    let host = if ip.is_unspecified() {
-        "127.0.0.1".to_string()
-    } else {
-        ip.to_string()
-    };
-    let url = format!("http://{host}:{port}{path}");
-    let addr = SocketAddr::new(ip, port);
-    (url, addr)
 }
 
 /// Session metadata (account id, marketplace, label) from a completed login.

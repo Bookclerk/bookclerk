@@ -127,6 +127,13 @@ alike, tells browsers that it belongs to Bookclerk alone:
 - No site can frame it (`X-Frame-Options: DENY`), and browsers keep to the
   declared content type (`X-Content-Type-Options: nosniff`).
 
+A store's browser sign-in pages, under `/api/portal/sign-in/`, are the one
+exception to the embedder policy: they load the store's own scripts and
+images, so they go without `Cross-Origin-Embedder-Policy`. They run in a
+sandbox with an opaque origin instead, so they can't reach your library's
+cookies, storage or API. They are never cached, and logs name them as
+`/api/portal/sign-in/{token}` without the token.
+
 These headers bind browsers only. The CLI, other hosts of your library and
 integrations that call the API from their own servers are unaffected.
 

@@ -86,7 +86,8 @@ of strings, checked against the notifier's declared address fields and
 then by the notifier itself, which may normalise it. The notifier must be
 running to check it (`409` otherwise). The stored address is at most
 1 KiB of JSON, and no more than the library database's cell limit, or it
-is refused with `400`.
+is refused with `400`. Two requests racing for a patron's last free slot
+cannot both take it, on any database.
 
 For each patron type, a patron's notifications go to:
 
@@ -101,7 +102,11 @@ nothing outside the inbox, even with `enabled: true`.
 `DELETE /api/me/notifications/choices/{type}` returns to the default. A
 patron reads their settings with `GET /api/me/notifications`, and their
 inbox with `GET /api/me/notifications/inbox`; `POST
-/api/me/notifications/inbox/read` marks entries read.
+/api/me/notifications/inbox/read` marks entries read. The inbox page's
+unread total is read together with the page, so the two always agree.
+Routing reads a patron's choice together with their addresses, so a
+choice changed while a notification is routed applies whole, old or
+new.
 
 ## The bell, browser and desktop notifications
 
@@ -456,7 +461,8 @@ The web API (no sign-in needed; the link is the proof):
   that runs only elsewhere, or is deployed but not running, waits in the
   queue for up to an hour; then the job is cancelled and the delivery
   fails, counting toward a pause (or is dropped, if its destination was
-  paused meanwhile). A send that waits that long only because other work
+  paused meanwhile). The delivery log names the reason: the notifier ran
+  on no node that holds the library database. A send that waits that long only because other work
   is ahead of it, while its notifier is running, is left in the queue and
   counts nothing.
 - A notifier that does not answer within 30 seconds is retried like one
@@ -477,7 +483,13 @@ The web API (no sign-in needed; the link is the proof):
   cancelled, and one the host itself cannot render into a sendable
   message; neither counts toward a pause.
 - A sweep every minute schedules any delivery left without a job, for
-  example when the job queue was full.
+  example when the job queue was full. Each delivery gets one send job:
+  once that job is cancelled or ends, the sweep never replaces it, even
+  when a cancel lands while the sweep is scheduling it.
+- A delivery is written only while its destination still exists and is
+  not paused. A patron who removes or pauses an address while a
+  notification is being routed loses that one delivery, not the inbox
+  entry or the other deliveries.
 
 `GET /api/notifications/deliveries` pages the delivery log, newest first,
 optionally for one destination.
@@ -490,6 +502,9 @@ optionally for one destination.
 - A type has at most 32 routes, offers or chosen destinations.
 - A raised notification's plain-text body is its fields, one `name: value`
   line each, cut with `…` at 16 KiB; the fields themselves are kept whole.
+  A notification whose title, body or fields would not fit the library
+  database's cell limit is refused with that limit instead of being
+  stored, so the inbox and the delivery log always read back.
 - Notifications, their delivery log and inbox rows are deleted after 30
   days by the record retention pass (see
   [Jobs and scheduling](../internals/jobs.md)). So are records of sent

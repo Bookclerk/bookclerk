@@ -461,6 +461,8 @@ dependencies = [
  "directories",
  "getrandom 0.4.3",
  "log",
+ "opentelemetry",
+ "opentelemetry_sdk",
  "oslog",
  "regex",
  "serde",
@@ -470,6 +472,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-log",
+ "tracing-opentelemetry",
  "tracing-subscriber",
  "utoipa",
  "windows-sys 0.61.2",
@@ -546,6 +549,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "url",
  "utoipa",
  "uuid",
 ]
@@ -588,6 +592,7 @@ dependencies = [
  "bookclerk-player-api",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-catalog",
+ "bookclerk-plugin-database-d1",
  "bookclerk-plugin-database-sqlite",
  "bookclerk-plugin-manifest",
  "bookclerk-plugin-sdk",
@@ -675,6 +680,7 @@ dependencies = [
  "bookclerk-naming",
  "bookclerk-node-proto",
  "bookclerk-plugin-abi",
+ "bookclerk-plugin-manifest",
  "bookclerk-resolve",
  "bookclerk-sandbox",
  "bookclerk-storefront",
@@ -832,6 +838,30 @@ dependencies = [
  "walkdir",
  "windows-sys 0.61.2",
  "zip",
+]
+
+[[package]]
+name = "bookclerk-plugin-database-d1"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "bookclerk-db-exec",
+ "bookclerk-db-guest",
+ "bookclerk-plugin-abi",
+ "bookclerk-plugin-database-sqlite",
+ "bookclerk-plugin-sdk",
+ "bookclerk-storage",
+ "chrono",
+ "hex",
+ "rusqlite",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -3094,6 +3124,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
+name = "opentelemetry"
+version = "0.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c1f1a6ac9c875a4941e4c7c085b61e8f4daa326de03b4701768c3491a6ad9ee"
+dependencies = [
+ "futures-core",
+ "futures-sink",
+ "js-sys",
+ "pin-project-lite",
+ "thiserror",
+]
+
+[[package]]
+name = "opentelemetry_sdk"
+version = "0.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "372a912db2974d1990207006fd0e3aa0ef3fd4ad3be43c65cfaadf2206866061"
+dependencies = [
+ "futures-channel",
+ "futures-executor",
+ "futures-util",
+ "opentelemetry",
+ "percent-encoding",
+ "portable-atomic",
+ "rand 0.9.5",
+ "thiserror",
+]
+
+[[package]]
 name = "option-ext"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3286,6 +3345,12 @@ dependencies = [
  "cpufeatures 0.3.0",
  "universal-hash",
 ]
+
+[[package]]
+name = "portable-atomic"
+version = "1.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
 
 [[package]]
 name = "potential_utf"
@@ -5088,6 +5153,20 @@ dependencies = [
  "log",
  "once_cell",
  "tracing-core",
+]
+
+[[package]]
+name = "tracing-opentelemetry"
+version = "0.34.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a904802a1b902f43638b677ff2a650847e3b4404101b6c586d648e8c1e3e8fe"
+dependencies = [
+ "js-sys",
+ "opentelemetry",
+ "tracing",
+ "tracing-core",
+ "tracing-subscriber",
+ "web-time",
 ]
 
 [[package]]

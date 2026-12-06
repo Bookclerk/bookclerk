@@ -265,6 +265,13 @@ interactive transaction fails Clippy; the native-connection tools (backend
 migration, backup restore) and the in-process fallbacks a store without an
 atomic backend takes carry a narrow allow with the reason beside it.
 
+A store with no database plugin (a local tool, or a test outside the kit)
+runs named atomic operations on its own SQLite connection. It holds each
+plan to the shipped SQLite adapter's advertisement, request limits and
+result budgets alike: a reply over `maxAtomicResultBytes`, `maxResultBytes`,
+`maxResultRows` or `maxCellBytes` rolls back with the same typed
+`limit_exceeded` the adapter would answer.
+
 The backend copier below runs only against isolated test databases. A
 live library is moved with the offline backup and restore in
 [Switch backends](../server/database.md#switch-backends); the migrate

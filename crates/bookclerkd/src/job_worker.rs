@@ -21,7 +21,7 @@ use crate::job_handler::{InProcessJobTransport, JobCommand, JobExecCtx, JobTrans
 use crate::jobs::{note_job_failure, JobFailedForGood, JOB_SUSPENDED_DETAIL_PREFIX};
 
 /// How long a worker may hold the [`AppState::job_runtime`] read permit while
-/// replaying a lost `claim_next_job` RPC with the same operation id.
+/// retrying a routed claim whose database call was unavailable.
 const CLAIM_REPLAY_BUDGET: Duration = Duration::from_secs(2);
 /// Delay between bounded claim-replay attempts.
 const CLAIM_REPLAY_DELAY: Duration = Duration::from_millis(200);
@@ -296,7 +296,7 @@ fn spawn_network_worker(state: Arc<AppState>, index: u32) {
                 }
                 Err(err) => {
                     drop(permit);
-                    warn!(error = %err, "claim_next_job failed");
+                    warn!(error = %err, "job claim failed");
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
             }

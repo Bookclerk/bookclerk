@@ -1174,6 +1174,7 @@ name = "bookclerk-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "bookclerk-acquire",
  "bookclerk-config",
  "bookclerk-discover",
@@ -1408,6 +1409,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "utoipa",
  "uuid",
  "wiremock",
@@ -1820,6 +1822,7 @@ dependencies = [
  "bookclerk-db-testkit",
  "bookclerk-library",
  "bookclerk-plugin-abi",
+ "bookclerk-plugin-database-sqlite",
  "bookclerk-plugin-sdk",
  "bookclerk-storage",
  "chrono",
@@ -1828,6 +1831,7 @@ dependencies = [
  "sea-orm",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "url",
@@ -2196,6 +2200,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "url",
  "uuid",
  "windows-sys 0.61.2",
 ]

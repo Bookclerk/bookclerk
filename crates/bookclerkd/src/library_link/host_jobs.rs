@@ -33,15 +33,14 @@
 //!   to this host's own deployed destinations (H-2) when the title is the
 //!   branch owner's ([`bookclerk_node_proto::WorkJob::for_node_owner`]) or
 //!   the link's "Keep copies of other members' books" is on, and streams them to
-//!   the owner (`upload.grant`, one `PUT` per distinct file content, each
-//!   listing its key on every destination, then `commit`), which writes
-//!   them straight to its destinations. A title is uploaded only once every
-//!   one of this host's own destinations has it; a failed copy fails the
-//!   title, and so does any failure of its upload after the copies were
-//!   written (the grant, a file, the commit, or a cancel), which removes
-//!   those copies again. The job completes with its closing upload's commit, never with
-//!   `complete`, and the owner accepts that only once every title of the
-//!   job is acquired. A host may stage; the owner never does.
+//!   the owner as a copy offer (`copy.offer`, one `PUT` per file, then
+//!   `commit`), which the owner takes through its own acquire. A title is
+//!   offered only once every one of this host's own destinations has it; a
+//!   failed copy fails the title, and so does any failure of its offer
+//!   after the copies were written (the offer, a file, the commit, or a
+//!   cancel), which removes those copies again. The job ends with
+//!   `complete`, which the owner accepts only once every title of the job
+//!   is acquired there.
 //!
 //! **Cancellation.** The job's cancel flag (its fence lost, the operator's
 //! cancel, or this host's consent revoked) stops every guest call within
@@ -1940,8 +1939,9 @@ async fn host_scan<G: HostGuests>(
     ))
 }
 
-/// A host acquire: titles from the owner, files streamed back, completed
-/// by the closing upload.
+/// A host acquire: titles from the owner, each offered back as a copy,
+/// then completed with `complete`, which the owner accepts only once every
+/// title is acquired there.
 async fn host_acquire<G: HostGuests>(
     guests: &G,
     host: &Arc<HostJobCtx>,
@@ -1963,15 +1963,11 @@ async fn host_acquire<G: HostGuests>(
     if ctx.is_cancelled() {
         anyhow::bail!("cancelled");
     }
-    let closing = with_retries(|| host.grant_upload("", "", None, Vec::new()))
+    // The owner decides the job's success itself: it completes the job
+    // only once every title of it is acquired there (`titles_remaining`).
+    with_retries(|| host.complete(&detail))
         .await
-        .map_err(|err| owner_error("the closing upload", &err))?;
-    let completed = with_retries(|| host.commit_upload(&closing, Some(&detail)))
-        .await
-        .map_err(|err| owner_error("the closing commit", &err))?;
-    if !completed {
-        anyhow::bail!("the owner did not complete the job with its closing upload");
-    }
+        .map_err(|err| owner_error("the job's completion", &err))?;
     Ok(detail)
 }
 

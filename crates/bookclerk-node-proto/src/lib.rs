@@ -39,12 +39,13 @@
 //! it ended ([`Body::ScanPassEnd`]), so the owner keeps the account's sync
 //! token ([`WorkJob::scan_tokens`] hands it back) and prunes after a
 //! complete full pass. An acquire asks
-//! [`Body::AcquirePlan`] for its titles, then for each title asks
-//! [`Body::UploadGrant`] and streams the files over HTTP at
+//! [`Body::AcquirePlan`] for its titles, then for each title offers its
+//! copy ([`Body::CopyOffer`]) and streams the files over HTTP at
 //! [`UPLOADS_PATH`] with the token sealed in [`Body::UploadGranted`] (a file
 //! larger than [`UPLOAD_PART_BYTES`] as consecutive [`UploadPart`]s); the
-//! owner streams them on to its output destinations without staging them,
-//! and the job completes when the last title's upload commits.
+//! owner keeps them aside and takes them through its own acquire at the
+//! commit. The job ends with [`Body::Complete`], which the owner accepts
+//! only once every title of it is acquired there.
 //!
 //! A branch shares the titles of its own library with the library it
 //! joined ([`Body::CatalogBegin`], [`Body::CatalogSync`],

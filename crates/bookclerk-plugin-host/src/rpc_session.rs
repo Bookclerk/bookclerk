@@ -201,6 +201,13 @@ enum Work {
         /// Typed call; replies through the sender it captured.
         call: ContentSourceCall,
     },
+    /// One typed `storefront` method that runs beside the queue instead of
+    /// in it: a call that waits on others (`loginComplete` waits for the
+    /// browser requests of its sign-in) and would otherwise hold them back.
+    StorefrontDetached {
+        /// Typed call; replies through the sender it captured.
+        call: ContentSourceCall,
+    },
     /// One typed `metadata` method on the opened primary entrypoints.
     Metadata {
         /// Typed call; replies through the sender it captured.
@@ -1483,6 +1490,29 @@ impl PluginSession {
             + 'static,
     {
         self.entrypoint_call(call, |call| Work::Storefront { call })
+            .await
+    }
+
+    /// One typed `storefront` method that does not hold the session's queue
+    /// while it runs.
+    ///
+    /// The session runs its calls one after another. A call that waits for
+    /// other calls of the same plugin to finish, such as `loginComplete`
+    /// waiting for the `loginRequest` calls of a browser sign-in, would
+    /// deadlock there, so this one starts on the vat and the queue moves on.
+    ///
+    /// # Errors
+    ///
+    /// Returns a plugin error when the guest did not export `storefront` or
+    /// the method fails.
+    pub async fn storefront_detached<T, F, Fut>(&self, call: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Box<dyn bookclerk_plugin_sdk::ContentSource>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = std::result::Result<T, bookclerk_plugin_sdk::PluginError>>
+            + 'static,
+    {
+        self.entrypoint_call(call, |call| Work::StorefrontDetached { call })
             .await
     }
 
@@ -4040,6 +4070,29 @@ fn vat_thread(
                             let _ = with_session(&session_cancel, &mut child, &mut guest, open)
                                 .await;
                         }
+                        Work::StorefrontDetached { call } => {
+                            // Open the entrypoint in turn, then let the call
+                            // run on the vat while the queue moves on. A
+                            // sibling exit fails it through the dropped
+                            // connection; a teardown drops it with the vat.
+                            let opened = with_session(
+                                &session_cancel,
+                                &mut child,
+                                &mut guest,
+                                primary_entrypoints(&client, &account_id, &mut primary, None),
+                            )
+                            .await
+                            .and_then(|eps| {
+                                eps.storefront
+                                    .clone()
+                                    .map(|stub| {
+                                        Box::new(stub) as Box<dyn bookclerk_plugin_sdk::ContentSource>
+                                    })
+                                    .ok_or_else(|| missing_entrypoint("storefront"))
+                            })
+                            .map_err(host_err_to_abi);
+                            tokio::task::spawn_local(call(opened));
+                        }
                         Work::Metadata { call } => {
                             let open = run_entrypoint_call(
                                 &client,
@@ -6206,7 +6259,6 @@ mode = "deny"
                 bookclerk_library::JobResourceClass::Network,
                 "worker-progress",
                 60,
-                &uuid::Uuid::new_v4().to_string(),
             )
             .await
             .unwrap()
@@ -6400,7 +6452,6 @@ mode = "deny"
                 bookclerk_library::JobResourceClass::Network,
                 "worker-commit",
                 60,
-                &uuid::Uuid::new_v4().to_string(),
             )
             .await
             .unwrap()
@@ -6449,7 +6500,6 @@ mode = "deny"
                 bookclerk_library::JobResourceClass::Network,
                 "worker-new",
                 60,
-                &uuid::Uuid::new_v4().to_string(),
             )
             .await
             .unwrap()
@@ -6508,7 +6558,6 @@ mode = "deny"
                 bookclerk_library::JobResourceClass::Network,
                 "worker-commit-barrier",
                 60,
-                &uuid::Uuid::new_v4().to_string(),
             )
             .await
             .unwrap()
@@ -6566,7 +6615,6 @@ mode = "deny"
                 bookclerk_library::JobResourceClass::Network,
                 "worker-new-barrier",
                 60,
-                &uuid::Uuid::new_v4().to_string(),
             )
             .await
             .unwrap()

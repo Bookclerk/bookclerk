@@ -2105,15 +2105,12 @@ pub(crate) async fn get_my_inbox(
         .unwrap_or(DEFAULT_PAGE)
         .clamp(1, bookclerk_library::MAX_NOTIFY_PAGE);
     let library = state.library_snapshot().await;
-    let page = library
-        .inbox(user, before.as_ref(), limit)
+    // The unread total comes from the same read as the page's rows.
+    let (page, unread) = library
+        .inbox_page(user, before.as_ref(), limit)
         .await
         .map_err(|err| store_error("get_my_inbox", err))?;
     let rows = page.items;
-    let unread = library
-        .inbox_unread(user)
-        .await
-        .map_err(|err| store_error("get_my_inbox", err))?;
     let next_cursor = page.more.then(|| rows.last()).flatten().map(|last| {
         NotifyCursor {
             created_at: last.notification.created_at.clone(),

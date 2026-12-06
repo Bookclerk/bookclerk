@@ -159,7 +159,7 @@ impl RecordingBackend {
 
     /// Probes the audio file just written at `key` from `path` and stores
     /// the result on its row, with the storefront the copy came from
-    /// ([`LibraryStore::set_edition_file_probe`]).
+    /// ([`LibraryStore::set_written_file_probe`]).
     ///
     /// Only audio is probed (the primary file, parts and chapters). A file
     /// that cannot be probed (a format the tag reader does not know, or no
@@ -207,11 +207,12 @@ impl RecordingBackend {
         let destination = self.destination.as_str();
         match self
             .library
-            .set_edition_file_probe(destination, key, &self.owner, &probe)
+            .set_written_file_probe(destination, key, &self.owner, &self.run.writer, &probe)
             .await
         {
             Ok(true) => {}
-            // Another edition took the key over: nothing to describe.
+            // Another edition or a later write took the key over: nothing
+            // to describe.
             Ok(false) => return Ok(()),
             Err(err) => {
                 tracing::warn!(key, error = %err, "could not store a file's probe result");
@@ -233,6 +234,29 @@ impl RecordingBackend {
         Ok(())
     }
 
+    /// Marks the row of an audio `key` written without a local file to
+    /// probe (a streamed, copied, renamed or in-memory write) complete, with
+    /// no probe, so the background probe walk describes it later. Other
+    /// roles were recorded complete and are left alone.
+    ///
+    /// Best effort: the write itself already happened (a rename's source is
+    /// gone), so failing it would make the caller retry a write that cannot
+    /// be repeated. A row left incomplete is logged; the probe walk skips it
+    /// until the next write of the key completes it.
+    async fn complete_unprobed(&self, key: &str, role: FileRole) {
+        let completed = match role {
+            FileRole::Audio | FileRole::Part | FileRole::Chapter => self.clear_probe(key).await,
+            FileRole::Pdf
+            | FileRole::Cover
+            | FileRole::Sidecar
+            | FileRole::Transcript
+            | FileRole::Epub => Ok(()),
+        };
+        if let Err(err) = completed {
+            tracing::warn!(key, error = %err, "could not mark a written file's record complete");
+        }
+    }
+
     /// Clears the probe on the row of `key` when no probe of the file just
     /// written could be stored, so no probe of the bytes it replaced stands.
     ///
@@ -241,7 +265,12 @@ impl RecordingBackend {
     /// Returns [`StorageError::Other`] when the clear cannot be written.
     async fn clear_probe(&self, key: &str) -> bookclerk_storage::Result<()> {
         self.library
-            .clear_edition_file_probe(self.destination.as_str(), key, &self.owner)
+            .clear_edition_file_probe(
+                self.destination.as_str(),
+                key,
+                &self.owner,
+                &self.run.writer,
+            )
             .await
             .map(|_| ())
             .map_err(|err| {
@@ -325,12 +354,21 @@ impl RecordingBackend {
     /// After a write of `key` failed: releases the record [`Self::record`]
     /// made when it was new, so a later host upload of the same title may
     /// claim the key. A record that was already the edition's stays, since
-    /// its earlier file may still be there. Best effort: a release that
+    /// its earlier file may still be there, and is marked complete again
+    /// with no probe (`role` says whether it is probed). Best effort: a release that
     /// fails is logged, and the write's own error is what the caller sees.
-    async fn release(&self, key: &str, recorded: RecordedFile) {
+    async fn release(&self, key: &str, role: FileRole, recorded: RecordedFile) {
         match recorded {
             RecordedFile::New => {}
-            RecordedFile::TakenOver | RecordedFile::Refused => return,
+            RecordedFile::TakenOver => {
+                // The record stays (the earlier file may still be there), but
+                // it was marked incomplete for this write: complete it again
+                // with no probe so the probe walk describes whatever bytes
+                // the destination kept.
+                self.complete_unprobed(key, role).await;
+                return;
+            }
+            RecordedFile::Refused => return,
         }
         if let Err(err) = self
             .library
@@ -357,7 +395,7 @@ impl RecordingBackend {
     {
         let (role, recorded) = self.record(key).await?;
         if let Err(err) = write.await {
-            self.release(key, recorded).await;
+            self.release(key, role, recorded).await;
             return Err(err);
         }
         Ok(role)
@@ -529,9 +567,11 @@ impl StorageBackend for RecordingBackend {
     }
 
     async fn put(&self, key: &str, data: Bytes, meta: ObjectMeta) -> bookclerk_storage::Result<()> {
-        self.recorded_write(key, self.inner.put(key, data, meta))
-            .await
-            .map(|_| ())
+        let role = self
+            .recorded_write(key, self.inner.put(key, data, meta))
+            .await?;
+        self.complete_unprobed(key, role).await;
+        Ok(())
     }
 
     async fn put_file(
@@ -568,15 +608,15 @@ impl StorageBackend for RecordingBackend {
     }
 
     async fn copy(&self, from: &str, to: &str) -> bookclerk_storage::Result<()> {
-        self.recorded_write(to, self.inner.copy(from, to))
-            .await
-            .map(|_| ())
+        let role = self.recorded_write(to, self.inner.copy(from, to)).await?;
+        self.complete_unprobed(to, role).await;
+        Ok(())
     }
 
     async fn rename(&self, from: &str, to: &str) -> bookclerk_storage::Result<()> {
-        self.recorded_write(to, self.inner.rename(from, to))
-            .await
-            .map(|_| ())
+        let role = self.recorded_write(to, self.inner.rename(from, to)).await?;
+        self.complete_unprobed(to, role).await;
+        Ok(())
     }
 
     async fn delete(&self, key: &str) -> bookclerk_storage::Result<()> {
@@ -610,11 +650,14 @@ impl StorageBackend for RecordingBackend {
         body: Pin<Box<dyn AsyncRead + Send>>,
         meta: ObjectMeta,
     ) -> bookclerk_storage::Result<PutStreamResult> {
-        let (_, recorded) = self.record(key).await?;
+        let (role, recorded) = self.record(key).await?;
         match self.inner.put_stream(key, body, meta).await {
-            Ok(put) => Ok(put),
+            Ok(put) => {
+                self.complete_unprobed(key, role).await;
+                Ok(put)
+            }
             Err(err) => {
-                self.release(key, recorded).await;
+                self.release(key, role, recorded).await;
                 Err(err)
             }
         }

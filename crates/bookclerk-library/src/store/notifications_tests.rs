@@ -1412,3 +1412,103 @@ async fn an_in_app_route_inboxes_active_owners_and_administrators_under_every_pr
         );
     }
 }
+
+/// A delivery's send job is admitted once: after an operator cancels it,
+/// a later enqueue for the same delivery (the sweep's, racing the cancel)
+/// answers the ended job instead of admitting a replacement, and the
+/// delivery is then dropped as ended (#1271).
+#[tokio::test]
+async fn a_cancelled_send_is_not_replaced_by_a_later_enqueue_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let ops = channel(&store, "webhook-1", "Ops").await;
+        store
+            .set_notify_routes(
+                "test",
+                &[Route {
+                    destination_id: ops,
+                    min_severity: NotificationSeverity::Info,
+                }],
+            )
+            .await
+            .unwrap();
+        let routed = store
+            .route_notification(&operational("test", NotificationSeverity::Info), LIMITS)
+            .await
+            .unwrap();
+        let delivery = routed.deliveries[0].clone();
+        let first = store
+            .enqueue_notify_send(&delivery, LIMITS)
+            .await
+            .unwrap()
+            .expect("room in the queue");
+        store.request_job_cancel(&first).await.unwrap();
+        let again = store
+            .enqueue_notify_send(&delivery, LIMITS)
+            .await
+            .unwrap()
+            .expect("an answer");
+        assert_eq!(again, first, "{name}: the ended job, not a new one");
+        assert_eq!(
+            store.drop_orphaned_notify_deliveries().await.unwrap(),
+            1,
+            "{name}"
+        );
+        let work = store.notify_send_work(&delivery.id).await.unwrap().unwrap();
+        assert_eq!(work.state, DeliveryState::Dropped, "{name}");
+    }
+}
+
+/// A notification whose stored text would not read back on this database
+/// is refused with the typed cell limit, and nothing is stored (#1271).
+#[tokio::test]
+async fn a_notification_past_the_cell_limit_is_refused_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let cap = usize::try_from(store.db_capabilities().max_cell_bytes).unwrap();
+        if cap == 0 || cap > 16 * 1024 {
+            continue;
+        }
+        let riley = member(&store, "Riley").await;
+        let mut wide = for_patron("test", riley);
+        wide.text = "x".repeat(cap + 1);
+        let refused = store.route_notification(&wide, LIMITS).await;
+        assert!(
+            matches!(&refused, Err(LibraryError::LimitExceeded(limit)) if limit.limit == "maxCellBytes"),
+            "{name}: {refused:?}"
+        );
+        let (page, unread) = store.inbox_page(riley, None, 10).await.unwrap();
+        assert!(page.items.is_empty(), "{name}");
+        assert_eq!(unread, 0, "{name}");
+    }
+}
+
+/// The inbox page and its unread total agree: the total is read with the
+/// page's rows, and an empty page still answers it.
+#[tokio::test]
+async fn the_inbox_page_carries_its_unread_total_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let riley = member(&store, "Riley").await;
+        for _ in 0..3 {
+            store
+                .route_notification(&for_patron("test", riley), LIMITS)
+                .await
+                .unwrap();
+        }
+        // A page of up to two rows (one under the minimum profile's
+        // row cap), with the total of all three.
+        let (page, unread) = store.inbox_page(riley, None, 2).await.unwrap();
+        assert!((1..=2).contains(&page.items.len()), "{name}");
+        assert!(page.more, "{name}");
+        assert_eq!(unread, 3, "{name}");
+        assert_eq!(unread, store.inbox_unread(riley).await.unwrap(), "{name}");
+        let other = member(&store, "Sam").await;
+        let (empty, none) = store.inbox_page(other, None, 2).await.unwrap();
+        assert!(empty.items.is_empty(), "{name}");
+        assert_eq!(none, 0, "{name}");
+    }
+}

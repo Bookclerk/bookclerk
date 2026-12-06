@@ -638,7 +638,9 @@ export function catalogTitleFromHit(
  * Maps a Discover recommendation into a {@link CatalogTitle}.
  *
  * @param rec - Recommendation row.
- * @param wishlistUuid - Optional wishlist uuid override.
+ * @param wishlistUuid - The viewer's wish for it, when the caller knows: a uuid,
+ *   or `null` for none (which overrides a stale `request_uuid` on the card).
+ *   Left out, the card's own `request_uuid` is used.
  * @returns Unified catalog title.
  */
 export function catalogTitleFromRec(
@@ -679,7 +681,7 @@ export function catalogTitleFromRec(
     published_at: rec.published_at,
     genres: rec.genres,
     language: rec.language,
-    wishlist_uuid: wishlistUuid ?? rec.request_uuid,
+    wishlist_uuid: wishlistUuid === undefined ? rec.request_uuid : wishlistUuid,
     wishers: rec.wishers,
     wish_count: rec.wish_count,
     available_through: rec.available_through,

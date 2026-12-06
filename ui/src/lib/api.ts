@@ -5153,6 +5153,32 @@ export interface DiscoverShelf {
   title: string;
   subtitle: string | null;
   items: Recommendation[];
+  /**
+   * How many titles the shelf holds. A feed row shows only the first of
+   * them; See all pages through the rest.
+   */
+  total?: number;
+}
+
+/** How a See all view orders a shelf's titles. */
+export type ShelfSort = "best" | "newest" | "price" | "shortest" | "longest";
+
+/** One page of a shelf's See all view. */
+export interface DiscoverShelfPage {
+  /** The shelf, with this page's titles in `items`. */
+  shelf: DiscoverShelf;
+  /** The offset of the next page; absent on the last one. */
+  next_offset?: number;
+  /** How current the stored feed the shelf comes from is. */
+  state?: DiscoverFeedState;
+  /** RFC 3339 time that feed was ranked. */
+  computed_at?: string;
+  /**
+   * The shelf's order under this sort for this viewer; pages of different
+   * revisions do not join up (a newer ranking or a catalog refresh
+   * reordered the shelf between them).
+   */
+  revision?: string;
 }
 
 /**
@@ -5437,6 +5463,31 @@ export async function fetchDiscoverFeed(): Promise<DiscoverFeed> {
     { credentials: "include" },
     8_000,
     "Discover feed",
+  );
+  return parseJson(res);
+}
+
+/**
+ * Loads one page of a stored Discover shelf, for its See all view.
+ *
+ * @param shelfId - The shelf's id, as the feed gives it.
+ * @param page - Where the page starts, how many titles it holds and how they are ordered.
+ * @returns The page; a shelf the stored feed no longer holds is a 404 error.
+ */
+export async function fetchDiscoverShelf(
+  shelfId: string,
+  page: { offset: number; limit: number; sort: ShelfSort },
+): Promise<DiscoverShelfPage> {
+  const query = new URLSearchParams({
+    offset: String(page.offset),
+    limit: String(page.limit),
+    sort: page.sort,
+  });
+  const res = await fetchWithTimeout(
+    `/api/discover/shelves/${encodeURIComponent(shelfId)}?${query.toString()}`,
+    { credentials: "include" },
+    8_000,
+    "Discover shelf",
   );
   return parseJson(res);
 }

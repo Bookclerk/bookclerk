@@ -144,6 +144,8 @@ paths = [
     "fuzz/oracles/webhook_message.rs",
     "fuzz/corpus/origin_request/**",
     "fuzz/oracles/origin_request.rs",
+    "fuzz/corpus/sign_in_answer/**",
+    "fuzz/oracles/sign_in_answer.rs",
 ]
 
 # The email notifier's end-to-end test spawns its committed bundle.
@@ -213,11 +215,16 @@ paths = [
 package = "bookclerk-window-policy"
 paths = ["fuzz/corpus/window_policy/**", "fuzz/oracles/window_policy.rs"]
 
-# The title-meta query and fill-plan oracle, shared the same way with the
-# bookclerk-discover replay test.
+# The title-meta query and fill-plan oracle and the See all request oracle,
+# shared the same way with the bookclerk-discover replay test.
 [[test_input]]
 package = "bookclerk-discover"
-paths = ["fuzz/corpus/title_meta_fill/**", "fuzz/oracles/title_meta_fill.rs"]
+paths = [
+  "fuzz/corpus/title_meta_fill/**",
+  "fuzz/oracles/title_meta_fill.rs",
+  "fuzz/corpus/shelf_request/**",
+  "fuzz/oracles/shelf_request.rs",
+]
 
 # The mux peer oracle is shared the same way with the plugin-sdk replay test.
 [[test_input]]
@@ -330,6 +337,15 @@ package = "bookclerk-storage"
 paths = [
     "fuzz/corpus/cloudflare_api/**",
     "fuzz/oracles/cloudflare_api.rs",
+]
+
+[[test_input]]
+package = "bookclerk-plugin-database-d1"
+# The D1 export loader oracle is shared with the replay test through
+# `#[path]`.
+paths = [
+    "fuzz/corpus/d1_export_dump/**",
+    "fuzz/oracles/d1_export_dump.rs",
 ]
 
 [[test_input]]

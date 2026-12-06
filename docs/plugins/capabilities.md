@@ -283,14 +283,16 @@ hard caps are `120000` and `1000`.
   is a follow-up
   (see [#143](https://github.com/Bookclerk/bookclerk/issues/143)).
 
-### OAuth callbacks
+### OAuth sign-in
 
 `bindings.oauth = true` (with outbound network) is how storefronts
-declare an OAuth-style callback need. The **host** owns the
-browser-facing TCP listener and forwards connections over IPC (see
-[Interactive listeners](../internals/guest-jail.md#interactive-listeners-oauth-and-similar)).
-Native guests with `oauth` also receive jail listen rights for that
-tunnel.
+declare that they sign in through the browser. The **host** serves the
+sign-in on the library's own origin and hands each browser request to the
+guest's `loginRequest`; the guest binds no listener (see
+[Browser sign-in](abi.md#browser-sign-in) and
+[how the host contains it](../internals/guest-jail.md#browser-sign-in-oauth-and-similar)).
+A direct native spawn (a diagnostic, never used by hosts) still grants
+`oauth` guests loopback listen rights that nothing uses any more.
 
 ### Pushed sockets
 

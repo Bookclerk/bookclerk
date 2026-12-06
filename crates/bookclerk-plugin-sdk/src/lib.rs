@@ -17,7 +17,7 @@
 //! | Native HTTPS through the socket proxy | feature `http` → `http::Client` |
 //! | Reading a store's HTML pages | [`html::parse_html`] and its selectors |
 //! | Resumable large downloads (store audio, archives) | feature `http` → `download::Download`; decisions in [`resume`] |
-//! | OAuth callback without guest listen | [`callback_tunnel`] |
+//! | Browser sign-in the host serves on the library's origin | `ContentSource::login_request` (see [`protocol::SignInOffer`]) |
 //! | Workerd / Wasm guests | [`workerd`] + npm `@bookclerk/plugin-sdk` |
 //! | ABI DTOs / method names | [`protocol`] (re-exports `bookclerk-plugin-abi`) |
 //! | Database guest session / atomic execution | feature `db` → [`database_adapter`] |
@@ -37,7 +37,6 @@
     clippy::unwrap_used
 )]
 
-pub mod callback_tunnel;
 #[cfg(feature = "db")]
 pub mod database_adapter;
 #[cfg(feature = "db")]
@@ -64,7 +63,6 @@ pub mod workerd;
 
 pub use bookclerk_plugin_abi::genre_labels;
 pub use bookclerk_plugin_abi::{GenreLabel, GenreLabelPiece};
-pub use callback_tunnel::{TunnelGuest, TunnelHost, TunnelStream};
 #[cfg(feature = "db")]
 pub use db::{db_value_from_sea, proxy_rows_from_typed};
 pub use db_binding::{
@@ -96,12 +94,12 @@ pub use protocol::{
     FetchOptions, FetchReader, FetchResume, FetchTitleParams, FetchedFileRole, FetchedStream,
     Identifier, IdentifierScheme, ListDealsParams, ListeningProgress, LoginCompleteParams,
     LoginParams, LoginResult, LoginStartResult, MediaKind, MediaSupport, OfferedAacProfile,
-    OfferedCodec, OutputLocalContextDto, PlainFetch, PortalAuthMode, PurchaseHint,
+    OfferedCodec, OriginHeader, OutputLocalContextDto, PlainFetch, PortalAuthMode, PurchaseHint,
     PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, PurchaseHintsResult, QualityOffer,
     QualityOffersParams, QualityOffersResult, RefreshCredentialsParams, RefreshCredentialsResult,
     RevokeAccountParams, ScanBook, ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams,
-    SeriesEntry, SourceAccount, SourceAccounts, SyncListeningResult, TitleQualityOffer, WorkKind,
-    MAX_RPC_LINE_BYTES, PROTOCOL_NAME,
+    SeriesEntry, SignInOffer, SignInRequest, SignInResponse, SourceAccount, SourceAccounts,
+    SyncListeningResult, TitleQualityOffer, WorkKind, MAX_RPC_LINE_BYTES, PROTOCOL_NAME,
 };
 pub use scan_page::{scan_page, StorePage};
 pub use sockets::{
@@ -111,6 +109,7 @@ pub use sockets::{
 
 pub use bookclerk_plugin_abi::ai;
 pub use bookclerk_plugin_abi::provision;
+pub use bookclerk_plugin_abi::sign_in;
 pub use bookclerk_plugin_abi::{
     byte_source_from_async_read, canonical_execute_request_hash, connect_plugin,
     database_adapter_config_from_bindings, decode_db_value_bytes, decode_execute_request_bytes,

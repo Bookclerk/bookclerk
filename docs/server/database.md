@@ -259,8 +259,10 @@ a local `library.db`. Each HTTP request is its own connection.
 > [!NOTE]
 > Cloudflare Time Travel isn't used. It is a **database-wide restore**,
 > not a per-request rollback: it can't exclude other writers, and a crash
-> before restore leaves partial writes committed. The bundled D1 adapter
-> cannot create or restore Bookclerk [recovery points](backups.md).
+> before restore leaves partial writes committed. Bookclerk
+> [recovery points](backups.md) on D1 use other means instead: a backup
+> reads a D1 export of the database, and a restore stages into a new D1
+> database that the library is then pointed at.
 
 How atomic operations work on D1 is described in
 [Atomic operations](#atomic-operations) below.
@@ -304,9 +306,8 @@ bookclerk config database migrate --from sqlite --to postgres --dry-run
 ```
 
 An offline recovery-point cutover requires `consistentBackupRead` on the
-source and `atomicUnitRestore` on the destination. The bundled SQLite and
-PostgreSQL adapters advertise both capabilities. The bundled D1 adapter
-advertises neither, so keep an existing D1 library on its source.
+source and `atomicUnitRestore` on the destination. The bundled SQLite,
+PostgreSQL and D1 adapters advertise both capabilities.
 
 Proceed only after the source CLI creates and verifies the archive. If
 capture, verification or a later step fails, stop the cutover and keep
@@ -726,7 +727,8 @@ After `openSession` the host calls the typed
 
 - Host schema markers use `schemaMigrations` (required). `timing` isn't
   host policy.
-- D1 reports `maxBinds: 100` and doesn't advertise backup flags.
+- D1 reports `maxBinds: 100` and advertises `consistentBackupRead` and
+  `atomicUnitRestore`.
 - The host rejects plans that exceed `maxStatements`, per-statement
   `maxBinds` or `maxPayloadBytes`, or that have out-of-range selectors.
 - A statement that yields more than `maxResultRows` **fails the plan**.
@@ -875,8 +877,9 @@ objects/ab/cdef…   # SHA-256 of uncompressed canonical JSON
   paging.
 
 **Capture** streams `ORDER BY` pages (`LIMIT`/`OFFSET`) through one
-consistent read view the adapter holds (a SQLite read transaction, or a
-PostgreSQL `REPEATABLE READ READ ONLY` transaction). The host never holds
+consistent read view the adapter holds (a SQLite read transaction, a
+PostgreSQL `REPEATABLE READ READ ONLY` transaction, or a D1 export loaded
+into a local SQLite file). The host never holds
 a transaction open across calls; it holds the view's handle. Row order is the primary key, else a unique key, else
 a full-row sort of declared columns. It is never physical, heap or
 `rowid` order.
@@ -892,17 +895,31 @@ any step discards the staging unit and leaves the live unit as it was.
 | --- | --- | --- |
 | SQLite | A new file in the guest's temporary directory. | SQLite's online backup copies it over `library.db` in one journaled write. |
 | PostgreSQL | A `bookclerk_restore_*` schema in the same database. | One transaction renames the live schema away, renames the staging schema into its place and drops the old one. |
+| D1 | A new D1 database in the live database's jurisdiction. Each batch written to it defers its foreign-key checks, so a row may name a parent a later batch restores; the whole-unit constraint check catches what is left. | The host points the library (`[database.d1].database_id` in `config.toml`) or the binding (its `plugin_databases` row) at the new database. |
 
 > [!NOTE]
 > A PostgreSQL restore needs a role with `CREATE` on the database that
 > owns the live schema. Restore fails before it changes anything when the
 > role lacks either.
 
+> [!NOTE]
+> A D1 library restore leaves the previous D1 database in place and says
+> which one it was. Delete it in the Cloudflare dashboard once you no
+> longer need it. For a plugin binding, the host tries to delete the
+> previous D1 database once the registry names the restored one, but only
+> when this install's registry named it before the restore: a database
+> named by the backup or by default may belong to another install on the
+> same account, so it is kept. A kept or undeletable database stays in
+> place, and the host logs a warning that names it.
+
+Only D1 restores into a new unit that the host repoints. A third-party
+adapter whose staging unit is a new unit is refused before the restore
+writes anything, because its opens cannot name the new unit.
+
 A recovery point captured through one supported SQL adapter restores
 through another compatible adapter. Native snapshots, PITR, Time Travel
-and D1 export don't define the portable format. First-party D1 does
-**not** advertise `consistentBackupRead` or `atomicUnitRestore` yet: its
-read view (a D1 export) and staging database are still to come (see the
+and D1 export don't define the portable format; D1's export is only how
+its adapter takes a consistent read (see the
 [SQL database contract ADR](../adr/sql-database-contract.md#backup-and-restore-through-unit-handles)).
 
 ### Inside a plugin database
@@ -1090,6 +1107,14 @@ library holds as works, expressions and editions:
   imports from a library it joined). An acquire records each key just
   before writing it, and when the write fails it removes a record it
   had just made, so a later upload of the same title may claim the key.
+  An audio key recorded that way, by an acquire or a library upload, has
+  `write_complete` 0 until the write that recorded it probes the bytes it
+  wrote (or clears the probe when it cannot, or wrote them by stream or
+  copy with no local file to probe). Only that write, named by the row's
+  `writer`, can complete it, so an earlier write of the same key never
+  completes a later one's row. The `file_probe` walk reads and writes only
+  rows with `write_complete` 1, so it never stores a probe of bytes a
+  write is replacing.
 - `edition_copies`: each edition's copy on each destination: `stored`
   with the edition's primary audio key there, `pending` with the last
   error and when the next background attempt is due, `failed` after 8

@@ -36,7 +36,8 @@ use bookclerk_source::abi::{
 use bookclerk_source::{
     CatalogHit, CatalogSearchOpts, ContentSource, ExpandSeed, FetchOptions, LoginOptions,
     OAuthProgress, PortalAuthMode, PriceLookup, PricedAnswer, PurchaseHintOpts, ScanOptions,
-    ScanSummary, SourceAccount, SourceBrand, SourceFetch, SourcePurchaseHint,
+    ScanSummary, SignInHttpRequest, SignInHttpResponse, SourceAccount, SourceBrand, SourceFetch,
+    SourcePurchaseHint,
 };
 use serde_json::Value;
 
@@ -46,7 +47,7 @@ use crate::discover::DiscoveredPlugin;
 use crate::jail::plugin_data_dir;
 use crate::protocol::{
     CatalogDetailParams, FetchTitleParams, ListDealsParams, LoginCompleteParams, LoginParams,
-    LoginResult, RevokeAccountParams, ScanParams, SearchCatalogParams,
+    LoginResult, OriginHeader, RevokeAccountParams, ScanParams, SearchCatalogParams, SignInRequest,
 };
 use crate::rpc_session::{PluginSession, SessionServices, HOST_SHARED_ACCOUNT};
 use crate::CredentialSharing;
@@ -1011,7 +1012,9 @@ impl ExternalSource {
         seal_login_result(scope, self.id(), result).await
     }
 
-    /// Host-owned OAuth callback proxy plus `loginStart`/`loginComplete` RPCs.
+    /// Browser sign-in through `loginStart` / `loginComplete`, served on
+    /// the library's origin under `opts.sign_in`: the caller forwards each
+    /// request under that path to [`ContentSource::sign_in_request`].
     async fn oauth_login(
         &self,
         scope: &SourceScope,
@@ -1019,43 +1022,40 @@ impl ExternalSource {
         on_progress: &(dyn Fn(OAuthProgress) + Send + Sync),
     ) -> bookclerk_source::Result<SourceAccount> {
         self.session.require_binding("oauth")?;
-        // Host owns the browser TCP listener and forwards bytes to the guest
-        // over IPC — required under Windows AppContainer loopback isolation.
-        let ipc_root = self
-            .session
-            .guest_ipc_dir()
-            .unwrap_or_else(|| self.session.scratch_dir());
-        let proxy = crate::callback_proxy::CallbackProxy::start(
-            opts.callback_bind.as_deref(),
-            ipc_root,
-            self.session.package_sid(),
-        )
-        .await
-        .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))?;
-
-        let mut params: LoginParams =
+        let route = opts.sign_in.clone().ok_or_else(|| {
+            bookclerk_source::SourceError::api(
+                "this store signs in through the browser; connect it from Accounts in the web app",
+            )
+        })?;
+        bookclerk_plugin_sdk::sign_in::check_sign_in_path(&route.path)
+            .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))?;
+        let params: LoginParams =
             source_abi::login_params(self.plugin_data_dir.display().to_string(), opts);
-        params.callback_ipc = Some(proxy.ipc_endpoint.clone());
-        params.callback_public_base = Some(proxy.public_base.clone());
-
         let start = self
             .cs_call(move |src| async move { src.login_start(params).await })
             .await?;
+        if !bookclerk_plugin_sdk::sign_in::sign_in_url_ok(&start.url, &route.path) {
+            return Err(bookclerk_source::SourceError::api(format!(
+                "plugin `{}` answered a sign-in URL outside the path the host serves",
+                self.id()
+            )));
+        }
         on_progress(OAuthProgress::LoginUrl {
             url: start.url.clone(),
             qr: None,
+            session_id: Some(start.session_id.clone()),
         });
-        on_progress(OAuthProgress::CallbackListening {
-            addr: proxy.bind_addr().to_string(),
-        });
-        on_progress(OAuthProgress::WaitingForCallback);
         let complete = LoginCompleteParams {
             session_id: start.session_id,
         };
+        // `loginComplete` waits for the browser's requests, which arrive as
+        // `loginRequest` calls on the same session, so it must not hold the
+        // session's queue while it waits.
         let result = self
-            .cs_call(move |src| async move { src.login_complete(complete).await })
-            .await?;
-        drop(proxy);
+            .session
+            .storefront_detached(move |src| async move { src.login_complete(complete).await })
+            .await
+            .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))?;
         let account = seal_login_result(scope, self.id(), result).await?;
         on_progress(OAuthProgress::Completed {
             account_id: account.account_id.clone(),
@@ -1303,6 +1303,42 @@ impl ContentSource for ExternalSource {
             return self.oauth_login(scope, opts, on_progress).await;
         }
         self.password_login(scope, opts).await
+    }
+
+    async fn sign_in_request(
+        &self,
+        session_id: &str,
+        request: SignInHttpRequest,
+    ) -> bookclerk_source::Result<SignInHttpResponse> {
+        if !self.supports_oauth_rpc() {
+            return Err(bookclerk_source::SourceError::api(format!(
+                "source `{}` serves no browser sign-in",
+                self.id()
+            )));
+        }
+        let params = SignInRequest {
+            session_id: session_id.to_string(),
+            method: request.method,
+            target: request.target,
+            headers: request
+                .headers
+                .into_iter()
+                .map(|(name, value)| OriginHeader { name, value })
+                .collect(),
+            body: request.body,
+        };
+        let answer = self
+            .cs_call(move |src| async move { src.login_request(params).await })
+            .await?;
+        Ok(SignInHttpResponse {
+            status: answer.status,
+            headers: answer
+                .headers
+                .into_iter()
+                .map(|header| (header.name, header.value))
+                .collect(),
+            body: answer.body,
+        })
     }
 
     async fn list_accounts(

@@ -20,7 +20,7 @@ library and fetch a title (the shared `ContentSource` interface).
 
 | Id | Sign-in | Audio | Notes |
 | --- | --- | --- | --- |
-| `audible` | Amazon OAuth (QR, callback or external) | Adrm or Widevine, decrypted in the plugin | Built on [audible-rs](https://github.com/mkb79/audible-rs) |
+| `audible` | Amazon OAuth in the browser, served on the library's own address | Adrm or Widevine, decrypted in the plugin | Built on [audible-rs](https://github.com/mkb79/audible-rs) |
 | `libro` | Email and password | DRM-free M4B or ZIP | Password entered in Accounts |
 | `chirp` | Email and password (GraphQL) | Plain MP3 after URL decryption | Password entered in Accounts |
 | `graphicaudio` | Email and password | Plain web, ZIP or device stream | Password entered in Accounts |
@@ -115,6 +115,12 @@ labels, such as `AI_edition_inclusion`.
 ## Audible
 
 Connect Audible from **Accounts**, which signs in with Amazon OAuth.
+Amazon's sign-in opens in a new tab at an address under the library's own
+(`/api/portal/sign-in/...`), so it works however you reach the library: a
+domain name, a local address, a branch, or the hosted demo. It needs no
+extra port and no `public_origin`. Finish within five minutes; after that,
+start again from **Accounts**.
+
 Sign-in always registers the device as Android: Widevine L3 provisioning
 needs an Android registration, so there is no option to register as an
 iPhone. Connect again to refresh the sign-in, or when L3 provisioning

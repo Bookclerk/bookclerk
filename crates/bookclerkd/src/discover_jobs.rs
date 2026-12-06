@@ -913,7 +913,15 @@ async fn warm_feed_covers(
     library: &bookclerk_library::LibraryStore,
     subject: &DiscoverSubject,
 ) {
-    match bookclerk_discover::stored_subject_feed(library, subject, &[]).await {
+    match bookclerk_discover::stored_subject_feed(
+        library,
+        subject,
+        &[],
+        &bookclerk_discover::FeedWindow::Rows(bookclerk_discover::ROW_LEN),
+        None,
+    )
+    .await
+    {
         Ok(Some(stored)) => crate::covers::prefetch(
             state,
             stored
@@ -1126,6 +1134,7 @@ mod tests {
             candidates_fetched_at: used,
             computed_at: Utc::now(),
             scored: None,
+            shelf_order: None,
         }
     }
 
@@ -1769,6 +1778,12 @@ mod tests {
         assert_eq!(status, axum::http::StatusCode::OK, "{feed}");
         assert_eq!(feed["state"], "ready");
         assert!(queued(&library).await.is_empty());
+        // A shelf the stored feed does not hold is not found, and a page
+        // asked with a sort the route does not know is a bad request.
+        let (status, _) = get(&app, "/api/discover/shelves/from_libro?limit=5").await;
+        assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+        let (status, _) = get(&app, "/api/discover/shelves/from_libro?sort=rating").await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
 
         library
             .upsert_account("libro", "reader@example.com", "us", None, true, "libro")

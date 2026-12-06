@@ -283,7 +283,14 @@ artifacts = ["bookclerk"]
 
 [targets.cloudflare_api]
 crate = "bookclerk-storage"
-boundary = "Cloudflare API replies (accounts, D1 database lists and create, permission groups, token create and delete) read by the d1 guest's guided setup"
+boundary = "Cloudflare API replies (accounts, D1 database lists and create, permission groups, token create and delete) read by the d1 guest's guided setup, the D1 export replies it reads for a backup, and the database info reply it reads for a staged restore's jurisdiction"
+input_from = "storage"
+side = "guest"
+artifacts = ["bookclerk"]
+
+[targets.d1_export_dump]
+crate = "bookclerk-plugin-database-d1"
+boundary = "The SQL dump of a D1 export, loaded into a local SQLite file by the d1 guest for a consistent backup read"
 input_from = "storage"
 side = "guest"
 artifacts = ["bookclerk"]
@@ -299,6 +306,13 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-plugin-abi"
 boundary = "What a relay ingress plugin hands the host: the framed POST /origin/fetch body on the isolate bridge, the request head (method, target, headers, client address), response heads, and the public origin Ingress.start reports"
 input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.sign_in_answer]
+crate = "bookclerk-plugin-abi"
+boundary = "The browser sign-in the host serves on the library's own origin: browser request targets and headers it forwards to a storefront guest, and the guest's SignInResponse and the URLs it sends the browser to"
+input_from = "guest; anyone who can reach the library (requests)"
 side = "host"
 artifacts = ["bookclerk"]
 
@@ -592,6 +606,13 @@ artifacts = ["bookclerk"]
 [targets.branch_request]
 crate = "bookclerk-library"
 boundary = "A user's request for a book a branch listed, from POST /api/branch-requests"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.shelf_request]
+crate = "bookclerk-discover"
+boundary = "What a patron sends a Discover shelf's See all route: the shelf id path part and the offset, limit and sort query parameters of GET /api/discover/shelves/{shelf_id}"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]

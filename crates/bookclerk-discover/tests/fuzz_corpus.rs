@@ -1,11 +1,12 @@
-//! Replays the checked-in `title_meta_fill` fuzz corpus in PR CI (no
-//! libFuzzer required) with the fuzz target's oracle: a title-meta query is
-//! served exactly when it has the documented shape, and the storefront
-//! lookups it plans follow the documented order and caps
-//! (`docs/adr/untrusted-input-fuzzing.md`).
+//! Replays the checked-in `title_meta_fill` and `shelf_request` fuzz
+//! corpora in PR CI (no libFuzzer required) with each fuzz target's oracle:
+//! a title-meta query is served exactly when it has the documented shape,
+//! and the storefront lookups it plans follow the documented order and
+//! caps; a See all request is accepted exactly when its shelf id and query
+//! follow the documented rules (`docs/adr/untrusted-input-fuzzing.md`).
 //!
-//! The oracle lives in `fuzz/oracles/title_meta_fill.rs` and is included
-//! here with `#[path]`, so this test and the fuzz target cannot drift apart.
+//! The oracles live in `fuzz/oracles/` and are included here with
+//! `#[path]`, so these tests and the fuzz targets cannot drift apart.
 // Test code: a failed assertion or a missing corpus file is the test failing,
 // not a documented panic path.
 #![allow(clippy::missing_panics_doc)]
@@ -14,6 +15,12 @@ use std::path::{Path, PathBuf};
 
 #[path = "../../../fuzz/oracles/title_meta_fill.rs"]
 mod oracle;
+
+/// The `shelf_request` oracle, shared with the fuzz target: a See all
+/// request is accepted exactly when its shelf id and query follow the
+/// documented rules, and reads to the documented page.
+#[path = "../../../fuzz/oracles/shelf_request.rs"]
+mod shelf_request_oracle;
 
 /// Regular files directly under `fuzz/corpus/<target>/`, canonicalized and
 /// confined to that directory.
@@ -52,4 +59,21 @@ fn fuzz_corpus_title_meta_fill_replays() {
     // The seeds reach both sides.
     assert!(served > 0, "no title_meta_fill seed was served");
     assert!(refused > 0, "every title_meta_fill seed was refused");
+}
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_shelf_request_replays() {
+    let (mut accepted, mut refused) = (0, 0);
+    for path in corpus_files("shelf_request") {
+        if shelf_request_oracle::check(&std::fs::read(&path).expect("read")) {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert!(accepted > 0, "no shelf_request seed was accepted");
+    assert!(refused > 0, "no shelf_request seed was refused");
 }
