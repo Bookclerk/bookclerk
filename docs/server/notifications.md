@@ -116,7 +116,9 @@ notification at that address without signing in. Copies sent to
 channels, account mail (invites, password resets, verification) and
 libraries whose public origin is not set or is not `https` (RFC 8058
 one-click needs HTTPS, so a loopback `http://` origin gets no link) carry
-none. The email notifier puts the
+none. A copy also goes out without a link when the host cannot read the
+library's master key (the link's signing key comes from it); the
+notification is still sent. The email notifier puts the
 link in the `List-Unsubscribe` header, which mail apps show as an
 Unsubscribe button, and in the footer of both parts of the message.
 
