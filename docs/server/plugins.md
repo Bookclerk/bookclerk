@@ -435,8 +435,9 @@ reports:
   are 80% of the CPU and 75% of the memory, so a desktop keeps room for
   its user. Set them with `bookclerk nodes set --cpu-budget/--memory-budget`,
   the nodes API, or **Settings → Nodes**. The node applies a change at its
-  next heartbeat; a change written through another node can take up to a
-  minute. The same document can also hold the node's own image
+  next heartbeat. A change written through another node waits for the
+  node's cached copy of the document (kept up to 60 seconds) to expire,
+  then applies at the following heartbeat. The same document can also hold the node's own image
   cache budget (`--cache-budget`; see
   [Cache retention](integrations.md#cache-retention)).
 - **Reservations**: the sum of the jail ceilings (memory and CPU, after
