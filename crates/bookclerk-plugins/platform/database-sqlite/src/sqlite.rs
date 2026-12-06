@@ -836,8 +836,8 @@ fn open_rollback_connection(path: &Path) -> std::result::Result<Connection, DbEr
 /// One writer connection runs transactions and writes; a small pool of
 /// `query_only` reader connections serves autocommit reads from their own
 /// WAL snapshots, so reads do not queue behind an open write transaction.
-/// A file still in rollback mode is recovered first (see
-/// [`open_rollback_connection`]) and then switched to WAL. Every connection
+/// A file still in rollback mode first has any hot journal rolled back
+/// under EXCLUSIVE locking, then switches to WAL. Every connection
 /// goes through the truncating VFS, so the switch and the final checkpoint
 /// at close never unlink a sidecar the jail cannot delete.
 ///
