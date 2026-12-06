@@ -38,6 +38,7 @@ pub const METHOD_NAMES: &[&str] = &[
     login::NAME,
     login_start::NAME,
     login_complete::NAME,
+    login_request::NAME,
     scan::NAME,
     fetch_title::NAME,
     search_catalog::NAME,
@@ -369,6 +370,15 @@ pub mod login_complete {
     pub const NAME: &str = "loginComplete";
 }
 
+/// Answer one browser request of a sign-in the host serves on the library's
+/// origin.
+///
+/// Params: [`crate::SignInRequest`]. Result: [`crate::SignInResponse`].
+pub mod login_request {
+    /// Wire method name `"loginRequest"`.
+    pub const NAME: &str = "loginRequest";
+}
+
 /// Scan a source storefront library; host upserts returned [`crate::ScanBook`] rows.
 ///
 /// Params: [`crate::ScanParams`]. Result: [`crate::ScanPage`].
@@ -559,6 +569,8 @@ pub mod names {
     pub use super::login::NAME as LOGIN;
     /// Alias of [`super::login_complete::NAME`] (`"loginComplete"`).
     pub use super::login_complete::NAME as LOGIN_COMPLETE;
+    /// Alias of [`super::login_request::NAME`] (`"loginRequest"`).
+    pub use super::login_request::NAME as LOGIN_REQUEST;
     /// Alias of [`super::login_start::NAME`] (`"loginStart"`).
     pub use super::login_start::NAME as LOGIN_START;
     /// Alias of [`super::poll_events::NAME`] (`"pollEvents"`).

@@ -1296,6 +1296,24 @@ export interface ContentSourceRefreshCredentialsResults {
 }
 
 /**
+ * Params envelope of `ContentSource.loginRequest`.
+ *
+ * @internal
+ */
+export interface ContentSourceLoginRequestParams {
+  params: T.SignInRequest;
+}
+
+/**
+ * Results envelope of `ContentSource.loginRequest`.
+ *
+ * @internal
+ */
+export interface ContentSourceLoginRequestResults {
+  result: T.SignInResponseReply;
+}
+
+/**
  * Params envelope of `RemoteLibrary.health`.
  *
  * @internal
@@ -5812,13 +5830,13 @@ export const SourceAccountCodec: StructCodec<T.SourceAccount> = {
 };
 
 /**
- * Wire codec for `LoginParams` (2 data words, 10 pointers).
+ * Wire codec for `LoginParams` (2 data words, 11 pointers).
  *
  * @internal
  */
 export const LoginParamsCodec: StructCodec<T.LoginParams> = {
   dataWords: 2,
-  pointerCount: 10,
+  pointerCount: 11,
   write(s, v, caps) {
     s.setText(0, v.pluginDataDir ?? "");
     s.setText(1, v.marketplace ?? "");
@@ -5852,6 +5870,9 @@ export const LoginParamsCodec: StructCodec<T.LoginParams> = {
     if (v.extra != null) {
       ExtensibleConfigCodec.write(s.initStruct(9, 1, 2), v.extra, caps);
     }
+    if (v.signIn != null) {
+      SignInOfferCodec.write(s.initStruct(10, 0, 2), v.signIn, caps);
+    }
   },
   read(s, caps) {
     const out: T.LoginParams = {
@@ -5861,6 +5882,7 @@ export const LoginParamsCodec: StructCodec<T.LoginParams> = {
       external: s.getBool(1),
       showQr: s.getBool(2),
       extra: ExtensibleConfigCodec.read(s.getStruct(9, 1, 2), caps),
+      signIn: SignInOfferCodec.read(s.getStruct(10, 0, 2), caps),
     };
     const labelValue = s.getText(2);
     if (!(labelValue === "")) {
@@ -5895,6 +5917,133 @@ export const LoginParamsCodec: StructCodec<T.LoginParams> = {
       out.timeoutSecs = timeoutSecsValue;
     }
     return out;
+  },
+};
+
+/**
+ * Wire codec for `SignInOffer` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const SignInOfferCodec: StructCodec<T.SignInOffer> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.path ?? "");
+    if (v.origin !== undefined) {
+      s.setText(1, v.origin ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.SignInOffer = {
+      path: s.getText(0),
+    };
+    const originValue = s.getText(1);
+    if (!(originValue === "")) {
+      out.origin = originValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `SignInRequest` (0 data words, 5 pointers).
+ *
+ * @internal
+ */
+export const SignInRequestCodec: StructCodec<T.SignInRequest> = {
+  dataWords: 0,
+  pointerCount: 5,
+  write(s, v, caps) {
+    s.setText(0, v.sessionId ?? "");
+    s.setText(1, v.method ?? "");
+    s.setText(2, v.target ?? "");
+    {
+      const list = v.headers ?? [];
+      const items = s.initStructList(3, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        OriginHeaderCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    s.setData(4, v.body ?? EMPTY_BYTES);
+  },
+  read(s, caps) {
+    return {
+      sessionId: s.getText(0),
+      method: s.getText(1),
+      target: s.getText(2),
+      headers: s.getStructList(3, 0, 2).map((item) => OriginHeaderCodec.read(item, caps)),
+      body: s.getData(4),
+    };
+  },
+};
+
+/**
+ * Wire codec for `SignInResponse` (1 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const SignInResponseCodec: StructCodec<T.SignInResponse> = {
+  dataWords: 1,
+  pointerCount: 2,
+  write(s, v, caps) {
+    s.setUint16(0, v.status ?? 0);
+    {
+      const list = v.headers ?? [];
+      const items = s.initStructList(0, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        OriginHeaderCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    s.setData(1, v.body ?? EMPTY_BYTES);
+  },
+  read(s, caps) {
+    return {
+      status: s.getUint16(0),
+      headers: s.getStructList(0, 0, 2).map((item) => OriginHeaderCodec.read(item, caps)),
+      body: s.getData(1),
+    };
+  },
+};
+
+/**
+ * Wire codec for `SignInResponseReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const SignInResponseReplyCodec: StructCodec<T.SignInResponseReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          SignInResponseCodec.write(s.initStruct(0, 1, 2), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("SignInResponseReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: SignInResponseCodec.read(s.getStruct(0, 1, 2), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("SignInResponseReply", disc);
+    }
   },
 };
 
@@ -15507,12 +15656,12 @@ export const ContentSourceLoginParamsCodec: StructCodec<ContentSourceLoginParams
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      LoginParamsCodec.write(s.initStruct(0, 2, 10), v.params, caps);
+      LoginParamsCodec.write(s.initStruct(0, 2, 11), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: LoginParamsCodec.read(s.getStruct(0, 2, 10), caps),
+      params: LoginParamsCodec.read(s.getStruct(0, 2, 11), caps),
     };
   },
 };
@@ -15667,12 +15816,12 @@ export const ContentSourceLoginStartParamsCodec: StructCodec<ContentSourceLoginS
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      LoginParamsCodec.write(s.initStruct(0, 2, 10), v.params, caps);
+      LoginParamsCodec.write(s.initStruct(0, 2, 11), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: LoginParamsCodec.read(s.getStruct(0, 2, 10), caps),
+      params: LoginParamsCodec.read(s.getStruct(0, 2, 11), caps),
     };
   },
 };
@@ -16173,6 +16322,46 @@ export const ContentSourceRefreshCredentialsResultsCodec: StructCodec<ContentSou
   read(s, caps) {
     return {
       result: RefreshCredentialsReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.loginRequest` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceLoginRequestParamsCodec: StructCodec<ContentSourceLoginRequestParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      SignInRequestCodec.write(s.initStruct(0, 0, 5), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: SignInRequestCodec.read(s.getStruct(0, 0, 5), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.loginRequest` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceLoginRequestResultsCodec: StructCodec<ContentSourceLoginRequestResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      SignInResponseReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: SignInResponseReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

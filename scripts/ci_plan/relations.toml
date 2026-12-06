@@ -144,6 +144,8 @@ paths = [
     "fuzz/oracles/webhook_message.rs",
     "fuzz/corpus/origin_request/**",
     "fuzz/oracles/origin_request.rs",
+    "fuzz/corpus/sign_in_answer/**",
+    "fuzz/oracles/sign_in_answer.rs",
 ]
 
 # The email notifier's end-to-end test spawns its committed bundle.

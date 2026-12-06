@@ -30,7 +30,10 @@ pub async fn require_csrf_for_cookie_api(
     if !path.starts_with("/api/") {
         return Ok(next.run(req).await);
     }
-    if is_csrf_exempt(path) {
+    // A browser sign-in's pages are admitted by the token in their path and
+    // never act on the library session (the host strips cookies before the
+    // store sees them), so their forms carry no CSRF proof.
+    if is_csrf_exempt(path) || path.starts_with(bookclerk_integrations::SIGN_IN_MOUNT) {
         return Ok(next.run(req).await);
     }
     if req

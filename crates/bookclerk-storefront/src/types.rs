@@ -60,8 +60,9 @@ pub struct LoginOptions {
     pub password: Option<String>,
     /// When true, overwrite an existing credential blob for the same account.
     pub force: bool,
-    /// Optional OAuth callback bind (`host:port`) for portal / reverse-proxy use.
-    pub callback_bind: Option<String>,
+    /// Where the host serves a browser sign-in on the library's own origin;
+    /// `None` when it cannot serve one (the CLI, a password login).
+    pub sign_in: Option<SignInRoute>,
     /// External / paste-redirect OAuth instead of a local callback server.
     pub external: bool,
     /// Pre-supplied OAuth redirect URL (with [`Self::external`]).
@@ -87,23 +88,62 @@ pub struct ImportCredentialsOptions {
     pub force: bool,
 }
 
+/// Where the host serves one browser sign-in ([`LoginOptions::sign_in`]).
+///
+/// Every request under `path` on the library's own origin goes to the
+/// storefront's `loginRequest`, so the sign-in works wherever the browser
+/// reaches the library.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignInRoute {
+    /// Path prefix such as `/api/portal/sign-in/<token>`: starts with `/`,
+    /// no trailing slash, ends in a token of 128 random bits.
+    pub path: String,
+    /// The library's pinned public origin (`https://books.example.com`),
+    /// when the operator set one.
+    pub origin: Option<String>,
+}
+
+/// One browser request under a [`SignInRoute`], as the host forwards it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignInHttpRequest {
+    /// Request method (`GET`, `POST`, ...).
+    pub method: String,
+    /// Path and query in origin form, starting with the route's path.
+    pub target: String,
+    /// Header fields left after the host removed credentials, `host`,
+    /// hop-by-hop and forwarding fields.
+    pub headers: Vec<(String, String)>,
+    /// Request body; empty when none.
+    pub body: Vec<u8>,
+}
+
+/// The storefront's answer to one [`SignInHttpRequest`], before the host
+/// filters its headers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignInHttpResponse {
+    /// HTTP status code.
+    pub status: u16,
+    /// Header fields as the storefront sent them.
+    pub headers: Vec<(String, String)>,
+    /// Response body.
+    pub body: Vec<u8>,
+}
+
 /// Progress events for interactive OAuth login (portal / CLI).
 #[derive(Debug, Clone)]
 pub enum OAuthProgress {
-    /// Browser URL the operator should open (optional pre-rendered QR text).
+    /// Browser URL the person should open (optional pre-rendered QR text).
     LoginUrl {
-        /// Absolute HTTPS URL for the browser / QR payload.
+        /// A path under [`LoginOptions::sign_in`] on the library's origin,
+        /// or an absolute `https://` URL of the provider's page.
         url: String,
         /// Optional pre-rendered QR text for terminal UIs.
         qr: Option<String>,
+        /// The storefront's sign-in session, which names the browser
+        /// requests the host forwards to it; `None` for a sign-in the host
+        /// does not serve.
+        session_id: Option<String>,
     },
-    /// Local callback server is listening (SSH port-forward hint).
-    CallbackListening {
-        /// Listen address (host:port) of the local redirect receiver.
-        addr: String,
-    },
-    /// Waiting for the OAuth redirect / callback.
-    WaitingForCallback,
     /// Login finished; credentials are persisted for `account_id`.
     Completed {
         /// Account id stored after a successful login.

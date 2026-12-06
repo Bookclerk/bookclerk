@@ -2589,6 +2589,8 @@ def _write_login_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_u64(1, v["timeoutSecs"])
     if v.get("extra") is not None:
         _extensible_config_codec.write(s.init_struct(9, 1, 2), v["extra"], caps)
+    if v.get("signIn") is not None:
+        _sign_in_offer_codec.write(s.init_struct(10, 0, 2), v["signIn"], caps)
 
 
 def _read_login_params(s: _StructReader, caps: _CapTable) -> Any:
@@ -2599,6 +2601,7 @@ def _read_login_params(s: _StructReader, caps: _CapTable) -> Any:
         "external": s.get_bool(1),
         "showQr": s.get_bool(2),
         "extra": _extensible_config_codec.read(s.get_struct(9, 1, 2), caps),
+        "signIn": _sign_in_offer_codec.read(s.get_struct(10, 0, 2), caps),
     }
     label = s.get_text(2)
     if not (label == ""):
@@ -2627,8 +2630,97 @@ def _read_login_params(s: _StructReader, caps: _CapTable) -> Any:
     return out
 
 
-_login_params_codec = _Codec(2, 10, _write_login_params, _read_login_params)
-"""Wire codec for ``LoginParams`` (2 data words, 10 pointers)."""
+_login_params_codec = _Codec(2, 11, _write_login_params, _read_login_params)
+"""Wire codec for ``LoginParams`` (2 data words, 11 pointers)."""
+
+
+def _write_sign_in_offer(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["path"])
+    if v.get("origin") is not None:
+        s.set_text(1, v["origin"])
+
+
+def _read_sign_in_offer(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "path": s.get_text(0),
+    }
+    origin = s.get_text(1)
+    if not (origin == ""):
+        out["origin"] = origin
+    return out
+
+
+_sign_in_offer_codec = _Codec(0, 2, _write_sign_in_offer, _read_sign_in_offer)
+"""Wire codec for ``SignInOffer`` (0 data words, 2 pointers)."""
+
+
+def _write_sign_in_request(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["sessionId"])
+    s.set_text(1, v["method"])
+    s.set_text(2, v["target"])
+    items = s.init_struct_list(3, len(v["headers"]), 0, 2)
+    for item, elem in zip(items, v["headers"], strict=True):
+        _origin_header_codec.write(item, elem, caps)
+    s.set_data(4, v["body"])
+
+
+def _read_sign_in_request(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "sessionId": s.get_text(0),
+        "method": s.get_text(1),
+        "target": s.get_text(2),
+        "headers": [_origin_header_codec.read(item, caps) for item in s.get_struct_list(3, 0, 2)],
+        "body": s.get_data(4),
+    }
+
+
+_sign_in_request_codec = _Codec(0, 5, _write_sign_in_request, _read_sign_in_request)
+"""Wire codec for ``SignInRequest`` (0 data words, 5 pointers)."""
+
+
+def _write_sign_in_response(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u16(0, v["status"])
+    items = s.init_struct_list(0, len(v["headers"]), 0, 2)
+    for item, elem in zip(items, v["headers"], strict=True):
+        _origin_header_codec.write(item, elem, caps)
+    s.set_data(1, v["body"])
+
+
+def _read_sign_in_response(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "status": s.get_u16(0),
+        "headers": [_origin_header_codec.read(item, caps) for item in s.get_struct_list(0, 0, 2)],
+        "body": s.get_data(1),
+    }
+
+
+_sign_in_response_codec = _Codec(1, 2, _write_sign_in_response, _read_sign_in_response)
+"""Wire codec for ``SignInResponse`` (1 data words, 2 pointers)."""
+
+
+def _write_sign_in_response_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _sign_in_response_codec.write(s.init_struct(0, 1, 2), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown SignInResponseReply union member: {kind}")
+
+
+def _read_sign_in_response_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _sign_in_response_codec.read(s.get_struct(0, 1, 2), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown SignInResponseReply union member: {disc}")
+
+
+_sign_in_response_reply_codec = _Codec(1, 1, _write_sign_in_response_reply, _read_sign_in_response_reply)
+"""Wire codec for ``SignInResponseReply`` (1 data words, 1 pointers)."""
 
 
 def _write_login_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -9449,12 +9541,12 @@ _webhook_handler_delivered_results_codec = _Codec(0, 1, _write_webhook_handler_d
 
 def _write_content_source_login_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _login_params_codec.write(s.init_struct(0, 2, 10), v["params"], caps)
+        _login_params_codec.write(s.init_struct(0, 2, 11), v["params"], caps)
 
 
 def _read_content_source_login_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _login_params_codec.read(s.get_struct(0, 2, 10), caps),
+        "params": _login_params_codec.read(s.get_struct(0, 2, 11), caps),
     }
 
 
@@ -9566,12 +9658,12 @@ _content_source_list_accounts_results_codec = _Codec(0, 1, _write_content_source
 
 def _write_content_source_login_start_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _login_params_codec.write(s.init_struct(0, 2, 10), v["params"], caps)
+        _login_params_codec.write(s.init_struct(0, 2, 11), v["params"], caps)
 
 
 def _read_content_source_login_start_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _login_params_codec.read(s.get_struct(0, 2, 10), caps),
+        "params": _login_params_codec.read(s.get_struct(0, 2, 11), caps),
     }
 
 
@@ -9946,6 +10038,36 @@ def _read_content_source_refresh_credentials_results(s: _StructReader, caps: _Ca
 
 _content_source_refresh_credentials_results_codec = _Codec(0, 1, _write_content_source_refresh_credentials_results, _read_content_source_refresh_credentials_results)
 """Wire codec for ``ContentSourceRefreshCredentialsResults`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_login_request_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _sign_in_request_codec.write(s.init_struct(0, 0, 5), v["params"], caps)
+
+
+def _read_content_source_login_request_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _sign_in_request_codec.read(s.get_struct(0, 0, 5), caps),
+    }
+
+
+_content_source_login_request_params_codec = _Codec(0, 1, _write_content_source_login_request_params, _read_content_source_login_request_params)
+"""Wire codec for ``ContentSourceLoginRequestParams`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_login_request_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _sign_in_response_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_content_source_login_request_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _sign_in_response_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_content_source_login_request_results_codec = _Codec(0, 1, _write_content_source_login_request_results, _read_content_source_login_request_results)
+"""Wire codec for ``ContentSourceLoginRequestResults`` (0 data words, 1 pointers)."""
 
 
 def _write_remote_library_health_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

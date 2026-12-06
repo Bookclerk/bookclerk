@@ -34,9 +34,9 @@ pub use artifacts::fetch_chapter_info;
 pub use download::{request_content_license, summarize_license, LicenseSummary};
 pub use error::{AudibleError, Result};
 pub use guest::{
-    deregister_device, guest_fetch_title, guest_login_complete, guest_login_start,
-    guest_quality_offers, guest_refresh_credentials, guest_revoke_account, guest_scan_page,
-    AudibleScanCursor,
+    deregister_device, guest_fetch_title, guest_login_complete, guest_login_request,
+    guest_login_start, guest_quality_offers, guest_refresh_credentials, guest_revoke_account,
+    guest_scan_page, AudibleScanCursor,
 };
 pub use options::{Bitrate, DownloadOptions};
 pub use sync::{collect_account_books, fetch_library_page, LibraryPageRequest, LibraryPageRows};

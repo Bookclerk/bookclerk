@@ -4,11 +4,11 @@
 //! host seals them; this module never opens the library DB.
 //!
 //! Note: native HTTP uses `bookclerk_plugin_sdk::http` (CONNECT through the
-//! workerd socket proxy). Nested jail is `NetPolicy::Deny`. OAuth listen is
-//! host-owned (`callback_ipc`); the guest does not bind TCP.
+//! workerd socket proxy). Nested jail is `NetPolicy::Deny`. The browser
+//! sign-in binds no listener: the host serves it on the library's own origin
+//! (`LoginParams.sign_in`) and hands each request to [`guest_login_request`].
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -18,7 +18,7 @@ use crate::drm::{
     DecryptRequest,
 };
 use audible_rs::api::client::Client;
-use audible_rs::auth::login::{self as login_flow, LoginServer};
+use audible_rs::auth::login::{self as login_flow, LoginHandler, LoginServer};
 use audible_rs::auth::Authenticator;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -29,8 +29,8 @@ use bookclerk_mp4::{
 };
 use bookclerk_plugin_sdk::{
     scan_page, FetchOptions, FetchScratch, FetchedFileRole, FetchedStream, LoginParams,
-    LoginResult, PlainFetch, PluginError, ScanPage, ScanParams, SourceAccount, StorePage,
-    MAX_SCAN_CURSOR_BYTES,
+    LoginResult, OriginHeader, PlainFetch, PluginError, ScanPage, ScanParams, SignInRequest,
+    SignInResponse, SourceAccount, StorePage, MAX_SCAN_CURSOR_BYTES,
 };
 use bookclerk_storefront::abi::{credentials_to_bytes, scan_credential};
 use serde_json::{json, Value};
@@ -40,9 +40,7 @@ use uuid::Uuid;
 use crate::artifacts::{
     download_cover_jpeg, fetch_chapter_info, save_annotations, save_catalog_record,
 };
-use crate::auth::{
-    export_authfile_plain_bytes, login_defaults, login_server_url, session_from_authenticator,
-};
+use crate::auth::{export_authfile_plain_bytes, login_defaults, session_from_authenticator};
 use crate::download::{fetch_and_download_with_client, AccountClient, DrmKind};
 use crate::error::{AudibleError, Result};
 use crate::options::DownloadOptions;
@@ -63,78 +61,100 @@ fn pending_logins() -> &'static Mutex<HashMap<String, PendingGuestLogin>> {
     PENDING.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Process-wide map of `session_id` → the handler answering that sign-in's
+/// browser requests, until [`guest_login_complete`] collects it.
+fn sign_in_handlers() -> &'static Mutex<HashMap<String, LoginHandler>> {
+    static HANDLERS: OnceLock<Mutex<HashMap<String, LoginHandler>>> = OnceLock::new();
+    HANDLERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// Start LoginServer OAuth; return `(session_id, browser_url)`.
 ///
-/// Completes later via [`guest_login_complete`].
-///
-/// When the host sets `callback_ipc` + `callback_public_base`, the guest does
-/// **not** bind TCP — it connects to the host IPC tunnel and serves LoginServer
-/// on forwarded streams (required under Windows AppContainer).
+/// The host serves the sign-in under `params.sign_in.path` on the library's
+/// own origin and forwards each browser request to [`guest_login_request`];
+/// the URL returned is the config page under that path. Completes later via
+/// [`guest_login_complete`].
 ///
 /// # Errors
 ///
-/// Returns an error when the operation fails.
+/// Returns [`AudibleError::Auth`] when the host offered no sign-in path or
+/// the session map is poisoned.
 pub async fn guest_login_start(params: &LoginParams) -> Result<(String, String)> {
     let marketplace = if params.marketplace.trim().is_empty() {
         String::from("us")
     } else {
         params.marketplace.trim().to_ascii_lowercase()
     };
-    let callback_bind = parse_callback_bind(params.callback_bind.as_deref())?;
+    let path = params.sign_in.path.trim();
+    if path.is_empty() {
+        return Err(AudibleError::Auth(
+            "Audible sign-in needs the host to serve it (LoginParams.signIn); update Bookclerk"
+                .into(),
+        ));
+    }
     let defaults = login_defaults(&marketplace);
     let timeout = Duration::from_secs(params.timeout_secs.unwrap_or(300));
     let label = params.label.clone();
 
-    let (url, handle) = if let (Some(ipc), Some(public_base)) = (
-        params.callback_ipc.as_deref(),
-        params.callback_public_base.as_deref(),
-    ) {
-        let server = LoginServer::prepare(defaults);
-        let url = format!(
-            "{}{}",
-            public_base.trim_end_matches('/'),
-            server.landing_path()
-        );
-        let ipc = ipc.to_string();
-        let handle = tokio::spawn(async move {
-            let stream = connect_callback_ipc(&ipc).await?;
-            let (reader, writer) = tokio::io::split(stream);
-            let tunnel = std::sync::Arc::new(tokio::sync::Mutex::new(
-                bookclerk_plugin_sdk::TunnelGuest::new(reader, writer),
-            ));
-            let login = server
-                .run_with_accept(timeout, move || {
-                    let tunnel = std::sync::Arc::clone(&tunnel);
-                    async move {
-                        tunnel
-                            .lock()
-                            .await
-                            .accept()
-                            .await
-                            .map_err(|err| std::io::Error::other(err.to_string()))
-                    }
-                })
-                .await?;
-            register_after_login(login).await
-        });
-        (url, handle)
-    } else {
-        let server = LoginServer::bind(callback_bind, defaults).await?;
-        let (url, _addr) = login_server_url(&server, callback_bind);
-        let handle = tokio::spawn(async move {
-            let login = server.run(timeout).await?;
-            register_after_login(login).await
-        });
-        (url, handle)
-    };
+    let (handler, waiter) = LoginServer::prepare_at(defaults, path).into_handler();
+    // The config page answers at the bare path too; hosts trim a trailing
+    // slash, so hand out the form that survives it.
+    let url = handler.landing_path().trim_end_matches('/').to_owned();
+    let handle = tokio::spawn(async move {
+        let login = waiter.wait(timeout).await?;
+        register_after_login(login).await
+    });
 
     let session_id = Uuid::new_v4().to_string();
+    sign_in_handlers()
+        .lock()
+        .map_err(|_| AudibleError::Auth("guest sign-in handler lock poisoned".into()))?
+        .insert(session_id.clone(), handler);
     pending_logins()
         .lock()
         .map_err(|_| AudibleError::Auth("guest login session lock poisoned".into()))?
         .insert(session_id.clone(), PendingGuestLogin { label, handle });
 
     Ok((session_id, url))
+}
+
+/// Answers one browser request of a sign-in [`guest_login_start`] began.
+///
+/// # Errors
+///
+/// Returns `not_found` when the session is unknown or already collected,
+/// and `invalid_params` when the host's request has a method, target or
+/// header the HTTP types refuse.
+pub async fn guest_login_request(
+    request: SignInRequest,
+) -> std::result::Result<SignInResponse, PluginError> {
+    let handler = sign_in_handlers()
+        .lock()
+        .map_err(|_| PluginError::internal("guest sign-in handler lock poisoned"))?
+        .get(&request.session_id)
+        .cloned()
+        .ok_or_else(|| PluginError::not_found("unknown or finished sign-in session"))?;
+    let answer = handler
+        .answer(
+            &request.method,
+            &request.target,
+            request
+                .headers
+                .iter()
+                .map(|header| (header.name.as_str(), header.value.as_str())),
+            request.body,
+        )
+        .await
+        .map_err(|err| PluginError::invalid_params(err.to_string()))?;
+    Ok(SignInResponse {
+        status: answer.status,
+        headers: answer
+            .headers
+            .into_iter()
+            .map(|(name, value)| OriginHeader { name, value })
+            .collect(),
+        body: answer.body,
+    })
 }
 
 /// Exchanges the LoginServer authorization code for an audible-rs [`Authenticator`].
@@ -157,24 +177,6 @@ async fn register_after_login(
     Ok(auth)
 }
 
-#[cfg(unix)]
-/// Connects to the host callback tunnel (Unix socket) so LoginServer can run without binding TCP.
-async fn connect_callback_ipc(endpoint: &str) -> Result<tokio::net::UnixStream> {
-    tokio::net::UnixStream::connect(endpoint)
-        .await
-        .map_err(|err| AudibleError::Auth(format!("callback IPC connect {endpoint}: {err}")))
-}
-
-#[cfg(windows)]
-async fn connect_callback_ipc(
-    endpoint: &str,
-) -> Result<tokio::net::windows::named_pipe::NamedPipeClient> {
-    use tokio::net::windows::named_pipe::ClientOptions;
-    ClientOptions::new()
-        .open(endpoint)
-        .map_err(|err| AudibleError::Auth(format!("callback IPC open {endpoint}: {err}")))
-}
-
 /// Await a pending OAuth session and return account + opaque credential bytes.
 ///
 /// # Errors
@@ -191,10 +193,13 @@ pub async fn guest_login_complete(session_id: &str) -> Result<LoginResult> {
             ))
         })?;
 
-    let auth = pending
-        .handle
-        .await
-        .map_err(|e| AudibleError::Auth(format!("guest login task failed: {e}")))??;
+    let finished = pending.handle.await;
+    // The browser pages stop answering once the sign-in is collected.
+    if let Ok(mut handlers) = sign_in_handlers().lock() {
+        handlers.remove(session_id);
+    }
+    let auth =
+        finished.map_err(|e| AudibleError::Auth(format!("guest login task failed: {e}")))??;
 
     let session = session_from_authenticator(&auth, pending.label);
     let credentials = credentials_json_from_auth(&auth, None)?;
@@ -1193,16 +1198,6 @@ fn authenticator_from_credentials(creds: &Value) -> Result<Authenticator> {
         .map_err(|e| AudibleError::Auth(format!("failed to decode audible auth: {e}")))
 }
 
-/// Parses the OAuth callback bind address; empty defaults to `127.0.0.1:0`.
-fn parse_callback_bind(raw: Option<&str>) -> Result<SocketAddr> {
-    match raw.map(str::trim).filter(|s| !s.is_empty()) {
-        None => Ok("127.0.0.1:0".parse().expect("valid socket addr")),
-        Some(s) => s
-            .parse()
-            .map_err(|e| AudibleError::Auth(format!("invalid callback_bind `{s}`: {e}"))),
-    }
-}
-
 /// Flattens Audible `chapter_info` into `(title, start_ms)` pairs, sorted and deduped by start.
 fn flatten_chapters(info: &Value) -> Vec<(String, u64)> {
     let mut out = Vec::new();
@@ -1732,37 +1727,45 @@ mod tests {
         assert_eq!(window(Some(&zero_runtime), &media).await, expected);
     }
 
-    /// GET `url` over a bare HTTP/1.1 connection and return the raw response.
-    async fn http_get(url: &str) -> String {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let url = url::Url::parse(url).unwrap();
-        let addr = format!("{}:{}", url.host_str().unwrap(), url.port().unwrap());
-        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-        let request = format!(
-            "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-            url.path(),
-            url.host_str().unwrap()
-        );
-        stream.write_all(request.as_bytes()).await.unwrap();
-        let mut response = Vec::new();
-        stream.read_to_end(&mut response).await.unwrap();
-        String::from_utf8_lossy(&response).into_owned()
-    }
-
     #[tokio::test]
-    async fn login_start_serves_a_local_landing_page_and_tracks_the_session() {
+    async fn login_start_serves_its_pages_through_the_host_and_tracks_the_session() {
+        let path = "/api/portal/sign-in/0123456789abcdef0123456789abcdef";
         let params = LoginParams {
             marketplace: " UK ".into(),
             label: Some("Main".into()),
-            callback_bind: Some("127.0.0.1:0".into()),
+            sign_in: bookclerk_plugin_sdk::SignInOffer {
+                path: path.into(),
+                origin: None,
+            },
             timeout_secs: Some(5),
             ..LoginParams::default()
         };
         let (session_id, url) = guest_login_start(&params).await.unwrap();
-        assert!(url.starts_with("http://127.0.0.1:"), "{url}");
-        let page = http_get(&url).await;
-        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
-        assert!(page.contains("/__start"), "{page}");
+        assert!(url.starts_with(path) && !url.ends_with('/'), "{url}");
+        let page = guest_login_request(SignInRequest {
+            session_id: session_id.clone(),
+            method: "GET".into(),
+            target: url.clone(),
+            headers: vec![OriginHeader {
+                name: "accept".into(),
+                value: "text/html".into(),
+            }],
+            body: Vec::new(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(page.status, 200);
+        let body = String::from_utf8_lossy(&page.body);
+        assert!(body.contains("__start"), "{body}");
+        let unknown = guest_login_request(SignInRequest {
+            session_id: "no-such-session".into(),
+            method: "GET".into(),
+            target: url,
+            headers: Vec::new(),
+            body: Vec::new(),
+        })
+        .await;
+        assert!(unknown.is_err());
         let pending = pending_logins()
             .lock()
             .unwrap()

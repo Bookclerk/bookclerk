@@ -18,6 +18,7 @@ use tokio::sync::RwLock;
 use tracing::{info, warn};
 
 use super::brands::{integration_brand, Brand};
+use super::sign_in::{document_tail_parameters, SignInRoutes};
 
 use crate::registry::IntegrationRegistry;
 use crate::tickets::{
@@ -55,6 +56,8 @@ pub struct PortalState {
     /// from its own origin, or `None` when it cannot; the daemon signs it
     /// through its cover service.
     pub image_src: ImageSrc,
+    /// Browser sign-ins served on the library's origin, by token.
+    pub sign_ins: SignInRoutes,
 }
 
 /// See [`PortalState::image_src`].
@@ -76,7 +79,7 @@ impl PortalState {
 // The legacy aliases are deprecated in the document and still served.
 #[allow(deprecated)]
 pub fn portal_spa_routes() -> OpenApiRouter<PortalState> {
-    OpenApiRouter::new()
+    let mut router = OpenApiRouter::new()
         .routes(routes!(redeem))
         .routes(routes!(login_integration))
         .routes(routes!(logout))
@@ -90,6 +93,17 @@ pub fn portal_spa_routes() -> OpenApiRouter<PortalState> {
         .routes(routes!(connections))
         .routes(routes!(revoke_connection))
         .routes(routes!(set_connection_pace))
+        // Browser sign-ins the library serves for storefronts.
+        .routes(routes!(
+            super::sign_in::sign_in_page,
+            super::sign_in::sign_in_form
+        ))
+        .routes(routes!(
+            super::sign_in::sign_in_subpage,
+            super::sign_in::sign_in_subform
+        ));
+    document_tail_parameters(router.get_openapi_mut());
+    router
 }
 
 /// The SPA Accounts / claim routes with their state, ready to nest.
@@ -723,11 +737,15 @@ async fn audible_start(
     source_oauth_start(State(state), headers, Path("audible".into())).await
 }
 
+/// How long a browser sign-in may take before the store gives up, in seconds.
+const SIGN_IN_TIMEOUT_SECS: u64 = 300;
+
 /// Start interactive OAuth via [`ContentSource::login_with_oauth_progress`].
 ///
-/// Uses `0.0.0.0:0` so the daemon accepts remote callbacks when published behind
-/// a reverse proxy. The printed URL may still show a container-local host; set
-/// `integrations.public_origin` and rewrite as needed at the proxy layer.
+/// The sign-in is served on the library's own origin under a fresh
+/// `/api/portal/sign-in/{token}` path, so the link works wherever the
+/// person's browser reaches the library; the URL returned is that path (or
+/// the store's own `https://` page) for the web app to open.
 async fn start_source_oauth_session(
     state: &PortalState,
     source: Arc<dyn ContentSource>,
@@ -739,6 +757,19 @@ async fn start_source_oauth_session(
     let library = state.library_snapshot().await;
     let source_id = source.id().to_string();
     let plugin_key = source.plugin_key().to_string();
+    let origin = state
+        .config
+        .read()
+        .await
+        .integrations
+        .effective_public_origin()
+        .map(|origin| origin.trim_end_matches('/').to_string());
+    let (token, route) = state.sign_ins.open(
+        Arc::clone(&source),
+        std::time::Duration::from_secs(SIGN_IN_TIMEOUT_SECS),
+        origin,
+    );
+    let sign_ins = state.sign_ins.clone();
     let (url_tx, mut url_rx) = mpsc::channel::<String>(1);
 
     tokio::spawn(async move {
@@ -747,22 +778,35 @@ async fn start_source_oauth_session(
             Ok(known) => known,
             Err(err) => {
                 warn!(error = %err.message, source = %source_id, "portal OAuth login could not read the accounts");
+                sign_ins.close(&token);
                 return;
             }
         };
         let opts = LoginOptions {
             force: true,
-            callback_bind: Some("0.0.0.0:0".into()),
+            sign_in: Some(route),
+            timeout_secs: Some(SIGN_IN_TIMEOUT_SECS),
             ..Default::default()
         };
         let url_tx2 = url_tx.clone();
+        let progress_routes = sign_ins.clone();
+        let progress_token = token.clone();
         let result = source
             .login_with_oauth_progress(&scope, opts, &move |progress| {
-                if let OAuthProgress::LoginUrl { url, .. } = &progress {
+                if let OAuthProgress::LoginUrl {
+                    url, session_id, ..
+                } = &progress
+                {
+                    // Bind before the web app gets the URL, so its first
+                    // request finds the session.
+                    if let Some(session_id) = session_id {
+                        progress_routes.bind(&progress_token, session_id.clone());
+                    }
                     let _ = url_tx2.try_send(url.clone());
                 }
             })
             .await;
+        sign_ins.close(&token);
         match result {
             Ok(account) => {
                 // The operator may have stopped this member while the

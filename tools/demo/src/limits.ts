@@ -310,7 +310,49 @@ export async function overdue(
 }
 
 /**
- * Deletes rate rows older than two days and sessions older than 30 days.
+ * Records that a session opened a sign-in page. The first session wins, so
+ * a later request with another cookie cannot take the page over.
+ *
+ * @param db - Database.
+ * @param p - SHA-256 of the page's token (hex), the session id and the
+ *   Unix seconds after which the claim no longer routes.
+ */
+export async function claimSignInPage(
+  db: D1Database,
+  p: { tokenHash: string; id: string; expiresAt: number },
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO sign_in_pages (token_hash, session_id, expires_at) VALUES (?, ?, ?)
+       ON CONFLICT (token_hash) DO NOTHING`,
+    )
+    .bind(p.tokenHash, p.id, p.expiresAt)
+    .run();
+}
+
+/**
+ * The session a sign-in page belongs to, while its row lasts.
+ *
+ * @param db - Database.
+ * @param tokenHash - SHA-256 of the page's token (hex).
+ * @param now - Current Unix seconds.
+ * @returns The session id, or null for an unknown or expired page.
+ */
+export async function signInPageSession(
+  db: D1Database,
+  tokenHash: string,
+  now: number,
+): Promise<string | null> {
+  const row = await db
+    .prepare("SELECT session_id FROM sign_in_pages WHERE token_hash = ? AND expires_at > ?")
+    .bind(tokenHash, now)
+    .first<{ session_id: string }>();
+  return row?.session_id ?? null;
+}
+
+/**
+ * Deletes rate rows older than two days, sessions older than 30 days and
+ * sign-in pages that have expired.
  *
  * @param db - Database.
  * @param now - Current Unix seconds.
@@ -322,5 +364,6 @@ export async function prune(db: D1Database, now: number): Promise<void> {
       .prepare("DELETE FROM sessions WHERE started_at < ? AND ended_at IS NOT NULL")
       .bind(now - 30 * 86400),
     db.prepare("DELETE FROM budget WHERE day < ?").bind(utcDay(now - 30 * 86400)),
+    db.prepare("DELETE FROM sign_in_pages WHERE expires_at <= ?").bind(now),
   ]);
 }

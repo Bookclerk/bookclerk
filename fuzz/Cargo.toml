@@ -296,6 +296,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "sign_in_answer"
+path = "fuzz_targets/sign_in_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "socket_broker"
 path = "fuzz_targets/socket_broker.rs"
 test = false

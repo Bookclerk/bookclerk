@@ -18,7 +18,7 @@ bookclerk-plugin-sdk = { git = "https://github.com/Bookclerk/bookclerk", package
 
 | Feature | Purpose |
 | --- | --- |
-| *(default)* | The Cap'n Proto guest runner, fetch and upload path helpers, the callback tunnel, and the ABI re-exports |
+| *(default)* | The Cap'n Proto guest runner, fetch and upload path helpers, the browser sign-in checks (`sign_in`), and the ABI re-exports |
 | `db` | SeaORM to Workers RPC DTO helpers for database guests |
 | `http` | Native HTTPS through the workerd socket proxy |
 

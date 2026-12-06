@@ -632,8 +632,8 @@ impl From<abi::PurchaseHintParams> for PurchaseHintOpts {
 }
 
 /// Builds guest login params. `plugin_data_dir` is the jail-granted data
-/// directory; the host fills `callback_ipc` / `callback_public_base` after it
-/// starts the OAuth callback proxy.
+/// directory; `opts.sign_in` becomes the browser sign-in offer. The old
+/// callback fields stay empty.
 #[must_use]
 pub fn login_params(plugin_data_dir: String, opts: LoginOptions) -> abi::LoginParams {
     abi::LoginParams {
@@ -643,7 +643,7 @@ pub fn login_params(plugin_data_dir: String, opts: LoginOptions) -> abi::LoginPa
         email: opts.email,
         password: opts.password,
         force: opts.force,
-        callback_bind: opts.callback_bind,
+        callback_bind: None,
         callback_ipc: None,
         callback_public_base: None,
         external: opts.external,
@@ -651,12 +651,19 @@ pub fn login_params(plugin_data_dir: String, opts: LoginOptions) -> abi::LoginPa
         show_qr: opts.show_qr,
         timeout_secs: opts.timeout_secs,
         extra: abi::ExtensibleConfig::json(&opts.extra),
+        sign_in: opts
+            .sign_in
+            .map(|route| abi::SignInOffer {
+                path: route.path,
+                origin: route.origin,
+            })
+            .unwrap_or_default(),
     }
 }
 
 impl From<abi::LoginParams> for LoginOptions {
-    /// Guest view of host login params; the callback IPC / public base are
-    /// transport knobs consumed by the guest's OAuth server, not options.
+    /// Guest view of host login params; an empty sign-in path means the host
+    /// offered none.
     fn from(params: abi::LoginParams) -> Self {
         Self {
             marketplace: params.marketplace,
@@ -664,7 +671,10 @@ impl From<abi::LoginParams> for LoginOptions {
             email: params.email,
             password: params.password,
             force: params.force,
-            callback_bind: params.callback_bind,
+            sign_in: (!params.sign_in.path.is_empty()).then_some(crate::types::SignInRoute {
+                path: params.sign_in.path,
+                origin: params.sign_in.origin,
+            }),
             external: params.external,
             response_url: params.response_url,
             show_qr: params.show_qr,
@@ -759,6 +769,29 @@ pub fn credentials_from_bytes(bytes: &[u8]) -> crate::Result<serde_json::Value> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The host's sign-in offer reaches the guest and back, and no offer
+    /// travels as an empty path that the guest reads as none.
+    #[test]
+    fn login_params_carry_the_sign_in_offer() {
+        let route = crate::types::SignInRoute {
+            path: "/api/portal/sign-in/abc".into(),
+            origin: Some("https://lib.example".into()),
+        };
+        let params = login_params(
+            "/data".into(),
+            LoginOptions {
+                sign_in: Some(route.clone()),
+                ..LoginOptions::default()
+            },
+        );
+        assert_eq!(params.sign_in.path, route.path);
+        assert_eq!(params.callback_bind, None);
+        assert_eq!(LoginOptions::from(params).sign_in, Some(route));
+        let none = login_params("/data".into(), LoginOptions::default());
+        assert!(none.sign_in.path.is_empty());
+        assert_eq!(LoginOptions::from(none).sign_in, None);
+    }
 
     #[test]
     fn source_account_roundtrips_through_wire() {

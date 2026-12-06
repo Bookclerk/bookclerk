@@ -149,13 +149,25 @@ impl<T: JobTransport + 'static> HostJobRunner for TransportRunner<T> {
             ..exec
         };
         self.transport.execute(command, exec).await.map_err(|err| {
-            let kind = if cancel.load(std::sync::atomic::Ordering::SeqCst) {
-                "cancelled"
-            } else {
-                "handler"
-            };
+            let kind = job_error_kind(cancel.load(std::sync::atomic::Ordering::SeqCst), &err);
             HostJobError::new(kind, err.to_string())
         })
+    }
+}
+
+/// The error kind a handed job reports for `err`: `cancelled` when the job
+/// was cancelled, [`bookclerk_node_proto::REFRESH_KEPT_ELSEWHERE`] when its
+/// guest refused a sign-in a branch keeps, otherwise `handler`.
+fn job_error_kind(cancelled: bool, err: &anyhow::Error) -> &'static str {
+    if cancelled {
+        "cancelled"
+    } else if err
+        .downcast_ref::<host_jobs::KeptElsewhereRefused>()
+        .is_some()
+    {
+        bookclerk_node_proto::REFRESH_KEPT_ELSEWHERE
+    } else {
+        "handler"
     }
 }
 
