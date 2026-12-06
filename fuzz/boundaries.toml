@@ -759,6 +759,14 @@ input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.audible_series]
+crate = "bookclerk-audible-catalog"
+boundary = "Audible's catalog reply for a series product: its child books and their series positions"
+input_from = "store"
+# The audible guest's listSeries parses it for the catalog fill.
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.html_parse]
 crate = "bookclerk-plugin-sdk"
 boundary = "A store's HTML pages, read into a tree and searched with selectors by storefront guests"

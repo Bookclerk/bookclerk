@@ -69,3 +69,42 @@ fn merchandising_flags_never_become_genres() {
     assert_eq!(titles.len(), 1);
     assert_eq!(titles[0].categories, None);
 }
+
+/// The `audible_series` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/audible_series.rs"]
+mod series_oracle;
+
+/// Replays every seed of `fuzz/corpus/audible_series/` through the series
+/// oracle; the seeds include ordered, odd-sorted and empty series.
+#[test]
+#[allow(clippy::expect_used)]
+fn audible_series_corpus_keeps_every_invariant() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fuzz/corpus/audible_series")
+        .canonicalize()
+        .expect("canonicalize series corpus");
+    let mut books = 0usize;
+    let mut seeds = 0usize;
+    for path in std::fs::read_dir(&dir)
+        .expect("series corpus")
+        .map(|entry| entry.expect("entry").path())
+        // Inline canonicalize → starts_with at each sink (CodeQL two-state barrier).
+        .filter_map(|path| path.canonicalize().ok())
+        .filter(|path| path.starts_with(&dir) && path.is_file())
+    {
+        let data = std::fs::read(&path).expect("read corpus file");
+        series_oracle::check(&data);
+        seeds += 1;
+        books += serde_json::from_slice::<serde_json::Value>(&data)
+            .ok()
+            .and_then(|reply| {
+                reply
+                    .get("product")
+                    .and_then(bookclerk_audible_catalog::parse_series_listing)
+            })
+            .map_or(0, |series| series.books.len());
+    }
+    assert!(seeds > 0, "empty audible_series corpus");
+    // The seeds include real series, so the book checks run.
+    assert!(books > 0, "no corpus input yielded a series with books");
+}

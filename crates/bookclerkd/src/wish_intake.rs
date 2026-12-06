@@ -16,8 +16,9 @@ use std::time::Duration;
 
 use axum::http::{HeaderMap, StatusCode};
 use bookclerk_library::{
-    EnqueueJobSpec, IntakeKind, JobKind, JobPayload, JobTrigger, LibraryStore, ListedProduct,
-    NewTitleRequest, NewTitleRequestSource, RequestStatus, TitleRequestRecord, WishWork,
+    EnqueueJobSpec, IntakeItem, IntakeKind, JobKind, JobPayload, JobTrigger, LibraryStore,
+    ListedProduct, NewTitleRequest, NewTitleRequestSource, RequestStatus, TitleRequestRecord,
+    WishWork,
 };
 use chrono::Utc;
 use futures::stream::{self, StreamExt as _};
@@ -247,8 +248,8 @@ pub(crate) async fn run_intake_drain(
         if items.is_empty() {
             break;
         }
-        let drained: Vec<Option<String>> = stream::iter(items)
-            .map(|item| {
+        let drained: Vec<Option<Vec<String>>> = stream::iter(one_per_subject(items))
+            .map(|(item, ids)| {
                 let library = &library;
                 async move {
                     // An item not started is left for the next drain.
@@ -267,14 +268,14 @@ pub(crate) async fn run_intake_drain(
                             tracing::warn!(intake = %item.id, "unknown intake kind; dropped");
                         }
                     }
-                    Some(item.id)
+                    Some(ids)
                 }
             })
             .buffer_unordered(DRAIN_CONCURRENCY)
             .collect()
             .await;
         let left = drained.iter().any(Option::is_none);
-        let drained: Vec<String> = drained.into_iter().flatten().collect();
+        let drained: Vec<String> = drained.into_iter().flatten().flatten().collect();
         total += drained.len();
         library.remove_catalog_intake(&drained).await?;
         if left {
@@ -282,6 +283,40 @@ pub(crate) async fn run_intake_drain(
         }
     }
     Ok(format!("drained {total} intake item(s)"))
+}
+
+/// Folds a page of intake items to one per subject, so a wish sent twice
+/// before a drain is reconciled once rather than by two lookups racing to
+/// repoint it.
+///
+/// The newest item of a subject is the one drained (the page is oldest
+/// first); every folded item's id travels with it and is removed when it
+/// is done.
+///
+/// # Arguments
+///
+/// * `items` - One page of intake, oldest first.
+///
+/// # Returns
+///
+/// Each subject's newest item with the ids of all of that subject's items,
+/// in the order each subject first appears.
+fn one_per_subject(items: Vec<IntakeItem>) -> Vec<(IntakeItem, Vec<String>)> {
+    let mut folded: Vec<(IntakeItem, Vec<String>)> = Vec::new();
+    for item in items {
+        let id = item.id.clone();
+        match folded
+            .iter_mut()
+            .find(|(seen, _)| seen.kind == item.kind && seen.subject == item.subject)
+        {
+            Some((seen, ids)) => {
+                ids.push(id);
+                *seen = item;
+            }
+            None => folded.push((item, vec![id])),
+        }
+    }
+    folded
 }
 
 /// Admits a drain when intake is waiting; the periodic backstop for
@@ -456,7 +491,41 @@ mod tests {
     use bookclerk_library::{ListedProduct, NewTitleRequestSource};
     use bookclerk_resolve as resolve;
 
-    use super::place_pooled;
+    use super::{one_per_subject, place_pooled};
+
+    /// A wish sent twice before a drain is drained once, with its newest
+    /// payload, and both items leave the queue with it.
+    #[test]
+    fn a_wish_queued_twice_is_drained_once() {
+        let item = |id: &str, subject: &str, payload: &str| bookclerk_library::IntakeItem {
+            kind: Some(bookclerk_library::IntakeKind::Wish),
+            id: id.into(),
+            subject: subject.into(),
+            payload: payload.into(),
+        };
+        let folded = one_per_subject(vec![
+            item("i1", "wish-a", "first"),
+            item("i2", "wish-b", "only"),
+            item("i3", "wish-a", "second"),
+        ]);
+        let shape: Vec<(&str, &str, Vec<&str>)> = folded
+            .iter()
+            .map(|(item, ids)| {
+                (
+                    item.subject.as_str(),
+                    item.payload.as_str(),
+                    ids.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                ("wish-a", "second", vec!["i1", "i3"]),
+                ("wish-b", "only", vec!["i2"]),
+            ]
+        );
+    }
 
     /// A source whose store is not loaded has no product; the pooled
     /// listing of the next source lands on that source, not the first.

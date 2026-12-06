@@ -261,9 +261,13 @@ impl LibraryStore {
             return Ok(Repointed::Unchanged);
         }
         if row.work_id != work.work_id {
+            // The wish itself is never folded into: a drain that read it
+            // before another moved it would otherwise cancel it in favor
+            // of itself.
             if let Some(existing) = self
                 .find_open_wishlist(row.identity_id, &work.work_id)
                 .await?
+                .filter(|existing| existing.uuid != uuid)
             {
                 self.update_title_request_status(uuid, RequestStatus::Cancelled, None)
                     .await?;

@@ -1386,7 +1386,7 @@ const SERIES_RESPONSE_GROUPS: &str = "product_attrs,product_desc,media,relations
 #[must_use]
 pub fn parse_series_listing(product: &Value) -> Option<SeriesListing> {
     let relations = product.get("relationships")?.as_array()?;
-    let mut books: Vec<(f64, usize, String, Option<String>)> = relations
+    let mut books: Vec<(Option<f64>, usize, String, Option<String>)> = relations
         .iter()
         .enumerate()
         .filter(|(_, r)| {
@@ -1408,15 +1408,24 @@ pub fn parse_series_listing(product: &Value) -> Option<SeriesListing> {
             };
             let sort = text("sort")
                 .and_then(|s| s.parse::<f64>().ok())
-                .filter(|n| n.is_finite())
-                .unwrap_or(f64::MAX);
+                .filter(|n| n.is_finite());
             Some((sort, index, asin, text("sequence")))
         })
         .collect();
     if books.is_empty() {
         return None;
     }
-    books.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    // Unsorted children follow every sorted one, even one sorted at
+    // `f64::MAX`.
+    books.sort_by(|a, b| {
+        let by_sort = match (a.0, b.0) {
+            (Some(x), Some(y)) => x.total_cmp(&y),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        };
+        by_sort.then(a.1.cmp(&b.1))
+    });
     let mut seen = std::collections::HashSet::new();
     books.retain(|(_, _, asin, _)| seen.insert(asin.clone()));
     let text = |key: &str| {
