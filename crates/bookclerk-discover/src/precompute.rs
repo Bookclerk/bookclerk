@@ -338,14 +338,14 @@ pub const PRICE_PRECOMPUTE_LIMIT: usize = 120;
 
 /// Most bytes a stored feed's JSON may take once escaped as a JSON string.
 ///
-/// The feed is one `discover_feeds` cell. The first-party database plugins
-/// refuse a cell or query result over 256 KiB (`maxResultBytes`) and count
-/// a row as JSON, so the budget applies to the escaped feed. The row read
-/// back carries a few more columns, so the feed keeps 64 KiB of headroom
-/// under that. Cards are stored without the metadata the listing pool
-/// holds, so a feed normally takes a fraction of this; the budget is a
-/// backstop.
-pub const STORED_FEED_MAX_BYTES: usize = 192 * 1024;
+/// A feed wider than one cell, statement or result of the database plugin
+/// is stored as `discover_feed_parts` pieces, so this is not a cell limit:
+/// it bounds what one ranking writes and one page read decodes. Each title
+/// is stored once however many shelves hold it, without the metadata the
+/// listing pool holds, so a feed of 200-deep shelves normally takes a
+/// fraction of this; the budget is a backstop that cuts the shelves'
+/// depth first.
+pub const STORED_FEED_MAX_BYTES: usize = 512 * 1024;
 
 /// One subject's taste: whose seeds Discover uses and what they read.
 #[derive(Debug, Clone)]
@@ -1950,7 +1950,19 @@ async fn rank_feed_once(
     )
     .await?;
     let shelf = taste.shelf;
-    let mut feed = feed_from_recommendations(&recs, &shelf, &rank_opts);
+    // The headings the stored feed shows keep their shelves while they
+    // still fit the taste, so a ranking does not swap rows for small moves.
+    let previous: Vec<String> = stored_subject_feed_state(library, subject)
+        .await?
+        .map(|stored| stored.feed.shelves.into_iter().map(|s| s.id).collect())
+        .unwrap_or_default();
+    let mut feed = feed_from_recommendations(
+        &recs,
+        &shelf,
+        &rank_opts,
+        crate::shelves::ShelfLayout::DISCOVER,
+        &previous,
+    );
     // Cards keep only what is personal to the subject; catalog metadata the
     // pool holds is joined back when the page reads the feed.
     let pool = CandidatePool::from_rows(&stored);
@@ -2562,15 +2574,56 @@ pub struct StoredSubjectFeed {
     /// What it was scored by; `None` for a feed stored before feeds
     /// recorded it.
     pub scored: Option<ScoringContext>,
+    /// For a [`FeedWindow::Shelf`] read, a digest of the ranking time and
+    /// the whole shelf's order under the window's sort and the reader's
+    /// scope: two pages join up only when it is the same. A catalog
+    /// refresh that changes a date or runtime can reorder a sorted shelf
+    /// without a new ranking, and changes it. `None` for a rows read.
+    pub shelf_order: Option<String>,
 }
 
-/// Reads one subject's stored feed, drops their hidden shelves and joins
-/// each card's catalog metadata from the candidate pool.
+/// Which part of a stored feed a read returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeedWindow {
+    /// Every shelf, each cut to its first `n` titles (the page's rows).
+    Rows(usize),
+    /// One shelf's See all page: the shelf `id`, ordered by `sort`, titles
+    /// `offset..offset + limit`.
+    Shelf {
+        /// The shelf's id.
+        id: String,
+        /// How its titles are ordered.
+        sort: crate::shelves::ShelfSort,
+        /// Titles to skip.
+        offset: usize,
+        /// Most titles to return.
+        limit: usize,
+    },
+}
+
+/// Reads one subject's stored feed, drops their hidden shelves, keeps the
+/// part `window` names and joins each card's catalog metadata from the
+/// candidate pool.
+///
+/// With a `scope`, cards outside it go, and so does each shelf whose
+/// heading is named only from works it hides
+/// ([`drop_hidden_seed_shelves`]), before the first screens are handed out
+/// again across the remaining shelves.
 ///
 /// The stored feed keeps card references and what is personal to the
 /// subject; the description, cover and other metadata of the subject's
 /// listings are read from the pool here, in chunks that stay under the
-/// database plugin's result limit.
+/// database plugin's result limit. Each shelf's `total` is how many
+/// titles it holds once `scope` has had its say, before the window cuts it.
+///
+/// # Arguments
+///
+/// * `library` - Library store.
+/// * `subject` - Whose feed to read.
+/// * `disabled_shelves` - Shelf kinds the subject hides.
+/// * `window` - The rows, or one shelf's page.
+/// * `scope` - What the reader may see, for a scoped patron: cards outside
+///   it are dropped before the window is cut, so a row still fills.
 ///
 /// # Returns
 ///
@@ -2585,6 +2638,8 @@ pub async fn stored_subject_feed(
     library: &LibraryStore,
     subject: &DiscoverSubject,
     disabled_shelves: &[String],
+    window: &FeedWindow,
+    scope: Option<&bookclerk_library::WorkScope>,
 ) -> Result<Option<StoredSubjectFeed>> {
     let Some(mut stored) = stored_subject_feed_state(library, subject).await? else {
         return Ok(None);
@@ -2593,16 +2648,101 @@ pub async fn stored_subject_feed(
         .feed
         .shelves
         .retain(|shelf| !shelf_is_disabled(&shelf.id, disabled_shelves));
-    let pool = if feed_needs_pool(&stored.feed) {
-        let rows = library.list_discover_candidates(subject).await?;
-        let pool = CandidatePool::from_rows(&rows);
-        join_feed(&mut stored.feed, &pool);
-        Some(pool)
-    } else {
-        None
+    // Without a scope, one shelf's page needs only that shelf; with one,
+    // every shelf is filtered first so the first screens can be handed out
+    // again across the page, as the ranking did.
+    let only_shelf = |feed: &mut DiscoverFeed| {
+        if let FeedWindow::Shelf { id, .. } = window {
+            feed.shelves.retain(|shelf| &shelf.id == id);
+        }
     };
+    if scope.is_none() {
+        only_shelf(&mut stored.feed);
+    }
+    // A scope judges cards by their metadata, and a sort compares it, so
+    // both need the whole shelf joined; otherwise only what is returned is.
+    let join_first = scope.is_some() || matches!(window, FeedWindow::Shelf { .. });
+    let mut pool = None;
+    if join_first {
+        pool = join_stored_feed(library, subject, &mut stored.feed).await?;
+        if let Some(scope) = scope {
+            stored.feed.retain_in_scope(scope);
+            // A heading named from works the scope now hides goes before
+            // the first screens are handed out again, so it claims none.
+            drop_hidden_seed_shelves(library, &mut stored.feed, scope).await?;
+            crate::shelves::reopen_first_screens(&mut stored.feed);
+            only_shelf(&mut stored.feed);
+        }
+    }
+    for shelf in &mut stored.feed.shelves {
+        shelf.total = shelf.items.len();
+        match window {
+            FeedWindow::Rows(n) => shelf.items.truncate(*n),
+            FeedWindow::Shelf {
+                sort,
+                offset,
+                limit,
+                ..
+            } => {
+                crate::shelves::order_shelf(&mut shelf.items, *sort);
+                stored.shelf_order = Some(shelf_order_digest(stored.computed_at, &shelf.items));
+                let end = offset.saturating_add(*limit).min(shelf.items.len());
+                let start = (*offset).min(end);
+                shelf.items = shelf.items.drain(start..end).collect();
+            }
+        }
+    }
+    if !join_first {
+        pool = join_stored_feed(library, subject, &mut stored.feed).await?;
+    }
     crate::availability::join_branch_availability(library, &mut stored.feed, pool.as_ref()).await?;
     Ok(Some(stored))
+}
+
+/// Digests a See all shelf's order: the ranking time, then each title's
+/// work key, in order.
+///
+/// # Returns
+///
+/// The first 16 bytes of the SHA-256, as lowercase hex.
+fn shelf_order_digest(
+    computed_at: DateTime<Utc>,
+    items: &[crate::recommend::Recommendation],
+) -> String {
+    let mut hash = Sha256::new();
+    hash.update(computed_at.to_rfc3339().as_bytes());
+    for item in items {
+        hash.update([0u8]);
+        hash.update(item.work_key.as_bytes());
+    }
+    hash.finalize()[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Joins the pool metadata onto every card of `feed`, when any card needs
+/// it.
+///
+/// # Returns
+///
+/// The pool read, or `None` when no card names a storefront edition.
+///
+/// # Errors
+///
+/// Returns the library read error.
+async fn join_stored_feed(
+    library: &LibraryStore,
+    subject: &DiscoverSubject,
+    feed: &mut DiscoverFeed,
+) -> Result<Option<CandidatePool>> {
+    if !feed_needs_pool(feed) {
+        return Ok(None);
+    }
+    let rows = library.list_discover_candidates(subject).await?;
+    let pool = CandidatePool::from_rows(&rows);
+    join_feed(feed, &pool);
+    Ok(Some(pool))
 }
 
 /// Drops each shelf of `feed` whose heading is named only from works
@@ -2691,6 +2831,7 @@ pub async fn stored_subject_feed_state(
         scope: stored.seed_scope,
         computed_at: stored.computed_at,
         candidates_fetched_at: stored.candidates_fetched_at,
+        shelf_order: None,
     }))
 }
 
@@ -4035,10 +4176,12 @@ mod tests {
             price_calls: std::sync::Arc::default(),
         }));
         let opts = RecommendOptions::default();
-        assert!(stored_subject_feed(&library, &subject, &[])
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            stored_subject_feed(&library, &subject, &[], &FeedWindow::Rows(usize::MAX), None)
+                .await
+                .unwrap()
+                .is_none()
+        );
 
         let fetched = fetch_subject_candidates(&library, &registry, &subject, &opts)
             .await
@@ -4073,10 +4216,11 @@ mod tests {
         assert!(ranked.cards >= ranked.shelves);
         assert!(ranked.stored_bytes > 0 && ranked.stored_bytes <= STORED_FEED_MAX_BYTES);
 
-        let read = stored_subject_feed(&library, &subject, &[])
-            .await
-            .unwrap()
-            .unwrap();
+        let read =
+            stored_subject_feed(&library, &subject, &[], &FeedWindow::Rows(usize::MAX), None)
+                .await
+                .unwrap()
+                .unwrap();
         assert_eq!(read.scope, SeedScope::Own);
         assert_eq!(read.feed.shelves.len(), ranked.shelves);
         assert!(read.candidates_fetched_at.is_some());
@@ -4118,11 +4262,85 @@ mod tests {
                 Some(format!("https://covers.example/{id}.jpg").as_str())
             );
         }
-        let hidden: Vec<String> = read.feed.shelves.iter().map(|s| s.id.clone()).collect();
-        let filtered = stored_subject_feed(&library, &subject, &hidden)
+        // A row window cuts every shelf and keeps how many it holds; a
+        // shelf window returns one page of that shelf alone.
+        let rows = stored_subject_feed(&library, &subject, &[], &FeedWindow::Rows(1), None)
             .await
             .unwrap()
             .unwrap();
+        let widest = read
+            .feed
+            .shelves
+            .iter()
+            .max_by_key(|s| s.items.len())
+            .unwrap();
+        for (cut, full) in rows.feed.shelves.iter().zip(&read.feed.shelves) {
+            assert_eq!(cut.items.len(), full.items.len().min(1));
+            assert_eq!(cut.total, full.items.len());
+        }
+        let page = |offset| FeedWindow::Shelf {
+            id: widest.id.clone(),
+            sort: crate::shelves::ShelfSort::Best,
+            offset,
+            limit: 1,
+        };
+        let second = stored_subject_feed(&library, &subject, &[], &page(1), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(second.feed.shelves.len(), 1);
+        let shelf = &second.feed.shelves[0];
+        assert_eq!(shelf.id, widest.id);
+        assert_eq!(shelf.total, widest.items.len());
+        assert_eq!(
+            shelf.items.iter().map(|c| &c.title).collect::<Vec<_>>(),
+            widest
+                .items
+                .iter()
+                .skip(1)
+                .take(1)
+                .map(|c| &c.title)
+                .collect::<Vec<_>>()
+        );
+        // Pages of one order share a revision; a rows read has none.
+        assert!(rows.shelf_order.is_none());
+        let first = stored_subject_feed(&library, &subject, &[], &page(0), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(first.shelf_order.is_some());
+        assert_eq!(first.shelf_order, second.shelf_order);
+        let card = |key: &str| crate::recommend::Recommendation {
+            work_key: key.into(),
+            ..crate::recommend::Recommendation::default()
+        };
+        assert_ne!(
+            shelf_order_digest(read.computed_at, &[card("a"), card("b")]),
+            shelf_order_digest(read.computed_at, &[card("b"), card("a")]),
+            "a reordered shelf is a new revision"
+        );
+        let missing = FeedWindow::Shelf {
+            id: "no-such-shelf".into(),
+            sort: crate::shelves::ShelfSort::Best,
+            offset: 0,
+            limit: 5,
+        };
+        let none = stored_subject_feed(&library, &subject, &[], &missing, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(none.feed.shelves.is_empty());
+        let hidden: Vec<String> = read.feed.shelves.iter().map(|s| s.id.clone()).collect();
+        let filtered = stored_subject_feed(
+            &library,
+            &subject,
+            &hidden,
+            &FeedWindow::Rows(usize::MAX),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert!(filtered.feed.shelves.is_empty());
 
         // A feed another release wrote, which no longer decodes, reads as none.
@@ -4130,10 +4348,12 @@ mod tests {
             .put_discover_feed(&subject, "not json", SeedScope::Own, None)
             .await
             .unwrap();
-        assert!(stored_subject_feed(&library, &subject, &[])
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            stored_subject_feed(&library, &subject, &[], &FeedWindow::Rows(usize::MAX), None)
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(stored_subject_feed_state(&library, &subject)
             .await
             .unwrap()
@@ -5610,6 +5830,7 @@ mod tests {
         library.refresh_library_works(&works).await.unwrap();
         let (seed, other) = (works[0].clone(), works[1].clone());
         let shelf = |id: &str, seeds: Vec<String>| DiscoverShelf {
+            total: 0,
             id: id.into(),
             title: id.into(),
             subtitle: None,
@@ -5649,11 +5870,12 @@ mod tests {
             ..bookclerk_library::WorkScope::default()
         };
         let read = || async {
-            let mut feed = stored_subject_feed(&library, &subject, &[])
-                .await
-                .unwrap()
-                .unwrap()
-                .feed;
+            let mut feed =
+                stored_subject_feed(&library, &subject, &[], &FeedWindow::Rows(usize::MAX), None)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .feed;
             drop_hidden_seed_shelves(&library, &mut feed, &scope)
                 .await
                 .unwrap();
@@ -5681,10 +5903,11 @@ mod tests {
             "only the heading named from the hidden work alone goes"
         );
         // Unscoped, the page reads the shelf as stored.
-        let unscoped = stored_subject_feed(&library, &subject, &[])
-            .await
-            .unwrap()
-            .unwrap();
+        let unscoped =
+            stored_subject_feed(&library, &subject, &[], &FeedWindow::Rows(usize::MAX), None)
+                .await
+                .unwrap()
+                .unwrap();
         assert_eq!(unscoped.feed.shelves.len(), all.len());
     }
 
@@ -5756,10 +5979,11 @@ mod tests {
                 .filter_map(|c| c.candidate_product_id.clone())
                 .collect()
         };
-        let before = stored_subject_feed(&library, &subject, &[])
-            .await
-            .unwrap()
-            .unwrap();
+        let before =
+            stored_subject_feed(&library, &subject, &[], &FeedWindow::Rows(usize::MAX), None)
+                .await
+                .unwrap()
+                .unwrap();
         assert!(cards(&before.feed).contains(&"d1".to_string()));
         let mut book =
             bookclerk_library::NewBook::minimal("d1", "alice@example.com", "us", "Deal d1");
@@ -5770,10 +5994,11 @@ mod tests {
         rank_subject_feed(&library, &registry, &subject, &opts)
             .await
             .unwrap();
-        let after = stored_subject_feed(&library, &subject, &[])
-            .await
-            .unwrap()
-            .unwrap();
+        let after =
+            stored_subject_feed(&library, &subject, &[], &FeedWindow::Rows(usize::MAX), None)
+                .await
+                .unwrap()
+                .unwrap();
         assert!(!cards(&after.feed).contains(&"d1".to_string()));
         assert!(cards(&after.feed).contains(&"d2".to_string()));
     }

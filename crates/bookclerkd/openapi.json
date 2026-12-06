@@ -35840,7 +35840,7 @@
           "Discover"
         ],
         "summary": "Returns the caller's stored Discover shelves; never builds them on the request.",
-        "description": "Shelves are ranked by queued `discover_candidates` and `discover_feed`\njobs. This route reads the stored feed, drops the caller's hidden shelves,\nand queues a fetch or ranking when the stored data is missing or stale:\n`state` is `preparing` (no shelves yet), `refreshing` (stored shelves,\nnewer ones queued) or `ready`.",
+        "description": "Shelves are ranked by queued `discover_candidates` and `discover_feed`\njobs. This route reads the stored feed, drops the caller's hidden shelves,\nand queues a fetch or ranking when the stored data is missing or stale:\n`state` is `preparing` (no shelves yet), `refreshing` (stored shelves,\nnewer ones queued) or `ready`. Each shelf carries its first\n`ROW_LEN` (20) titles and, in `total`, how many its See all page holds.",
         "operationId": "discover_recommendations",
         "responses": {
           "200": {
@@ -35902,6 +35902,213 @@
           },
           "500": {
             "description": "The lookup failed, or the caller's scope could not be read (no feed is shown unfiltered).",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/discover/shelves/{shelf_id}": {
+      "get": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Returns one page of a stored Discover shelf, for its See all view; never\nbuilds shelves on the request.",
+        "description": "The shelf comes from the same stored feed `GET /api/discover/recommendations`\nreads, filtered by the caller's scope and hidden shelves the same way,\nthen ordered by `sort` and cut to `offset..offset + limit`.",
+        "operationId": "discover_shelf",
+        "parameters": [
+          {
+            "name": "shelf_id",
+            "in": "path",
+            "description": "The shelf's id, as the feed gives it: 1 to 200 lowercase letters, digits, `:`, `_` or `-`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "author:ursula-k-le-guin"
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Titles to skip (default 0, at most 10000).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Most titles to return (default 48; 0 reads as 1, more than 96 as 96).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "How the titles are ordered (default `best`; `price` reads as `best` for a caller who may not see prices).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "How a shelf's See all page orders its titles.",
+              "enum": [
+                "best",
+                "newest",
+                "price",
+                "shortest",
+                "longest"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of the shelf.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoverShelfPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The shelf id or a query parameter is malformed: an unknown `sort`, a repeated parameter, a non-numeric `offset` or `limit`, or an `offset` past 10000.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "sort must be best, newest, price, shortest or longest"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller has no portal identity, or their session ended.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Unauthorized"
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The caller's stored feed has no such shelf (it was hidden, or a newer ranking replaced it).",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "no such shelf"
+              }
+            }
+          },
+          "500": {
+            "description": "The lookup failed, or the caller's scope could not be read (no shelf is shown unfiltered).",
             "content": {
               "text/plain": {
                 "schema": {
@@ -62649,7 +62856,62 @@
             "items": {
               "$ref": "#/components/schemas/Recommendation"
             },
-            "description": "Ordered collection of child entries for this response."
+            "description": "Ordered collection of child entries for this response: the whole\nshelf when stored, the row (or one page of it) when read."
+          },
+          "total": {
+            "type": "integer",
+            "description": "How many titles the whole shelf holds, as its See all page shows\nthem; at least `items.len()`.",
+            "example": 42,
+            "minimum": 0
+          }
+        }
+      },
+      "DiscoverShelfPage": {
+        "type": "object",
+        "description": "One page of a shelf's See all view.",
+        "required": [
+          "shelf"
+        ],
+        "properties": {
+          "shelf": {
+            "$ref": "#/components/schemas/DiscoverShelf",
+            "description": "The shelf, with this page's titles in `items` and how many it holds\nin `total`."
+          },
+          "next_offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The offset to ask for the next page; absent on the last page.",
+            "example": 48,
+            "minimum": 0
+          },
+          "state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FeedState",
+                "description": "How current the stored feed the shelf comes from is."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "computed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339 time that feed was ranked.",
+            "example": "2026-12-03T10:30:00+00:00"
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The shelf's order under this `sort` for this caller: pages with\ndifferent revisions do not join up, because a newer ranking or a\ncatalog refresh (a changed date or runtime) reordered the shelf\nbetween them. Absent when the caller has no stored feed.",
+            "example": "3f2a9c0e5b7d41a8c6e2f0b9d8a7c6e5"
           }
         }
       },

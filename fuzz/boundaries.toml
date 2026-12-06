@@ -603,6 +603,13 @@ input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.shelf_request]
+crate = "bookclerk-discover"
+boundary = "What a patron sends a Discover shelf's See all route: the shelf id path part and the offset, limit and sort query parameters of GET /api/discover/shelves/{shelf_id}"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.title_meta_fill]
 crate = "bookclerk-discover"
 boundary = "A user's title-meta query and the storefront lookups its store editions plan, from POST /api/discover/title-meta, its batch route and POST /api/discover/title-sample"
