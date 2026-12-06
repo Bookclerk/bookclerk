@@ -285,6 +285,38 @@ test("recordFromDoc ignores fields of the wrong type or range", () => {
   assert.deepEqual(record.genres, []);
 });
 
+test("recordFromDoc pins each author's Open Library id on that author", () => {
+  const record = recordFromDoc({
+    key: "/works/OL1W",
+    title: "Paired",
+    author_name: ["Ann", "", "Ann", "Bea", "Cy"],
+    author_key: ["OL1A", "OL2A", "OL3A", "/authors/ol4a", "OL5W"],
+  });
+  assert.ok(record);
+  assert.deepEqual(
+    record.credits.map((c) => [c.name, c.storeContributorId]),
+    [
+      ["Ann", "OL1A"],
+      ["Bea", "OL4A"],
+      ["Cy", undefined],
+    ],
+  );
+});
+
+test("recordFromDoc drops author ids that do not line up with the names", () => {
+  const record = recordFromDoc({
+    key: "/works/OL1W",
+    title: "Short",
+    author_name: ["Ann", "Bea"],
+    author_key: ["OL1A"],
+  });
+  assert.ok(record);
+  assert.deepEqual(
+    record.credits.map((c) => c.storeContributorId),
+    [undefined, undefined],
+  );
+});
+
 test("recordFromDoc caps long text and long lists", () => {
   const record = recordFromDoc({
     key: "/works/OL1W",

@@ -369,6 +369,23 @@ async fn apply_record(
             )
             .await?;
     }
+    // The catalog's own ids for the work's authors, so the person's works
+    // join across stores by the catalog id as they do by a store's.
+    if let Some(work_id) = &book.work_id {
+        let people: Vec<(String, String)> = record
+            .credits
+            .iter()
+            .filter_map(|c| {
+                let id = c.store_contributor_id.as_deref()?;
+                Some((c.name.clone(), id.to_string()))
+            })
+            .collect();
+        if !people.is_empty() {
+            library
+                .attach_catalog_contributor_ids(work_id, &matched.provider, &people)
+                .await?;
+        }
+    }
     library
         .enrich_edition(
             &book.edition_id,
