@@ -89,6 +89,11 @@ pub struct ScoringContext {
     /// recorded it, which cannot be told current.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inputs: Option<bookclerk_library::TasteInputFence>,
+    /// Digest of the ranking options the feed was ranked with
+    /// ([`ranking_options_digest`]). `None` for a feed stored before feeds
+    /// recorded it, which is always ranked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranked_with: Option<String>,
 }
 
 impl ScoringContext {
@@ -123,6 +128,16 @@ impl ScoringContext {
             choices_revision,
             ranking_policy: crate::RANKING_POLICY_VERSION,
             inputs: None,
+            ranked_with: None,
+        }
+    }
+
+    /// This context, of a ranking with `opts` ([`ranking_options_digest`]).
+    #[must_use]
+    pub fn ranked_with(self, opts: &crate::RecommendOptions) -> Self {
+        Self {
+            ranked_with: Some(ranking_options_digest(opts)),
+            ..self
         }
     }
 
@@ -145,6 +160,63 @@ impl ScoringContext {
             profile: bookclerk_library::TasteRevision::new(self.profile_revision?),
         })
     }
+}
+
+/// A digest of the ranking options that change what a ranking stores:
+/// 16 hex characters over the card limit, the vector space, the region,
+/// the listening and storefront switches and the GraphicAudio filter.
+///
+/// Options a ranking ignores (hidden shelves, purchase hints, fetch
+/// budgets) are left out, so changing them ranks nothing again.
+#[must_use]
+pub fn ranking_options_digest(opts: &crate::RecommendOptions) -> String {
+    use sha2::Digest as _;
+    let mut digest = sha2::Sha256::new();
+    let mut part = |text: &str| {
+        digest.update(text.as_bytes());
+        digest.update([0]);
+    };
+    part(&opts.limit.to_string());
+    part(&opts.vectors.space.model);
+    part(&opts.vectors.space.revision);
+    part(&opts.region);
+    part(opts.external_user_id.as_deref().unwrap_or(""));
+    part(if opts.include_listening { "1" } else { "0" });
+    for provider in &opts.listening_providers {
+        part(provider);
+    }
+    part("|");
+    part(if opts.fetch_storefront_candidates {
+        "1"
+    } else {
+        "0"
+    });
+    part(if opts.exclude_graphicaudio_series_sets {
+        "1"
+    } else {
+        "0"
+    });
+    part(if opts.embeddings_enabled { "1" } else { "0" });
+    let mut out = hex::encode(digest.finalize());
+    out.truncate(16);
+    out
+}
+
+/// A digest of what a stored feed shows: its shelves, cards and heading
+/// seeds, with what it was scored by left out, so two rankings that
+/// store the same shelves under newer revisions digest alike.
+///
+/// # Returns
+///
+/// `None` when `json` is not a stored feed.
+#[must_use]
+pub fn feed_content_digest(json: &str) -> Option<String> {
+    use sha2::Digest as _;
+    let mut value: serde_json::Value = serde_json::from_str(json).ok()?;
+    value.as_object_mut()?.remove("scored");
+    Some(hex::encode(sha2::Sha256::digest(
+        value.to_string().as_bytes(),
+    )))
 }
 
 /// A stored feed as read back.

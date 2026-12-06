@@ -877,6 +877,14 @@ pub async fn run_discover_feed(
             report.scope.as_str(),
         ));
     }
+    if report.skipped {
+        // Nothing a ranking reads moved since the stored feed was ranked.
+        return Ok(format!(
+            "subject={} scope={} unchanged inputs, not ranked",
+            subject.key(),
+            report.scope.as_str(),
+        ));
+    }
     info!(
         subject = %subject.key(),
         scope = report.scope.as_str(),
@@ -885,16 +893,23 @@ pub async fn run_discover_feed(
         bytes = report.stored_bytes,
         "stored discover feed"
     );
-    warm_feed_covers(state, &library, &subject).await;
-    // Open Discover pages on this node re-read at once; other nodes see the
-    // new `computed_at` on their next revision read.
-    crate::live::poke(bookclerk_library::control_plane::LiveTopic::Discover);
+    if report.changed {
+        warm_feed_covers(state, &library, &subject).await;
+        // Open Discover pages on this node re-read at once; other nodes
+        // see the live topic's bump on their next revision read.
+        crate::live::poke(bookclerk_library::control_plane::LiveTopic::Discover);
+    }
     Ok(format!(
-        "subject={} scope={} shelves={} candidates={} passes={passes} vectors={ranked_with}",
+        "subject={} scope={} shelves={} candidates={} passes={passes} vectors={ranked_with}{}",
         subject.key(),
         report.scope.as_str(),
         report.shelves,
-        report.candidates
+        report.candidates,
+        if report.changed {
+            ""
+        } else {
+            " shelves unchanged"
+        }
     ))
 }
 

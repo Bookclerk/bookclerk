@@ -42,7 +42,10 @@ id: the entity, `scheme` (the plugin key of the store that reported it),
 `marketplace` (empty for a store without marketplaces) and `value`. The
 triple is unique, so one store id names one entity. An entity can hold
 several ids, from several stores, and a contributor can even hold two ids
-of one store, because stores list one person twice.
+of one store, because stores list one person twice. A metadata provider's
+own ids for people (Open Library author keys) are kept the same way,
+under the provider's plugin key with no marketplace, and join and merge
+people as a store's do.
 
 ### 3. A store id merges what names made
 

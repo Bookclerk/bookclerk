@@ -2031,6 +2031,16 @@ pub struct RankReport {
     /// newer taste before it could be stored: the stored feed is as it
     /// was, and the next read or event ranks again.
     pub stored: bool,
+    /// Whether nothing was ranked because the stored feed was ranked from
+    /// exactly what a ranking would read now (the same taste input
+    /// revisions, taste, options, policy and candidate fetch): the stored
+    /// feed stands as it is, so `stored` is set and nothing was written.
+    pub skipped: bool,
+    /// Whether the stored shelves differ from the ones stored before
+    /// ([`crate::stored_feed::feed_content_digest`]). An unchanged feed is
+    /// still stored under its newer revisions, but open pages are not told
+    /// to read it again.
+    pub changed: bool,
 }
 
 /// Most rankings one call makes when what a ranking read moves under it.
@@ -2087,7 +2097,29 @@ async fn rank_feed_once(
     subject: &DiscoverSubject,
     opts: &RecommendOptions,
 ) -> Result<RankReport> {
+    // The stored feed, read once: whether a ranking would read anything
+    // new, and which headings keep their shelves.
+    let row = library.get_discover_feed(subject).await?;
+    let previous_digest = row
+        .as_ref()
+        .and_then(|row| crate::stored_feed::feed_content_digest(&row.feed_json));
+    let before = row.and_then(|row| subject_feed_of(subject, row));
+    if let Some(before) = &before {
+        if ranked_from_current_inputs(library, subject, opts, before).await? {
+            return Ok(RankReport {
+                stored: true,
+                skipped: true,
+                changed: false,
+                scope: before.scope,
+                shelves: before.feed.shelves.len(),
+                candidates: 0,
+                cards: before.feed.shelves.iter().map(|s| s.items.len()).sum(),
+                stored_bytes: 0,
+            });
+        }
+    }
     let (scope, taste, scored) = ranking_taste(library, subject, opts).await?;
+    let scored = scored.ranked_with(opts);
     // With storefront candidates turned off, stored rows from before stay
     // out of the feed; rows fetched for another seed scope (before the
     // subject had taste of their own, or after they lost it) do too.
@@ -2120,7 +2152,10 @@ async fn rank_feed_once(
     let mut rank_opts = opts.clone();
     rank_opts.include_purchase_hints = false;
     rank_opts.disabled_shelves = Vec::new();
-    let candidates: Vec<StorefrontCandidate> = map.into_values().collect();
+    // In a fixed order, so ties rank alike each time and a ranking from
+    // the same inputs stores the same shelves.
+    let mut candidates: Vec<StorefrontCandidate> = map.into_values().collect();
+    candidates.sort_by(|a, b| (&a.source, &a.product_id).cmp(&(&b.source, &b.product_id)));
     let languages = taste.language_set();
     let recs = rank_candidates(
         library,
@@ -2135,8 +2170,7 @@ async fn rank_feed_once(
     let shelf = taste.shelf;
     // The headings the stored feed shows keep their shelves while they
     // still fit the taste, so a ranking does not swap rows for small moves.
-    let previous: Vec<String> = stored_subject_feed_state(library, subject)
-        .await?
+    let previous: Vec<String> = before
         .map(|stored| stored.feed.shelves.into_iter().map(|s| s.id).collect())
         .unwrap_or_default();
     let mut feed = feed_from_recommendations(
@@ -2152,11 +2186,14 @@ async fn rank_feed_once(
     let json = encode_stored_feed(&mut feed, &pool, Some(&scored), STORED_FEED_MAX_BYTES).map_err(
         |e| crate::error::DiscoverError::message(format!("encode the discover feed: {e}")),
     )?;
+    // Open pages read the feed again only when its shelves changed.
+    let changed = previous_digest.is_none()
+        || crate::stored_feed::feed_content_digest(&json) != previous_digest;
     // A ranking always names its taste and the revisions it read at.
     let written = match scored.guard() {
         Some(guard) => {
             library
-                .put_discover_feed_if_current(subject, &json, scope, newest, &guard)
+                .put_discover_feed_if_current(subject, &json, scope, newest, &guard, changed)
                 .await?
         }
         None => false,
@@ -2164,12 +2201,84 @@ async fn rank_feed_once(
     let stored_bytes = serde_json::to_string(&json).map_or(json.len(), |escaped| escaped.len());
     Ok(RankReport {
         stored: written,
+        skipped: false,
+        changed: written && changed,
         scope,
         shelves: feed.shelves.len(),
         candidates: stored.len(),
         cards: feed.shelves.iter().map(|s| s.items.len()).sum(),
         stored_bytes,
     })
+}
+
+/// Whether `stored` was ranked from exactly what a ranking would read
+/// now, so ranking again would store the same feed: it names the subject's
+/// taste input revisions as they stand, the active taste (still activated
+/// at those revisions and young enough to serve), this release's policy,
+/// options that digest alike and the newest candidate fetch, and none of
+/// its cards is a book the library holds now.
+///
+/// Anything it cannot tell (a feed stored before it recorded these) reads
+/// as moved, and the subject is ranked.
+///
+/// # Errors
+///
+/// Returns the library read error.
+async fn ranked_from_current_inputs(
+    library: &LibraryStore,
+    subject: &DiscoverSubject,
+    opts: &RecommendOptions,
+    stored: &StoredSubjectFeed,
+) -> Result<bool> {
+    let Some(scored) = &stored.scored else {
+        return Ok(false);
+    };
+    let Some(inputs) = scored.inputs else {
+        return Ok(false);
+    };
+    if scored.ranking_policy != crate::RANKING_POLICY_VERSION
+        || scored.ranked_with.as_deref()
+            != Some(crate::stored_feed::ranking_options_digest(opts).as_str())
+    {
+        return Ok(false);
+    }
+    let fence = library.taste_input_fence(subject).await?;
+    if inputs != fence {
+        return Ok(false);
+    }
+    let Some(row) = library.get_discover_taste(subject).await? else {
+        return Ok(false);
+    };
+    if scored.profile_revision != Some(row.revision.get())
+        || row.input_fence != Some(fence)
+        || row.seed_scope != stored.scope
+        || !is_fresh(row.computed_at, Utc::now())
+    {
+        return Ok(false);
+    }
+    if library.newest_discover_candidate_fetch(subject).await? != stored.candidates_fetched_at {
+        return Ok(false);
+    }
+    // A book bought since moves none of these revisions: the feed's own
+    // cards are checked against the library, as a ranking would.
+    let (mut asins, mut isbns, mut products) = (Vec::new(), Vec::new(), Vec::new());
+    for card in stored.feed.shelves.iter().flat_map(|s| &s.items) {
+        asins.extend(card.asin.clone());
+        if let Some(isbn) = card.isbn.as_deref() {
+            isbns.push(isbn.to_string());
+            let canonical = bookclerk_enrich::canonicalize_isbn(isbn);
+            if !canonical.is_empty() {
+                isbns.push(canonical);
+            }
+        }
+        if let Some(product) = &card.candidate_product_id {
+            asins.push(product.clone());
+            isbns.push(product.clone());
+            products.push(product.clone());
+        }
+    }
+    let held = library.held_identifiers(&asins, &isbns, &products).await?;
+    Ok(held.asins.is_empty() && held.isbns.is_empty() && held.product_ids.is_empty())
 }
 
 /// Loads `subject`'s taste from the library and stores it, so the next
@@ -3001,21 +3110,29 @@ pub async fn stored_subject_feed_state(
     library: &LibraryStore,
     subject: &DiscoverSubject,
 ) -> Result<Option<StoredSubjectFeed>> {
-    let Some(stored) = library.get_discover_feed(subject).await? else {
-        return Ok(None);
-    };
+    Ok(library
+        .get_discover_feed(subject)
+        .await?
+        .and_then(|stored| subject_feed_of(subject, stored)))
+}
+
+/// `stored` decoded for `subject`; `None` when it does not decode.
+fn subject_feed_of(
+    subject: &DiscoverSubject,
+    stored: bookclerk_library::StoredFeed,
+) -> Option<StoredSubjectFeed> {
     let Some(DecodedFeed { feed, scored }) = decode_stored_feed(&stored.feed_json) else {
         tracing::debug!(subject = %subject.key(), "stored discover feed does not decode");
-        return Ok(None);
+        return None;
     };
-    Ok(Some(StoredSubjectFeed {
+    Some(StoredSubjectFeed {
         feed,
         scored,
         scope: stored.seed_scope,
         computed_at: stored.computed_at,
         candidates_fetched_at: stored.candidates_fetched_at,
         shelf_order: None,
-    }))
+    })
 }
 
 #[cfg(test)]
@@ -5579,6 +5696,7 @@ mod tests {
                     scope,
                     None,
                     &older.guard().unwrap(),
+                    true,
                 )
                 .await
                 .unwrap();
@@ -6099,6 +6217,105 @@ mod tests {
                 .unwrap()
                 .unwrap();
         assert_eq!(unscoped.feed.shelves.len(), all.len());
+    }
+
+    #[tokio::test]
+    async fn a_ranking_whose_inputs_did_not_move_is_skipped() {
+        let (library, alice) = two_member_library().await;
+        let subject = DiscoverSubject::User(alice.user_id.unwrap());
+        let mut registry = SourceRegistry::new();
+        registry.register(std::sync::Arc::new(FakeStore {
+            id: "up",
+            instance: None,
+            deals: Some(vec!["d1", "d2"]),
+            calls: std::sync::Arc::default(),
+            price_calls: std::sync::Arc::default(),
+            related: false,
+        }));
+        let opts = RecommendOptions::default();
+        fetch_subject_candidates(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        let first = rank_subject_feed(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        assert!(first.stored && first.changed && !first.skipped);
+        let ranked_at = |library: &LibraryStore| {
+            let library = library.clone();
+            let subject = subject.clone();
+            async move {
+                stored_subject_feed_state(&library, &subject)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .computed_at
+            }
+        };
+        let at = ranked_at(&library).await;
+
+        // Nothing it reads moved: nothing is ranked or written.
+        let again = rank_subject_feed(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        assert!(again.stored && again.skipped && !again.changed);
+        assert_eq!(again.shelves, first.shelves);
+        assert_eq!(ranked_at(&library).await, at);
+
+        // The taste is published again unchanged: a new revision, so it
+        // ranks again, and stores the same shelves under it without
+        // announcing them.
+        let row = library.get_discover_taste(&subject).await.unwrap().unwrap();
+        library
+            .put_discover_taste(&subject, &row.taste_json, None, row.seed_scope)
+            .await
+            .unwrap();
+        let republished = rank_subject_feed(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        assert!(republished.stored && !republished.skipped && !republished.changed);
+        let stored = stored_subject_feed_state(&library, &subject)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored.scored.unwrap().profile_revision,
+            library
+                .discover_taste_revision(&subject)
+                .await
+                .unwrap()
+                .map(TasteRevision::get)
+        );
+
+        // An option the ranking reads moved: it ranks again.
+        let other = RecommendOptions {
+            external_user_id: Some("someone".into()),
+            ..opts.clone()
+        };
+        let moved = rank_subject_feed(&library, &registry, &subject, &other)
+            .await
+            .unwrap();
+        assert!(moved.stored && !moved.skipped);
+        let stored = stored_subject_feed_state(&library, &subject)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored.scored.unwrap().ranked_with,
+            Some(crate::stored_feed::ranking_options_digest(&other))
+        );
+        let settled = rank_subject_feed(&library, &registry, &subject, &other)
+            .await
+            .unwrap();
+        assert!(settled.skipped);
+
+        // A new fetch is new input.
+        fetch_subject_candidates(&library, &registry, &subject, &other)
+            .await
+            .unwrap();
+        let fetched = rank_subject_feed(&library, &registry, &subject, &other)
+            .await
+            .unwrap();
+        assert!(fetched.stored && !fetched.skipped);
     }
 
     #[tokio::test]
