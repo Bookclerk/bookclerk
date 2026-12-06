@@ -16,6 +16,8 @@ struct Store {
     lists_series: bool,
     /// When true every listing is refused as a rate limit.
     limited: bool,
+    /// A page the store fails with an API error, when set.
+    fail_page: Option<u32>,
     /// The pages it was asked for.
     asked: Arc<Mutex<Vec<u32>>>,
 }
@@ -86,6 +88,9 @@ impl ContentSource for Store {
         if self.limited {
             return Err(bookclerk_source::SourceError::RateLimited(None));
         }
+        if self.fail_page == Some(query.page) {
+            return Err(bookclerk_source::SourceError::api("store down"));
+        }
         if query.store_id != "SERIES1" {
             return Ok(Some(EntityPage::default()));
         }
@@ -124,6 +129,7 @@ fn store(lists_series: bool, limited: bool) -> Store {
         books: (1..=5).map(book).collect(),
         lists_series,
         limited,
+        fail_page: None,
         asked: Arc::new(Mutex::new(Vec::new())),
     }
 }
@@ -153,8 +159,7 @@ async fn a_series_is_listed_to_its_last_page_and_pooled() {
         &target(StoreEntityKindKey::Series, "SERIES1"),
         50,
     )
-    .await
-    .unwrap();
+    .await;
     assert_eq!(report.calls, 3);
     assert_eq!(report.books, 5);
     let FillEnd::Listed(profile) = report.end else {
@@ -183,15 +188,11 @@ async fn a_fill_stops_at_its_budget_a_rate_limit_or_an_unlisted_kind() {
         .unwrap();
     let series = target(StoreEntityKindKey::Series, "SERIES1");
 
-    let report = fill_target(&store(true, false), &library, &series, 2)
-        .await
-        .unwrap();
+    let report = fill_target(&store(true, false), &library, &series, 2).await;
     assert_eq!((report.calls, report.books), (2, 4));
     assert!(matches!(report.end, FillEnd::Listed(_)));
 
-    let none = fill_target(&store(true, false), &library, &series, 0)
-        .await
-        .unwrap();
+    let none = fill_target(&store(true, false), &library, &series, 0).await;
     assert_eq!(
         none,
         FillReport {
@@ -201,16 +202,12 @@ async fn a_fill_stops_at_its_budget_a_rate_limit_or_an_unlisted_kind() {
         }
     );
 
-    let limited = fill_target(&store(true, true), &library, &series, 5)
-        .await
-        .unwrap();
+    let limited = fill_target(&store(true, true), &library, &series, 5).await;
     assert_eq!(limited.end, FillEnd::RateLimited);
     assert_eq!(limited.calls, 1);
 
     let person = target(StoreEntityKindKey::Contributor, "AUTHOR1");
-    let unsupported = fill_target(&store(true, false), &library, &person, 5)
-        .await
-        .unwrap();
+    let unsupported = fill_target(&store(true, false), &library, &person, 5).await;
     assert_eq!(unsupported.end, FillEnd::Unsupported);
     assert_eq!(unsupported.calls, 0);
 
@@ -220,10 +217,17 @@ async fn a_fill_stops_at_its_budget_a_rate_limit_or_an_unlisted_kind() {
         &target(StoreEntityKindKey::Series, "NOPE"),
         5,
     )
-    .await
-    .unwrap();
+    .await;
     let FillEnd::Listed(profile) = unknown.end else {
         panic!("listed: {unknown:?}");
     };
     assert!(!profile.found);
+
+    // A store failing after pages that were listed counts every call made.
+    let mut failing = store(true, false);
+    failing.fail_page = Some(2);
+    let failed = fill_target(&failing, &library, &series, 5).await;
+    assert_eq!(failed.calls, 2);
+    assert_eq!(failed.books, 2);
+    assert!(matches!(failed.end, FillEnd::Failed(_)), "{failed:?}");
 }

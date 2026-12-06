@@ -36,6 +36,10 @@ pub enum FillEnd {
     OutOfCalls,
     /// The store does not list this kind; nothing was asked.
     Unsupported,
+    /// The store (other than a rate limit) or the pool write failed; the
+    /// message says which, pages pooled before it stay pooled, and the
+    /// target stays due.
+    Failed(String),
 }
 
 /// What filling one target did.
@@ -63,16 +67,15 @@ pub struct FillReport {
 ///
 /// The calls made, the books pooled and how the listing ended.
 ///
-/// # Errors
-///
-/// Returns the store's error (other than a rate limit) or the library's
-/// write error; pages pooled before it stay pooled.
+/// A store or pool failure ends the listing as [`FillEnd::Failed`] with
+/// the calls made so far counted, so a caller keeps its call budget
+/// exact.
 pub async fn fill_target(
     source: &dyn ContentSource,
     library: &LibraryStore,
     target: &FillTarget,
     max_calls: u64,
-) -> crate::error::Result<FillReport> {
+) -> FillReport {
     let kind = EntityKind::from(target.key.kind);
     let mut report = FillReport {
         calls: 0,
@@ -80,7 +83,7 @@ pub async fn fill_target(
         end: FillEnd::Unsupported,
     };
     if !source.answers_entity_listing(kind) {
-        return Ok(report);
+        return report;
     }
     let region = if target.key.marketplace.is_empty() {
         DEFAULT_REGION.to_string()
@@ -108,9 +111,12 @@ pub async fn fill_target(
             Ok(None) => break,
             Err(SourceError::RateLimited(_)) => {
                 report.end = FillEnd::RateLimited;
-                return Ok(report);
+                return report;
             }
-            Err(err) => return Err(crate::error::DiscoverError::message(err.to_string())),
+            Err(err) => {
+                report.end = FillEnd::Failed(err.to_string());
+                return report;
+            }
         };
         if profile.is_none() {
             profile = Some(StoreEntityProfile {
@@ -129,8 +135,13 @@ pub async fn fill_target(
             .map(|hit| catalog_listing(source.plugin_key(), &region, hit, now))
             .collect();
         if !listings.is_empty() {
-            let recorded = library.record_catalog_listings(&listings).await?;
-            report.books += recorded.ids.iter().flatten().count();
+            match library.record_catalog_listings(&listings).await {
+                Ok(recorded) => report.books += recorded.ids.iter().flatten().count(),
+                Err(err) => {
+                    report.end = FillEnd::Failed(err.to_string());
+                    return report;
+                }
+            }
         }
         match answer.next_page {
             Some(next) if answer.found && next > page => page = next,
@@ -144,7 +155,7 @@ pub async fn fill_target(
         // of the id.
         None => FillEnd::Listed(StoreEntityProfile::default()),
     };
-    Ok(report)
+    report
 }
 
 #[cfg(test)]

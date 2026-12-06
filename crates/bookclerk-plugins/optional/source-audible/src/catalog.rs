@@ -830,6 +830,20 @@ fn page_window(total: usize, page: u32, limit: u32) -> (std::ops::Range<usize>, 
     (start..end, end < total)
 }
 
+/// A public catalog failure as a store error: a 429 stays a rate limit,
+/// with the wait Audible sent, so a caller listing many ids stops.
+fn catalog_error(err: bookclerk_audible_catalog::CatalogError) -> SourceError {
+    match err {
+        bookclerk_audible_catalog::CatalogError::RateLimited(retry_after) => {
+            SourceError::from_rate_limit(429, retry_after.as_deref())
+                .unwrap_or(SourceError::RateLimited(None))
+        }
+        bookclerk_audible_catalog::CatalogError::Http(message) => {
+            SourceError::Api(format!("Audible catalog error: {message}"))
+        }
+    }
+}
+
 /// One page of a series' books, by Audible's series ASIN, in series order,
 /// each placed in the series at its position.
 ///
@@ -875,7 +889,7 @@ async fn list_series_from(
 ) -> bookclerk_storefront::Result<bookclerk_storefront::EntityPage> {
     let Some(series) = fetch_series_listing(http, origin, series_asin)
         .await
-        .map_err(|err| SourceError::Api(err.to_string()))?
+        .map_err(catalog_error)?
     else {
         return Ok(bookclerk_storefront::EntityPage::default());
     };
@@ -887,7 +901,7 @@ async fn list_series_from(
         found.extend(
             fetch_products_by_asins(http, origin, &asins)
                 .await
-                .map_err(|err| SourceError::Api(err.to_string()))?,
+                .map_err(catalog_error)?,
         );
     }
     let series_asin = series_asin.trim().to_ascii_uppercase();
@@ -984,7 +998,7 @@ pub async fn list_author(
         false,
     )
     .await
-    .map_err(|err| SourceError::Api(err.to_string()))?;
+    .map_err(catalog_error)?;
     let full = products.len() >= size;
     let credited: Vec<CatalogProduct> = products
         .into_iter()
@@ -996,10 +1010,11 @@ pub async fn list_author(
             .find(|(_, a)| *a == asin)
             .map(|(n, _)| n.clone())
     });
-    // A later page with no credited books is the end of the author's list,
-    // not an unknown author.
-    let credited_empty = credited.is_empty();
-    let found = profile_name.is_some() || page > 1;
+    // The name search, not the credits, says whether more follows: a full
+    // page may credit only a namesake while later pages hold the author's
+    // books, so a full page keeps the listing going (and an author the
+    // search has not ruled out stays found).
+    let found = profile_name.is_some() || page > 1 || full;
     Ok(bookclerk_storefront::EntityPage {
         found,
         profile: bookclerk_plugin_sdk::EntityProfile {
@@ -1011,7 +1026,7 @@ pub async fn list_author(
             .into_iter()
             .map(|p| product_to_hit(p, format!("audible author ({asin})")))
             .collect(),
-        next_page: (found && full && !credited_empty).then(|| page.max(1) + 1),
+        next_page: full.then(|| page.max(1) + 1),
         total: None,
     })
 }

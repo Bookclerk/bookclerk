@@ -320,29 +320,28 @@ pub(crate) async fn run_catalog_fill(
                 target.key.marketplace.clone(),
                 target.key.value.clone(),
             ));
-            let outcome =
+            let report =
                 bookclerk_discover::fill_target(source.as_ref(), &library, &target, remaining)
                     .await;
-            let calls = outcome.as_ref().map_or(1, |report| report.calls);
-            remaining = remaining.saturating_sub(calls);
-            library.add_catalog_fill_calls(&scheme, &day, calls).await?;
-            match outcome {
-                Ok(report) => match report.end {
-                    bookclerk_discover::FillEnd::Listed(profile) => {
-                        library
-                            .record_store_entity_fill(&target.key, &profile, Utc::now())
-                            .await?;
-                        listed += 1;
-                        books += report.books;
-                    }
-                    bookclerk_discover::FillEnd::RateLimited => {
-                        info!(%scheme, "catalog fill paused: the store asked to slow down");
-                        break 'run;
-                    }
-                    bookclerk_discover::FillEnd::OutOfCalls => break 'run,
-                    bookclerk_discover::FillEnd::Unsupported => {}
-                },
-                Err(err) => {
+            remaining = remaining.saturating_sub(report.calls);
+            library
+                .add_catalog_fill_calls(&scheme, &day, report.calls)
+                .await?;
+            match report.end {
+                bookclerk_discover::FillEnd::Listed(profile) => {
+                    library
+                        .record_store_entity_fill(&target.key, &profile, Utc::now())
+                        .await?;
+                    listed += 1;
+                    books += report.books;
+                }
+                bookclerk_discover::FillEnd::RateLimited => {
+                    info!(%scheme, "catalog fill paused: the store asked to slow down");
+                    break 'run;
+                }
+                bookclerk_discover::FillEnd::OutOfCalls => break 'run,
+                bookclerk_discover::FillEnd::Unsupported => {}
+                bookclerk_discover::FillEnd::Failed(err) => {
                     warn!(%scheme, id = %target.key.value, error = %err, "catalog fill of one store id failed");
                     // To the back of the queue, so ids that keep failing do
                     // not hold the front of every later read.

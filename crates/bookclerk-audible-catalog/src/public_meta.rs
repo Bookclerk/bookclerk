@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use bookclerk_plugin_sdk::http::{Client, RequestBuilder, StatusCode};
+use bookclerk_plugin_sdk::http::{Client, RequestBuilder, Response, StatusCode};
 use serde_json::Value;
 
 use crate::error::{CatalogError, Result};
@@ -958,17 +958,37 @@ async fn catalog_products_from_response(req: RequestBuilder) -> Result<Vec<Catal
     catalog_list_from_response(req, CatalogList::Products).await
 }
 
+/// `response` when it succeeded: a 429 is [`CatalogError::RateLimited`]
+/// with the `Retry-After` it sent, another failure status
+/// [`CatalogError::Http`].
+///
+/// # Errors
+///
+/// As above.
+fn checked(response: Response) -> Result<Response> {
+    if response.status() == StatusCode::TOO_MANY_REQUESTS {
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        return Err(CatalogError::RateLimited(retry_after));
+    }
+    response
+        .error_for_status()
+        .map_err(|err| CatalogError::Http(err.to_string()))
+}
+
 /// Sends a catalog request and parses the product list `list` names.
 async fn catalog_list_from_response(
     req: RequestBuilder,
     list: CatalogList,
 ) -> Result<Vec<CatalogProduct>> {
-    let body = req
+    let response = req
         .send()
         .await
-        .map_err(|err| CatalogError::Http(err.to_string()))?
-        .error_for_status()
-        .map_err(|err| CatalogError::Http(err.to_string()))?
+        .map_err(|err| CatalogError::Http(err.to_string()))?;
+    let body = checked(response)?
         .bytes()
         .await
         .map_err(|err| CatalogError::Http(err.to_string()))?;
@@ -1451,9 +1471,7 @@ pub async fn fetch_series_listing(
     if response.status() == StatusCode::NOT_FOUND {
         return Ok(None);
     }
-    let reply: Value = response
-        .error_for_status()
-        .map_err(|err| CatalogError::Http(err.to_string()))?
+    let reply: Value = checked(response)?
         .json()
         .await
         .map_err(|err| CatalogError::Http(err.to_string()))?;
