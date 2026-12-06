@@ -198,7 +198,7 @@ async fn accepted_connections_hold_a_slot_until_closed() {
     let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let local = tcp.local_addr().unwrap();
     let (handshakes, mut accepted) = tokio::sync::mpsc::channel(4);
-    tokio::spawn(super::accept_loop(
+    bookclerk_config::task::spawn(super::accept_loop(
         tcp,
         Arc::new(server),
         None,
@@ -267,7 +267,7 @@ async fn an_idle_connection_is_closed() {
     let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let local = tcp.local_addr().unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
-    let accept = tokio::spawn(async move {
+    let accept = bookclerk_config::task::spawn(async move {
         let (stream, _) = tcp.accept().await.unwrap();
         acceptor.accept(stream).await.unwrap()
     });
@@ -306,7 +306,7 @@ async fn a_stalled_server_bounds_finished_handshakes() {
     let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let local = tcp.local_addr().unwrap();
     let (handshakes, mut accepted) = tokio::sync::mpsc::channel(1);
-    tokio::spawn(super::accept_loop(
+    bookclerk_config::task::spawn(super::accept_loop(
         tcp,
         Arc::new(server),
         None,

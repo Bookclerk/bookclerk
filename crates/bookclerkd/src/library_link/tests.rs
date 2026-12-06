@@ -55,7 +55,7 @@ pub(super) async fn serve(app: axum::Router) -> SocketAddr {
     let app = app.layer(axum::Extension(crate::node_api::transport::LocalAddr(
         local,
     )));
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn(async move {
         axum::serve(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -371,7 +371,7 @@ async fn start_host_client<T: JobTransport + 'static>(
     )
     .unwrap();
     let (stop, shutdown) = watch::channel(false);
-    tokio::spawn(
+    bookclerk_config::task::spawn(
         LinkSupervisor {
             library: host.clone(),
             files_dir: host_files.to_path_buf(),
@@ -381,7 +381,7 @@ async fn start_host_client<T: JobTransport + 'static>(
         }
         .run(shutdown.clone()),
     );
-    tokio::spawn(client.run(shutdown));
+    bookclerk_config::task::spawn(client.run(shutdown));
     (handle, stop)
 }
 
@@ -4630,7 +4630,7 @@ mod results_and_uploads {
             !files_under(local_out.path()).is_empty()
         })
         .await;
-        let retry = tokio::spawn({
+        let retry = bookclerk_config::task::spawn({
             let upload_id = upload_id.clone();
             let token = token.clone();
             let addr = world.addr;
@@ -6543,7 +6543,7 @@ async fn leaving_stops_the_running_client() {
     let (stop, mut stopped) = watch::channel(false);
     let stop = Arc::new(stop);
     let (shut, shutdown) = watch::channel(false);
-    let watcher = tokio::spawn(super::stop_when_inactive(
+    let watcher = bookclerk_config::task::spawn(super::stop_when_inactive(
         host.clone(),
         "library-leave".into(),
         "node-leave".into(),
@@ -6563,7 +6563,7 @@ async fn leaving_stops_the_running_client() {
     let (stop, mut stopped) = watch::channel(false);
     let stop = Arc::new(stop);
     let (_shut, shutdown) = watch::channel(false);
-    let watcher = tokio::spawn(super::stop_when_inactive(
+    let watcher = bookclerk_config::task::spawn(super::stop_when_inactive(
         host.clone(),
         "library-leave".into(),
         "node-leave".into(),
@@ -6611,7 +6611,7 @@ async fn a_rejoin_as_another_node_stops_the_previous_client() {
 
     let (stop, mut stopped) = watch::channel(false);
     let (_shut, shutdown) = watch::channel(false);
-    let watcher = tokio::spawn(super::stop_when_inactive(
+    let watcher = bookclerk_config::task::spawn(super::stop_when_inactive(
         host.clone(),
         "library-rejoin".into(),
         "node-old".into(),
@@ -6667,7 +6667,7 @@ async fn a_lost_dial_lease_stops_the_client() {
 
     let (stop, mut stopped) = watch::channel(false);
     let (_shut, shutdown) = watch::channel(false);
-    let watcher = tokio::spawn(super::stop_when_inactive(
+    let watcher = bookclerk_config::task::spawn(super::stop_when_inactive(
         host.clone(),
         "library-lease".into(),
         "node-lease".into(),
@@ -6782,7 +6782,9 @@ async fn a_guarded_task_is_aborted_with_its_guard() {
         .await
         .expect("the guarded task is aborted");
     }
-    let guard = AbortOnDrop(Some(tokio::spawn(std::future::pending::<()>())));
+    let guard = AbortOnDrop(Some(bookclerk_config::task::spawn(
+        std::future::pending::<()>(),
+    )));
     let aborted = guard
         .0
         .as_ref()
@@ -6790,9 +6792,9 @@ async fn a_guarded_task_is_aborted_with_its_guard() {
         .unwrap();
     drop(guard);
     finished(&aborted).await;
-    let pending = tokio::spawn(std::future::pending::<()>());
+    let pending = bookclerk_config::task::spawn(std::future::pending::<()>());
     let waited = pending.abort_handle();
-    let wait = tokio::spawn(super::join_or_abort(pending));
+    let wait = bookclerk_config::task::spawn(super::join_or_abort(pending));
     tokio::task::yield_now().await;
     assert!(!waited.is_finished());
     wait.abort();

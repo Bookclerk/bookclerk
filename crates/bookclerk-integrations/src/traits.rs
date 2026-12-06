@@ -593,7 +593,7 @@ mod tests {
             delivery_attempt: 1,
             ..DomainEvent::default()
         };
-        let handle = tokio::spawn({
+        let handle = bookclerk_config::task::spawn({
             let cancel = Arc::clone(&cancel);
             async move { integ.deliver_domain_event_cancelable(event, cancel).await }
         });

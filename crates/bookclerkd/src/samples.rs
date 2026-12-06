@@ -308,7 +308,7 @@ impl SampleService {
         let dir = self.dir.clone();
         let budget = self.budget;
         let publishing = Arc::clone(&self.publishing);
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             let mut whole = first.clone();
             // A listener that left only stops the sends; the cut goes on
             // for the cache.
@@ -435,7 +435,7 @@ async fn keep(
     let dir = dir.to_path_buf();
     let name = name.to_owned();
     let bytes = bytes.to_vec();
-    let _ = tokio::task::spawn_blocking(move || {
+    let _ = bookclerk_config::task::spawn_blocking(move || {
         let _flight = flight;
         let staged = dir.join(format!(".{name}.{:016x}", rand::random::<u64>()));
         if let Err(err) = std::fs::write(&staged, &bytes) {
@@ -465,7 +465,7 @@ async fn read_cached(path: &std::path::Path) -> Option<Vec<u8>> {
     let bytes = tokio::fs::read(path).await.ok()?;
     let touched = path.to_path_buf();
     // Best effort: an entry not marked is only evicted sooner.
-    let _ = tokio::task::spawn_blocking(move || {
+    let _ = bookclerk_config::task::spawn_blocking(move || {
         std::fs::File::options()
             .write(true)
             .open(&touched)

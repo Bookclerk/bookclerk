@@ -43,6 +43,7 @@ fn operator_actor() -> ConfigActor {
 /// process stops.
 pub fn spawn_config_reconciler(state: Arc<AppState>) {
     crate::node_queue::spawn_woken_loop(
+        "config_reconciler",
         state,
         crate::node_queue::config_wait,
         |state| async move {
@@ -810,6 +811,7 @@ pub enum OutputDomainChange {
 /// backstop pass, until the process stops.
 pub fn spawn_deployment_reconciler(state: Arc<AppState>) {
     crate::node_queue::spawn_woken_loop(
+        "deployment_reconciler",
         state,
         crate::node_queue::deployment_wait,
         |state| async move {
@@ -1733,13 +1735,15 @@ async fn installed_plugin(
     plugin_key: &str,
 ) -> Result<bookclerk_plugin_host::DiscoveredPlugin, Response> {
     let cfg = config.clone();
-    let found = tokio::task::spawn_blocking(move || bookclerk_plugin_host::discover_plugins(&cfg))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default()
-        .into_iter()
-        .find(|plugin| plugin.plugin_key().canonical() == plugin_key);
+    let found = bookclerk_config::task::spawn_blocking(move || {
+        bookclerk_plugin_host::discover_plugins(&cfg)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default()
+    .into_iter()
+    .find(|plugin| plugin.plugin_key().canonical() == plugin_key);
     found.ok_or_else(|| {
         (
             StatusCode::CONFLICT,

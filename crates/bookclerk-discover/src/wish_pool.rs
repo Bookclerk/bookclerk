@@ -7,6 +7,7 @@
 //! browser sends with the wish stay on the wish's own rows, so one person's
 //! wish never changes what everyone else sees.
 
+use bookclerk_config::task::JoinSetExt as _;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -84,7 +85,7 @@ pub async fn pool_wish_editions(
             continue;
         };
         let product_id = product_id.clone();
-        tasks.spawn(async move {
+        tasks.spawn_traced(async move {
             let plugin_key = source.plugin_key().to_string();
             (index, plugin_key, lookup(source, &product_id).await)
         });

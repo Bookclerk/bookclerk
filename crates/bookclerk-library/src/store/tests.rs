@@ -1836,7 +1836,7 @@ async fn concurrent_claim_redeem_sets_only_winner_password() {
     let hash_b_clone = hash_b.clone();
     // Spawn so each redeem is a distinct Tokio task. `join!` would poll both
     // futures on the test's `block_on` context and nest SQLite savepoints.
-    let task_a = tokio::spawn(async move {
+    let task_a = bookclerk_config::task::spawn(async move {
         store_a
             .redeem_claim_ticket_to_session(
                 ticket_hash,
@@ -1848,7 +1848,7 @@ async fn concurrent_claim_redeem_sets_only_winner_password() {
             )
             .await
     });
-    let task_b = tokio::spawn(async move {
+    let task_b = bookclerk_config::task::spawn(async move {
         store_b
             .redeem_claim_ticket_to_session(
                 ticket_hash,
@@ -2843,7 +2843,7 @@ async fn list_jobs_waits_out_a_peer_sqlite_lock() {
     holder.execute_batch("BEGIN EXCLUSIVE").expect("lock");
 
     let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
-    let listed = tokio::spawn(async move {
+    let listed = bookclerk_config::task::spawn(async move {
         let result = store.list_jobs(10).await;
         let _ = done_tx.send(());
         result
@@ -2886,7 +2886,7 @@ async fn has_held_titles_waits_out_a_peer_sqlite_lock() {
     holder.execute_batch("BEGIN EXCLUSIVE").expect("lock");
 
     let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
-    let counted = tokio::spawn(async move {
+    let counted = bookclerk_config::task::spawn(async move {
         let result = store.has_held_titles().await;
         let _ = done_tx.send(());
         result
@@ -2996,7 +2996,7 @@ async fn concurrent_identical_admits_coalesce() {
     let mut handles = Vec::new();
     for _ in 0..16 {
         let store = store.clone();
-        handles.push(tokio::spawn(async move {
+        handles.push(bookclerk_config::task::spawn(async move {
             store.enqueue_job(scan_spec(None, 8)).await.unwrap()
         }));
     }
@@ -3020,7 +3020,7 @@ async fn concurrent_admits_never_exceed_max_pending() {
     let mut handles = Vec::new();
     for i in 0..12 {
         let store = store.clone();
-        handles.push(tokio::spawn(async move {
+        handles.push(bookclerk_config::task::spawn(async move {
             store
                 .enqueue_job(scan_spec(Some(&format!("acct-{i}")), 3))
                 .await
@@ -3048,7 +3048,7 @@ async fn concurrent_claims_have_one_winner() {
     let mut handles = Vec::new();
     for i in 0..8 {
         let store = store.clone();
-        handles.push(tokio::spawn(async move {
+        handles.push(bookclerk_config::task::spawn(async move {
             store
                 .claim_next_job(JobResourceClass::Network, &format!("w-{i}"), 60)
                 .await
@@ -3835,11 +3835,11 @@ async fn cancel_versus_claim_always_cancels_or_flags_running() {
         let cancel = {
             let store = store.clone();
             let id = id.clone();
-            tokio::spawn(async move { store.request_job_cancel(&id).await })
+            bookclerk_config::task::spawn(async move { store.request_job_cancel(&id).await })
         };
         let claim = {
             let store = store.clone();
-            tokio::spawn(async move {
+            bookclerk_config::task::spawn(async move {
                 store
                     .claim_next_job(JobResourceClass::Network, "worker-race", 60)
                     .await
@@ -3892,11 +3892,15 @@ async fn temp_quota_rejects_oversized_and_concurrent_reserves() {
     let a = {
         let store2 = store2.clone();
         let id = id.clone();
-        tokio::spawn(async move { store2.reserve_job_temp_path(&id, "/tmp/a", 80, 100).await })
+        bookclerk_config::task::spawn(async move {
+            store2.reserve_job_temp_path(&id, "/tmp/a", 80, 100).await
+        })
     };
     let b = {
         let store2 = store2.clone();
-        tokio::spawn(async move { store2.reserve_job_temp_path(&id, "/tmp/b", 80, 100).await })
+        bookclerk_config::task::spawn(async move {
+            store2.reserve_job_temp_path(&id, "/tmp/b", 80, 100).await
+        })
     };
     let (ra, rb) = tokio::join!(a, b);
     let ok = u32::from(ra.unwrap().is_ok()) + u32::from(rb.unwrap().is_ok());
@@ -4416,7 +4420,7 @@ async fn concurrent_host_cas_claims_do_not_skip_keyset_pages() {
     for i in 0..2 {
         let store = store.clone();
         let barrier = barrier.clone();
-        handles.push(tokio::spawn(async move {
+        handles.push(bookclerk_config::task::spawn(async move {
             barrier.wait().await;
             let mut n = 0u32;
             while store
@@ -4584,7 +4588,7 @@ async fn dispatch_snapshot_cas_two_stores_agree() {
     let id2 = id.clone();
     let op1 = op.clone();
     let op2 = op.clone();
-    let a = tokio::spawn(async move {
+    let a = bookclerk_config::task::spawn(async move {
         super::event_outbox::with_snapshot_claim_wait(async move {
             s1.dispatch_event_deliveries(
                 &id1,
@@ -4598,7 +4602,7 @@ async fn dispatch_snapshot_cas_two_stores_agree() {
         })
         .await
     });
-    let b = tokio::spawn(async move {
+    let b = bookclerk_config::task::spawn(async move {
         super::event_outbox::with_snapshot_claim_wait(async move {
             s2.dispatch_event_deliveries(
                 &id2,
@@ -5631,7 +5635,7 @@ async fn postgres_concurrent_event_claims_respect_in_flight_cap() {
     for i in 0..2 {
         let store = store.clone();
         let barrier = barrier.clone();
-        handles.push(tokio::spawn(async move {
+        handles.push(bookclerk_config::task::spawn(async move {
             barrier.wait().await;
             store
                 .lease_next_event_delivery(
@@ -7455,7 +7459,7 @@ async fn postgres_concurrent_wake_claims_do_not_share_slice() {
     for i in 0..2 {
         let store = store.clone();
         let barrier = barrier.clone();
-        handles.push(tokio::spawn(async move {
+        handles.push(bookclerk_config::task::spawn(async move {
             barrier.wait().await;
             store
                 .process_pending_wakes(1, &format!("wake-{i}"), 60)
@@ -7566,7 +7570,7 @@ async fn postgres_concurrent_admits_never_exceed_max_pending() {
     let mut handles = Vec::new();
     for i in 0..12 {
         let store = store.clone();
-        handles.push(tokio::spawn(async move {
+        handles.push(bookclerk_config::task::spawn(async move {
             store
                 .enqueue_job(scan_spec(Some(&format!("acct-{i}")), 3))
                 .await
@@ -7602,11 +7606,15 @@ async fn postgres_concurrent_reserves_respect_quota() {
     let a = {
         let store = store.clone();
         let id = id.clone();
-        tokio::spawn(async move { store.reserve_job_temp_path(&id, "/tmp/a", 80, 100).await })
+        bookclerk_config::task::spawn(async move {
+            store.reserve_job_temp_path(&id, "/tmp/a", 80, 100).await
+        })
     };
     let b = {
         let store = store.clone();
-        tokio::spawn(async move { store.reserve_job_temp_path(&id, "/tmp/b", 80, 100).await })
+        bookclerk_config::task::spawn(async move {
+            store.reserve_job_temp_path(&id, "/tmp/b", 80, 100).await
+        })
     };
     let (ra, rb) = tokio::join!(a, b);
     let ok = u32::from(ra.unwrap().is_ok()) + u32::from(rb.unwrap().is_ok());

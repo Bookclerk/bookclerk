@@ -247,7 +247,7 @@ async fn semaphore_never_exceeds_its_limit(store_a: LibraryStore, store_b: Libra
             store_b.clone()
         };
         let (in_flight, peak, done) = (in_flight.clone(), peak.clone(), done.clone());
-        workers.push(tokio::spawn(async move {
+        workers.push(bookclerk_config::task::spawn(async move {
             let node = if w % 2 == 0 { "node-a" } else { "node-b" };
             let owner = format!("worker-{w}");
             let deadline = tokio::time::Instant::now() + Duration::from_secs(60);

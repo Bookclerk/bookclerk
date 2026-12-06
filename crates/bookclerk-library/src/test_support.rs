@@ -658,7 +658,7 @@ mod tests {
         ));
         exec.sizes().push(3);
         let poisoner = Arc::clone(&exec);
-        let _ = std::thread::spawn(move || {
+        let _ = bookclerk_config::task::thread(move || {
             let _guard = poisoner.sizes.lock().expect("fresh lock");
             panic!("poison the sizes lock");
         })

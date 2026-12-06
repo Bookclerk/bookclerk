@@ -1457,7 +1457,7 @@ mod tests {
             .await;
             let loser_store = store.clone();
             let loser_key = key.clone();
-            let loser = tokio::spawn(async move {
+            let loser = bookclerk_config::task::spawn(async move {
                 replace_document(
                     &loser_store,
                     &operator(),
@@ -1490,7 +1490,7 @@ mod tests {
             .await;
             let third = {
                 let (store, key, body) = (store.clone(), key.clone(), third_body.clone());
-                tokio::spawn(async move {
+                bookclerk_config::task::spawn(async move {
                     replace_document(&store, &operator(), &key, 1, 2, &body, "op-race-third").await
                 })
             };
@@ -1677,7 +1677,7 @@ mod tests {
             arm_staged_pause(pause).await;
             let writer = {
                 let (store, key, wide) = (store.clone(), key.clone(), wide.clone());
-                tokio::spawn(async move {
+                bookclerk_config::task::spawn(async move {
                     import_if_absent(&store, &operator(), &key, 1, &wide, "op-vanish-import").await
                 })
             };
@@ -1698,7 +1698,7 @@ mod tests {
             let writer = {
                 let (store, key) = (store.clone(), key.clone());
                 let wider = wide_document(width.saturating_mul(3).min(8_000) + 5);
-                tokio::spawn(async move {
+                bookclerk_config::task::spawn(async move {
                     replace_document(&store, &operator(), &key, 1, 1, &wider, "op-vanish-replace")
                         .await
                 })

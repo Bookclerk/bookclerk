@@ -16,6 +16,7 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use bookclerk_library::control_plane::ScanRequester;
 use bookclerk_library::quality::{held_stream, is_upgrade, StreamQuality};
@@ -45,10 +46,13 @@ const HOLDINGS_PAGE: u64 = 64;
 /// Every hour, runs the quality-upgrade check for the accounts whose daily
 /// check is due, while `library.upgrade_quality` is on.
 pub fn spawn_quality_upgrade_loop(state: Arc<AppState>) {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("quality_upgrades", async move {
         loop {
             tokio::time::sleep(jittered_delay(QUALITY_UPGRADE_TICK)).await;
-            match queue_quality_upgrades(state.clone()).await {
+            match queue_quality_upgrades(state.clone())
+                .instrument(bookclerk_config::task::pass_span("quality_upgrades"))
+                .await
+            {
                 Ok(0) => {}
                 Ok(queued) => info!(queued, "quality upgrades enqueued"),
                 Err(err) => warn!(error = %err, "quality upgrade check failed"),

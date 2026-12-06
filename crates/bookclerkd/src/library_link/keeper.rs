@@ -607,7 +607,7 @@ impl SignInPusher {
         let lock = account_refresh_lock(key);
         let failed_until = Arc::clone(&self.schedule.failed_until);
         let late_key = key.clone();
-        let task = tokio::spawn(async move {
+        let task = bookclerk_config::task::spawn(async move {
             // Held through reading, refreshing and storing the sign-in: a
             // second link waits, then reads the refreshed one.
             let _held = lock.lock().await;
@@ -705,7 +705,7 @@ mod tests {
         let (finish, finished) = tokio::sync::oneshot::channel::<()>();
         schedule.left_running(
             key.clone(),
-            tokio::spawn(async move {
+            bookclerk_config::task::spawn(async move {
                 let _ = finished.await;
             }),
         );

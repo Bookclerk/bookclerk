@@ -78,7 +78,7 @@ async fn start(host: &LibraryStore, link: &LibraryLink) -> (HostClientHandle, wa
     )
     .unwrap();
     let (stop, shutdown) = watch::channel(false);
-    tokio::spawn(client.run(shutdown));
+    bookclerk_config::task::spawn(client.run(shutdown));
     connected(&handle, 1).await;
     (handle, stop)
 }

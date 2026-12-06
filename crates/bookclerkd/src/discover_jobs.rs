@@ -141,10 +141,11 @@ async fn deployed_storefronts(
     config.paths.as_ref()?;
     // Discovery walks and hashes every installed plugin: keep it off the
     // async workers.
-    let discovered =
-        tokio::task::spawn_blocking(move || bookclerk_plugin_host::discover_plugins(&config))
-            .await
-            .ok()?;
+    let discovered = bookclerk_config::task::spawn_blocking(move || {
+        bookclerk_plugin_host::discover_plugins(&config)
+    })
+    .await
+    .ok()?;
     let plugins = match discovered {
         Ok(plugins) => plugins,
         Err(err) => {

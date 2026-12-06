@@ -175,7 +175,7 @@ impl LocalFsBackend {
         let storage_prefix = self.prefix.clone();
         let list_prefix = prefix.to_string();
         let cursor = cursor.map(str::to_string);
-        tokio::task::spawn_blocking(move || {
+        bookclerk_config::task::spawn_blocking(move || {
             list_page_indexed(
                 &root,
                 &storage_prefix,
@@ -391,7 +391,7 @@ async fn signature_of(path: &Path, meta: &std::fs::Metadata, kind: FsKind) -> Op
     #[cfg(windows)]
     if kind.is_local() {
         let path = path.to_path_buf();
-        let index = tokio::task::spawn_blocking(move || fs_kind::file_index(&path))
+        let index = bookclerk_config::task::spawn_blocking(move || fs_kind::file_index(&path))
             .await
             .ok()
             .flatten();
@@ -455,7 +455,7 @@ fn file_signature(meta: &std::fs::Metadata, kind: FsKind) -> Option<String> {
 /// `statfs` on a stalled network mount can block.
 async fn kind_of(path: &Path) -> FsKind {
     let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || fs_kind::classify_nearest(&path))
+    bookclerk_config::task::spawn_blocking(move || fs_kind::classify_nearest(&path))
         .await
         .unwrap_or(FsKind::Unknown)
 }
@@ -463,7 +463,7 @@ async fn kind_of(path: &Path) -> FsKind {
 /// The device id of the file system holding `path`, off the async runtime.
 async fn device_of(path: &Path) -> Option<u64> {
     let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || fs_kind::device_of(&path))
+    bookclerk_config::task::spawn_blocking(move || fs_kind::device_of(&path))
         .await
         .ok()
         .flatten()
@@ -496,7 +496,7 @@ async fn rename_settled(from: &Path, to: &Path) -> std::io::Result<()> {
 /// be opened is not the same file as anything.
 async fn same_file(a: &Path, b: &Path) -> bool {
     let (a, b) = (a.to_path_buf(), b.to_path_buf());
-    tokio::task::spawn_blocking(move || ::same_file::is_same_file(a, b).unwrap_or(false))
+    bookclerk_config::task::spawn_blocking(move || ::same_file::is_same_file(a, b).unwrap_or(false))
         .await
         .unwrap_or(false)
 }
@@ -635,7 +635,7 @@ impl StorageBackend for LocalFsBackend {
                 expected.clone(),
                 options.no_overwrite,
             );
-            return tokio::task::spawn_blocking(move || {
+            return bookclerk_config::task::spawn_blocking(move || {
                 conditioned_move::run(&backend, &from, &to, &expected, no_overwrite)
             })
             .await
@@ -1612,7 +1612,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let backend = LocalFsBackend::new(dir.path().to_path_buf()).unwrap();
         let backend_task = backend.clone();
-        let task = tokio::spawn(async move {
+        let task = bookclerk_config::task::spawn(async move {
             let body = std::pin::pin!(tokio::io::empty());
             // Block after the temp file is created by using a reader that waits.
             struct WaitRead;

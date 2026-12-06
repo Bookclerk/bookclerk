@@ -1727,7 +1727,7 @@ upload_url = "https://example.invalid"
         let handles: Vec<_> = (0..8)
             .map(|i| {
                 let path = path.clone();
-                std::thread::spawn(move || {
+                crate::task::thread(move || {
                     let mut cfg = Config::default();
                     cfg.library.auto_acquire = i % 2 == 0;
                     cfg.write_toml_file(&path)

@@ -1440,7 +1440,7 @@ async fn postgres_window_recording_and_cleanup_lock_editions_before_the_counter(
             .await
             .unwrap();
         let writer = recording.clone();
-        let record = tokio::spawn(async move {
+        let record = bookclerk_config::task::spawn(async move {
             let mut changed = cleanup_work();
             changed.editions[0].edition.metadata.title = "Updated window title".into();
             record_window_page(&writer, "lib", "recorded", &[changed]).await
@@ -1449,7 +1449,7 @@ async fn postgres_window_recording_and_cleanup_lock_editions_before_the_counter(
         assert!(first[0].contains("live_topic_revisions"), "{first:?}");
 
         let sweeper = cleaning.clone();
-        let cleanup = tokio::spawn(async move {
+        let cleanup = bookclerk_config::task::spawn(async move {
             if clear {
                 clear_window_books(&sweeper, "lib").await
             } else {
@@ -1511,11 +1511,15 @@ async fn postgres_window_sweep_orders_with_publication_of_staged_pieces() {
         .await
         .unwrap();
     let publisher = writer.clone();
-    let publish = tokio::spawn(async move { publish_window_rows(&publisher, next.rows).await });
+    let publish =
+        bookclerk_config::task::spawn(
+            async move { publish_window_rows(&publisher, next.rows).await },
+        );
     let waits = waiting_window_statements(&observer, 1).await;
     assert!(waits[0].contains("live_topic_revisions"), "{waits:?}");
     let sweeping = cleaner.clone();
-    let mut sweep = tokio::spawn(async move { drop_unnamed_parts(&sweeping, "lib").await });
+    let mut sweep =
+        bookclerk_config::task::spawn(async move { drop_unnamed_parts(&sweeping, "lib").await });
     let waits = tokio::select! {
         waits = waiting_window_statements(&observer, 2) => waits,
         early = &mut sweep => panic!("sweep completed before publication committed: {early:?}"),
@@ -1560,7 +1564,8 @@ async fn postgres_window_sweep_orders_with_publication_of_staged_pieces() {
         .unwrap()
         .unwrap();
     let sweeping = cleaner.clone();
-    let sweep = tokio::spawn(async move { drop_unnamed_parts(&sweeping, "lib").await });
+    let sweep =
+        bookclerk_config::task::spawn(async move { drop_unnamed_parts(&sweeping, "lib").await });
     let waits = waiting_window_statements(&observer, 1).await;
     assert!(
         waits[0]
@@ -1569,7 +1574,10 @@ async fn postgres_window_sweep_orders_with_publication_of_staged_pieces() {
         "{waits:?}"
     );
     let publisher = writer.clone();
-    let publish = tokio::spawn(async move { publish_window_rows(&publisher, lost.rows).await });
+    let publish =
+        bookclerk_config::task::spawn(
+            async move { publish_window_rows(&publisher, lost.rows).await },
+        );
     let waits = waiting_window_statements(&observer, 2).await;
     assert!(
         waits.iter().any(|sql| sql.contains("bookclerk_slots")),
