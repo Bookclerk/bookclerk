@@ -19,6 +19,8 @@
 //!   a root span ([`root_span!`](crate::root_span)) for each unit it handles.
 
 use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 
 use tokio::runtime::Handle;
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
@@ -45,7 +47,7 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    tokio::spawn(future.in_current_span())
+    tokio::spawn(carried(future.in_current_span()))
 }
 
 /// Spawns `future` on `handle`'s runtime inside the caller's current span.
@@ -65,7 +67,7 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    handle.spawn(future.in_current_span())
+    handle.spawn(carried(future.in_current_span()))
 }
 
 /// Spawns long-lived `future` on the current Tokio runtime outside every
@@ -93,7 +95,7 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    tokio::spawn(future.instrument(tracing::Span::none()))
+    tokio::spawn(carried(future.instrument(tracing::Span::none())))
 }
 
 /// Spawns `!Send` `future` on the current `LocalSet` inside the caller's
@@ -118,7 +120,7 @@ where
     F: Future + 'static,
     F::Output: 'static,
 {
-    tokio::task::spawn_local(future.in_current_span())
+    tokio::task::spawn_local(carried(future.in_current_span()))
 }
 
 /// Starts a background service: long-lived work, detached from the
@@ -243,6 +245,44 @@ fn in_dispatch<R>(dispatch: Option<&tracing::Dispatch>, work: impl FnOnce() -> R
     }
 }
 
+/// A future polled with the subscriber that was current when it was made.
+///
+/// A task may be polled on any worker thread, and a worker's default
+/// subscriber is not the caller's when the caller set a scoped one (an
+/// embedded host, a test); carrying it keeps the task's lines on the same
+/// sink as the span they belong to.
+struct Carried<F> {
+    /// The caller's subscriber, from [`caller_dispatch`].
+    dispatch: Option<tracing::Dispatch>,
+    /// The wrapped future, boxed so `Carried` is `Unpin`.
+    inner: Pin<Box<F>>,
+}
+
+impl<F: Future> Future for Carried<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let this = &mut *self;
+        in_dispatch(this.dispatch.as_ref(), || this.inner.as_mut().poll(cx))
+    }
+}
+
+/// Wraps `future` so it is polled with the caller's subscriber.
+///
+/// # Arguments
+///
+/// * `future` - The task's future.
+///
+/// # Returns
+///
+/// The future, carrying the caller's subscriber.
+fn carried<F: Future>(future: F) -> Carried<F> {
+    Carried {
+        dispatch: caller_dispatch(),
+        inner: Box::pin(future),
+    }
+}
+
 /// Starts an OS thread from `builder` that runs `work` inside the caller's
 /// current span.
 ///
@@ -360,7 +400,7 @@ impl<T: Send + 'static> JoinSetExt<T> for JoinSet<T> {
     where
         F: Future<Output = T> + Send + 'static,
     {
-        self.spawn(future.in_current_span())
+        self.spawn(carried(future.in_current_span()))
     }
 
     #[allow(clippy::disallowed_methods)] // The sanctioned wrapper.
@@ -499,5 +539,41 @@ mod tests {
         assert_eq!(trace_of(&seen, "detached"), None);
         let unit = trace_of(&seen, "unit").expect("a root span has a trace");
         assert_ne!(unit, caller);
+    }
+
+    /// A task polled on another worker thread still logs to the caller's
+    /// scoped subscriber, in the caller's trace.
+    #[test]
+    fn a_task_on_another_worker_logs_to_the_callers_subscriber() {
+        let seen = Seen::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(otel_layer())
+            .with(trace_id_layer())
+            .with(Capture(Arc::clone(&seen)));
+        let _default = tracing::subscriber::set_default(subscriber);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(
+            async {
+                tracing::info!("caller");
+                spawn(async { tracing::info!("worker") }).await.unwrap();
+                let mut set = JoinSet::new();
+                set.spawn_traced(async { tracing::info!("set worker") });
+                while set.join_next().await.is_some() {}
+                spawn_service("test", async { tracing::info!("service") })
+                    .await
+                    .unwrap();
+            }
+            .instrument(tracing::info_span!(target: "bookclerk::test", "request")),
+        );
+        let caller = trace_of(&seen, "caller").expect("the caller has a trace");
+        for child in ["worker", "set worker"] {
+            assert_eq!(trace_of(&seen, child).as_ref(), Some(&caller), "{child}");
+        }
+        let service = trace_of(&seen, "service").expect("the service line is captured");
+        assert_ne!(service, caller);
     }
 }
