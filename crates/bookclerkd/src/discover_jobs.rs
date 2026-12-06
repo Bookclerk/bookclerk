@@ -812,6 +812,15 @@ pub async fn run_discover_feed(
         return Ok(format!("subject={} removed", subject.key()));
     }
     let has_books = library.has_held_titles().await?;
+    // A few works short of this node's model: rank once the embedding ends
+    // (it ranks the stored feeds again) instead of on the stand-in now.
+    if has_books && crate::embedding::ranking_waits_for_embedding(state, &library).await? {
+        info!(
+            subject = %subject.key(),
+            "discover ranking waits for the library's embedding"
+        );
+        return Ok(format!("subject={} waits for the embedding", subject.key()));
+    }
     // One embedder at a time, as the request-queue ranking job does.
     let _gate = state
         .discover_gate

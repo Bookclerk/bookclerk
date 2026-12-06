@@ -20,10 +20,15 @@ use crate::{LibraryError, Result};
 pub const MAX_RADAR_TITLE_BYTES: usize = 16 * 1024;
 
 /// Body of `POST /api/discover/taste/radar`: a library work by id, or a
-/// store title by what is known of it.
+/// store title by what is known of it, or both for a store title the
+/// caller wished for: its wish's work, and its text for while that work
+/// has no vector.
 #[derive(Debug, Default, Clone, PartialEq, Eq, utoipa::ToSchema)]
 pub struct RadarRequest {
-    /// The library work to place. When set, the other fields are not read.
+    /// The library work to place. When set, the other fields are read
+    /// only while the work has no vector yet, as the store title they
+    /// describe, and only when its text fields take at most 16,384 bytes
+    /// together; otherwise the work waits for its own vector.
     #[schema(example = "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")]
     pub work_id: Option<String>,
     /// Display title of a store title; required without `work_id`.
@@ -56,8 +61,9 @@ pub enum RadarBook<'a> {
 impl RadarRequest {
     /// Which book the request asks about.
     ///
-    /// A `work_id` that is not blank names a library work, and nothing
-    /// else is read. Without one the request needs a `title` that is not
+    /// A `work_id` that is not blank names a library work; the other
+    /// fields are then only a fallback ([`Self::fallback_title`]). Without
+    /// one the request needs a `title` that is not
     /// blank, and its text fields may take at most
     /// [`MAX_RADAR_TITLE_BYTES`] together.
     ///
@@ -74,6 +80,25 @@ impl RadarRequest {
                 "a radar needs a work_id or a title".to_string(),
             ));
         };
+        self.check_title_bytes()?;
+        Ok(RadarBook::Title(title))
+    }
+
+    /// The store title a request that names a work also describes, to be
+    /// read while that work has no vector: its display title with the
+    /// white space around it removed, when it is not blank and the text
+    /// fields fit in [`MAX_RADAR_TITLE_BYTES`] together.
+    #[must_use]
+    pub fn fallback_title(&self) -> Option<&str> {
+        named(self.work_id.as_ref())?;
+        let title = named(self.title.as_ref())?;
+        self.check_title_bytes().ok()?;
+        Some(title)
+    }
+
+    /// Checks that the text fields fit in [`MAX_RADAR_TITLE_BYTES`]
+    /// together.
+    fn check_title_bytes(&self) -> Result<()> {
         let bytes: usize = [
             &self.title,
             &self.authors,
@@ -89,7 +114,7 @@ impl RadarRequest {
                 "a title's fields take at most {MAX_RADAR_TITLE_BYTES} bytes together"
             )));
         }
-        Ok(RadarBook::Title(title))
+        Ok(())
     }
 }
 
@@ -336,12 +361,16 @@ mod tests {
             ..RadarRequest::default()
         };
         assert!(matches!(long.book(), Err(LibraryError::Invalid(_))));
-        // A work id is read alone, whatever else was sent.
+        // A work id is read first, whatever else was sent; a title too
+        // long is no fallback.
         let with_work = RadarRequest {
             work_id: Some("w1".into()),
             ..long
         };
         assert_eq!(with_work.book().unwrap(), RadarBook::Work("w1"));
+        assert_eq!(with_work.fallback_title(), None);
+        assert_eq!(work.fallback_title(), Some("T"));
+        assert_eq!(title.fallback_title(), None);
     }
 
     /// An axis body renames, gives the name back, sets the importance, or

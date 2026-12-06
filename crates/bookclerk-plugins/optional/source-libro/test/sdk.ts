@@ -64,6 +64,40 @@ export class Entrypoint {
   }
 }
 
+/** One title's purchase lookup, as a storefront answers it. */
+type HintLookup = (query: { productId?: string }) => Promise<unknown>;
+
+/**
+ * Stand-in for `StorefrontEntrypoint`: keeps the SDK default of
+ * `purchaseHints` the guest relies on, which asks `purchaseHint` for each
+ * query four at a time, those with a product id first.
+ */
+export class Storefront extends Entrypoint {
+  /**
+   * A page of purchase answers, one per query in order.
+   *
+   * @param params - The queries.
+   * @returns The answers.
+   */
+  async purchaseHints(params: { queries: Array<{ productId?: string }> }): Promise<unknown[]> {
+    const lookup = (this as unknown as { purchaseHint: HintLookup }).purchaseHint.bind(this);
+    const out: unknown[] = params.queries.map(() => null);
+    const order = params.queries
+      .map((query, i) => ({ i, direct: Boolean(query.productId?.trim()) }))
+      .sort((a, b) => Number(b.direct) - Number(a.direct))
+      .map((entry) => entry.i);
+    let next = 0;
+    const lane = async (): Promise<void> => {
+      while (next < order.length) {
+        const i = order[next++] as number;
+        out[i] = await lookup(params.queries[i] ?? {});
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, order.length) }, lane));
+    return out;
+  }
+}
+
 mock.module("@bookclerk/plugin-sdk/workerd", {
-  namedExports: { ...sdk, BookclerkEntrypoint: Entrypoint, StorefrontEntrypoint: Entrypoint },
+  namedExports: { ...sdk, BookclerkEntrypoint: Entrypoint, StorefrontEntrypoint: Storefront },
 });

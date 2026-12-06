@@ -1036,7 +1036,7 @@ fn the_profile_is_evaluated_on_real_vectors() {
     // A scale from the seed works alone is a strict one: fewer books of
     // the taste's own kinds read as similar than against a background,
     // and hardly any of another kind do.
-    assert!(profile.true_similar > 0.30, "{}", profile.true_similar);
+    assert!(profile.true_similar > 0.50, "{}", profile.true_similar);
     // Nothing is lost in the order by measuring without a background,
     // and less of another kind reads as similar.
     let invented = all(Method::InventedCorpus);

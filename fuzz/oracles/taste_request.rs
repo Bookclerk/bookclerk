@@ -13,7 +13,9 @@
 //!   a `work_id` that is not blank, or else a `title` that is not blank
 //!   with the five text fields taking at most 16,384 bytes together. An
 //!   accepted body names the work by its id trimmed, or the title by its
-//!   title trimmed.
+//!   title trimmed. A body that names a work also has the fallback title
+//!   of a `title` that is not blank, trimmed, when the five text fields
+//!   take at most 16,384 bytes together.
 //! - `a`: the rest is the body of
 //!   `PATCH /api/discover/taste/axes/{axis_id}`, read by
 //!   [`parse_taste_axis_request`]. Accepted exactly when it is one JSON
@@ -110,8 +112,9 @@ fn assert_refused<T: std::fmt::Debug>(got: &Result<T, LibraryError>, data: &[u8]
 /// What the oracle expects a radar body to ask about.
 #[derive(Debug, PartialEq, Eq)]
 enum Book {
-    /// A library work, by its trimmed id.
-    Work(String),
+    /// A library work, by its trimmed id, with the trimmed title read
+    /// while it has no vector.
+    Work(String, Option<String>),
     /// A store title, by its trimmed title.
     Title(String),
 }
@@ -126,7 +129,9 @@ fn check_radar(data: &[u8]) -> bool {
     let request =
         got.unwrap_or_else(|err| panic!("{:?} refused: {err:?}", String::from_utf8_lossy(data)));
     let book = match request.book() {
-        Ok(RadarBook::Work(id)) => Book::Work(id.to_string()),
+        Ok(RadarBook::Work(id)) => {
+            Book::Work(id.to_string(), request.fallback_title().map(str::to_string))
+        }
         Ok(RadarBook::Title(title)) => Book::Title(title.to_string()),
         Err(err) => panic!("an accepted radar names no book: {err:?}"),
     };
@@ -158,15 +163,17 @@ fn expected_radar(data: &[u8]) -> Option<Book> {
             .and_then(|(_, value)| *value)
     };
     let named = |name: &str| text(name).map(str::trim).filter(|text| !text.is_empty());
-    if let Some(id) = named("work_id") {
-        return Some(Book::Work(id.to_string()));
-    }
-    let title = named("title")?;
     let bytes: usize = RADAR_KEYS[1..]
         .iter()
         .map(|name| text(name).map_or(0, str::len))
         .sum();
-    (bytes <= DOCUMENTED_RADAR_BYTES).then(|| Book::Title(title.to_string()))
+    let fits = bytes <= DOCUMENTED_RADAR_BYTES;
+    if let Some(id) = named("work_id") {
+        let fallback = named("title").filter(|_| fits).map(str::to_string);
+        return Some(Book::Work(id.to_string(), fallback));
+    }
+    let title = named("title")?;
+    fits.then(|| Book::Title(title.to_string()))
 }
 
 /// Checks one axis body.

@@ -6,6 +6,22 @@ import { cn } from "@/lib/utils";
 /** How long the book's details must hold still before the radar is asked for. */
 const SETTLE_MS = 300;
 
+/**
+ * Waits before asking about the book again, one per retry, while the
+ * answer is that its text or the taste is still being embedded, or the
+ * ask failed (the first ask about a store title embeds its text, which a
+ * busy server may not finish in time).
+ */
+const RETRY_MS = [2_000, 5_000, 10_000] as const;
+
+/**
+ * Whether a radar answer in `state` may change shortly, so the dialog asks
+ * again: the library or the book is being embedded, or the taste rebuilt.
+ */
+function radarWorthRetry(state: string): boolean {
+  return state === "embedding" || state === "rebuilding";
+}
+
 /** Width of the chart's drawing area, in SVG units: room for a label on each side. */
 const WIDTH = 380;
 
@@ -421,6 +437,12 @@ export function TasteAxisRows({ axes }: TasteAxisRowsProps) {
 export interface TasteRadarProps {
   /** The library work shown, when the dialog shows one. */
   workId?: string | null;
+  /**
+   * The work a store title the viewer wished for is, from their wish: the
+   * radar measures the title as that work, without itself, and falls back
+   * to the title's own text while the work has no vector.
+   */
+  wishWorkId?: string | null;
   /** Display title; a store title is read from this and the fields below. */
   title: string;
   /** Authors, as one comma-separated line. */
@@ -444,16 +466,18 @@ export interface TasteRadarProps {
  */
 export function TasteRadar({
   workId,
+  wishWorkId,
   title,
   authors,
   series,
   genres,
   description,
 }: TasteRadarProps) {
-  // What to ask about: the work alone when there is one.
+  // What to ask about: the work alone when there is one; a wished store
+  // title as its wish's work, with its text for while that has no vector.
   const query: TasteRadarQuery = workId
     ? { work_id: workId }
-    : { title, authors, series, genres, description };
+    : { work_id: wishWorkId ?? null, title, authors, series, genres, description };
   const key = JSON.stringify(query);
   // The book, whatever is known of it so far.
   const book = workId ?? title;
@@ -462,16 +486,35 @@ export function TasteRadar({
 
   useEffect(() => {
     let current = true;
-    const timer = window.setTimeout(() => {
+    let timer = 0;
+    const ask = (attempt: number) => {
       fetchTasteRadar(JSON.parse(key) as TasteRadarQuery)
         .then((res) => {
-          if (current) setRead({ book, axes: res.state === "ready" ? res.axes : [] });
+          if (!current) return;
+          if (res.state === "ready") {
+            setRead({ book, axes: res.axes });
+            return;
+          }
+          // The book's text or the taste is still being embedded: ask again.
+          if (radarWorthRetry(res.state)) retry(attempt);
+          else setRead({ book, axes: [] });
         })
         .catch(() => {
-          // An extra of the dialog: without it the dialog is complete.
-          if (current) setRead({ book, axes: [] });
+          // The model or the server was too busy to answer in time (the
+          // first ask about a store title embeds its text). An extra of
+          // the dialog: without it the dialog is complete.
+          if (current) retry(attempt);
         });
-    }, SETTLE_MS);
+    };
+    const retry = (attempt: number) => {
+      const wait = RETRY_MS[attempt];
+      if (wait === undefined) {
+        setRead({ book, axes: [] });
+        return;
+      }
+      timer = window.setTimeout(() => ask(attempt + 1), wait);
+    };
+    timer = window.setTimeout(() => ask(0), SETTLE_MS);
     return () => {
       current = false;
       window.clearTimeout(timer);

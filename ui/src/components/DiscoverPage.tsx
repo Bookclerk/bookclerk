@@ -782,7 +782,7 @@ export function DiscoverPage({
       const queue = await rereadWishes();
       setSelected((prev) => {
         if (!prev || prev.wishlist_uuid !== title.wishlist_uuid) return prev;
-        const next = { ...prev, wishlist_uuid: null };
+        const next = { ...prev, wishlist_uuid: null, wish_work_id: null };
         return queue ? attachWishersFromQueue(next, queue) : next;
       });
     } catch (err) {

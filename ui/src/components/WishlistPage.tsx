@@ -113,7 +113,7 @@ export function WishlistPage({
               r.wishlist_uuid === prev.wishlist_uuid ||
               (r.work_key && r.work_key === prev.work_key),
           ) ?? enrichedQueue.find((r) => r.work_key && r.work_key === prev.work_key);
-        return match ?? { ...prev, wishlist_uuid: null };
+        return match ?? { ...prev, wishlist_uuid: null, wish_work_id: null };
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load wishlist");
