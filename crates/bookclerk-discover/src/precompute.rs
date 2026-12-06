@@ -2147,6 +2147,8 @@ async fn rank_feed_once(
         Vec::new()
     };
     let now = Utc::now();
+    // Every candidate read, so a later ranking can tell any of them moved.
+    let scored = scored.reading(crate::stored_feed::candidates_digest(&stored, scope, now));
     let rows: Vec<StorefrontCandidate> = stored
         .iter()
         .filter(|row| row.seed_scope == scope)
@@ -2288,6 +2290,13 @@ async fn ranked_from_current_inputs(
         Vec::new()
     };
     if crate::stored_feed::shown_digest(&stored.feed, &CandidatePool::from_rows(&rows)) != shown {
+        return Ok(false);
+    }
+    // Every candidate the ranking read, shown or not: an author, a series
+    // or a price that moved on any of them, or a row deleted, can move the
+    // shelves.
+    let read = crate::stored_feed::candidates_digest(&rows, stored.scope, Utc::now());
+    if scored.candidates.as_deref() != Some(read.as_str()) {
         return Ok(false);
     }
     // A fetch that stopped partway wrote rows without marking itself
@@ -6387,6 +6396,34 @@ mod tests {
         card.work_id = Some(held_work);
         assert!(
             !ranked_from_current_inputs(&library, &subject, &other, &moved_work)
+                .await
+                .unwrap()
+        );
+
+        // A candidate the ranking read moved, shown or not: it ranks again.
+        let mut read_other = stored.clone();
+        if let Some(scored) = read_other.scored.as_mut() {
+            scored.candidates = Some("0000000000000000".into());
+        }
+        assert!(
+            !ranked_from_current_inputs(&library, &subject, &other, &read_other)
+                .await
+                .unwrap()
+        );
+
+        // A store's rows were deleted and no fetch finished since: no row
+        // is newer than the fetch, but the candidates read moved.
+        library
+            .replace_discover_candidates(
+                &subject,
+                CandidateStore::standalone("up"),
+                SeedScope::Own,
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            !ranked_from_current_inputs(&library, &subject, &other, &stored)
                 .await
                 .unwrap()
         );

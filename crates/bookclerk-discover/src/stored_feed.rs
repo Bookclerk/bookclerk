@@ -100,6 +100,12 @@ pub struct ScoringContext {
     /// feeds recorded it, which is then ranked again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown: Option<String>,
+    /// A digest of every candidate the ranking read, as it read them
+    /// (`candidates_digest`): authors, series, prices still current and
+    /// all, for cards shown or not. `None` for a feed stored before feeds
+    /// recorded it, which is then ranked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidates: Option<String>,
 }
 
 impl ScoringContext {
@@ -136,6 +142,17 @@ impl ScoringContext {
             inputs: None,
             ranked_with: None,
             shown: None,
+            candidates: None,
+        }
+    }
+
+    /// This context, of a ranking that read the candidates `candidates`
+    /// digests (`candidates_digest`).
+    #[must_use]
+    pub fn reading(self, candidates: String) -> Self {
+        Self {
+            candidates: Some(candidates),
+            ..self
         }
     }
 
@@ -389,7 +406,8 @@ macro_rules! pool_fields {
 /// catalog metadata, length and price as the pool holds them now (a price
 /// older than the pool's offer age is already left off). Stored with a
 /// ranking, it tells a later read that a cover, a description or a price
-/// on a shown card moved although the shelves did not.
+/// on a shown card moved although the shelves did not. The count of pooled
+/// rows behind each card is part of it, so a deleted row moves it too.
 ///
 /// # Arguments
 ///
@@ -413,6 +431,9 @@ pub fn shown_digest(feed: &DiscoverFeed, pool: &CandidatePool) -> String {
     };
     for card in feed.shelves.iter().flat_map(|shelf| &shelf.items) {
         let rows = pool.rows_for(card);
+        // How many pooled rows stand behind the card, so a row deleted
+        // from under a card that shows no pooled field still moves it.
+        part(Some(&rows.len().to_string()));
         macro_rules! shown {
             ($field:ident, $from:ident) => {
                 part(pool_value(&rows, |c| c.$from.as_deref()));
@@ -431,6 +452,48 @@ pub fn shown_digest(feed: &DiscoverFeed, pool: &CandidatePool) -> String {
         );
         part(pool_value(&rows, |c| c.currency.as_deref()));
         part(pool_value(&rows, |c| c.price_label.as_deref()));
+    }
+    let mut out = hex::encode(digest.finalize());
+    out.truncate(16);
+    out
+}
+
+/// A digest of the candidates a ranking of `scope` reads from `rows` at
+/// `now`: each row of that scope as the ranking sees it (a price older than
+/// the pool's offer age already left off) with its pooled work, in edition
+/// order. A row written, changed or deleted, or an offer that ages out,
+/// moves it.
+///
+/// # Arguments
+///
+/// * `rows` - The subject's stored candidates joined with their listings.
+/// * `scope` - The seed scope the ranking reads.
+/// * `now` - When the ranking reads them.
+///
+/// # Returns
+///
+/// 16 hex characters.
+#[must_use]
+pub fn candidates_digest(
+    rows: &[StoredCandidate],
+    scope: bookclerk_library::SeedScope,
+    now: chrono::DateTime<chrono::Utc>,
+) -> String {
+    use sha2::Digest as _;
+    let mut read: Vec<(String, String, String)> = rows
+        .iter()
+        .filter(|row| row.seed_scope == scope)
+        .map(|row| {
+            let c = candidate_from_stored(row, now);
+            let text = serde_json::to_string(&(&c, &row.listing.work_id)).unwrap_or_default();
+            (c.source, c.product_id, text)
+        })
+        .collect();
+    read.sort();
+    let mut digest = sha2::Sha256::new();
+    for (_, _, text) in &read {
+        digest.update(text.as_bytes());
+        digest.update([0]);
     }
     let mut out = hex::encode(digest.finalize());
     out.truncate(16);
@@ -857,6 +920,45 @@ mod tests {
         recovered.cover_url = Some("https://covers.example/new.jpg".into());
         let moved = CandidatePool::from_rows(&[row(&recovered)]);
         assert_ne!(shown_digest(&read.feed, &moved), shown);
+    }
+
+    /// The candidates digest moves with a field no card shows, a deleted
+    /// row and a row of the scope read, and not with a row of another scope.
+    #[test]
+    fn the_candidates_digest_moves_with_every_row_read() {
+        let now = chrono::Utc::now();
+        let a = candidate("audible", "B001", "Blurb.");
+        let b = candidate("libro", "978001", "Other.");
+        let both = [row(&a), row(&b)];
+        let digest = candidates_digest(&both, SeedScope::Own, now);
+        let mut reordered = both.clone();
+        reordered.reverse();
+        assert_eq!(candidates_digest(&reordered, SeedScope::Own, now), digest);
+        let mut moved = both.clone();
+        moved[1].listing.detail.series = Some("Saga".into());
+        assert_ne!(candidates_digest(&moved, SeedScope::Own, now), digest);
+        assert_ne!(candidates_digest(&both[..1], SeedScope::Own, now), digest);
+        let mut other = both.to_vec();
+        other.push(row(&candidate("chirp", "C1", "Third.")));
+        other[2].seed_scope = SeedScope::Household;
+        assert_eq!(candidates_digest(&other, SeedScope::Own, now), digest);
+    }
+
+    /// Deleting the pooled row behind a card moves the digest even when the
+    /// row showed no pooled field at all.
+    #[test]
+    fn a_deleted_row_moves_what_the_pool_shows() {
+        let bare: StorefrontCandidate = serde_json::from_value(serde_json::json!({
+            "source": "audible",
+            "product_id": "B009",
+            "title": "Bare",
+            "origin": "related",
+        }))
+        .unwrap();
+        let shown = feed(vec![card_from(&bare)]);
+        let held = shown_digest(&shown, &CandidatePool::from_rows(&[row(&bare)]));
+        let gone = shown_digest(&shown, &CandidatePool::from_rows(&[]));
+        assert_ne!(held, gone);
     }
 
     /// A field whose card value differs from the pool's, such as metadata

@@ -261,7 +261,11 @@ operator, a household user, or a portal identity) has a **subject key**
    space with its model, revision and packs, the region, the listening
    scope and the storefront and GraphicAudio switches) and what the pool
    showed on its cards (`shown`, a digest of each card's catalog
-   metadata, length and price as the candidate pool held them). A
+   metadata, length, price and count of pooled rows as the candidate
+   pool held them, so a deleted row counts as a change too) and every
+   candidate it read (`candidates`, a digest of each candidate row of
+   its seed scope as the ranking saw it, authors, series and current
+   prices included, shown on a card or not). A
    ranking first reads the stored feed: when
    its `inputs` equal the input revisions as they stand now (all five,
    the library's and the catalog's included), the active taste is still
@@ -270,15 +274,19 @@ operator, a household user, or a portal identity) has a **subject key**
    finished since and no candidate row was written after the last one
    that finished (a fetch that stops partway writes rows without
    marking itself finished), the pool shows the cards as `shown` says
-   (a cover changed, or a price aged out of the pool, moves it), and
+   (a cover changed, or a price aged out of the pool, moves it), the
+   candidate rows digest as `candidates` says (a row written, changed or
+   deleted, or any edition's offer aging out, moves it), and
    none of the feed's cards is a book the library
    holds now (a purchase moves none of those revisions, so the cards are
    checked by ASIN, ISBN and product id as a ranking checks them, and
    by work, so another recording of a shown work counts as held too),
    ranking again would store the same feed. It ranks
    nothing and writes nothing, and the job's summary says `unchanged
-   inputs, not ranked`. A feed that records no `ranked_with` or `shown`
-   is ranked.
+   inputs, not ranked`. A feed that records no `ranked_with`, `shown`
+   or `candidates` is ranked. Text similarity is not part of the record:
+   a ranking that ran out of embedding time is not ranked again for that
+   alone (issue #1669).
 
    **When nothing on it changed.** A ranking that does run compares what
    it stores with the stored feed, the record left out, and what the pool
