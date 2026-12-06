@@ -2056,9 +2056,21 @@ async fn spawn_ingress(
                 root: request.plugin_root.clone(),
                 config: opened_config,
                 secrets: opened_secrets,
-                // The ingress session is not handed `WEBHOOKS`, so the
-                // public route takes no requests for it.
-                webhooks: Arc::new(Vec::new()),
+                // An ingress guest that is also an integration keeps its
+                // `WEBHOOKS` binding on the shared session, so the public
+                // route serves its declared rows; an ingress-only guest has
+                // none.
+                webhooks: Arc::new(
+                    if plugin
+                        .manifest
+                        .families()
+                        .contains(&crate::PluginFamily::Integration)
+                    {
+                        plugin.manifest.webhooks.clone()
+                    } else {
+                        Vec::new()
+                    },
+                ),
             },
         )
         .await;
