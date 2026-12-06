@@ -90,7 +90,7 @@ pub struct ScoringContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inputs: Option<bookclerk_library::TasteInputFence>,
     /// Digest of the ranking options the feed was ranked with
-    /// ([`ranking_options_digest`]). `None` for a feed stored before feeds
+    /// (`ranking_options_digest`). `None` for a feed stored before feeds
     /// recorded it, which is always ranked again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ranked_with: Option<String>,
@@ -132,7 +132,7 @@ impl ScoringContext {
         }
     }
 
-    /// This context, of a ranking with `opts` ([`ranking_options_digest`]).
+    /// This context, of a ranking with `opts` (`ranking_options_digest`).
     #[must_use]
     pub fn ranked_with(self, opts: &crate::RecommendOptions) -> Self {
         Self {

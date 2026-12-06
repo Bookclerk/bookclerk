@@ -2037,7 +2037,7 @@ pub struct RankReport {
     /// feed stands as it is, so `stored` is set and nothing was written.
     pub skipped: bool,
     /// Whether the stored shelves differ from the ones stored before
-    /// ([`crate::stored_feed::feed_content_digest`]). An unchanged feed is
+    /// (a digest of its shelves, cards and seeds). An unchanged feed is
     /// still stored under its newer revisions, but open pages are not told
     /// to read it again.
     pub changed: bool,
