@@ -637,6 +637,32 @@ mod tests {
     }
 
     #[test]
+    fn a_link_cut_at_the_reason_limit_keeps_none_of_its_token() {
+        use bookclerk_plugin_abi::notifications::classify_send_reply;
+        let token = "AQAAAABnAAAAAAAAAAAAAAcS3jVVVVVVVVVVVVVVVVVVVVVVYm9va19yZWFkeQ";
+        // Pad so the reason limit falls a few characters into the token,
+        // whatever the code prefix: every cut point from 1 to 30 token
+        // characters in.
+        for into in 1..30 {
+            for reply in [
+                PluginError::rate_limited("x", None),
+                PluginError::invalid_params("x"),
+            ] {
+                let prefix_len = format!("{}: ", reply.code).len();
+                let link = "https://l.example/unsubscribe/";
+                let pad = 512usize.saturating_sub(prefix_len + link.len() + into);
+                let message = format!("{}{link}{token}", "p".repeat(pad));
+                let err = PluginError { message, ..reply };
+                let reason = match redact_outcome(classify_send_reply(&Err(err))) {
+                    SendOutcome::Failed { reason } | SendOutcome::Retry { reason, .. } => reason,
+                    SendOutcome::Delivered { .. } => String::new(),
+                };
+                assert!(!reason.contains("AQAA"), "{into}: {reason}");
+            }
+        }
+    }
+
+    #[test]
     fn an_echoed_unsubscribe_link_is_scrubbed_from_the_reason() {
         let link =
             "https://library.example/unsubscribe/AQAAAABnAAAAAAAAAAAAAAcS3jVVVVVVVVVVVVVVVVVVVV";
