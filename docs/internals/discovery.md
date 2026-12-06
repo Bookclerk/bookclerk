@@ -309,8 +309,9 @@ operator, a household user, or a portal identity) has a **subject key**
    bumped and the job's summary ends `shelves unchanged`, so open pages
    do not read it again. Equal scores rank in a fixed order (by work,
    then store edition), so the same inputs always store the same shelves.
-   When one job ranks twice (a fetch finished during the first pass) and
-   only the first pass changed the feed, the change is still announced.
+   When one job ranks more than once (a fetch finished during a pass),
+   each pass that changes the feed warms covers and bumps the topic as
+   soon as it stores, so a later pass that skips or fails cannot lose it.
 
    **When the feed is read.** `GET /api/discover/recommendations` and
    `GET /api/discover/status` compare the record with the revisions and
