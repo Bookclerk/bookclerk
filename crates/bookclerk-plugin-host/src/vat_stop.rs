@@ -144,8 +144,9 @@ fn register_in(
 ///
 /// # Arguments
 ///
-/// * `grace` - Longest the whole stop may take. Vats still running then are
-///   left to process exit.
+/// * `grace` - Longest the whole stop may take. The plugin wave gets at most
+///   two thirds of it and the database wave the rest. Vats still running
+///   then are left to process exit.
 ///
 /// # Returns
 ///
@@ -157,8 +158,16 @@ pub async fn stop_all_vats(grace: Duration) -> usize {
 
 /// [`stop_all_vats`] over `registry`.
 async fn stop_vats_in(registry: &Registry, grace: Duration) -> usize {
-    let deadline = tokio::time::Instant::now() + grace;
+    let started = tokio::time::Instant::now();
+    // Plugins may use at most two thirds of the grace, so plugins slow to
+    // stop never leave the database wave without time to checkpoint.
+    let plugins_by = started + grace.saturating_sub(grace / 3);
+    let all_by = started + grace;
     for wave in [StopWave::Plugins, StopWave::Database] {
+        let deadline = match wave {
+            StopWave::Plugins => plugins_by,
+            StopWave::Database => all_by,
+        };
         let targets: Vec<(Arc<AtomicBool>, RequestStop)> = registry
             .running()
             .iter()
@@ -231,5 +240,37 @@ mod tests {
             registry.remaining(StopWave::Plugins) + registry.remaining(StopWave::Database),
             0
         );
+    }
+
+    /// A plugin vat that never stops uses up only its share of the grace:
+    /// the database vat still gets its stop request and time to finish.
+    #[tokio::test]
+    async fn a_plugin_that_never_stops_leaves_the_database_its_share() {
+        let registry: &'static Registry = Box::leak(Box::new(Registry::new()));
+        let stuck = register_in(
+            registry,
+            StopWave::Plugins,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|| {}),
+        );
+        let slot: Arc<Mutex<Option<super::VatRegistration>>> = Arc::new(Mutex::new(None));
+        let held = Arc::clone(&slot);
+        let db = register_in(
+            registry,
+            StopWave::Database,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(move || {
+                let held = Arc::clone(&held);
+                bookclerk_config::task::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    drop(held.lock().unwrap().take());
+                });
+            }),
+        );
+        *slot.lock().unwrap() = Some(db);
+        assert_eq!(stop_vats_in(registry, Duration::from_millis(600)).await, 1);
+        assert_eq!(registry.remaining(StopWave::Database), 0);
+        assert_eq!(registry.remaining(StopWave::Plugins), 1);
+        drop(stuck);
     }
 }

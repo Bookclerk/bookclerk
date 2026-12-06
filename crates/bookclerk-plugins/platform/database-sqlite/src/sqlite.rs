@@ -1,6 +1,6 @@
 //! Local SQLite engine for the database plugin (rusqlite SeaORM proxy).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -8,8 +8,8 @@ use std::time::Instant;
 use async_trait::async_trait;
 use bookclerk_db_exec::{
     consume_begin_injection, consume_commit_injection, current_exec_budget, is_txn_broken,
-    note_begin_failed, note_commit_failed, set_positional_result_columns, txn_broken_err,
-    ExecBudget,
+    note_begin_failed, note_commit_failed, read_snapshot_requested, set_positional_result_columns,
+    txn_broken_err, ExecBudget,
 };
 #[cfg(feature = "host-helpers")]
 use bookclerk_library::{apply_host_schema, LibraryStore};
@@ -152,6 +152,60 @@ pub struct SqliteProxy {
     budget: Arc<Mutex<Arc<ExecBudget>>>,
     /// Read connections for autocommit queries (WAL library files only).
     readers: Option<Arc<ReaderPool>>,
+    /// Read transactions open on a pooled reader, by the task that began them.
+    snapshots: Mutex<HashMap<Option<TaskId>, ReadSnapshot>>,
+}
+
+/// A read-only batch's transaction, open on one pooled reader.
+struct ReadSnapshot {
+    /// The reader, shared with a query running on the blocking pool.
+    conn: Arc<Mutex<SnapshotConn>>,
+    /// `begin` calls not yet matched by `commit` or `rollback`.
+    depth: u32,
+}
+
+/// A reader checked out of the pool for one read transaction.
+///
+/// Dropping it rolls back whatever the reader still has open and returns it,
+/// and then its permit, to the pool, so a batch that never ends cleanly
+/// (a cancelled caller, a query still on the blocking pool) loses nothing.
+struct SnapshotConn {
+    /// The reader; `None` only while it goes back to the pool.
+    reader: Option<ReaderConn>,
+    /// Pool the reader returns to.
+    pool: Arc<ReaderPool>,
+    /// Slot of the reader in the pool, released after the reader is back.
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl SnapshotConn {
+    /// Runs `sql` (`BEGIN`, `COMMIT` or `ROLLBACK`) on the reader.
+    ///
+    /// # Errors
+    ///
+    /// Returns the engine error.
+    fn batch(&self, sql: &str) -> rusqlite::Result<()> {
+        match self.reader.as_ref() {
+            Some(reader) => reader.conn.execute_batch(sql),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for SnapshotConn {
+    fn drop(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            if !reader.conn.is_autocommit() {
+                let _ = reader.conn.execute_batch("ROLLBACK");
+            }
+            *reader.budget.lock().unwrap_or_else(|e| e.into_inner()) = ExecBudget::unlimited();
+            self.pool
+                .idle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(reader);
+        }
+    }
 }
 
 impl SqliteProxy {
@@ -188,6 +242,7 @@ impl SqliteProxy {
             txn_lease: Arc::new(Mutex::new(None)),
             budget,
             readers: None,
+            snapshots: Mutex::new(HashMap::new()),
         })
     }
 
@@ -198,6 +253,123 @@ impl SqliteProxy {
     fn with_readers(mut self, readers: ReaderPool) -> Self {
         self.readers = Some(Arc::new(readers));
         self
+    }
+
+    /// Locks the open read transactions, recovering from a poisoned mutex.
+    fn lock_snapshots(&self) -> std::sync::MutexGuard<'_, HashMap<Option<TaskId>, ReadSnapshot>> {
+        self.snapshots.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The reader holding this task's open read transaction, if any.
+    fn task_snapshot(&self) -> Option<Arc<Mutex<SnapshotConn>>> {
+        self.lock_snapshots()
+            .get(&try_id())
+            .map(|snap| Arc::clone(&snap.conn))
+    }
+
+    /// Counts a nested `begin` inside this task's read transaction.
+    ///
+    /// # Returns
+    ///
+    /// `false` when the task has no read transaction open.
+    fn nest_snapshot(&self) -> bool {
+        match self.lock_snapshots().get_mut(&try_id()) {
+            Some(snap) => {
+                snap.depth = snap.depth.saturating_add(1);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Opens this task's read transaction on a pooled reader.
+    ///
+    /// Waits for a free reader, never for the writer: a deferred `BEGIN`
+    /// takes no lock, and the first read fixes the batch's WAL snapshot.
+    /// A failure is noted on the task like a failed writer `BEGIN`.
+    async fn begin_snapshot(&self, pool: &Arc<ReaderPool>) {
+        let conn = match pool.checkout().await {
+            Ok(conn) => conn,
+            Err(err) => {
+                note_begin_failed(err.to_string());
+                return;
+            }
+        };
+        if let Err(err) = conn.batch("BEGIN") {
+            note_begin_failed(format_rusqlite_error(&err));
+            tracing::error!(error = %err, "sqlite read begin failed");
+            return;
+        }
+        self.lock_snapshots().insert(
+            try_id(),
+            ReadSnapshot {
+                conn: Arc::new(Mutex::new(conn)),
+                depth: 1,
+            },
+        );
+    }
+
+    /// Ends one level of this task's read transaction.
+    ///
+    /// The outermost end commits (or, when `commit` is false or the batch
+    /// failed, rolls back) and returns the reader to the pool.
+    ///
+    /// # Returns
+    ///
+    /// `false` when the task has no read transaction open, so the call is
+    /// the writer's.
+    fn end_snapshot(&self, commit: bool) -> bool {
+        let ended = {
+            let mut snapshots = self.lock_snapshots();
+            let key = try_id();
+            let Some(snap) = snapshots.get_mut(&key) else {
+                return false;
+            };
+            snap.depth = snap.depth.saturating_sub(1);
+            if snap.depth > 0 {
+                return true;
+            }
+            snapshots.remove(&key)
+        };
+        if let Some(snap) = ended {
+            let conn = snap.conn.lock().unwrap_or_else(|e| e.into_inner());
+            if commit && !is_txn_broken() {
+                if let Err(err) = conn.batch("COMMIT") {
+                    note_commit_failed(format_rusqlite_error(&err));
+                    tracing::error!(error = %err, "sqlite read commit failed");
+                }
+            }
+            // Dropping the last handle rolls back what is left and returns
+            // the reader to the pool.
+        }
+        true
+    }
+
+    /// Runs `statement` inside this task's read transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbErr`] when the statement would write (a read-only batch
+    /// must not), the engine rejects it, or a result cap is hit.
+    async fn query_in_snapshot(
+        conn: Arc<Mutex<SnapshotConn>>,
+        statement: Statement,
+    ) -> std::result::Result<Vec<ProxyRow>, DbErr> {
+        let budget = current_exec_budget().unwrap_or_else(ExecBudget::unlimited);
+        tokio::task::spawn_blocking(move || {
+            let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(reader) = conn.reader.as_ref() else {
+                return Err(DbErr::Custom(
+                    "sqlite read transaction already ended".into(),
+                ));
+            };
+            *reader.budget.lock().unwrap_or_else(|e| e.into_inner()) = Arc::clone(&budget);
+            budget.reset_rows_seen();
+            run_query(&reader.conn, &statement, &budget, ReadRoute::Reader)?
+                .ok_or_else(snapshot_write_err)
+        })
+        .await
+        .map_err(|err| DbErr::Custom(format!("sqlite read task failed: {err}")))?
     }
 
     /// True when this task holds the writer's open transaction.
@@ -583,6 +755,13 @@ fn run_query(
     Ok(Some(out))
 }
 
+/// The error for a write inside a read-only batch's read transaction.
+fn snapshot_write_err() -> DbErr {
+    DbErr::Custom(
+        "a read-only batch cannot run a statement that writes; send it as a write batch".into(),
+    )
+}
+
 /// The error that stops a contended retry now: the session was cancelled or
 /// `budget`'s request deadline has passed.
 fn budget_interrupt(budget: &ExecBudget) -> Option<DbErr> {
@@ -657,6 +836,30 @@ impl ReaderPool {
             idle: Mutex::new(idle),
             permits: Arc::new(tokio::sync::Semaphore::new(count)),
         })
+    }
+
+    /// Takes an idle read connection for a read transaction, waiting for one
+    /// if all are busy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbErr`] when the pool is closed.
+    async fn checkout(self: &Arc<Self>) -> std::result::Result<SnapshotConn, DbErr> {
+        let permit = Arc::clone(&self.permits)
+            .acquire_owned()
+            .await
+            .map_err(|_| DbErr::Custom("sqlite read pool closed".into()))?;
+        let reader = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        match reader {
+            Some(reader) => Ok(SnapshotConn {
+                reader: Some(reader),
+                pool: Arc::clone(self),
+                _permit: permit,
+            }),
+            None => Err(DbErr::Custom(
+                "sqlite read pool has no idle connection".into(),
+            )),
+        }
     }
 
     /// Runs `statement` on an idle read connection, waiting for one if all are busy.
@@ -1265,6 +1468,9 @@ impl ProxyDatabaseTrait for SqliteProxy {
         if is_txn_broken() {
             return Err(txn_broken_err());
         }
+        if let Some(conn) = self.task_snapshot() {
+            return Self::query_in_snapshot(conn, statement).await;
+        }
         if let Some(rows) = self.query_on_reader(&statement).await? {
             return Ok(rows);
         }
@@ -1288,6 +1494,9 @@ impl ProxyDatabaseTrait for SqliteProxy {
     async fn execute(&self, statement: Statement) -> std::result::Result<ProxyExecResult, DbErr> {
         if is_txn_broken() {
             return Err(txn_broken_err());
+        }
+        if self.task_snapshot().is_some() {
+            return Err(snapshot_write_err());
         }
         let permit = self.acquire_for_statement().await;
         self.install_request_budget();
@@ -1342,6 +1551,15 @@ impl ProxyDatabaseTrait for SqliteProxy {
                     }
                     return;
                 }
+            }
+        }
+        if self.nest_snapshot() {
+            return;
+        }
+        if read_snapshot_requested() {
+            if let Some(pool) = self.readers.as_ref() {
+                self.begin_snapshot(pool).await;
+                return;
             }
         }
         let mut gate = self.txn_gate.clone().lock_owned().await;
@@ -1407,6 +1625,9 @@ impl ProxyDatabaseTrait for SqliteProxy {
     }
 
     async fn commit(&self) {
+        if self.end_snapshot(true) {
+            return;
+        }
         if is_txn_broken() {
             let depth = {
                 let mut state = self.lock_state();
@@ -1465,6 +1686,9 @@ impl ProxyDatabaseTrait for SqliteProxy {
     }
 
     async fn rollback(&self) {
+        if self.end_snapshot(false) {
+            return;
+        }
         let depth = {
             let mut state = self.lock_state();
             if let Err(err) = state.rollback() {
@@ -1476,6 +1700,9 @@ impl ProxyDatabaseTrait for SqliteProxy {
     }
 
     fn start_rollback(&self) {
+        if self.end_snapshot(false) {
+            return;
+        }
         let depth = {
             let mut state = self.lock_state();
             let _ = state.rollback();
@@ -2560,8 +2787,7 @@ mod tests {
     }
 
     /// Reads `SELECT COUNT(*) AS n FROM seen` through `db`.
-    async fn count_seen(db: &sea_orm::DatabaseConnection) -> i64 {
-        use sea_orm::ConnectionTrait;
+    async fn count_seen(db: &impl sea_orm::ConnectionTrait) -> i64 {
         db.query_one_raw(sea_orm::Statement::from_string(
             sea_orm::DbBackend::Sqlite,
             "SELECT COUNT(*) AS n FROM seen",
@@ -2613,6 +2839,87 @@ mod tests {
             .await
             .expect("read task");
         assert_eq!(after, 1, "a read after the commit sees it");
+    }
+
+    /// A read-only batch opens its transaction on a reader: it neither waits
+    /// for an open write transaction nor sees its rows, keeps one snapshot
+    /// across its statements, refuses a write, and gives the reader back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_read_only_batch_runs_beside_an_open_write_transaction() {
+        use sea_orm::{ConnectionTrait, TransactionTrait};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = super::open(&dir.path().join("snapshot.db"))
+            .await
+            .expect("open");
+        db.execute_unprepared("CREATE TABLE seen (id INTEGER PRIMARY KEY)")
+            .await
+            .expect("table");
+        let (opened_tx, opened_rx) = tokio::sync::oneshot::channel();
+        let (finish_tx, finish_rx) = tokio::sync::oneshot::channel::<()>();
+        let writer = db.clone();
+        let write = tokio::spawn(async move {
+            let txn = writer.begin().await.expect("begin");
+            txn.execute_unprepared("INSERT INTO seen (id) VALUES (1)")
+                .await
+                .expect("insert");
+            let _ = opened_tx.send(());
+            let _ = finish_rx.await;
+            txn.commit().await.expect("commit");
+        });
+        opened_rx.await.expect("write transaction open");
+        let reader = db.clone();
+        let (first_tx, first_rx) = tokio::sync::oneshot::channel();
+        let (again_tx, again_rx) = tokio::sync::oneshot::channel::<()>();
+        let read = tokio::spawn(bookclerk_db_exec::with_read_snapshot(async move {
+            let txn = reader.begin().await.expect("read begin");
+            let first = count_seen(&txn).await;
+            let _ = first_tx.send(first);
+            let _ = again_rx.await;
+            let second = count_seen(&txn).await;
+            let refused = txn
+                .execute_unprepared("INSERT INTO seen (id) VALUES (2)")
+                .await
+                .expect_err("a read-only batch must not write");
+            txn.commit().await.expect("read commit");
+            (second, refused.to_string())
+        }));
+        let first = tokio::time::timeout(std::time::Duration::from_secs(2), first_rx)
+            .await
+            .expect("the read-only batch queued behind the open write transaction")
+            .expect("first count");
+        assert_eq!(first, 0, "a read-only batch must not see uncommitted rows");
+        finish_tx.send(()).expect("finish");
+        write.await.expect("write task");
+        again_tx.send(()).expect("again");
+        let (second, refused) = read.await.expect("read task");
+        assert_eq!(second, 0, "one batch keeps one snapshot");
+        assert!(refused.contains("read-only batch"), "{refused}");
+        // Every reader went back: as many batches as readers open at once.
+        let mut held = Vec::new();
+        for _ in 0..super::READER_CONNECTIONS {
+            let reader = db.clone();
+            let (open_tx, open_rx) = tokio::sync::oneshot::channel();
+            let (end_tx, end_rx) = tokio::sync::oneshot::channel::<()>();
+            held.push((
+                end_tx,
+                tokio::spawn(bookclerk_db_exec::with_read_snapshot(async move {
+                    let txn = reader.begin().await.expect("read begin");
+                    let seen = count_seen(&txn).await;
+                    let _ = open_tx.send(());
+                    let _ = end_rx.await;
+                    txn.rollback().await.expect("read rollback");
+                    seen
+                })),
+            ));
+            tokio::time::timeout(std::time::Duration::from_secs(2), open_rx)
+                .await
+                .expect("a reader was not returned to the pool")
+                .expect("batch open");
+        }
+        for (end_tx, batch) in held {
+            end_tx.send(()).expect("end");
+            assert_eq!(batch.await.expect("batch"), 1);
+        }
     }
 
     /// A statement that writes is never run on a reader: `INSERT ... RETURNING`

@@ -61,6 +61,8 @@ static LAST_QUERY_ROWS_SEEN: AtomicUsize = AtomicUsize::new(0);
 
 tokio::task_local! {
     static TASK_EXEC_BUDGET: Arc<ExecBudget>;
+    /// Set while a batch that only reads runs on this task.
+    static TASK_READ_SNAPSHOT: ();
 }
 
 /// Request-scoped deadline and query row cap for one atomic attempt.
@@ -454,6 +456,24 @@ where
     Fut: Future<Output = T>,
 {
     TASK_EXEC_BUDGET.scope(budget, fut()).await
+}
+
+/// Runs `fut` as a batch that only reads, on this task.
+///
+/// An engine that can serve a read transaction beside its writer (a SQLite
+/// library file in WAL mode) opens the batch's `BEGIN` on a read connection
+/// instead of taking the write lock, so the batch neither waits for a writer
+/// nor holds one up. The batch still sees one consistent snapshot. An engine
+/// that cannot ignores the hint. The caller must only use it for batches
+/// whose every statement is a `SELECT`; a read connection refuses writes.
+pub async fn with_read_snapshot<Fut: Future>(fut: Fut) -> Fut::Output {
+    TASK_READ_SNAPSHOT.scope((), fut).await
+}
+
+/// True inside [`with_read_snapshot`] on this task.
+#[must_use]
+pub fn read_snapshot_requested() -> bool {
+    TASK_READ_SNAPSHOT.try_with(|()| ()).is_ok()
 }
 
 /// Request-scoped budget for the current Tokio task, if an atomic attempt armed one.

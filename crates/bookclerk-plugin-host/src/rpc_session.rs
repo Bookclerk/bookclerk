@@ -2661,7 +2661,7 @@ pub(crate) fn host_err_to_abi(err: PluginError) -> bookclerk_plugin_abi::PluginE
 }
 
 async fn backup_on_session(
-    session: &mut dyn bookclerk_plugin_sdk::AdapterDatabaseSession,
+    session: &dyn bookclerk_plugin_sdk::AdapterDatabaseSession,
     kind: BackupKind,
 ) -> Result<BackupOutcome> {
     match kind {
@@ -2856,6 +2856,45 @@ impl bookclerk_plugin_abi::AdapterBackupOps for RpcBackupOps {
             .await
             .map_err(host_err_to_abi)
     }
+}
+
+/// Runs one autocommit database call on the vat's `LocalSet`, beside the
+/// work loop, and answers `reply` when it ends.
+///
+/// The guest answers calls on its session concurrently (a SQLite adapter
+/// sends reads to its read connections while the writer is busy), so the vat
+/// must not hold the next statement until this one finishes. Statements of
+/// one caller still run in order: each caller awaits its reply before it
+/// sends the next. Transactions stay on the loop, where `begin`, their
+/// statements and `commit` are ordered. A guest that exits fails the call
+/// through the dropped connection, and a vat that ends drops the task with
+/// its `reply`, which the caller sees as an unavailable plugin.
+///
+/// # Arguments
+///
+/// * `session_cancel` - The session's fence; raised, the call answers fenced.
+/// * `cancel` - The caller's cancel flag.
+/// * `reply` - Where the result goes.
+/// * `call` - The adapter call.
+fn spawn_db_call<F>(
+    session_cancel: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+    reply: oneshot::Sender<Result<bookclerk_plugin_sdk::ExecuteReply>>,
+    call: F,
+) where
+    F: std::future::Future<Output = Result<bookclerk_plugin_sdk::ExecuteReply>> + 'static,
+{
+    bookclerk_config::task::spawn_local(async move {
+        let out = tokio::select! {
+            biased;
+            () = wait_flag(session_cancel) => Err(crate::authority::fenced_error()),
+            () = wait_flag(cancel) => {
+                Err(PluginError::from_abi(Some("cancelled"), "rpc cancelled"))
+            }
+            out = call => out,
+        };
+        let _ = reply.send(out);
+    });
 }
 
 async fn wait_flag(flag: Arc<AtomicBool>) {
@@ -3850,10 +3889,13 @@ fn vat_thread(
                 }
                 let mut db_bindings: std::collections::HashMap<String, BindingOpen> =
                     std::collections::HashMap::new();
-                let mut db_session: Option<Box<dyn bookclerk_plugin_sdk::AdapterDatabaseSession>> =
-                    None;
+                // Shared so autocommit statements run beside the loop (see
+                // `spawn_db_call`) instead of one at a time.
+                let mut db_session: Option<
+                    std::rc::Rc<dyn bookclerk_plugin_sdk::AdapterDatabaseSession>,
+                > = None;
                 let mut db_host_session: Option<
-                    bookclerk_plugin_abi::HostAdapterDatabaseSessionClient,
+                    std::rc::Rc<bookclerk_plugin_abi::HostAdapterDatabaseSessionClient>,
                 > = None;
                 let mut db_txn: Option<Box<dyn bookclerk_plugin_abi::AdapterTransaction>> = None;
                 let mut db_binding_txns: std::collections::HashMap<
@@ -4604,8 +4646,8 @@ fn vat_thread(
                             let out = with_session(&session_cancel, &mut child, &mut guest, async {
                                 let db = open_database_adapter(&client, &account_id, values).await?;
                                 let handle = db.open_session_handle().await.map_err(map_abi)?;
-                                db_session = Some(handle.session);
-                                db_host_session = Some(handle.host);
+                                db_session = Some(std::rc::Rc::from(handle.session));
+                                db_host_session = Some(std::rc::Rc::new(handle.host));
                                 db_txn = None;
                                 Ok(())
                             })
@@ -4626,7 +4668,7 @@ fn vat_thread(
                         }
                         Work::DbCapabilities { reply } => {
                             let out = with_session(&session_cancel, &mut child, &mut guest, async {
-                                match db_session.as_mut() {
+                                match db_session.as_deref() {
                                     Some(s) => s.capabilities().await.map_err(map_abi),
                                     None => Err(PluginError::message("database session not open")),
                                 }
@@ -4636,7 +4678,7 @@ fn vat_thread(
                         }
                         Work::DbBootstrap { reply } => {
                             let out = with_session(&session_cancel, &mut child, &mut guest, async {
-                                match db_session.as_mut() {
+                                match db_session.as_deref() {
                                     Some(s) => s.bootstrap().await.map_err(map_abi),
                                     None => Err(PluginError::message("database session not open")),
                                 }
@@ -4680,27 +4722,15 @@ fn vat_thread(
                             cancel,
                             reply,
                         } => {
-                            let out = tokio::select! {
-                                biased;
-                                () = wait_flag(Arc::clone(&session_cancel)) => {
-                                    Err(crate::authority::fenced_error())
-                                }
-                                () = sibling_exit(&mut child, &mut guest) => {
-                                    Err(PluginError::unavailable("plugin process exited"))
-                                }
-                                () = wait_flag(Arc::clone(&cancel)) => {
-                                    Err(PluginError::from_abi(Some("cancelled"), "rpc cancelled"))
-                                }
-                                out = async {
-                                    match db_session.as_mut() {
-                                        Some(s) => s.execute(request).await.map_err(map_abi),
-                                        None => Err(PluginError::message(
-                                            "database session not open",
-                                        )),
+                            let session = db_session.clone();
+                            spawn_db_call(Arc::clone(&session_cancel), cancel, reply, async move {
+                                match session {
+                                    Some(s) => s.execute(request).await.map_err(map_abi),
+                                    None => {
+                                        Err(PluginError::message("database session not open"))
                                     }
-                                } => out,
-                            };
-                            let _ = reply.send(out);
+                                }
+                            });
                         }
                         Work::DbExecuteStreamedRequest {
                             request,
@@ -4708,56 +4738,33 @@ fn vat_thread(
                             cancel,
                             reply,
                         } => {
-                            let out = tokio::select! {
-                                biased;
-                                () = wait_flag(Arc::clone(&session_cancel)) => {
-                                    Err(crate::authority::fenced_error())
-                                }
-                                () = sibling_exit(&mut child, &mut guest) => {
-                                    Err(PluginError::unavailable("plugin process exited"))
-                                }
-                                () = wait_flag(Arc::clone(&cancel)) => {
-                                    Err(PluginError::from_abi(Some("cancelled"), "rpc cancelled"))
-                                }
-                                out = async {
-                                    match db_session.as_mut() {
-                                        Some(s) => collect_streamed(
-                                            s.execute_streamed(request).await,
-                                            limits,
-                                        )
-                                        .await,
-                                        None => Err(PluginError::message(
-                                            "database session not open",
-                                        )),
+                            let session = db_session.clone();
+                            spawn_db_call(Arc::clone(&session_cancel), cancel, reply, async move {
+                                match session {
+                                    Some(s) => {
+                                        collect_streamed(s.execute_streamed(request).await, limits)
+                                            .await
                                     }
-                                } => out,
-                            };
-                            let _ = reply.send(out);
+                                    None => {
+                                        Err(PluginError::message("database session not open"))
+                                    }
+                                }
+                            });
                         }
                         Work::DbExecuteEnvelopeRequest {
                             envelope,
                             cancel,
                             reply,
                         } => {
-                            let out = tokio::select! {
-                                biased;
-                                () = wait_flag(Arc::clone(&session_cancel)) => {
-                                    Err(crate::authority::fenced_error())
+                            let host = db_host_session.clone();
+                            spawn_db_call(Arc::clone(&session_cancel), cancel, reply, async move {
+                                match host {
+                                    Some(h) => h.execute(envelope).await.map_err(map_abi),
+                                    None => {
+                                        Err(PluginError::message("database session not open"))
+                                    }
                                 }
-                                () = sibling_exit(&mut child, &mut guest) => {
-                                    Err(PluginError::unavailable("plugin process exited"))
-                                }
-                                () = wait_flag(Arc::clone(&cancel)) => {
-                                    Err(PluginError::from_abi(Some("cancelled"), "rpc cancelled"))
-                                }
-                                out = async {
-                                    let host = db_host_session.as_ref().ok_or_else(|| {
-                                        PluginError::message("database session not open")
-                                    })?;
-                                    host.execute(envelope).await.map_err(map_abi)
-                                } => out,
-                            };
-                            let _ = reply.send(out);
+                            });
                         }
                         Work::DbTxnExecuteRequest {
                             request,
@@ -4928,8 +4935,8 @@ fn vat_thread(
                                     None => {
                                         if let (Some(txn), false) = (db_txn.as_mut(), handle_call) {
                                             backup_on_txn(txn.as_mut(), kind).await
-                                        } else if let Some(session) = db_session.as_mut() {
-                                            backup_on_session(session.as_mut(), kind).await
+                                        } else if let Some(session) = db_session.as_deref() {
+                                            backup_on_session(session, kind).await
                                         } else {
                                             Err(PluginError::message("database session not open"))
                                         }
@@ -4940,7 +4947,7 @@ fn vat_thread(
                                         {
                                             backup_on_txn(txn.as_mut(), kind).await
                                         } else if let Some(open) = db_bindings.get_mut(name) {
-                                            backup_on_session(open.session.as_mut(), kind).await
+                                            backup_on_session(open.session.as_ref(), kind).await
                                         } else {
                                             Err(PluginError::message(format!(
                                                 "database binding `{name}` session not open",

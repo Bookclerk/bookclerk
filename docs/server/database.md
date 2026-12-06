@@ -169,9 +169,10 @@ defaults to `[database].plugin = "sqlite"` until stamped to a PluginKey.
   allowlist, and passes the path as `BOOKCLERK_SQLITE_PATH` and context
   `sqlitePath`.
 - The library runs in SQLite's WAL mode. One writer connection runs every
-  transaction and write. Three read-only connections serve reads outside a
-  transaction, each from the last committed snapshot, so a read never waits
-  for an open write.
+  write. Three read-only connections serve reads: a single read, or a batch
+  whose every statement is a `SELECT`, runs on one of them from the last
+  committed snapshot, so it never waits for an open write. The host sends
+  those batches to the guest side by side rather than one at a time.
 - The guest may write those files but not delete anything in the files
   directory. Its connections go through a file layer that empties a journal
   file instead of deleting it, and they keep `library.db-wal` and
@@ -183,7 +184,11 @@ defaults to `[database].plugin = "sqlite"` until stamped to a PluginKey.
 - When the daemon stops (Ctrl+C, SIGTERM, or the desktop window closing), it
   stops plugin guests first and the database guest last. On Linux and macOS
   each guest gets SIGTERM and up to 3 seconds to exit before it is killed, and
-  the SQLite guest copies the WAL into `library.db` before it exits.
+  the SQLite guest copies the WAL into `library.db` before it exits. The
+  database guest gets at least a third of the daemon's 15-second stop
+  allowance, however long the plugins take. On Windows the guest also copies
+  the WAL when the console's Ctrl+C reaches it, then waits for the daemon to
+  stop it.
 - The guest runs with `[sandbox].network = none`.
 
 ### D1 and PostgreSQL

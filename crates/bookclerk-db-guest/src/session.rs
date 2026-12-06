@@ -608,15 +608,47 @@ pub async fn guest_execute_atomic(
 ) -> std::result::Result<ExecuteReply, bookclerk_plugin_abi::PluginError> {
     require_session_isolation(envelope.isolation)?;
     envelope.require_proofs()?;
-    let gate = txn_gate();
-    let _gate = gate.lock().await;
     let conn = connection()
         .await
         .map_err(bookclerk_plugin_abi::PluginError::internal)?;
     let deadline =
         (envelope.request.deadline_unix_ms > 0).then_some(envelope.request.deadline_unix_ms);
     let caps = bookclerk_db_exec::ExecCaps::from_capabilities(&capabilities_for(&conn));
+    if reads_beside_writer(&conn, &envelope) {
+        return bookclerk_db_exec::with_read_snapshot(guest_execute_typed(
+            &conn,
+            envelope,
+            library_typed_session(deadline),
+            caps,
+        ))
+        .await;
+    }
+    let gate = txn_gate();
+    let _gate = gate.lock().await;
     guest_execute_typed(&conn, envelope, library_typed_session(deadline), caps).await
+}
+
+/// True when `envelope` may run as a read snapshot beside the writer.
+///
+/// Only SQLite serves one (its library file runs in WAL with read
+/// connections), and only for a batch whose every statement is a `SELECT`
+/// with no guest receipt to write. Such a batch skips the writer gate: its
+/// `BEGIN` opens on a read connection (see
+/// [`bookclerk_db_exec::with_read_snapshot`]), which refuses any write, so a
+/// mislabelled statement fails rather than writes outside the gate.
+fn reads_beside_writer(conn: &DatabaseConnection, envelope: &AdapterExecuteRequest) -> bool {
+    conn.get_database_backend() == DbBackend::Sqlite
+        && envelope.guest_receipt.is_absent()
+        && !envelope.request.statements.is_empty()
+        && envelope
+            .request
+            .statements
+            .iter()
+            .all(|stmt| match stmt.kind {
+                bookclerk_plugin_abi::DbPlanStatementKind::Select => true,
+                bookclerk_plugin_abi::DbPlanStatementKind::Execute
+                | bookclerk_plugin_abi::DbPlanStatementKind::Returning => false,
+            })
 }
 
 /// [`guest_execute_atomic`] answered as a streamed reply: the batch runs
@@ -631,15 +663,25 @@ pub async fn guest_execute_streamed_request(
 ) -> std::result::Result<ExecuteStream, bookclerk_plugin_abi::PluginError> {
     require_session_isolation(envelope.isolation)?;
     envelope.require_proofs()?;
-    let gate = txn_gate();
-    let _gate = gate.lock().await;
     let conn = connection()
         .await
         .map_err(bookclerk_plugin_abi::PluginError::internal)?;
     let caps = streamed_exec_caps(&conn)?;
     let deadline =
         (envelope.request.deadline_unix_ms > 0).then_some(envelope.request.deadline_unix_ms);
-    let reply = guest_execute_typed(&conn, envelope, library_typed_session(deadline), caps).await?;
+    let reply = if reads_beside_writer(&conn, &envelope) {
+        bookclerk_db_exec::with_read_snapshot(guest_execute_typed(
+            &conn,
+            envelope,
+            library_typed_session(deadline),
+            caps,
+        ))
+        .await?
+    } else {
+        let gate = txn_gate();
+        let _gate = gate.lock().await;
+        guest_execute_typed(&conn, envelope, library_typed_session(deadline), caps).await?
+    };
     ExecuteStream::from_reply(&reply)
 }
 
