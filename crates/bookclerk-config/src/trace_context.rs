@@ -23,9 +23,10 @@ use opentelemetry::trace::{
 };
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use tracing::span;
+use tracing::subscriber::Interest;
 use tracing::Subscriber;
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
-use tracing_subscriber::filter::{filter_fn, FilterFn};
+use tracing_subscriber::filter::DynFilterFn;
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
 use tracing_subscriber::layer::{Context, Layer};
@@ -192,14 +193,52 @@ where
         .with_filter(spans_only())
 }
 
-/// The filter of [`otel_layer`]: spans only, Bookclerk's at every level,
-/// others' from INFO up.
-fn spans_only() -> FilterFn<impl Fn(&tracing::Metadata<'_>) -> bool + Clone> {
-    filter_fn(|metadata| {
-        metadata.is_span()
-            && (metadata.target().starts_with("bookclerk")
-                || *metadata.level() <= tracing::Level::INFO)
-    })
+/// Whether [`otel_layer`] and [`TraceIdLayer`] track a span or event:
+/// spans only, Bookclerk's at every level, others' from INFO up.
+fn tracks(metadata: &tracing::Metadata<'_>) -> bool {
+    metadata.is_span()
+        && (metadata.target().starts_with("bookclerk") || *metadata.level() <= tracing::Level::INFO)
+}
+
+/// The filter of [`otel_layer`] and [`TraceIdLayer`]: [`tracks`], decided
+/// for every span rather than cached per callsite.
+///
+/// A per-layer filter records its decision in thread-local state that the
+/// next span or event consumes. `tracing::enabled!` (the database trace's
+/// level check, and dependencies' `log_enabled!` through `tracing-log`)
+/// asks every filter and leaves that state behind, since no event follows.
+/// A span whose callsite every filter has cached as `always` skips the
+/// question and takes the stale answers instead, which mark it untracked
+/// by these layers: the span keeps its fields but gets no ids. Answering
+/// `sometimes` for the spans these layers track makes every such span ask
+/// afresh. Events and other spans stay `never`, so they cost nothing.
+fn spans_only<S>() -> SpansOnly<S> {
+    DynFilterFn::new(tracks_in_context as fn(&tracing::Metadata<'_>, &Context<'_, S>) -> bool)
+        .with_callsite_filter(
+            callsite_interest as fn(&'static tracing::Metadata<'static>) -> Interest,
+        )
+}
+
+/// The type of [`spans_only`].
+type SpansOnly<S> = DynFilterFn<
+    S,
+    fn(&tracing::Metadata<'_>, &Context<'_, S>) -> bool,
+    fn(&'static tracing::Metadata<'static>) -> Interest,
+>;
+
+/// [`tracks`] in the shape a [`DynFilterFn`] calls.
+fn tracks_in_context<S>(metadata: &tracing::Metadata<'_>, _: &Context<'_, S>) -> bool {
+    tracks(metadata)
+}
+
+/// A callsite's interest for [`spans_only`]: `sometimes` for what
+/// [`tracks`] keeps, so each span is decided afresh, and `never` otherwise.
+fn callsite_interest(metadata: &'static tracing::Metadata<'static>) -> Interest {
+    if tracks(metadata) {
+        Interest::sometimes()
+    } else {
+        Interest::never()
+    }
 }
 
 /// [`TraceIdLayer`] behind the same spans-only filter as [`otel_layer`].
@@ -527,5 +566,50 @@ mod tests {
             assert_eq!(outgoing.trace_id_hex(), parent.trace_id_hex());
             assert_ne!(outgoing.parent_id_hex(), parent.parent_id_hex());
         });
+    }
+
+    /// A `tracing::enabled!` check leaves every per-layer filter's answer
+    /// behind with no event to consume it; the next span still gets ids,
+    /// even when another filter (here one that keeps everything, as the
+    /// diagnostics ring does) has cached its callsite as `always`.
+    #[test]
+    fn a_span_after_a_level_check_still_gets_ids() {
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::filter::filter_fn;
+
+        /// Whether the probe event found ids in its scope.
+        #[derive(Default)]
+        struct Seen(Mutex<Option<bool>>);
+        /// Records whether the probe event had ids.
+        struct Probe(Arc<Seen>);
+        impl<S> Layer<S> for Probe
+        where
+            S: Subscriber + for<'a> LookupSpan<'a>,
+        {
+            fn on_event(&self, event: &tracing::Event<'_>, ctx: Context<'_, S>) {
+                if event.metadata().target() == "bookclerk::level_check_probe" {
+                    let traced = ctx.event_scope(event).and_then(ids_in_scope).is_some();
+                    *self.0 .0.lock().unwrap() = Some(traced);
+                }
+            }
+        }
+
+        let seen = Arc::new(Seen::default());
+        let subscriber = tracing_subscriber::registry()
+            .with(otel_layer())
+            .with(trace_id_layer())
+            .with(Probe(Arc::clone(&seen)).with_filter(filter_fn(|_| true)));
+        tracing::subscriber::with_default(subscriber, || {
+            // Asked of every filter; only the probe layer's says yes, and
+            // no event follows to consume the answers.
+            assert!(tracing::enabled!(
+                target: "sql_trace_level_check_probe",
+                tracing::Level::DEBUG
+            ));
+            let span = tracing::info_span!(target: "bookclerk::level_check_probe", "request");
+            let _entered = span.enter();
+            tracing::info!(target: "bookclerk::level_check_probe", "inside");
+        });
+        assert_eq!(*seen.0.lock().unwrap(), Some(true));
     }
 }
