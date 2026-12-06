@@ -563,9 +563,9 @@ fn wanted_axes(works: usize) -> usize {
 /// 3. The split whose groups hold together best is kept (`cohesion`);
 ///    of two that hold as well, the one with fewer groups. A larger taste
 ///    then keeps a split with more groups instead, up to what a taste of
-///    that many works reads as ([`wanted_axes`]: one per
-///    [`WORKS_PER_AXIS`] works, two to [`MAX_TASTE_AXES`]), the most
-///    groups that still hold at least [`AXIS_COHESION_SLACK`] as well as
+///    that many works reads as (`wanted_axes`: one per
+///    `WORKS_PER_AXIS` works, two to [`MAX_TASTE_AXES`]), the most
+///    groups that still hold at least `AXIS_COHESION_SLACK` as well as
 ///    the best. A small taste with one clear leaning is two groups, not
 ///    three made up to fill a chart, and a library of a hundred books
 ///    shows more than three leanings when its works split that way. Works
