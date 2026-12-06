@@ -17,9 +17,9 @@ a later change supersedes one, its **Status** says so.
   identity-provider clients.
 - [SQL database contract](sql-database-contract.md): host-resolved
   canonical SQL, adapter-owned lowering.
-- [BookclerkSQL v2](bookclerk-sql-v2.md): D1 retires, minimum limits
-  come from SQLite and PostgreSQL, batches stay the default, and
-  transactions go only through a deadline-bound host wrapper.
+- [BookclerkSQL v2](bookclerk-sql-v2.md): D1 retires, v2 adapters must
+  provide transactions, snapshots and streaming, and host code reaches
+  transactions only through named, deadline-bound store operations.
 - [Schema versioning](schema-versioning.md): frozen schema numbers,
   checksums and backups.
 - [Control plane](control-plane.md): the bootstrap boundary, host

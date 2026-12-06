@@ -257,8 +257,8 @@ The guest is native-behind-workerd.
 > D1 is being retired as a library database (see
 > [BookclerkSQL v2](../adr/bookclerk-sql-v2.md)): its request quota is
 > below what an idle library sends, and it can't hold a transaction. A
-> later release removes the `d1` plugin. Move a library on D1 to SQLite
-> or PostgreSQL with a [recovery point](backups.md) before then.
+> later release removes the `d1` plugin, once moving a library off D1
+> with a [recovery point](backups.md) has been checked end to end.
 
 D1 is SQLite-compatible but reached over HTTP, so latency is higher than
 a local `library.db`. Each HTTP request is its own connection.

@@ -230,12 +230,11 @@ description rather than widening the change silently.
 - Host SQL goes through the canonical SQL-v1 contract
   ([`docs/plugins/sql-contract/v1.md`](docs/plugins/sql-contract/v1.md)), never engine-specific
   SQL. Host writes go to the database plugin as one atomic batch or a named
-  atomic operation, or, where a batch cannot express the decision, through
-  the deadline-bound `LibraryStore` transaction wrapper
-  ([BookclerkSQL v2 ADR](docs/adr/bookclerk-sql-v2.md)). Never a raw
-  `begin()` on the store connection (`crates/bookclerk-library/clippy.toml`
-  disallows it), and never a transaction held across anything but database
-  statements (plugin calls, HTTP, media work). Database code is tested
+  atomic operation, never an interactive `begin()` on the store connection
+  (external adapters refuse it; `crates/bookclerk-library/clippy.toml`
+  disallows it). The [BookclerkSQL v2 ADR](docs/adr/bookclerk-sql-v2.md)
+  replaces this with named, deadline-bound store transactions only once
+  that wrapper and its conformance tests land. Database code is tested
   under every `bookclerk-db-testkit` profile (see
   [`docs/plugins/database-limits.md`](docs/plugins/database-limits.md#testing-against-the-limits)).
 - `plugin.capnp` changes ship with the TS SDK. From the v1 freeze it is

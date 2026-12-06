@@ -1,10 +1,11 @@
 # Adapter-owned lowering over host-resolved SQL-v1
 
 - **Status:** Accepted (amended 2026-12-02: backup capture and restore go
-  through adapter-held unit handles). Superseded in part by
-  [BookclerkSQL v2](bookclerk-sql-v2.md): D1 is no longer a supported
-  backend, the host minimums no longer follow D1, and the host-private
-  interactive `begin` gives way to deadline-bound transaction handles.
+  through adapter-held unit handles). Partly superseded by the direction
+  in [BookclerkSQL v2](bookclerk-sql-v2.md): D1 retires, the host
+  minimums stop following D1, and transactions move to adapter-held
+  handles. This record still describes the runtime until the v2 pull
+  requests land.
 - **Date:** 2026-09-04
 - **Supersedes:** thin-adapter wording in this ADR (2026-08-21). Domain
   ownership is unchanged; physical SQL realization belongs to adapters

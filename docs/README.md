@@ -105,7 +105,7 @@ Build and agent conventions for this repository live in
 - [First-party identity](adr/first-party-identity.md): Owner, Administrator and Member, passkeys and OIDC
 - [Plugin-provided OIDC clients](adr/plugin-oidc-clients.md): players declare identity-provider clients
 - [SQL database contract](adr/sql-database-contract.md): host-resolved canonical SQL, adapter-owned lowering
-- [BookclerkSQL v2](adr/bookclerk-sql-v2.md): D1 retires, minimum limits come from SQLite and PostgreSQL, batches stay the default, and transactions go only through a deadline-bound host wrapper
+- [BookclerkSQL v2](adr/bookclerk-sql-v2.md): D1 retires, v2 adapters must provide transactions, snapshots and streaming, and host code reaches transactions only through named, deadline-bound store operations
 - [Schema versioning](adr/schema-versioning.md): frozen schema numbers, checksums and backups
 - [Control plane](adr/control-plane.md): the bootstrap boundary, host identity and library coordination
 - [Untrusted-input fuzzing](adr/untrusted-input-fuzzing.md): every untrusted boundary ships a fuzz target
