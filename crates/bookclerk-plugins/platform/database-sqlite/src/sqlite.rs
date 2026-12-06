@@ -3219,19 +3219,15 @@ mod tests {
             permits: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
         });
         let expired = bookclerk_db_exec::ExecBudget::new(Some(1), 0);
-        let err = pool
-            .checkout(&expired)
-            .await
-            .err()
-            .expect("no reader within the deadline");
+        let Err(err) = pool.checkout(&expired).await else {
+            panic!("no reader within the deadline");
+        };
         assert!(err.to_string().contains("deadline"), "{err}");
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let cancelled = bookclerk_db_exec::ExecBudget::with_cancel(None, 0, Some(cancel));
-        let err = pool
-            .permit(&cancelled)
-            .await
-            .err()
-            .expect("no reader once cancelled");
+        let Err(err) = pool.permit(&cancelled).await else {
+            panic!("no reader once cancelled");
+        };
         assert!(err.to_string().contains("cancelled"), "{err}");
     }
 
