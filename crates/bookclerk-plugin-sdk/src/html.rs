@@ -566,8 +566,13 @@ impl TreeBuilder {
         let void = VOID.contains(&name.as_str());
         // Past the depth cap the innermost element closes, so the new one
         // becomes its sibling and every scan of the open list stays short.
+        // That close is an end tag the page did not write, so what the new
+        // element implies is read again from where it leaves the open list:
+        // a closed `ul` no longer shields an outer `li`, as it would not if
+        // the page had closed it.
         if !void && self.open.len() >= MAX_OPEN {
             self.open.pop();
+            self.imply_ends(&name);
         }
         let parent = self.current();
         let id = self.push_child(
@@ -1302,6 +1307,19 @@ mod tests {
         let capped = doc.root().select("div").expect("selector");
         assert_eq!(capped[510].ancestors().len(), 511);
         assert_eq!(capped[511].parent(), Some(capped[509]));
+    }
+
+    #[test]
+    fn a_list_closed_by_the_depth_cap_no_longer_shields_its_outer_item() {
+        // 507 wrappers, an item, then two more: the `ul` opens at the cap,
+        // and the next `li` closes it, so that `li` ends the outer item as
+        // it would had the page closed the list itself.
+        let page = format!("{}<li><i><b><b><ul><li>x", "<s>".repeat(507));
+        let doc = parse_html(&page);
+        let items = doc.root().select("li").expect("selector");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1].parent(), items[0].parent());
+        assert_eq!(items[1].text(), "x");
     }
 
     #[test]
