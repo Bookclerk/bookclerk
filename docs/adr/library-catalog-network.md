@@ -139,6 +139,10 @@ explicitly for a copy.
   anyway it marks the account and the keeper, reading the marks over its
   link, refreshes at once. There is no lock or check-in, since instances
   may be offline or out of reach at any time.
+- Amended 2026-12-03: jobs handed to another host with the sign-in are
+  flagged too. The work frame names the accounts a branch other than that
+  host keeps, and a host whose guest refuses one as expired fails the job
+  with `refresh_kept_elsewhere`, which marks the account for its keeper.
 
 ### Capacity
 

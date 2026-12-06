@@ -391,7 +391,14 @@ class TreeBuilder {
     this.implyEnds(name);
     // Past the depth cap the innermost element closes, so the new one
     // becomes its sibling and every scan of the open list stays short.
-    if (!VOID.has(name) && this.open.length >= MAX_OPEN) this.open.pop();
+    // That close is an end tag the page did not write, so what the new
+    // element implies is read again from where it leaves the open list: a
+    // closed `ul` no longer shields an outer `li`, as it would not if the
+    // page had closed it.
+    if (!VOID.has(name) && this.open.length >= MAX_OPEN) {
+      this.open.pop();
+      this.implyEnds(name);
+    }
     const parent = this.current();
     const el = new HtmlElement(name, attributes, parent);
     parent.children.push(el);

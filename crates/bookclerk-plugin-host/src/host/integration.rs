@@ -118,6 +118,40 @@ impl ExternalIntegration {
             )
             .await?,
         );
+        session.open(prepared.bindings).await?;
+        Ok(Self::on_session(
+            plugin,
+            session,
+            opened_config,
+            opened_secrets,
+            allow_credential_login,
+        ))
+    }
+
+    /// Builds the integration side of a guest whose session is already open.
+    ///
+    /// A plugin that exports a registry entrypoint (`storefront`, `storage`
+    /// or `ingress`) and also belongs to the integration family, for
+    /// example a storefront with `[[events.consumers]]`, runs as one guest:
+    /// the registry entrypoint's spawn opens the session and this wraps the
+    /// same session for the integration registry, so events, queue
+    /// messages and the other integration entrypoints reach that process.
+    ///
+    /// # Arguments
+    ///
+    /// * `plugin` - Discovered plugin the session runs.
+    /// * `session` - Session that has already answered `open`.
+    /// * `opened_config` - `CONFIG` payload that `open` received.
+    /// * `opened_secrets` - `SECRETS` payload that `open` received.
+    /// * `allow_credential_login` - Whether the host may call credential login.
+    #[must_use]
+    pub(crate) fn on_session(
+        plugin: &DiscoveredPlugin,
+        session: Arc<PluginSession>,
+        opened_config: bookclerk_plugin_sdk::ExtensibleConfig,
+        opened_secrets: bookclerk_plugin_sdk::ExtensibleConfig,
+        allow_credential_login: bool,
+    ) -> Self {
         let describe = session.describe_snapshot();
         let display_name = describe
             .display_name
@@ -166,8 +200,7 @@ impl ExternalIntegration {
             .filter(|cron| session.grant().allows_cron(cron.as_str()))
             .cloned()
             .collect();
-        session.open(prepared.bindings).await?;
-        Ok(Self {
+        Self {
             session,
             opened_config,
             opened_secrets,
@@ -181,7 +214,7 @@ impl ExternalIntegration {
             user_poll: crate::user_poll::PollGeneration::default(),
             plugin_instance_id: None,
             ai_serves: plugin.manifest.ai.serves.clone(),
-        })
+        }
     }
 
     /// Records the plugin instance id used to recognize this guest on reload.

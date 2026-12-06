@@ -316,7 +316,13 @@ pub fn host_job_bindings(
                 ctx.secrets.get(secret).map(|value| AccountCredential {
                     account_id: secret.account_id.clone(),
                     credentials: value.expose().to_vec(),
-                    refresh_kept_elsewhere: false,
+                    // The owner names the accounts a branch keeps for it; the
+                    // guest must not refresh those here.
+                    refresh_kept_elsewhere: ctx
+                        .job
+                        .job
+                        .refresh_kept_elsewhere
+                        .contains(&secret.account_id),
                 })
             })
             .collect()

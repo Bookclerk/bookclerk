@@ -52,7 +52,7 @@ use bookclerk_node_proto::{
     open_secret_update, seal_instance_secrets, seal_secrets, Body, BranchOrigin, ClaimFilter,
     Frame, HeldFence, RemoteArtifact, RemoteDeployment, RemoteVersion, ScanImport, ScanToken,
     SecretEntry, SecretRef, SecretValue, WorkJob, ITEM_JOB, MAX_FRAME_BYTES,
-    MAX_SCAN_SYNC_TOKEN_BYTES, MAX_SCAN_TOKENS,
+    MAX_SCAN_SYNC_TOKEN_BYTES, MAX_SCAN_TOKENS, REFRESH_KEPT_ELSEWHERE,
 };
 use rand::RngCore as _;
 use zeroize::{Zeroize as _, Zeroizing};
@@ -309,11 +309,28 @@ pub(crate) async fn answer(library: &LibraryStore, host: &HostContext, frame: Fr
             error_kind,
             message,
         } => {
+            // The handed accounts are read before the job ends (finishing
+            // it drops their hand-off rows), and their keepers are asked
+            // only once the library has accepted the failure: a lost
+            // fence leaves no refresh request behind.
+            let handed = if error_kind == REFRESH_KEPT_ELSEWHERE {
+                handed_accounts(library, host, &job_id, fence).await
+            } else {
+                Vec::new()
+            };
             let outcome = RemoteOutcome::Fail {
                 kind: bounded(&error_kind),
                 message: bounded(&message),
             };
-            finish(library, host, id.clone(), job_id, fence, outcome).await
+            let reply = finish(library, host, id.clone(), job_id, fence, outcome).await;
+            if let Ok(Frame {
+                body: Body::Accepted {},
+                ..
+            }) = &reply
+            {
+                ask_keepers_for(library, &host.state, &host.node_id, &handed).await;
+            }
+            reply
         }
         Body::SecretUpdate {
             job_id,
@@ -723,6 +740,57 @@ async fn scan_tokens(
     Ok(tokens)
 }
 
+/// The store accounts among `refs` whose sign-in a branch other than
+/// `node_id` keeps for this library ([`WorkJob::refresh_kept_elsewhere`]):
+/// a single-keeper storefront's account whose keeping branch has pushed a
+/// sign-in here. A write-back of such an account is refused
+/// (`kept_by_branch`), so the host's guest is told not to refresh it at all.
+/// An unreadable keeper is logged and leaves the account unflagged.
+pub(super) async fn kept_elsewhere<'a>(
+    library: &LibraryStore,
+    state: &std::sync::Arc<crate::api::AppState>,
+    node_id: &str,
+    refs: impl IntoIterator<Item = &'a JobSecretRef>,
+) -> Vec<JobSecretRef> {
+    let accounts: std::collections::BTreeSet<&JobSecretRef> = refs
+        .into_iter()
+        .filter(|r| {
+            r.kind == bookclerk_library::secrets::secret_kind::SOURCE_AUTH
+                && !r.account_id.is_empty()
+        })
+        .collect();
+    if accounts.is_empty() {
+        return Vec::new();
+    }
+    let shareable = super::branch::shareable_plugin_keys(state, library).await;
+    let mut kept: Vec<JobSecretRef> = Vec::new();
+    for secret_ref in accounts {
+        if shareable.contains(&secret_ref.provider)
+            || kept
+                .iter()
+                .any(|k| k.provider == secret_ref.provider && k.account_id == secret_ref.account_id)
+        {
+            continue;
+        }
+        match bookclerk_library::control_plane::confirmed_keeping_branch(
+            library,
+            &secret_ref.provider,
+            &secret_ref.account_id,
+        )
+        .await
+        {
+            Ok(Some(keeper)) if keeper != node_id => kept.push(secret_ref.clone()),
+            Ok(_) => {}
+            Err(err) => tracing::warn!(
+                node_id,
+                error = %err,
+                "could not read who keeps a handed account"
+            ),
+        }
+    }
+    kept
+}
+
 /// `claim`: the next trusted job, its fence, and its sealed secrets.
 async fn claim(
     library: &LibraryStore,
@@ -781,6 +849,16 @@ async fn claim(
     };
     let scan_tokens =
         scan_tokens(library, job.kind, source_plugin_key.as_deref(), &secrets).await?;
+    let refresh_kept_elsewhere: Vec<String> = kept_elsewhere(
+        library,
+        &host.state,
+        &host.node_id,
+        secrets.iter().map(|secret| &secret.secret_ref),
+    )
+    .await
+    .into_iter()
+    .map(|secret_ref| secret_ref.account_id)
+    .collect();
     drop(secrets);
     let scan_import = scan_import(host, job.kind).await;
     let work = sealed.ok().map(|sealed_secrets| {
@@ -796,6 +874,7 @@ async fn claim(
                     scan_import,
                     for_node_owner,
                     scan_tokens,
+                    refresh_kept_elsewhere,
                 },
                 fence,
                 lease_secs: host.settings.lease_secs,
@@ -841,6 +920,59 @@ async fn claim(
             .await?;
             Ok(none())
         }
+    }
+}
+
+/// The accounts handed with a job whose guest refused an expired sign-in
+/// a branch keeps ([`REFRESH_KEPT_ELSEWHERE`]), read before the job ends
+/// so their keepers can be asked to refresh once the failure is accepted
+/// ([`ask_keepers_for`]). An unreadable hand-off is logged and asks no one;
+/// the keeper refreshes ahead of expiry on its own anyway.
+async fn handed_accounts(
+    library: &LibraryStore,
+    host: &HostContext,
+    job_id: &str,
+    fence: i64,
+) -> Vec<JobSecretRef> {
+    match bookclerk_library::control_plane::handed_secret_refs(
+        library,
+        &host.node_id,
+        job_id,
+        fence,
+    )
+    .await
+    {
+        Ok(handed) => handed,
+        Err(err) => {
+            tracing::warn!(node_id = %host.node_id, job_id, error = %err, "could not read the accounts handed with a job");
+            Vec::new()
+        }
+    }
+}
+
+/// Asks the keeping branch of each account among `handed` that a branch
+/// other than `node_id` keeps ([`kept_elsewhere`]) to refresh it now
+/// ([`bookclerk_library::control_plane::request_keeper_refresh`]). Failures
+/// are logged; the keeper refreshes ahead of expiry on its own anyway.
+pub(super) async fn ask_keepers_for(
+    library: &LibraryStore,
+    state: &std::sync::Arc<crate::api::AppState>,
+    node_id: &str,
+    handed: &[JobSecretRef],
+) {
+    for secret_ref in kept_elsewhere(library, state, node_id, handed).await {
+        let asked = bookclerk_library::control_plane::request_keeper_refresh(
+            library,
+            &secret_ref.provider,
+            &secret_ref.account_id,
+        )
+        .await;
+        tracing::info!(
+            node_id,
+            account_id = %secret_ref.account_id,
+            asked = ?asked,
+            "a host refused a sign-in a branch keeps; asked that branch to refresh it"
+        );
     }
 }
 
