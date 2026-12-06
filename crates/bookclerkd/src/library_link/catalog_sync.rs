@@ -524,6 +524,18 @@ impl<S: BranchShelf> CatalogSync<S> {
         unlisted.last_listed = Some(std::time::Instant::now());
     }
 
+    /// Takes `references` off [`Self::relist`] once the library accepted
+    /// the batch that sent them again.
+    fn relisted(&self, references: Vec<CatalogRef>) {
+        let mut relist = self
+            .relist
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for reference in references {
+            relist.remove(&reference);
+        }
+    }
+
     /// Forgets the failures of titles a pass no longer lists.
     fn forget_unlisted_except(&self, current: &BTreeMap<CatalogRef, &Entry>) {
         self.unlisted
@@ -811,6 +823,10 @@ impl<S: BranchShelf> CatalogSync<S> {
             })
             .collect();
         let mut batch = Vec::new();
+        // The relisted titles in `batch`: each leaves `relist` only once
+        // the library accepted its batch, so a batch that fails is relisted
+        // again on the next pass.
+        let mut batch_relisted: Vec<CatalogRef> = Vec::new();
         let mut batch_bytes = 0usize;
         let mut batch_no = 0u64;
         let mut cursor = session.cursor.clone();
@@ -854,6 +870,7 @@ impl<S: BranchShelf> CatalogSync<S> {
                             .catalog_sync(session.fence, batch_no, &cursor, false, sent)
                             .await
                             .map_err(|err| call_error("catalog.sync", &err))?;
+                        self.relisted(std::mem::take(&mut batch_relisted));
                         report.upserted += accepted.upserted;
                         report.skipped += accepted.skipped;
                         wanted.extend(accepted.wanted);
@@ -861,10 +878,9 @@ impl<S: BranchShelf> CatalogSync<S> {
                     }
                     batch_bytes += size;
                     batch.push(title);
-                    self.relist
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .remove(&entry.reference);
+                    if relist.contains(&entry.reference) {
+                        batch_relisted.push(entry.reference.clone());
+                    }
                 }
                 Ok(title) => tracing::warn!(
                     product_id = %title.product_id,
@@ -906,6 +922,7 @@ impl<S: BranchShelf> CatalogSync<S> {
             .catalog_sync(session.fence, batch_no, &cursor, !unlisted, batch)
             .await
             .map_err(|err| call_error("catalog.sync", &err))?;
+        self.relisted(batch_relisted);
         report.upserted += accepted.upserted;
         report.skipped += accepted.skipped;
         wanted.extend(accepted.wanted);
