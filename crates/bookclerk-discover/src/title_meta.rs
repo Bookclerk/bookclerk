@@ -229,6 +229,11 @@ pub struct TitleMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = false)]
     pub is_abridged: Option<bool>,
+    /// The genre vocabulary concepts [`Self::categories`] resolve to, most
+    /// specific only, as a library work's details list them, so a dialog
+    /// shows the same normalized genres for a store record as for a work.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub genre_concepts: Vec<crate::GenreConcept>,
     /// Audible community overall rating (0–5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = 4.5)]
@@ -361,6 +366,20 @@ impl From<CatalogReview> for TitleReview {
 }
 
 impl TitleMeta {
+    /// Puts the record's language and genres in the library's spelling: the
+    /// language as a primary code (`english` becomes `en`) and the genre
+    /// text resolved to vocabulary concepts in [`Self::genre_concepts`].
+    pub(crate) fn normalize(&mut self) {
+        if let Some(code) = self
+            .language
+            .as_deref()
+            .and_then(bookclerk_resolve::normalize_language)
+        {
+            self.language = Some(code);
+        }
+        self.genre_concepts = crate::genre_concepts_of_text(self.categories.as_deref());
+    }
+
     /// Copies Audnexus / catalog enrichment into a detail-panel payload (ratings stay unset).
     fn from_enrichment(e: Enrichment) -> Self {
         Self {
@@ -387,6 +406,7 @@ impl TitleMeta {
             rating_story: None,
             rating_count: None,
             review_count: None,
+            genre_concepts: Vec::new(),
             reviews: Vec::new(),
         }
     }
@@ -429,6 +449,7 @@ impl TitleMeta {
             rating_story: None,
             rating_count: hit.rating_count,
             review_count: None,
+            genre_concepts: Vec::new(),
             reviews: Vec::new(),
         }
     }
@@ -1171,6 +1192,7 @@ async fn resolve_title_meta_uncached(
         }
     }
 
+    meta.normalize();
     Ok(TitleMetaAnswer {
         meta: Some(meta),
         settlement,

@@ -7421,11 +7421,76 @@ async fn discover_title_meta(
         .await
         .map_err(internal_err)?;
     if let Some(meta) = meta.as_mut() {
+        settle_title_meta_cover(&state, &body, meta).await;
         state
             .covers
             .decorate(meta.cover_url.as_deref(), &mut meta.cover_path);
     }
     Ok(Json(meta))
+}
+
+/// Applies the cover rule to one title-meta answer: a cover the library
+/// already stores for the query's store products comes first; otherwise a
+/// cover the lookup found is kept on the stored listings of the products
+/// the answer describes, so the library's rows and later lookups use it.
+///
+/// A found cover is kept only on a product whose id is the answer's own
+/// ASIN or ISBN, so a query cannot pin one title's cover on another's
+/// listing. Failures are logged and leave the answer as it was.
+///
+/// # Arguments
+///
+/// * `state` - The daemon state, for the library.
+/// * `query` - The query answered.
+/// * `meta` - The answer, whose `cover_url` may be replaced.
+async fn settle_title_meta_cover(
+    state: &AppState,
+    query: &bookclerk_discover::TitleMetaQuery,
+    meta: &mut bookclerk_discover::TitleMeta,
+) {
+    let products: Vec<(String, String)> = query
+        .store_editions
+        .iter()
+        .map(|e| (e.source.trim().to_string(), e.product_id.trim().to_string()))
+        .filter(|(source, product)| !source.is_empty() && !product.is_empty())
+        .collect();
+    if products.is_empty() {
+        return;
+    }
+    let library = state.library_snapshot().await;
+    match library.stored_cover_of_products(&products).await {
+        Ok(Some(stored)) => {
+            meta.cover_url = Some(stored);
+            meta.cover_path = None;
+            return;
+        }
+        Ok(None) => {}
+        Err(err) => {
+            tracing::debug!(error = %err, "title-meta stored cover read failed");
+            return;
+        }
+    }
+    let Some(found) = meta
+        .cover_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| c.starts_with("https://"))
+    else {
+        return;
+    };
+    let own: Vec<String> = [meta.asin.as_deref(), meta.isbn.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(|id| id.trim().to_ascii_uppercase())
+        .filter(|id| !id.is_empty())
+        .collect();
+    let described: Vec<(String, String)> = products
+        .into_iter()
+        .filter(|(_, product)| own.contains(&product.to_ascii_uppercase()))
+        .collect();
+    if let Err(err) = library.keep_found_cover(&described, found).await {
+        tracing::debug!(error = %err, "title-meta found cover was not kept");
+    }
 }
 
 /// Fetches Audnexus reviews for an ASIN; rejects an empty ASIN with 400.
@@ -7523,10 +7588,13 @@ async fn discover_title_meta_batch(
             }
         }
     }
-    for meta in results.iter_mut().flatten() {
-        state
-            .covers
-            .decorate(meta.cover_url.as_deref(), &mut meta.cover_path);
+    for (query, meta) in body.queries.iter().zip(results.iter_mut()) {
+        if let Some(meta) = meta.as_mut() {
+            settle_title_meta_cover(&state, query, meta).await;
+            state
+                .covers
+                .decorate(meta.cover_url.as_deref(), &mut meta.cover_path);
+        }
     }
     Ok(Json(TitleMetaBatchResponse {
         results,

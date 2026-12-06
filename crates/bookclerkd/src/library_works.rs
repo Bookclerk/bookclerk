@@ -618,49 +618,10 @@ pub(crate) struct WorkDetailJson {
     can_edit_state: bool,
     /// The genre vocabulary concepts the work's labels resolve to, most
     /// specific only.
-    genres: Vec<WorkGenreJson>,
+    genres: Vec<bookclerk_discover::GenreConcept>,
     /// The genre labels each source gave, as stored ("What the stores
     /// say"): the work's own metadata first, then each store listing.
     store_genres: Vec<StoreGenresJson>,
-}
-
-/// One genre vocabulary concept of a work.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct WorkGenreJson {
-    /// The concept's id, which `value` of `GET /api/library/works` takes
-    /// for the `genre` facet.
-    #[schema(example = "epic-fantasy")]
-    id: String,
-    /// The concept's name.
-    #[schema(example = "Epic Fantasy")]
-    label: String,
-    /// The vocabulary facet the concept belongs to.
-    facet: GenreFacetJson,
-}
-
-/// A facet of the genre vocabulary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum GenreFacetJson {
-    /// What kind of story or subject the book is (the browsable tree).
-    Genre,
-    /// Who the book is written for.
-    Audience,
-    /// How the book is made (short stories, dramatized, graphic novel).
-    Form,
-    /// Tropes, settings and representation.
-    Theme,
-}
-
-impl From<bookclerk_genres::Facet> for GenreFacetJson {
-    fn from(facet: bookclerk_genres::Facet) -> Self {
-        match facet {
-            bookclerk_genres::Facet::Genre => Self::Genre,
-            bookclerk_genres::Facet::Audience => Self::Audience,
-            bookclerk_genres::Facet::Form => Self::Form,
-            bookclerk_genres::Facet::Theme => Self::Theme,
-        }
-    }
 }
 
 /// The genre labels one source gave a work.
@@ -906,19 +867,7 @@ fn detail_json(
             .collect(),
         state: state.map(state_json),
         can_edit_state,
-        genres: detail
-            .genres
-            .into_iter()
-            .filter_map(|g| {
-                let id = bookclerk_genres::ConceptId::parse(&g.id).ok()?;
-                let concept = bookclerk_genres::Vocabulary::bundled().concept(&id)?;
-                Some(WorkGenreJson {
-                    id: g.id,
-                    label: g.label,
-                    facet: concept.facet.into(),
-                })
-            })
-            .collect(),
+        genres: bookclerk_discover::genre_concepts_json(detail.genres),
         store_genres: detail
             .store_genres
             .into_iter()
@@ -1657,7 +1606,7 @@ pub(crate) struct FacetValueJson {
     parent: Option<String>,
     /// For `genre`: the vocabulary facet the concept belongs to.
     #[serde(skip_serializing_if = "Option::is_none")]
-    group: Option<GenreFacetJson>,
+    group: Option<bookclerk_discover::GenreFacet>,
 }
 
 /// The wire form of one facet value, with its genre concept when the
