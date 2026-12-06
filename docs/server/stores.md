@@ -121,6 +121,10 @@ domain name, a local address, a branch, or the hosted demo. It needs no
 extra port and no `public_origin`. Finish within five minutes; after that,
 start again from **Accounts**.
 
+The first page asks only which Audible store you buy from, preselected
+from your browser's language; then Amazon's own sign-in follows. The
+connected account is named after the account holder, as Amazon gives it.
+
 Sign-in always registers the device as Android: Widevine L3 provisioning
 needs an Android registration, so there is no option to register as an
 iPhone. Connect again to refresh the sign-in, or when L3 provisioning

@@ -80,11 +80,7 @@ fn sign_in_handlers() -> &'static Mutex<HashMap<String, LoginHandler>> {
 /// Returns [`AudibleError::Auth`] when the host offered no sign-in path or
 /// the session map is poisoned.
 pub async fn guest_login_start(params: &LoginParams) -> Result<(String, String)> {
-    let marketplace = if params.marketplace.trim().is_empty() {
-        String::from("us")
-    } else {
-        params.marketplace.trim().to_ascii_lowercase()
-    };
+    let marketplace = params.marketplace.trim().to_ascii_lowercase();
     let path = params.sign_in.path.trim();
     if path.is_empty() {
         return Err(AudibleError::Auth(
@@ -92,7 +88,7 @@ pub async fn guest_login_start(params: &LoginParams) -> Result<(String, String)>
                 .into(),
         ));
     }
-    let defaults = login_defaults(&marketplace);
+    let defaults = login_defaults((!marketplace.is_empty()).then_some(marketplace.as_str()));
     let timeout = Duration::from_secs(params.timeout_secs.unwrap_or(300));
     let label = params.label.clone();
 

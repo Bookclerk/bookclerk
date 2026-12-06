@@ -97,6 +97,7 @@ boundary extends it.
 | `relayed_log_line` | A jailed helper's or guest's stderr line, which the host relays into its own log at the level the line names (never above WARN) | `bookclerk-config::parse_relayed_line` |
 | `diagnostics_submit_reply` | The diagnostics collector's reply to an uploaded report, whose `report_id` and `access_code` join the install's report history | `bookclerk-config::parse_submit_reply` |
 | `diagnostics_lookup_reply` | The diagnostics collector's answers to a report lookup and deletion, which the daemon and CLI show the operator with issue and pull request links | `bookclerk-config::parse_lookup_reply`, `parse_delete_reply` |
+| `accept_language` | A browser's `Accept-Language`, which preselects the store on the Audible sign-in page the library serves to whoever opens it | `bookclerk-audible-catalog::marketplace_for_languages` |
 | `audible_catalog` | Audible public catalog answers (search results, titles looked up by ASIN and a title's similar titles), which the `audible` guest turns into Discover candidates with their genres and host enrichment reads for ASINs | `bookclerk-audible-catalog::parse_catalog_products` |
 | `download_resume` | A store CDN's `Content-Range` and status when a guest resumes an interrupted download, which decide whether the body is appended to the bytes already on disk | `bookclerk-plugin-sdk::resume` (`parse_content_range`, `next_step`) |
 | `html_parse` | A store's HTML page as a storefront guest reads it: the tree the reader builds (implied ends, void and raw text elements, references, the depth cap) and the elements a selector picks | `bookclerk-plugin-sdk::html` |
@@ -799,6 +800,14 @@ only that. The others check:
   its headers pass the response rules and its body is at most 64 KiB. The
   shared oracle is `fuzz/oracles/origin_request.rs`, replayed from
   `bookclerk-plugin-abi`.
+- **`accept_language`**: the input is the header as UTF-8 (other bytes
+  never reach the reader). The answer is `None` or one of the eleven
+  Audible marketplaces, and it equals an independent table walk: the
+  first comma-separated tag (weight ignored, subtags split on `-` or `_`)
+  whose first two-letter alphabetic subtag after the language is a known
+  region, or else whose language is a known language. The shared oracle
+  is `fuzz/oracles/accept_language.rs`, replayed from
+  `bookclerk-audible-catalog`.
 - **`sign_in_answer`**: byte 0 modulo 4 picks a browser request target
   (0), a URL the storefront sends the browser to (1), the storefront's
   `SignInResponse` as JSON (2) or browser header lines (3), all against a
