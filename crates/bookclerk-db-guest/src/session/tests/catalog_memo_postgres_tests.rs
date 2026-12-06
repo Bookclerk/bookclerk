@@ -70,6 +70,46 @@ async fn postgres_a_table_created_by_another_connection_is_seen_by_the_next_batc
     .await
     .unwrap();
     assert_eq!(reply.statements[0].rows.len(), 1, "{reply:?}");
+
+    // The proofs above carry their own types, so the row alone would come
+    // back from a stale snapshot too. An index key is typed from the loaded
+    // snapshot: only a snapshot that holds memo_probe's TEXT column builds
+    // it with COLLATE "C" (a stale one fails the batch).
+    let index = stamp_req_env(
+        ExecuteRequest {
+            operation_id: "memo-index".into(),
+            request_hash: String::new(),
+            statements: vec![bookclerk_plugin_abi::TypedDbStatement {
+                sql: "CREATE INDEX memo_probe_label ON memo_probe (label COLLATE NOCASE, id)"
+                    .into(),
+                parameters: vec![],
+                kind: bookclerk_plugin_abi::DbPlanStatementKind::Execute,
+                max_rows: 0,
+                result_selection: bookclerk_plugin_abi::DbResultSelection::Rows,
+            }],
+            deadline_unix_ms: 0,
+        },
+        &env,
+    )
+    .unwrap();
+    bookclerk_db_exec::execute_typed_envelope_on_connection(
+        &db,
+        &index,
+        caps,
+        library_typed_session(None),
+    )
+    .await
+    .unwrap();
+    let row = db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT indexdef FROM pg_indexes WHERE indexname = 'memo_probe_label'".to_string(),
+        ))
+        .await
+        .unwrap()
+        .expect("the index exists");
+    let indexdef: String = row.try_get("", "indexdef").unwrap();
+    assert!(indexdef.contains("COLLATE \"C\""), "{indexdef}");
 }
 
 /// The Postgres snapshot key changes with every schema change any
@@ -152,6 +192,21 @@ async fn postgres_the_snapshot_key_changes_with_the_schema_and_the_ledger() {
         assert_ne!(now, last, "{change} changes the key");
         last = now;
     }
+
+    // A change that is undone does not bring the earlier key back: a
+    // snapshot stored under it may hold the change.
+    let ledger = |fingerprint: &str| {
+        format!(
+            "UPDATE bookclerk_sql_schema SET fingerprint = '{fingerprint}' \
+             WHERE table_name = 'bookclerk_slots'"
+        )
+    };
+    postgres_exec(&other, &ledger("changed")).await;
+    let changed = postgres_key(&db).await.1;
+    postgres_exec(&other, &ledger("not-the-ledger")).await;
+    let undone = postgres_key(&db).await.1;
+    assert_ne!(undone, changed);
+    assert_ne!(undone, last, "an undone change gives a new key");
 }
 
 /// Two libraries on one server are remembered apart.

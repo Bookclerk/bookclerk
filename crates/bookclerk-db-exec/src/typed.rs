@@ -583,14 +583,24 @@ async fn snapshot_key_row(
 /// columns of that schema's tables, the binding catalog's rows and the
 /// schema ledger's rows.
 ///
-/// Postgres has no `schema_version` counter, so the key digests the
-/// content the snapshot is built from instead: every column's table,
-/// position, name and type as `pg_catalog` holds them (what
-/// [`load_physical_postgres`] reads), and every catalog and ledger row
-/// field the binding catalog keeps. A `CREATE`, `DROP`, `ALTER` or rename
-/// by any connection, or a catalog or ledger row edited without DDL,
-/// changes a digest. SHA-256 rather than MD5, so a server in FIPS mode
-/// still answers. The server computes them over about a thousand rows
+/// Postgres has no `schema_version` counter, so the key digests the rows
+/// the snapshot is built from instead: every column's table, position,
+/// name and type as `pg_catalog` holds them (what [`load_physical_postgres`]
+/// reads), and every catalog and ledger row field the binding catalog
+/// keeps. Any change by any connection to those rows (a table created,
+/// dropped or renamed, a column added, dropped, renamed or retyped, a
+/// catalog or ledger row edited with or without DDL) changes a digest.
+/// Changes outside them, such as an index, view or constraint, leave the
+/// key alone, as they leave the snapshot alone.
+///
+/// Each row's `xmin` (the transaction that wrote that row version) is
+/// digested too, so a key never comes back once its rows change: a change
+/// that is later undone writes new row versions and gives a new key. The
+/// key and the snapshot are read in separate autocommit statements, and a
+/// change committed between them is stored under the earlier key; because
+/// that key cannot recur, the next batch misses and reloads instead of
+/// reusing the stored snapshot. SHA-256 rather than MD5, so a server in
+/// FIPS mode still answers. The server computes them over about a thousand rows
 /// and returns one row of four short values, where a full load ships
 /// those rows to the adapter, pages the catalog and builds the environment
 /// again for every batch.
@@ -603,8 +613,9 @@ const POSTGRES_SNAPSHOT_KEY_SQL: &str = "SELECT \
         coalesce(inet_server_port()::text, '') || '/' || current_database()::text || '/' || \
         coalesce(current_schema()::text, '') AS db_unit, \
     (SELECT encode(sha256(convert_to(coalesce(string_agg( \
-        c.oid::text || chr(31) || c.relname::text || chr(31) || a.attnum::text || chr(31) || \
-        a.attname::text || chr(31) || t.typname::text, chr(30) ORDER BY c.oid, a.attnum), ''), 'UTF8')), 'hex') \
+        c.oid::text || chr(31) || c.xmin::text || chr(31) || c.relname::text || chr(31) || \
+        a.attnum::text || chr(31) || a.xmin::text || chr(31) || a.attname::text || chr(31) || \
+        t.typname::text, chr(30) ORDER BY c.oid, a.attnum), ''), 'UTF8')), 'hex') \
         FROM pg_catalog.pg_class c \
         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid \
@@ -612,12 +623,13 @@ const POSTGRES_SNAPSHOT_KEY_SQL: &str = "SELECT \
         WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') \
         AND a.attnum > 0 AND NOT a.attisdropped) AS physical_digest, \
     (SELECT encode(sha256(convert_to(coalesce(string_agg( \
-        table_name || chr(31) || column_name || chr(31) || ordinal::text || chr(31) || sql_type, \
-        chr(30) ORDER BY table_name, ordinal, column_name), ''), 'UTF8')), 'hex') \
+        table_name || chr(31) || column_name || chr(31) || ordinal::text || chr(31) || sql_type || \
+        chr(31) || xmin::text, chr(30) ORDER BY table_name, ordinal, column_name), ''), 'UTF8')), \
+        'hex') \
         FROM bookclerk_sql_catalog) AS catalog_digest, \
     (SELECT encode(sha256(convert_to(coalesce(string_agg( \
-        table_name || chr(31) || fingerprint || chr(31) || coalesce(identity_column, ''), \
-        chr(30) ORDER BY table_name), ''), 'UTF8')), 'hex') \
+        table_name || chr(31) || fingerprint || chr(31) || coalesce(identity_column, '') || \
+        chr(31) || xmin::text, chr(30) ORDER BY table_name), ''), 'UTF8')), 'hex') \
         FROM bookclerk_sql_schema) AS ledger_digest";
 
 /// The database and [`POSTGRES_SNAPSHOT_KEY_SQL`] key of the snapshot
