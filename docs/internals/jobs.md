@@ -621,7 +621,8 @@ The first signal after a quiet spell starts a pass at once. While work
 runs, its own lease renewals and progress writes signal its topic too, so a
 signalled pass waits until 5 seconds after the previous pass started: an
 idle worker makes at most one pass per 5 seconds while work runs, and none
-while nothing does.
+while nothing does. After a failed pass the event dispatcher waits at least
+5 seconds, even when its late-join reconcile is overdue.
 
 The backstop covers what no signal on this node reaches: writes by another
 node or by the CLI (a separate process), leases that expire with time, and

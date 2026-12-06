@@ -39,6 +39,9 @@ const LEASE_SECS: u64 = 60;
 /// Force a bounded late-join reconcile at least once per catalog TTL
 /// (60 s), however few passes the dispatcher makes in between.
 const RECONCILE_BACKSTOP: Duration = Duration::from_secs(60);
+/// The shortest wait after a failed dispatch pass, so an overdue reconcile
+/// cannot turn a struggling database into a retry loop.
+const DISPATCH_RETRY_DELAY: Duration = Duration::from_secs(5);
 /// Page size for `wake_pending` replay after pending dispatch.
 const WAKE_PENDING_PAGE: u64 = 32;
 
@@ -163,6 +166,7 @@ fn spawn_dispatcher(state: Arc<AppState>, deliveries: Arc<tokio::sync::Notify>) 
         loop {
             let library = state.library_snapshot().await;
             let retention_days = state.config.read().await.events.retention_days;
+            let mut failed = false;
             let more = match dispatch_pending(
                 &library,
                 retention_days,
@@ -187,22 +191,40 @@ fn spawn_dispatcher(state: Arc<AppState>, deliveries: Arc<tokio::sync::Notify>) 
                 Err(err) => {
                     warn!(error = %err, "event dispatch failed");
                     last_reconcile_empty = false;
+                    failed = true;
                     false
                 }
             };
             if more {
                 continue;
             }
-            // The next late-join reconcile is due a backstop after the last
-            // one, however many unrelated wakes come in between.
-            let reconcile_due = RECONCILE_BACKSTOP
-                .checked_sub(last_reconcile.elapsed())
-                .and_then(|left| chrono::Duration::from_std(left).ok())
-                .map_or_else(chrono::Utc::now, |left| chrono::Utc::now() + left);
-            idle.wait(Some(reconcile_due), state.job_notify.notified())
-                .await;
+            let wait = dispatcher_wait(last_reconcile.elapsed(), failed);
+            let due = chrono::Duration::from_std(wait)
+                .map_or_else(|_| chrono::Utc::now(), |left| chrono::Utc::now() + left);
+            idle.wait(Some(due), state.job_notify.notified()).await;
         }
     });
+}
+
+/// How long the dispatcher may sleep before its next pass when nothing
+/// wakes it sooner.
+///
+/// The next late-join reconcile is due a backstop after the last one,
+/// however many unrelated wakes come in between. After a failed pass the
+/// wait is at least [`DISPATCH_RETRY_DELAY`]: a reconcile that is overdue
+/// because passes keep failing would otherwise be due at once, every time.
+///
+/// # Arguments
+///
+/// * `since_reconcile` - Time since the last successful reconcile.
+/// * `failed` - Whether the pass that just ran failed.
+fn dispatcher_wait(since_reconcile: Duration, failed: bool) -> Duration {
+    let reconcile = RECONCILE_BACKSTOP.saturating_sub(since_reconcile);
+    if failed {
+        reconcile.max(DISPATCH_RETRY_DELAY)
+    } else {
+        reconcile
+    }
 }
 
 /// The host's own consumers this node claims deliveries for, beside the
@@ -2057,6 +2079,16 @@ mod tests {
             narrowed[0].filter,
             Some(serde_json::json!({"source":"audible","titleId":"u1"}))
         );
+    }
+
+    #[test]
+    fn a_failed_pass_backs_off_even_when_the_reconcile_is_overdue() {
+        let overdue = RECONCILE_BACKSTOP + Duration::from_secs(30);
+        assert_eq!(dispatcher_wait(overdue, false), Duration::ZERO);
+        assert_eq!(dispatcher_wait(overdue, true), DISPATCH_RETRY_DELAY);
+        let fresh = Duration::from_secs(1);
+        assert_eq!(dispatcher_wait(fresh, true), RECONCILE_BACKSTOP - fresh);
+        assert_eq!(dispatcher_wait(fresh, false), RECONCILE_BACKSTOP - fresh);
     }
 
     #[test]
