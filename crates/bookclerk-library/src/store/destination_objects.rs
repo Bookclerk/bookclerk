@@ -899,10 +899,9 @@ impl LibraryStore {
         if acquisition.status != AcquireStatus::Acquired {
             return Ok(false);
         }
-        let Some(title) = self
-            .acquire_title_of_holding(&acquisition.holding_id)
-            .await?
-        else {
+        // The edition may have been acquired for a branch's node holding (a
+        // catalog offer the library took), not only an account's.
+        let Some(title) = self.title_of_holding(&acquisition.holding_id).await? else {
             return Ok(false);
         };
         // The holding's listing may have moved to another edition since it

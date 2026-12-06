@@ -622,6 +622,12 @@ pub enum Body {
         /// empty, and left out of the frame, when the store has none.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         marketplace: String,
+        /// The manifest digest ([`crate::CatalogTitle::manifest_digest`])
+        /// of the title as the branch read the offered files: the library
+        /// refuses the offer (`manifest_changed`) unless it is the digest
+        /// the title's holding shares, so files changed since the branch
+        /// last listed the title are not recorded as that listing's.
+        digest: String,
         /// Every file of the copy, the primary audio first; a file's index
         /// here is its `<n>` on the upload endpoint.
         files: Vec<crate::copies::OfferedFile>,
@@ -2119,6 +2125,7 @@ mod tests {
                     store: "audible".into(),
                     product_id: "B1".into(),
                     marketplace: "uk".into(),
+                    digest: "d".into(),
                     files: Vec::new(),
                 },
                 "catalog.offer",

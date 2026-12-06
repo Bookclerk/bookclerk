@@ -3,7 +3,7 @@
 //!
 //! | Request | Answer |
 //! |---|---|
-//! | `copy.offer {job_id, fence, holding_id, files}` or `catalog.offer {fence, store, product_id, marketplace?, files}` (node socket) | `upload.granted {upload_id, sealed_token, expires_in_secs}`, `lost`, or `error {code: "refused" \| "unavailable"}` |
+//! | `copy.offer {job_id, fence, holding_id, files}` or `catalog.offer {fence, store, product_id, marketplace?, digest, files}` (node socket) | `upload.granted {upload_id, sealed_token, expires_in_secs}`, `lost`, or `error {code: "refused" \| "unavailable"}` |
 //! | `PUT /api/node/v1/uploads/{upload_id}/files/{n}` | 200 `received`, or 409 `lost` / 422 `refused` |
 //! | `POST /api/node/v1/uploads/{upload_id}/commit` | 202 `taking`, then 200 `committed`, or 409 `lost` / 422 `refused` |
 //!
@@ -188,6 +188,11 @@ pub(super) async fn commit(
         }
         Some(Take::Running | Take::Committed) | None => {}
     }
+    // Aborted (superseded, its fence lost, or ended by a refusal answered
+    // already) with no take left to answer: nothing more will commit.
+    if session.state != "open" {
+        return refused("upload_aborted");
+    }
     if !session.complete() {
         return refused("files_missing");
     }
@@ -324,7 +329,15 @@ async fn take(
                 // The offer is aborted first: a refusal is not recorded
                 // beside an open offer.
                 super::uploads::abort_and_discard(state, library, &session.upload_id).await;
-                if let Err(err) = refuse_catalog_title(library, &session.holding_id).await {
+                // Against the manifest this offer was granted for: a
+                // holding that moved on since is not refused.
+                let refused = match session.catalog_digest.as_deref() {
+                    Some(digest) => {
+                        refuse_catalog_title(library, &session.holding_id, digest).await
+                    }
+                    None => Ok(()),
+                };
+                if let Err(err) = refused {
                     tracing::warn!(upload_id = %session.upload_id, error = %err, "could not record a catalog title the library could not take");
                 }
             }

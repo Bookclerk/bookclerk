@@ -97,6 +97,11 @@ struct Manifest {
     /// recorded as delivered when the offer commits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     catalog_digest: Option<String>,
+    /// For a branch's catalog offer: the edition the holding's listing
+    /// sold at grant; the commit records the title as delivered only
+    /// while the listing still sells it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    catalog_edition: Option<String>,
 }
 
 /// Outcome of a grant ([`grant_copy_offer`],
@@ -172,6 +177,9 @@ pub struct UploadSession {
     /// For a catalog offer ([`Self::is_catalog`]): the title's manifest
     /// digest at grant.
     pub catalog_digest: Option<String>,
+    /// For a catalog offer: the edition the holding's listing sold at
+    /// grant.
+    pub catalog_edition: Option<String>,
 }
 
 impl UploadSession {
@@ -468,6 +476,7 @@ pub async fn grant_copy_offer(
             holding_id,
             files,
             catalog_digest: None,
+            catalog_edition: None,
         },
     )
     .await
@@ -489,6 +498,9 @@ pub(super) struct OfferToOpen<'a> {
     pub files: &'a [OfferedFile],
     /// For a catalog offer: the title's manifest digest at grant.
     pub catalog_digest: Option<&'a str>,
+    /// For a catalog offer: the edition the holding's listing sells at
+    /// grant.
+    pub catalog_edition: Option<&'a str>,
 }
 
 /// Inserts an open offer (its token hashed), aborts the earlier open
@@ -506,6 +518,7 @@ pub(super) async fn open_offer(
     let manifest = serde_json::to_string(&Manifest {
         offer: offer.files.to_vec(),
         catalog_digest: offer.catalog_digest.map(str::to_string),
+        catalog_edition: offer.catalog_edition.map(str::to_string),
     })
     .map_err(|err| LibraryError::Other(anyhow::anyhow!("offer manifest encode: {err}")))?;
     let upload_id = uuid::Uuid::new_v4().hyphenated().to_string();
@@ -761,6 +774,7 @@ fn session_from_model(row: node_upload_sessions::Model) -> Result<UploadSession>
         received,
         state: row.state,
         catalog_digest: manifest.catalog_digest,
+        catalog_edition: manifest.catalog_edition,
     })
 }
 
@@ -779,8 +793,9 @@ pub async fn load_upload(store: &LibraryStore, upload_id: &str) -> Result<Option
 }
 
 /// The upload `token` opens: `upload_id`'s row when the token's hash
-/// matches, the token has not expired, and the upload was neither aborted
-/// nor (unless `allow_committed`) committed.
+/// matches, the token has not expired, and the upload is still open, or
+/// (with `allow_settled`) settled: committed, aborted or being discarded,
+/// so a commit can still read how its offer ended.
 ///
 /// # Errors
 ///
@@ -789,7 +804,7 @@ pub async fn authorize_upload(
     store: &LibraryStore,
     upload_id: &str,
     token: &str,
-    allow_committed: bool,
+    allow_settled: bool,
 ) -> Result<Option<UploadSession>> {
     if token.is_empty() || token.len() > 128 {
         return Ok(None);
@@ -806,7 +821,7 @@ pub async fn authorize_upload(
     }
     let unexpired = DateTime::parse_from_rfc3339(&row.expires_at)
         .is_ok_and(|expires| expires.with_timezone(&Utc) > Utc::now());
-    let usable = row.state == STATE_OPEN || (allow_committed && row.state == STATE_COMMITTED);
+    let usable = row.state == STATE_OPEN || allow_settled;
     if !unexpired || !usable {
         return Ok(None);
     }

@@ -306,8 +306,9 @@ A branch that acquires a book probes it the same way before offering
 its copy, and sends the bitrate, lossless flag and source store beside
 each audio file's media type. The library checks them with the offer (a
 bitrate up to 20,000 kbps, a plain store id), and its own acquire takes
-the copy and records what it stores, so an offer that is aborted or never
-finishes describes nothing. The values are the sender's word about its own file. They come
+the copy and records what it stores. An offer aborted before that
+acquire writes, or one that never finishes, describes nothing; a copy
+the acquire already wrote stays held after an abort. The values are the sender's word about its own file. They come
 from a node the library already trusts with the title, and they are only
 used to choose between two copies of the same edition.
 

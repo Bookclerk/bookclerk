@@ -150,14 +150,15 @@ pub(super) async fn sync(
     )
 }
 
-/// `catalog.offer`: opens an offer of one shared title's copy and seals
-/// its token to the branch.
+/// `catalog.offer`: opens an offer of one shared title's copy, read by
+/// the branch as manifest `digest`, and seals its token to the branch.
 pub(super) async fn offer(
     library: &LibraryStore,
     host: &HostContext,
     id: String,
     fence: i64,
     title: &bookclerk_node_proto::CatalogRef,
+    digest: &str,
     files: &[OfferedFile],
 ) -> bookclerk_library::Result<Frame> {
     // Nothing is taken while no destination would store it.
@@ -180,6 +181,7 @@ pub(super) async fn offer(
         fence,
         &host.shared_node_id,
         title,
+        digest,
         files,
     )
     .await?;

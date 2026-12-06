@@ -466,7 +466,7 @@ async fn authorized(
     library: &LibraryStore,
     parts: &mut axum::http::request::Parts,
     upload_id: &str,
-    allow_committed: bool,
+    allow_settled: bool,
 ) -> Result<UploadSession, Response> {
     check_transport(state, parts, "upload").await?;
     if upload_id.is_empty() || upload_id.len() > 64 {
@@ -475,7 +475,7 @@ async fn authorized(
     let Some(token) = bearer(&parts.headers) else {
         return Err(unauthorized());
     };
-    let session = match authorize_upload(library, upload_id, token, allow_committed).await {
+    let session = match authorize_upload(library, upload_id, token, allow_settled).await {
         Ok(Some(session)) => session,
         Ok(None) => return Err(unauthorized()),
         Err(err) => {
@@ -629,7 +629,7 @@ async fn lock_file(upload_id: &str, index: usize) -> NamedLock {
             ("received" = (summary = "The whole file was received.", value = json!({"status": "received"}))),
             ("partial" = (summary = "Send the file from this offset.", value = json!({"status": "partial", "offset": 67_108_864}))),
         )),
-        (status = 401, description = "The upload token is missing or wrong, or names no live upload (`unauthorized`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "unauthorized"})),
+        (status = 401, description = "The upload token is missing or wrong, or has expired (`unauthorized`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "unauthorized"})),
         (status = 403, description = "The connection failed the transport policy (`transport_insecure`, with the check in `reason`).", body = crate::http_error::TransportRefused, example = json!({"error": "transport_insecure", "reason": "plain_http"})),
         (status = 404, description = "The node API is not mounted on this listener (`node_api_unmounted`).", body = crate::http_error::ErrorMessage, example = json!({"error": "node_api_unmounted"})),
         (status = 409, description = "The upload lost its fence to a newer one (`lost`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "lost"})),
@@ -1203,14 +1203,14 @@ async fn settle_staged(
     params(("upload_id" = String, Path, description = "Upload id.")),
     request_body = bookclerk_node_proto::UploadCommitRequest,
     responses(
-        (status = 200, description = "The library's own acquire took the offered copy and the commit is recorded (`committed`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "committed"})),
+        (status = 200, description = "The library's own acquire took the offered copy and the commit is recorded (`committed`). For a branch's catalog offer of a title this library already holds, the library keeps its own copy and records the offered files as delivered.", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "committed"})),
         (status = 202, description = "An offered copy is still being taken through this library's own acquire (`taking`): commit again to wait for it.", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "taking"})),
-        (status = 401, description = "The upload token is missing or wrong, or names no live upload (`unauthorized`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "unauthorized"})),
+        (status = 401, description = "The upload token is missing or wrong, or has expired (`unauthorized`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "unauthorized"})),
         (status = 403, description = "The connection failed the transport policy (`transport_insecure`, with the check in `reason`).", body = crate::http_error::TransportRefused, example = json!({"error": "transport_insecure", "reason": "plain_http"})),
         (status = 404, description = "The node API is not mounted on this listener (`node_api_unmounted`).", body = crate::http_error::ErrorMessage, example = json!({"error": "node_api_unmounted"})),
         (status = 409, description = "The upload lost its fence to a newer one (`lost`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "lost"})),
         (status = 421, description = "This node is not the upload's receiving node (`misdirected`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "misdirected"})),
-        (status = 422, description = "The commit was refused (`refused`), with the cause in `reason`: the body does not parse (`invalid_body`); the upload is unknown, aborted, or its job was cancelled (`unknown_upload`, `upload_aborted`, `job_cancelled`); the upload is not an offer (`not_an_offer`); not every offered file arrived (`files_missing`); the title's holding is gone (`unknown_title`); the library's own acquire could not take the copy and nothing of it was written, so the title fails on the branch (`copy_not_taken`); the acquire failed after it took the copy, or whether it did is unknown (`take_failed`); no output destination is deployed here any more (`no_destination`); the library took the copy but could not record the commit (`commit_failed`); or an earlier take already acquired the title, so the branch shares its files (`edition_acquired`).", body = bookclerk_node_proto::UploadAnswer, examples(
+        (status = 422, description = "The commit was refused (`refused`), with the cause in `reason`: the body does not parse (`invalid_body`); the upload is unknown, aborted (superseded, or already ended by an answered refusal), or its job was cancelled (`unknown_upload`, `upload_aborted`, `job_cancelled`); the upload is not an offer (`not_an_offer`); not every offered file arrived (`files_missing`); the title's holding is gone (`unknown_title`); the library's own acquire could not take the copy and nothing of it was written, so the title fails on the branch (`copy_not_taken`); the acquire failed after it took the copy, or whether it did is unknown (`take_failed`); no output destination is deployed here any more (`no_destination`); the commit could not be recorded, after the acquire took the copy or, for a catalog title this library already held, without taking it (`commit_failed`); the title's listing now sells another edition than the one the offer was granted for (`edition_changed`); or an earlier take already acquired the title, so the branch shares its files (`edition_acquired`).", body = bookclerk_node_proto::UploadAnswer, examples(
             ("invalid_body" = (summary = "The body does not parse as a commit request.", value = json!({"status": "refused", "reason": "invalid_body"}))),
             ("unknown_upload" = (summary = "No live upload has this id.", value = json!({"status": "refused", "reason": "unknown_upload"}))),
             ("upload_aborted" = (summary = "The upload was aborted before the commit.", value = json!({"status": "refused", "reason": "upload_aborted"}))),

@@ -1268,6 +1268,15 @@ pub(crate) async fn take_offered_copy(
     let placement = placement_facts(library, &title)
         .await
         .map_err(|err| fail("could not read the title's placement", &err))?;
+    // Checked again after the reads above, just before the acquire writes.
+    // A fence lost after this check leaves the copy written, as one lost
+    // mid-acquire does: the library keeps it and the commit answers lost.
+    let live = bookclerk_library::control_plane::upload_fence_live(library, &session)
+        .await
+        .map_err(|err| fail("could not check the offer's fence", &err))?;
+    if !live {
+        return Err(TakeRefused::FenceLost);
+    }
     let req = AcquireRequest {
         asin: title.product_id.clone(),
         holding_id: Some(title.holding_id.clone()),
@@ -2645,10 +2654,21 @@ pub(crate) async fn placement_facts(
     library: &bookclerk_library::LibraryStore,
     title: &AcquireTitle,
 ) -> bookclerk_library::Result<bookclerk_config::PlacementFacts> {
-    Ok(bookclerk_config::PlacementFacts {
-        patrons: library
+    // A branch's node holding names no account: its patron is the branch's
+    // owner, the person it was shared for.
+    let patrons = if title.account_id.is_empty() {
+        library
+            .node_holding_owner(&title.holding_id)
+            .await?
+            .into_iter()
+            .collect()
+    } else {
+        library
             .users_linked_to_account(&title.plugin_key, &title.account_id)
-            .await?,
+            .await?
+    };
+    Ok(bookclerk_config::PlacementFacts {
+        patrons,
         storefront: title.source.clone(),
         account: title.account_id.clone(),
         media_kind: bookclerk_config::PlacementMediaKind::from_content_kind(title.content_kind),

@@ -585,6 +585,7 @@ pub(crate) async fn answer(library: &LibraryStore, host: &HostContext, frame: Fr
             store,
             product_id,
             marketplace,
+            digest,
             files,
         } => {
             super::host_catalog::offer(
@@ -597,6 +598,7 @@ pub(crate) async fn answer(library: &LibraryStore, host: &HostContext, frame: Fr
                     product_id,
                     marketplace,
                 },
+                &digest,
                 &files,
             )
             .await

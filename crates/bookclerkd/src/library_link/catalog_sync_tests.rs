@@ -50,10 +50,11 @@ impl JobTransport for NoJobs {
 struct DirShelf(PathBuf);
 
 impl BranchShelf for DirShelf {
-    async fn primary(&self) -> Option<Box<dyn StorageBackend>> {
-        Some(Box::new(
-            bookclerk_storage::LocalFsBackend::new(self.0.clone()).ok()?,
-        ))
+    async fn primary(&self) -> Option<PrimaryShelf> {
+        Some(PrimaryShelf {
+            id: "local".into(),
+            backend: Box::new(bookclerk_storage::LocalFsBackend::new(self.0.clone()).ok()?),
+        })
     }
 }
 
@@ -383,7 +384,10 @@ async fn a_tree_of_libraries_shares_books_one_hop_at_a_time() {
     for entry in b_sync.entries(true, false).await.unwrap() {
         let shelf = b_sync.shelf.primary().await.unwrap();
         let loaded = b_sync.load(&entry).await.unwrap().unwrap();
-        let title = b_sync.title(shelf.as_ref(), &entry, &loaded).await.unwrap();
+        let title = b_sync
+            .title(shelf.backend.as_ref(), &entry, &loaded)
+            .await
+            .unwrap();
         let json = serde_json::to_value(&title).unwrap();
         for key in json.as_object().unwrap().keys() {
             assert!(
@@ -521,7 +525,7 @@ async fn a_tree_of_libraries_shares_books_one_hop_at_a_time() {
     let shelf = b_sync.shelf.primary().await.unwrap();
     let first_loaded = b_sync.load(&first).await.unwrap().unwrap();
     let first_title = b_sync
-        .title(shelf.as_ref(), &first, &first_loaded)
+        .title(shelf.backend.as_ref(), &first, &first_loaded)
         .await
         .unwrap();
     assert!(matches!(
@@ -681,8 +685,11 @@ impl StorageBackend for FlakyList {
 }
 
 impl BranchShelf for FlakyList {
-    async fn primary(&self) -> Option<Box<dyn StorageBackend>> {
-        Some(self.clone_box())
+    async fn primary(&self) -> Option<PrimaryShelf> {
+        Some(PrimaryShelf {
+            id: "local".into(),
+            backend: self.clone_box(),
+        })
     }
 }
 

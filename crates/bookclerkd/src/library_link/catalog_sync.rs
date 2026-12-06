@@ -106,10 +106,20 @@ pub fn notify_sharing_changed() {
     SHARING_CHANGED.send_modify(|generation| *generation = generation.wrapping_add(1));
 }
 
+/// This install's primary output destination: what a title's files are
+/// recorded under and read from.
+pub struct PrimaryShelf {
+    /// The destination id its copies are recorded under, which need not
+    /// be its backend's name.
+    pub id: String,
+    /// Its storage.
+    pub backend: Box<dyn StorageBackend>,
+}
+
 /// Where this install's own files are.
 pub trait BranchShelf: Send + Sync + 'static {
     /// This install's primary output destination, when one is deployed.
-    fn primary(&self) -> impl Future<Output = Option<Box<dyn StorageBackend>>> + Send;
+    fn primary(&self) -> impl Future<Output = Option<PrimaryShelf>> + Send;
 }
 
 /// The daemon's [`BranchShelf`]: its deployed destinations.
@@ -119,19 +129,24 @@ pub struct DaemonShelf {
 }
 
 impl BranchShelf for DaemonShelf {
-    async fn primary(&self) -> Option<Box<dyn StorageBackend>> {
+    async fn primary(&self) -> Option<PrimaryShelf> {
         let cfg = self.state.config.read().await.clone();
-        bookclerk_plugin_host::build_acquire_destinations(
+        let destinations = bookclerk_plugin_host::build_acquire_destinations(
             &cfg,
             &*self.state.destinations.read().await,
             // Only the primary backend is read; no acquire is placed.
             &std::collections::BTreeMap::new(),
         )
-        .ok()?
-        .items
-        .into_iter()
-        .next()
-        .map(|item| item.backend)
+        .ok()?;
+        let primary = destinations.primary;
+        destinations
+            .items
+            .into_iter()
+            .find(|item| item.id == primary)
+            .map(|item| PrimaryShelf {
+                id: item.id.as_str().to_string(),
+                backend: item.backend,
+            })
     }
 }
 
@@ -735,7 +750,11 @@ impl<S: BranchShelf> CatalogSync<S> {
         if !link.share_books {
             return Ok(report);
         }
-        let Some(shelf) = self.shelf.primary().await else {
+        let Some(PrimaryShelf {
+            id: shelf_id,
+            backend: shelf,
+        }) = self.shelf.primary().await
+        else {
             // Nothing to share files from (and no pass, so a destination
             // that is only briefly missing withdraws nothing).
             tracing::debug!(library_id = %self.library_id, "no output destination here; nothing to share");
@@ -884,7 +903,13 @@ impl<S: BranchShelf> CatalogSync<S> {
                 }
             };
             match self
-                .deliver(shelf.as_ref(), &session, &title, loaded.edition_id())
+                .deliver(
+                    shelf.as_ref(),
+                    &shelf_id,
+                    &session,
+                    &title,
+                    loaded.edition_id(),
+                )
                 .await
             {
                 Ok(()) => report.delivered += 1,
@@ -912,6 +937,7 @@ impl<S: BranchShelf> CatalogSync<S> {
     /// # Arguments
     ///
     /// * `shelf` - This install's primary destination.
+    /// * `shelf_id` - The destination id its copies are recorded under.
     /// * `session` - The catalog session.
     /// * `title` - The title as this pass shares it.
     /// * `edition_id` - The edition its files are recorded under here.
@@ -924,6 +950,7 @@ impl<S: BranchShelf> CatalogSync<S> {
     async fn deliver(
         &self,
         shelf: &dyn StorageBackend,
+        shelf_id: &str,
         session: &CatalogSession,
         title: &CatalogTitle,
         edition_id: Option<&str>,
@@ -935,7 +962,7 @@ impl<S: BranchShelf> CatalogSync<S> {
         let stored = bookclerk_library::control_plane::stored_copy_files(
             &self.library,
             edition_id,
-            shelf.name(),
+            shelf_id,
             &title.primary_key,
         )
         .await?
@@ -987,7 +1014,12 @@ impl<S: BranchShelf> CatalogSync<S> {
         }
         let upload = match self
             .handle
-            .catalog_offer(session.fence, &reference, files.clone())
+            .catalog_offer(
+                session.fence,
+                &reference,
+                &title.manifest_digest(),
+                files.clone(),
+            )
             .await
         {
             Ok(upload) => upload,

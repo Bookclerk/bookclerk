@@ -1215,40 +1215,23 @@ fn refusal_stands(row: &holdings::Model, digest: &str, now: chrono::DateTime<Utc
 
 /// Records that this library could not take the copy a branch offered of
 /// node holding `holding_id`'s title (its probe failed, a destination
-/// refused it, or the acquire failed), against the holding's current
-/// manifest digest, so the title is not asked for again on every session
-/// (#321). A changed manifest, or a day, lifts it. A holding that is gone
-/// records nothing.
-///
-/// # Errors
-///
-/// Returns the read or write error.
-pub async fn refuse_catalog_title(store: &LibraryStore, holding_id: &str) -> Result<()> {
-    let Some(row) = find_holdings()
-        .filter(holdings::Column::Id.eq(holding_id))
-        .filter(holdings::Column::HolderKind.eq("node"))
-        .one(store.db())
-        .await
-        .map_err(LibraryError::Orm)?
-    else {
-        return Ok(());
-    };
-    record_refusal(store, &row).await
-}
-
-/// Records a lasting refusal of node holding `row`'s current manifest, as
-/// one write guarded on the same digest. Nothing is recorded while the
-/// holding has an open offer of an unexpired token (checked in the same
-/// write): that offer may still commit, and a refusal recorded beside it
-/// would only hide its title.
+/// refused it, or the acquire failed), against `digest`, the manifest
+/// digest the failed offer was granted for, so the title is not asked for
+/// again on every session (#321). A changed manifest, or a day, lifts it:
+/// nothing is recorded once the holding has moved on to another manifest,
+/// which this library has not tried. A holding that is gone records
+/// nothing, and neither does one with an open offer of an unexpired token
+/// (checked in the same write): that offer may still commit, and a
+/// refusal recorded beside it would only hide its title.
 ///
 /// # Errors
 ///
 /// Returns the write error.
-async fn record_refusal(store: &LibraryStore, row: &holdings::Model) -> Result<()> {
-    let Some(digest) = row.share_digest.as_deref() else {
-        return Ok(());
-    };
+pub async fn refuse_catalog_title(
+    store: &LibraryStore,
+    holding_id: &str,
+    digest: &str,
+) -> Result<()> {
     let now = stamp();
     let statements = vec![exec(
         "UPDATE holdings SET refused_digest = ?, refused_at = ?, updated_at = ? \
@@ -1260,7 +1243,7 @@ async fn record_refusal(store: &LibraryStore, row: &holdings::Model) -> Result<(
             text(digest),
             text(&now),
             text(&now),
-            text(&row.id),
+            text(holding_id),
             text(digest),
             text(&now),
         ],
@@ -1268,7 +1251,7 @@ async fn record_refusal(store: &LibraryStore, row: &holdings::Model) -> Result<(
     batch::execute_host_batch(
         store,
         request(
-            &format!("catalog-offer-refused:{}:{now}", row.id),
+            &format!("catalog-offer-refused:{holding_id}:{now}"),
             statements,
         ),
     )
@@ -1291,6 +1274,11 @@ async fn record_refusal(store: &LibraryStore, row: &holdings::Model) -> Result<(
 /// files are not the left-behind ones. The files are the library's own,
 /// named by its acquire, so a title passed on from here lists them as they
 /// are stored, not as the branch named them.
+///
+/// The edition's audio is enough, whatever companion files the manifest
+/// lists: as for an offer of a title this library already holds, the
+/// library keeps its own copy, and a companion it lacks comes from its own
+/// later acquire, not from the branch.
 ///
 /// The write is one guarded statement: it lands only while
 /// the holding still shares the digest read here and no node holding of
@@ -1484,8 +1472,9 @@ async fn shared_holding(
 /// library's own acquire ([`super::commit_copy_offer`]).
 ///
 /// Granted only while the fence is live, for a title the branch shares
-/// here, with well-formed files (`catalog_offer_problem`), when the
-/// title's edition has no audio here from another writer
+/// here, with well-formed files (`catalog_offer_problem`) read as the
+/// manifest `digest` the holding shares (`manifest_changed` otherwise),
+/// when the title's edition has no audio here from another writer
 /// (`edition_has_files`). The offer names no storage key: the library's
 /// acquire names every file itself, so a branch never chooses where a
 /// file goes. The newest offer of a title from the branch wins, as for a
@@ -1500,6 +1489,7 @@ pub async fn grant_catalog_offer(
     fence: i64,
     receiving_node_id: &str,
     reference: &CatalogRef,
+    digest: &str,
     files: &[OfferedFile],
 ) -> Result<UploadGrant> {
     if live_catalog(store, node_id, fence).await?.is_none() {
@@ -1511,10 +1501,15 @@ pub async fn grant_catalog_offer(
     let Some((row, edition_id, _)) = shared_holding(store, node_id, reference).await? else {
         return Ok(UploadGrant::Refused("unknown_title"));
     };
+    // The branch read the offered files as manifest `digest`: files it
+    // changed since it last listed the title are not this manifest's, and
+    // wait until it lists the title again.
+    if row.share_digest.as_deref() != Some(digest) {
+        return Ok(UploadGrant::Refused("manifest_changed"));
+    }
     if edition_has_other_audio(store, node_id, &edition_id, &row.id).await? {
         return Ok(UploadGrant::Refused("edition_has_files"));
     }
-    let digest = row.share_digest.clone().unwrap_or_default();
     open_offer(
         store,
         &OfferToOpen {
@@ -1524,7 +1519,8 @@ pub async fn grant_catalog_offer(
             receiving_node_id,
             holding_id: &row.id,
             files,
-            catalog_digest: Some(&digest),
+            catalog_digest: Some(digest),
+            catalog_edition: Some(&edition_id),
         },
     )
     .await
@@ -1545,8 +1541,9 @@ fn catalog_uploads_of(node_id: &str) -> sea_orm::sea_query::SelectStatement {
 /// statement gated on the offer being open, the catalog fence still being
 /// the node's with its sharing on, and its credential live; the delivered
 /// digest is written only while the holding still shares the digest the
-/// offer was granted for. A concurrent identical commit that landed first
-/// answers committed.
+/// offer was granted for and its listing still sells the edition it sold
+/// at grant (refused `edition_changed` otherwise). A concurrent identical
+/// commit that landed first answers committed.
 ///
 /// The acquire already recorded the title, so a fence lost meanwhile does
 /// not undo it: the library holds the copy, and the branch's next pass
@@ -1569,9 +1566,18 @@ pub(super) async fn commit_catalog_offer(
     {
         return Ok(UploadCommit::Lost);
     }
-    let Some(digest) = session.catalog_digest.as_deref() else {
+    let (Some(digest), Some(edition)) = (
+        session.catalog_digest.as_deref(),
+        session.catalog_edition.as_deref(),
+    ) else {
         return Ok(UploadCommit::Refused("unknown_title"));
     };
+    // The take stored the files of the edition the holding's listing sold
+    // at grant; once the listing sells another (an Administrator pinned
+    // it elsewhere meanwhile), those files do not deliver the title.
+    if !holding_sells_edition(store, &session.holding_id, edition).await? {
+        return Ok(UploadCommit::Refused("edition_changed"));
+    }
     let now = stamp();
     let statements = vec![
         exec(
@@ -1591,7 +1597,9 @@ pub(super) async fn commit_catalog_offer(
         ),
         exec(
             "UPDATE holdings SET delivered_digest = ?, delivered_at = ?, updated_at = ? \
-              WHERE id = ? AND share_digest = ? AND EXISTS (\
+              WHERE id = ? AND share_digest = ? \
+                AND listing_id IN (SELECT id FROM store_listings WHERE edition_id = ?) \
+                AND EXISTS (\
                 SELECT 1 FROM node_upload_sessions \
                  WHERE upload_id = ? AND state = 'committed' AND committed_at = ?)",
             vec![
@@ -1600,6 +1608,7 @@ pub(super) async fn commit_catalog_offer(
                 text(&now),
                 text(&session.holding_id),
                 text(digest),
+                text(edition),
                 text(&session.upload_id),
                 text(&now),
             ],
@@ -1630,6 +1639,22 @@ pub(super) async fn commit_catalog_offer(
         "took a branch's shared title into the library"
     );
     Ok(UploadCommit::Committed)
+}
+
+/// True while holding `holding_id`'s listing sells edition `edition_id`.
+///
+/// # Errors
+///
+/// Returns the read error.
+async fn holding_sells_edition(
+    store: &LibraryStore,
+    holding_id: &str,
+    edition_id: &str,
+) -> Result<bool> {
+    Ok(matches!(
+        store.file_owner_of_holding(holding_id).await?,
+        Some(crate::FileOwner::Edition(owner)) if owner == edition_id
+    ))
 }
 
 /// Removes every holding of `node_id` (it stopped sharing, left or was

@@ -106,6 +106,20 @@ fn reference(product: &str) -> CatalogRef {
     }
 }
 
+/// The manifest digest `branch`'s holding of `reference` shares here, as
+/// the branch would send it with its offer (empty when none).
+async fn shared_digest(store: &LibraryStore, branch: &str, reference: &CatalogRef) -> String {
+    find_holdings()
+        .filter(holdings::Column::HolderKind.eq("node"))
+        .filter(holdings::Column::NodeId.eq(branch))
+        .filter(holdings::Column::ShareRef.eq(share_ref(reference)))
+        .one(store.db())
+        .await
+        .unwrap()
+        .and_then(|row| row.share_digest)
+        .unwrap_or_default()
+}
+
 async fn open(store: &LibraryStore, share: bool, include: bool) -> CatalogSessionOpened {
     match begin_catalog(store, BRANCH, share, include).await.unwrap() {
         CatalogBegin::Opened(opened) => opened,
@@ -234,6 +248,7 @@ async fn a_second_marketplace_copy_of_a_product_is_its_own_title() {
             again.fence,
             "shared-node",
             &uk_ref,
+            &shared_digest(&store, BRANCH, &uk_ref).await,
             &local_files(&[uk.primary_key.as_str()]),
         )
         .await
@@ -678,8 +693,10 @@ async fn a_catalog_offer_commits_only_under_the_live_fence() {
     let session = open(&store, true, true).await;
     accepted(&store, session.fence, "c", false, &[title("p1", 3)]).await;
     let key = "Author/p1/p1.m4b";
+    let digest = shared_digest(&store, BRANCH, &reference("p1")).await;
     let grant = |files: Vec<OfferedFile>, fence: i64| {
         let store = store.clone();
+        let digest = digest.clone();
         async move {
             grant_catalog_offer(
                 &store,
@@ -687,12 +704,29 @@ async fn a_catalog_offer_commits_only_under_the_live_fence() {
                 fence,
                 "shared-node",
                 &reference("p1"),
+                &digest,
                 &files,
             )
             .await
             .unwrap()
         }
     };
+    // Files read as another manifest than the one shared wait until the
+    // branch lists the title again.
+    assert!(matches!(
+        grant_catalog_offer(
+            &store,
+            BRANCH,
+            session.fence,
+            "shared-node",
+            &reference("p1"),
+            "another-manifest",
+            &local_files(&[key]),
+        )
+        .await
+        .unwrap(),
+        UploadGrant::Refused("manifest_changed")
+    ));
     assert!(matches!(
         grant(Vec::new(), session.fence).await,
         UploadGrant::Refused("invalid_files")
@@ -708,6 +742,7 @@ async fn a_catalog_offer_commits_only_under_the_live_fence() {
             session.fence,
             "shared-node",
             &reference("nope"),
+            &digest,
             &local_files(&[key]),
         )
         .await
@@ -742,8 +777,17 @@ async fn a_catalog_offer_commits_only_under_the_live_fence() {
 
     // A second offer whose fence moves on before the commit is lost.
     accepted(&store, session.fence, "c", false, &[title("p1", 5)]).await;
-    let UploadGrant::Granted { upload_id, .. } = grant(local_files(&[key]), session.fence).await
-    else {
+    let UploadGrant::Granted { upload_id, .. } = grant_catalog_offer(
+        &store,
+        BRANCH,
+        session.fence,
+        "shared-node",
+        &reference("p1"),
+        &shared_digest(&store, BRANCH, &reference("p1")).await,
+        &local_files(&[key]),
+    )
+    .await
+    .unwrap() else {
         panic!("expected a grant");
     };
     assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
@@ -981,6 +1025,7 @@ async fn grant_branch_local(
         fence,
         "shared-node",
         &reference(product),
+        &shared_digest(store, branch, &reference(product)).await,
         &local_files(keys),
     )
     .await
@@ -1088,6 +1133,60 @@ async fn a_duplicate_catalog_commit_answers_committed() {
         commit_catalog_offer(&store, &stale).await.unwrap(),
         UploadCommit::Committed
     );
+}
+
+/// A title whose listing was refiled under another edition between the
+/// take and the commit is refused rather than recorded as delivered: the
+/// files taken belong to the edition sold when the offer was granted.
+#[tokio::test]
+async fn a_catalog_commit_after_the_edition_changed_is_refused() {
+    use sea_orm::ConnectionTrait;
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let session = open(&store, true, true).await;
+    accepted(&store, session.fence, "c", false, &[title("p1", 1)]).await;
+    let UploadGrant::Granted { upload_id, .. } =
+        grant_local(&store, session.fence, "p1", &["Author/p1/p1.m4b"]).await
+    else {
+        panic!("expected a grant");
+    };
+    assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
+    take_offer(&store, &upload_id, &["Author/p1/p1.m4b"]).await;
+    let open = load_upload(&store, &upload_id).await.unwrap().unwrap();
+    let Some(crate::FileOwner::Edition(edition)) =
+        store.file_owner_of_holding(&open.holding_id).await.unwrap()
+    else {
+        panic!("the holding sells an edition");
+    };
+    // The listing is filed under a second edition of the same expression.
+    store
+        .db()
+        .execute_unprepared(&format!(
+            "INSERT INTO editions (id, expression_id, media_kind, title, created_at, \
+             updated_at) SELECT 'moved-edition', expression_id, media_kind, title, \
+             created_at, updated_at FROM editions WHERE id = '{edition}'"
+        ))
+        .await
+        .unwrap();
+    store
+        .db()
+        .execute_unprepared(&format!(
+            "UPDATE store_listings SET edition_id = 'moved-edition' \
+             WHERE edition_id = '{edition}'"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        commit_copy_offer(&store, &upload_id).await.unwrap(),
+        UploadCommit::Refused("edition_changed")
+    );
+    let holding = crate::entities::holdings::Entity::find_by_id(open.holding_id.clone())
+        .one(store.db())
+        .await
+        .unwrap()
+        .expect("the holding stays");
+    assert_eq!(holding.delivered_digest, None, "nothing recorded delivered");
 }
 
 /// Records `product` as a node holding of [`BRANCH`] straight through the

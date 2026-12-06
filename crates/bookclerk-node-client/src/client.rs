@@ -1667,6 +1667,7 @@ impl HostClientHandle {
     /// `files` and its sealed token (bound to this node, [`CATALOG_ITEM`],
     /// the fence and the upload): stream each with
     /// [`Self::upload_catalog_file`], then [`Self::commit_catalog_offer`].
+    /// `digest` is the manifest digest of the title as `files` were read.
     ///
     /// # Errors
     ///
@@ -1676,6 +1677,7 @@ impl HostClientHandle {
         &self,
         fence: i64,
         title: &CatalogRef,
+        digest: &str,
         files: Vec<OfferedFile>,
     ) -> Result<HostUpload, OwnerCallError> {
         let Body::UploadGranted {
@@ -1688,6 +1690,7 @@ impl HostClientHandle {
                 store: title.store.clone(),
                 product_id: title.product_id.clone(),
                 marketplace: title.marketplace.clone(),
+                digest: digest.to_string(),
                 files,
             })
             .await?

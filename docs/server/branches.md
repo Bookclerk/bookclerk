@@ -1211,7 +1211,10 @@ C is B's.
   (`catalog.offer`): B lists the files its primary destination recorded
   for the edition, with their roles, playing order, sizes, digests and
   probes, sends them to A's [upload endpoint](#the-upload-endpoint), and
-  commits. A takes them through its own acquire, which names and stores
+  commits. The offer carries the digest of the title's file list as B
+  read it: A refuses it (`manifest_changed`) unless that is the list B
+  last shared, so files B changed since then wait until B lists the title
+  again. A takes them through its own acquire, which names and stores
   every destination's copy itself, so a file never lands under a name B
   chose. A title A's acquire can't take is recorded, and A asks for its
   files again only after a day or once B's file list for that title
@@ -1228,7 +1231,8 @@ C is B's.
   moves to another edition (an Administrator pins its listing there, or
   the listing is linked again to another edition), those files belong to
   the edition it matched before: A counts the title as not delivered
-  again and asks B for its files.
+  again and asks B for its files. A move while an offer is being taken
+  refuses that offer rather than counting the new edition as delivered.
 - **Sync** runs when the branch connects, every 5 minutes, and at once
   when a setting changes. Each file a title lists carries a content
   version from B's storage (its change signature, entity tag or

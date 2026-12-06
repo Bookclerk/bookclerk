@@ -525,6 +525,36 @@ impl LibraryStore {
         Ok(self.acquire_titles_of(vec![holding]).await?.pop())
     }
 
+    /// The patron a branch's node holding (`holdings.id`) is shared for:
+    /// the user who owns the holding branch, whom a destination's patron
+    /// filter matches for that title.
+    ///
+    /// # Returns
+    ///
+    /// `None` for an account holding, a holding this library does not
+    /// have, or a branch with no owner.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn node_holding_owner(&self, holding_id: &str) -> Result<Option<i64>> {
+        let Some(node_id) = super::holdings::find_holdings()
+            .filter(holdings::Column::Id.eq(holding_id))
+            .filter(holdings::Column::HolderKind.eq("node"))
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .and_then(|holding| holding.node_id)
+        else {
+            return Ok(None);
+        };
+        Ok(crate::entities::nodes::Entity::find_by_id(node_id)
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .and_then(|node| node.owner_user_id))
+    }
+
     /// The accounts that hold at least one title, as `(plugin_key,
     /// account_id)`: what an acquire of every title in its scope touches.
     ///

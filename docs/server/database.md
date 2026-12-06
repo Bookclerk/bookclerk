@@ -1102,8 +1102,9 @@ library holds as works, expressions and editions:
   `64k-mono`; see [Keeping several
   copies](output.md#keeping-several-copies)); both are empty for
   sidecars and the PDF. `writer` is the acquire run that wrote the key
-  last (`acquire:<32 hex>`, one id per run; the offer's upload id for a
-  run that took a copy a branch offered; `acquire` for a title a branch
+  last (`acquire:<32 hex>`, one id per run, including a run that took
+  the copy a branch's acquire job offered; the offer's upload id for a
+  run that took a branch's catalog offer; `acquire` for a title a branch
   imports from a library it joined). An acquire records each key just
   before writing it, and when the write fails it removes a record it
   had just made, so a later upload of the same title may claim the key.
