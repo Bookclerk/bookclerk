@@ -829,8 +829,11 @@ export function attachWishlistCommerce(
   const store_editions = mergeStoreEditions(title.store_editions, fromWish.store_editions);
   // The radar measures the wish's work, so a title matched by its name
   // alone does not borrow it: the radar reads the shown title's text.
+  // A `soft:` key is made from the title, so it says nothing of the work.
   const titleKeys = identityKeys(title);
-  const sameWork = [...identityKeys(fromWish)].some((key) => titleKeys.has(key));
+  const sameWork = [...identityKeys(fromWish)].some(
+    (key) => !key.startsWith("soft:") && titleKeys.has(key),
+  );
   return withAudibleEditionFromAsin({
     ...title,
     asin: pickStr(title.asin, fromWish.asin),

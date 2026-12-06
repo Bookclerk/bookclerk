@@ -64,5 +64,13 @@ describe("a wished title's work", () => {
     const merged = attachWishlistCommerce(namesake, [wish]);
     expect(merged.wishlist_uuid).toBe("wish-1");
     expect(merged.wish_work_id).toBeNull();
+    // Keys made from the title alone are no identifier either.
+    const bare = { ...wish, asin: null, work_key: "soft:the eye of the world" };
+    const unnamed: CatalogTitle = {
+      ...namesake,
+      asin: null,
+      work_key: "soft:the eye of the world",
+    };
+    expect(attachWishlistCommerce(unnamed, [bare]).wish_work_id).toBeNull();
   });
 });
