@@ -524,22 +524,51 @@ fn wishes_for(profile: &SemanticProfile, work_id: &str) -> bool {
         .any(|member| member.work_id == work_id && is_own_wish(member))
 }
 
-/// Whether `work_id` is wished for and held by nobody: a wish made since
-/// the stored profile, which holds only works with a vector, so not on it
-/// yet. A wish for a held work is judged by the scope like the work.
+/// Whether `subject` has an open wish for `work_id` and nobody holds it:
+/// a wish made since the stored profile, which holds only works with a
+/// vector, so not on it yet. As for the profile, the operator's wishes are
+/// the household's and anyone else's are those of their own identities. A
+/// wish for a held work is judged by the scope like the work.
 ///
 /// # Errors
 ///
 /// Returns the library read error.
 async fn open_wish_for_unheld(
     library: &LibraryStore,
+    subject: &bookclerk_library::DiscoverSubject,
     work_id: &str,
 ) -> bookclerk_library::Result<bool> {
+    use bookclerk_library::DiscoverSubject;
+    let identities: Option<HashSet<i64>> = match subject {
+        DiscoverSubject::Operator => None,
+        DiscoverSubject::User(user_id) => Some(
+            library
+                .list_portal_identities_for_user(*user_id)
+                .await?
+                .iter()
+                .map(|identity| identity.id)
+                .collect(),
+        ),
+        DiscoverSubject::Portal(id) => Some(
+            library
+                .get_portal_identity_by_id(*id)
+                .await?
+                .iter()
+                .map(|identity| identity.id)
+                .collect(),
+        ),
+    };
     let wished = library
         .list_title_requests(Some(bookclerk_library::RequestStatus::Open))
         .await?
         .iter()
-        .any(|wish| wish.work_id == work_id);
+        .filter(|wish| wish.work_id == work_id)
+        .any(|wish| {
+            identities.as_ref().is_none_or(|own| {
+                wish.identity_id
+                    .is_some_and(|identity| own.contains(&identity))
+            })
+        });
     Ok(wished && library.held_works(&[work_id.to_string()]).await?.is_empty())
 }
 
@@ -854,7 +883,7 @@ pub(crate) async fn taste_radar(
             .profile
             .as_ref()
             .is_some_and(|profile| wishes_for(profile, id))
-            || open_wish_for_unheld(&library, id)
+            || open_wish_for_unheld(&library, &subject, id)
                 .await
                 .map_err(|err| read_failed(ROUTE, &err).into_response())?;
         if !wished {
@@ -1681,10 +1710,18 @@ pub(crate) mod tests {
         );
         // A wish made since the profile was stored has no vector and is
         // not on it yet.
+        let alice = library
+            .upsert_portal_identity("oidc", "alice", Some("Alice"))
+            .await
+            .unwrap();
+        let bob = library
+            .upsert_portal_identity("oidc", "bob", Some("Bob"))
+            .await
+            .unwrap();
         let newer = library
             .create_title_request(&bookclerk_library::NewTitleRequest {
                 uuid: None,
-                identity_id: None,
+                identity_id: Some(alice.id),
                 title: "Dragon Wing".into(),
                 authors: None,
                 asin: Some("B0WISH0002".into()),
@@ -1697,15 +1734,29 @@ pub(crate) mod tests {
             .await
             .unwrap();
         // A scoped caller's radar lets such a wish through by the wish
-        // itself; a held work, or one nobody wished for, is left to the
-        // scope.
-        assert!(open_wish_for_unheld(&library, &newer.work_id)
+        // itself, for its maker alone; a held work, or one nobody wished
+        // for, is left to the scope.
+        use bookclerk_library::DiscoverSubject;
+        let (hers, his) = (
+            DiscoverSubject::Portal(alice.id),
+            DiscoverSubject::Portal(bob.id),
+        );
+        assert!(open_wish_for_unheld(&library, &hers, &newer.work_id)
             .await
             .unwrap());
-        let held = work(&library, "A Dragon Tale").await.work_id.unwrap();
-        assert!(!open_wish_for_unheld(&library, &held).await.unwrap());
+        assert!(!open_wish_for_unheld(&library, &his, &newer.work_id)
+            .await
+            .unwrap());
         assert!(
-            !open_wish_for_unheld(&library, "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")
+            open_wish_for_unheld(&library, &DiscoverSubject::Operator, &newer.work_id)
+                .await
+                .unwrap(),
+            "the operator's wishes are the household's"
+        );
+        let held = work(&library, "A Dragon Tale").await.work_id.unwrap();
+        assert!(!open_wish_for_unheld(&library, &hers, &held).await.unwrap());
+        assert!(
+            !open_wish_for_unheld(&library, &hers, "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")
                 .await
                 .unwrap()
         );
