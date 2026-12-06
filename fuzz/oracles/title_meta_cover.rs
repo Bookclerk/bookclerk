@@ -8,9 +8,9 @@
 //! metadata providers. [`plan_found_cover`] decides which stored listings
 //! may receive that cover.
 //!
-//! Input layout, as UTF-8 lines: the cover URL, then the answer's ASIN,
-//! then its ISBN (an empty line is `None`), then one `source<TAB>product`
-//! line per store edition. The fake store `audible` is installed from a
+//! Input layout, as UTF-8 lines: the cover URL, then the ASIN and ISBN of
+//! the record the cover came from (an empty line is `None`), then one
+//! `source<TAB>product` line per store edition. The fake store `audible` is installed from a
 //! path, so its plugin key is `path:file:///audible`; every other source
 //! keeps its id.
 //!
@@ -97,12 +97,11 @@ pub fn check(data: &[u8]) -> bool {
         .collect();
     assert_eq!(products, want_products, "{text:?}");
 
-    let plan = plan_found_cover(
-        &products,
-        cover.as_deref(),
-        asin.as_deref(),
-        isbn.as_deref(),
-    );
+    let ids: Vec<&str> = [asin.as_deref(), isbn.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let plan = plan_found_cover(&products, cover.as_deref(), &ids);
     let want_plan = cover
         .as_deref()
         .map(str::trim)

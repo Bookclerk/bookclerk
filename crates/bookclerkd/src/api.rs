@@ -7438,9 +7438,9 @@ async fn discover_title_meta(
 /// cover the lookup found is kept on the stored listings of the products
 /// the answer describes, so the library's rows and later lookups use it.
 ///
-/// A found cover is kept only on a product whose id is the answer's own
-/// ASIN or ISBN, so a query cannot pin one title's cover on another's
-/// listing. Failures are logged and leave the answer as it was.
+/// A found cover is kept only on a product whose id is an ASIN or ISBN of
+/// the record the cover came from, so a query cannot pin one title's cover
+/// on another's listing. Failures are logged and leave the answer as it was.
 ///
 /// # Arguments
 ///
@@ -7479,8 +7479,7 @@ pub(crate) async fn settle_title_meta_cover(
     let Some(found) = bookclerk_discover::plan_found_cover(
         &products,
         meta.cover_url.as_deref(),
-        meta.asin.as_deref(),
-        meta.isbn.as_deref(),
+        &meta.cover_ids(),
     ) else {
         return;
     };

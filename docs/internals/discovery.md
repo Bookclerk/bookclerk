@@ -1909,8 +1909,9 @@ title is **not** in the household library.
   listings', then its work's) is the answer's cover; otherwise a cover the
   lookup found is kept on those listings (and their editions) that have
   none, so the Library's rows and later lookups use it without asking
-  again. A found cover is kept only on a listing whose product id is the
-  answer's own ASIN or ISBN. When the provider record is missing or sparse,
+  again. A found cover is kept only on a listing whose product id is an
+  ASIN or ISBN of the record the cover came from, not one a storefront
+  record filled in later. When the provider record is missing or sparse,
   title-meta gap-fills from storefront `catalog_detail` (narrator, runtime,
   description, publisher, genres, abridged): the request carries the title's
   `store_editions` (at most 16), and the host asks each listing store that

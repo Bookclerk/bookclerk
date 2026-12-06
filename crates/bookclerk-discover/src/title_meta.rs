@@ -234,6 +234,13 @@ pub struct TitleMeta {
     /// shows the same normalized genres for a store record as for a work.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub genre_concepts: Vec<crate::GenreConcept>,
+    /// The ASIN and ISBN of the record that supplied [`Self::cover_url`],
+    /// once records were merged: another record may have filled the
+    /// answer's own ids, and the cover still belongs to the record it came
+    /// from. `None` when the answer is one record ([`Self::cover_ids`]).
+    /// Never sent.
+    #[serde(skip)]
+    pub cover_source_ids: Option<Vec<String>>,
     /// Audible community overall rating (0–5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = 4.5)]
@@ -366,6 +373,21 @@ impl From<CatalogReview> for TitleReview {
 }
 
 impl TitleMeta {
+    /// The ids that name the book [`Self::cover_url`] shows: the record it
+    /// came from once records were merged, else the answer's own ASIN and
+    /// ISBN.
+    ///
+    /// # Returns
+    ///
+    /// The ids, trimmed, never empty strings.
+    #[must_use]
+    pub fn cover_ids(&self) -> Vec<&str> {
+        match &self.cover_source_ids {
+            Some(ids) => ids.iter().map(String::as_str).collect(),
+            None => record_ids(self),
+        }
+    }
+
     /// Puts the record's language and genres in the library's spelling: the
     /// language as a primary code (`english` becomes `en`) and the genre
     /// text resolved to vocabulary concepts in [`Self::genre_concepts`].
@@ -407,6 +429,7 @@ impl TitleMeta {
             rating_count: None,
             review_count: None,
             genre_concepts: Vec::new(),
+            cover_source_ids: None,
             reviews: Vec::new(),
         }
     }
@@ -450,6 +473,7 @@ impl TitleMeta {
             rating_count: hit.rating_count,
             review_count: None,
             genre_concepts: Vec::new(),
+            cover_source_ids: None,
             reviews: Vec::new(),
         }
     }
@@ -474,11 +498,32 @@ fn title_meta_needs_store_fill(meta: Option<&TitleMeta>) -> bool {
     }
 }
 
-/// Fills missing bibliographic fields from `fill` without overwriting set values.
+/// One record's own ASIN and ISBN, trimmed, without empty ones.
+fn record_ids(meta: &TitleMeta) -> Vec<&str> {
+    [meta.asin.as_deref(), meta.isbn.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+/// Fills missing bibliographic fields from `fill` without overwriting set
+/// values. The cover keeps the ids of the record it came from
+/// ([`TitleMeta::cover_source_ids`]), since `fill` may supply ids for
+/// another book than the one the cover shows.
 fn merge_title_meta(base: Option<TitleMeta>, fill: TitleMeta) -> TitleMeta {
     let Some(mut b) = base else {
         return fill;
     };
+    let owned = |ids: Vec<&str>| ids.into_iter().map(str::to_string).collect::<Vec<_>>();
+    if non_empty(b.cover_url.as_ref()) {
+        if b.cover_source_ids.is_none() {
+            b.cover_source_ids = Some(owned(record_ids(&b)));
+        }
+    } else if non_empty(fill.cover_url.as_ref()) {
+        b.cover_source_ids = Some(owned(fill.cover_ids()));
+    }
     if !non_empty(b.title.as_ref()) {
         b.title = fill.title;
     }
@@ -656,8 +701,8 @@ fn fill_isbn(query: &TitleMetaQuery) -> Option<&str> {
 pub struct FoundCoverPlan {
     /// The found cover's URL, trimmed; always `https://`.
     pub cover_url: String,
-    /// The `(plugin key, product id)` pairs the answer describes: those
-    /// whose product id is the answer's own ASIN or ISBN.
+    /// The `(plugin key, product id)` pairs the cover describes: those
+    /// whose product id is an id of the record the cover came from.
     pub products: Vec<(String, String)>,
 }
 
@@ -702,15 +747,16 @@ pub fn title_meta_products(
 /// The query's products come from the client and the answer's ids and
 /// cover from metadata providers, so a found cover is kept only when it is
 /// an `https://` URL, and only on a product whose id (ignoring ASCII case
-/// and surrounding space) is the answer's own ASIN or ISBN. A query cannot
-/// pin one title's cover on another title's listing.
+/// and surrounding space) is an id of the record the cover came from
+/// ([`TitleMeta::cover_ids`]). A query cannot pin one title's cover on
+/// another title's listing.
 ///
 /// # Arguments
 ///
 /// * `products` - The query's products ([`title_meta_products`]).
 /// * `cover_url` - The cover the lookup found.
-/// * `asin` - The answer's ASIN.
-/// * `isbn` - The answer's ISBN.
+/// * `cover_ids` - The ids of the book the cover shows
+///   ([`TitleMeta::cover_ids`]).
 ///
 /// # Returns
 ///
@@ -719,15 +765,13 @@ pub fn title_meta_products(
 pub fn plan_found_cover(
     products: &[(String, String)],
     cover_url: Option<&str>,
-    asin: Option<&str>,
-    isbn: Option<&str>,
+    cover_ids: &[&str],
 ) -> Option<FoundCoverPlan> {
     let cover = cover_url
         .map(str::trim)
         .filter(|c| c.starts_with("https://"))?;
-    let own: Vec<String> = [asin, isbn]
-        .into_iter()
-        .flatten()
+    let own: Vec<String> = cover_ids
+        .iter()
         .map(|id| id.trim().to_ascii_uppercase())
         .filter(|id| !id.is_empty())
         .collect();
@@ -1455,6 +1499,45 @@ pub async fn resolve_title_meta_batch(
 mod tests {
     use super::*;
     use crate::catalog_search::tests::DetailStore;
+
+    /// A one-record answer with the given ids and cover.
+    fn record(asin: Option<&str>, isbn: Option<&str>, cover: Option<&str>) -> TitleMeta {
+        let mut meta = TitleMeta::from_catalog_hit(CatalogHit {
+            title: "Snow Crash".into(),
+            cover_url: cover.map(str::to_string),
+            ..CatalogHit::default()
+        });
+        meta.asin = asin.map(str::to_string);
+        meta.isbn = isbn.map(str::to_string);
+        meta
+    }
+
+    #[test]
+    fn a_merged_cover_keeps_the_ids_of_the_record_it_came_from() {
+        // One record: its own ids name its cover.
+        let one = record(Some("B0COVER001"), None, Some("https://c/a.jpg"));
+        assert_eq!(one.cover_ids(), vec!["B0COVER001"]);
+        // A store record fills an ISBN for another book: the cover stays
+        // tied to the ASIN it came with.
+        let merged = merge_title_meta(
+            Some(one),
+            record(None, Some("9780000000001"), Some("https://c/b.jpg")),
+        );
+        assert_eq!(merged.isbn.as_deref(), Some("9780000000001"));
+        assert_eq!(merged.cover_url.as_deref(), Some("https://c/a.jpg"));
+        assert_eq!(merged.cover_ids(), vec!["B0COVER001"]);
+        let products = vec![("libro".to_string(), "9780000000001".to_string())];
+        assert_eq!(
+            plan_found_cover(&products, merged.cover_url.as_deref(), &merged.cover_ids()),
+            None
+        );
+        // A cover the fill supplies carries the fill's ids, not the base's.
+        let filled = merge_title_meta(
+            Some(record(Some("B0BASE0001"), None, None)),
+            record(None, Some("9780000000002"), Some("https://c/c.jpg")),
+        );
+        assert_eq!(filled.cover_ids(), vec!["9780000000002"]);
+    }
 
     /// A detail store with the given declarations, its canned record, and
     /// its call log.

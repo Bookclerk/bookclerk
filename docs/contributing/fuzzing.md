@@ -1123,8 +1123,8 @@ only that. The others check:
   same store and id twice. Positional (array) forms are left to the typed
   parser, and their plan is still checked. The shared oracle is
   `fuzz/oracles/title_meta_fill.rs`, replayed from `bookclerk-discover`.
-- **`title_meta_cover`**: reads lines: the found cover URL, the answer's
-  ASIN and ISBN (an empty line is none), then one `source<TAB>product`
+- **`title_meta_cover`**: reads lines: the found cover URL, the ASIN and
+  ISBN of the record it came from (an empty line is none), then one `source<TAB>product`
   line per store edition; the fake store `audible` is installed from a
   path, so its plugin key differs from its id. The products are the
   editions in order, trimmed, with an edition missing either part skipped

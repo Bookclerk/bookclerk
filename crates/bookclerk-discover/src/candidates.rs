@@ -259,7 +259,10 @@ pub async fn gather_storefront_candidates(
             match source.list_deals(deal_limit).await {
                 Ok(hits) => {
                     remote_calls += 1;
-                    for hit in hits {
+                    for hit in hits
+                        .into_iter()
+                        .filter(|h| !looks_like_compilation(&h.title))
+                    {
                         insert_candidate(
                             &mut by_key,
                             hit_to_candidate(id, hit),
