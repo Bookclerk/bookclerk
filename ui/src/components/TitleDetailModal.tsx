@@ -7,9 +7,13 @@ import { Badge } from "@/components/ui/badge";
 import { storeBadgeSources } from "@/lib/storeBadges";
 import { Button } from "@/components/ui/button";
 import {
+  acquirableEditions,
   coverSrc,
   editionCoverUrl,
   fetchWork,
+  triggerAcquire,
+  workAcquireStatus,
+  type WorkDetail,
   fetchWorks,
   fetchPurchaseHints,
   fetchTitleMeta,
@@ -44,6 +48,8 @@ import { WisherAvatars } from "@/components/WisherAvatars";
 import { WorkStateEditor } from "@/components/WorkStateEditor";
 import { decodeHtmlEntities, parseGuidedReviewBody, prepareDescriptionHtml } from "@/lib/safeHtml";
 import { pricesVisible } from "@/lib/pricesVisible";
+import { playableEdition } from "@/lib/playTarget";
+import { playWork } from "@/lib/webPlayer";
 import { cn, titleDetailDialogClass } from "@/lib/utils";
 
 const FALLBACK_COVER = "/bookclerk-mark.svg";
@@ -65,6 +71,17 @@ const statusStyles: Record<AcquireStatus, string> = {
  *   the Library's genre filter takes; stores search by `value` instead.
  */
 export type MetaSearch = (kind: TitleMetaSearchKind, value: string, conceptId?: string) => void;
+
+/**
+ * What the viewer may do with a library work a dialog loads for a held
+ * store record, matching the Library page's own permissions.
+ */
+export type LibraryActions = {
+  /** Whether the viewer may queue acquires. */
+  canAcquire: boolean;
+  /** Whether the viewer has a library user to play as. */
+  canListen: boolean;
+};
 
 /**
  * Browse/search target for linked metadata in the detail dialog.
@@ -217,14 +234,23 @@ function GenreTagsRow({
   raw,
   concepts,
   stores,
+  rawSource,
   onSearch,
 }: {
   raw: string | null | undefined;
   concepts?: WorkGenre[];
   stores?: StoreGenres[];
+  /** The store `raw` came from, named when its labels are listed. */
+  rawSource?: string | null;
   onSearch?: MetaSearch;
 }) {
-  const said = (stores ?? []).filter((s) => s.labels.length > 0);
+  const listed = (stores ?? []).filter((s) => s.labels.length > 0);
+  // A store record shown by its concepts still lists the store's own labels.
+  const rawLabels = splitGenres(raw);
+  const said: StoreGenres[] =
+    listed.length > 0 || !concepts?.length || rawLabels.length === 0
+      ? listed
+      : [{ plugin_key: null, store: rawSource ?? null, labels: rawLabels }];
   const chips =
     concepts && concepts.length > 0
       ? concepts.map((c) => (
@@ -236,9 +262,7 @@ function GenreTagsRow({
             onSearch={onSearch}
           />
         ))
-      : splitGenres(raw).map((genre) => (
-          <GenreChip key={genre} label={genre} onSearch={onSearch} />
-        ));
+      : rawLabels.map((genre) => <GenreChip key={genre} label={genre} onSearch={onSearch} />);
   if (chips.length === 0 && said.length === 0) return null;
   return (
     <MetaRow
@@ -253,7 +277,12 @@ function GenreTagsRow({
                 {said.map((s, i) => (
                   <li key={`${s.plugin_key ?? ""}-${i}`}>
                     <span className="font-medium text-ink/80">
-                      {s.plugin_key ?? "Book metadata"}:
+                      {s.store
+                        ? storeLabel(s.store)
+                        : s.plugin_key
+                          ? storeLabel(s.plugin_key)
+                          : "Book metadata"}
+                      :
                     </span>{" "}
                     {s.labels.join("; ")}
                   </li>
@@ -286,7 +315,12 @@ function coversFor(detail: TitleDetail): string[] {
   return out;
 }
 
-/** Fills `detail`'s gaps from the library's own copy of the title. */
+/**
+ * Merges the library's own record of a title into `detail`. The library
+ * leads where it keeps its own normalized data (genres, language, cover,
+ * the patron's state and acquire state), so a book shows the same in every
+ * dialog; the store record fills the rest.
+ */
 function mergeLibraryWork(detail: TitleDetail, work: TitleDetail): TitleDetail {
   return {
     ...detail,
@@ -296,17 +330,23 @@ function mergeLibraryWork(detail: TitleDetail, work: TitleDetail): TitleDetail {
     description: pickBetterDescription(detail.description, work.description),
     length_minutes: detail.length_minutes ?? work.length_minutes,
     published_at: detail.published_at ?? work.published_at,
-    tags: detail.tags ?? work.tags,
-    genre_concepts: detail.genre_concepts?.length ? detail.genre_concepts : work.genre_concepts,
-    store_genres: detail.store_genres?.length ? detail.store_genres : work.store_genres,
-    language: detail.language ?? work.language,
+    tags: work.tags ?? detail.tags,
+    genre_concepts: work.genre_concepts?.length ? work.genre_concepts : detail.genre_concepts,
+    store_genres: work.store_genres?.length ? work.store_genres : detail.store_genres,
+    language: work.language ?? detail.language,
     is_abridged: detail.is_abridged ?? work.is_abridged,
-    rating_overall: detail.rating_overall ?? work.rating_overall,
-    rating_performance: detail.rating_performance ?? work.rating_performance,
-    rating_story: detail.rating_story ?? work.rating_story,
-    cover_path: detail.cover_url ? detail.cover_path : (detail.cover_path ?? work.cover_path),
+    rating_overall: work.rating_overall ?? detail.rating_overall,
+    rating_performance: work.rating_performance ?? detail.rating_performance,
+    rating_story: work.rating_story ?? detail.rating_story,
+    // The library's stored cover first; the store's only when it has none.
+    cover_path: work.cover_path ?? detail.cover_path,
+    cover_url: work.cover_path ? null : detail.cover_url,
     library_edition_id: detail.library_edition_id ?? work.library_edition_id,
     work_id: detail.work_id ?? work.work_id,
+    user_state: work.user_state ?? detail.user_state,
+    can_edit_state: work.can_edit_state ?? detail.can_edit_state,
+    acquire_status: work.acquire_status ?? detail.acquire_status,
+    acquirable_editions: work.acquirable_editions ?? detail.acquirable_editions,
     asin: detail.asin ?? work.asin,
     isbn: detail.isbn ?? work.isbn,
   };
@@ -340,6 +380,11 @@ function displayReasons(reasons: string[] | null | undefined): string[] {
   });
 }
 
+/** Whether `detail` already names a cover (a store's, or the library's). */
+function hasOwnCover(detail: TitleDetail): boolean {
+  return Boolean(nonempty(detail.cover_url) ?? nonempty(detail.cover_path));
+}
+
 function mergePublicMeta(detail: TitleDetail, meta: TitleMeta): TitleDetail {
   const asin = nonempty(detail.asin) ?? meta.asin;
   const isbn = nonempty(detail.isbn) ?? meta.isbn;
@@ -355,10 +400,13 @@ function mergePublicMeta(detail: TitleDetail, meta: TitleMeta): TitleDetail {
     length_minutes: detail.length_minutes ?? meta.length_minutes,
     published_at: nonempty(detail.published_at) ?? meta.published_at,
     categories: nonempty(detail.categories) ?? meta.categories,
-    language: nonempty(detail.language) ?? meta.language,
+    genre_concepts: detail.genre_concepts?.length ? detail.genre_concepts : meta.genre_concepts,
+    // The server writes the language as a code (`en`, not `english`).
+    language: nonempty(meta.language) ?? detail.language,
     is_abridged: detail.is_abridged ?? meta.is_abridged ?? null,
-    cover_url: nonempty(detail.cover_url) ?? meta.cover_url,
-    cover_path: nonempty(detail.cover_url) ? detail.cover_path : meta.cover_path,
+    // A cover the title already has (the library's stored one) comes first.
+    cover_url: hasOwnCover(detail) ? detail.cover_url : meta.cover_url,
+    cover_path: hasOwnCover(detail) ? detail.cover_path : meta.cover_path,
     asin,
     isbn,
     rating_overall: detail.rating_overall ?? meta.rating_overall ?? null,
@@ -533,6 +581,7 @@ export function TitleDetailModal({
   onPlay,
   onMetaSearch,
   showAcquire = false,
+  library,
   extra,
 }: {
   detail: TitleDetail;
@@ -546,10 +595,19 @@ export function TitleDetailModal({
   /** Open an author / narrator / series / genre search on the parent surface. */
   onMetaSearch?: MetaSearch;
   showAcquire?: boolean;
+  /**
+   * What the viewer may do with a held title the dialog loads from the
+   * library (a store record the library holds): with this, the dialog
+   * offers the Library's Play and Acquire for it, as the Library does.
+   */
+  library?: LibraryActions;
   /** Shown under the details, such as the library tag editor. */
   extra?: ReactNode;
 }) {
   const [detail, setDetail] = useState(initial);
+  const [libraryWork, setLibraryWork] = useState<WorkDetail | null>(null);
+  const [libraryBusy, setLibraryBusy] = useState(false);
+  const [libraryNote, setLibraryNote] = useState<string | null>(null);
   const [hints, setHints] = useState<PurchaseHint[]>(initial.purchase_hints ?? []);
   const [hintsBusy, setHintsBusy] = useState(false);
   const [descExpanded, setDescExpanded] = useState(false);
@@ -573,11 +631,47 @@ export function TitleDetailModal({
   const wishlisted = Boolean(detail.wishlist_uuid);
   const showCommerce = detail.showCommerce !== false;
 
+  // The caller's own Play and Acquire, else the Library's for a held title
+  // this dialog loaded from the library.
+  const heldWork = library ? libraryWork : null;
+  const playAction: (() => void) | undefined =
+    onPlay ??
+    (heldWork && library?.canListen && playableEdition(heldWork)
+      ? () => {
+          void playWork(heldWork.id, heldWork)
+            .then(setLibraryNote)
+            .catch((err: unknown) =>
+              setLibraryNote(err instanceof Error ? err.message : "Could not play this book"),
+            );
+        }
+      : undefined);
+  const acquireAction: (() => void) | undefined =
+    showAcquire && onAcquire
+      ? () => onAcquire(detail)
+      : heldWork && library?.canAcquire
+        ? () => {
+            const editions = acquirableEditions(heldWork);
+            if (editions.length === 0) return;
+            setLibraryBusy(true);
+            void triggerAcquire({ editions })
+              .then(() => {
+                setLibraryNote(null);
+                setDetail((d) => ({ ...d, acquire_status: "queued", acquirable_editions: 0 }));
+              })
+              .catch((err: unknown) =>
+                setLibraryNote(err instanceof Error ? err.message : "Acquire failed"),
+              )
+              .finally(() => setLibraryBusy(false));
+          }
+        : undefined;
+
   const identityKey = detailIdentityKey(initial);
   const reviewAsin = (detail.asin ?? initial.asin)?.trim() || "";
 
   useEffect(() => {
     setDetail(initial);
+    setLibraryWork(null);
+    setLibraryNote(null);
     setHints(initial.purchase_hints ?? []);
     setCoverIndex(0);
     setPlaceholderFailed(false);
@@ -623,6 +717,27 @@ export function TitleDetailModal({
     };
   }, [onClose]);
 
+  // The library's own record of a held title: the search answers which work
+  // the title is a copy of, so the dialog shows what the Library shows.
+  useEffect(() => {
+    const workId = initial.held_work_id?.trim();
+    if (!workId || initial.work_id) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const work = await fetchWork(workId);
+        if (cancelled) return;
+        setLibraryWork(work);
+        setDetail((d) => mergeLibraryWork(d, titleDetailFromWork(work, workAcquireStatus(work))));
+      } catch {
+        // optional: the store record still shows
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [identityKey, initial.held_work_id, initial.work_id]);
+
   // Hydrate missing bibliographic fields from the local library when possible.
   useEffect(() => {
     const search = librarySearchFor({
@@ -630,7 +745,13 @@ export function TitleDetailModal({
       asin: initial.asin,
       isbn: initial.isbn,
     });
-    if (!search || initial.work_id || descriptionLooksComplete(initial.description)) return;
+    if (
+      !search ||
+      initial.work_id ||
+      initial.held_work_id ||
+      descriptionLooksComplete(initial.description)
+    )
+      return;
     let cancelled = false;
     void (async () => {
       try {
@@ -668,6 +789,7 @@ export function TitleDetailModal({
     initial.authors,
     initial.description,
     initial.work_id,
+    initial.held_work_id,
   ]);
 
   // The stores that listed the title, so title-meta can ask them for their
@@ -1090,6 +1212,7 @@ export function TitleDetailModal({
                   raw={detail.categories}
                   concepts={detail.genre_concepts}
                   stores={detail.store_genres}
+                  rawSource={detail.source ?? detail.sources?.[0] ?? null}
                   onSearch={onMetaSearch}
                 />
                 <MetaRow label="Tags" value={detail.tags} />
@@ -1304,6 +1427,11 @@ export function TitleDetailModal({
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-ink/10 px-4 py-3 sm:px-6 lg:px-8">
+          {libraryNote ? (
+            <p role="status" className="mr-auto text-sm text-brick-text">
+              {libraryNote}
+            </p>
+          ) : null}
           <Button variant="ghost" onClick={onClose}>
             Close
           </Button>
@@ -1338,16 +1466,16 @@ export function TitleDetailModal({
             }}
             coverPath={detail.cover_path}
           />
-          {onPlay ? (
-            <Button onClick={onPlay}>
+          {playAction ? (
+            <Button onClick={playAction}>
               <Play className="h-4 w-4" />
               Play
             </Button>
           ) : null}
-          {showAcquire && onAcquire && canAcquireMore(detail) ? (
+          {acquireAction && canAcquireMore(detail) ? (
             <Button
-              onClick={() => onAcquire(detail)}
-              disabled={busy || detail.acquire_status === "downloading"}
+              onClick={acquireAction}
+              disabled={busy || libraryBusy || detail.acquire_status === "downloading"}
             >
               <Download className="h-4 w-4" />
               Acquire
@@ -1374,6 +1502,8 @@ type CatalogTitleDetailModalProps = {
   onWishlist?: (detail: TitleDetail) => void;
   onRemoveWishlist?: (detail: TitleDetail) => void;
   onMetaSearch?: MetaSearch;
+  /** What the viewer may do with a title the library holds. */
+  library?: LibraryActions;
 };
 
 /**
@@ -1390,6 +1520,7 @@ export function CatalogTitleDetailModal({
   onWishlist,
   onRemoveWishlist,
   onMetaSearch,
+  library,
 }: CatalogTitleDetailModalProps) {
   const hydrated = attachWishlistCommerce(title, wishlist);
   const commerceKey = (hydrated.store_editions ?? [])
@@ -1405,6 +1536,7 @@ export function CatalogTitleDetailModal({
       onWishlist={onWishlist}
       onRemoveWishlist={onRemoveWishlist}
       onMetaSearch={onMetaSearch}
+      library={library}
     />
   );
 }

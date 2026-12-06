@@ -7443,17 +7443,31 @@ async fn discover_title_meta(
 /// * `state` - The daemon state, for the library.
 /// * `query` - The query answered.
 /// * `meta` - The answer, whose `cover_url` may be replaced.
-async fn settle_title_meta_cover(
+pub(crate) async fn settle_title_meta_cover(
     state: &AppState,
     query: &bookclerk_discover::TitleMetaQuery,
     meta: &mut bookclerk_discover::TitleMeta,
 ) {
-    let products: Vec<(String, String)> = query
-        .store_editions
-        .iter()
-        .map(|e| (e.source.trim().to_string(), e.product_id.trim().to_string()))
-        .filter(|(source, product)| !source.is_empty() && !product.is_empty())
-        .collect();
+    // Listings are stored under their storefront's plugin key, which a
+    // plugin installed from a path does not share with its id.
+    let products: Vec<(String, String)> = {
+        let sources = state.sources.read().await;
+        query
+            .store_editions
+            .iter()
+            .filter_map(|e| {
+                let source = e.source.trim();
+                let product = e.product_id.trim();
+                if source.is_empty() || product.is_empty() {
+                    return None;
+                }
+                let key = sources
+                    .get(source)
+                    .map_or_else(|| source.to_string(), |s| s.plugin_key().to_string());
+                Some((key, product.to_string()))
+            })
+            .collect()
+    };
     if products.is_empty() {
         return;
     }

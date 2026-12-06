@@ -20,7 +20,11 @@ import { StoreLogo } from "@/components/StoreLogo";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
 import { WisherAvatars } from "@/components/WisherAvatars";
 import { useRegisterShelvesChangeListener } from "@/components/usePreferences";
-import { CatalogTitleDetailModal, type TitleMetaSearchKind } from "@/components/TitleDetailModal";
+import {
+  CatalogTitleDetailModal,
+  type LibraryActions,
+  type TitleMetaSearchKind,
+} from "@/components/TitleDetailModal";
 import { type TitleDetail } from "@/lib/titleDetail";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -205,10 +209,13 @@ export function DiscoverPage({
   onLogout,
   nav,
   role,
+  library,
 }: {
   onLogout: () => void;
   nav: AppNavProps;
   role?: AuthRole;
+  /** What the viewer may do with a title the library holds, in its dialog. */
+  library?: LibraryActions;
 }) {
   const [shown, setShown] = useState<ShownFeed>(EMPTY_SHOWN_FEED);
   const feed: DiscoverFeed = shown.feed;
@@ -1383,6 +1390,7 @@ export function DiscoverPage({
           onClose={() => setSelected(null)}
           onWishlist={(t) => void onWishlistTitle(t)}
           onRemoveWishlist={(t) => void onRemoveWishlist(t)}
+          library={library}
           onMetaSearch={(kind: TitleMetaSearchKind, value: string) => {
             setSelected(null);
             const composed = discoverSearchFromMeta(kind, value);

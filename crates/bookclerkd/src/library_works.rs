@@ -506,6 +506,12 @@ pub(crate) struct ListingJson {
     /// The storefront plugin that lists it.
     #[schema(example = "audible")]
     plugin_key: String,
+    /// The id of the deployed storefront whose plugin is `plugin_key`
+    /// (what store names and icons are looked up by), when one is deployed
+    /// on this node; a plugin installed from a path has a key that is not
+    /// its id.
+    #[schema(example = "audible")]
+    store: Option<String>,
     /// Store marketplace; empty when the store has one.
     #[schema(example = "us")]
     marketplace: String,
@@ -631,6 +637,10 @@ pub(crate) struct StoreGenresJson {
     /// metadata.
     #[schema(example = "audible")]
     plugin_key: Option<String>,
+    /// The id of the deployed storefront whose plugin is `plugin_key`,
+    /// when one is deployed on this node.
+    #[schema(example = "audible")]
+    store: Option<String>,
     /// Each label path, its pieces joined with `" > "`.
     #[schema(example = json!(["Science Fiction & Fantasy > Fantasy > Epic"]))]
     labels: Vec<String>,
@@ -810,10 +820,28 @@ fn holding_json(holding: ListingHolding) -> HoldingJson {
     }
 }
 
+/// The deployed storefronts' ids by their plugin key, so the wire names a
+/// listing's store by the id store names and icons are looked up by.
+pub(crate) type StoreIds = std::collections::HashMap<String, String>;
+
+/// [`StoreIds`] of the storefronts deployed on this node.
+///
+/// # Arguments
+///
+/// * `sources` - The deployed storefronts.
+pub(crate) fn store_ids(sources: &bookclerk_source::SourceRegistry) -> StoreIds {
+    sources
+        .all()
+        .into_iter()
+        .map(|source| (source.plugin_key().to_string(), source.id().to_string()))
+        .collect()
+}
+
 /// The wire form of one listing.
-fn listing_json(listing: EditionListing) -> ListingJson {
+fn listing_json(listing: EditionListing, stores: &StoreIds) -> ListingJson {
     ListingJson {
         id: listing.id,
+        store: stores.get(&listing.plugin_key).cloned(),
         plugin_key: listing.plugin_key,
         marketplace: listing.marketplace,
         product_id: listing.product_id,
@@ -823,7 +851,11 @@ fn listing_json(listing: EditionListing) -> ListingJson {
 }
 
 /// The wire form of one edition, with its cover path signed by `covers`.
-fn edition_json(edition: EditionDetail, covers: &crate::covers::CoverService) -> EditionJson {
+fn edition_json(
+    edition: EditionDetail,
+    covers: &crate::covers::CoverService,
+    stores: &StoreIds,
+) -> EditionJson {
     EditionJson {
         cover_path: edition
             .cover_url
@@ -841,7 +873,11 @@ fn edition_json(edition: EditionDetail, covers: &crate::covers::CoverService) ->
         published_at: edition.published_at,
         duration_minutes: edition.duration_minutes,
         acquire_status: edition.acquire_status,
-        listings: edition.listings.into_iter().map(listing_json).collect(),
+        listings: edition
+            .listings
+            .into_iter()
+            .map(|l| listing_json(l, stores))
+            .collect(),
     }
 }
 
@@ -851,6 +887,7 @@ fn detail_json(
     state: Option<UserTitleState>,
     can_edit_state: bool,
     covers: &crate::covers::CoverService,
+    stores: &StoreIds,
 ) -> WorkDetailJson {
     WorkDetailJson {
         id: detail.id,
@@ -863,7 +900,7 @@ fn detail_json(
         editions: detail
             .editions
             .into_iter()
-            .map(|e| edition_json(e, covers))
+            .map(|e| edition_json(e, covers, stores))
             .collect(),
         state: state.map(state_json),
         can_edit_state,
@@ -872,6 +909,7 @@ fn detail_json(
             .store_genres
             .into_iter()
             .map(|g| StoreGenresJson {
+                store: g.plugin_key.as_ref().and_then(|k| stores.get(k).cloned()),
                 plugin_key: g.plugin_key,
                 labels: g.labels,
             })
@@ -1370,11 +1408,13 @@ pub(crate) async fn get_work(
             .map_err(|err| read_failed("GET /api/library/works/{id}", &err))?,
         None => None,
     };
+    let stores = store_ids(&*state.sources.read().await);
     Ok(Json(detail_json(
         detail,
         user_state,
         user_id.is_some(),
         &state.covers,
+        &stores,
     )))
 }
 

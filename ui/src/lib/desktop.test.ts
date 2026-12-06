@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isDesktopWindow } from "@/lib/desktop";
+import { canListenAs, isDesktopWindow } from "@/lib/desktop";
 
 describe("isDesktopWindow", () => {
   it("recognizes the custom scheme and its WebView2 form", () => {
@@ -12,5 +12,16 @@ describe("isDesktopWindow", () => {
     expect(isDesktopWindow({ protocol: "http:", host: "localhost:5173" })).toBe(false);
     expect(isDesktopWindow({ protocol: "https:", host: "bookclerk.localhost" })).toBe(false);
     expect(isDesktopWindow({ protocol: "bookclerk:", host: "evil.example" })).toBe(false);
+  });
+});
+
+describe("canListenAs", () => {
+  it("lets a library user listen, and the operator only as an elevated window patron", () => {
+    expect(canListenAs("member", false, false)).toBe(true);
+    expect(canListenAs("owner", undefined, false)).toBe(true);
+    expect(canListenAs("operator", true, false)).toBe(false);
+    expect(canListenAs("operator", true, true)).toBe(true);
+    expect(canListenAs("operator", false, true)).toBe(false);
+    expect(canListenAs(undefined, false, false)).toBe(false);
   });
 });
