@@ -17,6 +17,7 @@ import json
 import os
 import random
 import re
+import sys
 import unittest
 from pathlib import Path
 from typing import Any
@@ -147,6 +148,11 @@ class ElementApiTests(unittest.TestCase):
         capped = parse_html("<div>" * 600).select("div")
         self.assertEqual(len(capped[510].ancestors()), 511)
         self.assertIs(capped[511].parent, capped[509])
+        # A list closed by the cap no longer shields its outer item.
+        items = parse_html("<s>" * 507 + "<li><i><b><b><ul><li>x").select("li")
+        self.assertEqual(len(items), 2)
+        self.assertIs(items[1].parent, items[0].parent)
+        self.assertEqual(items[1].text(), "x")
 
 
 def check_tree(el: HtmlElement) -> None:
@@ -312,6 +318,12 @@ class FuzzTests(unittest.TestCase):
         ]
         self.assertGreaterEqual(len(corpus), 10, "the html_parse corpus is present")
         rng = random.Random(SEED)
+        # The oracle's helpers recurse a few frames per level, and a seed
+        # nests as deep as the parser's cap (512), past Python's default
+        # limit of 1000 frames.
+        limit = sys.getrecursionlimit()
+        sys.setrecursionlimit(max(limit, 5000))
+        self.addCleanup(sys.setrecursionlimit, limit)
         for name, html in corpus:
             try:
                 check(html, rng)

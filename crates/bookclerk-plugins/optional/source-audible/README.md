@@ -27,9 +27,12 @@ does not link SQLite.
 
 ## Login
 
-Accounts connect starts `loginStart`: the guest runs audible-rs's LoginServer
-behind the host's callback tunnel and registers the device as Android (needed
-for Widevine). There is **no** username/password flag: credentials are entered
+Accounts connect starts `loginStart`: the guest prepares audible-rs's
+LoginServer under the sign-in path the host offers, the host serves those
+pages on the library's own address and hands each browser request to the
+guest (`loginRequest`), and the guest registers the device as Android
+(needed for Widevine). It works the same on a server reached by its domain
+name, on a branch and in the hosted demo. There is **no** username/password flag: credentials are entered
 in the browser. Amazon accounts with **2FA/MFA enabled require completing OTP**
 (or SMS / mobile verification) during that browser step, so headless agents
 need an interactive Desktop session or a TOTP seed.

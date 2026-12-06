@@ -105,6 +105,11 @@ console.log("ok shared html vectors");
   const capped = parseHtml("<div>".repeat(600)).select("div");
   assert.equal(capped[510].ancestors().length, 511);
   assert.equal(capped[511].parent, capped[509]);
+  // A list closed by the cap no longer shields its outer item.
+  const items = parseHtml(`${"<s>".repeat(507)}<li><i><b><b><ul><li>x`).select("li");
+  assert.equal(items.length, 2);
+  assert.equal(items[1].parent, items[0].parent);
+  assert.equal(items[1].text(), "x");
   console.log("ok element api");
 }
 

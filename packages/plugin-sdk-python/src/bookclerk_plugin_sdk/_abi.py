@@ -260,6 +260,32 @@ MAX_WEBHOOK_BODY_BYTES: int = 1048576
 row may lower its own cap but never raise it past this.
 """
 
+MAX_SIGN_IN_PATH_BYTES: int = 256
+"""Longest `SignInOffer.path`, in bytes."""
+
+MAX_SIGN_IN_TARGET_BYTES: int = 8192
+"""Longest `SignInRequest.target` (path and query), in bytes."""
+
+MAX_SIGN_IN_HEADERS: int = 64
+"""Most header fields on one `SignInRequest`, and separately on its
+`SignInResponse`.
+"""
+
+MAX_SIGN_IN_HEADER_BYTES: int = 32768
+"""Largest total UTF-8 bytes of header names and values on one
+`SignInRequest`, and separately on its `SignInResponse`.
+"""
+
+MAX_SIGN_IN_REQUEST_BODY_BYTES: int = 1048576
+"""Largest `SignInRequest.body` the host forwards, in bytes (1 MiB); a longer
+browser request is refused with `413` before the guest sees it.
+"""
+
+MAX_SIGN_IN_RESPONSE_BODY_BYTES: int = 8388608
+"""Largest `SignInResponse.body` the host serves, in bytes (8 MiB); a longer
+answer is refused with `502`.
+"""
+
 MAX_WEBHOOK_HEADERS: int = 16
 """Most request headers a `[[webhooks]]` row keeps; a delivery also carries
 `content-type`, so it holds at most one more.
@@ -690,6 +716,12 @@ __all__ = [
     "MAX_WEBHOOK_LEASE_ID_BYTES",
     "MAX_WEBHOOK_VISIBILITY_MS",
     "MAX_WEBHOOK_BODY_BYTES",
+    "MAX_SIGN_IN_PATH_BYTES",
+    "MAX_SIGN_IN_TARGET_BYTES",
+    "MAX_SIGN_IN_HEADERS",
+    "MAX_SIGN_IN_HEADER_BYTES",
+    "MAX_SIGN_IN_REQUEST_BODY_BYTES",
+    "MAX_SIGN_IN_RESPONSE_BODY_BYTES",
     "MAX_WEBHOOK_HEADERS",
     "MAX_WEBHOOK_NAME_BYTES",
     "MAX_WEBHOOK_HEADER_VALUE_BYTES",

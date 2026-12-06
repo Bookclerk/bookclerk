@@ -296,6 +296,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "sign_in_answer"
+path = "fuzz_targets/sign_in_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "socket_broker"
 path = "fuzz_targets/socket_broker.rs"
 test = false
@@ -746,6 +753,13 @@ bench = false
 [[bin]]
 name = "title_meta_fill"
 path = "fuzz_targets/title_meta_fill.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shelf_request"
+path = "fuzz_targets/shelf_request.rs"
 test = false
 doc = false
 bench = false

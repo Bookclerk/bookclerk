@@ -78,6 +78,7 @@ function loginParams(over: Partial<LoginParams> = {}): LoginParams {
     force: false,
     external: false,
     showQr: false,
+    signIn: { path: "" },
     extra: { schemaVersion: 1, mediaType: "application/json", payload: new Uint8Array() },
     ...over,
   };

@@ -92,9 +92,24 @@ describe("route list", () => {
     }
   });
 
-  it("refuses browser sign-in until its callback is bridged", () => {
+  it("counts browser sign-in starts and serves their pages", () => {
     for (const p of ["/api/portal/audible/start", "/api/portal/sources/audible/oauth/start"]) {
-      assert.equal(classify("POST", p).verdict, "deny", p);
+      assert.equal(classify("POST", p).verdict, "signin", p);
+    }
+    const page = "/api/portal/sign-in/0123456789abcdef0123456789abcdef";
+    for (const p of [page, `${page}/`, `${page}/ap/signin`, `${page}/ap/mfa/new-otp/`]) {
+      assert.equal(classify("GET", p).verdict, "allow", p);
+      assert.equal(classify("POST", p).verdict, "allow", p);
+    }
+    assert.equal(classify("PUT", `${page}/ap/signin`).verdict, "deny");
+    for (const p of [
+      "/api/portal/sign-in",
+      "/api/portal/sign-in/",
+      `${page}//ap`,
+      `${page}/../../library/acquire`,
+      `${page}/%2e%2e/x`,
+    ]) {
+      assert.equal(classify("GET", p).verdict, "deny", p);
     }
   });
 

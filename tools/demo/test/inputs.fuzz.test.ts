@@ -1,5 +1,6 @@
 // The demo Worker's untrusted-input boundaries (fuzzing ADR decision 6):
-// the route check, the launch form, the visitor's cookies, the container's Set-Cookie lines
+// the route check, the launch form, the visitor's cookies, the sign-in page
+// routing, the container's Set-Cookie lines
 // and JSON answers, Turnstile's verdict, and the live status socket's
 // handshake and messages. Each replays its seed corpus
 // under corpus/<name>/ and runs seeded mutation fuzzing, checking every
@@ -25,6 +26,12 @@ import {
   siteverifyPassed,
 } from "../src/inputs.ts";
 import { liveCommand, liveRequest } from "../src/live.ts";
+import {
+  routedSession,
+  SIGN_IN_PAGE_SECONDS,
+  signInPageToken,
+  type SignInPageStore,
+} from "../src/sign-in-pages.ts";
 import {
   decodeApiResponse,
   findWidget,
@@ -165,7 +172,97 @@ const ORACLE_OPS = OPERATIONS.map(([method, template, verdict]) => ({
   parts: template.split("/").slice(1),
 }));
 
+/** bookclerkd's mount for browser sign-in pages, written out for the oracle. */
+const ORACLE_SIGN_IN_MOUNT = "/api/portal/sign-in/";
+
+/**
+ * Oracle's own reading of a sign-in page's token: the first segment after
+ * the mount, when it is exactly 32 lowercase hex digits and is followed by
+ * a slash or nothing.
+ *
+ * @param path - Request path.
+ * @returns The token, or null.
+ */
+function oracleSignInToken(path: string): string | null {
+  if (!path.startsWith(ORACLE_SIGN_IN_MOUNT)) return null;
+  const rest = path.slice(ORACLE_SIGN_IN_MOUNT.length);
+  const slash = rest.indexOf("/");
+  const segment = slash === -1 ? rest : rest.slice(0, slash);
+  if (segment.length !== 32) return null;
+  for (const c of segment) if (!"0123456789abcdef".includes(c)) return null;
+  return segment;
+}
+
+/**
+ * A claim store with D1's semantics: the first claim on a page stays, even
+ * after it expires, until a sweep deletes it.
+ *
+ * @returns The store and its rows, keyed by token hash.
+ */
+function mapSignInStore(): SignInPageStore & {
+  rows: Map<string, { id: string; expiresAt: number }>;
+} {
+  const rows = new Map<string, { id: string; expiresAt: number }>();
+  return {
+    rows,
+    claim: async (tokenHash, id, expiresAt) => {
+      if (!rows.has(tokenHash)) rows.set(tokenHash, { id, expiresAt });
+    },
+    lookup: async (tokenHash, now) => {
+      const row = rows.get(tokenHash);
+      return row !== undefined && row.expiresAt > now ? row.id : null;
+    },
+  };
+}
+
 describe("demo input boundaries", () => {
+  it("sign-in page token is exactly the mount's 32-hex-digit first segment", () => {
+    fuzz(
+      "sign_in_path",
+      ["/", "a", "F", "0", "%2F", "..", "?", "\n", "/api/portal/sign-in/"],
+      (input, label) => {
+        assert.equal(signInPageToken(input), oracleSignInToken(input), label);
+      },
+    );
+  });
+
+  it("a cookieless sign-in page request reaches only the session that first opened it", async () => {
+    const paths = seeds("sign_in_path").map(([, text]) => text);
+    const rand = rng(0x5191);
+    const fragments = ["/", "a", "0", "f", "?", "/api/portal/sign-in/"];
+    for (let i = 0; i < ROUNDS; i++) {
+      const pool = paths.concat(paths.map((p) => mutate(rand, p, fragments)));
+      const store = mapSignInStore();
+      // The oracle's model: each token's first opener and when it opened it.
+      const opened = new Map<string, { id: string; at: number }>();
+      let now = 1_000_000;
+      for (let step = 0; step < 40; step++) {
+        now += Math.floor(rand() * 200);
+        const path = pool[Math.floor(rand() * pool.length)]!;
+        const cookie = [null, null, "s1", "s2"][Math.floor(rand() * 4)] ?? null;
+        const got = await routedSession(store, path, cookie, now);
+        const token = oracleSignInToken(path);
+        let want: string | null;
+        if (cookie !== null) {
+          want = cookie;
+          if (token !== null && !opened.has(token)) opened.set(token, { id: cookie, at: now });
+        } else if (token === null) {
+          want = null;
+        } else {
+          const first = opened.get(token);
+          want = first !== undefined && now < first.at + SIGN_IN_PAGE_SECONDS ? first.id : null;
+        }
+        assert.equal(
+          got,
+          want,
+          `round ${i} step ${step}: ${JSON.stringify(path)} cookie ${cookie}`,
+        );
+      }
+      for (const row of store.rows.keys())
+        assert.match(row, /^[0-9a-f]{64}$/, "rows hold hashes, never tokens");
+    }
+  });
+
   it("route check never forwards a refused operation", () => {
     const VERDICTS = new Set(["allow", "signin", "deny"]);
     fuzz(

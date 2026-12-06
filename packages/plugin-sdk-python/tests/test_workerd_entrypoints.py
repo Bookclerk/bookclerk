@@ -278,6 +278,23 @@ class RefreshCredentialsDefaultTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.code, "unsupported")
 
 
+class LoginRequestDefaultTests(unittest.IsolatedAsyncioTestCase):
+    async def test_listed_and_unsupported_by_default(self) -> None:
+        self.assertIn("loginRequest", workerd_module.STOREFRONT_METHODS)
+        store = StorefrontEntrypoint.__new__(StorefrontEntrypoint)
+        with self.assertRaises(PluginError) as ctx:
+            await store.loginRequest(
+                {
+                    "sessionId": "s",
+                    "method": "GET",
+                    "target": "/api/portal/sign-in/t/",
+                    "headers": [],
+                    "body": b"",
+                }
+            )
+        self.assertEqual(ctx.exception.code, "unsupported")
+
+
 class FetchTitleDispatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_fetch_title_outside_bookclerk_methods_is_refused(self) -> None:
         called: list[str] = []

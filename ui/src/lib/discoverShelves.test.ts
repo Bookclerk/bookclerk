@@ -1,0 +1,136 @@
+import { describe, expect, it } from "vitest";
+import type { DiscoverFeed, DiscoverShelf } from "./api";
+import {
+  appendShelfPage,
+  applyFeedRead,
+  EMPTY_SHOWN_FEED,
+  FeedReadIntent,
+  orderRowKeepingFirstScreen,
+  readWithIntent,
+  searchWithSeeAll,
+  seeAllShelfFromSearch,
+  shelfHasMore,
+} from "./discoverShelves";
+
+function shelf(id: string, items: number, total?: number): DiscoverShelf {
+  return {
+    id,
+    title: id,
+    subtitle: null,
+    items: Array.from({ length: items }, (_, i) => ({ title: `${id}-${i}` })) as never,
+    total,
+  };
+}
+
+function feed(at: string, state: DiscoverFeed["state"], ids: string[]): DiscoverFeed {
+  return { shelves: ids.map((id) => shelf(id, 3)), state, computed_at: at };
+}
+
+describe("applyFeedRead", () => {
+  it("shows the first shelves a live read brings", () => {
+    const preparing = applyFeedRead(EMPTY_SHOWN_FEED, feed("t0", "preparing", []), "load");
+    const shown = applyFeedRead(preparing, feed("t1", "ready", ["a"]), "live");
+    expect(shown.feed.shelves.map((s) => s.id)).toEqual(["a"]);
+    expect(shown.newerReady).toBe(false);
+  });
+
+  it("keeps the shelves on screen when newer ones arrive unasked", () => {
+    const shown = applyFeedRead(EMPTY_SHOWN_FEED, feed("t1", "refreshing", ["a"]), "load");
+    const still = applyFeedRead(shown, feed("t1", "refreshing", ["a"]), "live");
+    expect(still.feed.state).toBe("refreshing");
+    expect(still.newerReady).toBe(false);
+    const done = applyFeedRead(still, feed("t2", "ready", ["b"]), "live");
+    expect(done.feed.shelves.map((s) => s.id)).toEqual(["a"]);
+    expect(done.feed.state).toBe("ready");
+    expect(done.newerReady).toBe(true);
+  });
+
+  it("lets the ranking Refresh started replace the shelves until it lands", () => {
+    const shown = applyFeedRead(EMPTY_SHOWN_FEED, feed("t1", "ready", ["a"]), "load");
+    const pressed = applyFeedRead(shown, feed("t1", "refreshing", ["a"]), "refresh");
+    expect(pressed.awaitingRefresh).toBe(true);
+    const landed = applyFeedRead(pressed, feed("t2", "ready", ["b"]), "live");
+    expect(landed.feed.shelves.map((s) => s.id)).toEqual(["b"]);
+    expect(landed.awaitingRefresh).toBe(false);
+    const later = applyFeedRead(landed, feed("t3", "ready", ["c"]), "live");
+    expect(later.feed.shelves.map((s) => s.id)).toEqual(["b"]);
+    expect(later.newerReady).toBe(true);
+    expect(applyFeedRead(later, feed("t3", "ready", ["c"]), "refresh").newerReady).toBe(false);
+  });
+
+  it("notes a newer ranking even when it holds no shelves", () => {
+    const shown = applyFeedRead(EMPTY_SHOWN_FEED, feed("t1", "ready", ["a"]), "load");
+    const empty = applyFeedRead(shown, feed("t2", "ready", []), "live");
+    expect(empty.feed.shelves.map((s) => s.id)).toEqual(["a"]);
+    expect(empty.newerReady).toBe(true);
+  });
+
+  it("drops the shelves when the daemon withholds the feed", () => {
+    const shown = applyFeedRead(EMPTY_SHOWN_FEED, feed("t1", "ready", ["a"]), "load");
+    const withheld = applyFeedRead(shown, { shelves: [], state: "preparing" }, "live");
+    expect(withheld.feed.shelves).toEqual([]);
+    expect(withheld.feed.state).toBe("preparing");
+  });
+
+  it("lets a poll that wins the race over Refresh replace the shelves", () => {
+    // Refresh takes ticket 2; a poll started after it (ticket 3) answers
+    // first, so Refresh's own answer is dropped as older.
+    const intent = new FeedReadIntent();
+    const shown = applyFeedRead(EMPTY_SHOWN_FEED, feed("t1", "refreshing", ["a"]), "load");
+    intent.ask("refresh", 2);
+    const polled = applyFeedRead(
+      shown,
+      feed("t1", "refreshing", ["a"]),
+      intent.accepted(3, "live"),
+    );
+    expect(polled.awaitingRefresh).toBe(true);
+    const landed = applyFeedRead(polled, feed("t2", "ready", ["b"]), intent.accepted(4, "live"));
+    expect(landed.feed.shelves.map((s) => s.id)).toEqual(["b"]);
+    expect(landed.awaitingRefresh).toBe(false);
+  });
+
+  it("keeps the intent for its own read and drops it when that read fails", () => {
+    const intent = new FeedReadIntent();
+    intent.ask("refresh", 5);
+    expect(intent.accepted(4, "live")).toBe("live");
+    intent.failed(5);
+    expect(intent.accepted(6, "live")).toBe("live");
+  });
+
+  it("lets a live read that wins carry the viewer's Refresh", () => {
+    expect(readWithIntent("live", "refresh")).toBe("refresh");
+    expect(readWithIntent("load", "refresh")).toBe("load");
+  });
+});
+
+describe("See all", () => {
+  it("round-trips the shelf through the URL and keeps other parameters", () => {
+    const search = searchWithSeeAll("?q=dune", "author:ada");
+    expect(seeAllShelfFromSearch(search)).toBe("author:ada");
+    expect(searchWithSeeAll(search, null)).toBe("?q=dune");
+    expect(searchWithSeeAll("?shelf=x", null)).toBe("");
+    expect(seeAllShelfFromSearch("?shelf=")).toBeNull();
+  });
+
+  it("links a row to See all only when its shelf holds more", () => {
+    expect(shelfHasMore(shelf("a", 20, 140))).toBe(true);
+    expect(shelfHasMore(shelf("a", 12, 12))).toBe(false);
+    expect(shelfHasMore(shelf("a", 12))).toBe(false);
+  });
+
+  it("drops titles an earlier page already showed", () => {
+    const key = (n: { id: string }) => n.id;
+    const next = appendShelfPage([{ id: "a" }, { id: "b" }], [{ id: "b" }, { id: "c" }], key);
+    expect(next.map(key)).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("orderRowKeepingFirstScreen", () => {
+  it("never moves a title across the first screen", () => {
+    const items = ["a1", "a2", "a3", "a4", "a5", "a6", "b7", "b8"];
+    const bFirst = (xs: string[]) => [...xs].sort((x, y) => (x < y ? 1 : -1));
+    const shown = orderRowKeepingFirstScreen(items, bFirst);
+    expect(shown.slice(0, 6).sort()).toEqual(items.slice(0, 6));
+    expect(shown.slice(6)).toEqual(["b8", "b7"]);
+  });
+});

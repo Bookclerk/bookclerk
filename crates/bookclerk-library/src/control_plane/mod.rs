@@ -346,10 +346,11 @@ pub use remote_results::{
     MAX_SCAN_RESULT_ROWS,
 };
 pub use remote_work::{
-    claim_remote_job, finish_remote_job, job_secret_refs, live_remote_job, release_remote_job,
-    remote_job_fence, remote_lease_owner, renew_remote_job, write_back_job_secret, JobSecret,
-    JobSecretRef, RemoteClaimSettings, RemoteFinish, RemoteJobClaim, RemoteOutcome, RemoteRenew,
-    WriteBack, MAX_WRITE_BACK_BYTES, REMOTE_LEASE_OWNER_PREFIX, SECRETS_UNAVAILABLE,
+    claim_remote_job, finish_remote_job, handed_secret_refs, job_secret_refs, live_remote_job,
+    release_remote_job, remote_job_fence, remote_lease_owner, renew_remote_job,
+    write_back_job_secret, JobSecret, JobSecretRef, RemoteClaimSettings, RemoteFinish,
+    RemoteJobClaim, RemoteOutcome, RemoteRenew, WriteBack, MAX_WRITE_BACK_BYTES,
+    REMOTE_LEASE_OWNER_PREFIX, SECRETS_UNAVAILABLE,
 };
 pub use requirements_sweep::{
     sweep_job_requirements, RequirementsSweepReport, REQUIREMENTS_GRACE, REQUIREMENTS_SWEEP_LEASE,

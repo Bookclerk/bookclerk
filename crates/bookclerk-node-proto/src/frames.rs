@@ -998,7 +998,19 @@ pub struct WorkJob {
     /// pass. At most [`MAX_SCAN_TOKENS`] entries. Absent means none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scan_tokens: Vec<ScanToken>,
+    /// Store accounts among the handed credentials whose sign-in a branch
+    /// other than this host keeps for the owner's library: the host's guest
+    /// is told not to refresh them (`refreshKeptElsewhere`), and a guest
+    /// that refuses an expired one fails the job with
+    /// [`REFRESH_KEPT_ELSEWHERE`] so the owner asks that branch to refresh
+    /// it. Absent means none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refresh_kept_elsewhere: Vec<String>,
 }
+
+/// [`Body::Fail`] error kind of a handed job whose guest refused an expired
+/// sign-in it was told not to refresh ([`WorkJob::refresh_kept_elsewhere`]).
+pub const REFRESH_KEPT_ELSEWHERE: &str = "refresh_kept_elsewhere";
 
 /// The sync token an owner holds for one account a host scan covers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1850,6 +1862,7 @@ mod tests {
                             account_id: "a".into(),
                             sync_token: "t".into(),
                         }],
+                        refresh_kept_elsewhere: vec!["a".into()],
                     },
                     fence: 2,
                     lease_secs: 60,
