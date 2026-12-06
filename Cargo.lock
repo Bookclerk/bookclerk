@@ -1907,6 +1907,7 @@ dependencies = [
  "bookclerk-db-testkit",
  "bookclerk-integrations",
  "bookclerk-model-pack",
+ "bookclerk-plugin-abi",
  "bookclerk-plugin-catalog",
  "bookclerk-plugin-host",
  "bookclerk-plugin-manifest",

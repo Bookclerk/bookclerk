@@ -128,7 +128,8 @@ CUSTOM_HARNESS_TESTS: tuple[tuple[str, str], ...] = (("bookclerk-plugin-catalog"
 # check (three OSes) and must not run again here. `cold_start` only
 # measures (its one test is ignored); listing it keeps it compiling.
 # `workerd_isolate_egress` spawns a jailed isolate through the same helpers,
-# and `workerd_email_notifier` the email notifier's committed bundle.
+# `workerd_email_notifier` the email notifier's committed bundle, and
+# `workerd_notifier_routes` the webhook notifier and a stalling fixture.
 E2E_STAGED_TARGETS = (
     "--lib",
     "--test",
@@ -141,6 +142,8 @@ E2E_STAGED_TARGETS = (
     "workerd_isolate_egress",
     "--test",
     "workerd_email_notifier",
+    "--test",
+    "workerd_notifier_routes",
 )
 NATIVE_GATEWAY_TESTS = (
     "native_gateway",

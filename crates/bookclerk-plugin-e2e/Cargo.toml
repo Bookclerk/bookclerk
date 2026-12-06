@@ -29,6 +29,8 @@ bookclerk-plugin-catalog = { workspace = true, features = ["test-support"] }
 # The tiny model the staged `embedder` guest runs in its jail
 # (`tests/support/tiny_model.rs` of the plugin, included by path).
 bookclerk-model-pack.workspace = true
+# Notifier tests check answers the way the daemon does.
+bookclerk-plugin-abi.workspace = true
 bookclerk-plugin-host.workspace = true
 bookclerk-sandbox.workspace = true
 bookclerk-sentencepiece.workspace = true
