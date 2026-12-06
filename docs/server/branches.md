@@ -476,9 +476,9 @@ Without `--url`, `join` reads a branch invite from stdin or a prompt. It
 never takes an invite on the command line, so the invite stays out of
 shell history and process listings.
 
-A running daemon picks up a link joined on the command line within 5
+A running daemon picks up a link joined on the command line within 30
 seconds. From then on the daemon connects to the library, heartbeats every
-15 s, and reconnects with backoff (1 s up to 60 s) whenever the connection
+30 s, and reconnects with backoff (1 s up to 60 s) whenever the connection
 drops, resuming any job it still holds.
 
 ## Shared branches

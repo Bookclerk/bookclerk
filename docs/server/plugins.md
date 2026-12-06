@@ -425,7 +425,7 @@ bookclerk plugins deploy example --manual         # back to deploy/undeploy by h
 
 ### Heartbeats and budgets
 
-Every daemon writes a heartbeat row to `node_status` every 15 seconds. It
+Every daemon writes a heartbeat row to `node_status` every 30 seconds. It
 reports:
 
 - **Capacity** the node detects: logical CPUs and memory, each capped by
@@ -467,7 +467,7 @@ Every desktop platform reports memory, measured use and free disk:
 > whole machine.
 
 A node is **live** while its last heartbeat is younger than three
-intervals (45 s). A node where only the CLI ran has no heartbeat and is
+intervals (90 s). A node where only the CLI ran has no heartbeat and is
 never live.
 
 **Draining** a node (`nodes set --drain`, or the Drain button) stops the
@@ -566,7 +566,9 @@ over, a paused scheduler cannot replay its old plan.
 - The holder renews the lease (60 s) on every pass. When it stops, the
   next daemon to try takes over, with a larger fencing token.
 - A pass runs on a `placement.changed` or `install.changed` node-queue
-  wakeup, and at least every 20 seconds.
+  wakeup, and at least every 20 seconds. While the library has no
+  placements and nothing in the control plane changed, the timer skips
+  the pass, and a full pass still runs every 5 minutes.
 - A deployment revision conflict is retried after the next pass has read
   the current intent and node heartbeats.
 

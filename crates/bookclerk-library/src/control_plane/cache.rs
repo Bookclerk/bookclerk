@@ -200,6 +200,23 @@ pub async fn load_cache_settings(
         .transpose()
 }
 
+/// [`load_cache_settings`] answered from memory while no control-plane
+/// write committed here and the read is fresh
+/// ([`super::documents::load_document_cached`]): for the heartbeat, which
+/// reads it on every beat.
+///
+/// # Errors
+///
+/// As [`load_cache_settings`].
+pub async fn load_cache_settings_cached(
+    store: &LibraryStore,
+) -> Result<Option<ConfigurationDocument<CacheSettingsV1>>> {
+    super::documents::load_document_cached(store, &DocumentKey::library(CACHE_NAMESPACE))
+        .await?
+        .map(parse_cache)
+        .transpose()
+}
+
 /// Applies `edit` to the library cache document under compare-and-swap,
 /// creating it with the defaults when absent and retrying a few times on a
 /// concurrent edit. Nodes pick the change up at their next heartbeat.

@@ -642,8 +642,8 @@ bookclerk config set cache.unviewed_days 30
 - **Over HTTP.** `PATCH /api/settings` accepts `cache.*` keys, and
   `GET /api/settings` lists their values. A request mixing them with
   other authorities' keys is rejected before anything is written.
-- **Applying.** Each node reads both documents at its next heartbeat,
-  within 15 seconds, and sweeps its cache at once when a limit changed.
+- **Applying.** Each node reads both documents on every other heartbeat,
+  within a minute, and sweeps its cache at once when a limit changed.
 
 ## Next steps
 

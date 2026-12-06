@@ -21,6 +21,39 @@ use crate::models::{
 };
 
 impl LibraryStore {
+    /// When the next waiting job of `resource_class` comes due: the
+    /// earliest `run_after` of a pending job that is not due yet.
+    ///
+    /// A job worker that found nothing to claim sleeps until then (or a
+    /// commit signal, or its backstop) instead of polling. One index seek
+    /// on `idx_jobs_claim`.
+    ///
+    /// # Returns
+    ///
+    /// `None` when no pending job of the class waits for a later time.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    pub async fn next_job_due(
+        &self,
+        resource_class: JobResourceClass,
+    ) -> Result<Option<chrono::DateTime<Utc>>> {
+        use crate::column_read::SelectColumnExt as _;
+        let now_s = Utc::now().to_rfc3339();
+        let next: Option<String> = jobs::Entity::find()
+            .filter(jobs::Column::ResourceClass.eq(resource_class.as_str()))
+            .filter(jobs::Column::State.eq(JobState::Pending.as_str()))
+            .filter(jobs::Column::RunAfter.gt(now_s))
+            .order_by_asc(jobs::Column::RunAfter)
+            .limit(1)
+            .into_column::<String, _>(jobs::Column::RunAfter)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(next.as_deref().map(parse_dt))
+    }
+
     /// Admit a job in one transaction, coalescing onto an active dedup key.
     ///
     /// # Arguments

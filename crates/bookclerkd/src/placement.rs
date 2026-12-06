@@ -8,11 +8,19 @@
 //! a `placement.changed` or `install.changed` wakeup and at least every
 //! [`PLACEMENT_INTERVAL`], which also notices nodes whose daemons stopped
 //! heartbeating.
+//!
+//! A library with no placements has nothing to schedule, so while the last
+//! pass found none and no control-plane commit has been signalled since
+//! (see [`bookclerk_library::commit_signal`]), the timer skips the pass and
+//! its database reads; a full pass still runs at least every
+//! [`IDLE_PASS_BACKSTOP`], for a placement written on another node whose
+//! notice was lost.
 
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::Instrument as _;
 
+use bookclerk_library::commit_signal::{self, CommitTopic};
 use bookclerk_library::control_plane::{
     acquire_lease, load_or_create_node_identity, schedule_placements, ScheduleReport,
     SCHEDULER_LEASE, SCHEDULER_LEASE_TTL,
@@ -25,13 +33,43 @@ use crate::api::AppState;
 /// [`SCHEDULER_LEASE_TTL`] so the holder keeps its lease.
 pub const PLACEMENT_INTERVAL: Duration = Duration::from_secs(20);
 
+/// Longest gap between full passes while the library has no placements.
+pub const IDLE_PASS_BACKSTOP: Duration = Duration::from_secs(300);
+
+/// A pass that held the lease and found no placements.
+#[derive(Debug, Clone, Copy)]
+struct IdlePass {
+    /// The control-plane commit generation read before the pass.
+    generation: u64,
+    /// When the pass started.
+    at: tokio::time::Instant,
+}
+
+impl IdlePass {
+    /// Whether this pass still answers for a pass due now: no control-plane
+    /// commit since, and younger than [`IDLE_PASS_BACKSTOP`].
+    fn covers(self, generation: u64) -> bool {
+        self.generation == generation && self.at.elapsed() < IDLE_PASS_BACKSTOP
+    }
+}
+
 /// Starts the scheduler loop.
 pub fn spawn_placement_scheduler(state: Arc<AppState>) {
     bookclerk_config::task::spawn_service("placement", async move {
+        let mut last: Option<IdlePass> = None;
         loop {
-            run_placement_pass(&state)
-                .instrument(bookclerk_config::task::pass_span("placement"))
-                .await;
+            let generation = commit_signal::generation(CommitTopic::Control);
+            if !last.is_some_and(|pass| pass.covers(generation)) {
+                let report = run_placement_pass(&state)
+                    .instrument(bookclerk_config::task::pass_span("placement"))
+                    .await;
+                last = report
+                    .filter(|report| report.placements == 0)
+                    .map(|_| IdlePass {
+                        generation,
+                        at: tokio::time::Instant::now(),
+                    });
+            }
             tokio::select! {
                 () = crate::node_queue::placement_wakeup() => {}
                 () = tokio::time::sleep(PLACEMENT_INTERVAL) => {}
@@ -91,6 +129,18 @@ pub async fn run_placement_pass(state: &AppState) -> Option<ScheduleReport> {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_pass_covers_until_a_commit_or_the_backstop() {
+        let pass = super::IdlePass {
+            generation: 7,
+            at: tokio::time::Instant::now(),
+        };
+        assert!(pass.covers(7));
+        assert!(!pass.covers(8), "a control-plane commit needs a pass");
+        tokio::time::advance(super::IDLE_PASS_BACKSTOP).await;
+        assert!(!pass.covers(7), "the backstop needs a pass");
+    }
 
     use axum::body::Body;
     use axum::http::{Request, StatusCode};

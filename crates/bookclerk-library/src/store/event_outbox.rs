@@ -784,6 +784,35 @@ impl LibraryStore {
         .await
     }
 
+    /// When the next waiting delivery comes due: the earliest `run_after`
+    /// of a pending delivery that is not due yet (a retry's backoff, a
+    /// suspended delivery's resume time).
+    ///
+    /// A delivery worker that found nothing to claim sleeps until then (or
+    /// a commit signal, or its backstop) instead of polling. One index
+    /// seek on `idx_event_deliveries_claim`.
+    ///
+    /// # Returns
+    ///
+    /// `None` when no pending delivery waits for a later time.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    pub async fn next_event_delivery_due(&self) -> Result<Option<chrono::DateTime<Utc>>> {
+        let now_s = Utc::now().to_rfc3339();
+        let next: Option<String> = event_deliveries::Entity::find()
+            .filter(event_deliveries::Column::State.eq(STATE_PENDING))
+            .filter(event_deliveries::Column::RunAfter.gt(now_s))
+            .order_by_asc(event_deliveries::Column::RunAfter)
+            .limit(1)
+            .into_column::<String, _>(event_deliveries::Column::RunAfter)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(next.as_deref().map(parse_dt))
+    }
+
     /// [`Self::lease_next_event_delivery`] restricted to deliveries due at
     /// or before `due_by` (`run_after <= due_by`).
     ///

@@ -65,6 +65,19 @@ pub fn wake_requirements_sweep() {
 /// Wakes the reconcilers a message concerns. `notify_one` stores a permit,
 /// so a wakeup that lands mid-pass runs one more pass afterwards.
 pub fn wake_for(message: &NodeMessage) {
+    if matches!(
+        message,
+        NodeMessage::DeploymentChanged { .. }
+            | NodeMessage::InstallChanged { .. }
+            | NodeMessage::PlacementChanged { .. }
+            | NodeMessage::ConfigurationChanged { .. }
+    ) {
+        // Another node changed the control plane: cached control-plane
+        // reads here are stale ([`bookclerk_library::commit_signal`]).
+        bookclerk_library::commit_signal::signal_topic(
+            bookclerk_library::commit_signal::CommitTopic::Control,
+        );
+    }
     match message {
         NodeMessage::DeploymentChanged { .. } => {
             crate::event_worker::membership_changed();

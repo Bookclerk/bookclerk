@@ -804,7 +804,7 @@ running a plugin. Nodes still only share the database.
 - **A periodic node heartbeat.** There was no heartbeat to remove: node
   capacity was sampled at bootstrap and reload only (into `nodes`), and
   liveness came from the event-catalog row. Every daemon now writes
-  `node_status` every 15 s: detected capacity (CPUs and memory, capped by
+  `node_status` every 30 s: detected capacity (CPUs and memory, capped by
   its cgroup), its budget, the reservations of the guests it runs, measured
   CPU and available memory, free disk, and availability. Live means a
   heartbeat within three intervals. Only the daemon writes it; the CLI
@@ -1314,7 +1314,7 @@ join`) and `bookclerkd/src/library_link.rs`.
   welcome naming its own node and library with a valid owner box key; the
   `resumed` answer cancels work under lost fences.
 - **Session.** One writer task behind a 64-frame queue; requests matched
-  to answers by frame id; heartbeats every 15 s from the Host's own
+  to answers by frame id; heartbeats every 30 s from the Host's own
   `NodeSampler`; pings every 20 s; idle close after 60 s; each `wake`
   handed to local subscribers, then acked. A wake no subscriber receives
   is not acked, so the owner keeps the delivery and sends it again after

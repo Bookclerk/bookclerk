@@ -597,6 +597,45 @@ settings of the node that claims it.
 A branch node's operator asks its library for a scan with `bookclerk
 libraries scan` ([Libraries and branch nodes](../server/branches.md)).
 
+## Idle waits and commit signals
+
+A worker that finds nothing to do does not poll the database on a short
+timer. It sleeps until the first of:
+
+1. **A commit signal for its tables.** Every write the host commits to the
+   library database through the database plugin (`bookclerk-library`'s
+   `commit_signal` module) signals the topics of the tables it changed:
+   `jobs`, `domain_events`, `event_deliveries`, the control-plane tables
+   (instances, deployments, placements, installs, versions, schemas,
+   nodes and configuration documents) or the library-link tables. A
+   statement that changed no rows, and a row-lock update such as
+   `UPDATE nodes SET heartbeat_at = heartbeat_at`, signal nothing; a
+   write whose table cannot be read off the statement signals every topic.
+   Writes inside a transaction signal only once it commits.
+2. **The next waiting row coming due.** The job and delivery workers read
+   the earliest future `run_after` of their queue (one indexed row) and
+   wake then, no sooner than 250 ms from now.
+3. **The backstop**, 60 seconds.
+
+The first signal after a quiet spell starts a pass at once. While work
+runs, its own lease renewals and progress writes signal its topic too, so a
+signalled pass waits until 5 seconds after the previous pass started: an
+idle worker makes at most one pass per 5 seconds while work runs, and none
+while nothing does.
+
+The backstop covers what no signal on this node reaches: writes by another
+node or by the CLI (a separate process), leases that expire with time, and
+a signal lost to a failed request. A Postgres change feed (`LISTEN`/`NOTIFY`)
+can later turn other nodes' commits into the same signals through
+`commit_signal::signal_tables`, and the backstop then only covers leases and
+lost notices.
+
+Control-plane documents read on a timer (the heartbeat's `node.runtime`
+and cache settings, a drop folder's `core.intake` settings) come from a
+cache that a control-plane commit on this node, or a node-queue notice of
+one on another node, invalidates, and that re-reads at least every
+minute. Writes that compare and swap still read the stored row.
+
 ## Leases and crash recovery
 
 - Default lease is 60s (`jobs.lease_seconds`); the worker heartbeats at
@@ -612,7 +651,7 @@ libraries scan` ([Libraries and branch nodes](../server/branches.md)).
   releasing an unexecuted lease does not consume `attempt_count`.
   Expired-lease reclaim restores `resume_pending` when a checkpoint exists
   so a crash during resume does not burn an attempt.
-- Startup and each worker tick call `reclaim_expired_leases`.
+- Startup and each worker pass call `reclaim_expired_leases`.
 - Books left `queued` / `downloading` with **no** running acquire job are set
   to `error` (`orphaned_after_restart`). The next acquire job retries them.
 - Scratch dirs under `{cache}/acquire` and `{cache}/acquire-pdf` are reserved

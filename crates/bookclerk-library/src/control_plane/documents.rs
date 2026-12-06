@@ -227,7 +227,7 @@ impl VerifiedNodeOwner {
 }
 
 /// Address of one configuration document.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DocumentKey {
     /// `library`, `node`, or `plugin_instance`.
     pub scope_type: String,
@@ -324,6 +324,85 @@ pub async fn load_document(
     key: &DocumentKey,
 ) -> Result<Option<StoredDocument>> {
     Ok(load_row(store, key).await?.map(|(_, document)| document))
+}
+
+/// How long [`load_document_cached`] trusts a read with no local signal:
+/// it bounds how late a change made on another node is seen by a cached
+/// reader when no node message announced it.
+pub const DOCUMENT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// One cached read of [`load_document_cached`].
+#[derive(Debug, Clone)]
+struct CachedDocument {
+    /// The [`CommitTopic::Control`](crate::commit_signal::CommitTopic::Control)
+    /// generation when the read started.
+    generation: u64,
+    /// When the read finished.
+    read_at: std::time::Instant,
+    /// What it read.
+    document: Option<StoredDocument>,
+}
+
+/// Cached document reads, by store opening and document key.
+static DOCUMENT_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(uuid::Uuid, DocumentKey), CachedDocument>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Most documents [`DOCUMENT_CACHE`] holds; past it the cache starts over,
+/// which costs only fresh reads.
+const DOCUMENT_CACHE_ENTRIES: usize = 256;
+
+/// Reads one document like [`load_document`], answering from memory while
+/// nothing could have changed it.
+///
+/// A cached read is used while no control-plane write committed on this
+/// node since it was taken (the [`crate::commit_signal`] `Control`
+/// generation is unchanged) and it is younger than [`DOCUMENT_CACHE_TTL`].
+/// A change on another node is seen once its node message is handled here
+/// (the handler signals `Control`) or the read ages out.
+///
+/// For hot, read-only paths (heartbeats, worker passes). A read that feeds
+/// a compare-and-swap write uses [`load_document`], so a conflict always
+/// re-reads the stored revision.
+///
+/// # Errors
+///
+/// As [`load_document`].
+pub async fn load_document_cached(
+    store: &LibraryStore,
+    key: &DocumentKey,
+) -> Result<Option<StoredDocument>> {
+    use crate::commit_signal::{generation, CommitTopic};
+    let cache_key = (store.browse_epoch(), key.clone());
+    let generation_now = generation(CommitTopic::Control);
+    {
+        let cache = DOCUMENT_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(hit) = cache.get(&cache_key) {
+            if hit.generation == generation_now && hit.read_at.elapsed() < DOCUMENT_CACHE_TTL {
+                return Ok(hit.document.clone());
+            }
+        }
+    }
+    let document = load_document(store, key).await?;
+    let mut cache = DOCUMENT_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.len() >= DOCUMENT_CACHE_ENTRIES {
+        cache.clear();
+    }
+    // Keyed by the generation seen before the read: a write that committed
+    // during the read moved it, so the entry is already stale.
+    cache.insert(
+        cache_key,
+        CachedDocument {
+            generation: generation_now,
+            read_at: std::time::Instant::now(),
+            document: document.clone(),
+        },
+    );
+    Ok(document)
 }
 
 /// Reads one document like [`load_document`], with the set of pieces its row
