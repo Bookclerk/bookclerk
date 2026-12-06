@@ -40,8 +40,10 @@ primary database. D1 set most of its shape:
   for D1.
 
 Measurements on Dec 3 showed an idle daemon sends about 366 database
-requests a minute. D1's REST quota is 240 a minute per token, so an idle
-library already exceeds it. A Worker gateway would remove that transport
+requests a minute. The D1 adapter goes through Cloudflare's REST API,
+whose general limit is 1,200 requests per five minutes for a user's
+tokens (240 a minute on average), so an idle library already exceeds
+it. A Worker gateway would remove that transport
 limit but not D1's transaction model or its serialized execution. The
 owner decided on Dec 6 that D1 is not worth supporting as the library
 database, so host SQL is no longer restrained by it.
@@ -166,8 +168,10 @@ request, with its overhead.
 | `maxPatternBytes` | 8 | 4,096 | 50,000 / 50,000 |
 | `maxStreamedResultBytes` / `Rows` | not required | 16 MiB / 100,000 | 64 MiB / 250,000 |
 
-The first-party adapters' own advertisements are re-derived in the
-contract pull request so that a maximum-size cell really fits in a
+`v2.md` states the minimum stream frame budget, derived from the scalar
+and envelope overhead, so a largest-allowed cell can be carried in a
+frame. The first-party adapters' own advertisements are re-derived in
+the contract pull request so that a maximum-size cell really fits in a
 maximum-size request; today both are set to the scalar ceiling. The
 contract tests cover boundary sizes: binary cells and multibyte UTF-8
 cells at the cap, proof metadata, and request and reply envelopes with
@@ -200,12 +204,25 @@ disallowed, and no transaction is held across work outside the database.
   PostgreSQL still runs independent transactions at the same time.
 - A transaction's isolation protects only against transactions at the
   same level. Every write that takes part in an invariant, atomic batches
-  included, must use one compatible protocol: a constraint, the same
-  isolation level, or the same lock. The contract pull request lists each
-  invariant the host keeps, such as at least one Owner, with its
-  protocol.
-- Tests cover mixed batch and transaction writers, and two simultaneous
-  last-Owner demotions, on **PostgreSQL**. SQLite's single writer can hide
+  included, must use one compatible protocol, and the protocol must cover
+  **what each participant sees after it gets in**, not only mutual
+  exclusion. On PostgreSQL a `REPEATABLE READ` or `SERIALIZABLE`
+  snapshot is taken at the transaction's first statement and is not
+  refreshed by a lock acquired later, so a transaction that waits on a
+  lock can still decide from data older than the commit it waited for.
+  Acceptable protocols:
+  - every participant runs serializable;
+  - a constraint the engine checks at commit;
+  - a shared guard-row mutation (the `bookclerk_slots` `UPDATE` pattern),
+    which forces a conflict and a retry on a stale snapshot; or
+  - a lock taken before the invariant's reads by participants whose
+    statements each take a fresh snapshot (`READ COMMITTED`).
+  The contract pull request lists each invariant the host keeps, such as
+  at least one Owner, with its protocol.
+- Tests cover mixed batch and transaction writers, two simultaneous
+  last-Owner demotions, and a deterministic mixed-isolation case where
+  the waiting transaction's snapshot predates the competing commit, on
+  **PostgreSQL**. SQLite's single writer can hide
   write skew, so it is not enough on its own.
 
 ### Locks and claims
@@ -218,6 +235,9 @@ The v1 rule of slot rows as the only exclusion primitive is revisited.
   lock. The contract specifies lock scope, a fixed acquisition order,
   deadlock outcomes (a confirmed abort the wrapper may retry) and bounded
   waits.
+- A pure advisory lock gives exclusion only, not a fresh view (see
+  [Isolation and invariants](#isolation-and-invariants)), so it never
+  replaces a slot `UPDATE` mechanically.
 - Constraints and guarded updates stay the first choice where they are
   enough. `bookclerk_slots` locks are measured, and stay until a
   replacement is shown to keep the same guarantee under the mixed-writer
@@ -237,8 +257,12 @@ read-only batches on it (inline or streamed), and closes it.
 - **One point in time, fixed at open.** The adapter establishes the
   snapshot before `openSnapshot` returns (on PostgreSQL by running a
   statement inside the `REPEATABLE READ READ ONLY` transaction straight
-  away, rather than at the first host statement; on SQLite by opening the
-  WAL read transaction).
+  away, rather than at the first host statement; on SQLite by a real read
+  of the target database inside the transaction, since a deferred
+  `BEGIN` takes no snapshot until it reads a table and a constant-only
+  `SELECT` does not count). Conformance opens a snapshot, commits a change
+  on another connection, and checks that the handle's first read still
+  sees the old version.
 - It generalizes the backup read view: the same handle mechanics and
   `executeOnHandle` / `closeHandle`. A snapshot never writes; the adapter
   refuses anything that is not a `SELECT`.
@@ -339,11 +363,22 @@ The rules:
   a fingerprint of its inputs and its committed result. Every attempt
   reuses the id; reusing it with a different fingerprint is refused.
 - The receipt row is **claimed as the first write** of each attempt and
-  written with the result in the same transaction. A concurrent retry's
-  claim then waits on, or conflicts with, the attempt still in flight,
-  so an absent receipt is never taken as proof of abort while the
-  original attempt might still commit. Tests cover delayed commit, lost
-  reply, competing retries, receipt expiry, and crash and restart.
+  written with the result in the same transaction. The operation body
+  runs only when that claim succeeds. A concurrent retry's claim then
+  waits on, or conflicts with, the attempt still in flight.
+- A collision on the receipt identity, or a serialization failure while
+  claiming it, is a **replay outcome**, not a domain error: the attempt
+  aborts, the receipt is read in a fresh transaction, its scope and
+  fingerprint are checked, and the original committed result is
+  returned. A receipt that is absent from one read is never permission to
+  replay.
+- An unknown outcome is resolved durably, even when the caller has timed
+  out or the host restarts: the caller sees an "outcome unknown" answer
+  carrying the operation id, and the same id can be resumed later. An
+  unresolved operation's receipt protection does not expire, and its id
+  is not reused, within the supported replay horizon, which `v2.md`
+  defines. Tests cover delayed commit, lost reply, competing retries,
+  receipt expiry, and crash and restart.
 
 ### Handle security
 
