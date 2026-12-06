@@ -13,6 +13,7 @@ anyhow.workspace = true
 async-trait.workspace = true
 bookclerk-config.workspace = true
 bookclerk-enrich.workspace = true
+bookclerk-genres.workspace = true
 bookclerk-library.workspace = true
 bookclerk-plugin-abi.workspace = true
 bookclerk-plugin-sdk.workspace = true

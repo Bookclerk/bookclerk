@@ -136,6 +136,7 @@ boundary extends it.
 | `pace_request` | A person's pace for one of their store accounts, the body of `POST /api/portal/sources/{source}/connections/{account_id}/pace` | `bookclerk-library::pacing::parse_pace_request` |
 | `shelf_request` | What a patron sends a Discover shelf's See all route: the shelf id path part and the `offset`, `limit` and `sort` query parameters of `GET /api/discover/shelves/{shelf_id}` | `bookclerk-discover::parse_shelf_page_request` |
 | `title_meta_fill` | A signed-in user's title-meta query (the body of `POST /api/discover/title-meta`, each entry of its batch route, and the body of `POST /api/discover/title-sample`) and the storefront catalog-detail lookups its store editions and ISBN plan | `bookclerk-discover::check_title_meta_query`, `plan_title_meta_fill` |
+| `title_meta_cover` | Where a title-meta answer's cover is kept: the store products a signed-in user's query names (the body of `POST /api/discover/title-meta` and each entry of its batch route) and the cover URL, ASIN and ISBN that metadata providers return | `bookclerk-discover::title_meta_products`, `plan_found_cover` |
 | `window_policy` | Requests a page sends on the desktop window's custom scheme, which reach the router with the window's own credential (the operator token or its patron's session cookies) unless refused, the URLs the window is asked to open, and which pages may start the window's live updates | `bookclerk-window-policy` |
 
 Some boundaries need more than a cell:
@@ -1160,6 +1161,16 @@ only that. The others check:
   same store and id twice. Positional (array) forms are left to the typed
   parser, and their plan is still checked. The shared oracle is
   `fuzz/oracles/title_meta_fill.rs`, replayed from `bookclerk-discover`.
+- **`title_meta_cover`**: reads lines: the found cover URL, the ASIN and
+  ISBN of the record it came from (an empty line is none), then one `source<TAB>product`
+  line per store edition; the fake store `audible` is installed from a
+  path, so its plugin key differs from its id. The products are the
+  editions in order, trimmed, with an edition missing either part skipped
+  and `audible` mapped to its key. A cover is kept only when its trimmed
+  URL starts with `https://`, and then exactly on the products whose
+  trimmed id equals the trimmed ASIN or ISBN, ignoring ASCII case; with
+  none it is kept nowhere. The shared oracle is
+  `fuzz/oracles/title_meta_cover.rs`, replayed from `bookclerk-discover`.
 - **`members_books_request`**: reads the body as an untyped JSON value.
   It is accepted exactly when it is one object with no repeated keys and
   exactly the keys `node_id` (a string) and `acquire` (a boolean), where

@@ -169,6 +169,8 @@ export interface WorkGenre {
 export interface StoreGenres {
   /** The storefront plugin of the listing; absent for the work's own metadata. */
   plugin_key?: string | null;
+  /** The id of the deployed storefront whose plugin this is, when one is deployed here. */
+  store?: string | null;
   /** Each label path, its pieces joined with " > ". */
   labels: string[];
 }
@@ -276,6 +278,12 @@ export interface Listing {
   id: string;
   /** Storefront plugin (`audible`, `libro`, …). */
   plugin_key: string;
+  /**
+   * The id of the deployed storefront whose plugin this is, which store
+   * names and icons are looked up by (a plugin installed from a path has a
+   * key that is not its id); absent when none is deployed here.
+   */
+  store?: string | null;
   /** Marketplace code (`us`, `uk`, …). */
   marketplace: string;
   /** The store's product id (ASIN, ISBN, …). */
@@ -4671,6 +4679,23 @@ export function acquirableEditions(work: WorkDetail): string[] {
 }
 
 /**
+ * The acquire state a work shows, from its held editions: acquired when one
+ * is, else the furthest state one of them is in (downloading, queued, an
+ * error), else not acquired.
+ *
+ * @param work - The work from `/api/library/works/{id}`.
+ * @returns The work's acquire state.
+ */
+export function workAcquireStatus(work: WorkDetail): AcquireStatus {
+  const held = work.editions.filter((e) => e.listings.some((l) => l.holdings.length > 0));
+  const order: AcquireStatus[] = ["acquired", "downloading", "queued", "error"];
+  for (const status of order) {
+    if (held.some((e) => e.acquire_status === status)) return status;
+  }
+  return "not_acquired";
+}
+
+/**
  * Queues a full-library scan job for accounts with scan enabled.
  *
  * Prefer CLI one-shot scans with an explicit `--account` in cloud testing; this
@@ -5349,6 +5374,8 @@ export interface CatalogSearchHit {
   available_through?: BranchAvailability[];
   /** Whether the library already holds this edition or another edition of the book. */
   in_library?: LibraryCopy | null;
+  /** The library work this hit is a copy of, when the library holds that work. */
+  library_work_id?: string | null;
 }
 
 /**
@@ -5623,6 +5650,8 @@ export interface TitleMeta {
   language?: string | null;
   /** `true` abridged / `false` unabridged when the storefront said so. */
   is_abridged?: boolean | null;
+  /** The genre vocabulary concepts `categories` resolve to, as a library work lists them. */
+  genre_concepts?: WorkGenre[];
   /** Audible community ratings (detail fetch only). */
   rating_overall?: number | null;
   rating_performance?: number | null;

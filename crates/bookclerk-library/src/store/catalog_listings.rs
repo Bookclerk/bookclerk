@@ -1216,6 +1216,180 @@ impl LibraryStore {
         Ok(writes.len())
     }
 
+    /// Reads the stored listings of `products`, each a `(plugin key, store
+    /// product id)` pair, in any marketplace.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn listings_of_products(
+        &self,
+        products: &[(String, String)],
+    ) -> Result<Vec<store_listings::Model>> {
+        let ids: Vec<String> = products
+            .iter()
+            .map(|(_, product_id)| product_id.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let wanted: HashSet<(&str, &str)> = products
+            .iter()
+            .map(|(plugin_key, product_id)| (plugin_key.as_str(), product_id.as_str()))
+            .collect();
+        // Several stores can share a product id (an ISBN), so the read is
+        // paged by result rows, not only by bind count.
+        let rows = super::library_model::find_chunked_paged::<store_listings::Entity, _>(
+            self,
+            &ids,
+            &[store_listings::Column::Id],
+            |part| {
+                store_listings::Entity::find()
+                    .filter(store_listings::Column::ProductId.is_in(part.iter().cloned()))
+            },
+        )
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| wanted.contains(&(row.plugin_key.as_str(), row.product_id.as_str())))
+            .collect())
+    }
+
+    /// The cover the library already stores for a title its stores list,
+    /// by the first of `products` that has one: the cover of the edition a
+    /// stored listing of that product sells, as a work's details choose it
+    /// (the edition's own, its listings', then its work's).
+    ///
+    /// A cover the library holds comes before any metadata lookup, so a
+    /// title's dialog and list row show the same image and a lookup is
+    /// only made for a title the library has no cover of.
+    ///
+    /// # Arguments
+    ///
+    /// * `products` - `(plugin key, store product id)` pairs, best first.
+    ///
+    /// # Returns
+    ///
+    /// The cover URL, or `None` when no product names a stored listing
+    /// whose edition has a cover.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn stored_cover_of_products(
+        &self,
+        products: &[(String, String)],
+    ) -> Result<Option<String>> {
+        if products.is_empty() {
+            return Ok(None);
+        }
+        let rows = self.listings_of_products(products).await?;
+        let editions: Vec<String> = rows
+            .iter()
+            .map(|row| row.edition_id.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if editions.is_empty() {
+            return Ok(None);
+        }
+        let covers = self.edition_cover_urls(&editions).await?;
+        for (plugin_key, product_id) in products {
+            let found = rows
+                .iter()
+                .filter(|row| row.plugin_key == *plugin_key && row.product_id == *product_id)
+                .find_map(|row| covers.get(&row.edition_id));
+            if let Some(cover) = found {
+                return Ok(Some(cover.clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Keeps a cover a metadata lookup found for a title on the stored
+    /// listings of its store products that have none, so the library's
+    /// rows and later lookups use it without asking again.
+    ///
+    /// A listing that already has a cover keeps it, and nothing else on a
+    /// listing changes. The cover also becomes the cover of the edition the
+    /// listing sells when that edition has none, and the held works of
+    /// covered editions have their page index rows refreshed, as
+    /// [`Self::record_store_text`] does. A cover longer than the database
+    /// stores in one cell is not kept.
+    ///
+    /// # Arguments
+    ///
+    /// * `products` - `(plugin key, store product id)` pairs of the title.
+    /// * `cover_url` - The cover the lookup found.
+    ///
+    /// # Returns
+    ///
+    /// How many listings gained the cover.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error of the read, of the first write batch
+    /// that failed, or of the row refresh.
+    pub async fn keep_found_cover(
+        &self,
+        products: &[(String, String)],
+        cover_url: &str,
+    ) -> Result<usize> {
+        let cover_url = cover_url.trim();
+        if products.is_empty() || cover_url.is_empty() {
+            return Ok(0);
+        }
+        if cover_url.len() > cell_room(self.db_capabilities().max_cell_bytes) {
+            return Ok(0);
+        }
+        let rows = self.listings_of_products(products).await?;
+        let now = now_str();
+        let mut batches = WriteBatches::new(self.db_capabilities(), "found covers");
+        let mut first_error = None;
+        let mut covered_editions: BTreeSet<String> = BTreeSet::new();
+        let mut kept = 0usize;
+        for row in rows {
+            if row
+                .cover_url
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty())
+            {
+                continue;
+            }
+            covered_editions.insert(row.edition_id.clone());
+            kept += 1;
+            // Only the cover: the listing's store text and when the store
+            // last answered for it stay as they are.
+            let writes = vec![
+                batch::exec(
+                    "UPDATE store_listings SET cover_url = ?, updated_at = ? \
+                     WHERE id = ? AND (cover_url IS NULL OR cover_url = '')",
+                    vec![
+                        batch::text(cover_url),
+                        batch::text(&now),
+                        batch::text(&row.id),
+                    ],
+                ),
+                edition_cover_fill(&row.id, cover_url, &now),
+            ];
+            if let Some(full) = batches.push_group(writes)? {
+                if let Err(err) = self.run_catalog_batch(full).await {
+                    first_error.get_or_insert(err);
+                }
+            }
+        }
+        if let Some(last) = batches.finish() {
+            if let Err(err) = self.run_catalog_batch(last).await {
+                first_error.get_or_insert(err);
+            }
+        }
+        if let Some(err) = first_error {
+            return Err(err);
+        }
+        self.refresh_covered_works(&covered_editions.into_iter().collect::<Vec<_>>())
+            .await?;
+        Ok(kept)
+    }
+
     /// Refreshes the page index rows of the held works whose editions in
     /// `edition_ids` just gained a store cover, so a row can name the newly
     /// covered edition as its cover edition (#1050, #1052). Unheld works

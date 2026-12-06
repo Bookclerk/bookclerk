@@ -1,4 +1,5 @@
-//! Replays the checked-in `title_meta_fill` and `shelf_request` fuzz
+//! Replays the checked-in `title_meta_fill`, `title_meta_cover` and
+//! `shelf_request` fuzz
 //! corpora in PR CI (no libFuzzer required) with each fuzz target's oracle:
 //! a title-meta query is served exactly when it has the documented shape,
 //! and the storefront lookups it plans follow the documented order and
@@ -15,6 +16,11 @@ use std::path::{Path, PathBuf};
 
 #[path = "../../../fuzz/oracles/title_meta_fill.rs"]
 mod oracle;
+
+/// The `title_meta_cover` oracle, shared with the fuzz target: a found
+/// cover is kept only on the products the answer's own ASIN or ISBN names.
+#[path = "../../../fuzz/oracles/title_meta_cover.rs"]
+mod title_meta_cover_oracle;
 
 /// The `shelf_request` oracle, shared with the fuzz target: a See all
 /// request is accepted exactly when its shelf id and query follow the
@@ -59,6 +65,23 @@ fn fuzz_corpus_title_meta_fill_replays() {
     // The seeds reach both sides.
     assert!(served > 0, "no title_meta_fill seed was served");
     assert!(refused > 0, "every title_meta_fill seed was refused");
+}
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_title_meta_cover_replays() {
+    let (mut kept, mut refused) = (0, 0);
+    for path in corpus_files("title_meta_cover") {
+        if title_meta_cover_oracle::check(&std::fs::read(&path).expect("read")) {
+            kept += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert!(kept > 0, "no title_meta_cover seed kept a cover");
+    assert!(refused > 0, "every title_meta_cover seed kept a cover");
 }
 
 #[test]
