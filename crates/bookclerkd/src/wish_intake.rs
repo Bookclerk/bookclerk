@@ -57,6 +57,36 @@ struct WishIntake {
     body: CreateRequestBody,
 }
 
+/// Encodes a wish's intake item within `room` bytes.
+///
+/// The card's prose (synopsis, note, subtitle) and its price snapshot are
+/// already on the wish's own rows, so when the whole body is too wide for
+/// a database cell the intake copy leaves them out, then its genres and
+/// publisher; the lookups need only the title, people, identifiers and
+/// named editions. A body still too wide is encoded whole, and the
+/// library refuses it, leaving the wish saved without its lookups.
+///
+/// # Errors
+///
+/// Returns the encoding error.
+fn intake_payload(mut body: CreateRequestBody, room: usize) -> serde_json::Result<String> {
+    let whole = serde_json::to_string(&WishIntake { body: body.clone() })?;
+    if whole.len() <= room {
+        return Ok(whole);
+    }
+    body.description = None;
+    body.notes = None;
+    body.subtitle = None;
+    body.purchase_hints.clear();
+    let compact = serde_json::to_string(&WishIntake { body: body.clone() })?;
+    if compact.len() <= room {
+        return Ok(compact);
+    }
+    body.genres = None;
+    body.publisher = None;
+    serde_json::to_string(&WishIntake { body })
+}
+
 /// Saves a wish for the caller and queues its store lookups.
 ///
 /// The wish is for the work of the first edition it names that the shared
@@ -138,7 +168,7 @@ pub(crate) async fn accept_wish(
             .map_err(crate::api::internal_err)?;
     }
     // The wish is saved; its store lookups are best effort from here.
-    let payload = serde_json::to_string(&WishIntake { body }).map_err(|err| {
+    let payload = intake_payload(body, library.intake_payload_room()).map_err(|err| {
         crate::api::internal_err(anyhow::anyhow!("wish intake not encoded: {err}"))
     })?;
     match library
@@ -248,9 +278,14 @@ pub(crate) async fn run_intake_drain(
         if items.is_empty() {
             break;
         }
+        // Store lookups run side by side; pointing wishes at their works
+        // runs one at a time, so two wishes of one person that converge on
+        // a work fold into one rather than both passing the check.
+        let reconcile = tokio::sync::Mutex::new(());
         let drained: Vec<Option<Vec<String>>> = stream::iter(one_per_subject(items))
             .map(|(item, ids)| {
                 let library = &library;
+                let reconcile = &reconcile;
                 async move {
                     // An item not started is left for the next drain.
                     if job_cancelled(ctx, library).await {
@@ -259,7 +294,14 @@ pub(crate) async fn run_intake_drain(
                     match item.kind {
                         Some(IntakeKind::Wish) => {
                             if let Err(err) =
-                                drain_wish(state, library, &item.subject, &item.payload).await
+                                drain_wish(
+                                    state,
+                                    library,
+                                    reconcile,
+                                    &item.subject,
+                                    &item.payload,
+                                )
+                                .await
                             {
                                 tracing::warn!(request = %item.subject, error = %err, "wish store lookups failed; the wish keeps its card's rows");
                             }
@@ -346,6 +388,7 @@ pub(crate) async fn sweep_intake(state: &AppState) -> anyhow::Result<bool> {
 async fn drain_wish(
     state: &AppState,
     library: &LibraryStore,
+    reconcile: &tokio::sync::Mutex<()>,
     uuid: &str,
     payload: &str,
 ) -> anyhow::Result<()> {
@@ -473,7 +516,10 @@ async fn drain_wish(
     // pool resolved it; a wish naming none keeps the work its text found.
     // A move announces the wish itself.
     let repointed = match pooled.iter().find_map(|p| p.work.clone()) {
-        Some(work) => library.repoint_title_request(uuid, &work).await?,
+        Some(work) => {
+            let _one_at_a_time = reconcile.lock().await;
+            library.repoint_title_request(uuid, &work).await?
+        }
         None => bookclerk_library::Repointed::Unchanged,
     };
     match repointed {
@@ -491,7 +537,34 @@ mod tests {
     use bookclerk_library::{ListedProduct, NewTitleRequestSource};
     use bookclerk_resolve as resolve;
 
-    use super::{one_per_subject, place_pooled};
+    use super::{intake_payload, one_per_subject, place_pooled};
+
+    /// A card too wide for a database cell queues a compact intake copy
+    /// without its prose, and one that cannot shrink enough stays whole
+    /// (the library then refuses it).
+    #[test]
+    fn a_wide_card_queues_a_compact_intake() {
+        let body: crate::api::CreateRequestBody = serde_json::from_value(serde_json::json!({
+            "title": "Leviathan Wakes",
+            "authors": "James S. A. Corey",
+            "asin": "B000000001",
+            "description": "x".repeat(4_000),
+            "notes": "for the book club",
+            "store_editions": [{"source": "audible", "product_id": "B000000001"}],
+        }))
+        .unwrap();
+        let whole = intake_payload(body.clone(), usize::MAX).unwrap();
+        assert!(whole.contains("for the book club"));
+        let compact = intake_payload(body.clone(), 1_024).unwrap();
+        assert!(compact.len() <= 1_024, "{} bytes", compact.len());
+        let decoded: super::WishIntake = serde_json::from_str(&compact).unwrap();
+        assert_eq!(decoded.body.title, "Leviathan Wakes");
+        assert_eq!(decoded.body.asin.as_deref(), Some("B000000001"));
+        assert_eq!(decoded.body.store_editions.len(), 1);
+        assert_eq!(decoded.body.description, None);
+        assert_eq!(decoded.body.notes, None);
+        assert!(intake_payload(body, 16).unwrap().len() > 16);
+    }
 
     /// A wish sent twice before a drain is drained once, with its newest
     /// payload, and both items leave the queue with it.

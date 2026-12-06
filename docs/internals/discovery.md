@@ -1908,13 +1908,16 @@ run later in one job with every other wish made meanwhile:
    edition the pool lists is for that listing's work; otherwise its own
    title, authors and identifiers find the work, with no store call. The
    route saves the wish and the card's store rows, appends one
-   `catalog_intake` item carrying the wish's body, and answers `202`.
+   `catalog_intake` item carrying the wish's body, and answers `202`. A
+   body wider than a database cell is queued without its synopsis, note,
+   subtitle and price snapshot (already on the wish's rows), then without
+   its genres and publisher; one still too wide is saved without lookups.
 2. It admits the library's one `intake_drain` job, claimable two seconds
    later. The job's dedup key covers waiting and running jobs, so a burst
    of wishes folds into one job, and a running job reads the intake again
    until it finds nothing.
 3. The job takes the waiting items 64 at a time, oldest first, four wishes
-   at once. For each it resolves live prices and further stores (purchase
+   at once; a wish queued twice is looked up once, with its newest body. For each it resolves live prices and further stores (purchase
    hints) while it asks each store about every edition the wish names
    (`catalog_detail`), then asks about editions only the prices found. The
    stores' answers go to the [shared listing pool](#shared-listing-pool),
@@ -1923,7 +1926,8 @@ run later in one job with every other wish made meanwhile:
    time only leaves fewer rows.
 4. It writes the wish's store rows, points the wish at the work of the
    first edition the stores placed (or cancels it in favour of the
-   wisher's earlier open wish for that work), and publishes
+   wisher's earlier open wish for that work, one wish at a time so two
+   that converge on a work fold into one), and publishes
    `wishlist_changed`, so the wishlist and Discover read the new sources
    and prices. A wish removed or closed meanwhile is skipped.
 

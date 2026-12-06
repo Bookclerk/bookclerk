@@ -78,6 +78,13 @@ pub enum Repointed {
 }
 
 impl LibraryStore {
+    /// The widest intake payload, in bytes, that reads back as one cell
+    /// under the session's `maxCellBytes` (`usize::MAX` when unbounded).
+    #[must_use]
+    pub fn intake_payload_room(&self) -> usize {
+        super::catalog_listings::cell_room(self.db_capabilities().max_cell_bytes)
+    }
+
     /// Appends an intake item for the `intake_drain` job.
     ///
     /// # Arguments
@@ -92,13 +99,21 @@ impl LibraryStore {
     ///
     /// # Errors
     ///
-    /// Returns the database error.
+    /// [`LibraryError::Invalid`] when the payload is wider than the
+    /// session's `maxCellBytes`: it could be written but never read back,
+    /// and would stall every later drain. Otherwise the database error.
     pub async fn append_catalog_intake(
         &self,
         kind: IntakeKind,
         subject: &str,
         payload: &str,
     ) -> Result<String> {
+        if payload.len() > self.intake_payload_room() {
+            return Err(LibraryError::Invalid(format!(
+                "intake payload of {} bytes is wider than a database cell",
+                payload.len()
+            )));
+        }
         let id = Uuid::new_v4().to_string();
         catalog_intake::Entity::insert(catalog_intake::ActiveModel {
             id: Set(id.clone()),
@@ -328,6 +343,7 @@ impl LibraryStore {
 #[cfg(test)]
 mod tests {
     use super::{IntakeKind, Repointed};
+    use crate::error::LibraryError;
     use crate::test_support::Profile;
     use crate::{LibraryStore, NewTitleRequest, RequestStatus, TitleRequestRecord, WishWork};
 
@@ -385,6 +401,35 @@ mod tests {
             let rest = store.catalog_intake_page(64).await.expect("rest");
             assert_eq!(rest.len(), 1, "{profile:?}");
             assert_eq!(rest[0].subject, "w2");
+        }
+    }
+
+    /// A payload wider than a cell is refused rather than stored where no
+    /// drain could read it, and one that fits reads back, under every
+    /// database profile.
+    #[tokio::test]
+    async fn an_intake_payload_wider_than_a_cell_is_refused() {
+        for profile in Profile::ALL {
+            let store = store_under(profile).await;
+            let room = store.intake_payload_room();
+            if room < 1 << 20 {
+                let wide = format!("\"{}\"", "x".repeat(room));
+                let refused = store
+                    .append_catalog_intake(IntakeKind::Wish, "wide", &wide)
+                    .await;
+                assert!(
+                    matches!(refused, Err(LibraryError::Invalid(_))),
+                    "{profile:?}: {refused:?}"
+                );
+            }
+            let fits = format!("\"{}\"", "x".repeat(room.min(1 << 16) - 2));
+            store
+                .append_catalog_intake(IntakeKind::Wish, "fits", &fits)
+                .await
+                .expect("append");
+            let page = store.catalog_intake_page(8).await.expect("page");
+            assert_eq!(page.len(), 1, "{profile:?}");
+            assert_eq!(page[0].payload, fits, "{profile:?}");
         }
     }
 
