@@ -182,7 +182,8 @@ defaults to `[database].plugin = "sqlite"` until stamped to a PluginKey.
   the WAL. A library still on the older rollback journal has that journal
   rolled back first (without deleting it), then moves to WAL.
 - When the daemon stops (Ctrl+C, SIGTERM, or the desktop window closing), it
-  stops plugin guests first and the database guest last. Each guest is asked
+  stops plugin guests first and the database guest last. Database calls
+  already sent get up to 3 seconds to answer. Each guest is then asked
   to stop (SIGTERM on Linux and macOS; on Windows its connection to the
   daemon is closed) and gets up to 6 seconds to exit before it is killed. The
   SQLite guest copies the WAL into `library.db` before it exits. The database

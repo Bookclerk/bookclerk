@@ -2872,11 +2872,14 @@ impl bookclerk_plugin_abi::AdapterBackupOps for RpcBackupOps {
 ///
 /// # Arguments
 ///
+/// * `calls` - The vat's count of running calls, which a stopping vat
+///   drains before it asks the guest to stop ([`drain_db_calls`]).
 /// * `session_cancel` - The session's fence; raised, the call answers fenced.
 /// * `cancel` - The caller's cancel flag.
 /// * `reply` - Where the result goes.
 /// * `call` - The adapter call.
 fn spawn_db_call<F>(
+    calls: &DbCallsInFlight,
     session_cancel: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
     reply: oneshot::Sender<Result<bookclerk_plugin_sdk::ExecuteReply>>,
@@ -2884,7 +2887,9 @@ fn spawn_db_call<F>(
 ) where
     F: std::future::Future<Output = Result<bookclerk_plugin_sdk::ExecuteReply>> + 'static,
 {
+    let running = calls.start();
     bookclerk_config::task::spawn_local(async move {
+        let _running = running;
         let out = tokio::select! {
             biased;
             () = wait_flag(session_cancel) => Err(crate::authority::fenced_error()),
@@ -2895,6 +2900,74 @@ fn spawn_db_call<F>(
         };
         let _ = reply.send(out);
     });
+}
+
+/// How many autocommit database calls a vat has running beside its loop.
+///
+/// Each [`spawn_db_call`] holds a [`DbCallRunning`] until it answers, so a
+/// vat told to stop can let accepted calls finish before it closes the
+/// transport or signals the guest. Single-threaded: the vat and its calls
+/// share one `LocalSet`.
+#[derive(Clone, Default)]
+struct DbCallsInFlight(std::rc::Rc<std::cell::Cell<usize>>);
+
+impl DbCallsInFlight {
+    /// Counts one more running call until the returned guard drops.
+    fn start(&self) -> DbCallRunning {
+        self.0.set(self.0.get() + 1);
+        DbCallRunning(self.clone())
+    }
+
+    /// Calls still running.
+    fn running(&self) -> usize {
+        self.0.get()
+    }
+}
+
+/// One running call of a [`DbCallsInFlight`]; dropping it ends the call.
+struct DbCallRunning(DbCallsInFlight);
+
+impl Drop for DbCallRunning {
+    fn drop(&mut self) {
+        let cell = &(self.0).0;
+        cell.set(cell.get().saturating_sub(1));
+    }
+}
+
+/// How long a stopping vat waits for its running database calls to answer
+/// before it asks the guest to stop anyway.
+///
+/// Short against the database's share of the stop (at least a third of the
+/// daemon's 20 s), so the guest still has [`SIBLING_STOP_GRACE`] to roll
+/// back and checkpoint after it.
+const DB_CALL_DRAIN: Duration = Duration::from_secs(3);
+
+/// Waits until every running database call has answered, `budget` passes,
+/// or the session's fence rises.
+///
+/// # Arguments
+///
+/// * `calls` - The vat's running calls.
+/// * `budget` - The longest wait.
+/// * `session_cancel` - The session's fence; raised, the calls are answered
+///   fenced and the wait ends.
+///
+/// # Returns
+///
+/// The calls still running when the wait ended.
+async fn drain_db_calls(
+    calls: &DbCallsInFlight,
+    budget: Duration,
+    session_cancel: &AtomicBool,
+) -> usize {
+    let deadline = tokio::time::Instant::now() + budget;
+    while calls.running() > 0
+        && !session_cancel.load(Ordering::SeqCst)
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    calls.running()
 }
 
 async fn wait_flag(flag: Arc<AtomicBool>) {
@@ -3921,6 +3994,11 @@ fn vat_thread(
                 let mut db_host_session: Option<
                     std::rc::Rc<bookclerk_plugin_abi::HostAdapterDatabaseSessionClient>,
                 > = None;
+                let db_calls = DbCallsInFlight::default();
+                // Set when the vat was asked to stop (rather than finding its
+                // guest gone or its session fenced): accepted database calls
+                // then get to answer before the guest is asked to stop.
+                let mut stop_requested = false;
                 let mut db_txn: Option<Box<dyn bookclerk_plugin_abi::AdapterTransaction>> = None;
                 let mut db_binding_txns: std::collections::HashMap<
                     String,
@@ -3952,10 +4030,14 @@ fn vat_thread(
                         work = rx.recv() => work,
                     };
                     let Some(work) = work else {
+                        stop_requested = true;
                         break;
                     };
                     match work {
-                        Work::Shutdown => break,
+                        Work::Shutdown => {
+                            stop_requested = true;
+                            break;
+                        }
                         Work::Describe { reply } => {
                             let described = tokio::select! {
                                 biased;
@@ -4747,7 +4829,7 @@ fn vat_thread(
                             reply,
                         } => {
                             let session = db_session.clone();
-                            spawn_db_call(Arc::clone(&session_cancel), cancel, reply, async move {
+                            spawn_db_call(&db_calls, Arc::clone(&session_cancel), cancel, reply, async move {
                                 match session {
                                     Some(s) => s.execute(request).await.map_err(map_abi),
                                     None => {
@@ -4763,7 +4845,7 @@ fn vat_thread(
                             reply,
                         } => {
                             let session = db_session.clone();
-                            spawn_db_call(Arc::clone(&session_cancel), cancel, reply, async move {
+                            spawn_db_call(&db_calls, Arc::clone(&session_cancel), cancel, reply, async move {
                                 match session {
                                     Some(s) => {
                                         collect_streamed(s.execute_streamed(request).await, limits)
@@ -4781,7 +4863,7 @@ fn vat_thread(
                             reply,
                         } => {
                             let host = db_host_session.clone();
-                            spawn_db_call(Arc::clone(&session_cancel), cancel, reply, async move {
+                            spawn_db_call(&db_calls, Arc::clone(&session_cancel), cancel, reply, async move {
                                 match host {
                                     Some(h) => h.execute(envelope).await.map_err(map_abi),
                                     None => {
@@ -5035,6 +5117,15 @@ fn vat_thread(
                             };
                             let _ = reply.send(out);
                         }
+                    }
+                }
+                if stop_requested {
+                    let left = drain_db_calls(&db_calls, DB_CALL_DRAIN, &session_cancel).await;
+                    if left > 0 {
+                        tracing::warn!(
+                            calls = left,
+                            "database calls still running when the plugin vat stopped"
+                        );
                     }
                 }
                 // Windows has no SIGTERM: closing the transport is the stop
@@ -5872,6 +5963,52 @@ fn meta_to_probe(meta: ObjectMetadata) -> bookclerk_storage::Result<ObjectProbe>
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stopping_vat_lets_running_database_calls_answer() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let calls = super::DbCallsInFlight::default();
+                let fence = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let (reply, answer) = tokio::sync::oneshot::channel();
+                super::spawn_db_call(
+                    &calls,
+                    std::sync::Arc::clone(&fence),
+                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    reply,
+                    async {
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        Ok(bookclerk_plugin_sdk::ExecuteReply {
+                            operation_id: "op".into(),
+                            statements: Vec::new(),
+                            timing: bookclerk_plugin_abi::DbTiming::default(),
+                        })
+                    },
+                );
+                assert_eq!(calls.running(), 1);
+                let left =
+                    super::drain_db_calls(&calls, std::time::Duration::from_secs(5), &fence).await;
+                assert_eq!(left, 0);
+                assert!(answer.await.is_ok_and(|out| out.is_ok()));
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_drain_gives_up_after_its_budget_or_at_the_fence() {
+        let calls = super::DbCallsInFlight::default();
+        let _stuck = calls.start();
+        let fence = std::sync::atomic::AtomicBool::new(false);
+        let started = std::time::Instant::now();
+        let left =
+            super::drain_db_calls(&calls, std::time::Duration::from_millis(50), &fence).await;
+        assert_eq!(left, 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        fence.store(true, std::sync::atomic::Ordering::SeqCst);
+        let left = super::drain_db_calls(&calls, std::time::Duration::from_secs(60), &fence).await;
+        assert_eq!(left, 1);
+    }
+
     use super::*;
 
     #[test]
