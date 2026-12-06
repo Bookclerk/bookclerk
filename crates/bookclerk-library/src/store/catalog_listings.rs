@@ -1459,7 +1459,7 @@ impl LibraryStore {
     /// Deletes catalog listings nothing refers to any more.
     ///
     /// A listing is deleted when no store reported it since `cutoff` and
-    /// nothing refers to it ([`UNREFERENCED_LISTING`]). Its offers go with
+    /// nothing refers to it. Its offers go with
     /// it. The edition, expression and work it made stay, since other rows
     /// (a wish, a later scan) may use them.
     ///
@@ -1492,7 +1492,7 @@ impl LibraryStore {
 
     /// Keeps the shared listing pool within `max_listings`: when it holds
     /// more, the listings no store has reported for longest, among those
-    /// nothing refers to ([`UNREFERENCED_LISTING`]), are deleted until it
+    /// nothing refers to, are deleted until it
     /// fits or none is left to delete. Their offers go with them; editions,
     /// expressions and works stay.
     ///
