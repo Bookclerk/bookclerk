@@ -1771,6 +1771,138 @@ mod tests {
         assert_eq!(Some(kept.work_id.as_str()), owned["work_id"].as_str());
     }
 
+    /// A storefront double that knows one edition and prices another.
+    struct EditionStore;
+
+    #[async_trait::async_trait]
+    impl bookclerk_source::ContentSource for EditionStore {
+        fn id(&self) -> &str {
+            "edstore"
+        }
+
+        fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
+            bookclerk_source::PortalAuthMode::Password
+        }
+
+        fn portal_brand(&self) -> bookclerk_source::SourceBrand {
+            bookclerk_source::SourceBrand {
+                id: "edstore",
+                name: "Edition store",
+                bg: "#000000",
+                fg: "#ffffff",
+                accent: "#111111",
+                icon_url: "https://example.invalid/icon",
+            }
+        }
+
+        async fn login(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::LoginOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceAccount> {
+            Err(bookclerk_source::SourceError::api("not in this test"))
+        }
+
+        async fn list_accounts(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+        ) -> bookclerk_source::Result<Vec<bookclerk_source::SourceAccount>> {
+            Ok(Vec::new())
+        }
+
+        async fn scan(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::ScanOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::ScanSummary> {
+            Err(bookclerk_source::SourceError::api("not in this test"))
+        }
+
+        async fn fetch_title(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _account_id: &str,
+            _title_id: &str,
+            _opts: &bookclerk_source::FetchOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
+            Err(bookclerk_source::SourceError::api("not in this test"))
+        }
+
+        async fn catalog_detail(
+            &self,
+            product_id: &str,
+        ) -> bookclerk_source::Result<Option<bookclerk_source::CatalogHit>> {
+            Ok(Some(bookclerk_source::CatalogHit {
+                product_id: product_id.to_string(),
+                title: "Children of Time".into(),
+                work_kind: bookclerk_source::records::WorkKind::Book,
+                expression_kind: bookclerk_source::records::ExpressionKind::Narration,
+                media_kind: bookclerk_source::records::MediaKind::Audio,
+                ..bookclerk_source::CatalogHit::default()
+            }))
+        }
+
+        async fn purchase_hint(
+            &self,
+            _opts: &bookclerk_source::PurchaseHintOpts,
+        ) -> bookclerk_source::Result<Option<bookclerk_source::SourcePurchaseHint>> {
+            Ok(Some(bookclerk_source::SourcePurchaseHint {
+                product_id: "ED-PRICED".into(),
+                title: Some("Children of Time".into()),
+                price_cents: Some(1499),
+                currency: Some("USD".into()),
+                ..bookclerk_source::SourcePurchaseHint::default()
+            }))
+        }
+    }
+
+    /// Draining a wish asks the stores about the edition it names, pools
+    /// their answers, and keeps the wish open with the stores' rows.
+    #[tokio::test]
+    async fn a_drained_wish_pools_the_editions_its_stores_answer() {
+        let files = tempfile::tempdir().unwrap();
+        let (state, library) = crate::node_api::tests::test_state(&files).await;
+        state
+            .sources
+            .write()
+            .await
+            .register(std::sync::Arc::new(EditionStore));
+        let app = crate::api::router(std::sync::Arc::clone(&state), None);
+        let (status, wish) = post_json(
+            &app,
+            "/api/wishlist",
+            serde_json::json!({
+                "title": "Children of Time",
+                "authors": "Adrian Tchaikovsky",
+                "store_editions": [{ "source": "edstore", "product_id": "ED-NAMED" }],
+            }),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED, "{wish}");
+        let summary = crate::wish_intake::run_intake_drain(&state, None)
+            .await
+            .unwrap();
+        assert_eq!(summary, "drained 1 intake item(s)");
+        let row = library
+            .get_title_request_by_uuid(wish["uuid"].as_str().unwrap())
+            .await
+            .unwrap()
+            .expect("wish kept");
+        assert_eq!(row.status, bookclerk_library::RequestStatus::Open);
+        let sources = library.list_title_request_sources(row.id).await.unwrap();
+        let products: Vec<&str> = sources.iter().map(|s| s.product_id.as_str()).collect();
+        assert!(products.contains(&"ED-NAMED"), "{products:?}");
+        // The price lookup found a further edition, which gains a row too.
+        assert!(products.contains(&"ED-PRICED"), "{products:?}");
+        let pooled = library
+            .pooled_products(&[bookclerk_library::ListedProduct::new(
+                "edstore", "us", "ED-NAMED",
+            )])
+            .await
+            .unwrap();
+        assert_eq!(pooled.len(), 1);
+    }
+
     /// A wish whose title is over the listing limits names no work, so it is a
     /// bad request.
     #[tokio::test]
