@@ -1962,7 +1962,8 @@ holds or wishes for, through each store that can list them (see
    pool](#shared-listing-pool), placed in its series and under its people
    by the store's own ids. The store's first page gives the row its
    profile (name, blurb or biography, image, store page and book count)
-   and its `filled_at`. An id starts only while the store has calls
+   and its `filled_at`; text wider than the database's cells is cut to
+   fit, and a link too wide is dropped. An id starts only while the store has calls
    enough left today to list it whole (10, or the whole cap when that is
    less); a listing the cap still cuts short stays due and is listed
    whole another day, unless the cap is below 10, when what it reached is

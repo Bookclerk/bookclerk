@@ -19,6 +19,7 @@ use chrono::{DateTime, Utc};
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, Set};
 
+use super::catalog_listings::cell_room;
 use super::keyset::{read_keyset_limit, KeyOrder};
 use super::library_model::{find_chunked, find_chunked_paged};
 use super::LibraryStore;
@@ -29,6 +30,27 @@ use crate::entities::{
 };
 use crate::error::{LibraryError, Result};
 use crate::RequestStatus;
+
+/// Trimmed store prose cut to `room` bytes at a character boundary; blank
+/// is `None`.
+fn prose_fit(value: Option<&str>, room: usize) -> Option<String> {
+    let text = value.map(str::trim).filter(|v| !v.is_empty())?;
+    let mut end = text.len().min(room);
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cut = text[..end].trim_end();
+    (!cut.is_empty()).then(|| cut.to_string())
+}
+
+/// A trimmed store token (a link), or `None` when blank or wider than
+/// `room` bytes: a cut link would be wrong.
+fn token_fit(value: Option<&str>, room: usize) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && v.len() <= room)
+        .map(str::to_string)
+}
 
 /// Credit roles whose people get pages (and so get listed).
 const LISTED_ROLES: [&str; 2] = ["author", "narrator"];
@@ -558,15 +580,20 @@ impl LibraryStore {
         now: DateTime<Utc>,
     ) -> Result<()> {
         let stamp = now.to_rfc3339();
+        // Store text wider than the session's cells could be written but
+        // never read back, which would refuse every later read of the row
+        // (and of the due list): prose is cut to fit, a link too wide is
+        // dropped.
+        let room = cell_room(self.db_capabilities().max_cell_bytes);
         store_entities::Entity::insert(store_entities::ActiveModel {
             kind: Set(key.kind.as_str().to_string()),
             scheme: Set(key.scheme.clone()),
             marketplace: Set(key.marketplace.clone()),
             value: Set(key.value.clone()),
-            name: Set(profile.name.clone()),
-            description: Set(profile.description.clone()),
-            image_url: Set(profile.image_url.clone()),
-            page_url: Set(profile.page_url.clone()),
+            name: Set(prose_fit(profile.name.as_deref(), room)),
+            description: Set(prose_fit(profile.description.as_deref(), room)),
+            image_url: Set(token_fit(profile.image_url.as_deref(), room)),
+            page_url: Set(token_fit(profile.page_url.as_deref(), room)),
             book_count: Set(profile.book_count.map(i64::from)),
             found: Set(i64::from(profile.found)),
             wanted_at: Set(stamp.clone()),
@@ -685,3 +712,165 @@ impl LibraryStore {
 #[cfg(test)]
 #[path = "store_entities_tests.rs"]
 mod tests;
+
+impl LibraryStore {
+    /// Whether a listing reports a series or contributor store id that its
+    /// work's rows do not carry yet.
+    ///
+    /// A listing first recorded without store ids and then with them plans
+    /// no bibliographic change, so the caller asks this before treating its
+    /// identity as settled. A store id counts as carried when the series it
+    /// names holds `work_id`, or the contributor it names is credited on
+    /// `work_id` or one of its expressions.
+    ///
+    /// # Arguments
+    ///
+    /// * `listing` - The listing being linked.
+    /// * `work_id` - The work its credits and series entries are on.
+    ///
+    /// # Returns
+    ///
+    /// `true` when any reported store id is missing or names an entity the
+    /// work is not linked to; `false` when the listing reports none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub(crate) async fn store_ids_unreconciled(
+        &self,
+        listing: &bookclerk_resolve::Listing,
+        work_id: &str,
+    ) -> Result<bool> {
+        let scheme = listing.key.plugin_key.as_str();
+        let marketplace = listing.key.marketplace.as_str();
+        let series_values: Vec<String> = listing
+            .series
+            .iter()
+            .filter_map(|e| e.store_id.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let people_values: Vec<String> = listing
+            .credits
+            .iter()
+            .filter_map(|c| c.store_id.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if series_values.is_empty() && people_values.is_empty() {
+            return Ok(false);
+        }
+        if !series_values.is_empty() {
+            let named = find_chunked_paged(
+                self,
+                &series_values,
+                &[
+                    series_identifiers::Column::Scheme,
+                    series_identifiers::Column::Marketplace,
+                    series_identifiers::Column::Value,
+                ],
+                |chunk| {
+                    series_identifiers::Entity::find()
+                        .filter(series_identifiers::Column::Scheme.eq(scheme))
+                        .filter(series_identifiers::Column::Marketplace.eq(marketplace))
+                        .filter(series_identifiers::Column::Value.is_in(chunk.iter().cloned()))
+                },
+            )
+            .await?;
+            if named.len() < series_values.len() {
+                return Ok(true);
+            }
+            let series_ids: Vec<String> = named
+                .into_iter()
+                .map(|row| row.series_id)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let held: BTreeSet<String> = find_chunked_paged(
+                self,
+                &series_ids,
+                &[
+                    series_entries::Column::SeriesId,
+                    series_entries::Column::WorkId,
+                ],
+                |chunk| {
+                    series_entries::Entity::find()
+                        .filter(series_entries::Column::WorkId.eq(work_id))
+                        .filter(series_entries::Column::SeriesId.is_in(chunk.iter().cloned()))
+                },
+            )
+            .await?
+            .into_iter()
+            .map(|row| row.series_id)
+            .collect();
+            if series_ids.iter().any(|id| !held.contains(id)) {
+                return Ok(true);
+            }
+        }
+        if people_values.is_empty() {
+            return Ok(false);
+        }
+        let named = find_chunked_paged(
+            self,
+            &people_values,
+            &[
+                contributor_identifiers::Column::Scheme,
+                contributor_identifiers::Column::Marketplace,
+                contributor_identifiers::Column::Value,
+            ],
+            |chunk| {
+                contributor_identifiers::Entity::find()
+                    .filter(contributor_identifiers::Column::Scheme.eq(scheme))
+                    .filter(contributor_identifiers::Column::Marketplace.eq(marketplace))
+                    .filter(contributor_identifiers::Column::Value.is_in(chunk.iter().cloned()))
+            },
+        )
+        .await?;
+        if named.len() < people_values.len() {
+            return Ok(true);
+        }
+        let people: Vec<String> = named
+            .into_iter()
+            .map(|row| row.contributor_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut targets: Vec<String> = find_chunked_paged(
+            self,
+            &[work_id.to_string()],
+            &[expressions::Column::Id],
+            |chunk| {
+                expressions::Entity::find()
+                    .filter(expressions::Column::WorkId.is_in(chunk.iter().cloned()))
+            },
+        )
+        .await?
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+        targets.push(work_id.to_string());
+        // One person at a time, so only the targets are chunked.
+        for person in &people {
+            let credits = find_chunked_paged(
+                self,
+                &targets,
+                &[
+                    credits::Column::TargetKind,
+                    credits::Column::TargetId,
+                    credits::Column::ContributorId,
+                    credits::Column::Role,
+                ],
+                |chunk| {
+                    credits::Entity::find()
+                        .filter(credits::Column::ContributorId.eq(person.as_str()))
+                        .filter(credits::Column::TargetId.is_in(chunk.iter().cloned()))
+                },
+            )
+            .await?;
+            if credits.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}

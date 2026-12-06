@@ -61,8 +61,12 @@ there is one, otherwise from the folded name and the work. The credit and
 series batches choose the row in SQL (the store id's row, else the work's
 row, else the derived row, which is inserted only when nothing was found),
 then attach the store id and run the merge, in the same batches. Planning
-reads nothing, so identity costs no extra round trips, and a title whose
-credits and series are settled writes nothing.
+a record that changes anything reads nothing, so identity costs it no
+extra round trips. A record that changes nothing else but reports store
+ids first checks, in a few keyed reads, that its work's series and
+credits carry them, so ids a store starts reporting later are still
+attached; a title whose credits, series and store ids are settled writes
+nothing.
 
 ### 5. Store ids reach the host from the ABI
 

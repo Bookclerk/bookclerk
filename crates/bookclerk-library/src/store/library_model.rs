@@ -1892,7 +1892,13 @@ impl LibraryStore {
             .map(|w| w.id.clone())
             .or_else(|| planned_work_id(&plan, &snapshot))
             .unwrap_or_default();
-        let identify = params.is_some() || !plan.credits.is_empty() || !plan.series.is_empty();
+        // A listing that newly reports store ids plans no bibliographic
+        // change, so its ids are checked against the work's rows before
+        // its identity counts as settled.
+        let identify = params.is_some()
+            || !plan.credits.is_empty()
+            || !plan.series.is_empty()
+            || (!work_id.is_empty() && self.store_ids_unreconciled(listing, &work_id).await?);
         let credits = announce_credits(
             credit_batches(&plan, listing, &work_id, identify),
             listing,

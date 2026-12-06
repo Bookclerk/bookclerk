@@ -84,7 +84,13 @@ pub fn check(data: &[u8]) {
             .unwrap_or_else(|err| panic!("an accepted reply must encode: {err}"));
         let again = decode_entity_listing_bytes(&bytes)
             .unwrap_or_else(|err| panic!("an encoded reply must decode: {err}"));
-        assert_eq!(again, listing, "an accepted reply round-trips");
+        // Compared through `Debug`: a rating of NaN is not equal to itself
+        // under `PartialEq`, but prints the same both times.
+        assert_eq!(
+            format!("{again:?}"),
+            format!("{listing:?}"),
+            "an accepted reply round-trips"
+        );
         assert!(validate_entity_listing(&again, page, limit).is_ok());
     }
 }

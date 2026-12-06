@@ -339,7 +339,7 @@ fn text_trim(value: Option<&str>) -> bookclerk_plugin_abi::DbValue {
 
 /// The widest listing text, in bytes, that reads back as one cell under
 /// `max_cell_bytes` (`0` = unbounded).
-fn cell_room(max_cell_bytes: u32) -> usize {
+pub(super) fn cell_room(max_cell_bytes: u32) -> usize {
     match usize::try_from(max_cell_bytes) {
         Ok(0) | Err(_) => usize::MAX,
         Ok(cap) => cap,

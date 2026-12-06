@@ -377,3 +377,133 @@ async fn the_store_ids_of_many_works_are_wanted_at_once() {
         assert_eq!(due.len(), 40, "{profile:?}");
     }
 }
+
+/// A store profile wider than the session's cells is cut to fit, so the
+/// row (and the due list that reads it) still reads back.
+#[tokio::test]
+async fn a_long_profile_is_cut_to_the_cell_limit() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        store.record_catalog_listing(&book()).await.unwrap();
+        let work = series_entries::Entity::find()
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .work_id;
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+        store
+            .want_store_entities_for_works(std::slice::from_ref(&work), t0)
+            .await
+            .unwrap();
+        let wide = "é".repeat(40_000);
+        let series = key(StoreEntityKindKey::Series, "SERIES1");
+        store
+            .record_store_entity_fill(
+                &series,
+                &StoreEntityProfile {
+                    found: true,
+                    name: Some("The Expanse".into()),
+                    description: Some(wide.clone()),
+                    image_url: Some(format!("https://img.example/{wide}")),
+                    page_url: Some("https://www.audible.com/series/SERIES1".into()),
+                    book_count: Some(9),
+                },
+                t0,
+            )
+            .await
+            .unwrap();
+        let read = store.store_entity_profile(&series).await.unwrap().unwrap();
+        let cap = store.db_capabilities().max_cell_bytes;
+        let description = read.description.unwrap();
+        assert!(wide.starts_with(&description), "{profile:?}");
+        if cap > 0 {
+            let cap = usize::try_from(cap).unwrap();
+            assert!(description.len() <= cap, "{profile:?}");
+            // A link too wide for a cell is dropped, never cut.
+            let link = format!("https://img.example/{wide}");
+            let fits = link.len() <= cap;
+            assert_eq!(read.image_url, fits.then_some(link), "{profile:?}");
+        }
+        // The due list reads the row too, once it is stale.
+        let due = store
+            .due_store_entities(
+                "audible",
+                &[EntityKind::Series],
+                t0 + Duration::seconds(1),
+                10,
+            )
+            .await
+            .unwrap();
+        assert_eq!(due.len(), 1, "{profile:?}");
+    }
+}
+
+/// A listing first recorded without store ids gains them when the store
+/// later reports them, though nothing else about it changed.
+#[tokio::test]
+async fn store_ids_reported_later_are_attached() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let bare = resolve::Listing {
+            credits: book()
+                .credits
+                .into_iter()
+                .map(|c| resolve::Credit {
+                    store_id: None,
+                    ..c
+                })
+                .collect(),
+            series: book()
+                .series
+                .into_iter()
+                .map(|e| resolve::SeriesEntry {
+                    store_id: None,
+                    ..e
+                })
+                .collect(),
+            ..book()
+        };
+        store.record_catalog_listing(&bare).await.unwrap();
+        let work = series_entries::Entity::find()
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .work_id;
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+        assert!(store
+            .want_store_entities_for_works(std::slice::from_ref(&work), t0)
+            .await
+            .unwrap()
+            .is_empty());
+
+        store.record_catalog_listing(&book()).await.unwrap();
+        let schemes = store
+            .want_store_entities_for_works(std::slice::from_ref(&work), t0)
+            .await
+            .unwrap();
+        assert_eq!(
+            schemes.into_iter().collect::<Vec<_>>(),
+            ["audible"],
+            "{profile:?}"
+        );
+        assert_eq!(
+            store
+                .due_store_entities(
+                    "audible",
+                    &[EntityKind::Series, EntityKind::Contributor],
+                    t0,
+                    10
+                )
+                .await
+                .unwrap()
+                .len(),
+            2,
+            "{profile:?}"
+        );
+        // Recording it again, settled, still finds nothing to reconcile.
+        let listing = book();
+        assert!(!store.store_ids_unreconciled(&listing, &work).await.unwrap());
+    }
+}
