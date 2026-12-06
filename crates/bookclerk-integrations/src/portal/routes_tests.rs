@@ -907,6 +907,9 @@ impl ContentSource for SignInStub {
         assert_eq!(session_id, "stub-session");
         let target = request.target.clone();
         self.seen.lock().unwrap().push(request);
+        if target.ends_with("/fail") {
+            return Err(SourceError::api("the store is down"));
+        }
         let headers = if target.ends_with("/away") {
             vec![("location".into(), "/api/library/acquire".into())]
         } else {
@@ -957,6 +960,19 @@ async fn sign_in_page(
     target: &str,
     cookie: Option<&str>,
 ) -> (StatusCode, HeaderMap, String) {
+    sign_in_page_with(app, method, target, cookie, Body::from("email=a"), true).await
+}
+
+/// [`sign_in_page`] with a chosen body, and with or without the raw target
+/// bookclerkd records.
+async fn sign_in_page_with(
+    app: &Router,
+    method: &str,
+    target: &str,
+    cookie: Option<&str>,
+    body: Body,
+    raw: bool,
+) -> (StatusCode, HeaderMap, String) {
     let routed = target
         .strip_prefix("/api/portal")
         .expect("a sign-in target under the portal");
@@ -964,10 +980,12 @@ async fn sign_in_page(
     if let Some(cookie) = cookie {
         request = request.header(header::COOKIE, cookie);
     }
-    let mut request = request.body(Body::from("email=a")).unwrap();
-    request
-        .extensions_mut()
-        .insert(crate::portal::RawSignInTarget(target.to_string()));
+    let mut request = request.body(body).unwrap();
+    if raw {
+        request
+            .extensions_mut()
+            .insert(crate::portal::RawSignInTarget(target.to_string()));
+    }
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let headers = response.headers().clone();
@@ -1043,6 +1061,22 @@ async fn browser_sign_in_pages_are_served_by_token() {
     let (status, _, _) = sign_in_page(&app, "GET", &format!("{page}/a/%2e%2e/b"), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(seen.lock().unwrap().len(), 2);
+    // A store that fails, a form over the cap, and a request whose raw
+    // target was not kept (so the routed path, outside the sign-in path,
+    // is what is checked) are each refused with a page.
+    let (status, headers, _) = sign_in_page(&app, "GET", &format!("{page}/fail"), None).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(headers[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap()
+        .starts_with("sandbox "));
+    let big = Body::from(vec![b'a'; 2 * 1024 * 1024]);
+    let (status, _, _) =
+        sign_in_page_with(&app, "POST", &format!("{page}/ap"), None, big, true).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    let (status, _, _) = sign_in_page_with(&app, "GET", &page, None, Body::empty(), false).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(seen.lock().unwrap().len(), 3);
     // Another token is not a sign-in.
     let other = format!("{}/{}", crate::portal::SIGN_IN_MOUNT, "0".repeat(32));
     let (status, _, _) = sign_in_page(&app, "GET", &other, None).await;

@@ -8100,6 +8100,78 @@ mod tests {
             .await;
     }
 
+    /// Echoes a sign-in request back as the page body, or refuses one for
+    /// an unknown session.
+    struct SignInStore;
+
+    #[async_trait::async_trait(?Send)]
+    impl ContentSource for SignInStore {
+        async fn login_request(&self, params: SignInRequest) -> Result<SignInResponse> {
+            if params.session_id != "s1" {
+                return Err(PluginError::not_found("unknown sign-in session"));
+            }
+            Ok(SignInResponse {
+                status: 302,
+                headers: vec![crate::OriginHeader {
+                    name: "location".into(),
+                    value: format!("{}/next", params.target),
+                }],
+                body: [params.method.as_bytes(), b" ", params.body.as_slice()].concat(),
+            })
+        }
+    }
+
+    /// A sign-in request and its answer cross the wire unchanged, a guest
+    /// error keeps its code, and a guest without the method answers
+    /// `unsupported`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn login_request_round_trips_over_capnp() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let client = ContentSourceClient {
+                    client: capnp_rpc::new_client(ContentSourceServer {
+                        inner: Arc::new(SignInStore),
+                    }),
+                };
+                let request = SignInRequest {
+                    session_id: "s1".into(),
+                    method: "POST".into(),
+                    target: "/sign-in/abc/ap".into(),
+                    headers: vec![crate::OriginHeader {
+                        name: "content-type".into(),
+                        value: "application/x-www-form-urlencoded".into(),
+                    }],
+                    body: b"email=a".to_vec(),
+                };
+                let answer = client.login_request(request.clone()).await.expect("answer");
+                assert_eq!(answer.status, 302);
+                assert_eq!(answer.headers[0].value, "/sign-in/abc/ap/next");
+                assert_eq!(answer.body, b"POST email=a");
+
+                let err = client
+                    .login_request(SignInRequest {
+                        session_id: "other".into(),
+                        ..request.clone()
+                    })
+                    .await
+                    .expect_err("unknown session");
+                assert_eq!(err.code, PluginErrorCode::NotFound, "{err}");
+
+                let old_guest = ContentSourceClient {
+                    client: capnp_rpc::new_client(ContentSourceServer {
+                        inner: Arc::new(PricingStore { limited: false }),
+                    }),
+                };
+                let err = old_guest
+                    .login_request(request)
+                    .await
+                    .expect_err("no sign-in pages");
+                assert_eq!(err.code, PluginErrorCode::Unsupported, "{err}");
+            })
+            .await;
+    }
+
     /// Answers a quality offer for title `hi`, nothing for the others, and
     /// hands back refreshed credentials.
     struct OfferStore;

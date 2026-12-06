@@ -770,6 +770,29 @@ pub fn credentials_from_bytes(bytes: &[u8]) -> crate::Result<serde_json::Value> 
 mod tests {
     use super::*;
 
+    /// The host's sign-in offer reaches the guest and back, and no offer
+    /// travels as an empty path that the guest reads as none.
+    #[test]
+    fn login_params_carry_the_sign_in_offer() {
+        let route = crate::types::SignInRoute {
+            path: "/api/portal/sign-in/abc".into(),
+            origin: Some("https://lib.example".into()),
+        };
+        let params = login_params(
+            "/data".into(),
+            LoginOptions {
+                sign_in: Some(route.clone()),
+                ..LoginOptions::default()
+            },
+        );
+        assert_eq!(params.sign_in.path, route.path);
+        assert_eq!(params.callback_bind, None);
+        assert_eq!(LoginOptions::from(params).sign_in, Some(route));
+        let none = login_params("/data".into(), LoginOptions::default());
+        assert!(none.sign_in.path.is_empty());
+        assert_eq!(LoginOptions::from(none).sign_in, None);
+    }
+
     #[test]
     fn source_account_roundtrips_through_wire() {
         let account = SourceAccount {
