@@ -62,6 +62,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tracing::Instrument as _;
 
 use base64::Engine as _;
 use bookclerk_library::control_plane::{
@@ -2038,8 +2039,8 @@ impl<R: HostJobRunner> HostClient<R> {
             owner_box_key,
             timeout: shared.timing.request_timeout,
         };
-        let mut tasks = vec![tokio::spawn(writer(sink, queue))];
-        tasks.push(tokio::spawn(heartbeat_loop(
+        let mut tasks = vec![bookclerk_config::task::spawn(writer(sink, queue))];
+        tasks.push(bookclerk_config::task::spawn(heartbeat_loop(
             Arc::clone(shared),
             conn.clone(),
             Arc::clone(&self.sampler),
@@ -2048,7 +2049,7 @@ impl<R: HostJobRunner> HostClient<R> {
             // The count this connection gets once welcomed below; only this
             // task serves a connection, so nothing else bumps it first.
             let number = *shared.connections.borrow() + 1;
-            tasks.push(tokio::spawn(claim_loop(
+            tasks.push(bookclerk_config::task::spawn(claim_loop(
                 Arc::clone(shared),
                 conn.clone(),
                 number,
@@ -2258,7 +2259,7 @@ fn unsolicited(shared: &Arc<Shared>, conn: &Conn, frame: Frame) {
     }
     tracing::warn!(job_id = %job.id, fence, "owner granted a job to a claim that timed out; handing it back");
     let conn = conn.clone();
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn(async move {
         let answer = conn
             .request(Body::Release {
                 job_id: job.id.clone(),
@@ -2287,7 +2288,9 @@ async fn heartbeat_loop(
     let mut retry = shared.timing.backoff_min;
     loop {
         let sampler = Arc::clone(&sampler);
-        let Ok(sample) = tokio::task::spawn_blocking(move || lock(&sampler).sample()).await else {
+        let Ok(sample) =
+            bookclerk_config::task::spawn_blocking(move || lock(&sampler).sample()).await
+        else {
             return;
         };
         let beat = Body::Heartbeat {
@@ -2492,14 +2495,24 @@ async fn claim_loop<R: HostJobRunner>(
                     lease_deadline: claimed_wall + Duration::from_secs(lease_secs).min(MAX_LEASE),
                     resumed,
                 };
-                tokio::spawn(run_job(
-                    Arc::clone(&shared),
-                    Arc::clone(&runner),
-                    slot,
-                    host_job,
-                    sealed_secrets,
-                    claimed_at,
-                ));
+                // A job run is its own trace, as it is on the owner.
+                let span = bookclerk_config::root_span!(
+                    "job",
+                    job_id = %host_job.job.id,
+                    job_kind = %host_job.job.kind,
+                    fence = host_job.fence,
+                );
+                bookclerk_config::task::spawn(
+                    run_job(
+                        Arc::clone(&shared),
+                        Arc::clone(&runner),
+                        slot,
+                        host_job,
+                        sealed_secrets,
+                        claimed_at,
+                    )
+                    .instrument(span),
+                );
             }
             Ok(Frame {
                 body: Body::NoWork { retry_after_secs },
@@ -2613,7 +2626,7 @@ async fn run_job<R: HostJobRunner>(
     // [`REPORT_DEADLINE`]: a slow report must not let the fence lapse and
     // throw away finished work, nor a fail for secrets that do not open.
     let renewer = (!lost.load(Ordering::SeqCst)).then(|| {
-        AbortOnDrop(vec![tokio::spawn(renew_loop(
+        AbortOnDrop(vec![bookclerk_config::task::spawn(renew_loop(
             Arc::clone(&shared),
             job_id.clone(),
             fence,

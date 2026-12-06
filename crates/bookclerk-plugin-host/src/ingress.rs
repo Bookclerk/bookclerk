@@ -12,6 +12,7 @@
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use async_trait::async_trait;
 use bookclerk_plugin_abi::origin::CheckedOriginRequest;
@@ -246,7 +247,7 @@ impl IngressGuest {
     /// Starts the periodic health check.
     pub(crate) fn watch_health(self: &Arc<Self>, interval: Duration) {
         let weak = Arc::downgrade(self);
-        let task = tokio::spawn(async move {
+        let task = bookclerk_config::task::spawn_service("plugin.ingress_health", async move {
             let mut ticker = tokio::time::interval(interval);
             ticker.tick().await;
             loop {
@@ -254,7 +255,13 @@ impl IngressGuest {
                 let Some(guest) = weak.upgrade() else {
                     return;
                 };
-                log_health(&guest.plugin_instance_id, guest.health().await);
+                log_health(
+                    &guest.plugin_instance_id,
+                    guest
+                        .health()
+                        .instrument(bookclerk_config::task::pass_span("plugin.ingress_health"))
+                        .await,
+                );
             }
         });
         *self

@@ -87,20 +87,22 @@ impl ThreadPipe {
     pub(crate) fn spawn(name: String, pipe: impl WorkerPipe) -> std::io::Result<Self> {
         let mut file = pipe.into_blocking_file()?;
         let (tx, chunks) = mpsc::channel(CHUNKS_AHEAD);
-        std::thread::Builder::new().name(name).spawn(move || loop {
-            let mut chunk = vec![0u8; CHUNK_BYTES];
-            match file.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(read) => {
-                    chunk.truncate(read);
-                    if tx.blocking_send(Ok(chunk)).is_err() {
+        bookclerk_config::task::spawn_thread(std::thread::Builder::new().name(name), move || {
+            loop {
+                let mut chunk = vec![0u8; CHUNK_BYTES];
+                match file.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        chunk.truncate(read);
+                        if tx.blocking_send(Ok(chunk)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(err) => {
+                        let _ = tx.blocking_send(Err(err));
                         break;
                     }
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(err) => {
-                    let _ = tx.blocking_send(Err(err));
-                    break;
                 }
             }
         })?;
@@ -228,7 +230,7 @@ mod tests {
             // until it has been polled and is pending before dropping the
             // runtime.
             let (polled_tx, polled_rx) = tokio::sync::oneshot::channel();
-            let reader = tokio::spawn(async move {
+            let reader = bookclerk_config::task::spawn(async move {
                 let mut byte = [0u8; 1];
                 let mut polled_tx = Some(polled_tx);
                 let mut read = std::pin::pin!(pipe.read(&mut byte));
@@ -248,7 +250,7 @@ mod tests {
             (child, reader)
         });
         let (done_tx, done_rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        bookclerk_config::task::thread(move || {
             drop(runtime);
             let _ = done_tx.send(());
         });

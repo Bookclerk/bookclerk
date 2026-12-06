@@ -18,6 +18,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
+use tracing::Instrument as _;
 
 use async_trait::async_trait;
 
@@ -433,7 +434,7 @@ fn spawn_idle_sweep<G: ?Sized + Guest + 'static>(
     idle_timeout: Duration,
 ) {
     let period = (idle_timeout / 4).clamp(Duration::from_millis(10), Duration::from_secs(15));
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("plugin.idle_sweep", async move {
         let mut tick = tokio::time::interval(period);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -445,7 +446,10 @@ fn spawn_idle_sweep<G: ?Sized + Guest + 'static>(
                 continue;
             }
             activation.drop_stale_hold();
-            activation.sleep_if_idle().await;
+            activation
+                .sleep_if_idle()
+                .instrument(bookclerk_config::task::pass_span("plugin.idle_sweep"))
+                .await;
         }
     });
 }

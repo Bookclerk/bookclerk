@@ -307,15 +307,18 @@ pub async fn start_with(
         .layer(Extension(LocalAddr(local)))
         .layer(Extension(gate.clone()));
     let (handshakes, accepted) = mpsc::channel(ACCEPT_QUEUE);
-    tokio::spawn(accept_loop(
-        tcp,
-        server_config,
-        challenge,
-        handshakes,
-        MAX_PENDING_HANDSHAKES,
-        MAX_CONNECTIONS,
-    ));
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service(
+        "node_api.accept",
+        accept_loop(
+            tcp,
+            server_config,
+            challenge,
+            handshakes,
+            MAX_PENDING_HANDSHAKES,
+            MAX_CONNECTIONS,
+        ),
+    );
+    bookclerk_config::task::spawn_service("node_api.serve", async move {
         // `tap_io` gives a custom listener axum's `ConnectInfo<SocketAddr>`.
         let listener = TlsListener { accepted, local }.tap_io(|_| {});
         if let Err(err) = axum::serve(
@@ -378,7 +381,7 @@ fn start_acme(
     let mut acme = acme.cache(DirCache::new(cache_dir)).state();
     let resolver = acme.resolver();
     let challenge = acme.challenge_rustls_config();
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("node_api.acme", async move {
         while let Some(event) = acme.next().await {
             match event {
                 Ok(EventOk::DeployedCachedCert | EventOk::DeployedNewCert) => {
@@ -569,7 +572,7 @@ async fn accept_loop(
         let challenge = challenge.clone();
         let handshakes = handshakes.clone();
         let connections = Arc::clone(&connections);
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             let handshake =
                 tokio::time::timeout(Duration::from_secs(HANDSHAKE_TIMEOUT_SECS), async move {
                     let start = LazyConfigAcceptor::new(Acceptor::default(), stream).await?;

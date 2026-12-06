@@ -155,7 +155,7 @@ pub fn publish_origin(config: &Config) {
 
 /// Publishes the webhook origin now and keeps it current.
 pub fn spawn_origin_publisher(state: Arc<AppState>) {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("webhooks.origin_publisher", async move {
         loop {
             publish_origin(&*state.config.read().await);
             tokio::time::sleep(ORIGIN_REFRESH).await;

@@ -29,6 +29,7 @@
 //! their limits.
 
 use std::sync::Arc;
+use tracing::Instrument as _;
 
 use bookclerk_library::control_plane::{
     load_cache_settings, load_node, load_node_runtime, load_or_create_node_identity,
@@ -41,12 +42,14 @@ use crate::api::AppState;
 
 /// Starts the heartbeat loop. The first heartbeat is written at once.
 pub fn spawn_heartbeat(state: Arc<AppState>) {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("heartbeat", async move {
         let files_dir = state.config.read().await.paths().files_dir.clone();
         let mut sampler = Some(NodeSampler::new(&files_dir));
         loop {
             if let Some(taken) = sampler.take() {
-                let (back, status) = beat(&state, taken).await;
+                let (back, status) = beat(&state, taken)
+                    .instrument(bookclerk_config::task::pass_span("heartbeat"))
+                    .await;
                 sampler = Some(back);
                 if let Err(err) = status {
                     warn!(error = %err, "node heartbeat failed");
@@ -62,7 +65,7 @@ async fn beat(
     state: &AppState,
     mut sampler: NodeSampler,
 ) -> (NodeSampler, anyhow::Result<NodeStatus>) {
-    let (sampler, mut heartbeat) = match tokio::task::spawn_blocking(move || {
+    let (sampler, mut heartbeat) = match bookclerk_config::task::spawn_blocking(move || {
         let heartbeat = sampler.sample();
         (sampler, heartbeat)
     })

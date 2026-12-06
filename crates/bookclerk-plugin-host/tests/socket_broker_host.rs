@@ -114,7 +114,7 @@ fn install(files: &Path, port: u16, grant_sockets: bool) -> (Config, DiscoveredP
 async fn the_host_broker_holds_a_socket_and_stops_when_it_closes() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("addr").port();
-    let server = tokio::spawn(async move {
+    let server = bookclerk_config::task::spawn(async move {
         let (tcp, _) = listener.accept().await.expect("accept");
         let mut socket = tokio_tungstenite::accept_async(tcp).await.expect("upgrade");
         let sent = socket.next().await.expect("guest frame").expect("frame");
@@ -195,7 +195,7 @@ async fn a_grant_change_stops_the_broker_and_reports_its_sockets_lost() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let (frames_tx, mut frames) = tokio::sync::mpsc::unbounded_channel();
-    let server = tokio::spawn(async move {
+    let server = bookclerk_config::task::spawn(async move {
         let (tcp, _) = listener.accept().await.expect("accept");
         let mut socket = tokio_tungstenite::accept_async(tcp).await.expect("upgrade");
         // Held open until the broker goes away.

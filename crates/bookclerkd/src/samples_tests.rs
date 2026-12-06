@@ -131,7 +131,7 @@ async fn a_cancelled_waiter_leaves_no_lock_behind() {
     let guard = holder.lock.lock().await;
     let waiting = {
         let service = Arc::clone(&service);
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             let ticket = service.ticket("c.mp3");
             let _guard = ticket.lock.lock().await;
         })
@@ -156,7 +156,7 @@ async fn requests_ending_together_leave_no_lock_behind() {
             .map(|_| {
                 let service = Arc::clone(&service);
                 let key = format!("edition\n{round}");
-                tokio::spawn(async move {
+                bookclerk_config::task::spawn(async move {
                     let body = service
                         .sample(&key, || async { Ok(chunks(vec![vec![1]])) })
                         .await
@@ -191,7 +191,7 @@ async fn a_listener_that_leaves_early_still_gets_the_sample_kept() {
     let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
     let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
     let publishing = Arc::clone(&service.publishing);
-    let holder = std::thread::spawn(move || {
+    let holder = bookclerk_config::task::thread(move || {
         let _held = publishing.lock().unwrap();
         held_tx.send(()).unwrap();
         hold_rx.recv().unwrap();

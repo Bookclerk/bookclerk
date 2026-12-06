@@ -125,7 +125,7 @@ async fn served(files: &tempfile::TempDir) -> (Arc<AppState>, LibraryStore, Sock
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = crate::api::router(Arc::clone(&state), None);
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn(async move {
         axum::serve(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -447,7 +447,7 @@ async fn the_operator_feed_reports_changes_until_told_to_stop() {
     let files = tempfile::tempdir().unwrap();
     let (state, store) = crate::node_api::tests::test_state(&files).await;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let feed = tokio::spawn(operator_feed(Arc::clone(&state), move |text| {
+    let feed = bookclerk_config::task::spawn(operator_feed(Arc::clone(&state), move |text| {
         tx.send(text).is_ok()
     }));
     let hello = next_feed_frame(&mut rx).await;

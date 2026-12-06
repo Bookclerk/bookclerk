@@ -47,7 +47,7 @@ async fn serve(app: axum::Router) -> SocketAddr {
     let app = app.layer(axum::Extension(crate::node_api::transport::LocalAddr(
         local,
     )));
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn(async move {
         axum::serve(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),

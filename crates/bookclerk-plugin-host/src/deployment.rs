@@ -416,7 +416,7 @@ async fn sweep_unreferenced_versions(
             }
         }
     }
-    let swept = tokio::task::spawn_blocking(move || {
+    let swept = bookclerk_config::task::spawn_blocking(move || {
         crate::sweep_version_cache(&files_dir, &keep, crate::VERSION_CACHE_GRACE)
     })
     .await;
@@ -1279,7 +1279,7 @@ impl LiveDeploymentRuntime {
             return;
         }
         let instance = plugin_instance_id.to_string();
-        tokio::spawn(async move {
+        bookclerk_config::task::spawn(async move {
             if let Err(err) = session.deliver_webhook_wake(event).await {
                 tracing::debug!(
                     plugin_instance_id = %instance,

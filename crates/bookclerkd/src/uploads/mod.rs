@@ -21,6 +21,7 @@ pub(crate) mod staging;
 
 use std::sync::Arc;
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -891,7 +892,7 @@ fn parse_review_cursor(raw: &str) -> Option<(IngestBatchId, u32)> {
 /// `uploads.idle_ttl_hours`, finished and orphaned staging folders are
 /// removed, and finished uploads' rows go after a week.
 pub(crate) fn spawn_prune(state: Arc<AppState>) {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("uploads.prune", async move {
         let mut tick = tokio::time::interval_at(
             tokio::time::Instant::now() + PRUNE_STARTUP_DELAY,
             PRUNE_INTERVAL,
@@ -899,7 +900,10 @@ pub(crate) fn spawn_prune(state: Arc<AppState>) {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
-            if let Err(err) = prune_once(&state).await {
+            if let Err(err) = prune_once(&state)
+                .instrument(bookclerk_config::task::pass_span("uploads.prune"))
+                .await
+            {
                 warn!(error = %err, "upload prune failed");
             }
         }

@@ -6,6 +6,7 @@
 //! over-fetch), then return a page envelope + opaque cursor. Personalized
 //! ranking stays on Discover shelves.
 
+use bookclerk_config::task::JoinSetExt as _;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -524,7 +525,7 @@ pub async fn catalog_search_page(
                     language: Some(preferred.clone()),
                 };
                 let id = id.clone();
-                set.spawn(async move {
+                set.spawn_traced(async move {
                     let outcome = timeout(
                         PER_SOURCE_SEARCH_TIMEOUT,
                         source.search_catalog(&search_opts),
@@ -856,7 +857,7 @@ async fn enrich_page_from(
                     .iter()
                     .filter_map(|(p, key)| providers.get(*p).map(|src| (src.clone(), key.clone())))
                     .collect();
-                set.spawn(async move {
+                set.spawn_traced(async move {
                     for (provider, key) in &keys {
                         if let Some(hit) = enrich_lookup(provider, key).await {
                             return (i, Some((provider.id().to_string(), hit)));

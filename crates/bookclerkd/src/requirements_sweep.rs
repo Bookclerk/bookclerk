@@ -21,6 +21,7 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use bookclerk_library::control_plane::{
     acquire_lease, load_or_create_node_identity, sweep_job_requirements, RequirementsSweepReport,
@@ -47,12 +48,14 @@ pub const WAKEUP_SETTLE_MAX: Duration = Duration::from_secs(3);
 
 /// Starts the sweep loop.
 pub fn spawn_requirements_sweep(state: Arc<AppState>) {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("requirements_sweep", async move {
         sweep_loop(
             || {
                 let state = state.clone();
                 async move {
-                    run_requirements_sweep(&state).await;
+                    run_requirements_sweep(&state)
+                        .instrument(bookclerk_config::task::pass_span("requirements_sweep"))
+                        .await;
                 }
             },
             crate::node_queue::requirements_wakeup,
@@ -373,7 +376,7 @@ mod tests {
     async fn a_burst_of_wakeups_settles_once_it_goes_quiet() {
         let notify = Arc::new(tokio::sync::Notify::new());
         let sender = notify.clone();
-        let burst = tokio::spawn(async move {
+        let burst = bookclerk_config::task::spawn(async move {
             for _ in 0..8 {
                 tokio::time::sleep(Duration::from_millis(25)).await;
                 sender.notify_one();
@@ -402,7 +405,7 @@ mod tests {
     async fn a_steady_stream_of_wakeups_is_capped() {
         let notify = Arc::new(tokio::sync::Notify::new());
         let sender = notify.clone();
-        let stream = tokio::spawn(async move {
+        let stream = bookclerk_config::task::spawn(async move {
             for _ in 0..200 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
                 sender.notify_one();
@@ -434,7 +437,7 @@ mod tests {
         let counted = passes.clone();
         let notify = Arc::new(tokio::sync::Notify::new());
         let waiter = notify.clone();
-        let sweeper = tokio::spawn(super::sweep_loop(
+        let sweeper = bookclerk_config::task::spawn(super::sweep_loop(
             move || {
                 counted.fetch_add(1, Ordering::SeqCst);
                 std::future::ready(())

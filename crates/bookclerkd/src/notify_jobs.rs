@@ -19,6 +19,7 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use bookclerk_library::notifications::{
     link_for, DeliveryState, FailedAttempt, FailureEffect, SendWork, StallOutcome,
@@ -306,10 +307,13 @@ async fn send_params(state: &AppState, work: &SendWork) -> NotifySendParams {
 /// Every daemon runs it; the send jobs are deduplicated per delivery, so
 /// two daemons sweeping at once enqueue each job once.
 pub fn spawn_notify_sweep(state: Arc<AppState>) {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("notify_sweep", async move {
         loop {
             tokio::time::sleep(NOTIFY_SWEEP_INTERVAL).await;
-            if let Err(err) = sweep_once(&state).await {
+            if let Err(err) = sweep_once(&state)
+                .instrument(bookclerk_config::task::pass_span("notify_sweep"))
+                .await
+            {
                 warn!(error = %err, "notification sweep failed");
             }
         }

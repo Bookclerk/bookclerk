@@ -82,6 +82,12 @@ In place:
   sends `traceparent` to the daemon, the daemon names each response's
   trace in `traceparent`, and continues a caller's trace only for a
   request that carries credentials.
+- Every line the host writes is inside a span. Job runs, event
+  deliveries, background service passes and startup are root spans;
+  background services and each plugin process's output have a span of
+  their own; host crates start tasks and threads through
+  `bookclerk_config::task`, which keeps the caller's span, and their
+  `clippy.toml` refuses a bare `tokio::spawn` or `std::thread::spawn`.
 - The daemon always logs the database statement trace (`sql_trace`, one
   DEBUG event per database request with statement shapes, counts and a
   failed request's error, no bound values) on stderr and the OS
@@ -91,8 +97,9 @@ In place:
 
 Not yet done:
 
-- Spans beyond the daemon's request span and the CLI's command span.
-  Today the code has almost no others.
+- Spans inside a unit of work (around a guest call, a database batch, a
+  media job), links from a job or event back to the request that queued
+  it, and plugin output filed under the guest call that wrote it.
 - Syslog-style lines and a JSON log format switch for the CLI.
 - Changing the level of a running process.
 - An OTLP exporter.

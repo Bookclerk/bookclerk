@@ -938,7 +938,7 @@ static CUTTING: std::sync::LazyLock<Arc<tokio::sync::Mutex<()>>> =
 async fn cut_to_empty(file: &tokio::fs::File) -> std::io::Result<()> {
     let cutting = Arc::clone(&CUTTING).lock_owned().await;
     let handle = file.try_clone().await?.into_std().await;
-    tokio::task::spawn_blocking(move || {
+    bookclerk_config::task::spawn_blocking(move || {
         let done = handle.set_len(0);
         drop(cutting);
         done
@@ -1472,7 +1472,7 @@ mod tests {
     async fn silent_owner() -> (OwnerEndpoint, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let held = tokio::spawn(async move {
+        let held = bookclerk_config::task::spawn(async move {
             let (_socket, _) = listener.accept().await.unwrap();
             std::future::pending::<()>().await;
         });
@@ -1487,7 +1487,7 @@ mod tests {
     ) -> (OwnerEndpoint, tokio::task::JoinHandle<Vec<String>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let served = tokio::spawn(async move {
+        let served = bookclerk_config::task::spawn(async move {
             let mut requests = Vec::new();
             for answer in answers {
                 let (mut socket, _) = listener.accept().await.unwrap();
@@ -1549,7 +1549,7 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             let pieces = [answer[..cut].to_vec(), answer[cut..].to_vec()];
-            let served = tokio::spawn(async move {
+            let served = bookclerk_config::task::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
                 let mut byte = [0u8; 1];
@@ -1716,7 +1716,7 @@ mod tests {
         const COPY: &str = "0b7f6c7e-3d1a-4a52-9c1e-6f2f0f0c9a11";
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let held = tokio::spawn(async move {
+        let held = bookclerk_config::task::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             socket
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc")
@@ -1805,7 +1805,7 @@ mod tests {
     ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let served = tokio::spawn(async move {
+        let served = bookclerk_config::task::spawn(async move {
             let mut seen = Vec::new();
             for (status, answer) in answers {
                 let (mut socket, _) = listener.accept().await.unwrap();

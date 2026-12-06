@@ -285,7 +285,7 @@ async fn an_event_waits_for_the_sink_the_deployment_installs() {
     let recorder = Arc::new(Recorder::default());
     let sink: Arc<dyn SocketSink> = recorder.clone();
     let inner = Arc::downgrade(&broker.inner);
-    let delivery = tokio::spawn(async move {
+    let delivery = bookclerk_config::task::spawn(async move {
         deliver(
             &inner,
             SocketEvent::Message(SocketMessage {
@@ -307,7 +307,7 @@ async fn an_event_waiting_for_a_sink_ends_when_the_broker_is_dropped() {
     let files = tempfile::tempdir().expect("files");
     let broker = idle_broker(files.path());
     let inner = Arc::downgrade(&broker.inner);
-    let delivery = tokio::spawn(async move {
+    let delivery = bookclerk_config::task::spawn(async move {
         deliver(
             &inner,
             SocketEvent::Message(SocketMessage {
@@ -371,7 +371,7 @@ async fn an_event_still_reaches_a_sink_installed_long_after_it_arrived() {
     let recorder = Arc::new(Recorder::default());
     let sink: Arc<dyn SocketSink> = recorder.clone();
     let inner = Arc::downgrade(&broker.inner);
-    let delivery = tokio::spawn(async move {
+    let delivery = bookclerk_config::task::spawn(async move {
         deliver(
             &inner,
             SocketEvent::Message(SocketMessage {

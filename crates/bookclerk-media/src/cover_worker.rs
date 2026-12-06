@@ -133,7 +133,7 @@ impl CoverWorker {
             CoverRunner::InProcess => {
                 // The permit stays with the decode, which cannot be stopped,
                 // so a stalled one keeps its slot even after it is refused.
-                let decode = tokio::task::spawn_blocking(move || {
+                let decode = bookclerk_config::task::spawn_blocking(move || {
                     let _permit = permit;
                     bookclerk_cover::process(&cover)
                         .map_err(|err| MediaError::Cover(err.to_string()))
@@ -157,7 +157,7 @@ impl CoverWorker {
                 // the worker answers or is stopped, even when the caller is
                 // dropped (a cancelled acquire), so cancellations cannot pile
                 // covers up in the worker past the in-flight limit.
-                tokio::spawn(async move {
+                bookclerk_config::task::spawn(async move {
                     let _permit = permit;
                     ask(&running, id, cover).await
                 })
@@ -195,7 +195,7 @@ async fn ask(running: &Arc<Running>, id: u64, cover: Vec<u8>) -> Result<CoverSet
     // mid-write (a cancelled acquire) never leaves half a frame in the
     // pipe for the next cover to be read against.
     let writer = Arc::clone(running);
-    let send = tokio::spawn(async move {
+    let send = bookclerk_config::task::spawn(async move {
         let mut stdin = writer.stdin.lock().await;
         stdin.write_all(&frame).await?;
         stdin.flush().await
@@ -321,11 +321,14 @@ fn spawn(launch: &WorkerLaunch, confinement: Confinement, threads: usize) -> Res
         .map_err(|err| worker_error(format!("could not read cover worker output: {err}")))?;
     // The guard is built here, not inside the task, so a task dropped before
     // its first poll still marks the worker dead.
-    tokio::spawn(read_replies(
-        stdout,
-        Arc::clone(&pending),
-        ClearOnDrop(Arc::clone(&alive)),
-    ));
+    bookclerk_config::task::spawn_service(
+        "media.cover_worker",
+        read_replies(
+            stdout,
+            Arc::clone(&pending),
+            ClearOnDrop(Arc::clone(&alive)),
+        ),
+    );
     Ok(Running {
         stdin: tokio::sync::Mutex::new(stdin),
         pending,
