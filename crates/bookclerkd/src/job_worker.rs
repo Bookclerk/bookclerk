@@ -277,6 +277,7 @@ fn spawn_network_worker(state: Arc<AppState>, index: u32) {
                 filter: None,
                 node_bound: Some(crate::jobs::is_node_bound_key),
             };
+            let claim_started = chrono::Utc::now();
             match claim_with_replay(&library, &claim).await {
                 Ok(Some(claimed)) => {
                     // Own work comes first: the libraries this node is a
@@ -298,7 +299,10 @@ fn spawn_network_worker(state: Arc<AppState>, index: u32) {
                     // Nothing claimable: sleep until a job is queued or
                     // released here (notify), any `jobs` write commits
                     // (signal), a delayed job comes due, or the backstop.
-                    let due = match library.next_job_due(JobResourceClass::Network).await {
+                    let due = match library
+                        .next_job_due(JobResourceClass::Network, claim_started)
+                        .await
+                    {
                         Ok(due) => due,
                         Err(err) => {
                             warn!(error = %err, "next job due time unreadable");

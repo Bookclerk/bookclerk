@@ -792,15 +792,24 @@ impl LibraryStore {
     /// a commit signal, or its backstop) instead of polling. One index
     /// seek on `idx_event_deliveries_claim`.
     ///
+    /// # Arguments
+    ///
+    /// * `after` - When the claim that found nothing started. A delivery
+    ///   that came due while that claim was in flight is still answered;
+    ///   one already due before it, which the claim passed over, is not.
+    ///
     /// # Returns
     ///
-    /// `None` when no pending delivery waits for a later time.
+    /// `None` when no pending delivery comes due after `after`.
     ///
     /// # Errors
     ///
     /// Returns the read error.
-    pub async fn next_event_delivery_due(&self) -> Result<Option<chrono::DateTime<Utc>>> {
-        let now_s = Utc::now().to_rfc3339();
+    pub async fn next_event_delivery_due(
+        &self,
+        after: chrono::DateTime<Utc>,
+    ) -> Result<Option<chrono::DateTime<Utc>>> {
+        let now_s = after.to_rfc3339();
         let next: Option<String> = event_deliveries::Entity::find()
             .filter(event_deliveries::Column::State.eq(STATE_PENDING))
             .filter(event_deliveries::Column::RunAfter.gt(now_s))

@@ -240,6 +240,7 @@ fn spawn_delivery_worker(state: Arc<AppState>, deliveries: Arc<tokio::sync::Noti
                 &claim_ids,
                 ranks.get(&library, &files_dir, &claim_ids).await,
             );
+            let claim_started = chrono::Utc::now();
             match claim_delivery(&library, &owner, &groups, max_in_flight, &node_id).await {
                 Ok(Some(delivery)) => {
                     let span = bookclerk_config::root_span!(
@@ -258,7 +259,7 @@ fn spawn_delivery_worker(state: Arc<AppState>, deliveries: Arc<tokio::sync::Noti
                     // deliveries (notify), any delivery write commits
                     // (signal), a retry or resume comes due, or the
                     // backstop, which also reclaims expired leases.
-                    let due = match library.next_event_delivery_due().await {
+                    let due = match library.next_event_delivery_due(claim_started).await {
                         Ok(due) => due,
                         Err(err) => {
                             warn!(error = %err, "next delivery due time unreadable");

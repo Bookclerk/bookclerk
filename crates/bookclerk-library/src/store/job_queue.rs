@@ -28,9 +28,17 @@ impl LibraryStore {
     /// commit signal, or its backstop) instead of polling. One index seek
     /// on `idx_jobs_claim`.
     ///
+    /// # Arguments
+    ///
+    /// * `resource_class` - The worker's class.
+    /// * `after` - When the claim that found nothing started. A job that came
+    ///   due while that claim was in flight is still answered (and is
+    ///   claimable at once); one already due before it, which the claim
+    ///   passed over, is not, so it cannot spin the worker.
+    ///
     /// # Returns
     ///
-    /// `None` when no pending job of the class waits for a later time.
+    /// `None` when no pending job of the class comes due after `after`.
     ///
     /// # Errors
     ///
@@ -38,9 +46,10 @@ impl LibraryStore {
     pub async fn next_job_due(
         &self,
         resource_class: JobResourceClass,
+        after: chrono::DateTime<Utc>,
     ) -> Result<Option<chrono::DateTime<Utc>>> {
         use crate::column_read::SelectColumnExt as _;
-        let now_s = Utc::now().to_rfc3339();
+        let now_s = after.to_rfc3339();
         let next: Option<String> = jobs::Entity::find()
             .filter(jobs::Column::ResourceClass.eq(resource_class.as_str()))
             .filter(jobs::Column::State.eq(JobState::Pending.as_str()))
