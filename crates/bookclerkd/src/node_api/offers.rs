@@ -37,8 +37,8 @@ use bookclerk_acquire::{
     LibraryCopies, LibraryCopy, LibraryCopyError, LibraryCopyFile, LibraryCopyListing,
 };
 use bookclerk_library::control_plane::{
-    commit_copy_offer, load_upload, record_offer_download, refuse_catalog_title,
-    upload_fence_live, UploadCommit, UploadSession,
+    commit_copy_offer, load_upload, record_offer_download, refuse_catalog_title, upload_fence_live,
+    UploadCommit, UploadSession,
 };
 use bookclerk_library::{AcquireWriter, FileProbe, LibraryStore};
 use bookclerk_node_proto::{CopyRole, OfferedFile};
@@ -276,20 +276,22 @@ async fn take(
         files: offer.to_vec(),
     };
     let offered_pdf = offer.iter().any(|file| file.role == CopyRole::Pdf);
-    // A catalog offer's files are recorded under the offer, so they stay
-    // known as the branch's delivery.
-    let record_as = session
-        .is_catalog()
-        .then(|| AcquireWriter::for_offer(&session.upload_id));
+    // A catalog offer runs for no job (its job id names the kind), and its
+    // files are recorded under the offer, so they stay known as the
+    // branch's delivery.
+    let taking_for = if session.is_catalog() {
+        crate::jobs::TakeFor::Catalog(AcquireWriter::for_offer(&session.upload_id))
+    } else {
+        crate::jobs::TakeFor::Job(&session.job_id)
+    };
     if let Err(refusal) = crate::jobs::take_offered_copy(
         state,
         library,
         &session.upload_id,
         &session.holding_id,
-        &session.job_id,
+        taking_for,
         Arc::new(copies),
         offered_pdf,
-        record_as,
     )
     .await
     {

@@ -1141,6 +1141,19 @@ impl TakeRefused {
     }
 }
 
+/// Whose offer a [`take_offered_copy`] takes.
+pub(crate) enum TakeFor<'a> {
+    /// A copy offered for the acquire job with this id: the take's
+    /// temporary space counts toward that job's quota, and the files are
+    /// recorded under the run's own writer.
+    Job(&'a str),
+    /// A branch's catalog title: no job runs it (its size was checked
+    /// against the quota when the offer was granted), and its files are
+    /// recorded under this writer, the offer's, so they stay known as the
+    /// branch's delivery.
+    Catalog(bookclerk_library::AcquireWriter),
+}
+
 /// Takes the copy a branch offered of the title `holding_id` (an account
 /// holding of its acquire job, or its own node holding for a catalog
 /// offer) into this node's destinations through the library's own acquire
@@ -1157,10 +1170,8 @@ impl TakeRefused {
 /// work lock, as [`run_acquire`] does; writes to
 /// this node's destinations ([`crate::node_api::uploads::owner_destinations`])
 /// that take the title by their filters; one that fails to take its copy
-/// gets it from a later run, as after a local acquire. `record_as` names
-/// the writer the files are recorded under (a catalog offer's, so they
-/// stay known as the branch's delivery); `None` records under the run's
-/// own.
+/// gets it from a later run, as after a local acquire. `taking_for` says
+/// whose offer it is ([`TakeFor`]).
 ///
 /// # Errors
 ///
@@ -1170,10 +1181,9 @@ pub(crate) async fn take_offered_copy(
     library: &bookclerk_library::LibraryStore,
     upload_id: &str,
     holding_id: &str,
-    job_id: &str,
+    taking_for: TakeFor<'_>,
     copies: Arc<dyn bookclerk_acquire::LibraryCopies>,
     offered_pdf: bool,
-    record_as: Option<bookclerk_library::AcquireWriter>,
 ) -> Result<bookclerk_acquire::AcquireResult, TakeRefused> {
     let _guard = state.work_lock.lock().await;
     let cfg = state.config.read().await.clone();
@@ -1274,7 +1284,10 @@ pub(crate) async fn take_offered_copy(
         force: false,
         write_destinations: None,
         placement: Some(placement),
-        job_id: Some(job_id.to_string()),
+        job_id: match &taking_for {
+            TakeFor::Job(job_id) => Some((*job_id).to_string()),
+            TakeFor::Catalog(_) => None,
+        },
         temp_quota_bytes: Some(cfg.jobs.temp_quota_bytes),
         cancel: None,
         call_number: None,
@@ -1282,7 +1295,10 @@ pub(crate) async fn take_offered_copy(
         metadata: crate::covers::acquire_metadata(state).await,
         library_copies: bookclerk_acquire::LibraryCopySource::new(copies),
         destination_keys: bookclerk_acquire::DestinationKeys::default(),
-        record_as,
+        record_as: match taking_for {
+            TakeFor::Job(_) => None,
+            TakeFor::Catalog(writer) => Some(writer),
+        },
     };
     let source = NoStoreFetch {
         plugin_key: title.plugin_key.clone(),
@@ -1304,15 +1320,14 @@ pub(crate) async fn take_offered_copy(
             // A title that cannot be read back may have been written: that
             // is never answered as not taken, so the branch does not upload
             // over it.
-            let written =
-                library
-                    .title_of_holding(holding_id)
-                    .await
-                    .map_or(true, |after| {
-                        after.is_some_and(|after| {
-                            after.status == bookclerk_library::AcquireStatus::Acquired
-                        })
-                    });
+            let written = library
+                .title_of_holding(holding_id)
+                .await
+                .map_or(true, |after| {
+                    after.is_some_and(|after| {
+                        after.status == bookclerk_library::AcquireStatus::Acquired
+                    })
+                });
             if written {
                 warn!(holding_id, error = %err, "the acquire failed after it took the offered copy");
                 Err(TakeRefused::Failed)

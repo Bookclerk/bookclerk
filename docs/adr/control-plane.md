@@ -24,7 +24,11 @@
   `complete`, which the owner accepts only once every title of the job is
   acquired (2026-12-03, see [Copy sources](copy-sources.md)), superseding
   the per-title uploads and the closing upload under *Uploads* and
-  *Owner-decided success*.
+  *Owner-decided success*. A branch's own books go to the library as copy
+  offers too (`catalog.offer`, 2026-12-05, see
+  [Copy sources](copy-sources.md)), superseding `catalog.upload` and the
+  teeing of its files straight to the destinations under *Files reuse the
+  upload endpoint*.
 - **Date:** 2026-09-29 (Phase 2 and the Phase 3 decision: 2026-10-13; the
   library-install decision, the Phase 3 implementation, and the node and
   install/deploy terminology: 2026-10-14)

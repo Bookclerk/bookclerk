@@ -49,8 +49,8 @@ pub use naming::{
 pub use pipeline::{
     acquire_book, acquire_book_indexed, acquire_pdf_only, call_number_of, convert_copy,
     planned_storage_key, planned_storage_key_for, planned_storage_key_with_rules,
-    planned_title_folders, share_acquired_sibling, AcquireMetadata,
-    AcquireRequest, AcquireResult, CopyOutcome, CopyResult, CoverImages,
+    planned_title_folders, share_acquired_sibling, AcquireMetadata, AcquireRequest, AcquireResult,
+    CopyOutcome, CopyResult, CoverImages,
 };
 pub use realign::{realign_copy, CopyAudio, PreparedAlignment, RealignOutcome, RealignTarget};
 pub use reconcile::{

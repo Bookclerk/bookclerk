@@ -958,12 +958,14 @@ impl<S: BranchShelf> CatalogSync<S> {
                 seen = seen.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
                 hasher.update(&buf[..n]);
             }
-            let probe = (file.bitrate_kbps.is_some() || file.lossless || file.source_store.is_some())
-                .then(|| UploadProbe {
-                    bitrate_kbps: file.bitrate_kbps,
-                    lossless: file.lossless,
-                    source_store: file.source_store.clone(),
-                });
+            let probe = (file.bitrate_kbps.is_some()
+                || file.lossless
+                || file.source_store.is_some())
+            .then(|| UploadProbe {
+                bitrate_kbps: file.bitrate_kbps,
+                lossless: file.lossless,
+                source_store: file.source_store.clone(),
+            });
             files.push(OfferedFile {
                 name: file.name,
                 role: super::host_jobs::copy_role(file.role),
@@ -989,7 +991,9 @@ impl<S: BranchShelf> CatalogSync<S> {
             .await
         {
             Ok(upload) => upload,
-            Err(OwnerCallError::Refused(reason)) if reason == bookclerk_node_client::UNSUPPORTED => {
+            Err(OwnerCallError::Refused(reason))
+                if reason == bookclerk_node_client::UNSUPPORTED =>
+            {
                 anyhow::bail!("the library does not take catalog offers; update it to the same version as this branch");
             }
             Err(err) => return Err(call_error("catalog.offer", &err)),

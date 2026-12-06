@@ -67,7 +67,11 @@ impl AcquireRun {
     /// where an earlier run recorded a file of another of the `guarded`
     /// copies ([`LibraryStore::key_held_by_another_copy`]).
     pub(crate) fn guarding(guarded: Vec<OutputCopy>) -> Arc<Self> {
-        Self::with_guard(AcquireWriter::for_run(), guarded, UnlabelledAudio::Replaceable)
+        Self::with_guard(
+            AcquireWriter::for_run(),
+            guarded,
+            UnlabelledAudio::Replaceable,
+        )
     }
 
     /// [`Self::guarding`], recording under `writer` instead of a writer of

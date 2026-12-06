@@ -1078,7 +1078,7 @@ library holds as works, expressions and editions:
   written only when no claim changed since the resolver read them (the
   edition's highest claim `revision`), with an `edition_updated` event
   in the same batch (see [Chapters](playback.md#chapters));
-- `edition_files`: every key an acquire or a host upload wrote, per
+- `edition_files`: every key an acquire wrote, per
   destination, with the edition it belongs to (a branch's delivered
   title's included), its role (`audio`, `part`,
   `chapter`, `pdf`, `cover`, `sidecar`, `transcript`, `epub`) and, for an
@@ -1101,9 +1101,9 @@ library holds as works, expressions and editions:
   as `m4b` or `mp3`, and `copy_quality`, such as `original` or
   `64k-mono`; see [Keeping several
   copies](output.md#keeping-several-copies)); both are empty for
-  sidecars, the PDF and uploads. `writer` is the host upload that
-  claimed the key last, or the acquire run that wrote it
-  (`acquire:<32 hex>`, one id per run; `acquire` for a title a branch
+  sidecars and the PDF. `writer` is the acquire run that wrote the key
+  last (`acquire:<32 hex>`, one id per run; the offer's upload id for a
+  run that took a copy a branch offered; `acquire` for a title a branch
   imports from a library it joined). An acquire records each key just
   before writing it, and when the write fails it removes a record it
   had just made, so a later upload of the same title may claim the key.
@@ -1120,8 +1120,8 @@ library holds as works, expressions and editions:
   error and when the next background attempt is due, `failed` after 8
   failed attempts in a row, or `missing` when its file disappeared from
   the destination and `output.missing_files` is `mark_missing`. An acquire records each destination's outcome
-  before it marks the title acquired, and a branch's upload records the
-  destinations it wrote when it commits. Acquire runs read it to visit an acquired
+  before it marks the title acquired, a branch's offered copy included,
+  since the library's own acquire takes it. Acquire runs read it to visit an acquired
   edition a destination still lacks (see [Several
   destinations](output.md#several-destinations)). Every write of a copy
   sets a fresh `write_id`, so a pass that read a copy changes it only
@@ -1255,13 +1255,12 @@ edition's acquiring title recorded (`edition_acquisitions`) when every
 destination already holds it. The companion PDF is shared the same way
 once it is on the primary destination. Storage matching and reconcile
 walk the titles accounts hold and record what they find on the edition,
-once per edition; only the acquiring title clears or converts it. A host upload never replaces a file of
-its edition that another account's acquire or upload wrote, and an acquire
+once per edition; only the acquiring title clears or converts it. An acquire
 never writes a key another edition holds: the write is refused before it
 reaches storage. A book with
 no edition (a listing the resolver refused or has not resolved yet) is not
-acquired until a scan resolves it. A host upload names the title by its
-account holding, and one that resolves to no edition is refused
+acquired until a scan resolves it. A branch's copy offer names the title by
+its holding, and one that resolves to no edition is refused
 (`unknown_title`).
 
 Every stored title is linked into its work, expression, edition,

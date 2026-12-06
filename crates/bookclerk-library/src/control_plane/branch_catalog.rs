@@ -1530,7 +1530,7 @@ pub async fn grant_catalog_offer(
     .await
 }
 
-/// The upload ids of `node_id`'s catalog uploads.
+/// The upload ids of `node_id`'s catalog offers.
 fn catalog_uploads_of(node_id: &str) -> sea_orm::sea_query::SelectStatement {
     Query::select()
         .column(node_upload_sessions::Column::UploadId)
@@ -1667,7 +1667,7 @@ async fn detach(
 }
 
 /// The condition that a file record is one `node_id`'s (or, with `None`,
-/// any branch's) catalog uploads delivered for an edition nothing here holds any more: an entry left by
+/// any branch's) catalog offers delivered for an edition nothing here holds any more: an entry left by
 /// a branch that stopped sharing, withdrew the title or left. An edition
 /// an account or another branch still holds keeps the records, since its
 /// files are still that edition's.
@@ -1722,7 +1722,7 @@ async fn editions_left_behind(store: &LibraryStore, node_id: Option<&str>) -> Re
 
 /// Forgets the files branches left behind (entries "from a branch that
 /// left" and the like), of one branch or of every one: the
-/// `edition_files` records its catalog uploads wrote for editions nothing
+/// `edition_files` records its catalog offers wrote for editions nothing
 /// here holds any more. Answers how many editions' entries went. The files
 /// themselves stay in this library's outputs.
 ///
@@ -1747,7 +1747,7 @@ pub async fn remove_detached_branch_titles(
 /// One title a branch shares, as the owner's Settings → Branches lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BranchTitle {
-    /// The node holding's id (a catalog upload's `holding_id`).
+    /// The node holding's id (a catalog offer's `holding_id`).
     pub uuid: String,
     /// `node:<node_id>`.
     pub provenance: String,

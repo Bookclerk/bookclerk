@@ -20,7 +20,9 @@ use bookclerk_library::control_plane::{
     CatalogBegin, UploadGrant,
 };
 use bookclerk_library::LibraryStore;
-use bookclerk_node_proto::{seal_upload_token, Body, CatalogTitle, Frame, OfferedFile, CATALOG_ITEM};
+use bookclerk_node_proto::{
+    seal_upload_token, Body, CatalogTitle, Frame, OfferedFile, CATALOG_ITEM,
+};
 use rand::RngCore as _;
 use zeroize::Zeroize as _;
 

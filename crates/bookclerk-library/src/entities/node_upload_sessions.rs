@@ -20,18 +20,18 @@ pub struct Model {
     /// Lease generation the grant was made under; the upload is accepted
     /// only while it is the job's live fence for this node.
     pub lease_generation: i64,
-    /// Shared node that streams the files to its destinations.
+    /// Shared node that keeps the offered files aside for its acquire.
     pub receiving_node_id: String,
-    /// The title's holding (`holdings.id`): the account holding of a job
-    /// upload, or the node holding of a branch's catalog upload; empty for
-    /// a job's closing upload.
+    /// The title's holding (`holdings.id`): the account holding of a job's
+    /// copy offer, or the node holding of a branch's catalog offer.
     pub holding_id: String,
-    /// Storage key of the title's primary audio file.
+    /// Empty: an offer names no storage key (the column predates offers,
+    /// when an upload's primary audio key was kept here).
     pub primary_key: String,
-    /// The declared files and PDF key (JSON object `{files, pdfKey}`, each
-    /// file `{key, size, sha256, content_type}`).
+    /// The offer (JSON object `{offer, catalogDigest?}`): every offered
+    /// file, and for a catalog offer the title's manifest digest at grant.
     pub manifest_json: String,
-    /// Indexes of the files written to every destination (JSON list).
+    /// Indexes of the offered files received whole (JSON list).
     pub received_json: String,
     /// `open`, `committed` or `aborted`.
     pub state: String,

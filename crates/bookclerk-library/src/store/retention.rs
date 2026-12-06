@@ -181,7 +181,7 @@ impl LibraryStore {
                     .await
             }
             RecordPruneStep::UploadSessions => {
-                // A branch's catalog upload stays while a file record names
+                // A branch's catalog offer stays while a file record names
                 // it as writer: it is how those files are known to be that
                 // branch's (detached counts, Remove, and redelivery).
                 let referenced = sea_orm::sea_query::Query::select()
@@ -564,7 +564,7 @@ mod tests {
                     .map(|row| row.upload_id)
                     .collect();
             uploads.sort();
-            // A catalog upload a file record still names stays.
+            // A catalog offer a file record still names stays.
             assert_eq!(
                 uploads,
                 ["u-catalog", "u-discarding-here", "u-open", "u-recent"],

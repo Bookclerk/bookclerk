@@ -302,12 +302,12 @@ A probe never decides whether a file is kept. When the tag process is
 missing and `media.isolation` is `required`, or the reader cannot parse
 the file, the file is stored as before and its row stays unprobed.
 
-A host or a branch that acquires a book probes it the same way before
-uploading, and sends the bitrate, lossless flag and source store beside
-the file's media type. The library checks them with the manifest (a
-bitrate up to 20,000 kbps, a plain store id) and stores them when the
-upload commits, so an upload that is aborted or never finishes describes
-nothing. The values are the sender's word about its own file. They come
+A branch that acquires a book probes it the same way before offering
+its copy, and sends the bitrate, lossless flag and source store beside
+each audio file's media type. The library checks them with the offer (a
+bitrate up to 20,000 kbps, a plain store id), and its own acquire takes
+the copy and records what it stores, so an offer that is aborted or never
+finishes describes nothing. The values are the sender's word about its own file. They come
 from a node the library already trusts with the title, and they are only
 used to choose between two copies of the same edition.
 
