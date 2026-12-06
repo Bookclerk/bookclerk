@@ -614,18 +614,21 @@ pub async fn guest_execute_atomic(
     let deadline =
         (envelope.request.deadline_unix_ms > 0).then_some(envelope.request.deadline_unix_ms);
     let caps = bookclerk_db_exec::ExecCaps::from_capabilities(&capabilities_for(&conn));
-    if reads_beside_writer(&conn, &envelope) {
-        return bookclerk_db_exec::with_read_snapshot(guest_execute_typed(
-            &conn,
-            envelope,
-            library_typed_session(deadline),
-            caps,
-        ))
-        .await;
+    let reads = reads_beside_writer(&conn, &envelope);
+    // Boxed: the typed batch future is large, and two copies inline would
+    // overflow a test thread's stack.
+    let batch = Box::pin(guest_execute_typed(
+        &conn,
+        envelope,
+        library_typed_session(deadline),
+        caps,
+    ));
+    if reads {
+        return bookclerk_db_exec::with_read_snapshot(batch).await;
     }
     let gate = txn_gate();
     let _gate = gate.lock().await;
-    guest_execute_typed(&conn, envelope, library_typed_session(deadline), caps).await
+    batch.await
 }
 
 /// True when `envelope` may run as a read snapshot beside the writer.
@@ -669,18 +672,20 @@ pub async fn guest_execute_streamed_request(
     let caps = streamed_exec_caps(&conn)?;
     let deadline =
         (envelope.request.deadline_unix_ms > 0).then_some(envelope.request.deadline_unix_ms);
-    let reply = if reads_beside_writer(&conn, &envelope) {
-        bookclerk_db_exec::with_read_snapshot(guest_execute_typed(
-            &conn,
-            envelope,
-            library_typed_session(deadline),
-            caps,
-        ))
-        .await?
+    let reads = reads_beside_writer(&conn, &envelope);
+    // Boxed for the same reason as in `guest_execute_atomic`.
+    let batch = Box::pin(guest_execute_typed(
+        &conn,
+        envelope,
+        library_typed_session(deadline),
+        caps,
+    ));
+    let reply = if reads {
+        bookclerk_db_exec::with_read_snapshot(batch).await?
     } else {
         let gate = txn_gate();
         let _gate = gate.lock().await;
-        guest_execute_typed(&conn, envelope, library_typed_session(deadline), caps).await?
+        batch.await?
     };
     ExecuteStream::from_reply(&reply)
 }
