@@ -770,6 +770,11 @@ async fn a_catalog_offer_commits_only_under_the_live_fence() {
     );
     let rows = list_branch_titles(&store, None, 10).await.unwrap();
     assert!(rows[0].delivered, "the files arrived");
+    let edition = store
+        .edition_of_holding(&rows[0].uuid)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(pending_deliveries(&store, BRANCH, 10)
         .await
         .unwrap()
@@ -811,6 +816,14 @@ async fn a_catalog_offer_commits_only_under_the_live_fence() {
         }
     );
     assert_eq!(
+        store
+            .edition_acquisition(&edition)
+            .await
+            .unwrap()
+            .map(|row| row.status),
+        Some(crate::models::AcquireStatus::Acquired)
+    );
+    assert_eq!(
         remove_detached_branch_titles(&store, None).await.unwrap(),
         1
     );
@@ -818,6 +831,9 @@ async fn a_catalog_offer_commits_only_under_the_live_fence() {
         branch_title_counts(&store, BRANCH).await.unwrap().detached,
         0
     );
+    // With no file on record, the edition is no longer acquired here: a
+    // branch sharing it again is asked for its files.
+    assert_eq!(store.edition_acquisition(&edition).await.unwrap(), None);
 }
 
 #[tokio::test]

@@ -1321,7 +1321,8 @@ counts it as holding those titles. Files it already delivered are kept.
 When nothing else in A holds that book either, its files are marked as
 from a branch that left, until the owner removes the entries with
 **Remove** (or `POST /api/config/branches/titles/remove {node_id?}`). The
-files themselves stay in A's outputs. A book a store account or another
+files themselves stay in A's outputs. A book left with no files on record
+is no longer marked acquired in A either. A book a store account or another
 branch in A still holds keeps its files as that book's. If the branch
 shares the title again later, it is delivered again.
 

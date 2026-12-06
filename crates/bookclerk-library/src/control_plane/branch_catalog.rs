@@ -1763,6 +1763,13 @@ async fn editions_left_behind(store: &LibraryStore, node_id: Option<&str>) -> Re
 /// here holds any more. Answers how many editions' entries went. The files
 /// themselves stay in this library's outputs.
 ///
+/// An edition left with no file on record also loses its acquire state in
+/// the same batch: the library no longer knows a copy of it, so a branch
+/// that shares the title again is asked for its files and its take
+/// acquires them, rather than finding the edition acquired and recording
+/// a delivery with no files behind it. An edition that keeps files of
+/// another writer (an acquire, another branch's offer) keeps its state.
+///
 /// # Errors
 ///
 /// Returns the read or write error.
@@ -1771,13 +1778,57 @@ pub async fn remove_detached_branch_titles(
     node_id: Option<&str>,
 ) -> Result<u64> {
     let removed = editions_left_behind(store, node_id).await?;
-    if removed > 0 {
-        edition_files::Entity::delete_many()
-            .filter(left_behind_by(node_id))
-            .exec(store.db())
-            .await
-            .map_err(LibraryError::Orm)?;
+    if removed == 0 {
+        return Ok(0);
     }
+    // The catalog offers whose files are forgotten: the branch's, or every
+    // branch's.
+    let (writers, writer_params) = match node_id {
+        Some(node_id) => (
+            "SELECT upload_id FROM node_upload_sessions WHERE node_id = ? AND job_id = ?",
+            vec![text(node_id), text(CATALOG_ITEM)],
+        ),
+        None => (
+            "SELECT upload_id FROM node_upload_sessions WHERE job_id = ?",
+            vec![text(CATALOG_ITEM)],
+        ),
+    };
+    let held = "SELECT edition_id FROM store_listings \
+                WHERE id IN (SELECT listing_id FROM holdings)";
+    let left_behind =
+        format!("owner_kind = 'edition' AND writer IN ({writers}) AND owner_id NOT IN ({held})");
+    let reset_params: Vec<DbValue> = writer_params
+        .iter()
+        .chain(writer_params.iter())
+        .cloned()
+        .collect();
+    let statements = vec![
+        exec(
+            &format!(
+                "DELETE FROM edition_acquisitions \
+                 WHERE edition_id IN (SELECT owner_id FROM edition_files WHERE {left_behind}) \
+                   AND edition_id NOT IN (SELECT owner_id FROM edition_files \
+                     WHERE owner_kind = 'edition' AND writer NOT IN ({writers}))"
+            ),
+            reset_params,
+        ),
+        exec(
+            &format!("DELETE FROM edition_files WHERE {left_behind}"),
+            writer_params,
+        ),
+    ];
+    batch::execute_host_batch(
+        store,
+        request(
+            &format!(
+                "branch-titles-forgotten:{}:{}",
+                node_id.unwrap_or("*"),
+                stamp()
+            ),
+            statements,
+        ),
+    )
+    .await?;
     Ok(removed)
 }
 
