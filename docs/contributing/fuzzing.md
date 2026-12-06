@@ -2522,7 +2522,11 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   review count comes only with a score; a price is 0 to 10,000,000 cents
   in a three-letter currency, labelled in dollars only for USD; the
   product link, cover and sample are absolute `https` links; the synopsis
-  has trimmed lines and no runs of blank lines. Reader
+  has trimmed lines and no runs of blank lines. A record names at most one
+  series, never the stand-alone pseudo-series; its series id, when it has
+  one, is a lower-case series page path (`our-productions/series/….html`,
+  never a letter shelf or a climbing path) found in the page, and a page
+  with no series link gives none. Reader
   `parseProductDetail` in `source-graphicaudio/src/detail.ts`; corpus
   `fuzz/graphicaudio_catalog/`.
 

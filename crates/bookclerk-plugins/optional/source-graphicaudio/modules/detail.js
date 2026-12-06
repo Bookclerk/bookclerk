@@ -395,7 +395,9 @@ export function dollars(cents) {
  * @returns The path, or `undefined` when the page links no series page.
  */
 function seriesLink(page) {
-    for (const a of page.root.select('a[href*="/our-productions/series/"]')) {
+    // Every link is read, not only those whose href matches the path's case:
+    // the store's paths are case-insensitive and `seriesPath` folds case.
+    for (const a of page.root.select("a[href]")) {
         const path = seriesPath(a.attr("href") ?? "");
         if (path !== undefined)
             return path;
