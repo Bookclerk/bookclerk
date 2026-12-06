@@ -23,12 +23,13 @@ use crate::generated::{
     read_catalog_detail_reply, read_catalog_hits_reply, read_cli_invoke_params,
     read_cli_invoke_reply, read_cli_schema, read_cli_schema_reply, read_config_option,
     read_database_adapter_config, read_diagnose_reply, read_download_results_reply,
-    read_event_poll_reply, read_expand_candidates_params, read_external_user_reply,
-    read_fetch_title_params, read_invocation, read_list_deals_params, read_login_complete_params,
-    read_login_params, read_login_reply, read_login_start_reply, read_media_download_params,
-    read_metadata_chapters_params, read_metadata_chapters_reply, read_metadata_lookup_params,
-    read_metadata_records_reply, read_metadata_search_params, read_plugin_event,
-    read_publish_reply, read_purchase_hint_params, read_purchase_hint_reply,
+    read_entity_listing_reply, read_event_poll_reply, read_expand_candidates_params,
+    read_external_user_reply, read_fetch_title_params, read_invocation,
+    read_list_contributor_params, read_list_deals_params, read_list_series_params,
+    read_login_complete_params, read_login_params, read_login_reply, read_login_start_reply,
+    read_media_download_params, read_metadata_chapters_params, read_metadata_chapters_reply,
+    read_metadata_lookup_params, read_metadata_records_reply, read_metadata_search_params,
+    read_plugin_event, read_publish_reply, read_purchase_hint_params, read_purchase_hint_reply,
     read_purchase_hints_params, read_purchase_hints_reply, read_quality_offers_params,
     read_quality_offers_reply, read_refresh_credentials_params, read_refresh_credentials_reply,
     read_revoke_account_params, read_scan_library_params, read_scan_params, read_scan_reply,
@@ -37,21 +38,23 @@ use crate::generated::{
     write_brand, write_catalog_detail_params, write_catalog_detail_reply, write_catalog_hits_reply,
     write_cli_invoke_params, write_cli_invoke_reply, write_cli_schema, write_cli_schema_reply,
     write_config_option, write_database_adapter_config, write_diagnose_reply,
-    write_download_results_reply, write_event_poll_reply, write_expand_candidates_params,
-    write_external_user_reply, write_fetch_title_params, write_invocation, write_list_deals_params,
-    write_login_complete_params, write_login_params, write_login_reply, write_login_start_reply,
-    write_media_download_params, write_metadata_chapters_params, write_metadata_chapters_reply,
-    write_metadata_lookup_params, write_metadata_records_reply, write_metadata_search_params,
-    write_plugin_event, write_publish_reply, write_purchase_hint_params, write_purchase_hint_reply,
-    write_purchase_hints_params, write_purchase_hints_reply, write_quality_offers_params,
-    write_quality_offers_reply, write_refresh_credentials_params, write_refresh_credentials_reply,
-    write_revoke_account_params, write_scan_library_params, write_scan_params, write_scan_reply,
-    write_search_catalog_params, write_sign_in_request, write_sign_in_response_reply,
-    write_source_accounts_reply, write_sync_listening_reply, CatalogDetail, CatalogHits,
-    DiagnoseResult, DownloadResult, DownloadResults, EventPollResult, Invocation,
-    MediaDownloadParams, MetadataChapters, MetadataChaptersParams, MetadataLookupParams,
-    MetadataRecord, MetadataRecords, MetadataSearchParams, PluginEvent, PublishOk,
-    PurchaseHintResult, PurchaseHintsResult, SourceAccounts, SyncListeningResult,
+    write_download_results_reply, write_entity_listing_reply, write_event_poll_reply,
+    write_expand_candidates_params, write_external_user_reply, write_fetch_title_params,
+    write_invocation, write_list_contributor_params, write_list_deals_params,
+    write_list_series_params, write_login_complete_params, write_login_params, write_login_reply,
+    write_login_start_reply, write_media_download_params, write_metadata_chapters_params,
+    write_metadata_chapters_reply, write_metadata_lookup_params, write_metadata_records_reply,
+    write_metadata_search_params, write_plugin_event, write_publish_reply,
+    write_purchase_hint_params, write_purchase_hint_reply, write_purchase_hints_params,
+    write_purchase_hints_reply, write_quality_offers_params, write_quality_offers_reply,
+    write_refresh_credentials_params, write_refresh_credentials_reply, write_revoke_account_params,
+    write_scan_library_params, write_scan_params, write_scan_reply, write_search_catalog_params,
+    write_sign_in_request, write_sign_in_response_reply, write_source_accounts_reply,
+    write_sync_listening_reply, CatalogDetail, CatalogHits, DiagnoseResult, DownloadResult,
+    DownloadResults, EventPollResult, Invocation, MediaDownloadParams, MetadataChapters,
+    MetadataChaptersParams, MetadataLookupParams, MetadataRecord, MetadataRecords,
+    MetadataSearchParams, PluginEvent, PublishOk, PurchaseHintResult, PurchaseHintsResult,
+    SourceAccounts, SyncListeningResult,
 };
 #[cfg(feature = "host")]
 use crate::host_roles::HostAdapterDatabaseSession;
@@ -97,17 +100,29 @@ use crate::rpc_types::{
 };
 use crate::{
     capnp_u32_len, require_plugin_migration_registration, AuthenticateUserParams,
-    CatalogDetailParams, CatalogHit, CliInvokeParams, CliInvokeResult, CliSchema, EventReadPage,
-    EventReadRequest, ExpandCandidatesParams, ExternalUser, FetchTitleParams, ListDealsParams,
-    ListeningProgress, LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, PlainFetch,
-    PluginError, PluginMigration, PluginMigrationOp, PurchaseHint, PurchaseHintParams,
-    PurchaseHintsParams, QualityOffersParams, QualityOffersResult, RefreshCredentialsParams,
-    RefreshCredentialsResult, Result, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
-    SearchCatalogParams, SignInRequest, SignInResponse, SourceAccount,
-    MAX_PLUGIN_MIGRATION_ID_BYTES,
+    CatalogDetailParams, CatalogHit, CliInvokeParams, CliInvokeResult, CliSchema, EntityListing,
+    EventReadPage, EventReadRequest, ExpandCandidatesParams, ExternalUser, FetchTitleParams,
+    ListContributorParams, ListDealsParams, ListSeriesParams, ListeningProgress,
+    LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, PlainFetch, PluginError,
+    PluginMigration, PluginMigrationOp, PurchaseHint, PurchaseHintParams, PurchaseHintsParams,
+    QualityOffersParams, QualityOffersResult, RefreshCredentialsParams, RefreshCredentialsResult,
+    Result, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams,
+    SignInRequest, SignInResponse, SourceAccount, MAX_PLUGIN_MIGRATION_ID_BYTES,
 };
 
 use crate::generated::RoundTripFailure;
+
+/// Maps a guest built before `method` existed (`Unimplemented`) to
+/// `unsupported`, so the host treats it like a store that declared nothing.
+fn unimplemented_as(method: &str, err: capnp::Error) -> PluginError {
+    if err.kind == capnp::ErrorKind::Unimplemented {
+        PluginError::unsupported(format!(
+            "ContentSource.{method} is not implemented by this guest"
+        ))
+    } else {
+        from_capnp(err)
+    }
+}
 
 pub(super) fn from_capnp(err: impl std::fmt::Display) -> PluginError {
     PluginError::unavailable(err.to_string())
@@ -3149,6 +3164,26 @@ impl content_source_capnp::Server for ContentSourceServer {
         write_catalog_detail_reply(results.get().init_result(), &outcome)
     }
 
+    async fn list_series(
+        self: Rc<Self>,
+        params: content_source_capnp::ListSeriesParams,
+        mut results: content_source_capnp::ListSeriesResults,
+    ) -> capnp::Result<()> {
+        let params = read_list_series_params(params.get()?.get_params()?)?;
+        let outcome = self.inner.list_series(params).await;
+        write_entity_listing_reply(results.get().init_result(), &outcome)
+    }
+
+    async fn list_contributor(
+        self: Rc<Self>,
+        params: content_source_capnp::ListContributorParams,
+        mut results: content_source_capnp::ListContributorResults,
+    ) -> capnp::Result<()> {
+        let params = read_list_contributor_params(params.get()?.get_params()?)?;
+        let outcome = self.inner.list_contributor(params).await;
+        write_entity_listing_reply(results.get().init_result(), &outcome)
+    }
+
     async fn quality_offers(
         self: Rc<Self>,
         params: content_source_capnp::QualityOffersParams,
@@ -5144,6 +5179,26 @@ impl ContentSource for ContentSourceClient {
             .map_err(from_capnp)?
             .map(|ok| ok.found.then_some(ok.hit))
     }
+    async fn list_series(&self, params: ListSeriesParams) -> Result<EntityListing> {
+        let mut req = self.client.list_series_request();
+        write_list_series_params(req.get().init_params(), &params).map_err(from_capnp)?;
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| unimplemented_as("listSeries", err))?;
+        read_entity_listing_reply(reply_result!(reply)).map_err(from_capnp)?
+    }
+    async fn list_contributor(&self, params: ListContributorParams) -> Result<EntityListing> {
+        let mut req = self.client.list_contributor_request();
+        write_list_contributor_params(req.get().init_params(), &params).map_err(from_capnp)?;
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| unimplemented_as("listContributor", err))?;
+        read_entity_listing_reply(reply_result!(reply)).map_err(from_capnp)?
+    }
     async fn quality_offers(&self, params: QualityOffersParams) -> Result<QualityOffersResult> {
         let mut req = self.client.quality_offers_request();
         write_quality_offers_params(req.get().init_params(), &params).map_err(from_capnp)?;
@@ -7005,6 +7060,8 @@ mod tests {
                 price_by_asin: false,
                 detail_by_product_id: true,
                 quality_offers: true,
+                series_listing: true,
+                contributor_listing: false,
             },
             ..PluginDescribe::default()
         };
@@ -7025,6 +7082,8 @@ mod tests {
         assert!(!back.catalog.price_by_asin);
         assert!(back.catalog.detail_by_product_id);
         assert!(back.catalog.quality_offers);
+        assert!(back.catalog.series_listing);
+        assert!(!back.catalog.contributor_listing);
         assert_eq!(back, declared);
 
         // A guest that never sets the struct declares nothing.
@@ -7039,6 +7098,7 @@ mod tests {
         assert!(!back.catalog.detail_by_isbn);
         assert!(!back.catalog.detail_by_product_id);
         assert!(!back.catalog.quality_offers);
+        assert!(!back.catalog.series_listing);
     }
 
     struct MemDest {
@@ -8178,6 +8238,49 @@ mod tests {
 
     #[async_trait::async_trait(?Send)]
     impl ContentSource for OfferStore {
+        async fn list_series(
+            &self,
+            params: crate::ListSeriesParams,
+        ) -> Result<crate::EntityListing> {
+            if params.store_series_id != "S1" {
+                return Ok(crate::EntityListing::default());
+            }
+            Ok(crate::EntityListing {
+                found: true,
+                profile: crate::EntityProfile {
+                    name: params.name,
+                    description: Some("A long saga.".into()),
+                    image_url: Some("https://img.example/s1.jpg".into()),
+                    url: None,
+                },
+                hits: vec![crate::CatalogHit {
+                    product_id: "B1".into(),
+                    title: "Book One".into(),
+                    credits: vec![crate::Credit {
+                        name: "Ann Author".into(),
+                        role: crate::CreditRole::Author,
+                        level: crate::CreditLevel::RoleDefault,
+                        store_contributor_id: Some("A1".into()),
+                    }],
+                    series_entries: vec![crate::SeriesEntry {
+                        name: "Saga".into(),
+                        position: Some("1".into()),
+                        store_series_id: Some("S1".into()),
+                    }],
+                    ..crate::CatalogHit::default()
+                }],
+                next_page: Some(params.page.max(1) + 1),
+                total: Some(9),
+            })
+        }
+
+        async fn list_contributor(
+            &self,
+            _params: crate::ListContributorParams,
+        ) -> Result<crate::EntityListing> {
+            Err(PluginError::rate_limited("slow down", None))
+        }
+
         async fn quality_offers(
             &self,
             params: crate::QualityOffersParams,
@@ -8260,6 +8363,69 @@ mod tests {
                 };
                 let err = plain
                     .refresh_credentials(params)
+                    .await
+                    .expect_err("unsupported");
+                assert_eq!(err.code, PluginErrorCode::Unsupported, "{err}");
+            })
+            .await;
+    }
+
+    /// A series page crosses the wire with its profile, hits, store ids and
+    /// paging; an unknown id is not found; a rate limit keeps its code; and a
+    /// store without the methods answers `unsupported`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn entity_listings_round_trip_over_capnp() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let client = ContentSourceClient {
+                    client: capnp_rpc::new_client(ContentSourceServer {
+                        inner: Arc::new(OfferStore),
+                    }),
+                };
+                let params = crate::ListSeriesParams {
+                    store_series_id: "S1".into(),
+                    name: Some("Saga".into()),
+                    region: "us".into(),
+                    page: 1,
+                    limit: 20,
+                };
+                let page = client.list_series(params.clone()).await.expect("series");
+                assert!(page.found);
+                assert_eq!(page.profile.name.as_deref(), Some("Saga"));
+                assert_eq!(page.next_page, Some(2));
+                assert_eq!(page.total, Some(9));
+                assert_eq!(
+                    page.hits[0].credits[0].store_contributor_id.as_deref(),
+                    Some("A1")
+                );
+                assert_eq!(
+                    page.hits[0].series_entries[0].store_series_id.as_deref(),
+                    Some("S1")
+                );
+                let missing = client
+                    .list_series(crate::ListSeriesParams {
+                        store_series_id: "nope".into(),
+                        ..params.clone()
+                    })
+                    .await
+                    .expect("not found");
+                assert!(!missing.found && missing.hits.is_empty());
+                let err = client
+                    .list_contributor(crate::ListContributorParams::default())
+                    .await
+                    .expect_err("limited");
+                assert_eq!(err.code, PluginErrorCode::RateLimited, "{err}");
+
+                let plain = ContentSourceClient {
+                    client: capnp_rpc::new_client(ContentSourceServer {
+                        inner: Arc::new(PricingStore { limited: false }),
+                    }),
+                };
+                let err = plain.list_series(params).await.expect_err("unsupported");
+                assert_eq!(err.code, PluginErrorCode::Unsupported, "{err}");
+                let err = plain
+                    .list_contributor(crate::ListContributorParams::default())
                     .await
                     .expect_err("unsupported");
                 assert_eq!(err.code, PluginErrorCode::Unsupported, "{err}");

@@ -355,6 +355,10 @@ pub struct ExternalSource {
     price_by_asin: bool,
     /// Declared `CatalogCapabilities.qualityOffers` from `describe()`.
     quality_offers: bool,
+    /// Declared `CatalogCapabilities.seriesListing` from `describe()`.
+    series_listing: bool,
+    /// Declared `CatalogCapabilities.contributorListing` from `describe()`.
+    contributor_listing: bool,
     /// Declared `[acquire]` download pace from the manifest.
     acquire_pace: bookclerk_library::pacing::AcquirePace,
     /// Scoped data directory for this plugin only.
@@ -653,6 +657,8 @@ impl ExternalSource {
         let price_by_isbn = describe.catalog.price_by_isbn;
         let price_by_asin = describe.catalog.price_by_asin;
         let quality_offers = describe.catalog.quality_offers;
+        let series_listing = describe.catalog.series_listing;
+        let contributor_listing = describe.catalog.contributor_listing;
         let acquire_pace = plugin.manifest.acquire.as_ref().map_or_else(
             bookclerk_library::pacing::AcquirePace::default,
             |declared| {
@@ -679,6 +685,8 @@ impl ExternalSource {
             price_by_isbn,
             price_by_asin,
             quality_offers,
+            series_listing,
+            contributor_listing,
             acquire_pace,
             plugin_data_dir,
             source_config,
@@ -1209,6 +1217,73 @@ impl ContentSource for ExternalSource {
 
     fn answers_quality_offers(&self) -> bool {
         self.quality_offers
+    }
+
+    fn answers_entity_listing(&self, kind: bookclerk_source::EntityKind) -> bool {
+        match kind {
+            bookclerk_source::EntityKind::Series => self.series_listing,
+            bookclerk_source::EntityKind::Contributor => self.contributor_listing,
+        }
+    }
+
+    async fn list_entity(
+        &self,
+        query: &bookclerk_source::EntityQuery,
+    ) -> bookclerk_source::Result<Option<bookclerk_source::EntityPage>> {
+        if !self.answers_entity_listing(query.kind) || query.store_id.trim().is_empty() {
+            return Ok(None);
+        }
+        let (page, limit) = (query.page.max(1), query.limit);
+        let call = match query.kind {
+            bookclerk_source::EntityKind::Series => {
+                let params = bookclerk_plugin_sdk::ListSeriesParams {
+                    store_series_id: query.store_id.clone(),
+                    name: query.name.clone(),
+                    region: query.region.clone(),
+                    page,
+                    limit,
+                };
+                self.session
+                    .storefront(move |src| async move { src.list_series(params).await })
+                    .await
+            }
+            bookclerk_source::EntityKind::Contributor => {
+                let params = bookclerk_plugin_sdk::ListContributorParams {
+                    store_contributor_id: query.store_id.clone(),
+                    name: query.name.clone(),
+                    role: query
+                        .role
+                        .unwrap_or(bookclerk_plugin_sdk::CreditRole::Author),
+                    region: query.region.clone(),
+                    page,
+                    limit,
+                };
+                self.session
+                    .storefront(move |src| async move { src.list_contributor(params).await })
+                    .await
+            }
+        };
+        let listing = match call {
+            Ok(listing) => listing,
+            Err(crate::PluginError::RateLimited { retry_after, .. }) => {
+                return Err(bookclerk_source::SourceError::RateLimited(retry_after));
+            }
+            Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),
+        };
+        bookclerk_plugin_abi::validate_entity_listing(&listing, page, limit)
+            .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
+        Ok(Some(bookclerk_source::EntityPage {
+            found: listing.found,
+            profile: listing.profile,
+            hits: listing
+                .hits
+                .into_iter()
+                .filter(|hit| self.declared_hit(hit))
+                .map(catalog_hit_from_abi)
+                .collect(),
+            next_page: listing.next_page.filter(|n| *n != 0),
+            total: listing.total,
+        }))
     }
 
     async fn quality_offers(

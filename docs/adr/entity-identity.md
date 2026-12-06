@@ -67,9 +67,12 @@ credits and series are settled writes nothing.
 ### 5. Store ids reach the host from the ABI
 
 Series ids come from `SeriesEntry.storeSeriesId` and, for Audible titles,
-the series ASIN. A contributor's store id needs a new ABI field, which a
-later change adds together with the TypeScript and Python SDKs; until then
-contributors join only through a shared work.
+the series ASIN. Contributor ids come from `Credit.storeContributorId`
+(an Audible author ASIN), added to the ABI with the TypeScript and Python
+SDKs; a credit without one joins only through a shared work. The same ids
+are what a store lists a series or person by (`listSeries`,
+`listContributor`; see
+[Series and people listings](../plugins/abi.md#series-and-people-listings)).
 
 ## Consequences
 

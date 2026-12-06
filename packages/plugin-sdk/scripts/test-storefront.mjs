@@ -20,6 +20,8 @@ const {
   normalizeLanguage,
   sampleUrl,
   seriesEntries,
+  entityPageWindow,
+  MAX_ENTITY_PAGE,
   splitDisplayNames,
 } = await import(join(root, "../dist/storefront.js"));
 
@@ -56,6 +58,7 @@ assert.equal(identifier("isbn", "  "), undefined);
 assert.deepEqual(seriesEntries(" Saga ", " 3 "), [{ name: "Saga", position: "3" }]);
 assert.deepEqual(seriesEntries("Saga", " "), [{ name: "Saga" }]);
 assert.deepEqual(seriesEntries(null, "1"), []);
+assert.deepEqual(seriesEntries("Saga", null, " saga "), [{ name: "Saga", storeSeriesId: "saga" }]);
 assert.equal(languageRank("english", "en"), 0);
 assert.equal(languageRank(undefined, "en"), 1);
 assert.equal(languageRank("spanish", "en"), 2);
@@ -64,3 +67,9 @@ assert.equal(abridgementFromFlag(undefined), "unknown");
 assert.equal(abridgementFromFlag(true), "abridged");
 assert.equal(abridgementFromFlag(false), "unabridged");
 console.log("ok credit, identifier, series and language shapes");
+
+assert.deepEqual(entityPageWindow(45, 1, 20), { start: 0, end: 20, nextPage: 2 });
+assert.deepEqual(entityPageWindow(45, 3, 20), { start: 40, end: 45 });
+assert.deepEqual(entityPageWindow(45, 0, 0), { start: 0, end: 20, nextPage: 2 });
+assert.deepEqual(entityPageWindow(45, 9, 20), { start: 45, end: 45 });
+assert.equal(entityPageWindow(500, 1, 10_000).end, MAX_ENTITY_PAGE);

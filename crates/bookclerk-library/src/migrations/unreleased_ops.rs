@@ -634,6 +634,41 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_catalog_intake_created ON catalog_intake(created_at, id)",
     ),
+    // What a store says about one of its series or people, keyed by the
+    // store's own id for it (`series_identifiers` / `contributor_identifiers`
+    // name the entity), and when the `catalog_fill` job last listed it
+    // (`store::store_entities`). A row with no `filled_at` is waiting for
+    // its first listing.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS store_entities (
+        kind TEXT NOT NULL CHECK (kind IN ('series', 'contributor')),
+        scheme TEXT NOT NULL,
+        marketplace TEXT NOT NULL DEFAULT '',
+        value TEXT NOT NULL,
+        name TEXT,
+        description TEXT,
+        image_url TEXT,
+        page_url TEXT,
+        book_count INTEGER,
+        found INTEGER NOT NULL DEFAULT 1,
+        wanted_at TEXT NOT NULL,
+        filled_at TEXT,
+        PRIMARY KEY (kind, scheme, marketplace, value)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_store_entities_due ON store_entities(scheme, filled_at, wanted_at)",
+    ),
+    // Listing calls the `catalog_fill` job made to one store on one UTC day,
+    // held to `discovery.catalog_fill_daily_calls`.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS catalog_fill_calls (
+        scheme TEXT NOT NULL,
+        day TEXT NOT NULL,
+        calls INTEGER NOT NULL,
+        PRIMARY KEY (scheme, day)
+    )",
+    ),
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS title_request_sources (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

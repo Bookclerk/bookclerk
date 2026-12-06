@@ -3975,20 +3975,28 @@ var IdentifierCodec = {
 };
 var CreditCodec = {
   dataWords: 1,
-  pointerCount: 1,
+  pointerCount: 2,
   write(s, v, caps) {
     void caps;
     s.setText(0, v.name ?? "");
     s.setUint16(0, ord(CREDIT_ROLES, v.role ?? CREDIT_ROLES[0], "CreditRole"));
     s.setUint16(1, ord(CREDIT_LEVELS, v.level ?? CREDIT_LEVELS[0], "CreditLevel"));
+    if (v.storeContributorId !== void 0) {
+      s.setText(1, v.storeContributorId ?? "");
+    }
   },
   read(s, caps) {
     void caps;
-    return {
+    const out = {
       name: s.getText(0),
       role: fromOrd(CREDIT_ROLES, s.getUint16(0), "CreditRole"),
       level: fromOrd(CREDIT_LEVELS, s.getUint16(1), "CreditLevel")
     };
+    const storeContributorIdValue = s.getText(1);
+    if (!(storeContributorIdValue === "")) {
+      out.storeContributorId = storeContributorIdValue;
+    }
+    return out;
   }
 };
 var GenreLabelPieceCodec = {
@@ -4091,7 +4099,7 @@ var ScanBookCodec = {
     }
     {
       const list = v.credits ?? [];
-      const items = s.initStructList(7, list.length, 1, 1);
+      const items = s.initStructList(7, list.length, 1, 2);
       for (let i = 0; i < items.length; i++) {
         CreditCodec.write(items[i], list[i], caps);
       }
@@ -4134,7 +4142,7 @@ var ScanBookCodec = {
       expressionKind: fromOrd(EXPRESSION_KINDS, s.getUint16(5), "ExpressionKind"),
       mediaKind: fromOrd(MEDIA_KINDS, s.getUint16(6), "MediaKind"),
       identifiers: s.getStructList(6, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
-      credits: s.getStructList(7, 1, 1).map((item) => CreditCodec.read(item, caps)),
+      credits: s.getStructList(7, 1, 2).map((item) => CreditCodec.read(item, caps)),
       seriesEntries: s.getStructList(8, 0, 3).map((item) => SeriesEntryCodec.read(item, caps)),
       abridgement: fromOrd(ABRIDGEMENTS, s.getUint16(7), "Abridgement"),
       genres: s.getStructList(13, 0, 1).map((item) => GenreLabelCodec.read(item, caps)),
@@ -4706,7 +4714,7 @@ var CatalogHitCodec = {
     }
     {
       const list = v.credits ?? [];
-      const items = s.initStructList(14, list.length, 1, 1);
+      const items = s.initStructList(14, list.length, 1, 2);
       for (let i = 0; i < items.length; i++) {
         CreditCodec.write(items[i], list[i], caps);
       }
@@ -4740,7 +4748,7 @@ var CatalogHitCodec = {
       expressionKind: fromOrd(EXPRESSION_KINDS, s.getUint16(18), "ExpressionKind"),
       mediaKind: fromOrd(MEDIA_KINDS, s.getUint16(19), "MediaKind"),
       identifiers: s.getStructList(13, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
-      credits: s.getStructList(14, 1, 1).map((item) => CreditCodec.read(item, caps)),
+      credits: s.getStructList(14, 1, 2).map((item) => CreditCodec.read(item, caps)),
       seriesEntries: s.getStructList(15, 0, 3).map((item) => SeriesEntryCodec.read(item, caps)),
       explicitness: fromOrd(EXPLICITNESSS, s.getUint16(22), "Explicitness")
     };
@@ -4908,6 +4916,176 @@ var CatalogDetailReplyCodec = {
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
         throw unknownUnion("CatalogDetailReply", disc);
+    }
+  }
+};
+var ListSeriesParamsCodec = {
+  dataWords: 1,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.storeSeriesId ?? "");
+    if (v.name !== void 0) {
+      s.setText(1, v.name ?? "");
+    }
+    s.setText(2, v.region ?? "");
+    s.setUint32(0, v.page ?? 0);
+    s.setUint32(1, v.limit ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      storeSeriesId: s.getText(0),
+      region: s.getText(2),
+      page: s.getUint32(0),
+      limit: s.getUint32(1)
+    };
+    const nameValue = s.getText(1);
+    if (!(nameValue === "")) {
+      out.name = nameValue;
+    }
+    return out;
+  }
+};
+var ListContributorParamsCodec = {
+  dataWords: 2,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.storeContributorId ?? "");
+    if (v.name !== void 0) {
+      s.setText(1, v.name ?? "");
+    }
+    s.setUint16(0, ord(CREDIT_ROLES, v.role ?? CREDIT_ROLES[0], "CreditRole"));
+    s.setText(2, v.region ?? "");
+    s.setUint32(1, v.page ?? 0);
+    s.setUint32(2, v.limit ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      storeContributorId: s.getText(0),
+      role: fromOrd(CREDIT_ROLES, s.getUint16(0), "CreditRole"),
+      region: s.getText(2),
+      page: s.getUint32(1),
+      limit: s.getUint32(2)
+    };
+    const nameValue = s.getText(1);
+    if (!(nameValue === "")) {
+      out.name = nameValue;
+    }
+    return out;
+  }
+};
+var EntityProfileCodec = {
+  dataWords: 0,
+  pointerCount: 4,
+  write(s, v, caps) {
+    void caps;
+    if (v.name !== void 0) {
+      s.setText(0, v.name ?? "");
+    }
+    if (v.description !== void 0) {
+      s.setText(1, v.description ?? "");
+    }
+    if (v.imageUrl !== void 0) {
+      s.setText(2, v.imageUrl ?? "");
+    }
+    if (v.url !== void 0) {
+      s.setText(3, v.url ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out = {};
+    const nameValue = s.getText(0);
+    if (!(nameValue === "")) {
+      out.name = nameValue;
+    }
+    const descriptionValue = s.getText(1);
+    if (!(descriptionValue === "")) {
+      out.description = descriptionValue;
+    }
+    const imageUrlValue = s.getText(2);
+    if (!(imageUrlValue === "")) {
+      out.imageUrl = imageUrlValue;
+    }
+    const urlValue = s.getText(3);
+    if (!(urlValue === "")) {
+      out.url = urlValue;
+    }
+    return out;
+  }
+};
+var EntityListingCodec = {
+  dataWords: 2,
+  pointerCount: 2,
+  write(s, v, caps) {
+    s.setBool(0, v.found ?? false);
+    if (v.profile != null) {
+      EntityProfileCodec.write(s.initStruct(0, 0, 4), v.profile, caps);
+    }
+    {
+      const list = v.hits ?? [];
+      const items = s.initStructList(1, list.length, 6, 18);
+      for (let i = 0; i < items.length; i++) {
+        CatalogHitCodec.write(items[i], list[i], caps);
+      }
+    }
+    if (v.nextPage !== void 0) {
+      s.setUint32(1, v.nextPage ?? 0);
+    }
+    if (v.total !== void 0) {
+      s.setUint32(2, v.total ?? 0);
+    }
+  },
+  read(s, caps) {
+    const out = {
+      found: s.getBool(0),
+      profile: EntityProfileCodec.read(s.getStruct(0, 0, 4), caps),
+      hits: s.getStructList(1, 6, 18).map((item) => CatalogHitCodec.read(item, caps))
+    };
+    const nextPageValue = s.getUint32(1);
+    if (!(nextPageValue === 0)) {
+      out.nextPage = nextPageValue;
+    }
+    const totalValue = s.getUint32(2);
+    if (!(totalValue === 0)) {
+      out.total = totalValue;
+    }
+    return out;
+  }
+};
+var EntityListingReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          EntityListingCodec.write(s.initStruct(0, 2, 2), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("EntityListingReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: EntityListingCodec.read(s.getStruct(0, 2, 2), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("EntityListingReply", disc);
     }
   }
 };
@@ -5870,7 +6048,7 @@ var MetadataRecordCodec = {
     }
     {
       const list = v.credits ?? [];
-      const items = s.initStructList(10, list.length, 1, 1);
+      const items = s.initStructList(10, list.length, 1, 2);
       for (let i = 0; i < items.length; i++) {
         CreditCodec.write(items[i], list[i], caps);
       }
@@ -5898,7 +6076,7 @@ var MetadataRecordCodec = {
       expressionKind: fromOrd(EXPRESSION_KINDS, s.getUint16(4), "ExpressionKind"),
       mediaKind: fromOrd(MEDIA_KINDS, s.getUint16(5), "MediaKind"),
       identifiers: s.getStructList(9, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
-      credits: s.getStructList(10, 1, 1).map((item) => CreditCodec.read(item, caps)),
+      credits: s.getStructList(10, 1, 2).map((item) => CreditCodec.read(item, caps)),
       seriesEntries: s.getStructList(11, 0, 3).map((item) => SeriesEntryCodec.read(item, caps))
     };
     const subtitleValue = s.getText(1);
@@ -6317,7 +6495,7 @@ var MetadataFileRecordCodec = {
     }
     {
       const list = v.credits ?? [];
-      const items = s.initStructList(10, list.length, 1, 1);
+      const items = s.initStructList(10, list.length, 1, 2);
       for (let i = 0; i < items.length; i++) {
         CreditCodec.write(items[i], list[i], caps);
       }
@@ -6350,7 +6528,7 @@ var MetadataFileRecordCodec = {
       abridgement: fromOrd(ABRIDGEMENTS, s.getUint16(0), "Abridgement"),
       expressionKind: fromOrd(EXPRESSION_KINDS, s.getUint16(1), "ExpressionKind"),
       identifiers: s.getStructList(9, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
-      credits: s.getStructList(10, 1, 1).map((item) => CreditCodec.read(item, caps)),
+      credits: s.getStructList(10, 1, 2).map((item) => CreditCodec.read(item, caps)),
       creditRoles: s.getUint16List(11).map((v) => fromOrd(CREDIT_ROLES, v, "CreditRole")),
       seriesEntries: s.getStructList(12, 0, 3).map((item) => SeriesEntryCodec.read(item, caps)),
       chapters: s.getStructList(13, 3, 1).map((item) => MetadataChapterCodec.read(item, caps)),
@@ -10206,6 +10384,62 @@ var ContentSourceLoginRequestResultsCodec = {
     };
   }
 };
+var ContentSourceListSeriesParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ListSeriesParamsCodec.write(s.initStruct(0, 1, 3), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ListSeriesParamsCodec.read(s.getStruct(0, 1, 3), caps)
+    };
+  }
+};
+var ContentSourceListSeriesResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EntityListingReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EntityListingReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ContentSourceListContributorParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ListContributorParamsCodec.write(s.initStruct(0, 2, 3), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ListContributorParamsCodec.read(s.getStruct(0, 2, 3), caps)
+    };
+  }
+};
+var ContentSourceListContributorResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EntityListingReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EntityListingReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
 var RemoteLibraryHealthParamsCodec = {
   dataWords: 0,
   pointerCount: 0,
@@ -13555,7 +13789,9 @@ var METHODS = {
     catalogDetail: withParams("storefront", "catalogDetail", ContentSourceCatalogDetailParamsCodec, ContentSourceCatalogDetailResultsCodec, (value) => okValue({ found: value != null, hit: value ?? void 0 })),
     revokeAccount: withParams("storefront", "revokeAccount", ContentSourceRevokeAccountParamsCodec, ContentSourceRevokeAccountResultsCodec, okEmpty),
     qualityOffers: withParams("storefront", "qualityOffers", ContentSourceQualityOffersParamsCodec, ContentSourceQualityOffersResultsCodec, okPass),
-    refreshCredentials: withParams("storefront", "refreshCredentials", ContentSourceRefreshCredentialsParamsCodec, ContentSourceRefreshCredentialsResultsCodec, okPass)
+    refreshCredentials: withParams("storefront", "refreshCredentials", ContentSourceRefreshCredentialsParamsCodec, ContentSourceRefreshCredentialsResultsCodec, okPass),
+    listSeries: withParams("storefront", "listSeries", ContentSourceListSeriesParamsCodec, ContentSourceListSeriesResultsCodec, okPass),
+    listContributor: withParams("storefront", "listContributor", ContentSourceListContributorParamsCodec, ContentSourceListContributorResultsCodec, okPass)
   },
   Destination: {
     head: spec({
@@ -15903,6 +16139,8 @@ var STOREFRONT_METHODS = Object.freeze([
   "revokeAccount",
   "qualityOffers",
   "refreshCredentials",
+  "listSeries",
+  "listContributor",
   "diagnose",
   "health"
 ]);
@@ -16128,6 +16366,32 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
    */
   qualityOffers(_params) {
     return Promise.reject(unsupported("qualityOffers"));
+  }
+  /**
+   * One page of the books of a series, by the store's own series id (the
+   * `storeSeriesId` its series entries carry), with the store's text for
+   * the series. The host asks only a store that declares
+   * `catalog.seriesListing` in `describe()`; the default rejects as
+   * unsupported.
+   *
+   * @param _params - Store series id, name hint, region, page and page size.
+   * @returns The page's books in series order, the series' profile and the next page.
+   */
+  listSeries(_params) {
+    return Promise.reject(unsupported("listSeries"));
+  }
+  /**
+   * One page of the books of a contributor, by the store's own id for them
+   * (the `storeContributorId` its credits carry), with the store's
+   * biography and photo. The host asks only a store that declares
+   * `catalog.contributorListing` in `describe()`; the default rejects as
+   * unsupported.
+   *
+   * @param _params - Store contributor id, name and role hints, region, page and page size.
+   * @returns The page's books, the person's profile and the next page.
+   */
+  listContributor(_params) {
+    return Promise.reject(unsupported("listContributor"));
   }
   /**
    * Refresh one account's sign-in now when its access token expires within
@@ -18981,12 +19245,27 @@ function isbn10To13(isbn10) {
     sum13 += Number(body[i]) * (i % 2 === 0 ? 1 : 3);
   return `${body}${(10 - sum13 % 10) % 10}`;
 }
-function seriesEntries(name, position) {
+function seriesEntries(name, position, storeSeriesId) {
   const series = name == null ? "" : trim(name);
   if (series === "")
     return [];
+  const entry = { name: series };
   const place = position == null ? "" : trim(position);
-  return [place === "" ? { name: series } : { name: series, position: place }];
+  if (place !== "")
+    entry.position = place;
+  const id = storeSeriesId == null ? "" : trim(storeSeriesId);
+  if (id !== "")
+    entry.storeSeriesId = id;
+  return [entry];
+}
+var MAX_ENTITY_PAGE = 100;
+var DEFAULT_ENTITY_PAGE = 20;
+function entityPageWindow(total, page, limit) {
+  const size = limit <= 0 ? DEFAULT_ENTITY_PAGE : Math.min(limit, MAX_ENTITY_PAGE);
+  const index = Math.max(1, page) - 1;
+  const start = Math.min(index * size, total);
+  const end = Math.min(start + size, total);
+  return end < total ? { start, end, nextPage: index + 2 } : { start, end };
 }
 function sampleUrl(raw) {
   const url = trim(raw);
@@ -20811,6 +21090,7 @@ export {
   AiEntrypoint,
   BookclerkEntrypoint,
   CliEntrypoint,
+  DEFAULT_ENTITY_PAGE,
   DEFAULT_PREFERRED_LANGUAGE,
   DatabaseAdapterEntrypoint,
   Destination,
@@ -20845,6 +21125,7 @@ export {
   MAX_CHANGES_CURSOR_BYTES,
   MAX_CHANGES_PAGE,
   MAX_CHECKPOINT_BYTES,
+  MAX_ENTITY_PAGE,
   MAX_EVENT_PAYLOAD_BYTES,
   MAX_HOST_KEY_BYTES,
   MAX_LIST_PAGE,
@@ -20918,6 +21199,7 @@ export {
   encodeExecuteResultReply,
   encodeExecuteStream,
   encodeStartTlsFrame,
+  entityPageWindow,
   eventBatchResults,
   executeAdapterBatch,
   executeAdapterBatchStreamed,

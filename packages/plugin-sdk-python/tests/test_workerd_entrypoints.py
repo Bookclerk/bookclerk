@@ -295,6 +295,21 @@ class LoginRequestDefaultTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.code, "unsupported")
 
 
+class EntityListingDefaultTests(unittest.IsolatedAsyncioTestCase):
+    async def test_listed_and_unsupported_by_default(self) -> None:
+        self.assertIn("listSeries", workerd_module.STOREFRONT_METHODS)
+        self.assertIn("listContributor", workerd_module.STOREFRONT_METHODS)
+        store = StorefrontEntrypoint.__new__(StorefrontEntrypoint)
+        with self.assertRaises(PluginError) as ctx:
+            await store.listSeries({"storeSeriesId": "S1", "region": "us", "page": 1, "limit": 20})
+        self.assertEqual(ctx.exception.code, "unsupported")
+        with self.assertRaises(PluginError) as ctx:
+            await store.listContributor(
+                {"storeContributorId": "A1", "region": "us", "page": 1, "limit": 20}
+            )
+        self.assertEqual(ctx.exception.code, "unsupported")
+
+
 class FetchTitleDispatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_fetch_title_outside_bookclerk_methods_is_refused(self) -> None:
         called: list[str] = []

@@ -1314,6 +1314,42 @@ export interface ContentSourceLoginRequestResults {
 }
 
 /**
+ * Params envelope of `ContentSource.listSeries`.
+ *
+ * @internal
+ */
+export interface ContentSourceListSeriesParams {
+  params: T.ListSeriesParams;
+}
+
+/**
+ * Results envelope of `ContentSource.listSeries`.
+ *
+ * @internal
+ */
+export interface ContentSourceListSeriesResults {
+  result: T.EntityListingReply;
+}
+
+/**
+ * Params envelope of `ContentSource.listContributor`.
+ *
+ * @internal
+ */
+export interface ContentSourceListContributorParams {
+  params: T.ListContributorParams;
+}
+
+/**
+ * Results envelope of `ContentSource.listContributor`.
+ *
+ * @internal
+ */
+export interface ContentSourceListContributorResults {
+  result: T.EntityListingReply;
+}
+
+/**
  * Params envelope of `RemoteLibrary.health`.
  *
  * @internal
@@ -5333,6 +5369,8 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
     s.setBool(2, v.priceByAsin ?? false);
     s.setBool(3, v.detailByProductId ?? false);
     s.setBool(4, v.qualityOffers ?? false);
+    s.setBool(5, v.seriesListing ?? false);
+    s.setBool(6, v.contributorListing ?? false);
   },
   read(s, caps) {
     void caps;
@@ -5342,6 +5380,8 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
       priceByAsin: s.getBool(2),
       detailByProductId: s.getBool(3),
       qualityOffers: s.getBool(4),
+      seriesListing: s.getBool(5),
+      contributorListing: s.getBool(6),
     };
   },
 };
@@ -6308,26 +6348,34 @@ export const IdentifierCodec: StructCodec<T.Identifier> = {
 };
 
 /**
- * Wire codec for `Credit` (1 data words, 1 pointers).
+ * Wire codec for `Credit` (1 data words, 2 pointers).
  *
  * @internal
  */
 export const CreditCodec: StructCodec<T.Credit> = {
   dataWords: 1,
-  pointerCount: 1,
+  pointerCount: 2,
   write(s, v, caps) {
     void caps;
     s.setText(0, v.name ?? "");
     s.setUint16(0, ord(A.CREDIT_ROLES, v.role ?? A.CREDIT_ROLES[0]!, "CreditRole"));
     s.setUint16(1, ord(A.CREDIT_LEVELS, v.level ?? A.CREDIT_LEVELS[0]!, "CreditLevel"));
+    if (v.storeContributorId !== undefined) {
+      s.setText(1, v.storeContributorId ?? "");
+    }
   },
   read(s, caps) {
     void caps;
-    return {
+    const out: T.Credit = {
       name: s.getText(0),
       role: fromOrd(A.CREDIT_ROLES, s.getUint16(0), "CreditRole"),
       level: fromOrd(A.CREDIT_LEVELS, s.getUint16(1), "CreditLevel"),
     };
+    const storeContributorIdValue = s.getText(1);
+    if (!(storeContributorIdValue === "")) {
+      out.storeContributorId = storeContributorIdValue;
+    }
+    return out;
   },
 };
 
@@ -6454,7 +6502,7 @@ export const ScanBookCodec: StructCodec<T.ScanBook> = {
     }
     {
       const list = v.credits ?? [];
-      const items = s.initStructList(7, list.length, 1, 1);
+      const items = s.initStructList(7, list.length, 1, 2);
       for (let i = 0; i < items.length; i++) {
         CreditCodec.write(items[i]!, list[i]!, caps);
       }
@@ -6497,7 +6545,7 @@ export const ScanBookCodec: StructCodec<T.ScanBook> = {
       expressionKind: fromOrd(A.EXPRESSION_KINDS, s.getUint16(5), "ExpressionKind"),
       mediaKind: fromOrd(A.MEDIA_KINDS, s.getUint16(6), "MediaKind"),
       identifiers: s.getStructList(6, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
-      credits: s.getStructList(7, 1, 1).map((item) => CreditCodec.read(item, caps)),
+      credits: s.getStructList(7, 1, 2).map((item) => CreditCodec.read(item, caps)),
       seriesEntries: s.getStructList(8, 0, 3).map((item) => SeriesEntryCodec.read(item, caps)),
       abridgement: fromOrd(A.ABRIDGEMENTS, s.getUint16(7), "Abridgement"),
       genres: s.getStructList(13, 0, 1).map((item) => GenreLabelCodec.read(item, caps)),
@@ -7160,7 +7208,7 @@ export const CatalogHitCodec: StructCodec<T.CatalogHit> = {
     }
     {
       const list = v.credits ?? [];
-      const items = s.initStructList(14, list.length, 1, 1);
+      const items = s.initStructList(14, list.length, 1, 2);
       for (let i = 0; i < items.length; i++) {
         CreditCodec.write(items[i]!, list[i]!, caps);
       }
@@ -7194,7 +7242,7 @@ export const CatalogHitCodec: StructCodec<T.CatalogHit> = {
       expressionKind: fromOrd(A.EXPRESSION_KINDS, s.getUint16(18), "ExpressionKind"),
       mediaKind: fromOrd(A.MEDIA_KINDS, s.getUint16(19), "MediaKind"),
       identifiers: s.getStructList(13, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
-      credits: s.getStructList(14, 1, 1).map((item) => CreditCodec.read(item, caps)),
+      credits: s.getStructList(14, 1, 2).map((item) => CreditCodec.read(item, caps)),
       seriesEntries: s.getStructList(15, 0, 3).map((item) => SeriesEntryCodec.read(item, caps)),
       explicitness: fromOrd(A.EXPLICITNESSS, s.getUint16(22), "Explicitness"),
     };
@@ -7386,6 +7434,207 @@ export const CatalogDetailReplyCodec: StructCodec<T.CatalogDetailReply> = {
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
         throw unknownUnion("CatalogDetailReply", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `ListSeriesParams` (1 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const ListSeriesParamsCodec: StructCodec<T.ListSeriesParams> = {
+  dataWords: 1,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.storeSeriesId ?? "");
+    if (v.name !== undefined) {
+      s.setText(1, v.name ?? "");
+    }
+    s.setText(2, v.region ?? "");
+    s.setUint32(0, v.page ?? 0);
+    s.setUint32(1, v.limit ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.ListSeriesParams = {
+      storeSeriesId: s.getText(0),
+      region: s.getText(2),
+      page: s.getUint32(0),
+      limit: s.getUint32(1),
+    };
+    const nameValue = s.getText(1);
+    if (!(nameValue === "")) {
+      out.name = nameValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ListContributorParams` (2 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const ListContributorParamsCodec: StructCodec<T.ListContributorParams> = {
+  dataWords: 2,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.storeContributorId ?? "");
+    if (v.name !== undefined) {
+      s.setText(1, v.name ?? "");
+    }
+    s.setUint16(0, ord(A.CREDIT_ROLES, v.role ?? A.CREDIT_ROLES[0]!, "CreditRole"));
+    s.setText(2, v.region ?? "");
+    s.setUint32(1, v.page ?? 0);
+    s.setUint32(2, v.limit ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.ListContributorParams = {
+      storeContributorId: s.getText(0),
+      role: fromOrd(A.CREDIT_ROLES, s.getUint16(0), "CreditRole"),
+      region: s.getText(2),
+      page: s.getUint32(1),
+      limit: s.getUint32(2),
+    };
+    const nameValue = s.getText(1);
+    if (!(nameValue === "")) {
+      out.name = nameValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `EntityProfile` (0 data words, 4 pointers).
+ *
+ * @internal
+ */
+export const EntityProfileCodec: StructCodec<T.EntityProfile> = {
+  dataWords: 0,
+  pointerCount: 4,
+  write(s, v, caps) {
+    void caps;
+    if (v.name !== undefined) {
+      s.setText(0, v.name ?? "");
+    }
+    if (v.description !== undefined) {
+      s.setText(1, v.description ?? "");
+    }
+    if (v.imageUrl !== undefined) {
+      s.setText(2, v.imageUrl ?? "");
+    }
+    if (v.url !== undefined) {
+      s.setText(3, v.url ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.EntityProfile = {
+    };
+    const nameValue = s.getText(0);
+    if (!(nameValue === "")) {
+      out.name = nameValue;
+    }
+    const descriptionValue = s.getText(1);
+    if (!(descriptionValue === "")) {
+      out.description = descriptionValue;
+    }
+    const imageUrlValue = s.getText(2);
+    if (!(imageUrlValue === "")) {
+      out.imageUrl = imageUrlValue;
+    }
+    const urlValue = s.getText(3);
+    if (!(urlValue === "")) {
+      out.url = urlValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `EntityListing` (2 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const EntityListingCodec: StructCodec<T.EntityListing> = {
+  dataWords: 2,
+  pointerCount: 2,
+  write(s, v, caps) {
+    s.setBool(0, v.found ?? false);
+    if (v.profile != null) {
+      EntityProfileCodec.write(s.initStruct(0, 0, 4), v.profile, caps);
+    }
+    {
+      const list = v.hits ?? [];
+      const items = s.initStructList(1, list.length, 6, 18);
+      for (let i = 0; i < items.length; i++) {
+        CatalogHitCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    if (v.nextPage !== undefined) {
+      s.setUint32(1, v.nextPage ?? 0);
+    }
+    if (v.total !== undefined) {
+      s.setUint32(2, v.total ?? 0);
+    }
+  },
+  read(s, caps) {
+    const out: T.EntityListing = {
+      found: s.getBool(0),
+      profile: EntityProfileCodec.read(s.getStruct(0, 0, 4), caps),
+      hits: s.getStructList(1, 6, 18).map((item) => CatalogHitCodec.read(item, caps)),
+    };
+    const nextPageValue = s.getUint32(1);
+    if (!(nextPageValue === 0)) {
+      out.nextPage = nextPageValue;
+    }
+    const totalValue = s.getUint32(2);
+    if (!(totalValue === 0)) {
+      out.total = totalValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `EntityListingReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const EntityListingReplyCodec: StructCodec<T.EntityListingReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          EntityListingCodec.write(s.initStruct(0, 2, 2), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("EntityListingReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: EntityListingCodec.read(s.getStruct(0, 2, 2), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("EntityListingReply", disc);
     }
   },
 };
@@ -9068,7 +9317,7 @@ export const MetadataRecordCodec: StructCodec<T.MetadataRecord> = {
     }
     {
       const list = v.credits ?? [];
-      const items = s.initStructList(10, list.length, 1, 1);
+      const items = s.initStructList(10, list.length, 1, 2);
       for (let i = 0; i < items.length; i++) {
         CreditCodec.write(items[i]!, list[i]!, caps);
       }
@@ -9096,7 +9345,7 @@ export const MetadataRecordCodec: StructCodec<T.MetadataRecord> = {
       expressionKind: fromOrd(A.EXPRESSION_KINDS, s.getUint16(4), "ExpressionKind"),
       mediaKind: fromOrd(A.MEDIA_KINDS, s.getUint16(5), "MediaKind"),
       identifiers: s.getStructList(9, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
-      credits: s.getStructList(10, 1, 1).map((item) => CreditCodec.read(item, caps)),
+      credits: s.getStructList(10, 1, 2).map((item) => CreditCodec.read(item, caps)),
       seriesEntries: s.getStructList(11, 0, 3).map((item) => SeriesEntryCodec.read(item, caps)),
     };
     const subtitleValue = s.getText(1);
@@ -9582,7 +9831,7 @@ export const MetadataFileRecordCodec: StructCodec<T.MetadataFileRecord> = {
     }
     {
       const list = v.credits ?? [];
-      const items = s.initStructList(10, list.length, 1, 1);
+      const items = s.initStructList(10, list.length, 1, 2);
       for (let i = 0; i < items.length; i++) {
         CreditCodec.write(items[i]!, list[i]!, caps);
       }
@@ -9615,7 +9864,7 @@ export const MetadataFileRecordCodec: StructCodec<T.MetadataFileRecord> = {
       abridgement: fromOrd(A.ABRIDGEMENTS, s.getUint16(0), "Abridgement"),
       expressionKind: fromOrd(A.EXPRESSION_KINDS, s.getUint16(1), "ExpressionKind"),
       identifiers: s.getStructList(9, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
-      credits: s.getStructList(10, 1, 1).map((item) => CreditCodec.read(item, caps)),
+      credits: s.getStructList(10, 1, 2).map((item) => CreditCodec.read(item, caps)),
       creditRoles: s.getUint16List(11).map((v) => fromOrd(A.CREDIT_ROLES, v, "CreditRole")),
       seriesEntries: s.getStructList(12, 0, 3).map((item) => SeriesEntryCodec.read(item, caps)),
       chapters: s.getStructList(13, 3, 1).map((item) => MetadataChapterCodec.read(item, caps)),
@@ -16362,6 +16611,86 @@ export const ContentSourceLoginRequestResultsCodec: StructCodec<ContentSourceLog
   read(s, caps) {
     return {
       result: SignInResponseReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.listSeries` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceListSeriesParamsCodec: StructCodec<ContentSourceListSeriesParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ListSeriesParamsCodec.write(s.initStruct(0, 1, 3), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ListSeriesParamsCodec.read(s.getStruct(0, 1, 3), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.listSeries` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceListSeriesResultsCodec: StructCodec<ContentSourceListSeriesResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EntityListingReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EntityListingReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.listContributor` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceListContributorParamsCodec: StructCodec<ContentSourceListContributorParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ListContributorParamsCodec.write(s.initStruct(0, 2, 3), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ListContributorParamsCodec.read(s.getStruct(0, 2, 3), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.listContributor` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceListContributorResultsCodec: StructCodec<ContentSourceListContributorResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EntityListingReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EntityListingReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

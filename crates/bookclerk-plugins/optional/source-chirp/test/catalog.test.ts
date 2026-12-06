@@ -24,6 +24,7 @@ const {
   expandCandidates,
   languageFetchLimit,
   listDeals,
+  listSeries,
   purchaseAnswers,
   searchCatalog,
 } = await import("../src/catalog.ts");
@@ -329,6 +330,49 @@ test("a series search reads the series page", async () => {
     hits.map((h) => [h.productId, h.origin]),
     [["7", "chirp series (“Mistborn”)"]],
   );
+});
+
+test("a series listing pages the series by slug and places each title in it", async () => {
+  const objects = Array.from({ length: 25 }, (_, i) => ({
+    id: String(i + 1),
+    displayTitle: `Book ${String(i + 1)}`,
+    seriesAudiobook: {
+      number: i + 1,
+      series: { id: "s1", name: "Mistborn", slug: "mistborn-audiobooks" },
+    },
+  }));
+  fake = installFake((seen) => {
+    assert.equal(seen.operation, "BookclerkSeriesAudiobooks");
+    if (seen.variables["slug"] !== "mistborn-audiobooks") return { data: { series: null } };
+    return {
+      data: {
+        series: {
+          id: "s1",
+          name: "Mistborn",
+          slug: "mistborn-audiobooks",
+          paginatedAudiobooks: { objects },
+        },
+      },
+    };
+  });
+  const base = { storeSeriesId: "mistborn-audiobooks", region: "", limit: 20 };
+  const first = await listSeries(client(), { ...base, page: 1 });
+  assert.equal(first.found, true);
+  assert.equal(first.profile.name, "Mistborn");
+  assert.equal(first.hits.length, 20);
+  assert.equal(first.nextPage, 2);
+  assert.equal(first.total, 25);
+  assert.deepEqual(first.hits[0]?.seriesEntries, [
+    { name: "Mistborn", position: "1", storeSeriesId: "mistborn-audiobooks" },
+  ]);
+  const last = await listSeries(client(), { ...base, page: 2 });
+  assert.deepEqual(
+    last.hits.map((h) => h.productId),
+    ["21", "22", "23", "24", "25"],
+  );
+  assert.equal(last.nextPage, undefined);
+  const missing = await listSeries(client(), { ...base, storeSeriesId: "nope", page: 1 });
+  assert.deepEqual(missing, { found: false, profile: {}, hits: [] });
 });
 
 test("empty requests answer without calling the store", async () => {

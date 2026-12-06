@@ -1861,6 +1861,21 @@ interface ContentSource {
   loginRequest @17 (
       params :SignInRequest  # Session id plus the browser request.
   ) -> (result :SignInResponseReply);
+  # Every book of one series the store lists, by the store's own series id
+  # (`SeriesEntry.storeSeriesId`), with the series' own text. Asked only of a
+  # store that declares `CatalogCapabilities.seriesListing`; the SDK default
+  # answers `unsupported`.
+  listSeries @18 (
+      params :ListSeriesParams  # Store series id, name hint, region, page.
+  ) -> (result :EntityListingReply);
+  # The books the store lists for one contributor, by the store's own id for
+  # them (`Credit.storeContributorId`), with the store's biography and photo.
+  # Asked only of a store that declares
+  # `CatalogCapabilities.contributorListing`; the SDK default answers
+  # `unsupported`.
+  listContributor @19 (
+      params :ListContributorParams  # Store contributor id, hints, page.
+  ) -> (result :EntityListingReply);
 }
 
 # `remoteLibrary` entrypoint: long-running remote-library lifecycle (start /
@@ -2211,6 +2226,13 @@ struct CatalogCapabilities {
   # download for a title. The host's quality-upgrade check asks only stores
   # that declare it.
   qualityOffers @4 :Bool;
+  # True when `listSeries` answers the books of a series by the store's own
+  # series id. The host fills series from this store's ids only when set.
+  seriesListing @5 :Bool;
+  # True when `listContributor` answers the books of a contributor by the
+  # store's own contributor id. The host fills people from this store's ids
+  # only when set.
+  contributorListing @6 :Bool;
 }
 
 # Portal Accounts connect mode for storefronts.
@@ -2746,6 +2768,10 @@ struct Credit {
   role @1 :CreditRole;
   # Level the credit attaches to.
   level @2 :CreditLevel;
+  # The store's own id for this contributor (an Audible author ASIN) when
+  # it has one. Two credits with one store id are one person to the host;
+  # a name alone never joins two people (docs/adr/entity-identity.md).
+  storeContributorId @3 :Text $optional;
 }
 
 # One piece of a genre label path, as the source names it.
@@ -3262,6 +3288,77 @@ struct CatalogDetailReply {
   union {
     # Success: detail record or not-found marker.
     ok @0 :CatalogDetail;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `ContentSource.listSeries`.
+struct ListSeriesParams {
+  # The store's own id for the series, as its `SeriesEntry.storeSeriesId`
+  # gave it; never empty.
+  storeSeriesId @0 :Text;
+  # The series name the host knows it by; a hint only.
+  name @1 :Text $optional;
+  # Storefront region / marketplace code.
+  region @2 :Text;
+  # 1-based page; 0 means the first.
+  page @3 :UInt32;
+  # Maximum books per page; 0 means the storefront default.
+  limit @4 :UInt32;
+}
+
+# Params of `ContentSource.listContributor`.
+struct ListContributorParams {
+  # The store's own id for the contributor, as its
+  # `Credit.storeContributorId` gave it; never empty.
+  storeContributorId @0 :Text;
+  # The name the host knows the contributor by; a hint only.
+  name @1 :Text $optional;
+  # The role the host is filling (an author's or a narrator's books); a hint
+  # for stores that list them apart.
+  role @2 :CreditRole;
+  # Storefront region / marketplace code.
+  region @3 :Text;
+  # 1-based page; 0 means the first.
+  page @4 :UInt32;
+  # Maximum books per page; 0 means the storefront default.
+  limit @5 :UInt32;
+}
+
+# What a store says about a series or contributor itself.
+struct EntityProfile {
+  # The name as the store prints it.
+  name @0 :Text $optional;
+  # The store's description of a series, or biography of a person.
+  description @1 :Text $optional;
+  # Absolute `https://` URL of the series' artwork or the person's photo.
+  imageUrl @2 :Text $optional;
+  # The store's page for the series or person.
+  url @3 :Text $optional;
+}
+
+# Success payload of `listSeries` and `listContributor`.
+struct EntityListing {
+  # False when the store does not know the id (`hits` is empty).
+  found @0 :Bool;
+  # The store's text for the series or person.
+  profile @1 :EntityProfile;
+  # One page of the entity's books, in the store's order (series order for a
+  # series). Each hit carries its credits and series entries, so the host
+  # places it in the series or under the person.
+  hits @2 :List(CatalogHit);
+  # The next page to ask for; 0 when this is the last.
+  nextPage @3 :UInt32 $optional;
+  # How many books the store lists for the entity, when it says.
+  total @4 :UInt32 $optional;
+}
+
+# Result union of `listSeries` / `listContributor`.
+struct EntityListingReply {
+  union {
+    # Success: one page of the entity's books.
+    ok @0 :EntityListing;
     # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }

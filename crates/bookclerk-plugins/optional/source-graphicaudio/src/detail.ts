@@ -27,7 +27,7 @@ import {
   type Identifier,
 } from "@bookclerk/plugin-sdk/workerd";
 
-import { asciiLower, collapse, trim } from "./util.ts";
+import { asciiLower, collapse, seriesPath, trim } from "./util.ts";
 
 /** The publisher every GraphicAudio production is sold under. */
 export const PUBLISHER = "GraphicAudio";
@@ -408,6 +408,21 @@ export function dollars(cents: number): string {
 }
 
 /**
+ * The path of the series page a product page links to, the store's id for
+ * the series.
+ *
+ * @param page - The product page.
+ * @returns The path, or `undefined` when the page links no series page.
+ */
+function seriesLink(page: Page): string | undefined {
+  for (const a of page.root.select('a[href*="/our-productions/series/"]')) {
+    const path = seriesPath(a.attr("href") ?? "");
+    if (path !== undefined) return path;
+  }
+  return undefined;
+}
+
+/**
  * Reads one GraphicAudio product page as a catalog record.
  *
  * @param html - The product page's HTML, as the store sent it.
@@ -450,7 +465,11 @@ export function parseProductDetail(html: string): CatalogHit | undefined {
       // as narrators, as the other stores list a full cast.
       ...creditsFromNames(page.attributeValues("Starring"), "narrator"),
     ],
-    seriesEntries: seriesEntries(series, position),
+    seriesEntries: seriesEntries(
+      series,
+      position,
+      series === undefined ? undefined : seriesLink(page),
+    ),
     explicitness: "unknown",
   };
   const url = page.meta('meta[property="og:url"]');

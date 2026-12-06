@@ -264,6 +264,7 @@ pub use store::{
         plan_pass, PassStart, QualityCheckState, ScanState, FULL_PASS_INTERVAL, RESUME_CURSOR_TTL,
     },
     set_dispatch_chunk_for_test,
+    store_entities::{FillTarget, StoreEntityKey, StoreEntityKindKey, StoreEntityProfile},
     user_title_state::{FieldEdit, UserStateEdit},
     work_split::{
         parse_work_split_request, SplitOutcome, WorkSplitBody, WorkSplitRequest,

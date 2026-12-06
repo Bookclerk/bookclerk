@@ -364,6 +364,9 @@ pub async fn run_discover_delivery(
             return;
         }
     };
+    // Catalog fill wants the series and people of a newly held or wished
+    // book; best effort, apart from the delivery's outcome.
+    crate::catalog_fill::on_event(state, library, event).await;
     let result = match queue_for(state, library, taste, event.created_at).await {
         Ok(Queued::Done) => library.ack_event_delivery(&fence).await,
         Ok(Queued::Later) => {

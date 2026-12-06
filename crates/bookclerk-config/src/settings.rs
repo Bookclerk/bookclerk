@@ -214,6 +214,10 @@ pub const DEFAULT_POOL_MAX_LISTINGS: u64 = 100_000;
 /// what it just stored.
 pub const MIN_POOL_MAX_LISTINGS: u64 = 1_000;
 
+/// Default `discovery.catalog_fill_daily_calls`: listing calls the
+/// catalog fill job makes to one store in one UTC day.
+pub const DEFAULT_CATALOG_FILL_DAILY_CALLS: u32 = 500;
+
 /// Discovery / recommendations / embeddings settings.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -237,6 +241,9 @@ pub struct DiscoveryConfig {
     /// longest-unseen ones nothing refers to are deleted (default 100,000;
     /// at least 1,000).
     pub pool_max_listings: u64,
+    /// Listing calls the catalog fill job makes to one store in one UTC day
+    /// (default 500; 0 turns catalog fill off).
+    pub catalog_fill_daily_calls: u32,
 }
 
 impl Default for DiscoveryConfig {
@@ -250,6 +257,7 @@ impl Default for DiscoveryConfig {
             listen_sync_interval_minutes: 60,
             recommend_limit: 20,
             pool_max_listings: DEFAULT_POOL_MAX_LISTINGS,
+            catalog_fill_daily_calls: DEFAULT_CATALOG_FILL_DAILY_CALLS,
         }
     }
 }

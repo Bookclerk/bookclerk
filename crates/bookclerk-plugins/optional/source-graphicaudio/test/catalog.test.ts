@@ -39,6 +39,7 @@ const {
   seriesPageUrl,
   titleMatches,
 } = await import("../src/catalog.ts");
+const { seriesPath } = await import("../src/util.ts");
 
 /** The fake of the running test. */
 let fake: FakeStore | undefined;
@@ -308,6 +309,70 @@ test("expansion gathers related titles, the series page and a series search", as
     ],
   );
   assert.deepEqual(await new Catalog(STORE).expand(seed({ limit: 0 })), []);
+});
+
+test("a series listing pages the series page by its path", async () => {
+  const rows = Array.from({ length: 23 }, (_, i) => item(i + 1, `Part ${String(i + 1)}`)).join("");
+  const page = `<html><body class="catalog-category-view"><h1 class="page-title">Mistborn</h1>
+    <ol>${rows}</ol></body></html>`;
+  fake = installFake((seen) =>
+    seen.path === "/our-productions/series/m-r/mistborn.html" ? html(page) : undefined,
+  );
+  const catalog = new Catalog(STORE);
+  const base = { region: "", limit: 20 };
+  const first = await catalog.listSeries({
+    ...base,
+    storeSeriesId: "our-productions/series/m-r/mistborn.html",
+    page: 1,
+  });
+  assert.equal(first.found, true);
+  assert.equal(first.profile.name, "Mistborn");
+  assert.equal(first.profile.url, `${STORE}/our-productions/series/m-r/mistborn.html`);
+  assert.equal(first.hits.length, 20);
+  assert.equal(first.nextPage, 2);
+  assert.equal(first.total, 23);
+  assert.deepEqual(first.hits[0]?.seriesEntries, [
+    { name: "Mistborn", storeSeriesId: "our-productions/series/m-r/mistborn.html" },
+  ]);
+  const last = await catalog.listSeries({
+    ...base,
+    storeSeriesId: "our-productions/series/m-r/mistborn.html",
+    page: 2,
+  });
+  assert.deepEqual(
+    last.hits.map((h) => h.productId),
+    ["21", "22", "23"],
+  );
+  assert.equal(last.nextPage, undefined);
+  const gone = { found: false, profile: {}, hits: [] };
+  assert.deepEqual(
+    await catalog.listSeries({
+      ...base,
+      storeSeriesId: "our-productions/series/x/y.html",
+      page: 1,
+    }),
+    gone,
+  );
+  // Only a series page under the store's origin is fetched.
+  assert.deepEqual(
+    await catalog.listSeries({ ...base, storeSeriesId: "../../admin", page: 1 }),
+    gone,
+  );
+});
+
+test("series ids are series page paths and nothing else", () => {
+  assert.equal(
+    seriesPath("https://www.graphicaudio.net/our-productions/series/m-r/mistborn.html?x=1"),
+    "our-productions/series/m-r/mistborn.html",
+  );
+  assert.equal(
+    seriesPath("/our-productions/series/m-r/Mistborn.html"),
+    "our-productions/series/m-r/mistborn.html",
+  );
+  assert.equal(seriesPath("/our-productions/series/a-e.html"), undefined);
+  assert.equal(seriesPath("/our-productions/series.html"), undefined);
+  assert.equal(seriesPath("/our-productions/series/../secret.html"), undefined);
+  assert.equal(seriesPath("/catalog/product/view/id/1"), undefined);
 });
 
 test("expansion from another store searches only a named series; failures are skipped", async () => {

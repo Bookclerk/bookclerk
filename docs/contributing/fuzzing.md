@@ -55,6 +55,7 @@ boundary extends it.
 | `abi_roundtrip` | Every generated Cap'n Proto `read_*` / `write_*` codec pair | `bookclerk-plugin-abi` |
 | `scan_page` | One page of a storefront's library scan: its size caps, the cursor it hands back, the account it names, the media kinds of its titles and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_scan_page` |
 | `quality_offers` | A storefront's `qualityOffers` reply: how many titles it answers, the stream bounds of each offer and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_quality_offers` |
+| `entity_listing` | A storefront's `listSeries` / `listContributor` reply: how many books it carries against the page asked for, books for an unknown id, a next page that does not move on, and the profile's byte bounds and `https://` links | `bookclerk-plugin-abi::validate_entity_listing` |
 | `plain_fetch` | A storefront's `fetchTitle` reply: the carrier it fetched, the files it streams by role, how many there are, and each file's key and validator | `bookclerk-plugin-abi::validate_plain_fetch` |
 | `fetch_format` | A streamed fetched file's `contentType` and first bytes: when the host picks the extension, and so the format acquire reads, of a file a guest sent | `bookclerk-plugin-abi::fetch_format` |
 | `fetch_resume` | A streamed fetched file's start offset, validator, declared size and the bytes it sends: when the host appends guest bytes to a file it kept from an earlier attempt | `bookclerk-plugin-abi::fetch_resume` |
@@ -527,6 +528,17 @@ only that. The others check:
   or one JSON object within `MAX_REFRESHED_CREDENTIAL_BYTES`. An accepted
   reply round-trips through the codec and is accepted again. The shared
   oracle is `fuzz/oracles/quality_offers.rs`, replayed from
+  `bookclerk-plugin-abi`.
+- **`entity_listing`**: byte 0 is the page the host asked for, byte 1 the
+  page size, and the rest is an `EntityListing` message. The host accepts
+  the reply exactly when an independent check agrees: no more books than
+  the page size asked for or `MAX_ENTITY_PAGE`, no books when the id is
+  not found, a next page (when named) past the one asked for, and a
+  profile whose name, description and links are within
+  `MAX_ENTITY_NAME_BYTES`, `MAX_ENTITY_DESCRIPTION_BYTES` and
+  `MAX_ENTITY_URL_BYTES`, with only `https://` links. An accepted reply
+  round-trips through the codec and is accepted again. The shared oracle
+  is `fuzz/oracles/entity_listing.rs`, replayed from
   `bookclerk-plugin-abi`.
 - **`plain_fetch`**: the input is a `PlainFetch` message. The host accepts
   it exactly when an independent check agrees, against a fixed declaration

@@ -874,6 +874,20 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.ContentSourceRefreshCredentialsResultsCodec,
       okPass,
     ),
+    listSeries: withParams(
+      "storefront",
+      "listSeries",
+      W.ContentSourceListSeriesParamsCodec,
+      W.ContentSourceListSeriesResultsCodec,
+      okPass,
+    ),
+    listContributor: withParams(
+      "storefront",
+      "listContributor",
+      W.ContentSourceListContributorParamsCodec,
+      W.ContentSourceListContributorResultsCodec,
+      okPass,
+    ),
   },
   Destination: {
     head: spec<W.DestinationHeadParams, W.DestinationHeadResults["result"]>({

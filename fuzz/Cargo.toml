@@ -184,6 +184,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "entity_listing"
+path = "fuzz_targets/entity_listing.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "quality_offers"
 path = "fuzz_targets/quality_offers.rs"
 test = false

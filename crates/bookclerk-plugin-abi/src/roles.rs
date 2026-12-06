@@ -8,14 +8,14 @@ use tokio::io::AsyncRead;
 use crate::generated::{
     AiModelList, AiRunOk, AiRunParams, AuthenticateUserParams, CatalogDetailParams, CatalogHit,
     CliInvokeParams, CliInvokeResult, CliSchema, DatabaseAdapterConfig, DeprovisionRequest,
-    DownloadResult, EventAckParams, EventPollParams, ExpandCandidatesParams, ExternalUser,
-    FetchTitleParams, IngressHealth, Invocation, ListDealsParams, ListeningProgress,
-    LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, MediaDownloadParams,
-    MetadataChapters, MetadataChaptersParams, MetadataFileParseParams, MetadataFileParsed,
-    MetadataFileRenderParams, MetadataFileRendered, MetadataLookupParams, MetadataRecord,
-    MetadataSearchParams, NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent,
-    NotifyValidateParams, NotifyValidated, OriginHeader, PluginEvent, ProvisionRequest,
-    Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
+    DownloadResult, EntityListing, EventAckParams, EventPollParams, ExpandCandidatesParams,
+    ExternalUser, FetchTitleParams, IngressHealth, Invocation, ListContributorParams,
+    ListDealsParams, ListSeriesParams, ListeningProgress, LoginCompleteParams, LoginParams,
+    LoginResult, LoginStartResult, MediaDownloadParams, MetadataChapters, MetadataChaptersParams,
+    MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered,
+    MetadataLookupParams, MetadataRecord, MetadataSearchParams, NotifyRaiseParams, NotifyRaised,
+    NotifySendParams, NotifySent, NotifyValidateParams, NotifyValidated, OriginHeader, PluginEvent,
+    ProvisionRequest, Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
     PurchaseHintsParams, QualityOffersParams, QualityOffersResult, RefreshCredentialsParams,
     RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
     SearchCatalogParams, SignInRequest, SignInResponse, SocketClosed, SocketConnectRequest,
@@ -826,6 +826,28 @@ pub trait ContentSource {
     /// Full catalog record for one product; `Ok(None)` when unknown.
     async fn catalog_detail(&self, _params: CatalogDetailParams) -> Result<Option<CatalogHit>> {
         Err(PluginError::unsupported("catalogDetail"))
+    }
+
+    /// One page of the books of a series, by the store's own series id, with
+    /// the store's text for the series. The host asks only when the guest
+    /// declares `CatalogCapabilities.series_listing`.
+    ///
+    /// # Errors
+    ///
+    /// The default answers `unsupported`.
+    async fn list_series(&self, _params: ListSeriesParams) -> Result<EntityListing> {
+        Err(PluginError::unsupported("listSeries"))
+    }
+
+    /// One page of the books of a contributor, by the store's own id for
+    /// them, with the store's biography and photo. The host asks only when
+    /// the guest declares `CatalogCapabilities.contributor_listing`.
+    ///
+    /// # Errors
+    ///
+    /// The default answers `unsupported`.
+    async fn list_contributor(&self, _params: ListContributorParams) -> Result<EntityListing> {
+        Err(PluginError::unsupported("listContributor"))
     }
 
     /// The audio quality `params.account_id` would download for each title

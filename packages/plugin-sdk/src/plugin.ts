@@ -178,6 +178,9 @@ import type {
   PurchaseHintParams,
   PurchaseHintsParams,
   QualityOffersParams,
+  ListSeriesParams,
+  ListContributorParams,
+  EntityListing,
   QualityOffersResult,
   RefreshCredentialsParams,
   RefreshCredentialsResult,
@@ -2706,6 +2709,8 @@ const STOREFRONT_METHODS = Object.freeze([
   "revokeAccount",
   "qualityOffers",
   "refreshCredentials",
+  "listSeries",
+  "listContributor",
   "diagnose",
   "health",
 ]);
@@ -2956,6 +2961,32 @@ export class StorefrontEntrypoint<
    */
   qualityOffers(_params: QualityOffersParams): Promise<QualityOffersResult> {
     return Promise.reject(unsupported("qualityOffers"));
+  }
+  /**
+   * One page of the books of a series, by the store's own series id (the
+   * `storeSeriesId` its series entries carry), with the store's text for
+   * the series. The host asks only a store that declares
+   * `catalog.seriesListing` in `describe()`; the default rejects as
+   * unsupported.
+   *
+   * @param _params - Store series id, name hint, region, page and page size.
+   * @returns The page's books in series order, the series' profile and the next page.
+   */
+  listSeries(_params: ListSeriesParams): Promise<EntityListing> {
+    return Promise.reject(unsupported("listSeries"));
+  }
+  /**
+   * One page of the books of a contributor, by the store's own id for them
+   * (the `storeContributorId` its credits carry), with the store's
+   * biography and photo. The host asks only a store that declares
+   * `catalog.contributorListing` in `describe()`; the default rejects as
+   * unsupported.
+   *
+   * @param _params - Store contributor id, name and role hints, region, page and page size.
+   * @returns The page's books, the person's profile and the next page.
+   */
+  listContributor(_params: ListContributorParams): Promise<EntityListing> {
+    return Promise.reject(unsupported("listContributor"));
   }
   /**
    * Refresh one account's sign-in now when its access token expires within

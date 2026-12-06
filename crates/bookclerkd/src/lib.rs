@@ -21,6 +21,7 @@ mod auth;
 mod branch_requests;
 mod cache_jobs;
 mod cache_policy;
+mod catalog_fill;
 mod catalog_lookup;
 mod chapter_align;
 mod clerk_link;

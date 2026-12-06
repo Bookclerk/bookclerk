@@ -286,16 +286,58 @@ function isbn10To13(isbn10: string): string | undefined {
  *
  * @param name - The series name, if any.
  * @param position - The title's place in it ("3", "1.5"), if any.
+ * @param storeSeriesId - The store's own id for the series, if it has one;
+ * the host lists the series by it (`listSeries`).
  * @returns One entry for a non-blank name, else none.
  */
 export function seriesEntries(
   name: string | null | undefined,
   position?: string | null,
+  storeSeriesId?: string | null,
 ): SeriesEntry[] {
   const series = name == null ? "" : trim(name);
   if (series === "") return [];
+  const entry: SeriesEntry = { name: series };
   const place = position == null ? "" : trim(position);
-  return [place === "" ? { name: series } : { name: series, position: place }];
+  if (place !== "") entry.position = place;
+  const id = storeSeriesId == null ? "" : trim(storeSeriesId);
+  if (id !== "") entry.storeSeriesId = id;
+  return [entry];
+}
+
+/** Most books one page of a `listSeries` / `listContributor` reply may carry. */
+export const MAX_ENTITY_PAGE = 100;
+
+/** Books per entity page when the host sends no page size. */
+export const DEFAULT_ENTITY_PAGE = 20;
+
+/** The slice of a store's full entity list that one page names. */
+export interface EntityPageWindow {
+  /** First index on the page. */
+  start: number;
+  /** One past the last index on the page. */
+  end: number;
+  /** The page to ask for next, when items follow this page. */
+  nextPage?: number;
+}
+
+/**
+ * The slice of a list of `total` books that a `listSeries` /
+ * `listContributor` request names, for a store that answers the whole list
+ * at once.
+ *
+ * @param total - How many books the store listed.
+ * @param page - The page asked for (1-based; 0 is read as 1).
+ * @param limit - The page size asked for; 0 is {@link DEFAULT_ENTITY_PAGE},
+ * and it never exceeds {@link MAX_ENTITY_PAGE}.
+ * @returns The slice, and the next page when one follows.
+ */
+export function entityPageWindow(total: number, page: number, limit: number): EntityPageWindow {
+  const size = limit <= 0 ? DEFAULT_ENTITY_PAGE : Math.min(limit, MAX_ENTITY_PAGE);
+  const index = Math.max(1, page) - 1;
+  const start = Math.min(index * size, total);
+  const end = Math.min(start + size, total);
+  return end < total ? { start, end, nextPage: index + 2 } : { start, end };
 }
 
 /**

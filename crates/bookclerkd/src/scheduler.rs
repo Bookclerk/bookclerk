@@ -23,6 +23,7 @@ pub fn spawn_scheduler(state: Arc<AppState>) {
     crate::quality_upgrades::spawn_quality_upgrade_loop(state.clone());
     crate::webhooks::spawn_origin_publisher(state.clone());
     spawn_intake_sweep_loop(state.clone());
+    crate::catalog_fill::spawn_fill_loop(state.clone());
     spawn_discover_refresh_loop(state);
 }
 
@@ -46,14 +47,18 @@ fn spawn_copy_retry_loop(state: Arc<AppState>) {
 /// Every few minutes, admits an intake drain when wishes' store lookups
 /// are waiting without one.
 fn spawn_intake_sweep_loop(state: Arc<AppState>) {
-    tokio::spawn(async move {
+    bookclerk_config::task::spawn_service("scheduler.intake_sweep", async move {
         loop {
             tokio::time::sleep(jittered_delay(crate::wish_intake::INTAKE_SWEEP)).await;
-            match crate::wish_intake::sweep_intake(&state).await {
-                Ok(false) => {}
-                Ok(true) => info!("intake drain enqueued by the sweep"),
-                Err(err) => warn!(error = %err, "intake sweep failed"),
+            async {
+                match crate::wish_intake::sweep_intake(&state).await {
+                    Ok(false) => {}
+                    Ok(true) => info!("intake drain enqueued by the sweep"),
+                    Err(err) => warn!(error = %err, "intake sweep failed"),
+                }
             }
+            .instrument(pass_span("scheduler.intake_sweep"))
+            .await;
         }
     });
 }

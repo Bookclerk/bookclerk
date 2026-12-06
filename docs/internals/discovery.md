@@ -1933,6 +1933,46 @@ drain, and the scheduler admits a drain every five minutes while items are
 waiting, so a drain missed by a restart still runs. The items are
 transient: a database migration does not copy them.
 
+### Catalog fill
+
+Series pages and people's pages list every book the stores sell, so the
+pool must hold more than the books someone searched for. The
+`catalog_fill` job lists the series and people of the books the library
+holds or wishes for, through each store that can list them (see
+[Series and people listings](../plugins/abi.md#series-and-people-listings)):
+
+1. **What is wanted.** A held or wished book makes one `store_entities`
+   row for each store id of its series and of its authors and narrators
+   (the ids a store reported on `SeriesEntry.storeSeriesId` and
+   `Credit.storeContributorId`; see
+   [Series and contributor identity](../adr/entity-identity.md)). Discover's
+   event consumer does this when a holding is added (`holding_added`) or a
+   wish opens (`wishlist_changed`), and the scheduler does it for every
+   held and wished book once a week. A row that exists stays as it is.
+2. **One lane per store.** Each storefront instance has one `catalog_fill`
+   job at a time: its dedup key is the instance, and it is pinned to a node
+   that runs it. An event queues it a minute later, so the holdings of one
+   scan fold into one job, and every six hours the scheduler queues it for
+   each local store with due ids.
+3. **Listing.** The job takes the store's due ids, oldest wanted first: an
+   id never listed, or listed more than 30 days ago. It lists each one in
+   pages of 50, at most 10 pages, one id at a time with a second between
+   them, and records every book in the [shared listing
+   pool](#shared-listing-pool), placed in its series and under its people
+   by the store's own ids. The store's first page gives the row its
+   profile (name, blurb or biography, image, store page and book count)
+   and its `filled_at`.
+4. **Daily cap.** Calls are counted per store and UTC day in
+   `catalog_fill_calls`; the job stops when the store has made
+   `discovery.catalog_fill_daily_calls` calls today (500 by default; 0
+   turns catalog fill off). It also stops when the store asks to slow
+   down, and after 200 ids; the next six-hourly check continues. An id the
+   store fails on is logged and stays due, and is not tried twice in one
+   run.
+
+Both tables are derived: a database migration does not copy them, and the
+fill lists the stores again.
+
 ### Request queue
 
 The shared queue is ranked by a job, not inside the page request. Ranking
@@ -1975,6 +2015,7 @@ storefront_max_remote_calls = 32
 listen_sync_interval_minutes = 60  # 0 disables daemon listening sync
 recommend_limit = 20
 pool_max_listings = 100000  # shared listing pool size budget (at least 1000)
+catalog_fill_daily_calls = 500  # catalog fill calls per store per day (0 = off)
 ```
 
 Listening sync fans out through `IntegrationRegistry` (every integration with

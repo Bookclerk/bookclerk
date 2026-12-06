@@ -310,6 +310,10 @@ export type {
   PurchaseHintsParams,
   QualityOffersParams,
   QualityOffersResult,
+  ListSeriesParams,
+  ListContributorParams,
+  EntityListing,
+  EntityProfile,
   RefreshCredentialsParams,
   RefreshCredentialsResult,
   RevokeAccountParams,
@@ -395,13 +399,16 @@ export {
 } from "./scan-delta.js";
 export type { DeltaPage } from "./scan-delta.js";
 export {
+  DEFAULT_ENTITY_PAGE,
   DEFAULT_PREFERRED_LANGUAGE,
+  MAX_ENTITY_PAGE,
   NAME_SEPARATOR,
   abridgementFromFlag,
   credit,
   creditsFromDisplay,
   creditsFromNames,
   decodeHtmlEntities,
+  entityPageWindow,
   identifier,
   languageRank,
   normalizeIdentifier,
@@ -410,6 +417,7 @@ export {
   seriesEntries,
   splitDisplayNames,
 } from "./storefront.js";
+export type { EntityPageWindow } from "./storefront.js";
 export { HtmlElement, Selector, parseHtml, parseSelector } from "./html.js";
 export type { HtmlNode, HtmlText } from "./html.js";
 export { STREAM_COPY_COMMAND, streamCopy, streamCopyCommitToken } from "./stream-copy.js";

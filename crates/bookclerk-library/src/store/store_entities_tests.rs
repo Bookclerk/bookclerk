@@ -1,0 +1,244 @@
+//! Store ids of held and wished books wait for the fill job, which lists
+//! each one, records what the store said and counts its calls.
+
+use bookclerk_resolve as resolve;
+use bookclerk_storefront::EntityKind;
+use chrono::{Duration, TimeZone as _, Utc};
+use sea_orm::EntityTrait;
+
+use super::{StoreEntityKey, StoreEntityKindKey, StoreEntityProfile};
+use crate::entities::series_entries;
+use crate::test_support::Profile;
+use crate::LibraryStore;
+
+/// An empty library under `profile`'s limits.
+async fn store_under(profile: Profile) -> LibraryStore {
+    crate::test_support::sqlite::memory(profile)
+        .await
+        .into_store()
+}
+
+/// A narrated Audible book with store ids for its series and author.
+fn book() -> resolve::Listing {
+    let draft = resolve::ListingDraft {
+        plugin_key: "audible".into(),
+        marketplace: Some("us".into()),
+        product_id: "B000000001".into(),
+        work_kind: Some(resolve::WorkKind::Book),
+        expression_kind: Some(resolve::ExpressionKind::Narration),
+        media_kind: Some(resolve::MediaKind::Audio),
+        title: "Leviathan Wakes".into(),
+        credits: vec![
+            (
+                "James S. A. Corey".into(),
+                resolve::CreditRole::Author,
+                None,
+            ),
+            ("Jefferson Mays".into(), resolve::CreditRole::Narrator, None),
+        ],
+        series: vec![("The Expanse".into(), Some("1".into()))],
+        store_ids: vec![
+            resolve::DraftStoreId {
+                kind: Some(resolve::StoreEntityKind::Series),
+                name: "The Expanse".into(),
+                value: "SERIES1".into(),
+            },
+            resolve::DraftStoreId {
+                kind: Some(resolve::StoreEntityKind::Contributor),
+                name: "James S. A. Corey".into(),
+                value: "AUTHOR1".into(),
+            },
+        ],
+        ..resolve::ListingDraft::default()
+    };
+    resolve::Listing::from_draft(&draft).unwrap()
+}
+
+/// The audible store id `value` of `kind` in the `us` marketplace.
+fn key(kind: StoreEntityKindKey, value: &str) -> StoreEntityKey {
+    StoreEntityKey {
+        kind,
+        scheme: "audible".into(),
+        marketplace: "us".into(),
+        value: value.into(),
+    }
+}
+
+#[tokio::test]
+async fn a_held_books_store_ids_wait_until_listed_then_come_due_again() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        store.record_catalog_listing(&book()).await.unwrap();
+        let work = series_entries::Entity::find()
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .work_id;
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+
+        let schemes = store
+            .want_store_entities_for_works(std::slice::from_ref(&work), t0)
+            .await
+            .unwrap();
+        assert_eq!(
+            schemes.into_iter().collect::<Vec<_>>(),
+            ["audible"],
+            "{profile:?}"
+        );
+        let both = [EntityKind::Series, EntityKind::Contributor];
+        let due = store
+            .due_store_entities("audible", &both, t0, 10)
+            .await
+            .unwrap();
+        let mut named: Vec<(StoreEntityKey, Option<String>)> =
+            due.into_iter().map(|t| (t.key, t.name)).collect();
+        named.sort();
+        assert_eq!(
+            named,
+            [
+                (
+                    key(StoreEntityKindKey::Series, "SERIES1"),
+                    Some("The Expanse".into())
+                ),
+                (
+                    key(StoreEntityKindKey::Contributor, "AUTHOR1"),
+                    Some("James S. A. Corey".into())
+                ),
+            ],
+            "{profile:?}"
+        );
+        // A store that lists only series is asked only for series.
+        let series_only = store
+            .due_store_entities("audible", &[EntityKind::Series], t0, 10)
+            .await
+            .unwrap();
+        assert_eq!(series_only.len(), 1, "{profile:?}");
+        assert!(store
+            .due_store_entities("chirp", &both, t0, 10)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let profile_text = StoreEntityProfile {
+            found: true,
+            name: Some("The Expanse".into()),
+            description: Some("A blurb.".into()),
+            image_url: Some("https://img.example/e.jpg".into()),
+            page_url: Some("https://www.audible.com/series/SERIES1".into()),
+            book_count: Some(9),
+        };
+        let series = key(StoreEntityKindKey::Series, "SERIES1");
+        store
+            .record_store_entity_fill(&series, &profile_text, t0)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.store_entity_profile(&series).await.unwrap(),
+            Some(profile_text),
+            "{profile:?}"
+        );
+        // Wanting the work again does not reset a listed row.
+        store
+            .want_store_entities_for_works(&[work], t0 + Duration::days(1))
+            .await
+            .unwrap();
+        let due = store
+            .due_store_entities("audible", &both, t0, 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            due.into_iter().map(|t| t.key).collect::<Vec<_>>(),
+            [key(StoreEntityKindKey::Contributor, "AUTHOR1")],
+            "{profile:?}"
+        );
+        // Once the listing is older than the cutoff it is due again.
+        let later = store
+            .due_store_entities("audible", &both, t0 + Duration::seconds(1), 10)
+            .await
+            .unwrap();
+        assert_eq!(later.len(), 2, "{profile:?}");
+        assert_eq!(
+            store
+                .store_entity_profile(&key(StoreEntityKindKey::Contributor, "AUTHOR1"))
+                .await
+                .unwrap(),
+            None,
+            "{profile:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn held_and_wished_works_are_read_back() {
+    let store = store_under(Profile::FirstParty).await;
+    assert_eq!(
+        store.held_works_page(None, 10).await.unwrap(),
+        (vec![], None)
+    );
+    assert!(store.wished_works(10).await.unwrap().is_empty());
+    assert!(store
+        .want_store_entities_for_works(&[], Utc::now())
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn fill_calls_are_counted_per_store_and_day() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        assert_eq!(
+            store
+                .catalog_fill_calls_on("audible", "2026-12-01")
+                .await
+                .unwrap(),
+            0
+        );
+        store
+            .add_catalog_fill_calls("audible", "2026-12-01", 3)
+            .await
+            .unwrap();
+        store
+            .add_catalog_fill_calls("audible", "2026-12-01", 2)
+            .await
+            .unwrap();
+        store
+            .add_catalog_fill_calls("chirp", "2026-12-01", 1)
+            .await
+            .unwrap();
+        store
+            .add_catalog_fill_calls("audible", "2026-12-01", 0)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .catalog_fill_calls_on("audible", "2026-12-01")
+                .await
+                .unwrap(),
+            5,
+            "{profile:?}"
+        );
+        // A new day starts from zero and drops the store's older counts.
+        store
+            .add_catalog_fill_calls("audible", "2026-12-02", 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .catalog_fill_calls_on("audible", "2026-12-01")
+                .await
+                .unwrap(),
+            0,
+            "{profile:?}"
+        );
+        assert_eq!(
+            store
+                .catalog_fill_calls_on("chirp", "2026-12-01")
+                .await
+                .unwrap(),
+            1,
+            "{profile:?}"
+        );
+    }
+}

@@ -1231,6 +1231,8 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `purchaseHint` | Purchase link and, when `withPrice` is set, the live price of one title. `null` when the store does not sell it. `lookup` says how the host names the title (see [Price lookups](#price-lookups)) |
 | `purchaseHints` | The same for several titles in one call (`{ queries }`, one answer per query in order). The default in every SDK asks `purchaseHint` for each query, four at a time, those with a product id first, and stops starting lookups after 4 s, answering `null` for the rest, so the host's batch gets what the store managed; a store whose catalog prices many products per request (Audible's `products?asins=` takes fifty, Chirp's GraphQL takes aliased ids) overrides it to make one request, so a page of Discover cards costs one call per store |
 | `qualityOffers` | `{ accountId, credentials?, sourceConfig, titleIds, fetch, refreshKeptElsewhere }` → `{ offers, refreshedCredentials? }`: which stream the account would download for each title today, without downloading (see [Quality offers](#quality-offers)). The host calls it only on a store that declares `catalog.qualityOffers` |
+| `listSeries` | `{ storeSeriesId, name?, region, page, limit }` → `EntityListing`: one page of the books of a series, by the id your hits carry as `SeriesEntry.storeSeriesId` (see [Series and people listings](#series-and-people-listings)). The host calls it only on a store that declares `catalog.seriesListing` |
+| `listContributor` | `{ storeContributorId, name?, role, region, page, limit }` → `EntityListing`: one page of a person's books, by the id your hits carry as `Credit.storeContributorId`. The host calls it only on a store that declares `catalog.contributorListing` |
 | `refreshCredentials` | `{ accountId, credentials, sourceConfig, refreshWithinMs }` → `{ refreshedCredentials?, validUntilUnixMs? }`: renew the sign-in now when its access token expires within `refreshWithinMs` (`0` only an expired one; the largest value always), and say when the token now held expires. The install that keeps a single-keeper account calls it ahead of expiry (see [Refreshed credentials](#refreshed-credentials)). It must not license or download. The default in every SDK fails with `unsupported`; fail with `unauthorized` when the store refuses the sign-in |
 
 #### Browser sign-in
@@ -1529,16 +1531,62 @@ and enrichment by declaring it:
   dialog opens, so it knows whether to offer **Sample**). A store that
   leaves it off is never woken for a detail lookup.
 
+- **Series and people listings.** Set `catalog.seriesListing` in
+  `describe()` when `listSeries` lists a series by the `storeSeriesId`
+  your hits carry, and `catalog.contributorListing` when
+  `listContributor` lists a person by the `storeContributorId` they carry
+  (see [Series and people listings](#series-and-people-listings)). A
+  store that leaves them off is never asked.
+
 - **Price lookup by identifier.** Set `catalog.priceByIsbn` and
   `catalog.priceByAsin` in `describe()` when `purchaseHint` prices an exact
   ISBN or ASIN (see [Price lookups](#price-lookups)). The host never sends
   an identifier lookup a store has not declared.
 
 All default to off. The first-party storefronts declare them as follows:
-Audible ranks its hits and prices exact ASINs, Libro.fm answers ISBN and
-product detail lookups and prices exact ISBNs, GraphicAudio answers product
-detail lookups, and Chirp declares none. All four answer title searches
+Audible ranks its hits, prices exact ASINs and lists series (by series
+ASIN) and authors (by author ASIN), Libro.fm answers ISBN and product
+detail lookups and prices exact ISBNs, GraphicAudio answers product detail
+lookups and lists series (by the path of the series page), and Chirp lists
+series (by slug). All four answer title searches
 with records.
+
+#### Series and people listings
+
+A series page or a person's page lists every book the stores sell, not
+only the ones the library already knows. The host gets them from the
+stores that can list a series or a person by their own id:
+
+1. Your hits carry the ids: `SeriesEntry.storeSeriesId` on each series
+   entry and `Credit.storeContributorId` on each credit, where the store
+   has them. The host keys series and people by these ids (see
+   [Series and contributor identity](../adr/entity-identity.md)).
+2. You declare `catalog.seriesListing` and `catalog.contributorListing`
+   for the kinds you can list, and answer `listSeries` and
+   `listContributor`. `name` is the host's name for the entity, a hint for
+   a store that can only search by name (Audible lists an author by
+   searching their name and keeping the books that credit their ASIN);
+   `role` says which credit is being filled.
+3. The reply is an `EntityListing`: `found` (false, with no books, for an
+   id the store does not know), `profile` (`{ name?, description?,
+   imageUrl?, url? }`: the series blurb or biography, an image and the
+   store's page), `hits` (the page's books as `CatalogHit`s, in the store's
+   order, each with its own series entries and credits), `nextPage` (the
+   page to ask for next, or absent on the last) and `total` (how many
+   books the store lists, when it says).
+4. `page` is 1-based (`0` reads as `1`) and `limit` is a page size (`0`
+   means your default). A store that answers a whole list at once slices
+   it with the SDKs' `entityPageWindow` / `entity_page_window` helper.
+
+The host refuses the whole reply when it carries more books than it asked
+for or than `MAX_ENTITY_PAGE` (100), carries books for an id it says is
+unknown, names a `nextPage` that does not move past the page asked for, or
+has a profile field over its bound (name 512 bytes, description 64 KiB,
+URLs 2,048 bytes and `https://` only). Each book is then checked like any
+catalog hit. Fail with `rate_limited` when the store throttles; the host's
+catalog fill then pauses that store until its next run (see
+[Catalog fill](../internals/discovery.md#catalog-fill)). The SDK defaults
+fail with `unsupported`.
 
 #### Declaring media
 
@@ -1590,8 +1638,8 @@ records. Both describe a title in structured fields, following the
 | `expressionKind` | `text`, `narration`, `dramatisation`, `graphic` (comics, graphic novels) or `originalAudio` (podcast episodes, lectures and other audio that reads no text). A full-cast production is a `dramatisation`. A translation is not a kind: set `language` and credit the translator |
 | `mediaKind` | `audio`, `ebook` (any downloadable document: EPUB, PDF, CBZ) or `print`. Whether the host acquires an edition depends on the storefront's [`fetches`](#declaring-media) and on what the host supports, not on this field alone |
 | `identifiers` | `{ scheme, value, marketplace? }` entries. `scheme` is `isbn` (ISBN-10 or ISBN-13), `asin` (set `marketplace`), `openLibraryEdition` or `openLibraryWork`. The host trims each value, upper-cases ASINs, and turns a valid ISBN-10 into its ISBN-13 |
-| `credits` | `{ name, role, level }` entries in billing order, one person or body per entry. `role` is `author` (the default), `narrator`, `translator`, `editor`, `illustrator`, `publisher`, `host`, `cast` or `adaptor`. Set `level` to `roleDefault` unless the credit sits somewhere unusual: by default authors and adaptors credit the work, narrators, translators, hosts and cast the expression, and editors, illustrators and publishers the edition |
-| `seriesEntries` | `{ name, position?, storeSeriesId? }` entries, one per series the work belongs to. `position` is the label as the store prints it (`1`, `2.5`, `1-3`). The host removes a trailing edition marker and the word "Series" from `name` (`King and Maxwell (abridged)` and `King & Maxwell Series` are stored as `King and Maxwell` and `King & Maxwell`), and matches series with `&` read as `and`, so send the name as the store prints it |
+| `credits` | `{ name, role, level, storeContributorId? }` entries in billing order, one person or body per entry. Set `storeContributorId` to the store's own id for the person (an Audible author ASIN) when the store gives one: the host keys the person by it and lists their books by it (see [Series and people listings](#series-and-people-listings)). `role` is `author` (the default), `narrator`, `translator`, `editor`, `illustrator`, `publisher`, `host`, `cast` or `adaptor`. Set `level` to `roleDefault` unless the credit sits somewhere unusual: by default authors and adaptors credit the work, narrators, translators, hosts and cast the expression, and editors, illustrators and publishers the edition |
+| `seriesEntries` | `{ name, position?, storeSeriesId? }` entries, one per series the work belongs to. `position` is the label as the store prints it (`1`, `2.5`, `1-3`). Set `storeSeriesId` to the store's own id for the series (an Audible series ASIN, a Chirp series slug) when it has one; the SDKs' `seriesEntries` helper takes it as its third argument. The host removes a trailing edition marker and the word "Series" from `name` (`King and Maxwell (abridged)` and `King & Maxwell Series` are stored as `King and Maxwell` and `King & Maxwell`), and matches series with `&` read as `and`, so send the name as the store prints it |
 | `parentProductId` | The show's product id, on a podcast episode. Only podcasts keep it |
 | `language`, `abridgement` | Content language, and `unknown` (the default), `unabridged` or `abridged` |
 | `genres` | `{ path }` labels, each `path` a list of `{ name, sourceId? }` pieces, broadest first. Send a store's category ladder whole (`Science Fiction & Fantasy` > `Fantasy` > `Epic`) and a flat tag as a one-piece path; set `sourceId` to the store's own id for the node, or to a Thema or BISAC code a feed carried. Split a combined string into labels when that is all the store gives, but never map or rename a genre: the host matches every label to the library's genres (see [Genre vocabulary](../adr/genre-vocabulary.md)). The host keeps at most 64 labels of 8 pieces each and drops a piece longer than 256 bytes |
