@@ -1,8 +1,7 @@
 //! Bidirectional multiplexed byte streams with per-stream credit windows.
 //!
 //! Used for the native-behind-workerd socket proxy (guest [`Mux::open`],
-//! gateway [`Mux::accept`]) and the OAuth callback tunnel (host opens, guest
-//! accepts). Either side may initiate; connection ids from a client are odd
+//! gateway [`Mux::accept`]). Either side may initiate; connection ids from a client are odd
 //! and from a server are even so they cannot collide.
 //!
 //! The peer is untrusted. Frame length is rejected before a payload buffer is

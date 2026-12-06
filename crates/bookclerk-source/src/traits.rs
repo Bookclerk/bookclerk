@@ -13,7 +13,8 @@ use crate::SourceBrand;
 use crate::{
     CatalogHit, CatalogSearchOpts, ExpandSeed, FetchOptions, ImportCredentialsOptions,
     LoginOptions, OAuthProgress, PricedAnswer, PurchaseHintOpts, ScanOptions, ScanSummary,
-    SourceAccount, SourceConfigOption, SourceFetch, SourcePurchaseHint,
+    SignInHttpRequest, SignInHttpResponse, SourceAccount, SourceConfigOption, SourceFetch,
+    SourcePurchaseHint,
 };
 use crate::{Result, SourceError};
 
@@ -110,6 +111,25 @@ pub trait ContentSource: Send + Sync {
     ) -> Result<SourceAccount> {
         let _ = on_progress;
         self.login(scope, opts).await
+    }
+
+    /// Answers one browser request of a sign-in this source serves on the
+    /// library's origin, for the `session_id` a
+    /// [`OAuthProgress::LoginUrl`] named.
+    ///
+    /// # Errors
+    ///
+    /// The default answers that the source serves no browser sign-in.
+    async fn sign_in_request(
+        &self,
+        session_id: &str,
+        request: SignInHttpRequest,
+    ) -> Result<SignInHttpResponse> {
+        let _ = (session_id, request);
+        Err(SourceError::api(format!(
+            "source `{}` serves no browser sign-in",
+            self.id()
+        )))
     }
 
     /// Import credentials from a file (auth JSON, Libation export, …).

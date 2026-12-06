@@ -672,6 +672,45 @@ describe("a running session", () => {
     assert.equal(stub.forwarded.length, 5);
   });
 
+  it("routes a store sign-in page's cookieless requests by its token", async () => {
+    const { env, deps, cookie, stub } = await ready();
+    const page = `/api/portal/sign-in/${"a1".repeat(16)}`;
+    // The visitor's tab opens the page: a top-level navigation with cookies.
+    const opened = await handle(
+      new Request(`${ORIGIN}${page}`, { headers: { Cookie: cookie } }),
+      env,
+      deps,
+    );
+    assert.equal(opened.status, 200);
+    assert.equal(opened.headers.get("Referrer-Policy"), "no-referrer");
+    assert.equal(opened.headers.get("Cross-Origin-Embedder-Policy"), null);
+    // The page's form posts from a sandbox: no cookie, `Origin: null`.
+    const posted = await handle(
+      new Request(`${ORIGIN}${page}/ap/signin`, {
+        method: "POST",
+        headers: { Origin: "null", "Content-Type": "application/x-www-form-urlencoded" },
+        body: "email=a",
+      }),
+      env,
+      deps,
+    );
+    assert.equal(posted.status, 200);
+    assert.equal(stub.forwarded.length, 2);
+    assert.equal(stub.forwarded[1]!.headers.get("Cookie"), null);
+    assert.deepEqual(posted.headers.getSetCookie(), []);
+    // Another token, and the same one once it has expired, reach nothing.
+    const other = await handle(
+      new Request(`${ORIGIN}/api/portal/sign-in/${"b2".repeat(16)}`, { method: "GET" }),
+      env,
+      deps,
+    );
+    assert.equal(other.status, 401);
+    deps.advance(7 * 60 * 1000);
+    const late = await handle(new Request(`${ORIGIN}${page}`), env, deps);
+    assert.equal(late.status, 401);
+    assert.equal(stub.forwarded.length, 2);
+  });
+
   it("sends a browser to the waiting page while the copy starts", async () => {
     const { env, deps, cookie, stub } = await ready();
     stub.state = "starting";

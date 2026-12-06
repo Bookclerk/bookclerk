@@ -1251,6 +1251,59 @@ async fn a_keeping_branch_pushes_newer_sign_ins_to_the_library() {
         "{answer:?}"
     );
     assert_eq!(stored().await, b"second");
+
+    // A job handed to another host is told the kept sign-in is not its to
+    // refresh; the keeper itself refreshes it, and the library's own
+    // account is no branch's.
+    let job_ref = |account: &str| bookclerk_library::control_plane::JobSecretRef {
+        kind: secret_kind::SOURCE_AUTH.into(),
+        provider: plugin_key.clone(),
+        account_id: account.into(),
+        name: format!("{account}.libro"),
+    };
+    let handed = [job_ref(kept), job_ref("here@example.com")];
+    // A secret handed twice is flagged once.
+    let twice = [job_ref(kept), job_ref(kept)];
+    assert_eq!(
+        super::super::work::kept_elsewhere(&store, &state, "other-node", &twice).await,
+        [job_ref(kept)]
+    );
+    let flagged = super::super::work::kept_elsewhere(&store, &state, "other-node", &handed).await;
+    assert_eq!(flagged, [job_ref(kept)]);
+    assert!(
+        super::super::work::kept_elsewhere(&store, &state, &node_id, &handed)
+            .await
+            .is_empty()
+    );
+
+    // A host's guest refused it as expired: the library asks the keeper.
+    // A `fail` for a job handed nothing here marks nothing.
+    let failed = super::super::work::answer(
+        &store,
+        &host,
+        Frame::new(
+            "f1",
+            Body::Fail {
+                job_id: "job-1".into(),
+                fence: 1,
+                error_kind: bookclerk_node_proto::REFRESH_KEPT_ELSEWHERE.into(),
+                message: "expired".into(),
+            },
+        ),
+    )
+    .await;
+    assert!(!matches!(failed.body, Body::Accepted {}), "{failed:?}");
+    let wanted = || async {
+        bookclerk_library::control_plane::refreshes_wanted_from(&store, &node_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|wanted| wanted.account_id)
+            .collect::<Vec<_>>()
+    };
+    assert!(wanted().await.is_empty());
+    super::super::work::ask_keepers_for(&store, &state, "other-node", &handed).await;
+    assert_eq!(wanted().await, [kept]);
 }
 
 /// A keeper branch's first push from the copy it was sent is answered with

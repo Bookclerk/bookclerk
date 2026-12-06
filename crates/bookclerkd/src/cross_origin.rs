@@ -61,6 +61,13 @@ const CORS_GRANTS: &[HeaderName] = &[
 /// unless its handler set one, and strips any CORS grant. A WebSocket
 /// upgrade (`101`) passes through untouched.
 ///
+/// A browser sign-in page (under [`bookclerk_integrations::SIGN_IN_MOUNT`])
+/// drops `Cross-Origin-Embedder-Policy`: the store's page loads its scripts
+/// and images from the store's own sites, which send no
+/// `Cross-Origin-Resource-Policy`, so `require-corp` would block them. The
+/// page keeps the `sandbox` policy its handler set, which gives it an opaque
+/// origin with no access to the library.
+///
 /// # Arguments
 ///
 /// * `req` - The incoming request.
@@ -70,6 +77,10 @@ const CORS_GRANTS: &[HeaderName] = &[
 ///
 /// The inner response with the closed headers set.
 pub(crate) async fn apply(req: Request, next: Next) -> Response {
+    let sign_in_page = req
+        .uri()
+        .path()
+        .starts_with(bookclerk_integrations::SIGN_IN_MOUNT);
     let mut res = next.run(req).await;
     if res.status() == StatusCode::SWITCHING_PROTOCOLS {
         return res;
@@ -90,8 +101,15 @@ pub(crate) async fn apply(req: Request, next: Next) -> Response {
     for name in CORS_GRANTS {
         headers.remove(name);
     }
+    if sign_in_page {
+        headers.remove(EMBEDDER_POLICY);
+    }
     res
 }
+
+/// The `Cross-Origin-Embedder-Policy` header, which [`apply`] leaves off
+/// browser sign-in pages.
+const EMBEDDER_POLICY: &str = "cross-origin-embedder-policy";
 
 #[cfg(test)]
 mod tests {
@@ -163,6 +181,37 @@ mod tests {
         assert_eq!(
             res.headers().get(header::REFERRER_POLICY).unwrap(),
             DEFAULT_REFERRER_POLICY
+        );
+    }
+
+    #[tokio::test]
+    async fn sign_in_pages_drop_only_the_embedder_policy() {
+        let page = format!("{}/abc", bookclerk_integrations::SIGN_IN_MOUNT);
+        let app = Router::new()
+            .route(
+                &page,
+                get(|| async {
+                    (
+                        [(header::CONTENT_SECURITY_POLICY, "sandbox allow-forms")],
+                        "page",
+                    )
+                }),
+            )
+            .layer(axum::middleware::from_fn(apply));
+        let res = app
+            .oneshot(Request::builder().uri(&page).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert!(res.headers().get(EMBEDDER_POLICY).is_none());
+        for (name, value) in CLOSED_HEADERS {
+            if *name != EMBEDDER_POLICY {
+                assert_eq!(res.headers().get(*name).unwrap(), value, "{name}");
+            }
+        }
+        assert_eq!(
+            res.headers().get(header::CONTENT_SECURITY_POLICY).unwrap(),
+            "sandbox allow-forms",
+            "the page keeps its sandbox"
         );
     }
 

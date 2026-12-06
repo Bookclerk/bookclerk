@@ -2780,6 +2780,7 @@ STOREFRONT_METHODS: tuple[str, ...] = (
     "listAccounts",
     "loginStart",
     "loginComplete",
+    "loginRequest",
     "searchCatalog",
     "expandCandidates",
     "purchaseHint",
@@ -2874,6 +2875,18 @@ class StorefrontEntrypoint(NamedEntrypoint):
     async def loginComplete(self, _params: abi.LoginCompleteParams):
         """Finish an interactive OAuth login (``LoginCompleteParams`` → ``LoginResult``)."""
         raise _unsupported("loginComplete")
+
+    async def loginRequest(self, _params: abi.SignInRequest):
+        """Answer one browser request of a sign-in (``SignInRequest`` → ``SignInResponse``).
+
+        Like a Workers ``fetch`` handler: the host serves ``signIn.path`` from
+        ``loginStart``'s ``LoginParams`` on the library's own origin and hands
+        every request under it here. Answer with the page, a redirect under
+        that path or to the provider's ``https://`` page, or the "you can
+        close this tab" page; the host keeps only ``content-type`` and
+        ``location`` and adds its own sandbox headers.
+        """
+        raise _unsupported("loginRequest")
 
     async def searchCatalog(self, _params: abi.SearchCatalogParams):
         """Free-text catalog search (``SearchCatalogParams`` → list of ``CatalogHit``)."""

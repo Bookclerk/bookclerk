@@ -412,9 +412,12 @@ account itself.
 - **Refreshing ahead.** The library's own scans, downloads and quality
   checks of a kept account never refresh it at the store: the host tells
   the storefront so (`refreshKeptElsewhere`), and the storefront uses the
-  access token as it is. This does not yet cover jobs the library hands
-  to another host with the sign-in (`remote_bindings`): that host may
-  still refresh it until it is told too (issue 1454). So the keeper refreshes it ahead of time. Each
+  access token as it is. A job the library hands to another host with the
+  sign-in carries the same instruction: the work frame lists the kept
+  accounts (`refresh_kept_elsewhere`), and that host sets
+  `refreshKeptElsewhere` on its scans, downloads and quality checks of
+  them. The keeper itself is not told, since its own refresh is the
+  account's. So the keeper refreshes it ahead of time. Each
   pass, before it looks for newer sign-ins, the branch asks the storefront
   to refresh any kept sign-in whose access token expires within 30 minutes
   (`refreshCredentials`) and pushes the result, so the library gets it
@@ -424,6 +427,9 @@ account itself.
 - **When the keeper was away.** If the branch was offline and the token
   expired anyway, the library's call fails with a sign-in error and the
   library marks the account (`account_credential_revisions.refresh_wanted_at`).
+  A handed job fails the same way on its host, with the error kind
+  `refresh_kept_elsewhere`, and the library then marks each kept account
+  it handed with that job.
   The branch reads the marks each pass (`accounts.refresh_requests`),
   refreshes those accounts at once and pushes them, and the push that
   applies clears the mark. Nothing waits for the other side: no lock and

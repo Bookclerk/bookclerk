@@ -36,7 +36,8 @@ use bookclerk_source::abi::{
 use bookclerk_source::{
     CatalogHit, CatalogSearchOpts, ContentSource, ExpandSeed, FetchOptions, LoginOptions,
     OAuthProgress, PortalAuthMode, PriceLookup, PricedAnswer, PurchaseHintOpts, ScanOptions,
-    ScanSummary, SourceAccount, SourceBrand, SourceFetch, SourcePurchaseHint,
+    ScanSummary, SignInHttpRequest, SignInHttpResponse, SourceAccount, SourceBrand, SourceFetch,
+    SourcePurchaseHint,
 };
 use serde_json::Value;
 
@@ -46,7 +47,7 @@ use crate::discover::DiscoveredPlugin;
 use crate::jail::plugin_data_dir;
 use crate::protocol::{
     CatalogDetailParams, FetchTitleParams, ListDealsParams, LoginCompleteParams, LoginParams,
-    LoginResult, RevokeAccountParams, ScanParams, SearchCatalogParams,
+    LoginResult, OriginHeader, RevokeAccountParams, ScanParams, SearchCatalogParams, SignInRequest,
 };
 use crate::rpc_session::{PluginSession, SessionServices, HOST_SHARED_ACCOUNT};
 use crate::CredentialSharing;
@@ -390,6 +391,29 @@ pub trait RefreshedCredentialSink: Send + Sync {
     /// The newest credentials handed to [`Self::refreshed`] for
     /// `account_id` during this job, if any; they replace the handed ones.
     fn latest(&self, account_id: &str) -> Option<Vec<u8>>;
+
+    /// The guest refused `account_id`'s expired sign-in, which the owner
+    /// said a branch keeps (`refreshKeptElsewhere`): the job fails, and its
+    /// runner tells the owner so it asks that branch to refresh. The
+    /// default ignores it.
+    fn kept_elsewhere_refused(&self, account_id: &str) {
+        let _ = account_id;
+    }
+}
+
+/// The error a call on handed credentials fails with when the guest refused
+/// `account_id`'s expired sign-in as kept elsewhere, after telling `sink`.
+fn handed_refusal(
+    sink: Option<&dyn RefreshedCredentialSink>,
+    account_id: &str,
+) -> bookclerk_source::SourceError {
+    if let Some(sink) = sink {
+        sink.kept_elsewhere_refused(account_id);
+    }
+    bookclerk_source::SourceError::Auth(format!(
+        "the sign-in for account `{account_id}` has expired and is kept by a branch; \
+         the library was told so"
+    ))
 }
 
 /// Where credentials a guest refreshed go
@@ -547,7 +571,16 @@ async fn ask_keeper_to_refresh(
 
 /// Credentials handed with a host job, zeroized on drop and never shown by
 /// `Debug`.
-struct HandedCredentials(std::collections::BTreeMap<String, zeroize::Zeroizing<Vec<u8>>>);
+struct HandedCredentials(std::collections::BTreeMap<String, HandedCredential>);
+
+/// One account's credentials handed with a host job.
+struct HandedCredential {
+    /// The credential blob, zeroized on drop.
+    value: zeroize::Zeroizing<Vec<u8>>,
+    /// The owner said a branch keeps this sign-in for it, so the guest must
+    /// not refresh it here (`refreshKeptElsewhere`).
+    refresh_kept_elsewhere: bool,
+}
 
 impl std::fmt::Debug for HandedCredentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -729,7 +762,10 @@ impl ExternalSource {
             .map(|credential| {
                 (
                     credential.account_id,
-                    zeroize::Zeroizing::new(credential.credentials),
+                    HandedCredential {
+                        value: zeroize::Zeroizing::new(credential.credentials),
+                        refresh_kept_elsewhere: credential.refresh_kept_elsewhere,
+                    },
                 )
             })
             .collect();
@@ -762,15 +798,15 @@ impl ExternalSource {
                 "no credentials were handed with this job".into(),
             ));
         };
-        let credentials: Vec<(String, Vec<u8>)> = handed
+        let credentials: Vec<(String, Vec<u8>, bool)> = handed
             .0
             .iter()
             .filter(|(account, _)| opts.accounts.is_empty() || opts.accounts.contains(account))
-            .map(|(account, value)| {
+            .map(|(account, handed)| {
                 let value = self
                     .refreshed_since(account)
-                    .unwrap_or_else(|| value.to_vec());
-                (account.clone(), value)
+                    .unwrap_or_else(|| handed.value.to_vec());
+                (account.clone(), value, handed.refresh_kept_elsewhere)
             })
             .collect();
         if !credentials.is_empty() {
@@ -779,12 +815,13 @@ impl ExternalSource {
         // The owner keeps each account's sync state: it handed the token of
         // its last complete pass, and records how this pass ends.
         let mut scan = HandedScan::default();
-        for (account_id, credential) in credentials {
+        for (account_id, credential, refresh_kept_elsewhere) in credentials {
             let mut io = CollectPass {
                 source: self,
                 opts: &opts,
                 account_id: account_id.clone(),
                 credential,
+                refresh_kept_elsewhere,
                 rows: Vec::new(),
                 removed: Vec::new(),
                 end: None,
@@ -922,7 +959,7 @@ impl ExternalSource {
     /// (`refreshKeptElsewhere`): a single-keeper storefront's account that a
     /// branch has taken over for this library
     /// ([`SourceScope::keeping_branch`]). Handed credentials are the
-    /// owner's to judge, so they are never flagged here.
+    /// owner's to judge: they are flagged when the owner said so with the job.
     ///
     /// # Errors
     ///
@@ -932,7 +969,13 @@ impl ExternalSource {
         scope: &SourceScope,
         account_id: &str,
     ) -> bookclerk_source::Result<bool> {
-        if self.handed.is_some() || !self.single_keeper {
+        if let Some(handed) = self.handed.as_ref() {
+            return Ok(handed
+                .0
+                .get(account_id)
+                .is_some_and(|handed| handed.refresh_kept_elsewhere));
+        }
+        if !self.single_keeper {
             return Ok(false);
         }
         Ok(scope
@@ -951,6 +994,11 @@ impl ExternalSource {
         scope: &SourceScope,
         account_id: &str,
     ) -> bookclerk_source::SourceError {
+        if self.handed.is_some() {
+            // The keeper is the owner's to ask; this install's library
+            // has nothing to mark. The job fails with the refusal.
+            return handed_refusal(self.refresh_sink.as_deref(), account_id);
+        }
         ask_keeper_to_refresh(self.id(), scope, account_id).await
     }
 
@@ -974,7 +1022,7 @@ impl ExternalSource {
         let credentials = match self.handed.as_ref() {
             Some(handed) => self
                 .refreshed_since(account_id)
-                .or_else(|| handed.0.get(account_id).map(|value| value.to_vec())),
+                .or_else(|| handed.0.get(account_id).map(|handed| handed.value.to_vec())),
             None => scope
                 .load_credentials_json(account_id)
                 .await
@@ -1011,7 +1059,9 @@ impl ExternalSource {
         seal_login_result(scope, self.id(), result).await
     }
 
-    /// Host-owned OAuth callback proxy plus `loginStart`/`loginComplete` RPCs.
+    /// Browser sign-in through `loginStart` / `loginComplete`, served on
+    /// the library's origin under `opts.sign_in`: the caller forwards each
+    /// request under that path to [`ContentSource::sign_in_request`].
     async fn oauth_login(
         &self,
         scope: &SourceScope,
@@ -1019,43 +1069,40 @@ impl ExternalSource {
         on_progress: &(dyn Fn(OAuthProgress) + Send + Sync),
     ) -> bookclerk_source::Result<SourceAccount> {
         self.session.require_binding("oauth")?;
-        // Host owns the browser TCP listener and forwards bytes to the guest
-        // over IPC — required under Windows AppContainer loopback isolation.
-        let ipc_root = self
-            .session
-            .guest_ipc_dir()
-            .unwrap_or_else(|| self.session.scratch_dir());
-        let proxy = crate::callback_proxy::CallbackProxy::start(
-            opts.callback_bind.as_deref(),
-            ipc_root,
-            self.session.package_sid(),
-        )
-        .await
-        .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))?;
-
-        let mut params: LoginParams =
+        let route = opts.sign_in.clone().ok_or_else(|| {
+            bookclerk_source::SourceError::api(
+                "this store signs in through the browser; connect it from Accounts in the web app",
+            )
+        })?;
+        bookclerk_plugin_sdk::sign_in::check_sign_in_path(&route.path)
+            .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))?;
+        let params: LoginParams =
             source_abi::login_params(self.plugin_data_dir.display().to_string(), opts);
-        params.callback_ipc = Some(proxy.ipc_endpoint.clone());
-        params.callback_public_base = Some(proxy.public_base.clone());
-
         let start = self
             .cs_call(move |src| async move { src.login_start(params).await })
             .await?;
+        if !bookclerk_plugin_sdk::sign_in::sign_in_url_ok(&start.url, &route.path) {
+            return Err(bookclerk_source::SourceError::api(format!(
+                "plugin `{}` answered a sign-in URL outside the path the host serves",
+                self.id()
+            )));
+        }
         on_progress(OAuthProgress::LoginUrl {
             url: start.url.clone(),
             qr: None,
+            session_id: Some(start.session_id.clone()),
         });
-        on_progress(OAuthProgress::CallbackListening {
-            addr: proxy.bind_addr().to_string(),
-        });
-        on_progress(OAuthProgress::WaitingForCallback);
         let complete = LoginCompleteParams {
             session_id: start.session_id,
         };
+        // `loginComplete` waits for the browser's requests, which arrive as
+        // `loginRequest` calls on the same session, so it must not hold the
+        // session's queue while it waits.
         let result = self
-            .cs_call(move |src| async move { src.login_complete(complete).await })
-            .await?;
-        drop(proxy);
+            .session
+            .storefront_detached(move |src| async move { src.login_complete(complete).await })
+            .await
+            .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))?;
         let account = seal_login_result(scope, self.id(), result).await?;
         on_progress(OAuthProgress::Completed {
             account_id: account.account_id.clone(),
@@ -1303,6 +1350,42 @@ impl ContentSource for ExternalSource {
             return self.oauth_login(scope, opts, on_progress).await;
         }
         self.password_login(scope, opts).await
+    }
+
+    async fn sign_in_request(
+        &self,
+        session_id: &str,
+        request: SignInHttpRequest,
+    ) -> bookclerk_source::Result<SignInHttpResponse> {
+        if !self.supports_oauth_rpc() {
+            return Err(bookclerk_source::SourceError::api(format!(
+                "source `{}` serves no browser sign-in",
+                self.id()
+            )));
+        }
+        let params = SignInRequest {
+            session_id: session_id.to_string(),
+            method: request.method,
+            target: request.target,
+            headers: request
+                .headers
+                .into_iter()
+                .map(|(name, value)| OriginHeader { name, value })
+                .collect(),
+            body: request.body,
+        };
+        let answer = self
+            .cs_call(move |src| async move { src.login_request(params).await })
+            .await?;
+        Ok(SignInHttpResponse {
+            status: answer.status,
+            headers: answer
+                .headers
+                .into_iter()
+                .map(|header| (header.name, header.value))
+                .collect(),
+            body: answer.body,
+        })
     }
 
     async fn list_accounts(
@@ -2101,6 +2184,9 @@ struct CollectPass<'a> {
     account_id: String,
     /// Its credential blob.
     credential: Vec<u8>,
+    /// The owner said a branch keeps the account's sign-in: the guest must
+    /// not refresh it.
+    refresh_kept_elsewhere: bool,
     /// Rows collected so far.
     rows: Vec<bookclerk_plugin_sdk::ScanBook>,
     /// Product ids the pass reported gone so far.
@@ -2199,16 +2285,24 @@ impl PassIo for CollectPass<'_> {
         sync_token: &str,
     ) -> std::result::Result<bookclerk_plugin_sdk::ScanPage, bookclerk_plugin_sdk::PluginError>
     {
-        self.source
+        let page = self
+            .source
             .scan_page(
                 self.opts,
                 &self.account_id,
                 &self.credential,
-                false,
+                self.refresh_kept_elsewhere,
                 cursor,
                 sync_token,
             )
-            .await
+            .await;
+        if let Err(err) = &page {
+            if err.is_refresh_kept_elsewhere() {
+                // The pass ends with this error (`run_pass`).
+                let _ = handed_refusal(self.source.refresh_sink.as_deref(), &self.account_id);
+            }
+        }
+        page
     }
 
     async fn write(

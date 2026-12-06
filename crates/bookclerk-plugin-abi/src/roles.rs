@@ -18,9 +18,9 @@ use crate::generated::{
     Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
     PurchaseHintsParams, QualityOffersParams, QualityOffersResult, RefreshCredentialsParams,
     RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
-    SearchCatalogParams, SocketClosed, SocketConnectRequest, SocketFrame, SocketInfo,
-    SocketMessage, SocketMessageOk, SourceAccount, WebhookAckRequest, WebhookDelivered,
-    WebhookPullPage, WebhookPullRequest,
+    SearchCatalogParams, SignInRequest, SignInResponse, SocketClosed, SocketConnectRequest,
+    SocketFrame, SocketInfo, SocketMessage, SocketMessageOk, SourceAccount, WebhookAckRequest,
+    WebhookDelivered, WebhookPullPage, WebhookPullRequest,
 };
 use crate::rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, JobInvocation, JobOutcome, ListOptions,
@@ -740,6 +740,20 @@ pub trait ContentSource {
     /// Finish an interactive OAuth login started by [`Self::login_start`].
     async fn login_complete(&self, _params: LoginCompleteParams) -> Result<LoginResult> {
         Err(PluginError::unsupported("loginComplete"))
+    }
+
+    /// Answers one browser request of a sign-in started by
+    /// [`Self::login_start`]. The host serves
+    /// [`crate::SignInOffer::path`] on the library's own origin and forwards
+    /// every request under it here, in the manner of a Workers `fetch`
+    /// handler.
+    ///
+    /// # Errors
+    ///
+    /// The default answers `unsupported`; the host then answers the browser
+    /// `502`.
+    async fn login_request(&self, _params: SignInRequest) -> Result<SignInResponse> {
+        Err(PluginError::unsupported("loginRequest"))
     }
 
     /// Free-text storefront catalog search.

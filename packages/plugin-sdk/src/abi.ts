@@ -280,6 +280,36 @@ export const MAX_WEBHOOK_VISIBILITY_MS = 43200000 as const;
  */
 export const MAX_WEBHOOK_BODY_BYTES = 1048576 as const;
 
+/** Longest `SignInOffer.path`, in bytes. */
+export const MAX_SIGN_IN_PATH_BYTES = 256 as const;
+
+/** Longest `SignInRequest.target` (path and query), in bytes. */
+export const MAX_SIGN_IN_TARGET_BYTES = 8192 as const;
+
+/**
+ * Most header fields on one `SignInRequest`, and separately on its
+ * `SignInResponse`.
+ */
+export const MAX_SIGN_IN_HEADERS = 64 as const;
+
+/**
+ * Largest total UTF-8 bytes of header names and values on one
+ * `SignInRequest`, and separately on its `SignInResponse`.
+ */
+export const MAX_SIGN_IN_HEADER_BYTES = 32768 as const;
+
+/**
+ * Largest `SignInRequest.body` the host forwards, in bytes (1 MiB); a longer
+ * browser request is refused with `413` before the guest sees it.
+ */
+export const MAX_SIGN_IN_REQUEST_BODY_BYTES = 1048576 as const;
+
+/**
+ * Largest `SignInResponse.body` the host serves, in bytes (8 MiB); a longer
+ * answer is refused with `502`.
+ */
+export const MAX_SIGN_IN_RESPONSE_BODY_BYTES = 8388608 as const;
+
 /**
  * Most request headers a `[[webhooks]]` row keeps; a delivery also carries
  * `content-type`, so it holds at most one more.

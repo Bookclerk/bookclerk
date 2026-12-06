@@ -32,6 +32,7 @@ mod purchase;
 mod recommend;
 mod request_queue;
 mod scope_filter;
+mod shelf_request;
 mod shelves;
 mod stored_feed;
 mod stored_taste;
@@ -81,7 +82,7 @@ pub use precompute::{
     drop_hidden_seed_shelves, feed_standing, fetch_allocated_subject_candidates,
     fetch_subject_candidates, household_blend_weight, load_subject_taste, rank_subject_feed,
     refresh_subject_taste, store_key, stored_subject_feed, stored_subject_feed_state, FeedStanding,
-    FetchReport, OwnedIdentities, RankReport, StoredSubjectFeed, SubjectTaste,
+    FeedWindow, FetchReport, OwnedIdentities, RankReport, StoredSubjectFeed, SubjectTaste,
     HOUSEHOLD_BLEND_WEIGHT, OWN_TASTE_THRESHOLD, RANKING_POLICY_VERSION, STARTER_GENRES,
     STARTER_GENRE_MIN_SEEDS, STORE_CALL_MAX_AGE, STORE_CALL_TIMEOUT, STORE_FETCH_DEADLINE,
 };
@@ -97,9 +98,15 @@ pub use recommend::{
     recommend_feed, RankedQueueEntry, RecommendOptions, Recommendation, WISH_COUNT_WEIGHT,
 };
 pub use request_queue::{read_request_queue, StoredRequestQueue, REQUEST_QUEUE_MAX_AGE};
+pub use shelf_request::{
+    parse_shelf_page_request, ShelfId, ShelfPageRequest, ShelfRequestError, SHELF_ID_MAX_BYTES,
+    SHELF_OFFSET_MAX, SHELF_PAGE_DEFAULT, SHELF_PAGE_MAX,
+};
 pub use shelves::{
-    build_discover_feed, flatten_feed, shelf_is_disabled, shelf_kind_catalog, DiscoverFeed,
-    DiscoverShelf, FeedState, ShelfKindInfo, ShelfTaste, SERIES_CAP,
+    build_discover_feed, build_discover_feed_with, flatten_feed, order_shelf, reopen_first_screens,
+    shelf_is_disabled, shelf_kind_catalog, DiscoverFeed, DiscoverShelf, FeedState, ShelfKindInfo,
+    ShelfLayout, ShelfSort, ShelfTaste, FIRST_SCREEN, MIN_ROW_ITEMS, ROW_LEN, SERIES_CAP,
+    SHELF_DEPTH,
 };
 pub use stored_feed::ScoringContext;
 pub use taste_axes::{

@@ -103,6 +103,25 @@ pub const MAX_WEBHOOK_VISIBILITY_MS: u32 = crate::plugin_capnp::MAX_WEBHOOK_VISI
 /// Largest stored webhook request body, in bytes (1 MiB).
 pub const MAX_WEBHOOK_BODY_BYTES: u32 = crate::plugin_capnp::MAX_WEBHOOK_BODY_BYTES;
 
+/// Longest `SignInOffer.path`, in bytes.
+pub const MAX_SIGN_IN_PATH_BYTES: u32 = crate::plugin_capnp::MAX_SIGN_IN_PATH_BYTES;
+
+/// Longest `SignInRequest.target` (path and query), in bytes.
+pub const MAX_SIGN_IN_TARGET_BYTES: u32 = crate::plugin_capnp::MAX_SIGN_IN_TARGET_BYTES;
+
+/// Most header fields on one sign-in request, and separately its answer.
+pub const MAX_SIGN_IN_HEADERS: u32 = crate::plugin_capnp::MAX_SIGN_IN_HEADERS;
+
+/// Largest total header bytes on one sign-in request, and separately its answer.
+pub const MAX_SIGN_IN_HEADER_BYTES: u32 = crate::plugin_capnp::MAX_SIGN_IN_HEADER_BYTES;
+
+/// Largest `SignInRequest.body` the host forwards, in bytes (1 MiB).
+pub const MAX_SIGN_IN_REQUEST_BODY_BYTES: u32 = crate::plugin_capnp::MAX_SIGN_IN_REQUEST_BODY_BYTES;
+
+/// Largest `SignInResponse.body` the host serves, in bytes (8 MiB).
+pub const MAX_SIGN_IN_RESPONSE_BODY_BYTES: u32 =
+    crate::plugin_capnp::MAX_SIGN_IN_RESPONSE_BODY_BYTES;
+
 /// Most request headers a `[[webhooks]]` row keeps.
 pub const MAX_WEBHOOK_HEADERS: u32 = crate::plugin_capnp::MAX_WEBHOOK_HEADERS;
 
