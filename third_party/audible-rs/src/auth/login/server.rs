@@ -1158,18 +1158,24 @@ mod tests {
             preselect: None,
         });
         let html = landing_html(&state, None, false, Some("uk"));
-        assert!(html.contains(r#"<option value="uk" selected>"#), "{html}");
-        assert!(html.contains("Continue to Amazon"), "{html}");
+        assert!(
+            html.contains(r#"<option value="uk" selected>"#),
+            "uk is not preselected"
+        );
+        assert!(html.contains("Continue to Amazon"), "no continue button");
         for absent in [
             "name=\"device\"",
             "name=\"plain\"",
             "name=\"username\"",
             "name=\"marketplaces\"",
         ] {
-            assert!(!html.contains(absent), "{absent} in {html}");
+            assert!(!html.contains(absent), "{absent} is on the page");
         }
         let html = landing_html(&state, None, false, None);
-        assert!(html.contains(r#"<option value="us" selected>"#), "{html}");
+        assert!(
+            html.contains(r#"<option value="us" selected>"#),
+            "us is not the default"
+        );
         assert!(!pages(true).success.contains("terminal"));
         assert!(!pages(true).not_found.contains("terminal"));
         assert!(pages(false).success.contains("terminal"));
