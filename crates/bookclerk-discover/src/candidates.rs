@@ -224,9 +224,10 @@ pub async fn gather_storefront_candidates(
                 Ok(hits) => {
                     remote_calls += 1;
                     for hit in hits {
-                        if opts.exclude_graphicaudio_series_sets
-                            && id.eq_ignore_ascii_case("graphicaudio")
-                            && looks_like_series_set(&hit.title)
+                        if looks_like_compilation(&hit.title)
+                            || (opts.exclude_graphicaudio_series_sets
+                                && id.eq_ignore_ascii_case("graphicaudio")
+                                && looks_like_series_set(&hit.title))
                         {
                             continue;
                         }
@@ -258,7 +259,10 @@ pub async fn gather_storefront_candidates(
             match source.list_deals(deal_limit).await {
                 Ok(hits) => {
                     remote_calls += 1;
-                    for hit in hits {
+                    for hit in hits
+                        .into_iter()
+                        .filter(|h| !looks_like_compilation(&h.title))
+                    {
                         insert_candidate(
                             &mut by_key,
                             hit_to_candidate(id, hit),
@@ -349,6 +353,82 @@ pub(crate) fn hit_to_candidate(source_id: &str, hit: CatalogHit) -> StorefrontCa
 pub(crate) fn looks_like_series_set(title: &str) -> bool {
     let title = title.to_ascii_lowercase();
     title.contains("series set") || title.ends_with(" set")
+}
+
+/// True when a title looks like a compilation of books sold on their own:
+/// a box set, an omnibus, "Books 1-3", a complete series or trilogy.
+/// Discover's shelves leave these out, since each repeats books the shelf
+/// (or the person's library) already shows; search still lists them.
+///
+/// A series named in parentheses or after a comma ("(The Broken Earth
+/// Trilogy, Book 1)") does not make a title a compilation.
+///
+/// # Arguments
+///
+/// * `title` - The title as the store gives it.
+#[must_use]
+pub fn looks_like_compilation(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    if looks_like_series_set(&lower)
+        || ["box set", "boxed set", "boxset", "omnibus", "bundle"]
+            .iter()
+            .any(|marker| lower.contains(marker))
+    {
+        return true;
+    }
+    // "Books 1-3", "Books 1 to 3", "Volumes 1-2", "Books One-Three".
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let numberish = |w: &str| {
+        w.chars().all(|c| c.is_ascii_digit())
+            || [
+                "one", "two", "three", "four", "five", "six", "seven", "i", "ii", "iii",
+            ]
+            .contains(&w)
+    };
+    let ranged = words.windows(3).any(|w| {
+        matches!(w[0], "books" | "volumes" | "vols" | "novels" | "parts")
+            && numberish(w[1])
+            && (numberish(w[2]) || w[2] == "to" || w[2] == "through")
+    });
+    if ranged {
+        return true;
+    }
+    // The title proper, without a parenthesized or trailing series name.
+    let proper: String = {
+        let mut depth = 0usize;
+        lower
+            .chars()
+            .filter(|c| match c {
+                '(' | '[' => {
+                    depth += 1;
+                    false
+                }
+                ')' | ']' => {
+                    depth = depth.saturating_sub(1);
+                    false
+                }
+                _ => depth == 0,
+            })
+            .collect()
+    };
+    let proper = proper.split(',').next().unwrap_or_default().trim();
+    let whole = [
+        "complete series",
+        "complete collection",
+        "complete trilogy",
+        "complete saga",
+        "complete novels",
+        "collected novels",
+    ]
+    .iter()
+    .any(|marker| proper.contains(marker));
+    let ending = [" trilogy", " quartet", " series collection"]
+        .iter()
+        .any(|marker| proper.ends_with(marker));
+    whole || ending
 }
 
 /// One taste seed for storefront expansion: a book the subject has, or a
@@ -804,6 +884,36 @@ mod tests {
 
     /// Merging genre lines keeps a category with a comma whole and writes
     /// the result as a `; ` list the shared splitter reads back the same.
+    #[test]
+    fn compilations_are_told_from_single_books() {
+        for title in [
+            "The Expanse Box Set",
+            "Wheel of Time Boxed Set",
+            "Discworld Omnibus",
+            "The Witcher: Books 1-3",
+            "Mistborn, Books One to Three",
+            "The Hunger Games Trilogy",
+            "The Complete Collection of Sherlock Holmes",
+            "Dune: The Complete Saga",
+            "GraphicAudio Series Set",
+            "A Bundle of Romance Novels",
+        ] {
+            assert!(looks_like_compilation(title), "{title}");
+        }
+        for title in [
+            "Snow Crash",
+            "The Fifth Season (The Broken Earth Trilogy, Book 1)",
+            "Leviathan Wakes: The Expanse, Book 1",
+            "The Book Thief",
+            "Collected Stories",
+            "One Hundred Years of Solitude",
+            "Books of Blood, Volume 1",
+            "Trilogy of Terror, the Novelization: A Story",
+        ] {
+            assert!(!looks_like_compilation(title), "{title}");
+        }
+    }
+
     #[test]
     fn merged_genres_keep_a_category_with_a_comma_whole() {
         let mut into = Some("Classics, Fiction".to_string());

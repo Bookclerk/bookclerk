@@ -1393,6 +1393,7 @@ dependencies = [
  "bookclerk-config",
  "bookclerk-db-testkit",
  "bookclerk-enrich",
+ "bookclerk-genres",
  "bookclerk-library",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-database-sqlite",

@@ -14,6 +14,11 @@ PostgreSQL; a guest never sees engine-specific SQL.
   minimums apply now; the rest switches on once its prerequisites land,
   and until then v1 is the contract every adapter implements.
 
+Version 2 is planned in [BookclerkSQL v2](../../adr/bookclerk-sql-v2.md):
+it raises the minimum limits to what SQLite and PostgreSQL hold and
+requires transaction and snapshot handles. Until it lands, v1 is the
+contract every adapter implements.
+
 ## Next steps
 
 - [SQL database contract](../../adr/sql-database-contract.md): the

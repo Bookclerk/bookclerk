@@ -1,15 +1,15 @@
 //! Local SQLite engine for the database plugin (rusqlite SeaORM proxy).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
 use bookclerk_db_exec::{
-    consume_begin_injection, consume_commit_injection, current_exec_budget, is_txn_broken,
-    note_begin_failed, note_commit_failed, set_positional_result_columns, txn_broken_err,
-    ExecBudget,
+    consume_begin_injection, consume_commit_injection, current_batch_scope, current_exec_budget,
+    current_read_snapshot, is_txn_broken, note_begin_failed, note_commit_failed,
+    set_positional_result_columns, txn_broken_err, ExecBudget,
 };
 #[cfg(feature = "host-helpers")]
 use bookclerk_library::{apply_host_schema, LibraryStore};
@@ -53,6 +53,21 @@ struct SqliteState {
     conn: Connection,
     /// Open transaction nesting (`0` = autocommit; savepoints when `> 1`).
     txn_depth: u32,
+    /// Set by the shutdown checkpoint once it has rolled back what was open.
+    ///
+    /// A statement still queued behind the writer mutex must not run after
+    /// that rollback: alone, in autocommit, it would keep half of a batch
+    /// whose caller never got its reply. Every later statement, `BEGIN` and
+    /// `COMMIT` fails instead.
+    closed: bool,
+}
+
+/// The error a writer statement gets after the shutdown checkpoint.
+fn closed_for_shutdown() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE),
+        Some("the sqlite database is closed for shutdown".into()),
+    )
 }
 
 impl SqliteState {
@@ -62,6 +77,9 @@ impl SqliteState {
     ///
     /// Returns a rusqlite error when the engine rejects `BEGIN` or `SAVEPOINT`.
     fn begin(&mut self) -> rusqlite::Result<()> {
+        if self.closed {
+            return Err(closed_for_shutdown());
+        }
         if self.txn_depth == 0 {
             // Depth can be 0 while SQLite still has a transaction open when a
             // previous attempt ended without COMMIT/ROLLBACK (a dropped BEGIN
@@ -87,6 +105,9 @@ impl SqliteState {
     ///
     /// Returns a rusqlite error when the engine rejects `COMMIT` or `RELEASE`.
     fn commit(&mut self) -> rusqlite::Result<()> {
+        if self.closed {
+            return Err(closed_for_shutdown());
+        }
         if self.txn_depth == 0 {
             return Ok(());
         }
@@ -127,8 +148,29 @@ impl SqliteState {
 struct TxnLease {
     /// Held until the outer transaction ends so other tasks cannot interleave statements.
     _guard: OwnedMutexGuard<()>,
-    /// Tokio task that opened the transaction (`None` under `#[tokio::test]` `block_on`).
-    owner: Option<TaskId>,
+    /// Who opened the transaction; only it may run statements in it.
+    owner: LeaseOwner,
+}
+
+/// The caller that holds the writer's transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeaseOwner {
+    /// An atomic batch ([`bookclerk_db_exec::current_batch_scope`]): only
+    /// that batch, not other futures on its task, joins the transaction.
+    Batch(u64),
+    /// Code outside a batch scope: the Tokio task (`None` under
+    /// `#[tokio::test]` `block_on`).
+    Task(Option<TaskId>),
+}
+
+impl LeaseOwner {
+    /// The caller running now.
+    fn current() -> Self {
+        match current_batch_scope() {
+            Some(id) => Self::Batch(id),
+            None => Self::Task(try_id()),
+        }
+    }
 }
 
 /// Held for the duration of one statement so it cannot run inside another
@@ -150,6 +192,64 @@ pub struct SqliteProxy {
     txn_lease: Arc<Mutex<Option<TxnLease>>>,
     /// Budget installed when this connection's exclusive lease is acquired.
     budget: Arc<Mutex<Arc<ExecBudget>>>,
+    /// Read connections for autocommit queries (WAL library files only).
+    readers: Option<Arc<ReaderPool>>,
+    /// Read transactions open on a pooled reader, by read-only batch id
+    /// ([`current_read_snapshot`]). Not by Tokio task: concurrent batches can
+    /// share one task.
+    snapshots: Mutex<HashMap<u64, ReadSnapshot>>,
+}
+
+/// A read-only batch's transaction, open on one pooled reader.
+struct ReadSnapshot {
+    /// The reader, shared with a query running on the blocking pool.
+    conn: Arc<Mutex<SnapshotConn>>,
+    /// `begin` calls not yet matched by `commit` or `rollback`.
+    depth: u32,
+}
+
+/// A reader checked out of the pool for one read transaction.
+///
+/// Dropping it rolls back whatever the reader still has open and returns it,
+/// and then its permit, to the pool, so a batch that never ends cleanly
+/// (a cancelled caller, a query still on the blocking pool) loses nothing.
+struct SnapshotConn {
+    /// The reader; `None` only while it goes back to the pool.
+    reader: Option<ReaderConn>,
+    /// Pool the reader returns to.
+    pool: Arc<ReaderPool>,
+    /// Slot of the reader in the pool, released after the reader is back.
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl SnapshotConn {
+    /// Runs `sql` (`BEGIN`, `COMMIT` or `ROLLBACK`) on the reader.
+    ///
+    /// # Errors
+    ///
+    /// Returns the engine error.
+    fn batch(&self, sql: &str) -> rusqlite::Result<()> {
+        match self.reader.as_ref() {
+            Some(reader) => reader.conn.execute_batch(sql),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for SnapshotConn {
+    fn drop(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            if !reader.conn.is_autocommit() {
+                let _ = reader.conn.execute_batch("ROLLBACK");
+            }
+            *reader.budget.lock().unwrap_or_else(|e| e.into_inner()) = ExecBudget::unlimited();
+            self.pool
+                .idle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(reader);
+        }
+    }
 }
 
 impl SqliteProxy {
@@ -181,11 +281,167 @@ impl SqliteProxy {
             }),
         )?;
         Ok(Self {
-            conn: Arc::new(Mutex::new(SqliteState { conn, txn_depth: 0 })),
+            conn: Arc::new(Mutex::new(SqliteState {
+                conn,
+                txn_depth: 0,
+                closed: false,
+            })),
             txn_gate: Arc::new(AsyncMutex::new(())),
             txn_lease: Arc::new(Mutex::new(None)),
             budget,
+            readers: None,
+            snapshots: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Adds a read pool so autocommit queries stop queueing behind the writer.
+    ///
+    /// Only for a WAL database: under a rollback journal a reader would block
+    /// the writer's `COMMIT` instead.
+    fn with_readers(mut self, readers: ReaderPool) -> Self {
+        self.readers = Some(Arc::new(readers));
+        self
+    }
+
+    /// Locks the open read transactions, recovering from a poisoned mutex.
+    fn lock_snapshots(&self) -> std::sync::MutexGuard<'_, HashMap<u64, ReadSnapshot>> {
+        self.snapshots.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The read-only batch this call belongs to, when this file serves them.
+    ///
+    /// `None` without a read pool: the hint is then ignored and the batch
+    /// runs on the writer like any other.
+    fn read_batch(&self) -> Option<u64> {
+        self.readers.as_ref().and(current_read_snapshot())
+    }
+
+    /// The reader holding batch `id`'s open read transaction, if any.
+    fn snapshot_conn(&self, id: u64) -> Option<Arc<Mutex<SnapshotConn>>> {
+        self.lock_snapshots()
+            .get(&id)
+            .map(|snap| Arc::clone(&snap.conn))
+    }
+
+    /// Counts a nested `begin` inside batch `id`'s read transaction.
+    ///
+    /// # Returns
+    ///
+    /// `false` when the batch has no read transaction open.
+    fn nest_snapshot(&self, id: u64) -> bool {
+        match self.lock_snapshots().get_mut(&id) {
+            Some(snap) => {
+                snap.depth = snap.depth.saturating_add(1);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Opens batch `id`'s read transaction on a pooled reader.
+    ///
+    /// Waits for a free reader, never for the writer: a deferred `BEGIN`
+    /// takes no lock, and the first read fixes the batch's WAL snapshot.
+    /// A failure is noted on the task like a failed writer `BEGIN`.
+    async fn begin_snapshot(&self, id: u64, pool: &Arc<ReaderPool>) {
+        let budget = current_exec_budget().unwrap_or_else(ExecBudget::unlimited);
+        let conn = match pool.checkout(&budget).await {
+            Ok(conn) => conn,
+            Err(err) => {
+                note_begin_failed(err.to_string());
+                return;
+            }
+        };
+        if let Err(err) = conn.batch("BEGIN") {
+            note_begin_failed(format_rusqlite_error(&err));
+            tracing::error!(error = %err, "sqlite read begin failed");
+            return;
+        }
+        self.lock_snapshots().insert(
+            id,
+            ReadSnapshot {
+                conn: Arc::new(Mutex::new(conn)),
+                depth: 1,
+            },
+        );
+    }
+
+    /// Ends one level of the current read-only batch's read transaction.
+    ///
+    /// The outermost end commits (or, when `commit` is false or the batch
+    /// failed, rolls back) and returns the reader to the pool.
+    ///
+    /// A rollback does not wait for a statement still running on the
+    /// reader: that statement holds its own handle, and the reader rolls
+    /// back and goes back to the pool when the last handle drops.
+    ///
+    /// # Returns
+    ///
+    /// `false` outside a read-only batch, so the call is the writer's. A
+    /// read-only batch whose `BEGIN` failed has no read transaction and
+    /// still answers `true`: it never touches the writer, which another
+    /// batch may be using.
+    fn end_snapshot(&self, commit: bool) -> bool {
+        let Some(key) = self.read_batch() else {
+            return false;
+        };
+        let ended = {
+            let mut snapshots = self.lock_snapshots();
+            let Some(snap) = snapshots.get_mut(&key) else {
+                return true;
+            };
+            snap.depth = snap.depth.saturating_sub(1);
+            if snap.depth > 0 {
+                return true;
+            }
+            snapshots.remove(&key)
+        };
+        if let Some(snap) = ended {
+            if commit && !is_txn_broken() {
+                let conn = snap.conn.lock().unwrap_or_else(|e| e.into_inner());
+                if let Err(err) = conn.batch("COMMIT") {
+                    note_commit_failed(format_rusqlite_error(&err));
+                    tracing::error!(error = %err, "sqlite read commit failed");
+                }
+            }
+            // Dropping the last handle rolls back what is left and returns
+            // the reader to the pool.
+        }
+        true
+    }
+
+    /// Runs `statement` inside a read-only batch's read transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbErr`] when the statement would write (a read-only batch
+    /// must not), the engine rejects it, or a result cap is hit.
+    async fn query_in_snapshot(
+        conn: Arc<Mutex<SnapshotConn>>,
+        statement: Statement,
+    ) -> std::result::Result<Vec<ProxyRow>, DbErr> {
+        let budget = current_exec_budget().unwrap_or_else(ExecBudget::unlimited);
+        tokio::task::spawn_blocking(move || {
+            let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(reader) = conn.reader.as_ref() else {
+                return Err(DbErr::Custom(
+                    "sqlite read transaction already ended".into(),
+                ));
+            };
+            *reader.budget.lock().unwrap_or_else(|e| e.into_inner()) = Arc::clone(&budget);
+            budget.reset_rows_seen();
+            run_query(&reader.conn, &statement, &budget, ReadRoute::Reader)?
+                .ok_or_else(snapshot_write_err)
+        })
+        .await
+        .map_err(|err| DbErr::Custom(format!("sqlite read task failed: {err}")))?
+    }
+
+    /// True when this task holds the writer's open transaction.
+    fn task_owns_lease(&self) -> bool {
+        self.lock_lease()
+            .as_ref()
+            .is_some_and(|lease| Self::same_task(lease.owner))
     }
 
     /// Copies the current request budget onto this connection.
@@ -207,8 +463,20 @@ impl SqliteProxy {
             .clone()
     }
 
+    /// True when the caller running now owns a lease held by `owner`.
+    ///
+    /// A batch's lease belongs to that batch alone. A lease taken outside a
+    /// batch belongs to its task, which also covers a batch that task runs
+    /// inside its own open transaction.
+    fn same_task(owner: LeaseOwner) -> bool {
+        match owner {
+            LeaseOwner::Batch(id) => current_batch_scope() == Some(id),
+            LeaseOwner::Task(task) => Self::same_tokio_task(task),
+        }
+    }
+
     /// True when `owner` is this Tokio task, or both sides lack a task id (sync tests).
-    fn same_task(owner: Option<TaskId>) -> bool {
+    fn same_tokio_task(owner: Option<TaskId>) -> bool {
         match (owner, try_id()) {
             (Some(a), Some(b)) => a == b,
             // `#[tokio::test]` drives the body with `block_on`, which has no
@@ -310,19 +578,10 @@ impl SqliteProxy {
     /// next one, so a cancel or deadline that arrives while waiting never lets
     /// the statement run.
     fn autocommit_interrupt(&self) -> Option<DbErr> {
-        let budget = self.connection_budget();
-        if budget.cancelled() {
-            return Some(DbErr::Custom("cancelled: atomic session cancelled".into()));
-        }
-        if budget.deadline_expired() {
-            return Some(DbErr::Custom(
-                "deadline_exceeded: atomic deadline elapsed".into(),
-            ));
-        }
-        None
+        budget_interrupt(&self.connection_budget())
     }
 
-    /// Runs one query attempt on the blocking pool.
+    /// Runs one query attempt on the writer connection, on the blocking pool.
     ///
     /// # Errors
     ///
@@ -335,115 +594,61 @@ impl SqliteProxy {
         let budget = self.connection_budget();
         budget.reset_rows_seen();
         tokio::task::spawn_blocking(move || {
-            let sql_summary = summarize_sql(&statement.sql);
-            let bind_count = statement.values.as_ref().map_or(0usize, |v| v.0.len());
-            let started = Instant::now();
             let conn = conn
                 .lock()
                 .map_err(|e| DbErr::Custom(format!("sqlite mutex poisoned: {e}")))?;
-            let mut stmt = conn.conn.prepare(&statement.sql).map_err(rusqlite_db_err)?;
-            let binds = statement_binds(&statement);
-            let names: Vec<String> = (0..stmt.column_count())
-                .map(|i| stmt.column_name(i).unwrap_or("").to_string())
-                .collect();
-            let mut seen_names = HashSet::new();
-            for name in &names {
-                if !name.is_empty() && !seen_names.insert(name.as_str()) {
-                    return Err(DbErr::Custom(format!("duplicate column name `{name}`")));
-                }
+            if conn.closed {
+                return Err(rusqlite_db_err(closed_for_shutdown()));
             }
-            let decltypes: Vec<Option<String>> = stmt
-                .columns()
-                .map(|c| c.decl_type().map(str::to_ascii_uppercase))
-                .collect();
-            let positional: Vec<DbColumn> = names
-                .iter()
-                .zip(decltypes.iter())
-                .map(|(name, decl)| DbColumn {
-                    name: name.clone(),
-                    db_type: db_type_from_decl(decl.as_deref()),
-                })
-                .collect();
-            budget.set_positional_columns(positional.clone());
-            set_positional_result_columns(positional);
-            let mut rows = stmt
-                .query(rusqlite::params_from_iter(binds.iter()))
-                .map_err(rusqlite_db_err)?;
-            let caps = DbCapabilities::advertised_sqlite();
-            let cell_cap = usize::try_from(caps.max_cell_bytes).unwrap_or(usize::MAX);
-            // The attempt's negotiated result byte cap: `maxResultBytes` for an
-            // inline execute, `maxStreamedResultBytes` for a streamed one. An
-            // in-process query that no typed budget scopes (host-authored
-            // store reads in tests, migrations, restore checks) is held to
-            // the streamed budget, so an unbounded result cannot exhaust the
-            // adapter.
-            let byte_cap = match budget.raw_query_byte_cap() {
-                0 => caps.max_streamed_result_bytes,
-                cap => cap,
-            };
-            let mut out = Vec::new();
-            let mut result_bytes = 0usize;
-            while let Some(row) = rows.next().map_err(rusqlite_db_err)? {
-                let mut values = BTreeMap::new();
-                for (i, name) in names.iter().enumerate() {
-                    let v: rusqlite::types::Value = row.get(i).map_err(rusqlite_db_err)?;
-                    let decl = decltypes.get(i).and_then(Option::as_deref);
-                    values.insert(name.clone(), rusqlite_to_sea(v, decl, name));
-                }
-                if caps.max_cell_bytes > 0 {
-                    for (name, value) in &values {
-                        let n = bookclerk_db_exec::sea_cell_utf8_len(value);
-                        if n > cell_cap {
-                            return Err(DbErr::Custom(format!(
-                                "{} (column `{name}`)",
-                                LimitExceeded::new(
-                                    "maxCellBytes",
-                                    u64::from(caps.max_cell_bytes),
-                                    u64::try_from(n).unwrap_or(u64::MAX),
-                                )
-                                .to_message()
-                            )));
-                        }
-                    }
-                }
-                let nbytes = bookclerk_db_exec::proxy_row_payload_len(values.values());
-                bookclerk_db_exec::note_encoded_result_bytes(&mut result_bytes, nbytes, byte_cap)?;
-                out.push(ProxyRow { values });
-                if budget.note_row() {
-                    return Err(DbErr::Custom(
-                        LimitExceeded::new(
-                            "maxResultRows",
-                            u64::try_from(budget.raw_query_row_cap()).unwrap_or(u64::MAX),
-                            u64::try_from(out.len()).unwrap_or(u64::MAX),
-                        )
-                        .to_message(),
-                    ));
-                }
-            }
-            let elapsed_ms = started.elapsed().as_millis();
-            if elapsed_ms >= SLOW_SQL_WARN_MS {
-                tracing::warn!(
-                    op = "query",
-                    elapsed_ms,
-                    rows = out.len(),
-                    bind_count,
-                    sql = %sql_summary,
-                    "slow sqlite query"
-                );
-            } else {
-                tracing::debug!(
-                    op = "query",
-                    elapsed_ms,
-                    rows = out.len(),
-                    bind_count,
-                    sql = %sql_summary,
-                    "sqlite query"
-                );
-            }
-            Ok(out)
+            run_query(&conn.conn, &statement, &budget, ReadRoute::Writer)?
+                .ok_or_else(|| DbErr::Custom("sqlite writer declined a query".into()))
         })
         .await
         .map_err(|err| DbErr::Custom(format!("sqlite query task failed: {err}")))?
+    }
+
+    /// Serves an autocommit query from the read pool when it can.
+    ///
+    /// Only a statement outside this task's open transaction qualifies, and
+    /// only when SQLite reports it read-only. Each read starts its own WAL
+    /// snapshot, so it sees every transaction committed before it began and
+    /// never waits for the writer. A statement that writes is handed back
+    /// (`Ok(None)`) for the writer connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbErr`] when the engine rejects the statement, a result cap
+    /// is hit, or a cancel or deadline stops a contended retry.
+    async fn query_on_reader(
+        &self,
+        statement: &Statement,
+    ) -> std::result::Result<Option<Vec<ProxyRow>>, DbErr> {
+        let Some(pool) = self.readers.as_ref() else {
+            return Ok(None);
+        };
+        // A read-only batch never joins the writer's transaction, even one
+        // that looks like its own (concurrent batches can share a task).
+        if self.read_batch().is_none() && self.task_owns_lease() {
+            return Ok(None);
+        }
+        // The task's own budget, not the writer's slot: reads run beside other
+        // tasks' statements, so nothing shared may carry this request's caps.
+        let budget = current_exec_budget().unwrap_or_else(ExecBudget::unlimited);
+        let started = Instant::now();
+        loop {
+            match pool.query(statement.clone(), Arc::clone(&budget)).await {
+                Err(err) if is_lock_contention_db_err(&err) => {
+                    if let Some(stop) = budget_interrupt(&budget) {
+                        return Err(stop);
+                    }
+                    if started.elapsed() >= BEGIN_CONTENTION_BUDGET {
+                        return Err(err);
+                    }
+                    tokio::time::sleep(BEGIN_CONTENTION_PAUSE).await;
+                }
+                other => return other,
+            }
+        }
     }
 
     /// Runs one execute attempt on the blocking pool.
@@ -463,6 +668,9 @@ impl SqliteProxy {
             let conn = conn
                 .lock()
                 .map_err(|e| DbErr::Custom(format!("sqlite mutex poisoned: {e}")))?;
+            if conn.closed {
+                return Err(rusqlite_db_err(closed_for_shutdown()));
+            }
             let binds = statement_binds(&statement);
             conn.conn
                 .execute(&statement.sql, rusqlite::params_from_iter(binds.iter()))
@@ -495,6 +703,314 @@ impl SqliteProxy {
         })
         .await
         .map_err(|err| DbErr::Custom(format!("sqlite execute task failed: {err}")))?
+    }
+}
+
+/// Which connection runs a query, and so whether it may decline one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadRoute {
+    /// The writer connection runs every statement it is given.
+    Writer,
+    /// A pooled reader runs only statements SQLite reports read-only.
+    Reader,
+}
+
+/// Prepares and runs one query on `conn`, materializing rows under the
+/// negotiated cell, byte and row caps.
+///
+/// # Returns
+///
+/// The rows, or `None` when `route` is [`ReadRoute::Reader`] and the statement
+/// would write (it is then not run at all).
+///
+/// # Errors
+///
+/// Returns [`DbErr`] when the engine rejects the statement or a result cap is hit.
+fn run_query(
+    conn: &Connection,
+    statement: &Statement,
+    budget: &ExecBudget,
+    route: ReadRoute,
+) -> std::result::Result<Option<Vec<ProxyRow>>, DbErr> {
+    let sql_summary = summarize_sql(&statement.sql);
+    let bind_count = statement.values.as_ref().map_or(0usize, |v| v.0.len());
+    let started = Instant::now();
+    let mut stmt = conn.prepare(&statement.sql).map_err(rusqlite_db_err)?;
+    if route == ReadRoute::Reader && !stmt.readonly() {
+        return Ok(None);
+    }
+    let binds = statement_binds(statement);
+    let names: Vec<String> = (0..stmt.column_count())
+        .map(|i| stmt.column_name(i).unwrap_or("").to_string())
+        .collect();
+    let mut seen_names = HashSet::new();
+    for name in &names {
+        if !name.is_empty() && !seen_names.insert(name.as_str()) {
+            return Err(DbErr::Custom(format!("duplicate column name `{name}`")));
+        }
+    }
+    let decltypes: Vec<Option<String>> = stmt
+        .columns()
+        .map(|c| c.decl_type().map(str::to_ascii_uppercase))
+        .collect();
+    let positional: Vec<DbColumn> = names
+        .iter()
+        .zip(decltypes.iter())
+        .map(|(name, decl)| DbColumn {
+            name: name.clone(),
+            db_type: db_type_from_decl(decl.as_deref()),
+        })
+        .collect();
+    budget.set_positional_columns(positional.clone());
+    set_positional_result_columns(positional);
+    let mut rows = stmt
+        .query(rusqlite::params_from_iter(binds.iter()))
+        .map_err(rusqlite_db_err)?;
+    let caps = DbCapabilities::advertised_sqlite();
+    let cell_cap = usize::try_from(caps.max_cell_bytes).unwrap_or(usize::MAX);
+    // The attempt's negotiated result byte cap: `maxResultBytes` for an
+    // inline execute, `maxStreamedResultBytes` for a streamed one. An
+    // in-process query that no typed budget scopes (host-authored
+    // store reads in tests, migrations, restore checks) is held to
+    // the streamed budget, so an unbounded result cannot exhaust the
+    // adapter.
+    let byte_cap = match budget.raw_query_byte_cap() {
+        0 => caps.max_streamed_result_bytes,
+        cap => cap,
+    };
+    let mut out = Vec::new();
+    let mut result_bytes = 0usize;
+    while let Some(row) = rows.next().map_err(rusqlite_db_err)? {
+        let mut values = BTreeMap::new();
+        for (i, name) in names.iter().enumerate() {
+            let v: rusqlite::types::Value = row.get(i).map_err(rusqlite_db_err)?;
+            let decl = decltypes.get(i).and_then(Option::as_deref);
+            values.insert(name.clone(), rusqlite_to_sea(v, decl, name));
+        }
+        if caps.max_cell_bytes > 0 {
+            for (name, value) in &values {
+                let n = bookclerk_db_exec::sea_cell_utf8_len(value);
+                if n > cell_cap {
+                    return Err(DbErr::Custom(format!(
+                        "{} (column `{name}`)",
+                        LimitExceeded::new(
+                            "maxCellBytes",
+                            u64::from(caps.max_cell_bytes),
+                            u64::try_from(n).unwrap_or(u64::MAX),
+                        )
+                        .to_message()
+                    )));
+                }
+            }
+        }
+        let nbytes = bookclerk_db_exec::proxy_row_payload_len(values.values());
+        bookclerk_db_exec::note_encoded_result_bytes(&mut result_bytes, nbytes, byte_cap)?;
+        out.push(ProxyRow { values });
+        if budget.note_row() {
+            return Err(DbErr::Custom(
+                LimitExceeded::new(
+                    "maxResultRows",
+                    u64::try_from(budget.raw_query_row_cap()).unwrap_or(u64::MAX),
+                    u64::try_from(out.len()).unwrap_or(u64::MAX),
+                )
+                .to_message(),
+            ));
+        }
+    }
+    let elapsed_ms = started.elapsed().as_millis();
+    if elapsed_ms >= SLOW_SQL_WARN_MS {
+        tracing::warn!(
+            op = "query",
+            elapsed_ms,
+            rows = out.len(),
+            bind_count,
+            sql = %sql_summary,
+            "slow sqlite query"
+        );
+    } else {
+        tracing::debug!(
+            op = "query",
+            elapsed_ms,
+            rows = out.len(),
+            bind_count,
+            sql = %sql_summary,
+            "sqlite query"
+        );
+    }
+    Ok(Some(out))
+}
+
+/// The error for a write inside a read-only batch's read transaction.
+fn snapshot_write_err() -> DbErr {
+    DbErr::Custom(
+        "a read-only batch cannot run a statement that writes; send it as a write batch".into(),
+    )
+}
+
+/// The error that stops a contended retry now: the session was cancelled or
+/// `budget`'s request deadline has passed.
+fn budget_interrupt(budget: &ExecBudget) -> Option<DbErr> {
+    if budget.cancelled() {
+        return Some(DbErr::Custom("cancelled: atomic session cancelled".into()));
+    }
+    if budget.deadline_expired() {
+        return Some(DbErr::Custom(
+            "deadline_exceeded: atomic deadline elapsed".into(),
+        ));
+    }
+    None
+}
+
+/// How many read connections a library file gets beside its writer.
+///
+/// WAL lets each of them read its own snapshot while the writer commits.
+/// Each holds its own page cache, so the pool stays small.
+const READER_CONNECTIONS: usize = 3;
+
+/// One pooled read connection and the request budget its progress handler checks.
+struct ReaderConn {
+    /// Connection opened with `query_only` on; it cannot write.
+    conn: Connection,
+    /// Budget of the request this connection is serving now.
+    budget: Arc<Mutex<Arc<ExecBudget>>>,
+}
+
+/// Read connections that serve autocommit queries beside the writer.
+///
+/// A checked-out connection lives on the blocking thread that runs the query
+/// and goes back to `idle` from there, together with its permit, so a
+/// cancelled waiter never loses a connection or a slot.
+struct ReaderPool {
+    /// Connections not serving a query.
+    idle: Mutex<Vec<ReaderConn>>,
+    /// One permit per connection in the pool.
+    permits: Arc<tokio::sync::Semaphore>,
+}
+
+impl ReaderPool {
+    /// Opens `count` read connections to the WAL database at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the engine error when a connection cannot be opened or
+    /// configured.
+    fn open(path: &Path, count: usize) -> rusqlite::Result<Self> {
+        let mut idle = Vec::with_capacity(count);
+        for _ in 0..count {
+            let mut conn = open_file_connection(path)?;
+            let _ = conn.busy_timeout(BEGIN_BUSY_SLICE);
+            // Any connection may be the last to close; each keeps the sidecars.
+            crate::vfs::persist_wal(&conn)?;
+            conn.execute_batch(&format!(
+                "PRAGMA query_only = ON; PRAGMA journal_size_limit = {WAL_SIZE_LIMIT_BYTES};"
+            ))?;
+            let budget = Arc::new(Mutex::new(ExecBudget::unlimited()));
+            let handler_budget = Arc::clone(&budget);
+            conn.progress_handler(
+                250,
+                Some(move || {
+                    handler_budget
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .deadline_expired()
+                }),
+            )?;
+            idle.push(ReaderConn { conn, budget });
+        }
+        Ok(Self {
+            idle: Mutex::new(idle),
+            permits: Arc::new(tokio::sync::Semaphore::new(count)),
+        })
+    }
+
+    /// Waits for a free read connection, within `budget`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbErr`] when the pool is closed, or when the request is
+    /// cancelled or its deadline passes before a connection frees up.
+    async fn permit(
+        &self,
+        budget: &ExecBudget,
+    ) -> std::result::Result<tokio::sync::OwnedSemaphorePermit, DbErr> {
+        // One acquisition future, polled across every pause, keeps this
+        // waiter's place in the semaphore's FIFO queue.
+        let wait = Arc::clone(&self.permits).acquire_owned();
+        tokio::pin!(wait);
+        loop {
+            match tokio::time::timeout(BEGIN_CONTENTION_PAUSE, &mut wait).await {
+                Ok(permit) => {
+                    return permit.map_err(|_| DbErr::Custom("sqlite read pool closed".into()))
+                }
+                Err(_) => {
+                    if let Some(stop) = budget_interrupt(budget) {
+                        return Err(stop);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes an idle read connection for a read transaction, waiting for one
+    /// within `budget` if all are busy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbErr`] when the pool is closed, or the wait outlasts the
+    /// request's deadline or cancellation.
+    async fn checkout(
+        self: &Arc<Self>,
+        budget: &ExecBudget,
+    ) -> std::result::Result<SnapshotConn, DbErr> {
+        let permit = self.permit(budget).await?;
+        let reader = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        match reader {
+            Some(reader) => Ok(SnapshotConn {
+                reader: Some(reader),
+                pool: Arc::clone(self),
+                _permit: permit,
+            }),
+            None => Err(DbErr::Custom(
+                "sqlite read pool has no idle connection".into(),
+            )),
+        }
+    }
+
+    /// Runs `statement` on an idle read connection, waiting for one if all are busy.
+    ///
+    /// # Returns
+    ///
+    /// The rows, or `None` when the statement would write.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbErr`] when the engine rejects the statement or a result cap is hit.
+    async fn query(
+        self: &Arc<Self>,
+        statement: Statement,
+        budget: Arc<ExecBudget>,
+    ) -> std::result::Result<Option<Vec<ProxyRow>>, DbErr> {
+        let permit = self.permit(&budget).await?;
+        let pool = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let Some(reader) = pool.idle.lock().unwrap_or_else(|e| e.into_inner()).pop() else {
+                return Err(DbErr::Custom(
+                    "sqlite read pool has no idle connection".into(),
+                ));
+            };
+            *reader.budget.lock().unwrap_or_else(|e| e.into_inner()) = Arc::clone(&budget);
+            budget.reset_rows_seen();
+            let result = run_query(&reader.conn, &statement, &budget, ReadRoute::Reader);
+            *reader.budget.lock().unwrap_or_else(|e| e.into_inner()) = ExecBudget::unlimited();
+            pool.idle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(reader);
+            result
+        })
+        .await
+        .map_err(|err| DbErr::Custom(format!("sqlite read task failed: {err}")))?
     }
 }
 
@@ -539,38 +1055,85 @@ fn validated_db_path(path: &Path) -> std::result::Result<PathBuf, DbErr> {
     Ok(path.to_path_buf())
 }
 
-/// Opens a SQLite file and returns a SeaORM proxy (no schema application).
+/// Largest `-wal` file kept after a checkpoint, in bytes.
 ///
-/// The host applies DDL after `openSession` + capability negotiation.
+/// SQLite reuses the WAL from the start after each checkpoint rather than
+/// shrinking it. A long reader can let it grow well past the usual ~4 MiB
+/// (1,000 pages); this limit truncates it back once the checkpoint catches up.
+const WAL_SIZE_LIMIT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Opens `path` through the truncating VFS (see [`crate::vfs`]) with the
+/// usual read-write-create flags.
 ///
 /// # Errors
 ///
-/// Returns [`DbErr`] when the parent directory cannot be created, the file
-/// cannot be opened, the query-deadline handler cannot be installed, or the
-/// SeaORM proxy cannot connect.
-pub async fn open(path: &Path) -> std::result::Result<DatabaseConnection, DbErr> {
-    let path = validated_db_path(path)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| DbErr::Custom(e.to_string()))?;
-    }
-    let conn = rusqlite::Connection::open(&path).map_err(rusqlite_db_err)?;
+/// Returns the engine error when the VFS is unavailable or the file cannot
+/// be opened.
+fn open_file_connection(path: &Path) -> rusqlite::Result<Connection> {
+    open_file_connection_with(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+            | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+}
+
+/// Opens `path` through the truncating VFS with `flags`.
+///
+/// There is no fallback to the default VFS: inside the jail it would fail
+/// the first time SQLite deletes a journal file.
+///
+/// # Errors
+///
+/// Returns the engine error when the VFS is unavailable or the file cannot
+/// be opened.
+fn open_file_connection_with(
+    path: &Path,
+    flags: rusqlite::OpenFlags,
+) -> rusqlite::Result<Connection> {
+    crate::vfs::ensure_registered().map_err(|msg| {
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+            Some(format!("truncating VFS unavailable: {msg}")),
+        )
+    })?;
+    Connection::open_with_flags_and_vfs(path, flags, crate::vfs::NAME)
+}
+
+/// True when the file at `path` exists and its header says WAL mode
+/// (header bytes 18 and 19 are both `2`).
+fn header_says_wal(path: &Path) -> bool {
+    use std::io::Read;
+    let mut header = [0_u8; 20];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read(&mut header))
+        .is_ok_and(|read| read == header.len() && header[18] == 2 && header[19] == 2)
+}
+
+/// Opens a rollback-journal file connection and recovers a hot journal
+/// without unlinking it.
+///
+/// `PRAGMA journal_mode` reads the schema before it switches modes. After a
+/// crash mid-write that read rolls back the hot journal while the
+/// connection is still in the default DELETE mode, and DELETE mode removes
+/// the journal once the rollback finishes (issue #1349). In EXCLUSIVE
+/// locking mode SQLite zeroes the journal header instead, so the rollback
+/// runs under EXCLUSIVE and the connection returns to NORMAL locking
+/// afterwards. `PRAGMA schema_version` touches the file once more so the
+/// pager drops the exclusive lock now rather than on the next query. (The
+/// truncating VFS would also turn that removal into a truncation; the
+/// EXCLUSIVE discipline keeps the recovery from depending on it.)
+///
+/// # Errors
+///
+/// Returns the engine error when the file cannot be opened or recovered.
+fn open_rollback_connection(path: &Path) -> std::result::Result<Connection, DbErr> {
+    let conn = open_file_connection(path).map_err(rusqlite_db_err)?;
     // The recovery read below takes file locks; wait out a peer's commit the
     // same way later statements do instead of failing the open at once.
     conn.busy_timeout(BEGIN_BUSY_SLICE)
         .map_err(rusqlite_db_err)?;
-    // TRUNCATE keeps a durable rollback journal without unlinking it on commit.
-    // The jailed sqlite guest only has file-level grants for the DB and
-    // sidecars (not the files-dir parent), so DELETE journal mode fails with
-    // SQLITE_IOERR_DELETE when it tries to remove `*-journal`.
-    //
-    // `PRAGMA journal_mode` reads the schema before it switches modes. After a
-    // crash mid-write that read rolls back the hot journal while the
-    // connection is still in the default DELETE mode, and DELETE mode unlinks
-    // the journal once the rollback finishes (issue #1349). In EXCLUSIVE
-    // locking mode SQLite zeroes the journal header instead, so the rollback
-    // runs under EXCLUSIVE and the connection returns to NORMAL locking
-    // afterwards. `PRAGMA schema_version` touches the file once more so the
-    // pager drops the exclusive lock now rather than on the next query.
     conn.execute_batch(
         "PRAGMA locking_mode = EXCLUSIVE;
          PRAGMA journal_mode = TRUNCATE;
@@ -578,9 +1141,192 @@ pub async fn open(path: &Path) -> std::result::Result<DatabaseConnection, DbErr>
          PRAGMA schema_version;",
     )
     .map_err(rusqlite_db_err)?;
-    let db = proxy_connection(conn).await?;
-    tracing::debug!(path = %path.display(), plugin = "sqlite", "opened library database");
+    Ok(conn)
+}
+
+/// Opens a SQLite library file in WAL mode and returns a SeaORM proxy (no
+/// schema application).
+///
+/// One writer connection runs transactions and writes; a small pool of
+/// `query_only` reader connections serves autocommit reads from their own
+/// WAL snapshots, so reads do not queue behind an open write transaction.
+/// A file still in rollback mode first has any hot journal rolled back
+/// under EXCLUSIVE locking, then switches to WAL. Every connection
+/// goes through the truncating VFS, so the switch and the final checkpoint
+/// at close never unlink a sidecar the jail cannot delete.
+///
+/// When the file system cannot hold a WAL (SQLite keeps the old mode), the
+/// library stays on its rollback journal with the writer alone, and a
+/// warning says so.
+///
+/// The host applies DDL after `openSession` + capability negotiation.
+///
+/// # Errors
+///
+/// Returns [`DbErr`] when the parent directory cannot be created, the file
+/// cannot be opened or recovered, the read pool cannot be opened, the
+/// query-deadline handler cannot be installed, or the SeaORM proxy cannot
+/// connect.
+pub async fn open(path: &Path) -> std::result::Result<DatabaseConnection, DbErr> {
+    let path = validated_db_path(path)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| DbErr::Custom(e.to_string()))?;
+    }
+    // Another process (a CLI beside the daemon) may hold the file lock while
+    // this one sets up: retry within the same budget as `BEGIN`, on a fresh
+    // connection each time, instead of failing the open after one slice.
+    let started = Instant::now();
+    let (conn, wal, readers) = loop {
+        match open_writer(&path) {
+            Err(err)
+                if is_lock_contention_db_err(&err)
+                    && started.elapsed() < BEGIN_CONTENTION_BUDGET =>
+            {
+                tracing::debug!(error = %err, "sqlite open waiting for the file lock");
+                tokio::time::sleep(BEGIN_CONTENTION_PAUSE).await;
+            }
+            other => break other?,
+        }
+    };
+    let proxy = if let Some(readers) = readers {
+        let proxy = SqliteProxy::new(conn).map_err(rusqlite_db_err)?;
+        register_wal_writer(&proxy.conn);
+        proxy.with_readers(readers)
+    } else {
+        SqliteProxy::new(conn).map_err(rusqlite_db_err)?
+    };
+    let db = Database::connect_proxy(DbBackend::Sqlite, Arc::new(Box::new(proxy))).await?;
+    db.ping().await?;
+    tracing::debug!(path = %path.display(), plugin = "sqlite", wal, "opened library database");
     Ok(db)
+}
+
+/// One attempt at setting up a library file's writer (and, under WAL, its
+/// readers).
+///
+/// A WAL file needs no hot-journal recovery, and switching it to TRUNCATE
+/// first would fail while another connection (a CLI, a second guest) has it
+/// open; any other file is recovered first, then switched to WAL.
+///
+/// # Returns
+///
+/// The writer, whether the file is in WAL, and the read pool when it is.
+///
+/// # Errors
+///
+/// Returns [`DbErr`] when a connection cannot be opened, recovered or
+/// configured; `SQLITE_BUSY` / `SQLITE_LOCKED` when another process holds
+/// the file lock, which the caller retries.
+fn open_writer(path: &Path) -> std::result::Result<(Connection, bool, Option<ReaderPool>), DbErr> {
+    let conn = if header_says_wal(path) {
+        let conn = open_file_connection(path).map_err(rusqlite_db_err)?;
+        conn.busy_timeout(BEGIN_BUSY_SLICE)
+            .map_err(rusqlite_db_err)?;
+        conn
+    } else {
+        open_rollback_connection(path)?
+    };
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+        .map_err(rusqlite_db_err)?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        tracing::warn!(
+            path = %path.display(),
+            mode,
+            "sqlite could not switch the library to WAL; reads will queue behind writes"
+        );
+        return Ok((conn, false, None));
+    }
+    conn.execute_batch(&format!(
+        "PRAGMA journal_size_limit = {WAL_SIZE_LIMIT_BYTES};"
+    ))
+    .map_err(rusqlite_db_err)?;
+    crate::vfs::persist_wal(&conn).map_err(rusqlite_db_err)?;
+    let readers = ReaderPool::open(path, READER_CONNECTIONS).map_err(rusqlite_db_err)?;
+    Ok((conn, true, Some(readers)))
+}
+
+/// Writer connections of open WAL libraries, for [`checkpoint_open_databases`].
+static WAL_WRITERS: Mutex<Vec<std::sync::Weak<Mutex<SqliteState>>>> = Mutex::new(Vec::new());
+
+/// Remembers a WAL writer so a shutdown can checkpoint it.
+fn register_wal_writer(conn: &Arc<Mutex<SqliteState>>) {
+    let mut writers = WAL_WRITERS.lock().unwrap_or_else(|e| e.into_inner());
+    writers.retain(|weak| weak.strong_count() > 0);
+    writers.push(Arc::downgrade(conn));
+}
+
+/// Rolls back any open transaction on each open WAL library and copies its
+/// WAL into the database file (`wal_checkpoint(TRUNCATE)`).
+///
+/// The guest calls this when it is told to stop (SIGTERM), before exiting,
+/// so committed pages do not stay only in `-wal`. A transaction still open
+/// at that point was never committed; rolling it back is what the process
+/// exit would do. Waits for a statement already running on a writer to
+/// finish. A checkpoint that cannot complete (a reader still holds a
+/// snapshot) is logged and left for the next open, which replays the WAL.
+///
+/// # Returns
+///
+/// How many databases were fully checkpointed.
+pub fn checkpoint_open_databases() -> usize {
+    let writers: Vec<_> = {
+        let writers = WAL_WRITERS.lock().unwrap_or_else(|e| e.into_inner());
+        writers
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect()
+    };
+    writers
+        .iter()
+        .filter(|writer| checkpoint_for_shutdown(writer))
+        .count()
+}
+
+/// Rolls back whatever `writer` has open, closes it to later statements,
+/// and copies its WAL into the database file.
+///
+/// # Returns
+///
+/// `true` when the WAL was copied in full and truncated; `false` when a
+/// reader held it (the next open replays it) or the checkpoint failed.
+fn checkpoint_for_shutdown(writer: &Mutex<SqliteState>) -> bool {
+    let mut state = writer.lock().unwrap_or_else(|e| e.into_inner());
+    while state.txn_depth > 0 {
+        if let Err(err) = state.rollback() {
+            tracing::warn!(error = %err, "sqlite rollback before the shutdown checkpoint");
+            state.txn_depth = 0;
+        }
+    }
+    if !state.conn.is_autocommit() {
+        let _ = state.conn.execute_batch("ROLLBACK");
+    }
+    state.closed = true;
+    let result = state
+        .conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        });
+    match result {
+        Ok((0, log, copied)) if log == copied => true,
+        Ok((busy, log, copied)) => {
+            tracing::warn!(
+                busy,
+                log,
+                copied,
+                "sqlite shutdown checkpoint did not finish; the next open replays the WAL"
+            );
+            false
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "sqlite shutdown checkpoint failed");
+            false
+        }
+    }
 }
 
 /// Refuses a migration-preview source that a read-only open would have to
@@ -676,7 +1422,11 @@ pub async fn open_staged_unit(path: &Path) -> std::result::Result<DatabaseConnec
             path.display()
         )));
     }
-    let db = open(path).await?;
+    let path = validated_db_path(path)?;
+    // A scratch file one task fills: no read pool, and no WAL whose
+    // sidecars a later read-only backup source would need.
+    let conn = open_rollback_connection(&path)?;
+    let db = proxy_connection(conn).await?;
     db.execute_unprepared("PRAGMA foreign_keys = OFF").await?;
     Ok(db)
 }
@@ -742,8 +1492,11 @@ pub fn replace_with_staged(staged: &Path, live: &Path) -> std::result::Result<()
 
     let source = Connection::open_with_flags(staged, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(rusqlite_db_err)?;
-    let mut target = Connection::open_with_flags(live, OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .map_err(rusqlite_db_err)?;
+    let mut target = open_file_connection_with(
+        live,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(rusqlite_db_err)?;
     target
         .busy_timeout(std::time::Duration::from_secs(30))
         .map_err(rusqlite_db_err)?;
@@ -878,6 +1631,18 @@ impl ProxyDatabaseTrait for SqliteProxy {
         if is_txn_broken() {
             return Err(txn_broken_err());
         }
+        if let Some(id) = self.read_batch() {
+            if let Some(conn) = self.snapshot_conn(id) {
+                return Self::query_in_snapshot(conn, statement).await;
+            }
+            return self
+                .query_on_reader(&statement)
+                .await?
+                .ok_or_else(snapshot_write_err);
+        }
+        if let Some(rows) = self.query_on_reader(&statement).await? {
+            return Ok(rows);
+        }
         let permit = self.acquire_for_statement().await;
         self.install_request_budget();
         let started = Instant::now();
@@ -898,6 +1663,9 @@ impl ProxyDatabaseTrait for SqliteProxy {
     async fn execute(&self, statement: Statement) -> std::result::Result<ProxyExecResult, DbErr> {
         if is_txn_broken() {
             return Err(txn_broken_err());
+        }
+        if self.read_batch().is_some() {
+            return Err(snapshot_write_err());
         }
         let permit = self.acquire_for_statement().await;
         self.install_request_budget();
@@ -938,6 +1706,15 @@ impl ProxyDatabaseTrait for SqliteProxy {
     async fn begin(&self) {
         if consume_begin_injection() {
             note_begin_failed("injected begin failure");
+            return;
+        }
+        // A read-only batch goes to its own reader before anything looks at
+        // the writer's lease: a lease taken on the same task by a concurrent
+        // batch is not this batch's transaction.
+        if let (Some(id), Some(pool)) = (self.read_batch(), self.readers.as_ref()) {
+            if !self.nest_snapshot(id) {
+                self.begin_snapshot(id, pool).await;
+            }
             return;
         }
         {
@@ -982,7 +1759,7 @@ impl ProxyDatabaseTrait for SqliteProxy {
                     let guard = held.adopt();
                     *self.lock_lease() = Some(TxnLease {
                         _guard: guard,
-                        owner: try_id(),
+                        owner: LeaseOwner::current(),
                     });
                     return;
                 }
@@ -1017,6 +1794,9 @@ impl ProxyDatabaseTrait for SqliteProxy {
     }
 
     async fn commit(&self) {
+        if self.end_snapshot(true) {
+            return;
+        }
         if is_txn_broken() {
             let depth = {
                 let mut state = self.lock_state();
@@ -1075,6 +1855,9 @@ impl ProxyDatabaseTrait for SqliteProxy {
     }
 
     async fn rollback(&self) {
+        if self.end_snapshot(false) {
+            return;
+        }
         let depth = {
             let mut state = self.lock_state();
             if let Err(err) = state.rollback() {
@@ -1086,6 +1869,9 @@ impl ProxyDatabaseTrait for SqliteProxy {
     }
 
     fn start_rollback(&self) {
+        if self.end_snapshot(false) {
+            return;
+        }
         let depth = {
             let mut state = self.lock_state();
             let _ = state.rollback();
@@ -1165,7 +1951,7 @@ fn blocking_begin(
         open: false,
         adopted: false,
     };
-    pause_begin_for_test(BeginPausePoint::BeforeBegin);
+    pause_begin_for_test(&hold.conn, BeginPausePoint::BeforeBegin);
     if tx.is_closed() {
         return;
     }
@@ -1190,7 +1976,7 @@ fn blocking_begin(
         }
         Ok(()) => {
             hold.open = true;
-            pause_begin_for_test(BeginPausePoint::AfterBegin);
+            pause_begin_for_test(&hold.conn, BeginPausePoint::AfterBegin);
             if tx.is_closed() {
                 return;
             }
@@ -1225,6 +2011,13 @@ enum BeginPausePoint {
 
 #[cfg(test)]
 struct BeginPause {
+    /// Database file whose connections this pause applies to (canonical).
+    ///
+    /// Tests in this binary run in parallel threads and share the static
+    /// list; scoping each pause to one file keeps another test's `BEGIN`
+    /// from consuming it, and another test's arm or disarm from replacing
+    /// it (issue #1656).
+    path: PathBuf,
     /// Which point in `BEGIN` this pause occupies.
     point: BeginPausePoint,
     /// Signaled once the blocking attempt is inside the pause.
@@ -1234,19 +2027,37 @@ struct BeginPause {
 }
 
 #[cfg(test)]
-static BEGIN_PAUSE: Mutex<Option<BeginPause>> = Mutex::new(None);
+static BEGIN_PAUSE: Mutex<Vec<BeginPause>> = Mutex::new(Vec::new());
 
 #[cfg(test)]
 fn arm_begin_pause(
+    path: &Path,
     point: BeginPausePoint,
     entered: std::sync::mpsc::Sender<()>,
     release: std::sync::mpsc::Receiver<()>,
 ) {
-    *BEGIN_PAUSE.lock().unwrap_or_else(|err| err.into_inner()) = Some(BeginPause {
+    let path = std::fs::canonicalize(path).expect("paused database exists");
+    let mut pauses = BEGIN_PAUSE.lock().unwrap_or_else(|err| err.into_inner());
+    pauses.retain(|pause| pause.path != path);
+    pauses.push(BeginPause {
+        path,
         point,
         entered,
         release,
     });
+}
+
+/// Removes any pause still armed for the database file at `path`, leaving
+/// other files' pauses in place.
+#[cfg(test)]
+fn disarm_begin_pause(path: &Path) {
+    let Ok(path) = std::fs::canonicalize(path) else {
+        return;
+    };
+    BEGIN_PAUSE
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .retain(|pause| pause.path != path);
 }
 
 /// Blocks the blocking thread at `point` until the test releases it.
@@ -1254,14 +2065,21 @@ fn arm_begin_pause(
 /// The pause does not cancel the attempt. Cancellation is the dropped oneshot
 /// receiver, observed after this function returns.
 #[cfg(test)]
-fn pause_begin_for_test(point: BeginPausePoint) {
+fn pause_begin_for_test(conn: &Mutex<SqliteState>, point: BeginPausePoint) {
+    let file = {
+        let state = conn.lock().unwrap_or_else(|err| err.into_inner());
+        state
+            .conn
+            .path()
+            .filter(|path| !path.is_empty())
+            .and_then(|path| std::fs::canonicalize(path).ok())
+    };
     let pause = {
-        let mut slot = BEGIN_PAUSE.lock().unwrap_or_else(|err| err.into_inner());
-        if slot.as_ref().is_some_and(|pause| pause.point == point) {
-            slot.take()
-        } else {
-            None
-        }
+        let mut pauses = BEGIN_PAUSE.lock().unwrap_or_else(|err| err.into_inner());
+        pauses
+            .iter()
+            .position(|pause| pause.point == point && file.as_ref() == Some(&pause.path))
+            .map(|at| pauses.remove(at))
     };
     if let Some(pause) = pause {
         let _ = pause.entered.send(());
@@ -1271,7 +2089,7 @@ fn pause_begin_for_test(point: BeginPausePoint) {
 
 /// Production builds never pause `BEGIN`.
 #[cfg(not(test))]
-fn pause_begin_for_test(_point: BeginPausePoint) {}
+fn pause_begin_for_test(_conn: &Mutex<SqliteState>, _point: BeginPausePoint) {}
 
 /// True when `err` is a file lock another connection still holds.
 fn is_sqlite_lock_contention(err: &rusqlite::Error) -> bool {
@@ -1557,7 +2375,11 @@ mod tests {
             "CREATE TABLE t (id INTEGER PRIMARY KEY); BEGIN IMMEDIATE; INSERT INTO t (id) VALUES (1);",
         )
         .expect("orphan begin");
-        let mut state = super::SqliteState { conn, txn_depth: 0 };
+        let mut state = super::SqliteState {
+            conn,
+            txn_depth: 0,
+            closed: false,
+        };
         assert!(
             !state.conn.is_autocommit(),
             "the raw BEGIN must still be open"
@@ -1645,8 +2467,8 @@ mod tests {
         use std::sync::mpsc;
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
-        super::arm_begin_pause(point, entered_tx, release_rx);
-        let (db, peer, _dir) = open_pair().await;
+        let (db, peer, dir) = open_pair().await;
+        super::arm_begin_pause(&dir.path().join("begin.db"), point, entered_tx, release_rx);
         let same = db.clone();
         let task = tokio::spawn(async move {
             use sea_orm::TransactionTrait;
@@ -1708,18 +2530,13 @@ mod tests {
         .await
         .unwrap_or_else(|err| panic!("{label}: committed work is not visible: {err}"))
         .unwrap_or_else(|| panic!("{label}: committed table missing"));
-        *super::BEGIN_PAUSE
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = None;
+        super::disarm_begin_pause(&dir.path().join("begin.db"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     async fn cancelled_begin_does_not_leak_a_write_lock_or_share_a_transaction() {
         cancel_begin_at(super::BeginPausePoint::BeforeBegin, "before").await;
         cancel_begin_at(super::BeginPausePoint::AfterBegin, "after").await;
-        *super::BEGIN_PAUSE
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = None;
         let _ = bookclerk_db_exec::take_txn_fault();
         deadline_stops_a_contended_begin().await;
         commit_waits_for_a_reader_on_another_connection().await;
@@ -1912,8 +2729,9 @@ mod tests {
     }
 
     /// Autocommit statements outside a transaction get the same busy budget as
-    /// `BEGIN`. A peer that holds the file lock for longer than one busy slice
-    /// must delay a read or a write on another connection, not fail it.
+    /// `BEGIN`. A peer that holds the write lock for longer than one busy
+    /// slice must delay a write on another connection, not fail it. Under WAL
+    /// a read does not wait at all: it sees the last committed snapshot.
     #[tokio::test]
     async fn autocommit_statements_wait_for_a_writer_on_another_connection() {
         use sea_orm::ConnectionTrait;
@@ -2077,7 +2895,7 @@ mod tests {
     }
 
     /// Reopening after a kill mid-write rolls the hot journal back without
-    /// unlinking it. The jailed guest has no delete right in the files
+    /// unlinking it, then moves the library to WAL. The jailed guest has no delete right in the files
     /// directory, so an unlink there fails the open with
     /// `SQLITE_IOERR_DELETE` (issue #1349).
     #[tokio::test]
@@ -2122,7 +2940,8 @@ mod tests {
                 .expect("result"),
             "ok"
         );
-        // The connection is back in TRUNCATE mode for the commits that follow.
+        // Recovery done, the library switched to WAL. The switch deletes the
+        // rollback journal, which the truncating VFS turns into a truncation.
         let mode = db
             .query_one_raw(sea_orm::Statement::from_string(
                 sea_orm::DatabaseBackend::Sqlite,
@@ -2133,12 +2952,405 @@ mod tests {
             .expect("journal mode row");
         assert_eq!(
             mode.try_get::<String>("", "journal_mode").expect("mode"),
-            "truncate"
+            "wal"
+        );
+        assert_eq!(
+            std::fs::metadata(&journal).expect("journal kept").len(),
+            0,
+            "the WAL switch must truncate the old journal, never unlink it"
         );
         db.execute_unprepared("INSERT INTO t (id, v) VALUES (1000, 'after')")
             .await
             .expect("write after recovery");
-        assert!(journal.exists(), "commit must truncate, not unlink");
+        drop(db);
+        assert!(journal.exists(), "closing must not unlink the old journal");
+    }
+
+    /// Reads `SELECT COUNT(*) AS n FROM seen` through `db`.
+    async fn count_seen(db: &impl sea_orm::ConnectionTrait) -> i64 {
+        db.query_one_raw(sea_orm::Statement::from_string(
+            sea_orm::DbBackend::Sqlite,
+            "SELECT COUNT(*) AS n FROM seen",
+        ))
+        .await
+        .expect("count")
+        .expect("row")
+        .try_get::<i64>("", "n")
+        .expect("n")
+    }
+
+    /// Under WAL an autocommit read from another task runs on the read pool
+    /// against the last committed snapshot instead of queueing behind an
+    /// open write transaction, and sees the write once it commits.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reader_does_not_wait_for_an_open_write_transaction() {
+        use sea_orm::{ConnectionTrait, TransactionTrait};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = super::open(&dir.path().join("pool.db"))
+            .await
+            .expect("open");
+        db.execute_unprepared("CREATE TABLE seen (id INTEGER PRIMARY KEY)")
+            .await
+            .expect("table");
+        let (opened_tx, opened_rx) = tokio::sync::oneshot::channel();
+        let (finish_tx, finish_rx) = tokio::sync::oneshot::channel::<()>();
+        let writer = db.clone();
+        let write = tokio::spawn(async move {
+            let txn = writer.begin().await.expect("begin");
+            txn.execute_unprepared("INSERT INTO seen (id) VALUES (1)")
+                .await
+                .expect("insert");
+            let _ = opened_tx.send(());
+            let _ = finish_rx.await;
+            txn.commit().await.expect("commit");
+        });
+        opened_rx.await.expect("write transaction open");
+        let reader = db.clone();
+        let read = tokio::spawn(async move { count_seen(&reader).await });
+        let before = tokio::time::timeout(std::time::Duration::from_secs(2), read)
+            .await
+            .expect("the read queued behind the open write transaction")
+            .expect("read task");
+        assert_eq!(before, 0, "a reader must not see uncommitted rows");
+        finish_tx.send(()).expect("finish");
+        write.await.expect("write task");
+        let reader = db.clone();
+        let after = tokio::spawn(async move { count_seen(&reader).await })
+            .await
+            .expect("read task");
+        assert_eq!(after, 1, "a read after the commit sees it");
+    }
+
+    /// A read-only batch opens its transaction on a reader: it neither waits
+    /// for an open write transaction nor sees its rows, keeps one snapshot
+    /// across its statements, refuses a write, and gives the reader back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_read_only_batch_runs_beside_an_open_write_transaction() {
+        use sea_orm::{ConnectionTrait, TransactionTrait};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = super::open(&dir.path().join("snapshot.db"))
+            .await
+            .expect("open");
+        db.execute_unprepared("CREATE TABLE seen (id INTEGER PRIMARY KEY)")
+            .await
+            .expect("table");
+        let (opened_tx, opened_rx) = tokio::sync::oneshot::channel();
+        let (finish_tx, finish_rx) = tokio::sync::oneshot::channel::<()>();
+        let writer = db.clone();
+        let write = tokio::spawn(async move {
+            let txn = writer.begin().await.expect("begin");
+            txn.execute_unprepared("INSERT INTO seen (id) VALUES (1)")
+                .await
+                .expect("insert");
+            let _ = opened_tx.send(());
+            let _ = finish_rx.await;
+            txn.commit().await.expect("commit");
+        });
+        opened_rx.await.expect("write transaction open");
+        let reader = db.clone();
+        let (first_tx, first_rx) = tokio::sync::oneshot::channel();
+        let (again_tx, again_rx) = tokio::sync::oneshot::channel::<()>();
+        let read = tokio::spawn(bookclerk_db_exec::with_read_snapshot(async move {
+            let txn = reader.begin().await.expect("read begin");
+            let first = count_seen(&txn).await;
+            let _ = first_tx.send(first);
+            let _ = again_rx.await;
+            let second = count_seen(&txn).await;
+            let refused = txn
+                .execute_unprepared("INSERT INTO seen (id) VALUES (2)")
+                .await
+                .expect_err("a read-only batch must not write");
+            txn.commit().await.expect("read commit");
+            (second, refused.to_string())
+        }));
+        let first = tokio::time::timeout(std::time::Duration::from_secs(2), first_rx)
+            .await
+            .expect("the read-only batch queued behind the open write transaction")
+            .expect("first count");
+        assert_eq!(first, 0, "a read-only batch must not see uncommitted rows");
+        finish_tx.send(()).expect("finish");
+        write.await.expect("write task");
+        again_tx.send(()).expect("again");
+        let (second, refused) = read.await.expect("read task");
+        assert_eq!(second, 0, "one batch keeps one snapshot");
+        assert!(refused.contains("read-only batch"), "{refused}");
+        // Every reader went back: as many batches as readers open at once.
+        let mut held = Vec::new();
+        for _ in 0..super::READER_CONNECTIONS {
+            let reader = db.clone();
+            let (open_tx, open_rx) = tokio::sync::oneshot::channel();
+            let (end_tx, end_rx) = tokio::sync::oneshot::channel::<()>();
+            held.push((
+                end_tx,
+                tokio::spawn(bookclerk_db_exec::with_read_snapshot(async move {
+                    let txn = reader.begin().await.expect("read begin");
+                    let seen = count_seen(&txn).await;
+                    let _ = open_tx.send(());
+                    let _ = end_rx.await;
+                    txn.rollback().await.expect("read rollback");
+                    seen
+                })),
+            ));
+            tokio::time::timeout(std::time::Duration::from_secs(2), open_rx)
+                .await
+                .expect("a reader was not returned to the pool")
+                .expect("batch open");
+        }
+        for (end_tx, batch) in held {
+            end_tx.send(()).expect("end");
+            assert_eq!(batch.await.expect("batch"), 1);
+        }
+    }
+
+    /// Batches that share one Tokio task (an RPC server polling every call
+    /// inline) keep apart: a write batch beside an open read batch still
+    /// writes, and a read batch beside an open write transaction neither
+    /// joins it nor sees its rows.
+    #[tokio::test]
+    async fn read_and_write_batches_on_one_task_keep_apart() {
+        use sea_orm::{ConnectionTrait, TransactionTrait};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = super::open(&dir.path().join("one-task.db"))
+            .await
+            .expect("open");
+        db.execute_unprepared("CREATE TABLE seen (id INTEGER PRIMARY KEY)")
+            .await
+            .expect("table");
+
+        // A read batch opens first; a write batch runs while it is open.
+        let (read_open_tx, read_open_rx) = tokio::sync::oneshot::channel();
+        let (wrote_tx, wrote_rx) = tokio::sync::oneshot::channel::<()>();
+        let read = bookclerk_db_exec::with_read_snapshot(async {
+            let txn = db.begin().await.expect("read begin");
+            let first = count_seen(&txn).await;
+            let _ = read_open_tx.send(());
+            let _ = wrote_rx.await;
+            let second = count_seen(&txn).await;
+            txn.commit().await.expect("read commit");
+            (first, second)
+        });
+        let write = async {
+            read_open_rx.await.expect("read open");
+            let txn = db.begin().await.expect("write begin");
+            txn.execute_unprepared("INSERT INTO seen (id) VALUES (1)")
+                .await
+                .expect("a write beside an open read batch must still write");
+            txn.commit().await.expect("write commit");
+            let _ = wrote_tx.send(());
+        };
+        let ((first, second), ()) = tokio::join!(read, write);
+        assert_eq!((first, second), (0, 0), "the read batch keeps its snapshot");
+        assert_eq!(count_seen(&db).await, 1);
+
+        // A write transaction opens first; a read batch runs while it is open.
+        let (write_open_tx, write_open_rx) = tokio::sync::oneshot::channel();
+        let (read_done_tx, read_done_rx) = tokio::sync::oneshot::channel::<()>();
+        let write = async {
+            let txn = db.begin().await.expect("write begin");
+            txn.execute_unprepared("INSERT INTO seen (id) VALUES (2)")
+                .await
+                .expect("insert");
+            let _ = write_open_tx.send(());
+            let _ = read_done_rx.await;
+            txn.commit().await.expect("write commit");
+        };
+        let read = bookclerk_db_exec::with_read_snapshot(async {
+            write_open_rx.await.expect("write open");
+            let txn = db.begin().await.expect("read begin");
+            let seen = count_seen(&txn).await;
+            txn.commit().await.expect("read commit");
+            let _ = read_done_tx.send(());
+            seen
+        });
+        let ((), seen) = tokio::join!(write, read);
+        assert_eq!(seen, 1, "a read batch must not see an open write");
+        assert_eq!(count_seen(&db).await, 2);
+    }
+
+    /// Opening a file another process holds locked (a daemon mid-commit
+    /// while a CLI opens) waits for the lock instead of failing at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn open_waits_for_a_peer_holding_the_file_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("held.db");
+        let holder = rusqlite::Connection::open(&path).expect("holder");
+        holder
+            .execute_batch("CREATE TABLE seen (id INTEGER PRIMARY KEY); BEGIN EXCLUSIVE;")
+            .expect("lock");
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            holder.execute_batch("COMMIT").expect("unlock");
+            drop(holder);
+        });
+        let db = tokio::time::timeout(std::time::Duration::from_secs(10), super::open(&path))
+            .await
+            .expect("open gave up waiting")
+            .expect("open after the peer released its lock");
+        release.await.expect("release");
+        assert_eq!(count_seen(&db).await, 0);
+    }
+
+    /// A statement that writes is never run on a reader: `INSERT ... RETURNING`
+    /// arrives as a query and still lands through the writer.
+    #[tokio::test]
+    async fn a_writing_query_goes_to_the_writer() {
+        use sea_orm::ConnectionTrait;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = super::open(&dir.path().join("returning.db"))
+            .await
+            .expect("open");
+        db.execute_unprepared("CREATE TABLE seen (id INTEGER PRIMARY KEY)")
+            .await
+            .expect("table");
+        let rows = db
+            .query_all_raw(sea_orm::Statement::from_string(
+                sea_orm::DbBackend::Sqlite,
+                "INSERT INTO seen (id) VALUES (7) RETURNING id",
+            ))
+            .await
+            .expect("insert returning");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(count_seen(&db).await, 1);
+    }
+
+    /// A read that cannot get a read connection gives up at its deadline or
+    /// cancellation instead of waiting for one to free up.
+    #[tokio::test]
+    async fn a_reader_wait_ends_at_the_request_deadline() {
+        let pool = std::sync::Arc::new(super::ReaderPool {
+            idle: std::sync::Mutex::new(Vec::new()),
+            permits: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
+        });
+        let expired = bookclerk_db_exec::ExecBudget::new(Some(1), 0);
+        let Err(err) = pool.checkout(&expired).await else {
+            panic!("no reader within the deadline");
+        };
+        assert!(err.to_string().contains("deadline"), "{err}");
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let cancelled = bookclerk_db_exec::ExecBudget::with_cancel(None, 0, Some(cancel));
+        let Err(err) = pool.permit(&cancelled).await else {
+            panic!("no reader once cancelled");
+        };
+        assert!(err.to_string().contains("cancelled"), "{err}");
+    }
+
+    /// Runs the shutdown checkpoint on the open writer of the file at
+    /// `path` alone.
+    fn checkpoint_file(path: &std::path::Path) -> bool {
+        let want = std::fs::canonicalize(path).expect("database exists");
+        let writers: Vec<_> = super::WAL_WRITERS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect();
+        let writer = writers
+            .into_iter()
+            .find(|writer| {
+                let state = writer.lock().unwrap_or_else(|e| e.into_inner());
+                state
+                    .conn
+                    .path()
+                    .and_then(|p| std::fs::canonicalize(p).ok())
+                    .is_some_and(|p| p == want)
+            })
+            .expect("the file has an open writer");
+        super::checkpoint_for_shutdown(&writer)
+    }
+
+    /// The last connection to close checkpoints the WAL and keeps `-wal`
+    /// (truncated) and `-shm` instead of deleting them, so the jail, which
+    /// forbids deletes, never fails the close and a later read-only preview
+    /// finds both sidecars. The shutdown
+    /// checkpoint empties the WAL while the library is still open.
+    #[tokio::test]
+    async fn checkpoints_and_close_truncate_the_wal_instead_of_deleting_it() {
+        use sea_orm::ConnectionTrait;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("close.db");
+        let sidecar = |suffix: &str| dir.path().join(format!("close.db{suffix}"));
+        let db = super::open(&path).await.expect("open");
+        db.execute_unprepared("CREATE TABLE seen (id INTEGER PRIMARY KEY)")
+            .await
+            .expect("table");
+        db.execute_unprepared("INSERT INTO seen (id) VALUES (1)")
+            .await
+            .expect("insert");
+        assert!(
+            std::fs::metadata(sidecar("-wal")).expect("wal").len() > 0,
+            "committed pages sit in the WAL"
+        );
+        // Only this file's writer: the registry walk would also roll back
+        // and close other tests' databases running in this process.
+        assert!(checkpoint_file(&path), "the checkpoint finished");
+        assert_eq!(
+            std::fs::metadata(sidecar("-wal")).expect("wal kept").len(),
+            0,
+            "the shutdown checkpoint empties the WAL"
+        );
+        let err = db
+            .execute_unprepared("INSERT INTO seen (id) VALUES (99)")
+            .await
+            .expect_err("a write after the shutdown checkpoint");
+        assert!(err.to_string().contains("closed for shutdown"), "{err}");
+        drop(db);
+        let db = super::open(&path).await.expect("reopen");
+        db.execute_unprepared("INSERT INTO seen (id) VALUES (2)")
+            .await
+            .expect("insert after reopening");
+        drop(db);
+        for suffix in ["-wal", "-shm"] {
+            assert!(
+                sidecar(suffix).exists(),
+                "closing must keep {suffix}, never unlink it"
+            );
+        }
+        assert_eq!(std::fs::metadata(sidecar("-wal")).expect("wal").len(), 0);
+        let db = super::open(&path).await.expect("reopen");
+        assert_eq!(
+            count_seen(&db).await,
+            2,
+            "every commit is in the database file"
+        );
+    }
+
+    /// An armed `BEGIN` pause applies only to connections on its own file, so
+    /// a test running in parallel on another file neither stalls on it nor
+    /// consumes it (issue #1656).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_begin_pause_only_catches_its_own_database() {
+        use sea_orm::TransactionTrait;
+        let (paused, _peer, paused_dir) = open_pair().await;
+        let other_dir = tempfile::tempdir().expect("tempdir");
+        let other = super::open(&other_dir.path().join("other.db"))
+            .await
+            .expect("other");
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        super::arm_begin_pause(
+            &paused_dir.path().join("begin.db"),
+            super::BeginPausePoint::BeforeBegin,
+            entered_tx,
+            release_rx,
+        );
+        let txn = tokio::time::timeout(std::time::Duration::from_secs(2), other.begin())
+            .await
+            .expect("another database's BEGIN stalled on the pause")
+            .expect("begin");
+        txn.commit().await.expect("commit");
+        assert!(
+            entered_rx.try_recv().is_err(),
+            "the pause fired for another file"
+        );
+        let task = tokio::spawn(async move {
+            let txn = paused.begin().await.expect("paused begin");
+            txn.commit().await.expect("paused commit");
+        });
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("the pause still waits for its own database");
+        release_tx.send(()).expect("release");
+        task.await.expect("paused task");
     }
 
     #[test]

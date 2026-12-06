@@ -624,6 +624,13 @@ input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.title_meta_cover]
+crate = "bookclerk-discover"
+boundary = "Where a title-meta answer's cover is kept: the store products a user's query names and the cover, ASIN and ISBN metadata providers return, from POST /api/discover/title-meta and its batch route"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.members_books_request]
 crate = "bookclerk-library"
 boundary = "A library operator's \"Acquire all of this branch's members' books\" choice, from PUT /api/config/branches/members-books"

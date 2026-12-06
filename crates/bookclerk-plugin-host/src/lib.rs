@@ -96,6 +96,7 @@ mod spawn_plan;
 mod spawn_stdio;
 mod storage_intent;
 mod user_poll;
+mod vat_stop;
 mod webhook_binding;
 /// The public webhook route's sans-IO request checks.
 pub use bookclerk_workerd::webhook_request;
@@ -263,6 +264,7 @@ pub use spawn_stdio::{
     TEST_CHANNEL_TAG_FILE, TEST_INJECT_EXTRA_ENDPOINT_ENV, TEST_OBSERVE_EXTRA_ENDPOINT_ENV,
 };
 pub use user_poll::{ON_DEMAND_USER_POLL_INTERVAL, RESIDENT_USER_POLL_INTERVAL};
+pub use vat_stop::stop_all_vats;
 pub use webhook_binding::{
     set_webhook_public_origin, webhook_public_origin, HostWebhooks, WebhookEndpoint,
     WEBHOOKS_GRANT_BINDING,

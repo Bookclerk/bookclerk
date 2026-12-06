@@ -113,10 +113,39 @@ defaults to `[database].plugin = "sqlite"` until stamped to a PluginKey.
 - The host grants `library.db` (and its journal sidecars) in the jail
   allowlist, and passes the path as `BOOKCLERK_SQLITE_PATH` and context
   `sqlitePath`.
+- The library runs in SQLite's WAL mode. One writer connection runs every
+  write. Three read-only connections serve reads from the last committed
+  snapshot, so they never wait for an open write.
+- A read on its own, outside any transaction, goes to a read connection. So
+  does a batch whose every statement is a `SELECT` that returns rows. The
+  host sends those batches to the guest side by side rather than one at a
+  time.
+- A `SELECT` inside a write transaction stays on the writer connection, so
+  it sees that transaction's own uncommitted changes.
 - The guest may write those files but not delete anything in the files
-  directory, so it uses a `TRUNCATE` rollback journal that is emptied, never
-  removed. After a crash or power cut in the middle of a write, the next start
-  rolls the leftover journal back the same way, without deleting it.
+  directory. Its connections go through a file layer that empties a journal
+  file instead of deleting it, and they keep `library.db-wal` and
+  `library.db-shm` when they close. The WAL is trimmed back to 8 MiB after a
+  checkpoint and emptied when the last connection closes.
+- After a crash or power cut in the middle of a write, the next start replays
+  the WAL. A library still on the older rollback journal has that journal
+  rolled back first (without deleting it), then moves to WAL.
+- When the daemon stops (Ctrl+C, SIGTERM, or the desktop window closing), it
+  stops plugin guests first and the database guest last. No new plugin
+  guest starts once the stop has begun, and one that was starting is
+  stopped as soon as it is up.
+- Database calls already sent get up to 3 seconds to answer. Each guest is
+  then asked to stop (SIGTERM on Linux and macOS; on Windows its connection
+  to the daemon is closed) and gets up to 6 seconds to exit before it is
+  killed.
+- On its way out the SQLite guest rolls back any write still open, refuses
+  later statements, and tries to copy the WAL into `library.db`. If a reader
+  still holds the WAL, the copy stops short and the next start replays what
+  is left.
+- The database guest keeps 10 seconds of the daemon's 20-second stop
+  allowance, however long the plugins take.
+- Plugin processes on Windows run without the daemon's console, so a Ctrl+C
+  there stops the daemon first, not them.
 - The guest runs with `[sandbox].network = none`.
 
 ### PostgreSQL and other adapters
@@ -229,7 +258,8 @@ WAL mode whose `-wal` and `-shm` files are missing can't be opened
 read-only without creating them, so the preview refuses it. Stop every
 writer, let SQLite close the database cleanly (or switch it to
 `journal_mode=TRUNCATE`), then preview again. Bookclerk's own SQLite
-library uses TRUNCATE mode.
+library uses WAL mode and keeps both files when it closes, so it previews
+as it is.
 
 ```sh
 bookclerk config database migrate --from sqlite --to postgres --dry-run

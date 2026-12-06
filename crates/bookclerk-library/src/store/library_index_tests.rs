@@ -1301,6 +1301,110 @@ async fn a_works_cover_comes_from_its_edition_listing_or_work() {
 }
 
 #[tokio::test]
+async fn a_found_cover_is_kept_once_and_a_stored_cover_comes_first() {
+    for profile in Profile::ALL {
+        a_found_cover_is_kept_once_and_a_stored_cover_comes_first_under(profile).await;
+    }
+}
+
+/// [`a_found_cover_is_kept_once_and_a_stored_cover_comes_first`] under one
+/// profile.
+async fn a_found_cover_is_kept_once_and_a_stored_cover_comes_first_under(profile: Profile) {
+    use sea_orm::EntityTrait;
+    let store = store_under(profile).await;
+    let work = scan(&store, "B0F1", "acct-1", "Found", "A. Author").await;
+    store
+        .refresh_library_works(std::slice::from_ref(&work))
+        .await
+        .unwrap();
+    let audible = |id: &str| ("audible".to_string(), id.to_string());
+
+    // Nothing stored yet: no cover, and a product the library does not
+    // list keeps nothing.
+    assert_eq!(
+        store
+            .stored_cover_of_products(&[audible("B0F1")])
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .keep_found_cover(&[audible("B0NOPE")], "https://img.example/found.jpg")
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .keep_found_cover(
+                &[("libro".into(), "B0F1".into())],
+                "https://img.example/x.jpg"
+            )
+            .await
+            .unwrap(),
+        0,
+        "another store's product of the same id is not this listing"
+    );
+
+    // A found cover lands on the listing, its edition and the work's row.
+    assert_eq!(
+        store
+            .keep_found_cover(&[audible("B0F1")], "https://img.example/found.jpg")
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .stored_cover_of_products(&[audible("B0NOPE"), audible("B0F1")])
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("https://img.example/found.jpg")
+    );
+    let edition = row_of(&store, &work)
+        .await
+        .expect("the held work has a row")
+        .cover_edition_id
+        .expect("a held work names a cover edition");
+    let stored = crate::entities::editions::Entity::find_by_id(edition)
+        .one(store.db())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.cover_url.as_deref(),
+        Some("https://img.example/found.jpg")
+    );
+
+    // A later find never replaces the kept cover.
+    assert_eq!(
+        store
+            .keep_found_cover(&[audible("B0F1")], "https://img.example/later.jpg")
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .stored_cover_of_products(&[audible("B0F1")])
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("https://img.example/found.jpg")
+    );
+    assert_eq!(store.stored_cover_of_products(&[]).await.unwrap(), None);
+    assert_eq!(
+        store
+            .keep_found_cover(&[audible("B0F1")], " ")
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
 async fn a_patron_scope_filters_lists_search_and_facets() {
     for profile in Profile::ALL {
         a_patron_scope_filters_lists_search_and_facets_under(profile).await;

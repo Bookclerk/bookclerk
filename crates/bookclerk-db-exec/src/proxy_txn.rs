@@ -61,6 +61,10 @@ static LAST_QUERY_ROWS_SEEN: AtomicUsize = AtomicUsize::new(0);
 
 tokio::task_local! {
     static TASK_EXEC_BUDGET: Arc<ExecBudget>;
+    /// Id of the read-only batch running in this future, if any.
+    static TASK_READ_SNAPSHOT: u64;
+    /// Id of the atomic batch running in this future, if any.
+    static TASK_BATCH_SCOPE: u64;
 }
 
 /// Request-scoped deadline and query row cap for one atomic attempt.
@@ -454,6 +458,53 @@ where
     Fut: Future<Output = T>,
 {
     TASK_EXEC_BUDGET.scope(budget, fut()).await
+}
+
+/// Runs `fut` as a batch that only reads, on this task.
+///
+/// An engine that can serve a read transaction beside its writer (a SQLite
+/// library file in WAL mode) opens the batch's `BEGIN` on a read connection
+/// instead of taking the write lock, so the batch neither waits for a writer
+/// nor holds one up. The batch still sees one consistent snapshot. An engine
+/// that cannot ignores the hint. The caller must only use it for batches
+/// whose every statement is a `SELECT`; a read connection refuses writes.
+///
+/// Each call gets its own id, which [`current_read_snapshot`] returns inside
+/// `fut`. Engines key the batch's read transaction by that id rather than by
+/// Tokio task: concurrent batches can share one task (an RPC server polling
+/// every call inline, or `join_all`), and must not share a transaction.
+pub async fn with_read_snapshot<Fut: Future>(fut: Fut) -> Fut::Output {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    TASK_READ_SNAPSHOT.scope(id, fut).await
+}
+
+/// Runs `fut` as one atomic batch with its own id, unless it already runs
+/// inside one (a nested batch keeps the outer id).
+///
+/// An engine that shares one connection between callers keys the batch's
+/// transaction by [`current_batch_scope`] rather than by Tokio task, so two
+/// batches polled by one task (`join!`, an RPC server polling calls inline)
+/// never run statements in each other's transaction.
+pub async fn with_batch_scope<Fut: Future>(fut: Fut) -> Fut::Output {
+    if current_batch_scope().is_some() {
+        return fut.await;
+    }
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    TASK_BATCH_SCOPE.scope(id, fut).await
+}
+
+/// Id of the [`with_batch_scope`] batch this future runs in, if any.
+#[must_use]
+pub fn current_batch_scope() -> Option<u64> {
+    TASK_BATCH_SCOPE.try_with(|id| *id).ok()
+}
+
+/// Id of the [`with_read_snapshot`] batch this future runs in, if any.
+#[must_use]
+pub fn current_read_snapshot() -> Option<u64> {
+    TASK_READ_SNAPSHOT.try_with(|id| *id).ok()
 }
 
 /// Request-scoped budget for the current Tokio task, if an atomic attempt armed one.

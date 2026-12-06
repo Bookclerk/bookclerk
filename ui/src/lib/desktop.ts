@@ -26,3 +26,21 @@ export function isDesktopWindow(
 ): boolean {
   return DESKTOP_ORIGINS.includes(`${location.protocol}//${location.host}`);
 }
+
+/**
+ * Whether a session can play books: it needs a library user to play as.
+ * The operator is none, except that in the desktop window a patron who
+ * elevated keeps listening as themselves.
+ *
+ * @param role - The session's role, when signed in.
+ * @param elevated - Whether the session elevated to the operator.
+ * @param desktop - Whether this is the desktop window (defaults to the page's own check).
+ * @returns True when the session has someone to play as.
+ */
+export function canListenAs(
+  role: string | null | undefined,
+  elevated: boolean | undefined,
+  desktop: boolean = isDesktopWindow(),
+): boolean {
+  return (role != null && role !== "operator") || (desktop && Boolean(elevated));
+}

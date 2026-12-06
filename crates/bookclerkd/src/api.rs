@@ -7405,16 +7405,79 @@ async fn discover_title_meta(
     validate_title_meta_query(&body)?;
     let providers: Arc<dyn bookclerk_enrich::MetadataProviders> =
         Arc::new(state.integrations.read().await.clone());
-    let sources = state.sources.read().await;
-    let mut meta = bookclerk_discover::resolve_title_meta(&body, providers, Some(&sources))
-        .await
-        .map_err(internal_err)?;
+    let mut meta = {
+        let sources = state.sources.read().await;
+        bookclerk_discover::resolve_title_meta(&body, providers, Some(&sources))
+            .await
+            .map_err(internal_err)?
+    };
+    // The registry guard is released first: settling reads it again, and a
+    // second read queued behind a waiting writer would never be granted.
     if let Some(meta) = meta.as_mut() {
+        settle_title_meta_cover(&state, &body, meta).await;
         state
             .covers
             .decorate(meta.cover_url.as_deref(), &mut meta.cover_path);
     }
     Ok(Json(meta))
+}
+
+/// Applies the cover rule to one title-meta answer: a cover the library
+/// already stores for the query's store products comes first; otherwise a
+/// cover the lookup found is kept on the stored listings of the products
+/// the answer describes, so the library's rows and later lookups use it.
+///
+/// A found cover is kept only on a product whose id is an ASIN or ISBN of
+/// the record the cover came from, so a query cannot pin one title's cover
+/// on another's listing. Failures are logged and leave the answer as it was.
+///
+/// # Arguments
+///
+/// * `state` - The daemon state, for the library.
+/// * `query` - The query answered.
+/// * `meta` - The answer, whose `cover_url` may be replaced.
+pub(crate) async fn settle_title_meta_cover(
+    state: &AppState,
+    query: &bookclerk_discover::TitleMetaQuery,
+    meta: &mut bookclerk_discover::TitleMeta,
+) {
+    // Listings are stored under their storefront's plugin key, which a
+    // plugin installed from a path does not share with its id.
+    let products = {
+        let sources = state.sources.read().await;
+        bookclerk_discover::title_meta_products(query, |source| {
+            sources.get(source).map(|s| s.plugin_key().to_string())
+        })
+    };
+    if products.is_empty() {
+        return;
+    }
+    let library = state.library_snapshot().await;
+    match library.stored_cover_of_products(&products).await {
+        Ok(Some(stored)) => {
+            meta.cover_url = Some(stored);
+            meta.cover_path = None;
+            return;
+        }
+        Ok(None) => {}
+        Err(err) => {
+            tracing::debug!(error = %err, "title-meta stored cover read failed");
+            return;
+        }
+    }
+    let Some(found) = bookclerk_discover::plan_found_cover(
+        &products,
+        meta.cover_url.as_deref(),
+        &meta.cover_ids(),
+    ) else {
+        return;
+    };
+    if let Err(err) = library
+        .keep_found_cover(&found.products, &found.cover_url)
+        .await
+    {
+        tracing::debug!(error = %err, "title-meta found cover was not kept");
+    }
 }
 
 /// Fetches Audnexus reviews for an ASIN; rejects an empty ASIN with 400.
@@ -7512,10 +7575,13 @@ async fn discover_title_meta_batch(
             }
         }
     }
-    for meta in results.iter_mut().flatten() {
-        state
-            .covers
-            .decorate(meta.cover_url.as_deref(), &mut meta.cover_path);
+    for (query, meta) in body.queries.iter().zip(results.iter_mut()) {
+        if let Some(meta) = meta.as_mut() {
+            settle_title_meta_cover(&state, query, meta).await;
+            state
+                .covers
+                .decorate(meta.cover_url.as_deref(), &mut meta.cover_path);
+        }
     }
     Ok(Json(TitleMetaBatchResponse {
         results,
