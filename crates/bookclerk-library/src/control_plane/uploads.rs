@@ -988,8 +988,13 @@ pub async fn mark_discarded(store: &LibraryStore, upload_id: &str) -> Result<()>
 /// will arrive), and each upload aborted elsewhere whose files it still
 /// holds (`discarding`). The caller aborts the first ([`abort_upload`]) and
 /// deletes the files of both, then marks them done ([`mark_discarded`]).
-/// An open upload whose fence is still live is left alone, however long
-/// it has been idle: its job may still send the rest.
+/// An open job upload whose fence is still live is left alone, however
+/// long it has been idle: its job may still send the rest. A catalog
+/// offer's fence has no lease to run out (it lasts until the branch's next
+/// catalog session), so an open catalog offer whose token expired is swept
+/// too: the branch stopped renewing it and can send nothing more, so its
+/// staged files would otherwise wait for the next session. The caller
+/// leaves alone one whose take is still running.
 ///
 /// # Errors
 ///
@@ -1014,8 +1019,14 @@ pub async fn uploads_to_sweep(
     .await?;
     let mut out = Vec::new();
     for row in rows {
+        let token_expired = DateTime::parse_from_rfc3339(&row.expires_at)
+            .map_or(true, |expires| expires.with_timezone(&Utc) <= Utc::now());
         let session = session_from_model(row)?;
-        if session.state == STATE_OPEN && upload_fence_live(store, &session).await? {
+        let abandoned_offer = session.is_catalog() && token_expired;
+        if session.state == STATE_OPEN
+            && !abandoned_offer
+            && upload_fence_live(store, &session).await?
+        {
             continue;
         }
         out.push(session);

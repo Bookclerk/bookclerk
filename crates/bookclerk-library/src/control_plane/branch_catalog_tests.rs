@@ -1123,6 +1123,46 @@ async fn open_branch(store: &LibraryStore, branch: &str, titles: &[CatalogTitle]
     opened.fence
 }
 
+/// An open catalog offer is left to its branch while its token lasts,
+/// though its fence never runs out; once the token expired (the branch
+/// stopped renewing it), the receiving node sweeps it and its staging.
+#[tokio::test]
+async fn an_abandoned_catalog_offer_is_swept_once_its_token_expired() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let session = open(&store, true, true).await;
+    accepted(&store, session.fence, "c", false, &[title("p1", 1)]).await;
+    let UploadGrant::Granted { upload_id, .. } =
+        grant_local(&store, session.fence, "p1", &["Author/p1/p1.m4b"]).await
+    else {
+        panic!("expected a grant");
+    };
+    assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
+    let swept = |store: &LibraryStore| {
+        let store = store.clone();
+        async move {
+            uploads_to_sweep(&store, "shared-node")
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|session| session.upload_id)
+                .collect::<Vec<_>>()
+        }
+    };
+    assert!(swept(&store).await.is_empty(), "its token still lasts");
+    crate::entities::node_upload_sessions::Entity::update_many()
+        .col_expr(
+            crate::entities::node_upload_sessions::Column::ExpiresAt,
+            sea_orm::sea_query::Expr::value("2000-01-01T00:00:00Z"),
+        )
+        .filter(crate::entities::node_upload_sessions::Column::UploadId.eq(upload_id.as_str()))
+        .exec(store.db())
+        .await
+        .unwrap();
+    assert_eq!(swept(&store).await, vec![upload_id]);
+}
+
 /// A catalog commit overtaken by an identical commit that landed first
 /// answers committed, not lost.
 #[tokio::test]

@@ -240,6 +240,12 @@ pub struct CatalogSync<S> {
     /// How long a title may keep failing to list ([`UNLISTED_GRACE`]; a
     /// test shortens it).
     unlisted_grace: Duration,
+    /// Titles whose files changed after a pass listed them (a delivery
+    /// found a file's size moved): the next pass sends each again, though
+    /// the cursor is past it, so the library records the manifest the
+    /// files now have before it asks for them. Kept for the process's
+    /// life only: a restart's first pass is one from the start.
+    relist: std::sync::Mutex<BTreeSet<CatalogRef>>,
 }
 
 /// The title a wanted reference names.
@@ -337,6 +343,24 @@ fn is_sibling(rest: &str, stem: &str) -> bool {
 /// so a pass does not treat it as gone ([`CatalogSync::sync_once`]).
 #[derive(Debug)]
 struct ListingFailed(String);
+
+/// A delivery error: a file of the title changed size since the pass
+/// listed it, so the title is sent again on the next pass
+/// ([`CatalogSync::relist`]).
+#[derive(Debug)]
+struct FilesChanged(String);
+
+impl std::fmt::Display for FilesChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:?} changed since the title was listed; it is listed again on the next pass",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for FilesChanged {}
 
 impl std::fmt::Display for ListingFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -465,6 +489,7 @@ impl<S: BranchShelf> CatalogSync<S> {
             shelf,
             unlisted: std::sync::Mutex::new(Unlisted::default()),
             unlisted_grace: UNLISTED_GRACE,
+            relist: std::sync::Mutex::default(),
         }
     }
 
@@ -771,9 +796,19 @@ impl<S: BranchShelf> CatalogSync<S> {
         // Resume: files recorded earlier that never arrived.
         let mut wanted: Vec<CatalogRef> = session.wanted.clone();
         let from_start = session.cursor.is_empty();
+        // Titles whose files changed after an earlier pass listed them go
+        // again, though the cursor is past them; the cursor never moves
+        // back for them.
+        let relist = self
+            .relist
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let pending: Vec<&Entry> = entries
             .iter()
-            .filter(|entry| from_start || entry.order > session.cursor)
+            .filter(|entry| {
+                from_start || entry.order > session.cursor || relist.contains(&entry.reference)
+            })
             .collect();
         let mut batch = Vec::new();
         let mut batch_bytes = 0usize;
@@ -795,7 +830,7 @@ impl<S: BranchShelf> CatalogSync<S> {
                     product_id = %entry.reference.product_id,
                     "a title is no longer shareable; skipped"
                 );
-                if !unlisted {
+                if !unlisted && entry.order > cursor {
                     cursor.clone_from(&entry.order);
                 }
                 continue;
@@ -826,6 +861,10 @@ impl<S: BranchShelf> CatalogSync<S> {
                     }
                     batch_bytes += size;
                     batch.push(title);
+                    self.relist
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&entry.reference);
                 }
                 Ok(title) => tracing::warn!(
                     product_id = %title.product_id,
@@ -850,7 +889,7 @@ impl<S: BranchShelf> CatalogSync<S> {
                      listed for an hour while others did; skipped"
                 ),
             }
-            if !unlisted {
+            if !unlisted && entry.order > cursor {
                 cursor.clone_from(&entry.order);
             }
         }
@@ -916,6 +955,20 @@ impl<S: BranchShelf> CatalogSync<S> {
                 // The fence moved on or the link dropped: the next pass
                 // resumes.
                 Err(err) if !self.handle.is_connected() => return Err(err),
+                // A file changed since the title was listed: the next pass
+                // lists it again, then offers the files as they are.
+                Err(err) if err.downcast_ref::<FilesChanged>().is_some() => {
+                    tracing::info!(
+                        library_id = %self.library_id,
+                        product_id = %reference.product_id,
+                        error = %err,
+                        "a shared title's files changed; it is listed again on the next pass"
+                    );
+                    self.relist
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(reference.clone());
+                }
                 // One title refused (a key in use, a file changed): the
                 // others still go.
                 Err(err) => tracing::warn!(
@@ -987,13 +1040,11 @@ impl<S: BranchShelf> CatalogSync<S> {
             }
             // The bytes must still be the ones the title was listed with:
             // the offer carries that listing's digest, so a file whose size
-            // moved since waits for the next pass to list it again.
+            // moved since is refused here and the next pass lists the
+            // title again ([`FilesChanged`]).
             if let Some(listed) = title.files.iter().find(|listed| listed.key == file.key) {
                 if listed.size != seen {
-                    anyhow::bail!(
-                        "{:?} changed since the title was listed; it is offered on the next pass",
-                        file.key
-                    );
+                    return Err(FilesChanged(file.key.clone()).into());
                 }
             }
             let probe = (file.bitrate_kbps.is_some()

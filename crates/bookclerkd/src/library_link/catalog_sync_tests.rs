@@ -869,6 +869,26 @@ async fn a_title_that_cannot_be_listed_now_is_not_withdrawn() {
     assert!(shares(&a, &first).await);
     assert_eq!(b_sync.sync_once().await.unwrap().sent, 0);
 
+    // A title whose files changed after a pass listed them (its delivery
+    // found a file's size moved) is sent again on the next pass, though
+    // the cursor is past it, and once only: the cursor does not move back.
+    let first_ref = b_sync
+        .entries(false, false)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.reference.product_id == first)
+        .unwrap()
+        .reference;
+    b_sync.relist.lock().unwrap().insert(first_ref);
+    assert_eq!(
+        b_sync.sync_once().await.unwrap().sent,
+        1,
+        "{first} listed again"
+    );
+    assert!(b_sync.relist.lock().unwrap().is_empty());
+    assert_eq!(b_sync.sync_once().await.unwrap().sent, 0);
+
     // While the destination lists nothing (it is down), no title runs out
     // of time, however long the outage: the whole catalog stays shared.
     set_library_link_sharing(&b, &b_link.parent_library_id, true, true)

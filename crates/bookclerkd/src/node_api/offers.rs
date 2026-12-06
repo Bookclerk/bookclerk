@@ -152,6 +152,12 @@ fn takes() -> std::sync::MutexGuard<'static, HashMap<String, (Take, Instant)>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// True while offer `upload_id`'s take runs here: the sweep leaves such an
+/// offer alone even once its token expired, since the take settles it.
+pub(crate) fn take_running(upload_id: &str) -> bool {
+    matches!(takes().get(upload_id), Some((Take::Running, _)))
+}
+
 /// 202 `taking`: commit again to wait for the take.
 fn taking() -> Response {
     answer(StatusCode::ACCEPTED, "taking", None)

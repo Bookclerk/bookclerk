@@ -989,8 +989,9 @@ part, an abort, or 10 minutes without a part.
 
 An aborted offer's files are deleted by the shared node that received
 them. Each shared node sweeps its offers every 5 minutes. It aborts an
-open offer whose host is gone (its job's lease ran out), and deletes
-the files of one aborted on another node. An offer stays `discarding`
+open offer whose host is gone (its job's lease ran out), and a catalog
+offer the branch abandoned (its token expired with no take running), and
+deletes the files of one aborted on another node. An offer stays `discarding`
 until its files are deleted, so a delete that fails is tried again on
 the next sweep. If the receiving node is removed from the library first,
 retention drops the offer.
