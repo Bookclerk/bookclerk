@@ -348,6 +348,34 @@ fn pg_row_payload_len(row: &QueryResult) -> usize {
         .saturating_add(cells.saturating_mul(ENCODED_CELL_OVERHEAD_BYTES))
 }
 
+/// Lower bound of one SQLite proxy row's encoded size, as
+/// [`pg_row_payload_len`] is for a PostgreSQL row.
+///
+/// Charges the row and cell framing of the encoded result plus each cell's
+/// raw bytes: text as its UTF-8 bytes and a blob as its bytes, numbers and
+/// NULL as nothing beyond their framing. The encoded result carries text
+/// and blobs unescaped, so counting the JSON form instead (six bytes for a
+/// control character, four thirds for a blob in base64) would refuse a
+/// result the encoded check accepts. The sum stays below the row's encoded
+/// size; the encoded result is still checked once built.
+#[must_use]
+pub fn proxy_row_payload_len<'a>(values: impl IntoIterator<Item = &'a Value>) -> usize {
+    let mut cells = 0usize;
+    let mut payload = 0usize;
+    for value in values {
+        cells = cells.saturating_add(1);
+        payload = payload.saturating_add(match value {
+            Value::String(Some(s)) => s.len(),
+            Value::Char(Some(c)) => c.len_utf8(),
+            Value::Bytes(Some(b)) => b.len(),
+            _ => 0,
+        });
+    }
+    payload
+        .saturating_add(ENCODED_ROW_OVERHEAD_BYTES)
+        .saturating_add(cells.saturating_mul(ENCODED_CELL_OVERHEAD_BYTES))
+}
+
 /// Uniform `rowsAffected` by host-authored kind.
 pub(crate) fn rows_affected_for_kind(kind: DbPlanStatementKind, returned_rows: usize) -> u64 {
     match kind {
@@ -645,6 +673,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_proxy_row_is_charged_its_raw_bytes_not_their_json_escapes() {
+        use super::proxy_row_payload_len;
+        // 64 control characters: 384 bytes as JSON, 64 on the wire.
+        let control = "\u{1}".repeat(64);
+        let row = [
+            Value::String(Some(control.clone())),
+            Value::Bytes(Some(vec![0xff; 30])),
+            Value::BigInt(Some(7)),
+            Value::String(None),
+        ];
+        let charged = proxy_row_payload_len(row.iter());
+        assert_eq!(
+            charged,
+            ENCODED_ROW_OVERHEAD_BYTES + 4 * ENCODED_CELL_OVERHEAD_BYTES + 64 + 30
+        );
+        let text = DbValue::Text(control.clone());
+        let one_more_row = encoded_rows_len(2, 1, &text) - encoded_rows_len(1, 1, &text);
+        let one_cell = proxy_row_payload_len([Value::String(Some(control))].iter());
+        assert!(
+            one_cell <= one_more_row,
+            "charged {one_cell} must not exceed the {one_more_row} encoded bytes the row adds"
+        );
     }
 
     #[test]
