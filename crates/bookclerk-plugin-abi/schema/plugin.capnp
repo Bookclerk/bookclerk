@@ -198,6 +198,22 @@ const maxWebhookVisibilityMs :UInt32 = 43200000;
 # Largest stored webhook request body, in bytes (1 MiB); a `[[webhooks]]`
 # row may lower its own cap but never raise it past this.
 const maxWebhookBodyBytes :UInt32 = 1048576;
+# Longest `SignInOffer.path`, in bytes.
+const maxSignInPathBytes :UInt32 = 256;
+# Longest `SignInRequest.target` (path and query), in bytes.
+const maxSignInTargetBytes :UInt32 = 8192;
+# Most header fields on one `SignInRequest`, and separately on its
+# `SignInResponse`.
+const maxSignInHeaders :UInt32 = 64;
+# Largest total UTF-8 bytes of header names and values on one
+# `SignInRequest`, and separately on its `SignInResponse`.
+const maxSignInHeaderBytes :UInt32 = 32768;
+# Largest `SignInRequest.body` the host forwards, in bytes (1 MiB); a longer
+# browser request is refused with `413` before the guest sees it.
+const maxSignInRequestBodyBytes :UInt32 = 1048576;
+# Largest `SignInResponse.body` the host serves, in bytes (8 MiB); a longer
+# answer is refused with `502`.
+const maxSignInResponseBodyBytes :UInt32 = 8388608;
 # Most request headers a `[[webhooks]]` row keeps; a delivery also carries
 # `content-type`, so it holds at most one more.
 const maxWebhookHeaders :UInt32 = 16;
@@ -1836,6 +1852,15 @@ interface ContentSource {
   refreshCredentials @16 (
       params :RefreshCredentialsParams  # Account, credentials, and window.
   ) -> (result :RefreshCredentialsReply);
+  # Answer one browser request of a sign-in started by `loginStart`. The
+  # host serves `LoginParams.signIn.path` on the library's own origin and
+  # hands every request under it here, in the manner of a Workers `fetch`
+  # handler; the guest answers with the page, a redirect, or the "you can
+  # close this tab" page once it holds what `loginComplete` needs. The SDK
+  # default answers `unsupported`.
+  loginRequest @17 (
+      params :SignInRequest  # Session id plus the browser request.
+  ) -> (result :SignInResponseReply);
 }
 
 # `remoteLibrary` entrypoint: long-running remote-library lifecycle (start /
@@ -2194,7 +2219,8 @@ enum PortalAuthMode {
   unspecified @0;
   # Email / password login through the Accounts UI.
   password @1;
-  # Browser OAuth through `loginStart` / `loginComplete`.
+  # Browser sign-in through `loginStart`, `loginRequest` and
+  # `loginComplete`, served on the library's own origin (`SignInOffer`).
   oauth @2;
 }
 
@@ -2401,13 +2427,14 @@ struct LoginParams {
   password @4 :Text $optional;
   # When true, overwrite an existing sealed credential for this account.
   force @5 :Bool;
-  # Bind address for OAuth callback servers (`host:port`). Ignored when
-  # `callbackIpc` is set (host owns the TCP listener).
+  # Unused: hosts leave it empty since browser sign-in moved to `signIn`,
+  # and guests ignore it. Kept so the ordinals stay append-only.
   callbackBind @6 :Text $optional;
-  # Host-owned callback IPC endpoint the guest must connect to. When set
-  # (with `callbackPublicBase`), the guest must not bind a TCP listener.
+  # Unused: hosts leave it empty since browser sign-in moved to `signIn`,
+  # and guests ignore it. Kept so the ordinals stay append-only.
   callbackIpc @7 :Text $optional;
-  # Public base URL for the host TCP listener, e.g. `http://127.0.0.1:12345`.
+  # Unused: hosts leave it empty since browser sign-in moved to `signIn`,
+  # and guests ignore it. Kept so the ordinals stay append-only.
   callbackPublicBase @8 :Text $optional;
   # When true, use external / paste-redirect OAuth instead of a local
   # callback server.
@@ -2420,6 +2447,78 @@ struct LoginParams {
   timeoutSecs @12 :UInt64 $optional;
   # Store-specific knobs as `application/json`; guests may ignore unknowns.
   extra @13 :ExtensibleConfig;
+  # Where the host serves this browser sign-in, on `loginStart` only. Its
+  # `path` is empty on `login`, and on a `loginStart` from a host that
+  # cannot serve one: the guest then fails with `unsupported` or falls back
+  # to `external`.
+  signIn @14 :SignInOffer;
+}
+
+# The host's offer for one browser sign-in (`LoginParams.signIn`).
+#
+# The host serves `path` on the library's own origin, the one the person's
+# browser already reaches it at (a domain name, a local address, a branch,
+# the hosted demo), and forwards every request under it to the guest's
+# `ContentSource.loginRequest`. The guest needs no listener of its own. It
+# answers `loginStart` with a URL under `path` to serve its own pages (a
+# sign-in proxy), or with the provider's page when the provider redirects
+# back to `origin` + `path`.
+struct SignInOffer {
+  # Path prefix on the library's origin, such as
+  # `/api/portal/sign-in/3f9c...`: starts with `/`, no trailing slash, at
+  # most `maxSignInPathBytes`. Its last segment is a host-chosen token of
+  # 128 random bits, the only thing that admits a request, so the guest
+  # must not show it to anyone but the person signing in.
+  path @0 :Text;
+  # The library's public origin (`https://books.example.com`), no path or
+  # trailing slash, when the operator pinned one; empty otherwise. A guest
+  # whose provider needs an absolute redirect URL refuses with
+  # `unsupported` when it is empty.
+  origin @1 :Text $optional;
+}
+
+# One browser request under `SignInOffer.path`, for
+# `ContentSource.loginRequest`.
+struct SignInRequest {
+  # Session id `loginStart` returned.
+  sessionId @0 :Text;
+  # Request method, an HTTP token (`GET`, `POST`, ...).
+  method @1 :Text;
+  # Path and query in origin form, starting with `SignInOffer.path`, at
+  # most `maxSignInTargetBytes`.
+  target @2 :Text;
+  # Request header fields in order, at most `maxSignInHeaders` and
+  # `maxSignInHeaderBytes`. The host removes `cookie`, `authorization`,
+  # `host`, hop-by-hop and forwarding fields: the library's own sign-in
+  # never reaches the guest.
+  headers @3 :List(OriginHeader);
+  # Request body, at most `maxSignInRequestBodyBytes`; empty when none.
+  body @4 :Data;
+}
+
+# The guest's answer to one `SignInRequest`.
+struct SignInResponse {
+  # HTTP status code, 200 to 599 and never `101`.
+  status @0 :UInt16;
+  # Response header fields, at most `maxSignInHeaders` and
+  # `maxSignInHeaderBytes`. The host keeps only `content-type`, `location`
+  # (a path under `SignInOffer.path`, or an absolute `https://` URL) and
+  # `cache-control`, and sets its own security headers: the page runs in a
+  # sandbox with no access to the library's origin, and sets no cookies.
+  headers @1 :List(OriginHeader);
+  # Response body, at most `maxSignInResponseBodyBytes`.
+  body @2 :Data;
+}
+
+# Result union of `ContentSource.loginRequest`.
+struct SignInResponseReply {
+  union {
+    # Success: the answer to serve (any HTTP status).
+    ok @0 :SignInResponse;
+    # Typed failure; the host answers `502`. `code` is a `PluginErrorCode`
+    # wire string.
+    err @1 :PluginError;
+  }
 }
 
 # Result of `ContentSource.login` / `loginComplete`: account metadata plus
@@ -2433,12 +2532,15 @@ struct LoginResult {
   credentials @1 :Data $optional;
 }
 
-# Result of `ContentSource.loginStart` (interactive OAuth). The operator
-# opens `url`; `loginComplete` later uses `sessionId`.
+# Result of `ContentSource.loginStart` (interactive OAuth). The person
+# opens `url`; the host forwards each request under `LoginParams.signIn.path`
+# to `loginRequest` with `sessionId`, and `loginComplete` later uses it too.
 struct LoginStartResult {
-  # Opaque session id for `loginComplete`.
+  # Opaque session id for `loginRequest` and `loginComplete`.
   sessionId @0 :Text;
-  # Browser URL the operator should open to complete OAuth.
+  # Browser URL the person should open: a path under
+  # `LoginParams.signIn.path` (the host serves it on the library's origin),
+  # or an absolute `https://` URL of the provider's own page.
   url @1 :Text;
 }
 

@@ -62,6 +62,12 @@ This vendored tree is identical to the pinned upstream revision except:
     that stops arriving for `READ_TIMEOUT` with `DownloadError::Stalled`
     (partial kept); and `DownloadError::is_transient` tells the storefront
     plugin which failures another attempt resumes.
+11. The login server can run without a socket: `LoginServer::prepare_at`
+    serves under a path the host chose, and `LoginServer::into_handler`
+    splits it into a `LoginHandler` that answers one buffered request at a
+    time and a `LoginWaiter` that waits for the authorization code. The
+    Bookclerk host serves the sign-in on the library's own origin and hands
+    each request to the plugin, so the plugin binds no listener.
 
 Re-vendor when bumping the `audible-rs` git rev in the workspace
 `Cargo.toml`, then re-apply these patches.

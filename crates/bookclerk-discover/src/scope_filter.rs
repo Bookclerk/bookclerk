@@ -81,6 +81,7 @@ mod tests {
         DiscoverFeed {
             shelves: vec![
                 DiscoverShelf {
+                    total: 0,
                     seeds: Vec::new(),
                     id: "picks".into(),
                     title: "Picks".into(),
@@ -92,6 +93,7 @@ mod tests {
                     ],
                 },
                 DiscoverShelf {
+                    total: 0,
                     seeds: Vec::new(),
                     id: "mystery".into(),
                     title: "Mystery".into(),

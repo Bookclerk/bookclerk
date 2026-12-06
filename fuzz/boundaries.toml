@@ -316,6 +316,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.sign_in_answer]
+crate = "bookclerk-plugin-abi"
+boundary = "The browser sign-in the host serves on the library's own origin: browser request targets and headers it forwards to a storefront guest, and the guest's SignInResponse and the URLs it sends the browser to"
+input_from = "guest; anyone who can reach the library (requests)"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.socket_broker]
 crate = "bookclerk-workerd"
 boundary = "What the socket broker does with a remote WebSocket server's frames and closes and a guest's socket requests: heartbeat answers, deliveries, attachments, the per-instance limit and close reporting"
@@ -606,6 +613,13 @@ artifacts = ["bookclerk"]
 [targets.branch_request]
 crate = "bookclerk-library"
 boundary = "A user's request for a book a branch listed, from POST /api/branch-requests"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.shelf_request]
+crate = "bookclerk-discover"
+boundary = "What a patron sends a Discover shelf's See all route: the shelf id path part and the offset, limit and sort query parameters of GET /api/discover/shelves/{shelf_id}"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]

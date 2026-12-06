@@ -1967,6 +1967,18 @@ export interface ContentSource {
    * @returns {@link RefreshCredentialsReply}
    */
   refreshCredentials(params: RefreshCredentialsParams): Promise<RefreshCredentialsReply>;
+  /**
+   * Answer one browser request of a sign-in started by `loginStart`. The
+   * host serves `LoginParams.signIn.path` on the library's own origin and
+   * hands every request under it here, in the manner of a Workers `fetch`
+   * handler; the guest answers with the page, a redirect, or the "you can
+   * close this tab" page once it holds what `loginComplete` needs. The SDK
+   * default answers `unsupported`.
+   *
+   * @param params - Session id plus the browser request.
+   * @returns {@link SignInResponseReply}
+   */
+  loginRequest(params: SignInRequest): Promise<SignInResponseReply>;
 }
 
 /**
@@ -2594,19 +2606,20 @@ export interface LoginParams {
   /** When true, overwrite an existing sealed credential for this account. */
   force: boolean;
   /**
-   * Bind address for OAuth callback servers (`host:port`). Ignored when
-   * `callbackIpc` is set (host owns the TCP listener).
+   * Unused: hosts leave it empty since browser sign-in moved to `signIn`,
+   * and guests ignore it. Kept so the ordinals stay append-only.
    * Omitted when absent (wire zero value).
    */
   callbackBind?: string;
   /**
-   * Host-owned callback IPC endpoint the guest must connect to. When set
-   * (with `callbackPublicBase`), the guest must not bind a TCP listener.
+   * Unused: hosts leave it empty since browser sign-in moved to `signIn`,
+   * and guests ignore it. Kept so the ordinals stay append-only.
    * Omitted when absent (wire zero value).
    */
   callbackIpc?: string;
   /**
-   * Public base URL for the host TCP listener, e.g. `http://127.0.0.1:12345`.
+   * Unused: hosts leave it empty since browser sign-in moved to `signIn`,
+   * and guests ignore it. Kept so the ordinals stay append-only.
    * Omitted when absent (wire zero value).
    */
   callbackPublicBase?: string;
@@ -2629,7 +2642,90 @@ export interface LoginParams {
   timeoutSecs?: number;
   /** Store-specific knobs as `application/json`; guests may ignore unknowns. */
   extra: ExtensibleConfig;
+  /**
+   * Where the host serves this browser sign-in, on `loginStart` only. Its
+   * `path` is empty on `login`, and on a `loginStart` from a host that
+   * cannot serve one: the guest then fails with `unsupported` or falls back
+   * to `external`.
+   */
+  signIn: SignInOffer;
 }
+
+/**
+ * The host's offer for one browser sign-in (`LoginParams.signIn`).
+ *
+ * The host serves `path` on the library's own origin, the one the person's
+ * browser already reaches it at (a domain name, a local address, a branch,
+ * the hosted demo), and forwards every request under it to the guest's
+ * `ContentSource.loginRequest`. The guest needs no listener of its own. It
+ * answers `loginStart` with a URL under `path` to serve its own pages (a
+ * sign-in proxy), or with the provider's page when the provider redirects
+ * back to `origin` + `path`.
+ */
+export interface SignInOffer {
+  /**
+   * Path prefix on the library's origin, such as
+   * `/api/portal/sign-in/3f9c...`: starts with `/`, no trailing slash, at
+   * most `maxSignInPathBytes`. Its last segment is a host-chosen token of
+   * 128 random bits, the only thing that admits a request, so the guest
+   * must not show it to anyone but the person signing in.
+   */
+  path: string;
+  /**
+   * The library's public origin (`https://books.example.com`), no path or
+   * trailing slash, when the operator pinned one; empty otherwise. A guest
+   * whose provider needs an absolute redirect URL refuses with
+   * `unsupported` when it is empty.
+   * Omitted when absent (wire zero value).
+   */
+  origin?: string;
+}
+
+/**
+ * One browser request under `SignInOffer.path`, for
+ * `ContentSource.loginRequest`.
+ */
+export interface SignInRequest {
+  /** Session id `loginStart` returned. */
+  sessionId: string;
+  /** Request method, an HTTP token (`GET`, `POST`, ...). */
+  method: string;
+  /**
+   * Path and query in origin form, starting with `SignInOffer.path`, at
+   * most `maxSignInTargetBytes`.
+   */
+  target: string;
+  /**
+   * Request header fields in order, at most `maxSignInHeaders` and
+   * `maxSignInHeaderBytes`. The host removes `cookie`, `authorization`,
+   * `host`, hop-by-hop and forwarding fields: the library's own sign-in
+   * never reaches the guest.
+   */
+  headers: OriginHeader[];
+  /** Request body, at most `maxSignInRequestBodyBytes`; empty when none. */
+  body: Uint8Array;
+}
+
+/** The guest's answer to one `SignInRequest`. */
+export interface SignInResponse {
+  /** HTTP status code, 200 to 599 and never `101`. */
+  status: number;
+  /**
+   * Response header fields, at most `maxSignInHeaders` and
+   * `maxSignInHeaderBytes`. The host keeps only `content-type`, `location`
+   * (a path under `SignInOffer.path`, or an absolute `https://` URL) and
+   * `cache-control`, and sets its own security headers: the page runs in a
+   * sandbox with no access to the library's origin, and sets no cookies.
+   */
+  headers: OriginHeader[];
+  /** Response body, at most `maxSignInResponseBodyBytes`. */
+  body: Uint8Array;
+}
+
+/** Result union of `ContentSource.loginRequest`. */
+export type SignInResponseReply =
+  | { kind: "ok"; value: SignInResponse } // Success: the answer to serve (any HTTP status).
+  | { kind: "err"; value: PluginError }; // Typed failure; the host answers `502`. `code` is a `PluginErrorCode` wire string.
 
 /**
  * Result of `ContentSource.login` / `loginComplete`: account metadata plus
@@ -2648,13 +2744,18 @@ export interface LoginResult {
 }
 
 /**
- * Result of `ContentSource.loginStart` (interactive OAuth). The operator
- * opens `url`; `loginComplete` later uses `sessionId`.
+ * Result of `ContentSource.loginStart` (interactive OAuth). The person
+ * opens `url`; the host forwards each request under `LoginParams.signIn.path`
+ * to `loginRequest` with `sessionId`, and `loginComplete` later uses it too.
  */
 export interface LoginStartResult {
-  /** Opaque session id for `loginComplete`. */
+  /** Opaque session id for `loginRequest` and `loginComplete`. */
   sessionId: string;
-  /** Browser URL the operator should open to complete OAuth. */
+  /**
+   * Browser URL the person should open: a path under
+   * `LoginParams.signIn.path` (the host serves it on the library's origin),
+   * or an absolute `https://` URL of the provider's own page.
+   */
   url: string;
 }
 

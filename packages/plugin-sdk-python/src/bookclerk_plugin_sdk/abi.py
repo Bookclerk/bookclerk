@@ -3282,6 +3282,22 @@ class ContentSource(Protocol):
         """
         ...
 
+    async def login_request(self, params: SignInRequest) -> SignInResponseReply:
+        """Answer one browser request of a sign-in started by `loginStart`. The
+        host serves `LoginParams.signIn.path` on the library's own origin and
+        hands every request under it here, in the manner of a Workers `fetch`
+        handler; the guest answers with the page, a redirect, or the "you can
+        close this tab" page once it holds what `loginComplete` needs. The SDK
+        default answers `unsupported`.
+
+        Args:
+            params: Session id plus the browser request.
+
+        Returns:
+            ``SignInResponseReply``
+        """
+        ...
+
 
 class RemoteLibrary(Protocol):
     """`remoteLibrary` entrypoint: long-running remote-library lifecycle (start /
@@ -4082,14 +4098,15 @@ class LoginParams(TypedDict):
         password: Account password for password logins; never logged; empty for OAuth.
             Omitted when absent (wire zero value).
         force: When true, overwrite an existing sealed credential for this account.
-        callbackBind: Bind address for OAuth callback servers (`host:port`). Ignored
-            when `callbackIpc` is set (host owns the TCP listener). Omitted when absent
-            (wire zero value).
-        callbackIpc: Host-owned callback IPC endpoint the guest must connect to. When
-            set (with `callbackPublicBase`), the guest must not bind a TCP listener.
+        callbackBind: Unused: hosts leave it empty since browser sign-in moved to
+            `signIn`, and guests ignore it. Kept so the ordinals stay append-only.
             Omitted when absent (wire zero value).
-        callbackPublicBase: Public base URL for the host TCP listener, e.g.
-            `http://127.0.0.1:12345`. Omitted when absent (wire zero value).
+        callbackIpc: Unused: hosts leave it empty since browser sign-in moved to
+            `signIn`, and guests ignore it. Kept so the ordinals stay append-only.
+            Omitted when absent (wire zero value).
+        callbackPublicBase: Unused: hosts leave it empty since browser sign-in moved to
+            `signIn`, and guests ignore it. Kept so the ordinals stay append-only.
+            Omitted when absent (wire zero value).
         external: When true, use external / paste-redirect OAuth instead of a local
             callback server.
         responseUrl: Pre-supplied OAuth redirect URL (paste flow). Omitted when absent
@@ -4098,6 +4115,10 @@ class LoginParams(TypedDict):
         timeoutSecs: Seconds to wait for OAuth callback capture; guest default when 0.
             Omitted when absent (wire zero value).
         extra: Store-specific knobs as `application/json`; guests may ignore unknowns.
+        signIn: Where the host serves this browser sign-in, on `loginStart` only. Its
+            `path` is empty on `login`, and on a `loginStart` from a host that cannot
+            serve one: the guest then fails with `unsupported` or falls back to
+            `external`.
     """
 
     pluginDataDir: str
@@ -4114,6 +4135,112 @@ class LoginParams(TypedDict):
     showQr: bool
     timeoutSecs: NotRequired[int]
     extra: ExtensibleConfig
+    signIn: SignInOffer
+
+
+class SignInOffer(TypedDict):
+    """The host's offer for one browser sign-in (`LoginParams.signIn`).
+
+    The host serves `path` on the library's own origin, the one the person's
+    browser already reaches it at (a domain name, a local address, a branch,
+    the hosted demo), and forwards every request under it to the guest's
+    `ContentSource.loginRequest`. The guest needs no listener of its own. It
+    answers `loginStart` with a URL under `path` to serve its own pages (a
+    sign-in proxy), or with the provider's page when the provider redirects
+    back to `origin` + `path`.
+
+    Attributes:
+        path: Path prefix on the library's origin, such as `/api/portal/sign-
+            in/3f9c...`: starts with `/`, no trailing slash, at most
+            `maxSignInPathBytes`. Its last segment is a host-chosen token of 128 random
+            bits, the only thing that admits a request, so the guest must not show it to
+            anyone but the person signing in.
+        origin: The library's public origin (`https://books.example.com`), no path or
+            trailing slash, when the operator pinned one; empty otherwise. A guest whose
+            provider needs an absolute redirect URL refuses with `unsupported` when it
+            is empty. Omitted when absent (wire zero value).
+    """
+
+    path: str
+    origin: NotRequired[str]
+
+
+class SignInRequest(TypedDict):
+    """One browser request under `SignInOffer.path`, for
+    `ContentSource.loginRequest`.
+
+    Attributes:
+        sessionId: Session id `loginStart` returned.
+        method: Request method, an HTTP token (`GET`, `POST`, ...).
+        target: Path and query in origin form, starting with `SignInOffer.path`, at most
+            `maxSignInTargetBytes`.
+        headers: Request header fields in order, at most `maxSignInHeaders` and
+            `maxSignInHeaderBytes`. The host removes `cookie`, `authorization`, `host`,
+            hop-by-hop and forwarding fields: the library's own sign-in never reaches
+            the guest.
+        body: Request body, at most `maxSignInRequestBodyBytes`; empty when none.
+    """
+
+    sessionId: str
+    method: str
+    target: str
+    headers: list[OriginHeader]
+    body: bytes
+
+
+class SignInResponse(TypedDict):
+    """The guest's answer to one `SignInRequest`.
+
+    Attributes:
+        status: HTTP status code, 200 to 599 and never `101`.
+        headers: Response header fields, at most `maxSignInHeaders` and
+            `maxSignInHeaderBytes`. The host keeps only `content-type`, `location` (a
+            path under `SignInOffer.path`, or an absolute `https://` URL) and `cache-
+            control`, and sets its own security headers: the page runs in a sandbox with
+            no access to the library's origin, and sets no cookies.
+        body: Response body, at most `maxSignInResponseBodyBytes`.
+    """
+
+    status: int
+    headers: list[OriginHeader]
+    body: bytes
+
+
+class SignInResponseReplyOk(TypedDict):
+    """``SignInResponseReply`` member ``ok``.
+
+    Success: the answer to serve (any HTTP status).
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: the answer to serve (any HTTP status).
+    """
+
+    kind: Literal["ok"]
+    value: SignInResponse
+
+
+class SignInResponseReplyErr(TypedDict):
+    """``SignInResponseReply`` member ``err``.
+
+    Typed failure; the host answers `502`. `code` is a `PluginErrorCode`
+    wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; the host answers `502`. `code` is a `PluginErrorCode` wire
+            string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+SignInResponseReply = Union[
+    SignInResponseReplyOk,
+    SignInResponseReplyErr,
+]
+"""Result union of `ContentSource.loginRequest`."""
 
 
 class LoginResult(TypedDict):
@@ -4133,12 +4260,15 @@ class LoginResult(TypedDict):
 
 
 class LoginStartResult(TypedDict):
-    """Result of `ContentSource.loginStart` (interactive OAuth). The operator
-    opens `url`; `loginComplete` later uses `sessionId`.
+    """Result of `ContentSource.loginStart` (interactive OAuth). The person
+    opens `url`; the host forwards each request under `LoginParams.signIn.path`
+    to `loginRequest` with `sessionId`, and `loginComplete` later uses it too.
 
     Attributes:
-        sessionId: Opaque session id for `loginComplete`.
-        url: Browser URL the operator should open to complete OAuth.
+        sessionId: Opaque session id for `loginRequest` and `loginComplete`.
+        url: Browser URL the person should open: a path under `LoginParams.signIn.path`
+            (the host serves it on the library's origin), or an absolute `https://` URL
+            of the provider's own page.
     """
 
     sessionId: str
@@ -9834,6 +9964,12 @@ __all__ = [
     "DiagnoseReply",
     "SourceAccount",
     "LoginParams",
+    "SignInOffer",
+    "SignInRequest",
+    "SignInResponse",
+    "SignInResponseReplyOk",
+    "SignInResponseReplyErr",
+    "SignInResponseReply",
     "LoginResult",
     "LoginStartResult",
     "LoginCompleteParams",

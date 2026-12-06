@@ -37,16 +37,23 @@ use crate::shelves::{fit_feed_within, DiscoverFeed};
 ///
 /// A stored feed with another format (or none: the full cards an older
 /// release stored) does not decode, counts as missing and is ranked again.
-pub const STORED_FEED_FORMAT: u32 = 3;
+pub const STORED_FEED_FORMAT: u32 = 4;
 
 /// A stored feed as written: the format tag beside the feed, whose cards
 /// leave out the metadata the pool holds.
+///
+/// Each distinct card is stored once in `cards`, and every shelf lists the
+/// cards it holds, in order, as indexes into it (`refs`), so a title on
+/// several shelves costs its bytes once.
 #[derive(serde::Deserialize)]
 struct StoredFeedEnvelope {
     /// Stored feed format; must be [`STORED_FEED_FORMAT`].
     format: u32,
-    /// The shelves, with pool metadata left out of the cards.
-    feed: DiscoverFeed,
+    /// The shelves, each with `refs` in place of its `items`.
+    feed: serde_json::Value,
+    /// Every distinct card the shelves hold, pool metadata left out.
+    #[serde(default)]
+    cards: Vec<serde_json::Value>,
     /// What the feed was scored by; absent from a feed stored before
     /// feeds recorded it.
     #[serde(default)]
@@ -391,9 +398,36 @@ fn encode_envelope(
 ) -> Result<String, serde_json::Error> {
     let mut value = serde_json::to_value(feed)?;
     drop_null_card_fields(&mut value);
+    // Each distinct card once; shelves name theirs by index.
+    let mut cards: Vec<serde_json::Value> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    if let Some(shelves) = value.get_mut("shelves").and_then(|s| s.as_array_mut()) {
+        for shelf in shelves {
+            let Some(fields) = shelf.as_object_mut() else {
+                continue;
+            };
+            let items = match fields.remove("items") {
+                Some(serde_json::Value::Array(items)) => items,
+                _ => Vec::new(),
+            };
+            fields.remove("total");
+            let refs: Vec<usize> = items
+                .into_iter()
+                .map(|card| {
+                    let key = card.to_string();
+                    *index.entry(key).or_insert_with(|| {
+                        cards.push(card);
+                        cards.len() - 1
+                    })
+                })
+                .collect();
+            fields.insert("refs".into(), serde_json::to_value(refs)?);
+        }
+    }
     let mut envelope = serde_json::json!({
         "format": STORED_FEED_FORMAT,
         "feed": value,
+        "cards": cards,
     });
     if let (Some(scored), Some(fields)) = (scored, envelope.as_object_mut()) {
         fields.insert("scored".into(), serde_json::to_value(scored)?);
@@ -458,13 +492,35 @@ pub fn decode_stored_feed(json: &str) -> Option<DecodedFeed> {
     if envelope.format != STORED_FEED_FORMAT {
         return None;
     }
-    for shelf in &mut envelope.feed.shelves {
+    // Put each shelf's cards back from their indexes; an index past the
+    // end means the feed is damaged, and it reads as missing.
+    if let Some(shelves) = envelope
+        .feed
+        .get_mut("shelves")
+        .and_then(|s| s.as_array_mut())
+    {
+        for shelf in shelves {
+            let fields = shelf.as_object_mut()?;
+            let refs: Vec<usize> = match fields.remove("refs") {
+                Some(refs) => serde_json::from_value(refs).ok()?,
+                None => Vec::new(),
+            };
+            let items = refs
+                .iter()
+                .map(|&at| envelope.cards.get(at).cloned())
+                .collect::<Option<Vec<_>>>()?;
+            fields.insert("total".into(), serde_json::Value::from(items.len()));
+            fields.insert("items".into(), serde_json::Value::Array(items));
+        }
+    }
+    let mut feed: DiscoverFeed = serde_json::from_value(envelope.feed).ok()?;
+    for shelf in &mut feed.shelves {
         if let Some(works) = envelope.seeds.get(&shelf.id) {
             shelf.seeds.clone_from(works);
         }
     }
     Some(DecodedFeed {
-        feed: envelope.feed,
+        feed,
         scored: envelope.scored,
     })
 }
@@ -598,6 +654,7 @@ mod tests {
     fn feed(items: Vec<Recommendation>) -> DiscoverFeed {
         DiscoverFeed {
             shelves: vec![DiscoverShelf {
+                total: items.len(),
                 seeds: Vec::new(),
                 id: "author:ada".into(),
                 title: "More from Ada Author".into(),
@@ -730,6 +787,44 @@ mod tests {
         );
     }
 
+    /// A title on two shelves is stored once and read back on both, and a
+    /// damaged card index reads as a missing feed.
+    #[test]
+    fn a_title_on_two_shelves_is_stored_once() {
+        let a = candidate("audible", "B001", "Blurb.");
+        let b = candidate("libro", "978001", "Other blurb.");
+        let pool = CandidatePool::from_rows(&[row(&a), row(&b)]);
+        let mut both = feed(vec![card_from(&a), card_from(&b)]);
+        let mut second = both.shelves[0].clone();
+        second.id = "from_audible".into();
+        second.items = vec![card_from(&b), card_from(&a)];
+        second.total = 2;
+        both.shelves.push(second);
+
+        let json = encode_stored_feed(&mut both, &pool, None, 192 * 1024).unwrap();
+        let envelope: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            envelope["cards"].as_array().map(Vec::len),
+            Some(2),
+            "{json}"
+        );
+        let read = decode_stored_feed(&json).unwrap().feed;
+        let products = |at: usize| -> Vec<Option<String>> {
+            read.shelves[at]
+                .items
+                .iter()
+                .map(|r| r.candidate_product_id.clone())
+                .collect()
+        };
+        assert_eq!(products(0), [Some("B001".into()), Some("978001".into())]);
+        assert_eq!(products(1), [Some("978001".into()), Some("B001".into())]);
+        assert_eq!(read.shelves[1].total, 2);
+
+        let damaged = json.replacen("\"refs\":[0", "\"refs\":[9", 1);
+        assert_ne!(damaged, json);
+        assert!(decode_stored_feed(&damaged).is_none());
+    }
+
     /// A feed in another format, or the full cards an older release stored,
     /// does not decode.
     #[test]
@@ -780,6 +875,7 @@ mod tests {
                 items.push(card);
             }
             original.shelves.push(DiscoverShelf {
+                total: items.len(),
                 seeds: Vec::new(),
                 id: format!("shelf{n}"),
                 title: format!("Shelf {n}"),

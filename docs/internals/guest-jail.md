@@ -366,31 +366,51 @@ ACLed for the Package SID). SQLite adds file-level ACLs for `library.db` and
 journal sidecars at confine time. Destinations stream bytes and do not receive
 host cache paths. The host does not apply a per-RPC extra path ACL for fetch/upload.
 
-### Interactive listeners (OAuth and similar)
+### Browser sign-in (OAuth and similar)
 
-`capabilities.bindings.oauth = true` declares that the storefront needs an
-OAuth-style callback. The **host** owns the browser-facing TCP listener and
-forwards each connection over a duplex IPC tunnel (Unix socket under the plugin
-scratch dir, or a Windows named pipe) into the guest, which still runs its HTTP
-stack (Audible LoginServer). `loginStart` carries `callback_ipc` +
-`callback_public_base`; the guest must not bind TCP when those are set.
+`capabilities.bindings.oauth = true` declares that the storefront signs in
+through the browser. The guest binds no listener and needs no tunnel: the
+**host** serves the sign-in on the library's own origin, under
+`/api/portal/sign-in/<token>`, and hands each browser request to the guest's
+`ContentSource.loginRequest` as a Cap'n Proto call, like a Workers `fetch`
+handler. `loginStart` carries that path (and the pinned public origin, when
+there is one) in `LoginParams.signIn`. Because the path is on the address
+the browser already uses, the sign-in works on a server reached by a domain
+name, on a local branch, behind a reverse proxy and in the hosted demo, and
+the same contract holds for native and workerd guests on every OS,
+including Windows AppContainer, where host-to-guest loopback is blocked.
 
-On Windows the named pipe is created with a Package-SID DACL (plus SYSTEM /
-Administrators / Creator Owner) and a Low mandatory integrity label so the
-AppContainer guest can open it; remote clients are rejected. On Unix the host
-creates one mode `0700` directory, short enough that `{dir}/.s.PGSQL.<port>`
+The host keeps the guest from acting as the person on the library:
+
+- The browser's `cookie`, `authorization`, `host`, forwarding and
+  hop-by-hop fields are removed before the guest sees the request.
+- Of the guest's answer only `content-type` and `location` survive. A
+  `location` must stay under the sign-in path or name an `https://` page;
+  `set-cookie` and every other field are dropped.
+- Every answer is served with `Content-Security-Policy: sandbox ...`
+  without `allow-same-origin`, so the page has an opaque origin: its
+  scripts cannot read the library's cookies or storage, and its requests to
+  the library carry no session. It also sends no referrer, since the path
+  carries the token.
+- The token (128 random bits) admits a request, and the path stops
+  answering a minute after the login ends or times out.
+
+The checks live in `bookclerk-plugin-abi::sign_in`, which the
+`sign_in_answer` fuzz target drives. `--external` paste flows remain
+available where a store offers them.
+
+### Guest IPC directory
+
+On Unix the host creates one mode `0700` directory for a guest's pathname
+sockets (the Postgres mediator), short enough that `{dir}/.s.PGSQL.<port>`
 fits in a macOS `sockaddr_un` (104-byte `sun_path`). That directory is the
 guest's only pathname-socket grant and a write; `/tmp` itself and the gateway
-session directory are not. Each OAuth callback proxy binds its own socket
-file in that directory. The name is shorter than `.s.PGSQL.65535`, and an
-occupied name is left in place. Linux Postgres still binds through
+session directory are not. Linux Postgres still binds through
 `/proc/self/fd`; macOS Postgres binds in the same directory. A path that
 does not fit fails with the length and the directory that was too long.
 
-This is required on Windows AppContainer (host↔guest loopback is blocked even
-with Full caps / CheckNetIsolation) and is used on all OSes for a uniform
-contract. Do not enable CheckNetIsolation. `--external` paste flows remain
-available as a fallback.
+Do not enable CheckNetIsolation: host↔guest loopback stays blocked under
+AppContainer, which is why nothing above relies on it.
 
 ### Availability
 

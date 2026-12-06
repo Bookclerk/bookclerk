@@ -138,6 +138,8 @@ import type {
   LoginParams,
   LoginResult,
   LoginStartResult,
+  SignInRequest,
+  SignInResponse,
   MediaDownloadParams,
   DownloadResult,
   MetadataChapters,
@@ -2694,6 +2696,7 @@ const STOREFRONT_METHODS = Object.freeze([
   "listAccounts",
   "loginStart",
   "loginComplete",
+  "loginRequest",
   "searchCatalog",
   "expandCandidates",
   "purchaseHint",
@@ -2814,6 +2817,21 @@ export class StorefrontEntrypoint<
    */
   loginComplete(_params: LoginCompleteParams): Promise<LoginResult> {
     return Promise.reject(unsupported("loginComplete"));
+  }
+  /**
+   * Answers one browser request of a sign-in started by
+   * {@link StorefrontEntrypoint.loginStart}, like a Workers `fetch` handler.
+   * The host serves `params.signIn.path` (from `loginStart`'s
+   * {@link LoginParams}) on the library's own origin and hands every request
+   * under it here; answer with the page, a redirect under that path or to
+   * the provider's `https://` page, or the "you can close this tab" page.
+   *
+   * @param _params - Session id plus the browser request.
+   * @returns The answer the host serves (it keeps only `content-type` and
+   *   `location` and adds its own sandbox headers).
+   */
+  loginRequest(_params: SignInRequest): Promise<SignInResponse> {
+    return Promise.reject(unsupported("loginRequest"));
   }
   /**
    * Free-text storefront catalog search.

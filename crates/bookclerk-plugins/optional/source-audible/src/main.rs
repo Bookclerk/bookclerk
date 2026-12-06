@@ -11,15 +11,15 @@ use bookclerk_plugin_sdk::{
     LoginStartResult, PlainFetch, PluginDescribe, PluginError, PluginWorker, PortalAuthMode,
     PurchaseHint, PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
     QualityOffersResult, RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams,
-    ScalarLimits, ScanPage, ScanParams, SearchCatalogParams, FEATURE_SCALAR_LIMITS,
-    PRODUCT_API_VERSION,
+    ScalarLimits, ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse,
+    FEATURE_SCALAR_LIMITS, PRODUCT_API_VERSION,
 };
 use bookclerk_plugin_source_audible::catalog;
 use bookclerk_storefront::abi::{credentials_from_bytes, expand_seed_from_params};
 use bookclerk_storefront::{CatalogSearchOpts, PurchaseHintOpts};
 use serde_json::Value;
 
-/// Audible source guest; OAuth login uses the host-owned callback tunnel.
+/// Audible source guest; the host serves its OAuth sign-in pages (`loginRequest`).
 struct AudibleRoot;
 
 #[async_trait(?Send)]
@@ -123,6 +123,10 @@ impl ContentSourceRole for AudibleContentSource {
         bookclerk_plugin_source_audible::guest_login_complete(&params.session_id)
             .await
             .map_err(internal)
+    }
+
+    async fn login_request(&self, params: SignInRequest) -> Result<SignInResponse, PluginError> {
+        bookclerk_plugin_source_audible::guest_login_request(params).await
     }
 
     async fn scan(&self, params: ScanParams) -> Result<ScanPage, PluginError> {

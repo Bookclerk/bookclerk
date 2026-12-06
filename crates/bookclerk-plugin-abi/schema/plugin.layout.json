@@ -3544,6 +3544,46 @@
         }
       ]
     },
+    "ContentSource.loginRequest$Params": {
+      "name": "ContentSource.loginRequest$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "SignInRequest"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ContentSource.loginRequest$Results": {
+      "name": "ContentSource.loginRequest$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "SignInResponseReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "ContentSource.loginStart$Params": {
       "name": "ContentSource.loginStart$Params",
       "file": "plugin.capnp",
@@ -9971,7 +10011,7 @@
       "name": "LoginParams",
       "file": "plugin.capnp",
       "dataWords": 2,
-      "pointerCount": 10,
+      "pointerCount": 11,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -10101,6 +10141,16 @@
             "name": "ExtensibleConfig"
           },
           "offset": 9
+        },
+        {
+          "name": "signIn",
+          "codeOrder": 14,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "SignInOffer"
+          },
+          "offset": 10
         }
       ]
     },
@@ -17522,6 +17572,164 @@
         }
       ]
     },
+    "SignInOffer": {
+      "name": "SignInOffer",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "path",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "origin",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "SignInRequest": {
+      "name": "SignInRequest",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 5,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "sessionId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "method",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "target",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "headers",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "OriginHeader"
+            }
+          },
+          "offset": 3
+        },
+        {
+          "name": "body",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "data"
+          },
+          "offset": 4
+        }
+      ]
+    },
+    "SignInResponse": {
+      "name": "SignInResponse",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "status",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint16"
+          },
+          "offset": 0
+        },
+        {
+          "name": "headers",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "OriginHeader"
+            }
+          },
+          "offset": 0
+        },
+        {
+          "name": "body",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "data"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "SignInResponseReply": {
+      "name": "SignInResponseReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "SignInResponse"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "SocketAutoResponse": {
       "name": "SocketAutoResponse",
       "file": "plugin.capnp",
@@ -20120,6 +20328,12 @@
           "ordinal": 16,
           "params": "ContentSource.refreshCredentials$Params",
           "results": "ContentSource.refreshCredentials$Results"
+        },
+        {
+          "name": "loginRequest",
+          "ordinal": 17,
+          "params": "ContentSource.loginRequest$Params",
+          "results": "ContentSource.loginRequest$Results"
         }
       ]
     },
@@ -21213,6 +21427,36 @@
       "name": "maxScanPageBooks",
       "file": "plugin.capnp",
       "value": 500
+    },
+    "maxSignInHeaderBytes": {
+      "name": "maxSignInHeaderBytes",
+      "file": "plugin.capnp",
+      "value": 32768
+    },
+    "maxSignInHeaders": {
+      "name": "maxSignInHeaders",
+      "file": "plugin.capnp",
+      "value": 64
+    },
+    "maxSignInPathBytes": {
+      "name": "maxSignInPathBytes",
+      "file": "plugin.capnp",
+      "value": 256
+    },
+    "maxSignInRequestBodyBytes": {
+      "name": "maxSignInRequestBodyBytes",
+      "file": "plugin.capnp",
+      "value": 1048576
+    },
+    "maxSignInResponseBodyBytes": {
+      "name": "maxSignInResponseBodyBytes",
+      "file": "plugin.capnp",
+      "value": 8388608
+    },
+    "maxSignInTargetBytes": {
+      "name": "maxSignInTargetBytes",
+      "file": "plugin.capnp",
+      "value": 8192
     },
     "maxSocketAttachmentBytes": {
       "name": "maxSocketAttachmentBytes",
