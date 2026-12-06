@@ -1125,6 +1125,11 @@ pub(crate) enum TakeRefused {
     /// take of a superseded offer, say): nothing is taken again, and the
     /// branch shares the files the library holds.
     EditionAcquired,
+    /// A catalog offer's title is now sold as another edition than the one
+    /// the offer was granted for (an Administrator pinned its listing
+    /// elsewhere): nothing is taken, and the branch offers the title again
+    /// on a later pass.
+    EditionChanged,
 }
 
 impl TakeRefused {
@@ -1137,6 +1142,7 @@ impl TakeRefused {
             Self::Failed => "take_failed",
             Self::EditionAcquired => "edition_acquired",
             Self::FenceLost => "fence_lost",
+            Self::EditionChanged => "edition_changed",
         }
     }
 }
@@ -1216,6 +1222,15 @@ pub(crate) async fn take_offered_copy(
     else {
         return Err(TakeRefused::NotTaken);
     };
+    // The offer's files are the edition its listing sold at grant: once the
+    // listing sells another, they are not written as that one's.
+    if session
+        .catalog_edition
+        .as_deref()
+        .is_some_and(|edition| edition != title.edition_id)
+    {
+        return Err(TakeRefused::EditionChanged);
+    }
     // The fence checked at the commit may have lapsed while this take
     // waited: nothing is written under a lost fence.
     let live = bookclerk_library::control_plane::upload_fence_live(library, &session)
@@ -2753,6 +2768,7 @@ mod tests {
             TakeRefused::Failed,
             TakeRefused::EditionAcquired,
             TakeRefused::FenceLost,
+            TakeRefused::EditionChanged,
         ]
         .map(TakeRefused::reason);
         assert_eq!(
@@ -2764,6 +2780,7 @@ mod tests {
                 "take_failed",
                 "edition_acquired",
                 "fence_lost",
+                "edition_changed",
             ]
         );
     }

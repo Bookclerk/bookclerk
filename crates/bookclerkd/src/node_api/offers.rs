@@ -345,7 +345,8 @@ async fn take(
             | crate::jobs::TakeRefused::UnknownTitle
             | crate::jobs::TakeRefused::NoDestination
             | crate::jobs::TakeRefused::NotTaken
-            | crate::jobs::TakeRefused::EditionAcquired => {}
+            | crate::jobs::TakeRefused::EditionAcquired
+            | crate::jobs::TakeRefused::EditionChanged => {}
         }
         return Take::Refused(refusal.reason());
     }

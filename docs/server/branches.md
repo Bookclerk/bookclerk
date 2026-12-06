@@ -1232,7 +1232,8 @@ C is B's.
   the listing is linked again to another edition), those files belong to
   the edition it matched before: A counts the title as not delivered
   again and asks B for its files. A move while an offer is being taken
-  refuses that offer rather than counting the new edition as delivered.
+  refuses that offer (`edition_changed`), before the take writes or at its
+  commit, rather than storing or counting its files as the new edition's.
 - **Sync** runs when the branch connects, every 5 minutes, and at once
   when a setting changes. Each file a title lists carries a content
   version from B's storage (its change signature, entity tag or
