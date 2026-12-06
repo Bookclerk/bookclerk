@@ -98,9 +98,10 @@ pub use recommend::{
 };
 pub use request_queue::{read_request_queue, StoredRequestQueue, REQUEST_QUEUE_MAX_AGE};
 pub use shelves::{
-    build_discover_feed, build_discover_feed_with, flatten_feed, order_shelf, shelf_is_disabled,
-    shelf_kind_catalog, DiscoverFeed, DiscoverShelf, FeedState, ShelfKindInfo, ShelfLayout,
-    ShelfSort, ShelfTaste, FIRST_SCREEN, MIN_ROW_ITEMS, ROW_LEN, SERIES_CAP, SHELF_DEPTH,
+    build_discover_feed, build_discover_feed_with, flatten_feed, order_shelf, reopen_first_screens,
+    shelf_is_disabled, shelf_kind_catalog, DiscoverFeed, DiscoverShelf, FeedState, ShelfKindInfo,
+    ShelfLayout, ShelfSort, ShelfTaste, FIRST_SCREEN, MIN_ROW_ITEMS, ROW_LEN, SERIES_CAP,
+    SHELF_DEPTH,
 };
 pub use stored_feed::ScoringContext;
 pub use taste_axes::{

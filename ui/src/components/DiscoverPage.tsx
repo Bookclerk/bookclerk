@@ -1698,7 +1698,10 @@ function ShelfSeeAll({
   const [items, setItems] = useState<Recommendation[]>([]);
   const [nextOffset, setNextOffset] = useState<number | null>(0);
   const [loading, setLoading] = useState(false);
-  const [failure, setFailure] = useState<"missing" | "error" | null>(null);
+  const [failure, setFailure] = useState<"missing" | "error" | "changed" | null>(null);
+  // The ranking page zero came from; a later page from another one stops
+  // the list rather than mixing two orders.
+  const revision = useRef<string | undefined>(undefined);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const reads = useRef(new LatestRead());
   const recKey = (r: Recommendation) => r.work_key ?? r.asin ?? r.isbn ?? r.title;
@@ -1709,6 +1712,13 @@ function ShelfSeeAll({
     try {
       const page = await fetchDiscoverShelf(shelfId, { offset, limit: SEE_ALL_PAGE, sort: order });
       if (!reads.current.accept(ticket)) return;
+      if (offset === 0) {
+        revision.current = page.computed_at;
+      } else if (page.computed_at !== revision.current) {
+        setFailure("changed");
+        setNextOffset(null);
+        return;
+      }
       setShelf(page.shelf);
       setItems((prev) =>
         offset === 0 ? page.shelf.items : appendShelfPage(prev, page.shelf.items, recKey),
@@ -1786,6 +1796,20 @@ function ShelfSeeAll({
       {failure === "missing" ? (
         <p className="text-sm text-ink/70">
           This shelf is no longer in your Discover feed. Go back to see your current shelves.
+        </p>
+      ) : failure === "changed" ? (
+        <p className="flex flex-wrap items-center gap-2 text-sm text-ink/70" role="status">
+          This shelf was updated while you browsed.
+          <button
+            type="button"
+            className="font-medium text-teal-text hover:underline"
+            onClick={() => {
+              setItems([]);
+              void loadPage(0, sort);
+            }}
+          >
+            Show the new shelf
+          </button>
         </p>
       ) : failure === "error" ? (
         <p

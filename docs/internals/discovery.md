@@ -378,7 +378,9 @@ stored feed, filtered the same way, but only that shelf, ordered by `sort`
 (`best`, the stored order; `newest`; `price`, lowest member or list price on
 the card, read as `best` for a patron who may not see prices; `shortest`;
 `longest`) and cut to `offset` and `limit` (48 by
-default, at most 96). It answers `next_offset` until the last page, and 404
+default, at most 96). It answers `next_offset` until the last page and the
+ranking's `computed_at`, so the page stops adding pages from a newer ranking
+and offers to reload the shelf instead; it answers 404
 when the caller's stored feed holds no such shelf (hidden, or replaced by a
 newer ranking). Neither route ranks anything on the request. Its `state`
 says what the page is seeing:
@@ -1777,6 +1779,10 @@ keeps at most **two titles of one series**, so a long series cannot crowd
 the others out; the two series shelves and the wishlist instead rotate
 between series, so their first cards show several series rather than one
 in a row.
+
+For a patron with a scope, the read drops the cards outside it and then
+hands the first six places of each shelf out again in page order, by the
+same rule, so a scoped page does not repeat titles at the top either.
 
 Headings are kept from one ranking to the next. The ranking reads the
 shelf ids of the feed it replaces: an author, narrator, genre or wish

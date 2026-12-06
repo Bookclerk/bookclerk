@@ -5168,6 +5168,8 @@ export interface DiscoverShelfPage {
   next_offset?: number;
   /** How current the stored feed the shelf comes from is. */
   state?: DiscoverFeedState;
+  /** RFC 3339 time that feed was ranked; pages of different rankings do not join up. */
+  computed_at?: string;
 }
 
 /**

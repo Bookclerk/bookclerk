@@ -2637,8 +2637,16 @@ pub async fn stored_subject_feed(
         .feed
         .shelves
         .retain(|shelf| !shelf_is_disabled(&shelf.id, disabled_shelves));
-    if let FeedWindow::Shelf { id, .. } = window {
-        stored.feed.shelves.retain(|shelf| &shelf.id == id);
+    // Without a scope, one shelf's page needs only that shelf; with one,
+    // every shelf is filtered first so the first screens can be handed out
+    // again across the page, as the ranking did.
+    let only_shelf = |feed: &mut DiscoverFeed| {
+        if let FeedWindow::Shelf { id, .. } = window {
+            feed.shelves.retain(|shelf| &shelf.id == id);
+        }
+    };
+    if scope.is_none() {
+        only_shelf(&mut stored.feed);
     }
     // A scope judges cards by their metadata, and a sort compares it, so
     // both need the whole shelf joined; otherwise only what is returned is.
@@ -2648,6 +2656,8 @@ pub async fn stored_subject_feed(
         pool = join_stored_feed(library, subject, &mut stored.feed).await?;
         if let Some(scope) = scope {
             stored.feed.retain_in_scope(scope);
+            crate::shelves::reopen_first_screens(&mut stored.feed);
+            only_shelf(&mut stored.feed);
         }
     }
     for shelf in &mut stored.feed.shelves {

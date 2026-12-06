@@ -6923,6 +6923,11 @@ struct DiscoverShelfPage {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "ready")]
     state: Option<bookclerk_discover::FeedState>,
+    /// RFC 3339 time that feed was ranked; pages with different times come
+    /// from different rankings and do not join up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "2026-12-03T10:30:00+00:00")]
+    computed_at: Option<String>,
 }
 
 /// Default and largest page of a shelf's See all view.
@@ -6986,6 +6991,7 @@ async fn discover_shelf(
         next_offset: (next < shelf.total && !shelf.items.is_empty()).then_some(next),
         shelf,
         state: feed.state,
+        computed_at: feed.computed_at,
     }))
 }
 

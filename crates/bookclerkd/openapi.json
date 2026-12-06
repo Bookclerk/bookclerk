@@ -62896,6 +62896,14 @@
                 "type": "null"
               }
             ]
+          },
+          "computed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339 time that feed was ranked; pages with different times come\nfrom different rankings and do not join up.",
+            "example": "2026-12-03T10:30:00+00:00"
           }
         }
       },

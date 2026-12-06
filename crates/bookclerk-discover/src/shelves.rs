@@ -687,6 +687,47 @@ pub fn build_discover_feed_with(
     }
 }
 
+/// Gives the first [`FIRST_SCREEN`] places of each shelf of `feed` back to
+/// titles no earlier shelf opens with, after cards were dropped from the
+/// stored shelves (a patron's scope).
+///
+/// Follows the rule the ranking applied: the wishlist keeps its order,
+/// another shelf opens with its fresh titles and keeps the rest after
+/// them, or keeps only its fresh titles when it has fewer than a first
+/// screen of them. Shelves left empty are dropped.
+///
+/// # Arguments
+///
+/// * `feed` - A filtered stored feed, shelves in page order.
+pub fn reopen_first_screens(feed: &mut DiscoverFeed) {
+    let mut opened: HashSet<String> = HashSet::new();
+    for shelf in &mut feed.shelves {
+        if shelf.id != "requests" {
+            let mut front = Vec::with_capacity(FIRST_SCREEN);
+            let mut rest = Vec::new();
+            for r in std::mem::take(&mut shelf.items) {
+                if front.len() < FIRST_SCREEN && !opened.contains(&recommendation_map_key(&r)) {
+                    front.push(r);
+                } else {
+                    rest.push(r);
+                }
+            }
+            if front.len() == FIRST_SCREEN {
+                front.extend(rest);
+            }
+            shelf.items = front;
+        }
+        opened.extend(
+            shelf
+                .items
+                .iter()
+                .take(FIRST_SCREEN)
+                .map(recommendation_map_key),
+        );
+    }
+    feed.shelves.retain(|shelf| !shelf.items.is_empty());
+}
+
 /// The id of the "Because you wishlisted {wish}" shelf.
 fn wish_shelf_id(wish: &str) -> String {
     format!("wish:{}", slugish(&wish.to_lowercase()))
@@ -2198,6 +2239,42 @@ mod tests {
         assert!(titles(&feed, "from_audible")
             .iter()
             .all(|t| t.starts_with('S')));
+    }
+
+    #[test]
+    fn first_screens_are_handed_out_again_after_cards_are_dropped() {
+        let shared = loose("T", 10, &[]);
+        let mut a = shared.clone();
+        a.drain(..2);
+        let mut b = shared.clone();
+        b.rotate_left(5);
+        let mut feed = DiscoverFeed {
+            shelves: vec![
+                DiscoverShelf {
+                    id: "author:a".into(),
+                    title: "A".into(),
+                    subtitle: None,
+                    total: a.len(),
+                    items: a,
+                    seeds: Vec::new(),
+                },
+                DiscoverShelf {
+                    id: "from_audible".into(),
+                    title: "B".into(),
+                    subtitle: None,
+                    total: b.len(),
+                    items: b,
+                    seeds: Vec::new(),
+                },
+            ],
+            ..Default::default()
+        };
+        reopen_first_screens(&mut feed);
+        let first = titles(&feed, "author:a");
+        assert_eq!(&first[..FIRST_SCREEN], ["T2", "T3", "T4", "T5", "T6", "T7"]);
+        // The second shelf has only four titles the first does not open
+        // with, so it keeps those alone.
+        assert_eq!(titles(&feed, "from_audible"), ["T8", "T9", "T0", "T1"]);
     }
 
     #[test]
