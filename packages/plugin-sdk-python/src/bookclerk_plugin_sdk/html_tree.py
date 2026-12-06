@@ -454,8 +454,13 @@ class _TreeBuilder:
         self._imply_ends(name)
         # Past the depth cap the innermost element closes, so the new one
         # becomes its sibling and every scan of the open list stays short.
+        # That close is an end tag the page did not write, so what the new
+        # element implies is read again from where it leaves the open list:
+        # a closed `ul` no longer shields an outer `li`, as it would not if
+        # the page had closed it.
         if name not in _VOID and len(self._open) >= _MAX_OPEN:
             self._open.pop()
+            self._imply_ends(name)
         parent = self._current()
         el = HtmlElement(name, attributes, parent)
         parent.children.append(el)

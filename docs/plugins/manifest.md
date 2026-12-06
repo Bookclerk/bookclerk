@@ -163,6 +163,19 @@ supports_suspend = true
 - There is **no** `protocol` or `kind` key. `api_version` must be `3`.
 - The handler family shown in the UI is derived from `entrypoints`,
   `[[events.consumers]]` and `[triggers]`.
+- A plugin can belong to more than one family, such as a storefront or
+  storage plugin that also declares `[[events.consumers]]` or
+  `[[queues.consumers]]`. It still runs as one guest: the host spawns it
+  for its `storefront`, `storage` or `ingress` entrypoint and delivers its
+  events and queue messages to that same process. Such a guest stays
+  running rather than sleeping when idle. A storage plugin in the
+  integration family runs under the host's shared isolation key rather
+  than the operator's, because a guest that receives integration
+  deliveries never runs as the operator. Its `[sockets]`, when declared,
+  are that guest's too. The exception is a plugin that declares both
+  `storefront` and `storage`: the daemon serves only its storefront (and
+  its integration side), and the CLI runs its storage in a second guest
+  for now.
 - Unknown capability keys are parse errors, not silent defaults. A typo in
   a security-relevant field must not read as "whatever we would have
   picked".
