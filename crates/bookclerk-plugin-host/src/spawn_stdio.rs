@@ -1248,15 +1248,15 @@ pub(crate) struct SiblingIdentities {
 
 impl SiblingIdentities {
     /// Ask each recorded group whose start time still matches to stop (SIGTERM).
+    ///
+    /// Unix only: Windows has no SIGTERM, so the vat closes the transport instead.
+    #[cfg(unix)]
     pub(crate) fn terminate_matching(&self) {
-        #[cfg(unix)]
-        {
-            if let Some(identity) = &self.gateway {
-                identity.terminate_if_same();
-            }
-            if let Some(identity) = &self.guest {
-                identity.terminate_if_same();
-            }
+        if let Some(identity) = &self.gateway {
+            identity.terminate_if_same();
+        }
+        if let Some(identity) = &self.guest {
+            identity.terminate_if_same();
         }
     }
 
