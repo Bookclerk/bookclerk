@@ -8,10 +8,10 @@
  * that looks like that listing is retried with fewer words, then treated as
  * a miss. The page readers are sans-IO over the SDK's HTML reader.
  */
-import { decodeHtmlEntities, parseHtml, seriesEntries, } from "@bookclerk/plugin-sdk/workerd";
+import { decodeHtmlEntities, entityPageWindow, parseHtml, seriesEntries, } from "@bookclerk/plugin-sdk/workerd";
 import { DEFAULT_STORE_URL } from "./magento.js";
 import { MAX_PRICE_CENTS, parseProductDetail } from "./detail.js";
-import { asciiLower, collapse, isRateLimited, rateLimited, storeError, trim } from "./util.js";
+import { asciiLower, collapse, isRateLimited, rateLimited, seriesPath, storeError, trim, } from "./util.js";
 /** This guest's id, as seeds and purchase queries name it. */
 export const ID = "graphicaudio";
 /** Hits per search page when the host asks for `0`. */
@@ -497,7 +497,7 @@ export function gaCatalogHit(p, origin) {
         mediaKind: "audio",
         identifiers: [],
         credits: [],
-        seriesEntries: seriesEntries(p.series),
+        seriesEntries: seriesEntries(p.series, undefined, p.seriesPath),
         explicitness: "unknown",
     };
     if (p.url !== undefined)
@@ -766,14 +766,61 @@ export class Catalog {
         if (seriesUrl !== undefined) {
             const page = await this.page(seriesUrl);
             const series = seriesNameFromPage(page);
+            const path = seriesPath(seriesUrl);
             for (const p of parseCatalogGrid(page)) {
-                if (series !== undefined)
+                if (series !== undefined) {
                     p.series = series;
+                    if (path !== undefined)
+                        p.seriesPath = path;
+                }
                 if (!out.has(p.productId))
                     out.set(p.productId, p);
             }
         }
         return [...out.values()];
+    }
+    /**
+     * One page of a series by its page's path (the `storeSeriesId` this
+     * store's hits carry), in the order the series page lists it.
+     *
+     * The store's series page answers its titles at once, so the page is a
+     * slice of it.
+     *
+     * @param params - The series and page the host asked for.
+     * @returns The page; `found` is false for a path that names no series
+     *   page or a page that is missing.
+     * @throws `rate_limited` when the store asks to slow down.
+     */
+    async listSeries(params) {
+        const missing = { found: false, profile: {}, hits: [] };
+        const path = seriesPath(params.storeSeriesId);
+        if (path === undefined)
+            return missing;
+        const url = `${this.base}/${path}`;
+        const html = await this.pageOrMiss(url);
+        if (html === undefined)
+            return missing;
+        const name = seriesNameFromPage(html);
+        const products = parseCatalogGrid(html).filter((p) => trim(p.productId) !== "" && !isSeriesSet(p));
+        if (name === undefined && products.length === 0)
+            return missing;
+        for (const p of products) {
+            if (name !== undefined) {
+                p.series = name;
+                p.seriesPath = path;
+            }
+        }
+        const window = entityPageWindow(products.length, params.page, params.limit);
+        const origin = `graphicaudio series (“${name ?? path}”)`;
+        const listing = {
+            found: true,
+            profile: name === undefined ? { url } : { name, url },
+            hits: products.slice(window.start, window.end).map((p) => gaCatalogHit(p, origin)),
+            total: products.length,
+        };
+        if (window.nextPage !== undefined)
+            listing.nextPage = window.nextPage;
+        return listing;
     }
     /**
      * Discover candidates: a GraphicAudio seed's related and series titles,

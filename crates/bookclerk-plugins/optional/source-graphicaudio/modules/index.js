@@ -82,6 +82,15 @@ export class Storefront extends StorefrontEntrypoint {
         return answers;
     }
     /**
+     * One page of a series by its page's path.
+     *
+     * @param params - The series and page.
+     * @returns The page.
+     */
+    listSeries(params) {
+        return this.#catalog.listSeries(params);
+    }
+    /**
      * GraphicAudio lists no deals.
      *
      * @param _params - Unused.
@@ -121,6 +130,9 @@ export default class GraphicAudioPlugin extends BookclerkEntrypoint {
                 priceByAsin: false,
                 detailByProductId: true,
                 qualityOffers: false,
+                // Series pages answer by path; authors have no store page.
+                seriesListing: true,
+                contributorListing: false,
             },
         });
     }

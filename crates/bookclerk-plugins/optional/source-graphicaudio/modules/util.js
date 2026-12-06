@@ -82,3 +82,29 @@ export function rateLimited(response) {
 export function isRateLimited(err) {
     return err instanceof PluginError && err.code === "rate_limited";
 }
+/** A series page's path: letters, digits and dashes under the series shelf. */
+const SERIES_PATH = /^our-productions\/series\/[a-z0-9-]+(?:\/[a-z0-9-]+)*\.html$/;
+/**
+ * The store's id for a series: its page's path under the store origin
+ * (`our-productions/series/m-r/mistborn.html`), from a link or an id the
+ * host hands back. Index pages (`series.html`, the letter shelves) are not
+ * a series.
+ *
+ * @param href - A link (absolute or relative) or a path.
+ * @returns The path without a leading slash, or `undefined` when it names no
+ * series page.
+ */
+export function seriesPath(href) {
+    let path = trim(href);
+    const scheme = /^https?:\/\/[^/]+/i.exec(path);
+    if (scheme !== null)
+        path = path.slice(scheme[0].length);
+    path = path.split(/[?#]/)[0] ?? "";
+    path = asciiLower(path.replace(/^\/+/, ""));
+    if (!SERIES_PATH.test(path))
+        return undefined;
+    // A letter shelf (`series/a-e.html`) is an index, not a series.
+    if (/^our-productions\/series\/[a-z]-[a-z]\.html$/.test(path))
+        return undefined;
+    return path;
+}

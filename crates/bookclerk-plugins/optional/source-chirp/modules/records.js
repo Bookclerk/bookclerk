@@ -123,7 +123,7 @@ export function catalogHit(book, origin) {
             ...creditsFromDisplay(book.displayAuthors, "author"),
             ...creditsFromDisplay(book.displayNarrators, "narrator"),
         ],
-        seriesEntries: seriesEntries(series?.series.name, position),
+        seriesEntries: seriesEntries(series?.series.name, position, series?.series.slug),
         explicitness: "unknown",
     };
     if (book.url !== undefined)
