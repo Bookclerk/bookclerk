@@ -682,7 +682,19 @@ mod unsubscribe_token_oracle;
 fn fuzz_corpus_unsubscribe_token_replays() {
     let (mut accepted, mut refused) = (0, 0);
     for path in corpus_files("unsubscribe_token") {
-        if unsubscribe_token_oracle::check(&std::fs::read(&path).expect("read")) {
+        // An `accepted_*` seed is a token the key issued; every other seed
+        // (`refused_*`, and the `body_*` and `mint_*` inputs) opens none.
+        let expected = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("accepted_"));
+        assert_eq!(
+            unsubscribe_token_oracle::check(&std::fs::read(&path).expect("read")),
+            expected,
+            "{}",
+            path.display()
+        );
+        if expected {
             accepted += 1;
         } else {
             refused += 1;

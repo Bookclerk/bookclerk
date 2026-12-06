@@ -114,7 +114,9 @@ Each copy of a patron notification sent to a patron's own address
 carries an unsubscribe link, so the patron can stop that kind of
 notification at that address without signing in. Copies sent to
 channels, account mail (invites, password resets, verification) and
-libraries with no public origin carry none. The email notifier puts the
+libraries whose public origin is not set or is not `https` (RFC 8058
+one-click needs HTTPS, so a loopback `http://` origin gets no link) carry
+none. The email notifier puts the
 link in the `List-Unsubscribe` header, which mail apps show as an
 Unsubscribe button, and in the footer of both parts of the message.
 
@@ -143,7 +145,8 @@ address is removed. A link that can't be used gets the same neutral page,
 and repeated bad links from one client are throttled like failed
 sign-ins (in a separate count, so they never lock the client out of
 signing in). Request logs record these paths as `/unsubscribe/{token}`,
-never the token itself. The design is recorded in the
+never the token itself, and log redaction removes the token from any
+quoted unsubscribe link, including one a notifier plugin echoes. The design is recorded in the
 [one-click unsubscribe ADR](../adr/one-click-unsubscribe.md).
 
 ## The bell, browser and desktop notifications
@@ -289,11 +292,13 @@ headers and an unsubscribe line in its footer (see
 [One-click unsubscribe](#one-click-unsubscribe)).
 
 > [!NOTE]
-> Large mail providers honour the one-click headers only on mail whose
-> DKIM signature covers them. The plugin does not sign mail itself, so
-> send through a server that DKIM-signs for your sender domain (most
-> providers' submission servers do) and set the library's public origin,
-> or patron mail goes out without an unsubscribe link.
+> Patron mail carries the unsubscribe headers and footer link only when
+> the library's public origin is set and is `https`. Separately, large
+> mail providers show their own Unsubscribe button for those headers only
+> on mail whose DKIM signature covers them. The plugin does not sign mail
+> itself, so send through a server that DKIM-signs for your sender domain
+> (most providers' submission servers do); without DKIM the headers and
+> footer link are still sent, but providers may not offer the button.
 
 ### Checking deliverability
 

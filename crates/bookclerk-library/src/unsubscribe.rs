@@ -198,8 +198,10 @@ const ONE_CLICK_PAIR: &[u8] = b"List-Unsubscribe=One-Click";
 
 /// Whether a POST body is the RFC 8058 one-click request: the pair
 /// `List-Unsubscribe=One-Click` in an `application/x-www-form-urlencoded`
-/// body (also read when no type is sent), or a `multipart/form-data` part
-/// named `List-Unsubscribe` whose value is `One-Click`.
+/// body (also read when no type is sent), or a `multipart/form-data` body
+/// (split on the content type's `boundary`, RFC 2046) with a part whose
+/// `Content-Disposition` is `form-data` named `List-Unsubscribe`, with no
+/// `filename`, and whose value is exactly `One-Click`.
 ///
 /// # Arguments
 ///
@@ -217,28 +219,216 @@ pub fn is_one_click_body(content_type: Option<&str>, body: &[u8]) -> bool {
         None | Some("application/x-www-form-urlencoded") => body
             .split(|b| *b == b'&')
             .any(|pair| pair == ONE_CLICK_PAIR),
-        Some("multipart/form-data") => multipart_has_one_click(body),
+        Some("multipart/form-data") => content_type
+            .and_then(|t| header_params(t.as_bytes()))
+            .and_then(|(_, params)| only_param(&params, b"boundary"))
+            .filter(|b| (1..=MAX_BOUNDARY_BYTES).contains(&b.len()))
+            .is_some_and(|boundary| multipart_has_one_click(&boundary, body)),
         Some(_) => false,
     }
 }
 
-/// Whether a multipart body has a part named `List-Unsubscribe` whose
-/// value is exactly `One-Click`.
-fn multipart_has_one_click(body: &[u8]) -> bool {
-    const NAME: &[u8] = b"name=\"List-Unsubscribe\"";
-    const VALUE: &[u8] = b"\r\n\r\nOne-Click\r\n";
-    let mut rest = body;
-    while let Some(at) = find(rest, NAME) {
-        rest = &rest[at + NAME.len()..];
-        // The part's headers end at the first blank line; the value follows.
-        let headers_end = find(rest, b"\r\n\r\n");
-        if let Some(end) = headers_end {
-            if rest[end..].starts_with(VALUE) {
+/// Longest multipart boundary RFC 2046 allows, in bytes.
+const MAX_BOUNDARY_BYTES: usize = 70;
+
+/// Whether a multipart body split on `boundary` has a part that is the
+/// one-click field ([`is_one_click_part`]).
+///
+/// A delimiter is CRLF, `--`, the boundary, then either `--` (the close
+/// delimiter, after which nothing is read) or optional spaces and tabs and
+/// a CRLF. The body's first line may be a delimiter too. Only a part closed
+/// by a later delimiter counts.
+fn multipart_has_one_click(boundary: &[u8], body: &[u8]) -> bool {
+    let mut data = Vec::with_capacity(body.len() + 2);
+    data.extend_from_slice(b"\r\n");
+    data.extend_from_slice(body);
+    let mut delimiter = b"\r\n--".to_vec();
+    delimiter.extend_from_slice(boundary);
+    let mut part_start = None;
+    let mut from = 0;
+    while let Some(at) = find(&data[from..], &delimiter).map(|i| i + from) {
+        let after_at = at + delimiter.len();
+        let after = &data[after_at..];
+        let close = after.starts_with(b"--");
+        let line_end = if close {
+            None
+        } else {
+            let pad = after.iter().take_while(|b| is_ows(b)).count();
+            if !after[pad..].starts_with(b"\r\n") {
+                // The boundary followed by anything else is part content.
+                from = at + 1;
+                continue;
+            }
+            Some(after_at + pad + 2)
+        };
+        // A delimiter line right after another leaves no part between.
+        if let Some(part) = part_start.and_then(|start| data.get(start..at)) {
+            if is_one_click_part(part) {
                 return true;
+            }
+        }
+        match line_end {
+            None => return false,
+            Some(end) => {
+                part_start = Some(end);
+                // The CRLF that ends this delimiter line can start the next.
+                from = end - 2;
             }
         }
     }
     false
+}
+
+/// Whether one multipart part (its headers, a blank line and its value) is
+/// the one-click field: every `Content-Disposition` header it has (at
+/// least one) is `form-data` with exactly one `name`, equal to
+/// `List-Unsubscribe`, and no `filename` or `filename*`, and its value is
+/// exactly `One-Click`.
+fn is_one_click_part(part: &[u8]) -> bool {
+    let (headers, value) = if let Some(value) = part.strip_prefix(b"\r\n") {
+        (&[][..], value)
+    } else if let Some(at) = find(part, b"\r\n\r\n") {
+        (&part[..at], &part[at + 4..])
+    } else {
+        return false;
+    };
+    if value != b"One-Click" {
+        return false;
+    }
+    let mut dispositions = 0;
+    let mut lines = Vec::new();
+    let mut rest = headers;
+    while let Some(at) = find(rest, b"\r\n") {
+        lines.push(&rest[..at]);
+        rest = &rest[at + 2..];
+    }
+    lines.push(rest);
+    for line in lines {
+        let Some(colon) = line.iter().position(|b| *b == b':') else {
+            continue;
+        };
+        if !trim_ows(&line[..colon]).eq_ignore_ascii_case(b"content-disposition") {
+            continue;
+        }
+        dispositions += 1;
+        let Some((kind, params)) = header_params(&line[colon + 1..]) else {
+            return false;
+        };
+        let names_field = kind.eq_ignore_ascii_case(b"form-data")
+            && only_param(&params, b"name").as_deref() == Some(b"List-Unsubscribe".as_slice())
+            && !params
+                .iter()
+                .any(|(key, _)| key == b"filename" || key == b"filename*");
+        if !names_field {
+            return false;
+        }
+    }
+    dispositions > 0
+}
+
+/// One `key=value` header parameter: the key in lowercase and the value
+/// with any quoting removed.
+type HeaderParam = (Vec<u8>, Vec<u8>);
+
+/// Splits a header value such as `form-data; name="x"` (RFC 2183, RFC 2045
+/// `Content-Type` parameters) into its leading value and its parameters.
+///
+/// Spaces and tabs around each piece are ignored. A parameter value is a
+/// token, or a quoted string in which a backslash takes the next byte as
+/// is. A trailing `;` is allowed.
+///
+/// # Returns
+///
+/// `None` when the value is malformed: a quote in the leading value, a key
+/// or a token, a parameter without `=`, an unterminated quoted string, or
+/// anything but `;` after a quoted string.
+fn header_params(value: &[u8]) -> Option<(Vec<u8>, Vec<HeaderParam>)> {
+    let skip_ows = |at: &mut usize| {
+        while value.get(*at).is_some_and(is_ows) {
+            *at += 1;
+        }
+    };
+    let mut at = 0;
+    let lead_end = value.iter().position(|b| *b == b';').unwrap_or(value.len());
+    let lead = trim_ows(&value[..lead_end]);
+    if lead.contains(&b'"') {
+        return None;
+    }
+    at += lead_end;
+    let mut params = Vec::new();
+    while at < value.len() {
+        // `value[at]` is the `;` that ends the last piece.
+        at += 1;
+        skip_ows(&mut at);
+        if at >= value.len() {
+            break;
+        }
+        let eq = at + value[at..].iter().position(|b| *b == b'=')?;
+        let key = trim_ows(&value[at..eq]);
+        if key.is_empty() || key.iter().any(|b| *b == b';' || *b == b'"') {
+            return None;
+        }
+        at = eq + 1;
+        skip_ows(&mut at);
+        let mut param = Vec::new();
+        if value.get(at) == Some(&b'"') {
+            at += 1;
+            loop {
+                match value.get(at)? {
+                    b'"' => break,
+                    b'\\' => {
+                        param.push(*value.get(at + 1)?);
+                        at += 2;
+                    }
+                    other => {
+                        param.push(*other);
+                        at += 1;
+                    }
+                }
+            }
+            at += 1;
+            skip_ows(&mut at);
+            if at < value.len() && value[at] != b';' {
+                return None;
+            }
+        } else {
+            let end = at
+                + value[at..]
+                    .iter()
+                    .position(|b| *b == b';')
+                    .unwrap_or(value.len() - at);
+            let token = trim_ows(&value[at..end]);
+            if token.contains(&b'"') {
+                return None;
+            }
+            param.extend_from_slice(token);
+            at = end;
+        }
+        params.push((key.to_ascii_lowercase(), param));
+    }
+    Some((lead.to_vec(), params))
+}
+
+/// Whether `b` is a space or a tab.
+fn is_ows(b: &u8) -> bool {
+    *b == b' ' || *b == b'\t'
+}
+
+/// `bytes` without leading and trailing spaces and tabs.
+fn trim_ows(bytes: &[u8]) -> &[u8] {
+    let start = bytes.iter().position(|b| !is_ows(b)).unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .rposition(|b| !is_ows(b))
+        .map_or(start, |i| i + 1);
+    &bytes[start..end]
+}
+
+/// The value of parameter `key` (lowercase) when it appears exactly once.
+fn only_param(params: &[HeaderParam], key: &[u8]) -> Option<Vec<u8>> {
+    let mut found = params.iter().filter(|(k, _)| k == key);
+    let first = found.next()?;
+    found.next().is_none().then(|| first.1.clone())
 }
 
 /// The first index of `needle` in `haystack`.

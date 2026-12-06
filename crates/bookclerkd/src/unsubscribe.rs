@@ -89,6 +89,23 @@ pub(crate) async fn get_unsubscribe(
     })
 }
 
+/// The RFC 8058 one-click body (`List-Unsubscribe=One-Click`), sent as an
+/// `application/x-www-form-urlencoded` form or a `multipart/form-data` part.
+#[derive(Debug, utoipa::ToSchema)]
+// Schema-only: the handler reads the raw body with
+// `bookclerk_library::unsubscribe::is_one_click_body`, so this is never
+// constructed.
+#[allow(dead_code)]
+pub(crate) struct OneClickForm {
+    /// Always `One-Click`; any other value is refused.
+    #[schema(
+        rename = "List-Unsubscribe",
+        example = "One-Click",
+        pattern = "^One-Click$"
+    )]
+    list_unsubscribe: String,
+}
+
 /// Turns this notification type off at this address: the RFC 8058
 /// one-click request a mail provider sends from its Unsubscribe button,
 /// and the confirmation page's button.
@@ -104,7 +121,13 @@ pub(crate) async fn get_unsubscribe(
     post,
     path = "/unsubscribe/{token}",
     params(("token" = String, Path, description = "The token from the notification's unsubscribe link.")),
-    request_body(content = String, content_type = "application/x-www-form-urlencoded", description = "`List-Unsubscribe=One-Click` (also accepted as a `multipart/form-data` part).", example = "List-Unsubscribe=One-Click"),
+    request_body(
+        description = "The RFC 8058 one-click request: the field `List-Unsubscribe` with the value `One-Click`, as a form or a multipart form.",
+        content(
+            (OneClickForm = "application/x-www-form-urlencoded"),
+            (OneClickForm = "multipart/form-data"),
+        ),
+    ),
     responses(
         (status = 200, description = "The type is off at that address, or a neutral page when the link can't be used.", body = String, content_type = "text/html"),
         (status = 400, description = "The body is not the one-click request.", body = String, content_type = "text/html"),

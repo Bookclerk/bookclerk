@@ -1531,13 +1531,17 @@
           }
         ],
         "requestBody": {
-          "description": "`List-Unsubscribe=One-Click` (also accepted as a `multipart/form-data` part).",
+          "description": "The RFC 8058 one-click request: the field `List-Unsubscribe` with the value `One-Click`, as a form or a multipart form.",
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "type": "string"
-              },
-              "example": "List-Unsubscribe=One-Click"
+                "$ref": "#/components/schemas/OneClickForm"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/OneClickForm"
+              }
             }
           },
           "required": true
@@ -70179,6 +70183,21 @@
             "type": "boolean",
             "description": "Always `true`: a failure answers with an error status instead.",
             "example": true
+          }
+        }
+      },
+      "OneClickForm": {
+        "type": "object",
+        "description": "The RFC 8058 one-click body (`List-Unsubscribe=One-Click`), sent as an\n`application/x-www-form-urlencoded` form or a `multipart/form-data` part.",
+        "required": [
+          "List-Unsubscribe"
+        ],
+        "properties": {
+          "List-Unsubscribe": {
+            "type": "string",
+            "description": "Always `One-Click`; any other value is refused.",
+            "example": "One-Click",
+            "pattern": "^One-Click$"
           }
         }
       },

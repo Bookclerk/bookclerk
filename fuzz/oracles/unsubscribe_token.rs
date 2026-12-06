@@ -15,8 +15,10 @@
 //! as the one-click POST body ([`is_one_click_body`]) under the content
 //! type its first byte picks: a form body is one exactly when one of its
 //! `&`-separated pairs is `List-Unsubscribe=One-Click`, and a multipart
-//! body only when it names the `List-Unsubscribe` part and carries the
-//! `One-Click` value.
+//! body exactly when a line-by-line reading here (delimiter lines, header
+//! lines, a byte-by-byte `Content-Disposition` reader) finds a closed part
+//! named `List-Unsubscribe`, with no `filename`, whose value is exactly
+//! `One-Click`.
 
 use base64::Engine as _;
 use bookclerk_library::unsubscribe::{
@@ -157,22 +159,215 @@ pub fn check(data: &[u8]) -> bool {
 /// `pick` selects.
 fn check_body(pick: u8, body: &[u8]) {
     let fits = body.len() <= MAX_BODY_BYTES;
-    match pick % 3 {
+    match pick % 5 {
         0 | 1 => {
-            let content_type = (pick % 3 == 1).then_some("application/x-www-form-urlencoded");
+            let content_type = (pick % 5 == 1).then_some("application/x-www-form-urlencoded");
             let expected = fits
                 && body
                     .split(|b| *b == b'&')
                     .any(|p| p == b"List-Unsubscribe=One-Click");
             assert_eq!(is_one_click_body(content_type, body), expected, "form body");
         }
-        _ => {
-            if is_one_click_body(Some("multipart/form-data; boundary=x"), body) {
-                let has = |needle: &[u8]| body.windows(needle.len()).any(|w| w == needle);
-                assert!(fits);
-                assert!(has(b"name=\"List-Unsubscribe\""));
-                assert!(has(b"\r\n\r\nOne-Click\r\n"));
-            }
+        2 | 3 => {
+            let content_type = if pick % 5 == 2 {
+                "multipart/form-data; boundary=x"
+            } else {
+                "Multipart/Form-Data ; boundary=\"x\" ;"
+            };
+            assert_eq!(
+                is_one_click_body(Some(content_type), body),
+                fits && multipart_expected(body),
+                "multipart body"
+            );
+        }
+        _ => assert!(
+            !is_one_click_body(Some("multipart/form-data"), body),
+            "a multipart body without a boundary"
+        ),
+    }
+}
+
+/// Where the line-by-line multipart reading is.
+enum Reading {
+    /// Before the first delimiter line.
+    Preamble,
+    /// In a part's header lines, with the verdicts of its
+    /// `Content-Disposition` headers so far.
+    Headers(Vec<bool>),
+    /// In a part's value lines, with those verdicts.
+    Value(Vec<bool>, Vec<Vec<u8>>),
+}
+
+/// Whether a multipart body with boundary `x` carries the one-click field,
+/// read line by line (lines end at CRLF).
+fn multipart_expected(body: &[u8]) -> bool {
+    let mut lines: Vec<&[u8]> = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i + 1 < body.len() {
+        if body[i] == b'\r' && body[i + 1] == b'\n' {
+            lines.push(&body[start..i]);
+            start = i + 2;
+            i += 2;
+        } else {
+            i += 1;
         }
     }
+    let last = &body[start..];
+    let total = lines.len() + 1;
+    let mut reading = Reading::Preamble;
+    for (n, line) in lines.into_iter().chain(std::iter::once(last)).enumerate() {
+        let ends_in_crlf = n + 1 < total;
+        let close = line.starts_with(b"--x--");
+        let open = ends_in_crlf
+            && line.starts_with(b"--x")
+            && line[3..].iter().all(|b| *b == b' ' || *b == b'\t');
+        if close || open {
+            if let Reading::Value(verdicts, value) = &reading {
+                if !verdicts.is_empty()
+                    && verdicts.iter().all(|ok| *ok)
+                    && value.join(&b"\r\n"[..]) == b"One-Click"
+                {
+                    return true;
+                }
+            }
+            if close {
+                return false;
+            }
+            reading = Reading::Headers(Vec::new());
+            continue;
+        }
+        reading = match reading {
+            Reading::Preamble => Reading::Preamble,
+            Reading::Headers(verdicts) if line.is_empty() => Reading::Value(verdicts, Vec::new()),
+            Reading::Headers(mut verdicts) => {
+                if let Some(colon) = line.iter().position(|b| *b == b':') {
+                    if trimmed(&line[..colon]).eq_ignore_ascii_case(b"content-disposition") {
+                        verdicts.push(disposition_is_one_click(&line[colon + 1..]));
+                    }
+                }
+                Reading::Headers(verdicts)
+            }
+            Reading::Value(verdicts, mut value) => {
+                value.push(line.to_vec());
+                Reading::Value(verdicts, value)
+            }
+        };
+    }
+    false
+}
+
+/// `bytes` without leading and trailing spaces and tabs.
+fn trimmed(bytes: &[u8]) -> &[u8] {
+    let mut s = bytes;
+    while let [b' ' | b'\t', rest @ ..] = s {
+        s = rest;
+    }
+    while let [rest @ .., b' ' | b'\t'] = s {
+        s = rest;
+    }
+    s
+}
+
+/// Whether a `Content-Disposition` value is `form-data` with one `name`
+/// parameter equal to `List-Unsubscribe` and no `filename` or `filename*`,
+/// read byte by byte.
+fn disposition_is_one_click(value: &[u8]) -> bool {
+    #[derive(PartialEq)]
+    enum At {
+        /// The disposition type.
+        Kind,
+        /// A parameter key.
+        Key,
+        /// Spaces before a parameter value.
+        BeforeValue,
+        /// An unquoted parameter value.
+        Token,
+        /// Inside a quoted parameter value.
+        Quoted,
+        /// Just after a backslash inside a quoted value.
+        Escaped,
+        /// After a closing quote, before `;`.
+        AfterQuote,
+    }
+    let mut at = At::Kind;
+    let (mut kind, mut key, mut val) = (Vec::new(), Vec::new(), Vec::new());
+    let mut params: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    for &b in value {
+        match at {
+            At::Kind => match b {
+                b';' => at = At::Key,
+                b'"' => return false,
+                _ => kind.push(b),
+            },
+            At::Key => match b {
+                b'=' => at = At::BeforeValue,
+                b';' | b'"' => return false,
+                _ => key.push(b),
+            },
+            At::BeforeValue => match b {
+                b' ' | b'\t' => {}
+                b'"' => at = At::Quoted,
+                b';' => {
+                    params.push((trimmed(&key).to_ascii_lowercase(), Vec::new()));
+                    key.clear();
+                    at = At::Key;
+                }
+                _ => {
+                    val.push(b);
+                    at = At::Token;
+                }
+            },
+            At::Token => match b {
+                b';' => {
+                    params.push((trimmed(&key).to_ascii_lowercase(), trimmed(&val).to_vec()));
+                    key.clear();
+                    val.clear();
+                    at = At::Key;
+                }
+                b'"' => return false,
+                _ => val.push(b),
+            },
+            At::Quoted => match b {
+                b'\\' => at = At::Escaped,
+                b'"' => at = At::AfterQuote,
+                _ => val.push(b),
+            },
+            At::Escaped => {
+                val.push(b);
+                at = At::Quoted;
+            }
+            At::AfterQuote => match b {
+                b' ' | b'\t' => {}
+                b';' => {
+                    params.push((trimmed(&key).to_ascii_lowercase(), std::mem::take(&mut val)));
+                    key.clear();
+                    at = At::Key;
+                }
+                _ => return false,
+            },
+        }
+    }
+    match at {
+        At::Kind => {}
+        At::Key if trimmed(&key).is_empty() => {}
+        At::Key | At::Quoted | At::Escaped => return false,
+        At::BeforeValue => params.push((trimmed(&key).to_ascii_lowercase(), Vec::new())),
+        At::Token => params.push((trimmed(&key).to_ascii_lowercase(), trimmed(&val).to_vec())),
+        At::AfterQuote => params.push((trimmed(&key).to_ascii_lowercase(), val)),
+    }
+    if params.iter().any(|(k, _)| k.is_empty()) {
+        return false;
+    }
+    let names: Vec<&Vec<u8>> = params
+        .iter()
+        .filter(|(k, _)| k == b"name")
+        .map(|(_, v)| v)
+        .collect();
+    trimmed(&kind).eq_ignore_ascii_case(b"form-data")
+        && names.len() == 1
+        && names[0] == b"List-Unsubscribe"
+        && !params
+            .iter()
+            .any(|(k, _)| k == b"filename" || k == b"filename*")
 }

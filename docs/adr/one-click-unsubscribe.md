@@ -52,12 +52,16 @@ outlives the sending node.
    against the client in the sign-in throttle, in a bucket of their own.
 5. **The ABI.** `NotificationMessage` gains `unsubscribeUrl` (a new
    ordinal), set by the host only for a patron notification sent to that
-   patron's own personal address while a public origin is set. Notifiers
+   patron's own personal address while an `https` public origin is set
+   (RFC 8058 needs HTTPS, so a loopback `http` origin gets none). Notifiers
    decide how to show it; the email notifier puts it in `List-Unsubscribe`
-   with `List-Unsubscribe-Post` and in both footers.
+   with `List-Unsubscribe-Post` and in both footers. The URL is a
+   credential: plugins and SDKs never log it, and log redaction removes
+   any quoted `/unsubscribe/{token}`.
 6. **Fuzzing.** The token parser and the one-click body reader are sans-IO
    functions in `bookclerk-library::unsubscribe`, covered by the
-   `unsubscribe_token` fuzz target with an independent re-signing oracle.
+   `unsubscribe_token` fuzz target with an independent re-signing oracle
+   and an independent line-by-line multipart reader.
 
 ## Consequences
 

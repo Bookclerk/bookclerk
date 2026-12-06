@@ -4252,9 +4252,11 @@ pub struct NotificationMessage {
     /// one patron's personal address, built from the public origin like `link`:
     /// a POST of `List-Unsubscribe=One-Click` to it turns this notification
     /// type off at this address, and a GET shows a confirmation page. Absent
-    /// for channel destinations, account mail and when no public origin is
-    /// set. Email notifiers put it in `List-Unsubscribe` with
-    /// `List-Unsubscribe-Post` and link it from the footer.
+    /// for channel destinations, account mail and when the public origin is
+    /// not set or not `https`. Email notifiers put it in `List-Unsubscribe`
+    /// with `List-Unsubscribe-Post` and link it from the footer. The URL is a
+    /// credential (its token turns the type off without signing in): the
+    /// plugin and SDKs must never log it, even when `sensitive` is false.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsubscribe_url: Option<String>,

@@ -114,3 +114,72 @@ fn only_the_one_click_pair_is_a_one_click_body() {
     assert!(!is_one_click_body(multipart, wrong));
     assert!(!is_one_click_body(multipart, b"name=\"List-Unsubscribe\""));
 }
+
+#[test]
+fn a_multipart_body_is_split_on_its_boundary_and_its_field_read_whole() {
+    let field = |disposition: &str, value: &str| {
+        format!("--b0\r\nContent-Disposition: {disposition}\r\n\r\n{value}\r\n--b0--\r\n")
+    };
+    let ok =
+        |content_type: &str, body: &str| is_one_click_body(Some(content_type), body.as_bytes());
+    let typed = "multipart/form-data; boundary=b0";
+    let named = "form-data; name=\"List-Unsubscribe\"";
+    // Unquoted names and boundaries, other casing of the header and type,
+    // a preamble and a second field all still read.
+    assert!(ok(
+        typed,
+        &field("form-data; name=List-Unsubscribe", "One-Click")
+    ));
+    assert!(ok(
+        "Multipart/Form-Data; boundary=\"b0\"",
+        &format!("preamble\r\n--b0\r\ncontent-disposition:{named}\r\n\r\nOne-Click\r\n--b0--")
+    ));
+    assert!(ok(
+        typed,
+        &format!(
+            "--b0\r\nContent-Disposition: form-data; name=a\r\n\r\nx\r\n\
+             --b0 \r\nContent-Disposition: {named}\r\n\r\nOne-Click\r\n--b0--"
+        )
+    ));
+    // The value is the whole value; a file or a second name is not the field.
+    assert!(!ok(typed, &field(named, "One-Click-extra")));
+    assert!(!ok(typed, &field(named, "One-Click\r\nmore")));
+    assert!(!ok(
+        typed,
+        &field(&format!("{named}; filename=\"a\""), "One-Click")
+    ));
+    assert!(!ok(
+        typed,
+        &field(&format!("{named}; name=other"), "One-Click")
+    ));
+    assert!(!ok(
+        typed,
+        &field("attachment; name=List-Unsubscribe", "One-Click")
+    ));
+    assert!(!ok(
+        typed,
+        &field("form-data; name=\"List-Unsubscribe", "One-Click")
+    ));
+    // The name inside another field's value, another boundary, a missing
+    // boundary or an unclosed part are not the field.
+    assert!(!ok(
+        typed,
+        &field(
+            "form-data; name=other",
+            "name=\"List-Unsubscribe\"\r\n\r\nOne-Click"
+        )
+    ));
+    assert!(!ok(
+        "multipart/form-data; boundary=b1",
+        &field(named, "One-Click")
+    ));
+    assert!(!ok("multipart/form-data", &field(named, "One-Click")));
+    assert!(!ok(
+        typed,
+        &format!("--b0\r\nContent-Disposition: {named}\r\n\r\nOne-Click\r\n")
+    ));
+    assert!(!ok(
+        "multipart/form-data; boundary=b",
+        &field(named, "One-Click")
+    ));
+}

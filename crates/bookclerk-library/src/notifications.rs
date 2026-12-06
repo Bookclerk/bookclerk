@@ -1388,7 +1388,8 @@ pub const UNSUBSCRIBE_PATH: &str = "/unsubscribe/";
 ///
 /// `None` unless the notification is for a patron and the destination is
 /// that patron's personal address (channels and account mail never carry
-/// one), or when no public origin is set.
+/// one), or when the public origin is not set or is not `https` (RFC 8058
+/// one-click needs HTTPS, so a loopback `http` origin gets no link).
 #[must_use]
 pub fn unsubscribe_link(
     public_origin: Option<&str>,
@@ -1412,6 +1413,7 @@ pub fn unsubscribe_link(
     };
     let token = crate::unsubscribe::mint(key, &scope, issued_at)?;
     link_for(public_origin, Some(&format!("{UNSUBSCRIBE_PATH}{token}")))
+        .filter(|link| link.starts_with("https://"))
 }
 
 /// Whether a route with minimum severity `min` takes a notification of
@@ -1696,6 +1698,11 @@ mod tests {
         // No origin, someone else's address, a channel, or a notification
         // that is not a patron's: no link.
         assert_eq!(unsubscribe_link(None, &patron, &own, &key, 9), None);
+        // A loopback `http` origin carries links but no one-click link.
+        assert_eq!(
+            unsubscribe_link(Some("http://127.0.0.1:8787"), &patron, &own, &key, 9),
+            None
+        );
         let other = Destination {
             user_id: Some(8),
             ..own.clone()

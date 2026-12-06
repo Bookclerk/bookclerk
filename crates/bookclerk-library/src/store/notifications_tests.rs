@@ -1642,3 +1642,79 @@ async fn one_click_unsubscribe_turns_off_one_type_at_one_address_under_every_pro
         assert!(late.is_empty(), "{name}: the other type kept its defaults");
     }
 }
+
+/// Two one-click unsubscribes for one patron, on the defaults, on
+/// PostgreSQL: the second waits on the patron's row and then sees the
+/// first's choice, so it neither restores the address the first removed nor
+/// fails on the choice row the first inserted.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_unsubscribes_racing_on_the_defaults_keep_both_addresses_off() {
+    use crate::unsubscribe::UnsubscribeScope;
+    use sea_orm::{ConnectionTrait as _, TransactionTrait as _};
+    let store = super::tests::postgres_test_store().await;
+    let riley = member(&store, &format!("Riley {}", uuid::Uuid::new_v4())).await;
+    let telegram = personal(&store, riley, "telegram-race").await;
+    let mail = personal(&store, riley, "email-race").await;
+    let kind = format!("echo:race_{}", uuid::Uuid::new_v4().simple());
+    store
+        .set_patron_offers(
+            &kind,
+            &[
+                PatronOffer {
+                    plugin_instance_id: "telegram-race".into(),
+                    default_on: true,
+                },
+                PatronOffer {
+                    plugin_instance_id: "email-race".into(),
+                    default_on: true,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    // The first unsubscribe (Telegram) holds the patron's row while it
+    // writes the defaults minus Telegram.
+    #[allow(clippy::disallowed_methods)]
+    let first = store.db().begin().await.unwrap();
+    first
+        .execute_unprepared(&format!(
+            "SELECT 1 FROM users WHERE id = {riley} FOR UPDATE"
+        ))
+        .await
+        .unwrap();
+    let second = {
+        let store = store.clone();
+        let scope = UnsubscribeScope {
+            patron: riley,
+            destination_id: mail.parse().unwrap(),
+            notification_type: kind.clone(),
+        };
+        tokio::spawn(async move { store.unsubscribe_patron_address(&scope).await })
+    };
+    crate::store::event_outbox::guard_tests::wait_for_a_lock_waiter(&first).await;
+    first
+        .execute_unprepared(&format!(
+            "INSERT INTO notify_patron_prefs (user_id, notification_type, enabled, updated_at) \
+               VALUES ({riley}, '{kind}', 1, '2026-12-06T00:00:00Z'); \
+             INSERT INTO notify_patron_targets (user_id, notification_type, destination_id) \
+               VALUES ({riley}, '{kind}', '{mail}')"
+        ))
+        .await
+        .unwrap();
+    first.commit().await.unwrap();
+    assert!(second.await.unwrap().unwrap(), "the second click lands");
+    let choice = store
+        .patron_choices(riley)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|c| c.notification_type == kind)
+        .unwrap();
+    assert!(choice.enabled);
+    assert!(
+        choice.destination_ids.is_empty(),
+        "neither address gets the type: {:?} (telegram {telegram})",
+        choice.destination_ids
+    );
+}

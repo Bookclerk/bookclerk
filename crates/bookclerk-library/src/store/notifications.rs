@@ -2154,6 +2154,7 @@ impl LibraryStore {
         }
         let now = super::now_str();
         let mut statements = vec![
+            lock_patron_choices(user_id),
             batch::exec(
                 "DELETE FROM notify_patron_targets WHERE user_id = ? AND notification_type = ?",
                 vec![batch::int(user_id), batch::text(&choice.notification_type)],
@@ -2201,6 +2202,7 @@ impl LibraryStore {
         self.execute_host_batch(batch::request(
             &format!("notify-choice-clear-{user_id}-{}", uuid::Uuid::new_v4()),
             vec![
+                lock_patron_choices(user_id),
                 batch::exec(
                     "DELETE FROM notify_patron_targets WHERE user_id = ? \
                      AND notification_type = ?",
@@ -2268,6 +2270,7 @@ impl LibraryStore {
         self.execute_host_batch(batch::request(
             &format!("notify-unsubscribe-{patron}-{}", uuid::Uuid::new_v4()),
             vec![
+                lock_patron_choices(patron),
                 batch::exec(
                     &format!(
                         "INSERT OR IGNORE INTO notify_patron_targets \
@@ -2664,4 +2667,24 @@ impl LibraryStore {
             .await?;
         Ok(batch::rows_affected(&reply, 2))
     }
+}
+
+/// The first statement of every batch that writes a patron's notification
+/// choices: it takes the patron's `users` row lock, so on PostgreSQL (READ
+/// COMMITTED) two such batches for one patron run one after the other.
+///
+/// Without it, two one-click unsubscribes that both find no saved choice
+/// would both copy the defaults (the second then restores the address the
+/// first removed) or both insert the choice row (the second fails on the
+/// key). SQLite batches already run one at a time; there it is a no-op
+/// write.
+///
+/// # Arguments
+///
+/// * `user_id` - The patron whose choices the batch writes.
+fn lock_patron_choices(user_id: i64) -> TypedDbStatement {
+    batch::exec(
+        "UPDATE users SET updated_at = updated_at WHERE id = ?",
+        vec![batch::int(user_id)],
+    )
 }

@@ -481,6 +481,10 @@ fn secret_patterns() -> &'static [Regex] {
             r"(?i)\bBookclerk-Clerk\s+[A-Za-z0-9_\-]+",
             // A copy token (`Authorization: Bookclerk-Copy`).
             r"(?i)\bBookclerk-Copy\s+[A-Za-z0-9_\-]+",
+            // A one-click unsubscribe link's token (`/unsubscribe/{token}`,
+            // base64url, at least 67 characters), wherever the link is
+            // quoted: the host's own logs or a notifier echoing the URL.
+            r"/unsubscribe/[A-Za-z0-9_\-]{40,}",
             r"\bAKIA[0-9A-Z]{16}\b",
             r"(?i)(aws_secret_access_key\s*[=:]\s*)\S+",
             r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b",
@@ -723,6 +727,20 @@ mod tests {
         assert!(!out.contains("Zm9vYmFyYmF6cXV4"), "{out}");
         assert!(!out.contains("q8Zl0m3VnS2xR7bW"), "{out}");
         assert!(out.contains("state=s1"), "{out}");
+    }
+
+    #[test]
+    fn redacts_unsubscribe_tokens() {
+        let token = "AQAAAABnAAAAAAAAAAAAAAcS3jVVVVVVVVVVVVVVVVVVVVVVYm9va19yZWFkeR-_xyz0123456789";
+        let s = format!("sending https://library.example/unsubscribe/{token} done=1");
+        let out = redact_str(&s);
+        assert!(!out.contains(token), "{out}");
+        assert!(out.contains("done=1"), "{out}");
+        // The bare route, as request spans log it, stays readable.
+        assert_eq!(
+            redact_str("POST /unsubscribe/{token}"),
+            "POST /unsubscribe/{token}"
+        );
     }
 
     #[test]
