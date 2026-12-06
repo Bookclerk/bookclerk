@@ -401,8 +401,11 @@ function mergePublicMeta(detail: TitleDetail, meta: TitleMeta): TitleDetail {
     published_at: nonempty(detail.published_at) ?? meta.published_at,
     categories: nonempty(detail.categories) ?? meta.categories,
     genre_concepts: detail.genre_concepts?.length ? detail.genre_concepts : meta.genre_concepts,
-    // The server writes the language as a code (`en`, not `english`).
-    language: nonempty(meta.language) ?? detail.language,
+    // The server writes the language as a code (`en`, not `english`), so it
+    // leads a store record; a library record (one with a work) keeps its own.
+    language: detail.work_id
+      ? (nonempty(detail.language) ?? meta.language)
+      : (nonempty(meta.language) ?? detail.language),
     is_abridged: detail.is_abridged ?? meta.is_abridged ?? null,
     // A cover the title already has (the library's stored one) comes first.
     cover_url: hasOwnCover(detail) ? detail.cover_url : meta.cover_url,

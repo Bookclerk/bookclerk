@@ -758,6 +758,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "title_meta_cover"
+path = "fuzz_targets/title_meta_cover.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "shelf_request"
 path = "fuzz_targets/shelf_request.rs"
 test = false

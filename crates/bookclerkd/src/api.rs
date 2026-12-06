@@ -7416,10 +7416,14 @@ async fn discover_title_meta(
     validate_title_meta_query(&body)?;
     let providers: Arc<dyn bookclerk_enrich::MetadataProviders> =
         Arc::new(state.integrations.read().await.clone());
-    let sources = state.sources.read().await;
-    let mut meta = bookclerk_discover::resolve_title_meta(&body, providers, Some(&sources))
-        .await
-        .map_err(internal_err)?;
+    let mut meta = {
+        let sources = state.sources.read().await;
+        bookclerk_discover::resolve_title_meta(&body, providers, Some(&sources))
+            .await
+            .map_err(internal_err)?
+    };
+    // The registry guard is released first: settling reads it again, and a
+    // second read queued behind a waiting writer would never be granted.
     if let Some(meta) = meta.as_mut() {
         settle_title_meta_cover(&state, &body, meta).await;
         state
@@ -7450,23 +7454,11 @@ pub(crate) async fn settle_title_meta_cover(
 ) {
     // Listings are stored under their storefront's plugin key, which a
     // plugin installed from a path does not share with its id.
-    let products: Vec<(String, String)> = {
+    let products = {
         let sources = state.sources.read().await;
-        query
-            .store_editions
-            .iter()
-            .filter_map(|e| {
-                let source = e.source.trim();
-                let product = e.product_id.trim();
-                if source.is_empty() || product.is_empty() {
-                    return None;
-                }
-                let key = sources
-                    .get(source)
-                    .map_or_else(|| source.to_string(), |s| s.plugin_key().to_string());
-                Some((key, product.to_string()))
-            })
-            .collect()
+        bookclerk_discover::title_meta_products(query, |source| {
+            sources.get(source).map(|s| s.plugin_key().to_string())
+        })
     };
     if products.is_empty() {
         return;
@@ -7484,25 +7476,18 @@ pub(crate) async fn settle_title_meta_cover(
             return;
         }
     }
-    let Some(found) = meta
-        .cover_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| c.starts_with("https://"))
-    else {
+    let Some(found) = bookclerk_discover::plan_found_cover(
+        &products,
+        meta.cover_url.as_deref(),
+        meta.asin.as_deref(),
+        meta.isbn.as_deref(),
+    ) else {
         return;
     };
-    let own: Vec<String> = [meta.asin.as_deref(), meta.isbn.as_deref()]
-        .into_iter()
-        .flatten()
-        .map(|id| id.trim().to_ascii_uppercase())
-        .filter(|id| !id.is_empty())
-        .collect();
-    let described: Vec<(String, String)> = products
-        .into_iter()
-        .filter(|(_, product)| own.contains(&product.to_ascii_uppercase()))
-        .collect();
-    if let Err(err) = library.keep_found_cover(&described, found).await {
+    if let Err(err) = library
+        .keep_found_cover(&found.products, &found.cover_url)
+        .await
+    {
         tracing::debug!(error = %err, "title-meta found cover was not kept");
     }
 }

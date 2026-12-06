@@ -650,6 +650,98 @@ fn fill_isbn(query: &TitleMetaQuery) -> Option<&str> {
         })
 }
 
+/// A cover a title-meta answer found, and the stored store products it may
+/// be kept on ([`plan_found_cover`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundCoverPlan {
+    /// The found cover's URL, trimmed; always `https://`.
+    pub cover_url: String,
+    /// The `(plugin key, product id)` pairs the answer describes: those
+    /// whose product id is the answer's own ASIN or ISBN.
+    pub products: Vec<(String, String)>,
+}
+
+/// The `(plugin key, product id)` pairs a title-meta query's store editions
+/// name, in edition order.
+///
+/// Source and product id are trimmed and an edition missing either is
+/// skipped. Listings are stored under their storefront's plugin key, which
+/// a plugin installed from a path does not share with its id, so
+/// `plugin_key` maps a source id to its key; a source it does not know
+/// keeps its id.
+///
+/// # Arguments
+///
+/// * `query` - The title-meta query, already checked.
+/// * `plugin_key` - The plugin key of a deployed storefront, by source id.
+///
+/// # Returns
+///
+/// The products, one per usable edition.
+pub fn title_meta_products(
+    query: &TitleMetaQuery,
+    plugin_key: impl Fn(&str) -> Option<String>,
+) -> Vec<(String, String)> {
+    query
+        .store_editions
+        .iter()
+        .filter_map(|e| {
+            let source = e.source.trim();
+            let product = e.product_id.trim();
+            if source.is_empty() || product.is_empty() {
+                return None;
+            }
+            let key = plugin_key(source).unwrap_or_else(|| source.to_string());
+            Some((key, product.to_string()))
+        })
+        .collect()
+}
+
+/// Decides where a cover a title-meta lookup found may be kept.
+///
+/// The query's products come from the client and the answer's ids and
+/// cover from metadata providers, so a found cover is kept only when it is
+/// an `https://` URL, and only on a product whose id (ignoring ASCII case
+/// and surrounding space) is the answer's own ASIN or ISBN. A query cannot
+/// pin one title's cover on another title's listing.
+///
+/// # Arguments
+///
+/// * `products` - The query's products ([`title_meta_products`]).
+/// * `cover_url` - The cover the lookup found.
+/// * `asin` - The answer's ASIN.
+/// * `isbn` - The answer's ISBN.
+///
+/// # Returns
+///
+/// The cover and the products it may be kept on, or `None` when it may be
+/// kept nowhere.
+pub fn plan_found_cover(
+    products: &[(String, String)],
+    cover_url: Option<&str>,
+    asin: Option<&str>,
+    isbn: Option<&str>,
+) -> Option<FoundCoverPlan> {
+    let cover = cover_url
+        .map(str::trim)
+        .filter(|c| c.starts_with("https://"))?;
+    let own: Vec<String> = [asin, isbn]
+        .into_iter()
+        .flatten()
+        .map(|id| id.trim().to_ascii_uppercase())
+        .filter(|id| !id.is_empty())
+        .collect();
+    let described: Vec<(String, String)> = products
+        .iter()
+        .filter(|(_, product)| own.contains(&product.trim().to_ascii_uppercase()))
+        .cloned()
+        .collect();
+    (!described.is_empty()).then(|| FoundCoverPlan {
+        cover_url: cover.to_string(),
+        products: described,
+    })
+}
+
 /// Plans the catalog-detail lookups that can fill `query`, in the order to
 /// try them.
 ///
