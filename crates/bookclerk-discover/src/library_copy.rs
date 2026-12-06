@@ -80,12 +80,14 @@ fn holds_this_edition(hit: &CatalogSearchHit, held: &bookclerk_library::HeldIden
         || products.iter().any(|p| held.product_ids.contains(p))
 }
 
-/// Sets `in_library` on every hit of a catalog search page.
+/// Sets `in_library` and `library_work_id` on every hit of a catalog
+/// search page.
 ///
 /// A hit is this edition when one of its ASIN, ISBN or store products
 /// belongs to a held edition, and another edition when only its work (from
 /// the listing pool, or else the library's resolver) is held. A hit the library
-/// does not hold gets `None`.
+/// does not hold gets `None`. A hit whose work is held also names that work,
+/// so its dialog shows the library's own record of the book.
 ///
 /// # Arguments
 ///
@@ -121,11 +123,11 @@ pub async fn join_search_library_copies(
     // The rest: their work, from the pool first, else from the resolver.
     let keyed =
         |source: &str, product: &str| plugin_key_of(source).map(|key| (key, product.to_string()));
+    // Every hit's work, so a held hit also names the library work its
+    // dialog opens.
     let listings: Vec<(String, String)> = hits
         .iter()
-        .zip(&copy)
-        .filter(|(_, c)| c.is_none())
-        .flat_map(|(h, _)| {
+        .flat_map(|h| {
             h.store_editions
                 .iter()
                 .filter_map(|e| keyed(&e.source, &e.product_id))
@@ -139,11 +141,7 @@ pub async fn join_search_library_copies(
         works_of_listings(library, &listings).await?
     };
     let mut work_of_hit: Vec<Option<String>> = Vec::with_capacity(hits.len());
-    for (hit, c) in hits.iter().zip(&copy) {
-        if c.is_some() {
-            work_of_hit.push(None);
-            continue;
-        }
+    for hit in hits.iter() {
         let pooled = hit
             .store_editions
             .iter()
@@ -175,13 +173,13 @@ pub async fn join_search_library_copies(
         .into_iter()
         .collect();
     let held_works = library.held_works(&works).await?;
-    for (c, work) in copy.iter_mut().zip(work_of_hit) {
-        if work.is_some_and(|w| held_works.contains(&w)) {
+    for ((hit, c), work) in hits.iter_mut().zip(copy.iter_mut()).zip(work_of_hit) {
+        let held = work.filter(|w| held_works.contains(w));
+        if c.is_none() && held.is_some() {
             *c = Some(LibraryCopy::OtherEdition);
         }
-    }
-    for (hit, c) in hits.iter_mut().zip(copy) {
-        hit.in_library = c;
+        hit.in_library = *c;
+        hit.library_work_id = held;
     }
     Ok(())
 }

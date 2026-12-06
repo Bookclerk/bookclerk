@@ -167,6 +167,12 @@ pub struct CatalogSearchHit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "this_edition")]
     pub in_library: Option<crate::library_copy::LibraryCopy>,
+    /// The library work this hit is a copy of, when the library holds that
+    /// work (whichever edition), so the hit's dialog can open the library's
+    /// own record. Filled by the daemon after the search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "0e9a4b2c-6d1f-4a8e-b3c5-7f2d1e0a9b84")]
+    pub library_work_id: Option<String>,
 }
 
 /// Paged catalog-search response.
@@ -945,6 +951,7 @@ fn candidate_to_hit(work_key: String, c: StorefrontCandidate, region: &str) -> C
         purchase_hints,
         available_through: Vec::new(),
         in_library: None,
+        library_work_id: None,
     }
 }
 

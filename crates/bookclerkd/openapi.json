@@ -60892,6 +60892,14 @@
                 "type": "null"
               }
             ]
+          },
+          "library_work_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The library work this hit is a copy of, when the library holds that\nwork (whichever edition), so the hit's dialog can open the library's\nown record. Filled by the daemon after the search.",
+            "example": "0e9a4b2c-6d1f-4a8e-b3c5-7f2d1e0a9b84"
           }
         }
       },
@@ -67489,6 +67497,14 @@
           "plugin_key": {
             "type": "string",
             "description": "The storefront plugin that lists it.",
+            "example": "audible"
+          },
+          "store": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The id of the deployed storefront whose plugin is `plugin_key`\n(what store names and icons are looked up by), when one is deployed\non this node; a plugin installed from a path has a key that is not\nits id.",
             "example": "audible"
           },
           "marketplace": {
@@ -79735,6 +79751,14 @@
             "description": "The storefront plugin of the listing; absent for the work's own\nmetadata.",
             "example": "audible"
           },
+          "store": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The id of the deployed storefront whose plugin is `plugin_key`,\nwhen one is deployed on this node.",
+            "example": "audible"
+          },
           "labels": {
             "type": "array",
             "items": {
@@ -80164,6 +80188,13 @@
             ],
             "description": "`Some(true)` abridged / `Some(false)` unabridged when the storefront said so.",
             "example": false
+          },
+          "genre_concepts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkGenreJson"
+            },
+            "description": "The genre vocabulary concepts [`Self::categories`] resolve to, most\nspecific only, as a library work's details list them, so a dialog\nshows the same normalized genres for a store record as for a work."
           },
           "rating_overall": {
             "type": [
@@ -82829,7 +82860,7 @@
       },
       "WorkGenreJson": {
         "type": "object",
-        "description": "One genre vocabulary concept of a work.",
+        "description": "One genre vocabulary concept of a title.",
         "required": [
           "id",
           "label",

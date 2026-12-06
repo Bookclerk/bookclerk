@@ -242,6 +242,8 @@ package = "bookclerk-discover"
 paths = [
   "fuzz/corpus/title_meta_fill/**",
   "fuzz/oracles/title_meta_fill.rs",
+  "fuzz/corpus/title_meta_cover/**",
+  "fuzz/oracles/title_meta_cover.rs",
   "fuzz/corpus/shelf_request/**",
   "fuzz/oracles/shelf_request.rs",
 ]

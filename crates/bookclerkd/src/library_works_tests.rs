@@ -822,7 +822,7 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
             facet: "genre",
         }],
         store_genres: vec![StoreGenres {
-            plugin_key: Some("audible".into()),
+            plugin_key: Some("path:file:///opt/pk-audible".into()),
             labels: vec!["Science Fiction & Fantasy > Fantasy > Epic".into()],
         }],
     };
@@ -836,8 +836,20 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
         tags: None,
         updated_at: Utc::now(),
     };
-    let json =
-        serde_json::to_value(detail_json(detail, Some(state), true, &app.covers)).expect("json");
+    let json = serde_json::to_value(detail_json(
+        detail,
+        Some(state),
+        true,
+        &app.covers,
+        &StoreIds::from([
+            (
+                "path:file:///opt/pk-audible".to_string(),
+                "audible".to_string(),
+            ),
+            ("podcasts".to_string(), "podcasts".to_string()),
+        ]),
+    ))
+    .expect("json");
     assert_eq!(json["kind"], "podcast");
     assert_eq!(json["state"]["is_finished"], true);
     assert_eq!(json["state"]["rating_overall"], 4.5);
@@ -856,7 +868,13 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
     assert_eq!(holding["entitlement"], "free");
     assert_eq!(json["genres"][0]["id"], "epic-fantasy");
     assert_eq!(json["genres"][0]["facet"], "genre");
-    assert_eq!(json["store_genres"][0]["plugin_key"], "audible");
+    // A path-installed plugin's key is not its id; the wire names both.
+    assert_eq!(
+        json["store_genres"][0]["plugin_key"],
+        "path:file:///opt/pk-audible"
+    );
+    assert_eq!(json["store_genres"][0]["store"], "audible");
+    assert_eq!(edition["listings"][0]["store"], "podcasts");
 }
 
 #[test]
@@ -1576,4 +1594,77 @@ async fn a_conditional_library_get_observes_each_committed_enrichment_cover() {
     let (_, unchanged) = get_json(&app, None, &conditional(&completed)).await;
     assert_eq!(unchanged["changed_ids"], serde_json::json!([]));
     assert_eq!(unchanged["works"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn title_meta_takes_the_stored_cover_and_keeps_a_found_one() {
+    let files = tempfile::tempdir().expect("tempdir");
+    let (state, library, ids) = library_with_three_works(&files).await;
+    let meta = |asin: &str, cover: &str| -> bookclerk_discover::TitleMeta {
+        serde_json::from_value(serde_json::json!({
+            "asin": asin,
+            "title": "Dune",
+            "cover_url": cover,
+        }))
+        .expect("meta")
+    };
+    let query = |product: &str| -> bookclerk_discover::TitleMetaQuery {
+        serde_json::from_value(serde_json::json!({
+            "title": "Dune",
+            "store_editions": [{"source": "audible", "product_id": product}],
+        }))
+        .expect("query")
+    };
+
+    // No stored cover: a found cover for another product is not kept, and
+    // the answer keeps its own cover.
+    let mut other = meta("B0OTHER001", "https://img.example/other.jpg");
+    crate::api::settle_title_meta_cover(&state, &query("B002"), &mut other).await;
+    assert_eq!(
+        other.cover_url.as_deref(),
+        Some("https://img.example/other.jpg")
+    );
+    assert_eq!(
+        library
+            .stored_cover_of_products(&[("audible".into(), "B002".into())])
+            .await
+            .expect("read"),
+        None
+    );
+
+    // The answer for this product: its cover is kept on the listing.
+    let mut found = meta("B002", "https://img.example/dune.jpg");
+    crate::api::settle_title_meta_cover(&state, &query("B002"), &mut found).await;
+    assert_eq!(
+        library
+            .stored_cover_of_products(&[("audible".into(), "B002".into())])
+            .await
+            .expect("read")
+            .as_deref(),
+        Some("https://img.example/dune.jpg")
+    );
+
+    // From then on the stored cover is the answer's, whatever a lookup found.
+    let mut later = meta("B002", "https://img.example/later.jpg");
+    later.cover_path = Some("/api/covers/stale".into());
+    crate::api::settle_title_meta_cover(&state, &query("B002"), &mut later).await;
+    assert_eq!(
+        later.cover_url.as_deref(),
+        Some("https://img.example/dune.jpg")
+    );
+    assert_eq!(
+        later.cover_path, None,
+        "the caller signs the stored cover again"
+    );
+
+    // A query naming no store edition is left as it is.
+    let mut bare = meta("B002", "https://img.example/bare.jpg");
+    let none: bookclerk_discover::TitleMetaQuery =
+        serde_json::from_value(serde_json::json!({"title": "Dune"})).expect("query");
+    crate::api::settle_title_meta_cover(&state, &none, &mut bare).await;
+    assert_eq!(
+        bare.cover_url.as_deref(),
+        Some("https://img.example/bare.jpg")
+    );
+    assert_eq!(ids.len(), 3);
 }

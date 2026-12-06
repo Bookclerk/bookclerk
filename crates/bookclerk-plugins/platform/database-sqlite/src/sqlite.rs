@@ -933,9 +933,12 @@ impl ReaderPool {
         &self,
         budget: &ExecBudget,
     ) -> std::result::Result<tokio::sync::OwnedSemaphorePermit, DbErr> {
+        // One acquisition future, polled across every pause, keeps this
+        // waiter's place in the semaphore's FIFO queue.
+        let wait = Arc::clone(&self.permits).acquire_owned();
+        tokio::pin!(wait);
         loop {
-            let wait = Arc::clone(&self.permits).acquire_owned();
-            match tokio::time::timeout(BEGIN_CONTENTION_PAUSE, wait).await {
+            match tokio::time::timeout(BEGIN_CONTENTION_PAUSE, &mut wait).await {
                 Ok(permit) => {
                     return permit.map_err(|_| DbErr::Custom("sqlite read pool closed".into()))
                 }

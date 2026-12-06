@@ -38,6 +38,11 @@ export type TitleDetail = {
   library_edition_id?: string | null;
   /** The library work this detail shows, when it is one. */
   work_id?: string | null;
+  /**
+   * The library work a store record is a copy of, when the library holds
+   * it: the dialog then loads that work and shows the library's record.
+   */
+  held_work_id?: string | null;
   /** The caller's own state for the library work, when they recorded one. */
   user_state?: WorkState | null;
   /** Whether the caller can keep their own state for the library work. */
@@ -125,6 +130,7 @@ export function titleDetailFromCatalog(
     available_through: title.available_through,
     wishlist_uuid: title.wishlist_uuid,
     wish_work_id: title.wish_work_id,
+    held_work_id: title.library_work_id ?? null,
     store_editions: title.store_editions,
     sources: title.sources,
     purchase_hints: title.purchase_hints,
@@ -150,16 +156,19 @@ const MAX_STORE_EDITIONS = 16;
  * details' title-meta and sample lookups can ask each store for its own
  * record (and its sample) rather than only the stores that answer by ISBN.
  *
- * @param listings - The listings of the work's editions, best edition first.
+ * @param listings - The listings of the work's editions, best edition first;
+ *   each names its store by `store` (the deployed storefront's id) when the
+ *   server gave it, else by its plugin key.
  * @returns Distinct store editions, at most {@link MAX_STORE_EDITIONS}.
  */
 export function storeEditionsOf(
-  listings: readonly { plugin_key: string; product_id: string }[],
+  listings: readonly { plugin_key: string; store?: string | null; product_id: string }[],
 ): StoreEdition[] {
   const seen = new Set<string>();
   const out: StoreEdition[] = [];
   for (const l of listings) {
-    const source = l.plugin_key.trim();
+    // Stores are asked by their id; a path-installed plugin's key is not it.
+    const source = (l.store ?? l.plugin_key).trim();
     const product_id = l.product_id.trim();
     const key = `${source}\u0000${product_id}`;
     if (!source || !product_id || seen.has(key)) continue;
@@ -223,7 +232,7 @@ export function titleDetailFromWork(work: WorkDetail, status: AcquireStatus): Ti
     rating_story: work.state?.rating_story ?? null,
     acquire_status: status,
     acquirable_editions: acquirableEditions(work).length,
-    source: listing?.plugin_key ?? null,
+    source: listing?.store ?? listing?.plugin_key ?? null,
     marketplace: listing?.marketplace ?? null,
     product_id: listing?.product_id ?? null,
     content_kind: work.kind,

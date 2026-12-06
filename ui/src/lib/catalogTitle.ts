@@ -60,6 +60,8 @@ export type CatalogTitle = {
   available_through?: BranchAvailability[];
   /** Whether the library already holds this edition or another edition (search hits only). */
   in_library?: LibraryCopy | null;
+  /** The library work a held search hit is a copy of (search hits only). */
+  library_work_id?: string | null;
 };
 
 /**
@@ -631,6 +633,7 @@ export function catalogTitleFromHit(
     wishlist_uuid: wishlistUuid ?? null,
     available_through: hit.available_through,
     in_library: hit.in_library ?? null,
+    library_work_id: hit.library_work_id ?? null,
   });
 }
 

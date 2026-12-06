@@ -525,6 +525,22 @@ fn cohesion(likeness: &[Vec<f64>], groups: &[Vec<usize>]) -> f64 {
     }
 }
 
+/// The share of the best split's [`cohesion`] a split with more groups
+/// must hold to be kept instead for a taste large enough to want them
+/// ([`wanted_axes`]).
+const AXIS_COHESION_SLACK: f64 = 0.8;
+
+/// Seed works per axis a taste reads as: a library of a hundred books has
+/// more leanings than one of twenty, so a split with up to that many
+/// groups that holds almost as well is kept ([`wanted_axes`]).
+const WORKS_PER_AXIS: usize = 15;
+
+/// How many axes a taste of `works` grouped works reads as: one per
+/// [`WORKS_PER_AXIS`] works, from two up to [`MAX_TASTE_AXES`].
+fn wanted_axes(works: usize) -> usize {
+    (works / WORKS_PER_AXIS).clamp(2, MAX_TASTE_AXES)
+}
+
 /// Splits the seed works of a taste into groups that sit together in the
 /// embedding space.
 ///
@@ -545,11 +561,16 @@ fn cohesion(likeness: &[Vec<f64>], groups: &[Vec<usize>]) -> f64 {
 /// 2. Each split is settled: works move to the group they are most like,
 ///    and a group left with one work is dissolved (`settle`).
 /// 3. The split whose groups hold together best is kept (`cohesion`);
-///    of two that hold as well, the one with fewer groups. A small taste
-///    with one clear leaning is two groups, not three made up to fill a
-///    chart. Works that do not split at all (under
-///    `GROUPING_MIN_COHESION`), or fewer than four of them, are one
-///    group.
+///    of two that hold as well, the one with fewer groups. A larger taste
+///    then keeps a split with more groups instead, up to what a taste of
+///    that many works reads as (`wanted_axes`: one per
+///    `WORKS_PER_AXIS` works, two to [`MAX_TASTE_AXES`]), the most
+///    groups that still hold at least `AXIS_COHESION_SLACK` as well as
+///    the best. A small taste with one clear leaning is two groups, not
+///    three made up to fill a chart, and a library of a hundred books
+///    shows more than three leanings when its works split that way. Works
+///    that do not split at all (under `GROUPING_MIN_COHESION`), or fewer
+///    than four of them, are one group.
 ///
 /// # Arguments
 ///
@@ -593,20 +614,49 @@ pub fn cluster(seeds: &[AxisSeed]) -> Vec<Vec<usize>> {
         .map(|a| vectors.iter().map(|b| f64::from(dot(a, b))).collect())
         .collect();
     let most = MAX_TASTE_AXES.min(vectors.len() / AXIS_MIN_WORKS);
-    let mut kept: Vec<Vec<usize>> = vec![(0..vectors.len()).collect()];
-    let mut best = GROUPING_MIN_COHESION;
+    // Every settled split that holds together at all, fewest groups first.
+    let mut held_splits: Vec<(f64, Vec<Vec<usize>>)> = Vec::new();
     for split in splits(&likeness, most) {
         let groups: Vec<Vec<usize>> = groups_of(&settle(&vectors, split))
             .into_iter()
             .filter(|group| group.len() >= AXIS_MIN_WORKS)
             .collect();
         let held = cohesion(&likeness, &groups);
-        // Fewer groups come first: more must hold together better.
-        if held > best + 1e-6 {
-            best = held;
-            kept = groups;
+        if groups.len() >= 2 && held > GROUPING_MIN_COHESION + 1e-6 {
+            held_splits.push((held, groups));
         }
     }
+    // The split that holds together best; of two that hold as well, the
+    // one with fewer groups (they come first).
+    let mut best: Option<usize> = None;
+    for (at, (held, _)) in held_splits.iter().enumerate() {
+        if best.is_none_or(|b| *held > held_splits[b].0 + 1e-6) {
+            best = Some(at);
+        }
+    }
+    // A larger taste reads as more leanings: a split with more groups, up
+    // to what a taste this size reads as, is kept instead while it holds
+    // nearly as well. Never fewer groups than the best split has.
+    let wanted = wanted_axes(vectors.len());
+    let chosen = best.map(|b| {
+        let (best_held, best_groups) = (held_splits[b].0, held_splits[b].1.len());
+        held_splits
+            .iter()
+            .enumerate()
+            .filter(|(_, (held, groups))| {
+                groups.len() > best_groups
+                    && groups.len() <= wanted
+                    && *held >= best_held * AXIS_COHESION_SLACK
+            })
+            .max_by(|(_, (held_a, a)), (_, (held_b, b))| {
+                a.len().cmp(&b.len()).then_with(|| held_a.total_cmp(held_b))
+            })
+            .map_or(b, |(at, _)| at)
+    });
+    let kept: Vec<Vec<usize>> = match chosen {
+        Some(at) => held_splits.swap_remove(at).1,
+        None => vec![(0..vectors.len()).collect()],
+    };
     let mut groups: Vec<(f64, Vec<usize>)> = kept
         .into_iter()
         .map(|group| {
