@@ -349,7 +349,7 @@ fn pg_row_payload_len(row: &QueryResult) -> usize {
 }
 
 /// Lower bound of one SQLite proxy row's encoded size, as
-/// [`pg_row_payload_len`] is for a PostgreSQL row.
+/// the PostgreSQL path charges a PostgreSQL row.
 ///
 /// Charges the row and cell framing of the encoded result plus each cell's
 /// raw bytes: text as its UTF-8 bytes and a blob as its bytes, numbers and
