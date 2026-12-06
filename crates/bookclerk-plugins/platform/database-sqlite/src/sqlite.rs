@@ -2322,8 +2322,9 @@ mod tests {
     }
 
     /// Autocommit statements outside a transaction get the same busy budget as
-    /// `BEGIN`. A peer that holds the file lock for longer than one busy slice
-    /// must delay a read or a write on another connection, not fail it.
+    /// `BEGIN`. A peer that holds the write lock for longer than one busy
+    /// slice must delay a write on another connection, not fail it. Under WAL
+    /// a read does not wait at all: it sees the last committed snapshot.
     #[tokio::test]
     async fn autocommit_statements_wait_for_a_writer_on_another_connection() {
         use sea_orm::ConnectionTrait;
