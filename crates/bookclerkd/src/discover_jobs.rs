@@ -856,10 +856,11 @@ pub async fn run_discover_feed(
         let read = library.newest_discover_candidate_fetch(&subject).await?;
         let report =
             bookclerk_discover::rank_subject_feed(&library, &sources, &subject, &opts).await?;
-        if report.stored && report.changed && !changed {
-            // Published as soon as it is stored, so a read that fails after
-            // it (and a retry that then finds the feed current and skips)
-            // cannot lose the announcement.
+        if report.stored && report.changed {
+            // Every changed feed is published as soon as it is stored, so a
+            // read that fails after it (and a retry that then finds the feed
+            // current and skips) cannot lose the announcement, and a later
+            // pass that changes the feed again warms its own covers.
             changed = true;
             warm_feed_covers(state, &library, &subject).await;
             // Open Discover pages on this node re-read at once; other nodes
