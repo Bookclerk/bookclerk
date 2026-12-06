@@ -1,4 +1,5 @@
-//! Repeat a library read while a peer writer holds the SQLite file.
+//! Repeat a library read while a peer writer holds the SQLite file, and a
+//! consume-once op whose reply was lost.
 
 use std::future::Future;
 use std::time::Duration;
@@ -43,9 +44,35 @@ where
     }
 }
 
+/// Attempts of a consume-once op whose reply may have been lost.
+const LOST_CONSUME_ATTEMPTS: u32 = 3;
+
+/// Runs a consume-once op again while it fails with
+/// [`LibraryError::Unavailable`] (a lost or ambiguous reply), up to
+/// [`LOST_CONSUME_ATTEMPTS`] in all.
+///
+/// `op` must reuse the request's [`crate::ConsumeCallId`], so an attempt
+/// that committed before its reply was lost replays its receipt instead of
+/// reporting the row as already consumed. Any other failure returns at once.
+pub(crate) async fn retry_lost_consume<T, F, Fut>(mut op: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T>>,
+{
+    let mut attempt = 1u32;
+    loop {
+        match op().await {
+            Err(LibraryError::Unavailable(_)) if attempt < LOST_CONSUME_ATTEMPTS => {
+                attempt += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_lock_contention;
+    use super::{is_lock_contention, retry_lost_consume};
     use crate::error::LibraryError;
 
     #[test]
@@ -61,5 +88,41 @@ mod tests {
         assert!(is_lock_contention(&busy));
         let locked = LibraryError::Other(anyhow::anyhow!("SQLITE_LOCKED"));
         assert!(is_lock_contention(&locked));
+    }
+
+    #[tokio::test]
+    async fn a_lost_consume_is_retried_and_other_failures_are_not() {
+        let mut calls = 0u32;
+        let out: crate::error::Result<u32> = retry_lost_consume(|| {
+            calls += 1;
+            let n = calls;
+            async move {
+                if n < 2 {
+                    Err(LibraryError::Unavailable("reply lost".into()))
+                } else {
+                    Ok(n)
+                }
+            }
+        })
+        .await;
+        assert_eq!(out.unwrap(), 2);
+
+        let mut calls = 0u32;
+        let out: crate::error::Result<()> = retry_lost_consume(|| {
+            calls += 1;
+            async { Err(LibraryError::Unavailable("still lost".into())) }
+        })
+        .await;
+        assert!(matches!(out, Err(LibraryError::Unavailable(_))));
+        assert_eq!(calls, 3, "three attempts in all");
+
+        let mut calls = 0u32;
+        let out: crate::error::Result<()> = retry_lost_consume(|| {
+            calls += 1;
+            async { Err(LibraryError::Other(anyhow::anyhow!("bad"))) }
+        })
+        .await;
+        assert!(matches!(out, Err(LibraryError::Other(_))));
+        assert_eq!(calls, 1);
     }
 }

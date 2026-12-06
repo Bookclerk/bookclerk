@@ -406,7 +406,7 @@ impl SqliteProxy {
                         }
                     }
                 }
-                let nbytes = bookclerk_db_exec::encoded_proxy_row_len(&values);
+                let nbytes = bookclerk_db_exec::proxy_row_payload_len(values.values());
                 bookclerk_db_exec::note_encoded_result_bytes(&mut result_bytes, nbytes, byte_cap)?;
                 out.push(ProxyRow { values });
                 if budget.note_row() {

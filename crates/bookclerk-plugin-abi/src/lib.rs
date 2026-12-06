@@ -213,9 +213,10 @@ pub use host_envelope::{AdapterExecuteRequest, CanonicalExecuteRequest, Unresolv
 pub use kind::*;
 pub use methods::METHOD_NAMES;
 pub use plugin_migration::{
-    capnp_u32_len, plugin_migration_registration_bytes, require_plugin_migration_json_lists,
-    require_plugin_migration_registration, PluginMigration, PluginMigrationOp,
-    MAX_PLUGIN_MIGRATION_ID_BYTES, PLUGIN_MIGRATIONS_TABLE,
+    capnp_u32_len, plugin_migration_registration_bytes, require_plugin_migration_apply_fits,
+    require_plugin_migration_json_lists, require_plugin_migration_registration, PluginMigration,
+    PluginMigrationOp, MAX_PLUGIN_MIGRATION_ID_BYTES, PLUGIN_MIGRATIONS_TABLE,
+    PLUGIN_MIGRATION_APPLY_OVERHEAD,
 };
 pub use sql_desugar::{desugar_canonical_sql, desugar_execute_request};
 #[cfg(feature = "host")]

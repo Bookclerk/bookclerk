@@ -719,6 +719,13 @@ Structured statuses include `ok`, `empty`, `lastOwner`, `claimInvalid`,
 operations use `DELETE … RETURNING`, so a missing or expired row can't be
 observed twice.
 
+A consume-once operation (OIDC sign-in state, WebAuthn challenge) keys
+its receipt on the row and on an id the daemon picks for each HTTP
+request. When a reply is lost, the daemon retries the same request up to
+three times in all under that id, and the retry gets the payload back.
+A different request that presents the same state or challenge, even
+inside the receipt's lifetime, finds it already used.
+
 ### Capabilities and limits
 
 After `openSession` the host calls the typed

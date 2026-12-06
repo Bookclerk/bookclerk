@@ -527,6 +527,36 @@ test("the alphabetical catalog listing is recognised", () => {
   assert.ok(!looksLikeFallbackListing(listing, searchWords("The 1 of")));
 });
 
+test("a grid item's final price reaches its catalog hit", () => {
+  const page = `<ol>
+    <li class="product-item" data-product-id="1"><div class="price-box">
+      <span data-price-amount="29.99" data-price-type="oldPrice"></span>
+      <span data-price-amount="19.99" data-price-type="finalPrice"></span></div></li>
+    <li class="product-item" data-product-id="2"><span data-price-amount="0"></span></li>
+    <li class="product-item" data-product-id="3"><span data-price-amount="12.5e9"></span></li>
+    <li class="product-item" data-product-id="4"><span data-price-amount="ten"></span></li>
+    <li class="product-item" data-product-id="5"></li>
+  </ol>`;
+  const products = parseCatalogGrid(page);
+  assert.deepEqual(
+    products.map((p) => p.price),
+    [
+      { cents: 1999, label: "$19.99" },
+      { cents: 0, label: "FREE" },
+      undefined,
+      undefined,
+      undefined,
+    ],
+  );
+  const hit = gaCatalogHit(products[0] ?? { productId: "", title: "" }, "search");
+  assert.deepEqual([hit.priceCents, hit.currency, hit.priceLabel], [1999n, "USD", "$19.99"]);
+  const bare = gaCatalogHit(products[4] ?? { productId: "", title: "" }, "search");
+  assert.deepEqual(
+    [bare.priceCents, bare.currency, bare.priceLabel],
+    [undefined, undefined, undefined],
+  );
+});
+
 test("grid readers handle ids, titles and covers the store writes several ways", () => {
   const name = Buffer.from("Base64 Títle").toString("base64");
   const page = `<ol>

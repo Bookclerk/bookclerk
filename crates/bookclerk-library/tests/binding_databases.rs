@@ -39,7 +39,7 @@ async fn apply_plugin_tables(db: &DatabaseConnection, creates: &[&str]) {
         })
         .collect();
     let sequence = prove_plugin_migration_sequence(migrations).expect("plugin sequence");
-    apply_plugin_migrations(db, &sequence)
+    apply_plugin_migrations(db, &sequence, 0)
         .await
         .expect("apply plugin migrations");
 }

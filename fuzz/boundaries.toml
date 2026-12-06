@@ -259,6 +259,13 @@ input_from = "signed-in operator or owner"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.unsubscribe_token]
+crate = "bookclerk-library"
+boundary = "The token in the unsigned /unsubscribe/{token} routes: which patron, address and notification type one click turns off"
+input_from = "anyone who can reach the library"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.notify_cursor]
 crate = "bookclerk-library"
 boundary = "The cursor query parameter of the notification delivery log and a patron's inbox: a token the caller sends back"
@@ -765,6 +772,14 @@ boundary = "Audible's catalog reply for a series product: its child books and th
 input_from = "store"
 # The audible guest's listSeries parses it for the catalog fill.
 side = "host"
+artifacts = ["bookclerk"]
+
+[targets.accept_language]
+crate = "bookclerk-audible-catalog"
+boundary = "A browser's Accept-Language header, read into the Audible marketplace the library's sign-in page preselects"
+input_from = "anyone who can open a sign-in page"
+# The audible guest reads it while serving the sign-in the host forwards.
+side = "guest"
 artifacts = ["bookclerk"]
 
 [targets.html_parse]

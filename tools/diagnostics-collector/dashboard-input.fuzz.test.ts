@@ -22,7 +22,9 @@
 // - decodeIssuePage reads GitHub's issue listing; its result moves the
 //   sync cursor and is what storeIssue writes.
 // - decodeInstallationId, decodeInstallationToken, decodeAccessToken,
-//   oauthErrorCode and decodeUser read GitHub's answers during sign-in and token minting.
+//   oauthErrorCode and decodeUser read GitHub's answers during sign-in and token minting;
+//   retryAfterSeconds reads the Retry-After header of a throttled code
+//   exchange, and its result decides whether and how long sign-in waits.
 // - parseIssueNotify reads the ingest Action's issue notice and decodeIssue
 //   the issue it names, read back from GitHub.
 // - decodeListPage reads B2's file listing; its result names the objects
@@ -78,6 +80,7 @@ import {
   MAX_ATTACH_IDS,
   MAX_ATTACH_ISSUES,
   oauthErrorCode,
+  retryAfterSeconds,
   decodeInstallationId,
   decodeInstallationToken,
   decodeIssuePage,
@@ -1639,6 +1642,18 @@ function checkAuthResponse(input: { kind: string; data: unknown }, label: string
         label,
       );
       break;
+    case "retry_after": {
+      let expected: number | null = null;
+      if (typeof d === "string") {
+        const v = d.trim();
+        if (v.length >= 1 && v.length <= 6 && [...v].every((c) => c >= "0" && c <= "9")) {
+          const n = parseInt(v, 10);
+          if (n <= 86400) expected = n;
+        }
+      }
+      assert.equal(retryAfterSeconds(typeof d === "string" ? d : null), expected, label);
+      break;
+    }
     case "user": {
       const ok =
         posInt(o.id) &&
@@ -1726,6 +1741,7 @@ describe("GitHub REST decoding", () => {
       id: 7,
       login: "octo",
     });
+    assert.equal(retryAfterSeconds(JSON.parse(seedNamed(auth, "retry_after.json")).data), 30);
     const labeled = decodeIssuePage(JSON.parse(seedNamed(pages, "labels.json"))).issues;
     assert.deepEqual(
       labeled.map((i) => i.fixed_in_label),

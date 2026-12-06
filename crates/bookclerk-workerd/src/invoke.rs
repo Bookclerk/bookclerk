@@ -598,6 +598,19 @@ impl InvokeClient {
             // released when it drops (an id the isolate already took is
             // ignored there).
             unopened.id = None;
+            // A body that breaks after its `200` cannot carry the guest's
+            // error, so a failed read asks the bridge for it by id.
+            let failure_path = format!(
+                "/fetch/stream/failure?id={}",
+                crate::bridge_stdio::percent_encode(&id)
+            );
+            let lookup: FailureLookup = Box::new(move || {
+                Box::pin(async move { http.get_stream_failure(&failure_path).await })
+            });
+            let body: bookclerk_plugin_abi::FetchReader = Box::pin(TypedFailureRead {
+                inner: body,
+                state: FailureState::Reading(Some(lookup)),
+            });
             Ok(body)
         })
         .into_byte_source()
@@ -613,6 +626,81 @@ impl InvokeClient {
                     "isolate replies may only carry adapterSession or fetchStream capabilities, not {other:?}"
                 )))
                 .hook
+            }
+        }
+    }
+}
+
+/// Asks the bridge for a body's recorded mid-stream failure, once.
+type FailureLookup = Box<
+    dyn FnOnce() -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<bookclerk_plugin_abi::PluginError>> + Send>,
+        > + Send,
+>;
+
+/// Progress of a [`TypedFailureRead`].
+enum FailureState {
+    /// Passing reads through; holds the lookup until a read fails.
+    Reading(Option<FailureLookup>),
+    /// A read failed; asking the bridge, with the read's own error to fall
+    /// back on.
+    Asking(
+        std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<bookclerk_plugin_abi::PluginError>> + Send>,
+        >,
+        Option<std::io::Error>,
+    ),
+    /// The failure was reported; later reads report the read's error again.
+    Failed,
+}
+
+/// A fetched file's body from `GET /fetch/stream` whose failure after the
+/// `200` is replaced by the isolate's own error when it recorded one, so a
+/// store's `rate_limited` mid-download keeps its code and retry delay.
+struct TypedFailureRead {
+    /// The body as the bridge sends it.
+    inner: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
+    /// Passing through, asking the bridge, or done.
+    state: FailureState,
+}
+
+impl tokio::io::AsyncRead for TypedFailureRead {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        use std::task::Poll;
+        loop {
+            let this = &mut *self;
+            match &mut this.state {
+                FailureState::Reading(lookup) => match this.inner.as_mut().poll_read(cx, buf) {
+                    Poll::Ready(Err(err)) => {
+                        let Some(lookup) = lookup.take() else {
+                            return Poll::Ready(Err(err));
+                        };
+                        this.state = FailureState::Asking(lookup(), Some(err));
+                    }
+                    other => return other,
+                },
+                FailureState::Asking(ask, err) => {
+                    let Poll::Ready(recorded) = ask.as_mut().poll(cx) else {
+                        return Poll::Pending;
+                    };
+                    let err = err
+                        .take()
+                        .unwrap_or_else(|| std::io::Error::other("fetched file stream failed"));
+                    this.state = FailureState::Failed;
+                    return Poll::Ready(Err(match recorded {
+                        Some(guest) => std::io::Error::other(guest),
+                        None => err,
+                    }));
+                }
+                FailureState::Failed => {
+                    return Poll::Ready(Err(std::io::Error::other(
+                        "fetched file stream already failed",
+                    )));
+                }
             }
         }
     }
@@ -899,6 +987,134 @@ impl ResponseHook for InvokeResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A body that sends bytes and then fails with `err`.
+    fn breaking_body(err: std::io::Error) -> std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>> {
+        use tokio::io::AsyncReadExt;
+        let failing = tokio_test_fail(err);
+        Box::pin((&b"partial"[..]).chain(failing))
+    }
+
+    /// A reader whose first read fails with `err`.
+    fn tokio_test_fail(err: std::io::Error) -> impl tokio::io::AsyncRead + Send + Unpin {
+        struct Fail(Option<std::io::Error>);
+        impl tokio::io::AsyncRead for Fail {
+            fn poll_read(
+                mut self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+                _buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Err(self
+                    .0
+                    .take()
+                    .unwrap_or_else(|| std::io::Error::other("again"))))
+            }
+        }
+        Fail(Some(err))
+    }
+
+    /// Reads `reader` to its end or first error, returning the bytes and
+    /// the error.
+    async fn drain(mut reader: TypedFailureRead) -> (Vec<u8>, Option<std::io::Error>) {
+        use tokio::io::AsyncReadExt;
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4];
+        loop {
+            match reader.read(&mut buf).await {
+                Ok(0) => return (out, None),
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Err(err) => return (out, Some(err)),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_body_that_breaks_after_bytes_reports_the_isolates_recorded_error() {
+        let lookup: FailureLookup = Box::new(|| {
+            Box::pin(async {
+                let mut err =
+                    bookclerk_plugin_abi::PluginError::from_wire("rate_limited", "store throttled");
+                let mut details = serde_json::Map::new();
+                details.insert("retryAfterMs".into(), 30_000.into());
+                err.details = Some(details);
+                Some(err)
+            })
+        });
+        let reader = TypedFailureRead {
+            inner: breaking_body(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "truncated chunked body",
+            )),
+            state: FailureState::Reading(Some(lookup)),
+        };
+        let (bytes, err) = drain(reader).await;
+        assert_eq!(bytes, b"partial", "what arrived is kept");
+        let guest = err
+            .expect("the read fails")
+            .into_inner()
+            .and_then(|inner| inner.downcast::<bookclerk_plugin_abi::PluginError>().ok())
+            .expect("the isolate's own error");
+        assert_eq!(
+            guest.code,
+            bookclerk_plugin_abi::PluginErrorCode::RateLimited
+        );
+        assert_eq!(
+            guest.details.and_then(|d| d.get("retryAfterMs").cloned()),
+            Some(30_000.into())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_body_with_no_recorded_error_keeps_the_transport_failure() {
+        let lookup: FailureLookup = Box::new(|| Box::pin(async { None }));
+        let reader = TypedFailureRead {
+            inner: breaking_body(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "truncated chunked body",
+            )),
+            state: FailureState::Reading(Some(lookup)),
+        };
+        let (bytes, err) = drain(reader).await;
+        assert_eq!(bytes, b"partial");
+        let err = err.expect("the read fails");
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+        assert!(err.to_string().contains("truncated"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_whole_body_never_asks_for_a_failure() {
+        let lookup: FailureLookup = Box::new(|| panic!("a body that ended asks nothing"));
+        let reader = TypedFailureRead {
+            inner: Box::pin(&b"whole file"[..]),
+            state: FailureState::Reading(Some(lookup)),
+        };
+        let (bytes, err) = drain(reader).await;
+        assert_eq!(bytes, b"whole file");
+        assert!(err.is_none());
+    }
+
+    #[test]
+    fn a_failure_lookup_names_an_error_only_from_a_failure_envelope() {
+        use crate::bridge_http::stream_failure_reply;
+        let envelope = br#"{"id":null,"error":{"code":"rate_limited","message":"slow down"}}"#;
+        let named = stream_failure_reply(502, envelope).expect("a recorded failure");
+        assert_eq!(
+            named.code,
+            bookclerk_plugin_abi::PluginErrorCode::RateLimited
+        );
+        assert_eq!(stream_failure_reply(204, b""), None, "none recorded");
+        assert_eq!(
+            stream_failure_reply(200, envelope),
+            None,
+            "a success names nothing"
+        );
+        assert_eq!(stream_failure_reply(401, envelope), None, "a refused token");
+        assert_eq!(
+            stream_failure_reply(404, b"not found"),
+            None,
+            "an older bridge"
+        );
+    }
 
     /// The Rust table is a hand mirror of the Cap'n compiler's layout output;
     /// this keeps the two in lockstep when `plugin.capnp` changes.

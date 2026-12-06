@@ -9,6 +9,7 @@ function fakeAudio() {
     currentTime: 0,
     duration: Number.NaN,
     error: null as unknown,
+    ended: false,
     paused: true,
     playResult: Promise.resolve() as Promise<void>,
     play: vi.fn(() => audio.playResult),
@@ -68,6 +69,49 @@ describe("SamplePlayer", () => {
     expect(player.state.durationMs).toBeNull();
   });
 
+  it("keeps playing what arrived when a streamed sample's connection fails", () => {
+    const { audio, player } = setup();
+    player.play(target);
+    audio.fire("playing");
+    audio.error = { code: 2 };
+    audio.fire("error");
+    expect(player.state).toMatchObject({ status: "playing", error: null });
+    // Running out of audio afterwards is the error.
+    audio.fire("waiting");
+    expect(player.state).toMatchObject({ status: "error", error: SAMPLE_ERROR });
+  });
+
+  it("forgets a failure heard to the end, and one the listener paused through", () => {
+    const { audio, player } = setup();
+    player.play(target);
+    audio.fire("playing");
+    audio.fire("error");
+    // At the end the element pauses first, then ends.
+    audio.ended = true;
+    audio.fire("pause");
+    audio.fire("ended");
+    expect(player.state).toMatchObject({ status: "paused", error: null });
+    audio.ended = false;
+    audio.fire("waiting");
+    expect(player.state.error).toBeNull();
+
+    player.play(target);
+    audio.fire("playing");
+    audio.fire("error");
+    player.pause();
+    audio.fire("pause");
+    expect(player.state).toMatchObject({ status: "paused", error: null });
+  });
+
+  it("shows the failure when playback stops by itself after it", () => {
+    const { audio, player } = setup();
+    player.play(target);
+    audio.fire("playing");
+    audio.fire("error");
+    audio.fire("pause");
+    expect(player.state).toMatchObject({ status: "error", error: SAMPLE_ERROR });
+  });
+
   it("pauses, resumes and seeks within the sample", () => {
     const { audio, pauseBook, player } = setup();
     player.play(target);
@@ -123,6 +167,51 @@ describe("SamplePlayer", () => {
     await flush();
     expect(fallback).toHaveBeenCalledTimes(1);
     expect(player.state).toMatchObject({ status: "error", error: SAMPLE_ERROR });
+  });
+
+  it("falls back to the store's sample once a failed edition's audio runs out", async () => {
+    const { audio, player } = setup();
+    const fallback = vi.fn(async () => ({ url: "/api/samples/tok", kind: "store" as const }));
+    player.play({ ...target, fallback });
+    audio.fire("playing");
+    audio.fire("error");
+    await flush();
+    expect(fallback).not.toHaveBeenCalled();
+    expect(player.state.status).toBe("playing");
+    audio.fire("waiting");
+    await flush();
+    expect(fallback).toHaveBeenCalledTimes(1);
+    expect(audio.src).toBe("/api/samples/tok");
+    expect(player.state.status).toBe("loading");
+  });
+
+  it("settles a failure at once when the audio had already run out", async () => {
+    const { audio, player } = setup();
+    const fallback = vi.fn(async () => ({ url: "/api/samples/tok", kind: "store" as const }));
+    player.play({ ...target, fallback });
+    audio.fire("playing");
+    audio.fire("waiting");
+    audio.fire("error");
+    await flush();
+    expect(fallback).toHaveBeenCalledTimes(1);
+    expect(audio.src).toBe("/api/samples/tok");
+  });
+
+  it("settles a failure deferred before a pause when the listener resumes", async () => {
+    const { audio, player } = setup();
+    const fallback = vi.fn(async () => ({ url: "/api/samples/tok", kind: "store" as const }));
+    player.play({ ...target, fallback });
+    audio.fire("playing");
+    audio.fire("error");
+    player.toggle();
+    audio.fire("pause");
+    await flush();
+    expect(player.state.status).toBe("paused");
+    expect(fallback).not.toHaveBeenCalled();
+    player.resume();
+    await flush();
+    expect(fallback).toHaveBeenCalledTimes(1);
+    expect(audio.src).toBe("/api/samples/tok");
   });
 
   it("loads the fallback paused when the listener paused while it was asked for", async () => {

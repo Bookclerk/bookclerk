@@ -1690,8 +1690,14 @@ own error keeps its code and details on the host, so throw `rate_limited`
 from the body function when the store throttles the download and the host
 pauses the account, just as when `fetchTitle` itself fails that way. A Rust
 guest's body keeps its error mid-stream too. In a workerd isolate, a body
-that fails after it has sent bytes reaches the host as `unavailable`: what
-arrived is kept and the next attempt resumes there.
+that fails after it has sent bytes has already been answered `200`, so the
+SDK records its error by stream id and the host asks for it with
+`GET /fetch/stream/failure?id=` when its read fails: a TypeScript body that
+throws `rate_limited` mid-download pauses the account as well. What arrived
+is kept either way and the next attempt resumes there. A failure with no
+recorded error (a dropped connection, or a Python body, whose bytes,
+`Response` or `ReadableStream` carry no typed error) reaches the host as
+`unavailable`.
 
 Each SDK builds the body for you:
 
@@ -1987,7 +1993,14 @@ alert action and key for services that open and close incidents. When
 `sensitive` is set the body carries a secret, such as an account-mail
 link: never log it. `libraryOrigin` is the library's home page, built from
 its public origin like `link`, for footers; it is absent when no public
-origin is set. The destination is `channel` (its target lives in
+origin is set. `unsubscribeUrl` is the one-click unsubscribe link (RFC
+8058) of a patron notification sent to the patron's own address, also
+built from the public origin: a `POST` of `List-Unsubscribe=One-Click` to
+it turns that type off at that address, and a `GET` shows a confirmation
+page. It is absent for channels, account mail and when no public origin
+is set. An email notifier puts it in `List-Unsubscribe` with
+`List-Unsubscribe-Post: List-Unsubscribe=One-Click` and links it from the
+footer; other notifiers may show it as a link. The destination is `channel` (its target lives in
 the instance's settings, and `addressJson` is empty) or `personal` (its
 `addressJson` is a JSON object of the declared address fields, which may
 hold secrets and is never logged).
@@ -2751,6 +2764,14 @@ The host then:
    exact prefix of the registration.
 3. Applies only the pending suffix, one atomic receipt per registered
    migration (slot lock, operations, journal append).
+
+That receipt is one batch of the migration's operations plus three host
+statements (two for the slot lock, one for the journal), so it is held to
+the adapter's advertised `maxStatements`. A migration with more than
+`maxStatements - 3` operations is refused with a typed `limit_exceeded`
+before any of it runs, and the error names the migration to split. Keep
+each migration within 37 operations (the host minimum of 40, less three)
+and it applies on every adapter.
 
 Ordinary binding `execute` is query and DML only. Durable `CREATE` and
 `DROP` are admitted only while the host applies that registration.

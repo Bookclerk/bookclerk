@@ -2037,15 +2037,30 @@ async fn oidc_rp_state_roundtrip_and_expiry() {
         )
         .await
         .unwrap();
-    let taken = store.take_oidc_rp_state(&hash).await.unwrap().unwrap();
+    let call = crate::ConsumeCallId::new();
+    let taken = store
+        .take_oidc_rp_state(&hash, &call)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(taken.0, "corp");
     assert_eq!(taken.1, "verifier");
     assert_eq!(taken.2, nonce);
     assert_eq!(taken.3, "login");
-    // Same state hash reuses the consume-once operation id and replays the
-    // receipt (lost-response / callback refresh) instead of returning empty.
-    let replayed = store.take_oidc_rp_state(&hash).await.unwrap().unwrap();
+    // A retry of the same request (lost response) reuses its call id and
+    // replays the receipt instead of returning empty.
+    let replayed = store
+        .take_oidc_rp_state(&hash, &call)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(replayed, taken);
+    // Another request presenting the same state finds it consumed.
+    assert!(store
+        .take_oidc_rp_state(&hash, &crate::ConsumeCallId::new())
+        .await
+        .unwrap()
+        .is_none());
 
     let expired = hash_token("expired");
     let expired_nonce = ["n"].concat();
@@ -2061,7 +2076,11 @@ async fn oidc_rp_state_roundtrip_and_expiry() {
         )
         .await
         .unwrap();
-    assert!(store.take_oidc_rp_state(&expired).await.unwrap().is_none());
+    assert!(store
+        .take_oidc_rp_state(&expired, &crate::ConsumeCallId::new())
+        .await
+        .unwrap()
+        .is_none());
 }
 
 #[tokio::test]
@@ -2108,18 +2127,24 @@ async fn webauthn_credential_crud() {
         )
         .await
         .unwrap();
+    let call = crate::ConsumeCallId::new();
     let taken = store
-        .take_webauthn_challenge(challenge, "login")
+        .take_webauthn_challenge(challenge, "login", &call)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(taken.0, Some(user.id));
     let replayed = store
-        .take_webauthn_challenge(challenge, "login")
+        .take_webauthn_challenge(challenge, "login", &call)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(replayed, taken);
+    assert!(store
+        .take_webauthn_challenge(challenge, "login", &crate::ConsumeCallId::new())
+        .await
+        .unwrap()
+        .is_none());
 }
 
 /// The flag is one batch sent to the plugin (the `UPDATE` and its users
@@ -2445,12 +2470,12 @@ async fn delete_user_removes_webauthn_and_oidc_rows() {
         .unwrap()
         .is_none());
     assert!(store
-        .take_webauthn_challenge("chal-del", "login")
+        .take_webauthn_challenge("chal-del", "login", &crate::ConsumeCallId::new())
         .await
         .unwrap()
         .is_none());
     assert!(store
-        .take_oidc_rp_state("state-del")
+        .take_oidc_rp_state("state-del", &crate::ConsumeCallId::new())
         .await
         .unwrap()
         .is_none());
@@ -8324,7 +8349,10 @@ mod every_profile {
                 .insert_oidc_rp_state("state", "corp", "verifier", &nonce, "login", None, in_five)
                 .await
                 .unwrap();
-            let state = store.take_oidc_rp_state("state").await.unwrap();
+            let state = store
+                .take_oidc_rp_state("state", &crate::ConsumeCallId::new())
+                .await
+                .unwrap();
             assert_eq!(state.map(|s| s.0).as_deref(), Some("corp"), "{profile:?}");
 
             store
@@ -8332,10 +8360,64 @@ mod every_profile {
                 .await
                 .unwrap();
             let challenge = store
-                .take_webauthn_challenge("chal", "login")
+                .take_webauthn_challenge("chal", "login", &crate::ConsumeCallId::new())
                 .await
                 .unwrap();
             assert_eq!(challenge.map(|c| c.0), Some(Some(user.id)), "{profile:?}");
+        }
+    }
+
+    /// Two independent requests that race to consume the same OIDC state or
+    /// WebAuthn challenge get one payload and one miss between them (#820),
+    /// while a retry of the winner's request still replays its payload.
+    #[tokio::test]
+    async fn independent_consumers_of_one_state_get_one_payload_under_every_profile() {
+        for profile in Profile::ALL {
+            let store = kit(profile).await;
+            let user = store
+                .create_user(UserRole::Member, Some("Racer"), None)
+                .await
+                .unwrap();
+            let in_five = Utc::now() + ChronoDuration::minutes(5);
+            let nonce = ["n", "once"].concat();
+            store
+                .insert_oidc_rp_state("state", "corp", "verifier", &nonce, "login", None, in_five)
+                .await
+                .unwrap();
+            let (first, second) = (crate::ConsumeCallId::new(), crate::ConsumeCallId::new());
+            let (a, b) = tokio::join!(
+                store.take_oidc_rp_state("state", &first),
+                store.take_oidc_rp_state("state", &second),
+            );
+            let (a, b) = (a.unwrap(), b.unwrap());
+            assert_eq!(
+                usize::from(a.is_some()) + usize::from(b.is_some()),
+                1,
+                "{profile:?}: one payload between two requests"
+            );
+            let (winner, payload) = if a.is_some() {
+                (&first, a)
+            } else {
+                (&second, b)
+            };
+            let replayed = store.take_oidc_rp_state("state", winner).await.unwrap();
+            assert_eq!(replayed, payload, "{profile:?}: the winner's retry replays");
+
+            store
+                .insert_webauthn_challenge("chal", Some(user.id), "login", "{}", in_five)
+                .await
+                .unwrap();
+            let (first, second) = (crate::ConsumeCallId::new(), crate::ConsumeCallId::new());
+            let (a, b) = tokio::join!(
+                store.take_webauthn_challenge("chal", "login", &first),
+                store.take_webauthn_challenge("chal", "login", &second),
+            );
+            let (a, b) = (a.unwrap(), b.unwrap());
+            assert_eq!(
+                usize::from(a.is_some()) + usize::from(b.is_some()),
+                1,
+                "{profile:?}: one challenge between two requests"
+            );
         }
     }
 

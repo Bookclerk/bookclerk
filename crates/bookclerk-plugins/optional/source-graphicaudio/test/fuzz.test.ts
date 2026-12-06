@@ -35,6 +35,19 @@
  *   links, the sample with no white space or control characters;
  * - the synopsis is non-blank with trimmed lines and no runs of blank lines.
  *
+ * Target `graphicaudio_grid`: the input is one catalog grid (a search
+ * answer, a series page or a related block) read as text the same way.
+ * Its products reach Discover cards with the price the grid shows. The
+ * oracle:
+ *
+ * - reading never throws, and reading the same grid twice gives the same
+ *   products;
+ * - a grid with no `data-price-amount` attribute (ignoring ASCII case)
+ *   gives no product a price;
+ * - a price is a whole number of cents from 0 to 10,000,000, and its label
+ *   is `FREE` at 0 and otherwise the dollar form of those cents;
+ * - a product's catalog hit carries exactly that price, in USD.
+ *
  * `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run; a failure prints the
  * seed, iteration and input that reproduce it.
  */
@@ -48,6 +61,7 @@ import { test } from "node:test";
 import type { CatalogHit } from "@bookclerk/plugin-sdk/workerd";
 
 const { parseProductDetail } = await import("../src/detail.ts");
+const { gaCatalogHit, parseCatalogGrid } = await import("../src/catalog.ts");
 
 /** PRNG seed for this run. */
 const SEED = Number(process.env["FUZZ_SEED"] ?? 0x6a11);
@@ -63,6 +77,9 @@ const ENCODER = new TextEncoder();
 
 /** Fragments spliced into pages: what the reader looks for, and what breaks it. */
 const FRAGMENTS = [
+  'data-price-amount="',
+  ' data-price-type="finalPrice"',
+  '<li class="product-item" data-product-id="9">',
   "catalog_product_view_id_",
   "catalog_product_view_id_123",
   'data-product-id="',
@@ -116,12 +133,13 @@ const FRAGMENTS = [
 ];
 
 /**
- * Every seed, by name.
+ * Every seed of a target, by name.
  *
+ * @param target - The target, `graphicaudio_catalog` by default.
  * @returns Name and bytes, sorted by name.
  */
-function seeds(): [string, Uint8Array][] {
-  const dir = new URL("../fuzz/graphicaudio_catalog/", import.meta.url);
+function seeds(target = "graphicaudio_catalog"): [string, Uint8Array][] {
+  const dir = new URL(`../fuzz/${target}/`, import.meta.url);
   return readdirSync(dir)
     .sort()
     .map((name) => [name, new Uint8Array(readFileSync(new URL(name, dir)))]);
@@ -400,4 +418,82 @@ test("named graphicaudio_catalog seeds keep their meaning", () => {
   assert.equal(page("page_series_climbing_link")?.seriesEntries[0]?.storeSeriesId, undefined);
   assert.ok(page("page_sample_player")?.sampleUrl?.startsWith("https://"));
   assert.notEqual(page("page_upper_case_attribute"), undefined);
+});
+
+/**
+ * Checks one grid against the `graphicaudio_grid` oracle.
+ *
+ * @param data - The grid's bytes.
+ */
+function checkGrid(data: Uint8Array): void {
+  if (data.length > MAX_INPUT_BYTES) return;
+  const text = TEXT.decode(data);
+  const products = parseCatalogGrid(text);
+  assert.deepEqual(parseCatalogGrid(text), products, "a second read differs");
+  const priced = text.toLowerCase().includes("data-price-amount");
+  for (const product of products) {
+    const price = product.price;
+    const hit = gaCatalogHit(product, "fuzz");
+    if (price === undefined) {
+      assert.deepEqual(
+        [hit.priceCents, hit.currency, hit.priceLabel],
+        [undefined, undefined, undefined],
+      );
+      continue;
+    }
+    assert.ok(priced, "a price from a grid with no price amount");
+    assert.ok(Number.isInteger(price.cents), `cents ${price.cents}`);
+    assert.ok(price.cents >= 0 && price.cents <= 10_000_000, `cents ${price.cents}`);
+    const dollars = Math.floor(price.cents / 100);
+    const expected =
+      price.cents === 0 ? "FREE" : `$${dollars}.${String(price.cents % 100).padStart(2, "0")}`;
+    assert.equal(price.label, expected, "price label");
+    assert.deepEqual(
+      [hit.priceCents, hit.currency, hit.priceLabel],
+      [BigInt(price.cents), "USD", expected],
+    );
+  }
+}
+
+test("graphicaudio_grid seeds and their mutations hold the oracle", () => {
+  const corpus = seeds("graphicaudio_grid");
+  assert.ok(corpus.length >= 3, "the seed corpus is present");
+  for (const [name, bytes] of corpus) {
+    try {
+      checkGrid(bytes);
+    } catch (err) {
+      assert.fail(`seed ${name}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  const random = prng(SEED);
+  for (let i = 0; i < ITERATIONS; i++) {
+    const [name, seed] = corpus[Math.floor(random() * corpus.length)] as [string, Uint8Array];
+    let input = mutate(seed, random);
+    while (random() < 0.4) input = mutate(input, random);
+    try {
+      checkGrid(input);
+    } catch (err) {
+      assert.fail(
+        `FUZZ_SEED=${SEED} iteration ${i} (from ${name}) input ${JSON.stringify(TEXT.decode(input))}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+});
+
+test("named graphicaudio_grid seeds keep their meaning", () => {
+  const grid = (name: string) =>
+    parseCatalogGrid(
+      TEXT.decode(readFileSync(new URL(`../fuzz/graphicaudio_grid/${name}`, import.meta.url))),
+    ).map((p) => [p.productId, p.price?.label]);
+  assert.deepEqual(grid("grid_final_and_old_price"), [
+    ["1716", "$9.90"],
+    ["2001", "FREE"],
+  ]);
+  assert.deepEqual(grid("grid_no_price"), [["42", undefined]]);
+  assert.deepEqual(grid("grid_hostile_amounts"), [
+    ["1", undefined],
+    ["2", "FREE"],
+    ["3", undefined],
+    ["4", "$9.99"],
+  ]);
 });

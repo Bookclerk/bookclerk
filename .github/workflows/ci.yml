@@ -1932,7 +1932,9 @@ jobs:
     needs: plan
     if: needs.plan.outputs.job_ui_visual == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Two full Playwright passes (record, then compare with the approved
+    # baselines) of about 9.5 minutes each, plus the builds.
+    timeout-minutes: 35
     container:
       image: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
     steps:

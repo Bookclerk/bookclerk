@@ -2816,7 +2816,9 @@ class StorefrontEntrypoint(NamedEntrypoint):
         (see :mod:`bookclerk_plugin_sdk.fetch_stream`), and
         ``openFetchStream`` opens one when the host reads that file, answering
         ``{"ok": body}`` or ``{"err": {"code", "message", "details"}}``;
-        ``releaseFetchStreams`` drops the ones the host let go of unopened.
+        ``releaseFetchStreams`` drops the ones the host let go of unopened;
+        ``fetchStreamFailure`` answers ``None``, since no Python body records
+        a typed error after sending bytes.
 
         Raises:
             PluginError: ``unsupported`` for methods outside ``bookclerk_methods``.
@@ -2835,6 +2837,11 @@ class StorefrontEntrypoint(NamedEntrypoint):
         if method == "releaseFetchStreams":
             ids = py(args[0]) if args else []
             release_fetch_streams([str(i) for i in ids] if isinstance(ids, list) else [])
+            return None
+        if method == "fetchStreamFailure":
+            # A Python body is bytes or a JavaScript ``Response`` or
+            # ``ReadableStream``, none of which can fail with a typed error
+            # after sending bytes, so nothing is ever recorded.
             return None
         if method == "fetchTitle":
             target = getattr(self, method, None)

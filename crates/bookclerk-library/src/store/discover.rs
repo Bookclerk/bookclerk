@@ -720,6 +720,51 @@ impl LibraryStore {
         Ok(())
     }
 
+    /// Deletes one store's candidates of a subject that were browsed for one
+    /// of `genres`, leaving every other row as stored (its seed scope and
+    /// fetch time included).
+    ///
+    /// A fetch whose store did not answer keeps that store's rows, except
+    /// those browsed for a genre the fetch no longer browses.
+    ///
+    /// # Arguments
+    ///
+    /// * `subject` - Whose candidates these are.
+    /// * `store_key` - The storefront instance whose rows are pruned.
+    /// * `genres` - The `starter_genre` values to drop, exactly as stored.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error; nothing is deleted then when the
+    /// deletes fit in one request.
+    pub async fn forget_discover_candidates_of_genres(
+        &self,
+        subject: &DiscoverSubject,
+        store_key: &str,
+        genres: &[String],
+    ) -> Result<()> {
+        let subject_key = subject.key();
+        let mut batches = WriteBatches::new(self.db_capabilities(), "discover candidate");
+        for genre in genres {
+            let delete = batch::exec(
+                "DELETE FROM discover_candidates \
+                 WHERE subject_key = ? AND store_key = ? AND starter_genre = ?",
+                vec![
+                    batch::text(&subject_key),
+                    batch::text(store_key),
+                    batch::text(genre),
+                ],
+            );
+            if let Some(full) = batches.push(delete)? {
+                self.run_candidate_batch(full).await?;
+            }
+        }
+        if let Some(last) = batches.finish() {
+            self.run_candidate_batch(last).await?;
+        }
+        Ok(())
+    }
+
     /// Sends one chunk of candidate writes as one atomic host batch.
     ///
     /// # Errors

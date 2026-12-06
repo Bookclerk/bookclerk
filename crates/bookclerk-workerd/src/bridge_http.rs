@@ -176,6 +176,27 @@ impl BridgeHttp {
         Ok((meta, body))
     }
 
+    /// Asks the bridge what a fetched file's body failed with after it sent
+    /// bytes (`GET /fetch/stream/failure?id=`).
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Request path with its query.
+    ///
+    /// # Returns
+    ///
+    /// The isolate's recorded error (see [`stream_failure_reply`]), or
+    /// `None` when it recorded none or the bridge could not be asked.
+    pub async fn get_stream_failure(
+        &self,
+        path: &str,
+    ) -> Option<bookclerk_plugin_abi::PluginError> {
+        let (status, headers, rest, mut stream) =
+            self.exchange("GET", path, &[], None).await.ok()?;
+        let body = read_body(&mut stream, &headers, rest).await.ok()?;
+        stream_failure_reply(status, &body)
+    }
+
     /// `DELETE` a path, reading and discarding the reply.
     ///
     /// # Arguments
@@ -413,6 +434,24 @@ pub fn envelope_error(body: &[u8]) -> Option<bookclerk_plugin_abi::PluginError> 
         return None;
     }
     serde_json::from_value(error.clone()).ok()
+}
+
+/// The error a reply to `GET /fetch/stream/failure` names: the isolate's
+/// [`envelope_error`] when the reply is a failure status, `None` for a
+/// success (no failure recorded), a `401` or any body that is not an
+/// envelope.
+///
+/// # Arguments
+///
+/// * `status` - The reply's HTTP status.
+/// * `body` - The reply body (guest-produced, untrusted; the
+///   `bridge_error` fuzz target covers it).
+#[must_use]
+pub fn stream_failure_reply(status: u16, body: &[u8]) -> Option<bookclerk_plugin_abi::PluginError> {
+    if (200..300).contains(&status) || status == 401 || status < 100 {
+        return None;
+    }
+    envelope_error(body)
 }
 
 fn header(headers: &[(String, String)], name: &str) -> Option<String> {

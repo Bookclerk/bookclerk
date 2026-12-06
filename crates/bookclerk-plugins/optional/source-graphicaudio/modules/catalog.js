@@ -186,6 +186,34 @@ function itemCover(el) {
     return undefined;
 }
 /**
+ * A `data-price-amount` value as cents and their dollar label: a plain
+ * decimal number of dollars, at most 10,000,000 cents, a negative amount
+ * read as free.
+ *
+ * @param raw - The attribute's value.
+ * @returns The price, or `undefined` for anything else.
+ */
+function priceAmount(raw) {
+    if (!/^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(raw))
+        return undefined;
+    const cents = Math.round(Number(raw) * 100);
+    if (!Number.isFinite(cents) || cents > MAX_PRICE_CENTS)
+        return undefined;
+    return { cents: Math.max(0, cents), label: formatUsd(cents) };
+}
+/**
+ * A grid item's price: its `finalPrice` amount, else its first
+ * `data-price-amount`.
+ *
+ * @param el - The grid item.
+ * @returns The price, or `undefined` when the item shows none it can read.
+ */
+function itemPrice(el) {
+    const amounts = el.select("[data-price-amount]");
+    const final = amounts.find((node) => trim(node.attr("data-price-type") ?? "") === "finalPrice") ?? amounts[0];
+    return final === undefined ? undefined : priceAmount(trim(final.attr("data-price-amount") ?? ""));
+}
+/**
  * The products of a catalog grid under `root`, first occurrence of each id.
  *
  * @param root - The parsed page or block.
@@ -216,6 +244,9 @@ function gridProducts(root) {
         const cover = itemCover(item);
         if (cover !== undefined)
             product.coverUrl = cover;
+        const price = itemPrice(item);
+        if (price !== undefined)
+            product.price = price;
         out.push(product);
     }
     return out;
@@ -504,6 +535,13 @@ export function gaCatalogHit(p, origin) {
         hit.url = p.url;
     if (p.coverUrl !== undefined)
         hit.coverUrl = p.coverUrl;
+    // The grid's price reaches the card at once, before any purchase lookup
+    // opens the product page.
+    if (p.price !== undefined) {
+        hit.priceCents = BigInt(p.price.cents);
+        hit.currency = "USD";
+        hit.priceLabel = p.price.label;
+    }
     return hit;
 }
 /**
@@ -566,13 +604,9 @@ export function parseGaPriceHtml(html) {
         const end = rest.indexOf('"');
         if (end < 0)
             return undefined;
-        const raw = rest.slice(0, end);
-        if (/^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(raw)) {
-            const cents = Math.round(Number(raw) * 100);
-            if (Number.isFinite(cents) && cents <= MAX_PRICE_CENTS) {
-                return { cents: Math.max(0, cents), label: formatUsd(cents) };
-            }
-        }
+        const price = priceAmount(rest.slice(0, end));
+        if (price !== undefined)
+            return price;
     }
     for (const marker of ["price-wrapper", "product-info-price", "price-box"]) {
         const idx = html.indexOf(marker);

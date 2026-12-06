@@ -73,6 +73,8 @@ export type TitleDetail = {
   /** Branches of this library that currently list this title. */
   available_through?: BranchAvailability[];
   wishlist_uuid?: string | null;
+  /** The library work the viewer's open wish for this title names ({@link CatalogTitle.wish_work_id}). */
+  wish_work_id?: string | null;
   store_editions?: StoreEdition[];
   sources?: string[];
   /** Seeded hints; modal may refresh when showCommerce. */
@@ -122,6 +124,7 @@ export function titleDetailFromCatalog(
     reasons: title.reasons,
     available_through: title.available_through,
     wishlist_uuid: title.wishlist_uuid,
+    wish_work_id: title.wish_work_id,
     store_editions: title.store_editions,
     sources: title.sources,
     purchase_hints: title.purchase_hints,

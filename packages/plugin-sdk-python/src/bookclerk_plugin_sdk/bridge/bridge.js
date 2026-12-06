@@ -381,6 +381,26 @@ async function handleRoute(request, env, url) {
     }
   }
 
+  if (request.method === "GET" && url.pathname === "/fetch/stream/failure") {
+    // A body that failed after sending bytes: the reply above already
+    // answered `200`, so the host asks here for the error it broke with.
+    // 204 when none is recorded (or the adapter predates the route).
+    try {
+      if (typeof plugin.fetchStreamFailure !== "function") {
+        return new Response(null, { status: 204 });
+      }
+      const id = url.searchParams.get("id") || "";
+      const failure = await plugin.fetchStreamFailure(id);
+      if (!failure || typeof failure !== "object" || typeof failure.code !== "string") {
+        return new Response(null, { status: 204 });
+      }
+      const message = typeof failure.message === "string" ? failure.message : "";
+      return errJson(null, failure.code || "internal", message, 502, parsedDetails(failure.details));
+    } catch {
+      return new Response(null, { status: 204 });
+    }
+  }
+
   if (request.method === "DELETE" && url.pathname === "/fetch/stream") {
     // The host let go of a fetched file without opening it.
     try {

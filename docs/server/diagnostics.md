@@ -784,6 +784,13 @@ Coming back to a sign-in later doesn't strand the member:
   a restored tab, a reload) opens the dashboard, because its code is spent.
 - A callback whose 10-minute cookie has gone says the link was used or
   took too long, with a **Sign in with GitHub again** button.
+- A code exchange GitHub turns away for load (HTTP 429 or 503) is tried
+  again up to twice, after GitHub's `Retry-After` (1 then 2 seconds when it
+  sends none), as long as that wait is at most 4 seconds. A throttled
+  request does not spend the code. If GitHub is still busy, the page says
+  **GitHub is busy** with a **Sign in with GitHub again** button and
+  answers 503 with GitHub's wait in `Retry-After`. Any other refusal names
+  the step and GitHub's OAuth error code or HTTP status.
 - An open dashboard page that finds its session ended, when its live
   socket closes or a refresh is sent to sign-in, moves to the sign-in
   page with itself as `next`. A page that was hidden for more than 15

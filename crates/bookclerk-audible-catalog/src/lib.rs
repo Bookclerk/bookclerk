@@ -10,9 +10,12 @@
 
 /// [`CatalogError`] and the crate [`Result`] alias.
 mod error;
+/// The marketplace a browser's `Accept-Language` points to.
+mod languages;
 mod public_meta;
 
 pub use error::{CatalogError, Result};
+pub use languages::{marketplace_for_languages, MARKETPLACES};
 pub use public_meta::{
     catalog_origin, fetch_audible_catalog_rating, fetch_audible_catalog_reviews,
     fetch_audible_catalog_reviews_page, fetch_products_by_asins, fetch_series_listing,

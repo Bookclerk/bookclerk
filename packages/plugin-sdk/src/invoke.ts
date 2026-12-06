@@ -17,6 +17,7 @@ import {
   type MarkedFetch,
   adoptFetchReply,
   openedFetchBody,
+  withRemoteFailure,
 } from "./fetch-stream.js";
 import type { CapTable } from "./db-capnp.js";
 import { MAX_BATCH_KEYS, MAX_SCALAR_BYTES } from "./abi.js";
@@ -758,7 +759,13 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
           marked,
           // The storefront settles the open: its failure arrives as data, with
           // its code and details, and is thrown again here.
-          async (id) => openedFetchBody(await named(s, opener, "openFetchStream", [id])),
+          // A body that breaks after sending bytes loses its error on the
+          // hop too, so it is read back from the storefront by id.
+          async (id) =>
+            withRemoteFailure(
+              openedFetchBody(await named(s, opener, "openFetchStream", [id])),
+              () => named(s, opener, "fetchStreamFailure", [id]),
+            ),
           async (ids) => {
             await named(s, opener, "releaseFetchStreams", [ids]);
           },

@@ -68,6 +68,15 @@ This vendored tree is identical to the pinned upstream revision except:
     time and a `LoginWaiter` that waits for the authorization code. The
     Bookclerk host serves the sign-in on the library's own origin and hands
     each request to the plugin, so the plugin binds no listener.
+12. `LoginDefaults::embedded` serves the login server inside the
+    Bookclerk library's own pages: the config page asks only for the
+    marketplace, preselected from the browser's `Accept-Language` by the
+    reader in `LoginDefaults::preselect` (Bookclerk passes
+    `bookclerk_audible_catalog::marketplace_for_languages`, which is
+    fuzzed there), and the finish and error pages point
+    back to the library instead of a terminal. `Authenticator::customer_name`
+    returns the account holder's name from `customer_info`, which the
+    plugin uses as the account's label.
 
 Re-vendor when bumping the `audible-rs` git rev in the workspace
 `Cargo.toml`, then re-apply these patches.

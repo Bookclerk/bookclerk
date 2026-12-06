@@ -34,6 +34,10 @@ pub(crate) trait PluginMigrationApplyHost: Send + Sync {
         statements: Vec<String>,
         applied_prefix: usize,
     ) -> PluginResult<()>;
+
+    /// The binding's advertised `maxStatements`, which each migration's
+    /// apply batch must fit (`0` sets no cap).
+    fn max_statements(&self) -> u32;
 }
 
 /// Host-private execute operation id: ordinal + opaque id + retry attempt.
@@ -134,6 +138,15 @@ async fn apply_one_registered_plugin_migration<H>(
 where
     H: PluginMigrationApplyHost,
 {
+    // The batch is the two slot statements, the operations and the journal
+    // insert; one the adapter cannot run as a transaction is refused before
+    // any of it runs.
+    bookclerk_plugin_sdk::require_plugin_migration_apply_fits(
+        &migration.id,
+        migration.operations.len(),
+        host.max_statements(),
+    )
+    .map_err(PluginError::from_abi_error)?;
     let mut delay_ms = 20u64;
     let ordinal_i64 = i64::try_from(ordinal).unwrap_or(i64::MAX);
     for attempt in 0..MAX_PLUGIN_MIGRATION_APPLY_ATTEMPTS {
@@ -231,10 +244,16 @@ mod tests {
         registered: PluginMigrationSequence,
         script: Mutex<VecDeque<ApplyScript>>,
         executed_ids: Mutex<Vec<String>>,
+        /// Advertised `maxStatements` (`0` = no cap).
+        max_statements: u32,
     }
 
     #[async_trait]
     impl PluginMigrationApplyHost for ScriptedApplyHost {
+        fn max_statements(&self) -> u32 {
+            self.max_statements
+        }
+
         async fn load_plugin_migration_history(&self) -> PluginResult<PluginMigrationHistory> {
             load_plugin_migration_history(&self.db)
                 .await
@@ -346,6 +365,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_migration_whose_batch_exceeds_max_statements_is_refused_before_it_runs() {
+        let db = binding_db().await;
+        // 38 operations + 3 host statements = 41 > the host minimum of 40.
+        let registered = seq(vec![PluginMigration {
+            id: "big".into(),
+            operations: (0..38)
+                .map(|k| {
+                    schema(&format!(
+                        "CREATE TABLE IF NOT EXISTS big{k} (id INTEGER PRIMARY KEY NOT NULL)"
+                    ))
+                })
+                .collect(),
+        }]);
+        let host = ScriptedApplyHost {
+            db: db.clone(),
+            registered: registered.clone(),
+            script: Mutex::new(VecDeque::new()),
+            executed_ids: Mutex::new(Vec::new()),
+            max_statements: bookclerk_plugin_abi::HOST_MIN_STATEMENTS,
+        };
+        let err = apply_registered_plugin_migrations(&host, "echo_sql", "DB", &registered)
+            .await
+            .expect_err("an oversized migration is refused");
+        assert!(
+            err.to_string().contains("maxStatements is 40; used 41"),
+            "{err}"
+        );
+        assert!(err.to_string().contains("split it"), "{err}");
+        assert!(host.executed_ids.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn rpc_host_applies_more_than_eight_migrations_from_empty() {
         let db = binding_db().await;
         let n = 16;
@@ -356,6 +407,7 @@ mod tests {
             registered: registered.clone(),
             script: Mutex::new(VecDeque::new()),
             executed_ids: Mutex::new(Vec::new()),
+            max_statements: 0,
         };
         apply_registered_plugin_migrations(&host, "echo_sql", "DB", &registered)
             .await
@@ -390,6 +442,7 @@ mod tests {
             registered: registered.clone(),
             script: Mutex::new(script),
             executed_ids: Mutex::new(Vec::new()),
+            max_statements: 0,
         };
         apply_registered_plugin_migrations(&host, "echo_sql", "DB", &registered)
             .await
@@ -423,6 +476,7 @@ mod tests {
             registered: registered.clone(),
             script: Mutex::new(script),
             executed_ids: Mutex::new(Vec::new()),
+            max_statements: 0,
         };
         let err = apply_registered_plugin_migrations(&host, "echo_sql", "DB", &registered)
             .await
@@ -458,6 +512,7 @@ mod tests {
             registered: registered.clone(),
             script: Mutex::new(script),
             executed_ids: Mutex::new(Vec::new()),
+            max_statements: 0,
         };
         apply_registered_plugin_migrations(&host, "echo_sql", "DB", &registered)
             .await

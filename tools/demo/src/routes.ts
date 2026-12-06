@@ -262,6 +262,10 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // Plugin webhooks: the demo hands out no public URL, and a visitor must
   // not feed a guest deliveries it never asked for.
   ["POST", "/hooks/{token}/{name}", "deny"],
+  // One-click unsubscribe: the demo sends no mail, so it hands out no
+  // unsubscribe link either.
+  ["GET", "/unsubscribe/{token}", "deny"],
+  ["POST", "/unsubscribe/{token}", "deny"],
 
   // Jobs and the library: scan the visitor's accounts, never acquire or
   // convert (a convert writes a new copy to storage, like an acquire).

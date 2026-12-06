@@ -12,7 +12,12 @@ const {
   MAX_PLUGIN_MIGRATION_TOTAL_OPS,
   MAX_SCALAR_BYTES,
 } = await import(join(dist, "abi.js"));
-const { requirePluginMigrationRegistration } = await import(join(dist, "plugin-migrations.js"));
+const {
+  requirePluginMigrationRegistration,
+  requirePluginMigrationApplyFits,
+  HOST_MIN_STATEMENTS,
+  PLUGIN_MIGRATION_APPLY_OVERHEAD,
+} = await import(join(dist, "plugin-migrations.js"));
 
 function mig(id, sql = "x", ops = 1) {
   return {
@@ -109,3 +114,25 @@ requirePluginMigrationRegistration([
   assert.match(err.message, /bytes; exceeds max/);
 }
 console.log("ok typed migration ops");
+
+// Each migration's apply batch (operations + 3 host statements) fits the
+// adapter's maxStatements: the host minimum by default.
+{
+  assert.equal(HOST_MIN_STATEMENTS, 40);
+  assert.equal(PLUGIN_MIGRATION_APPLY_OVERHEAD, 3);
+  requirePluginMigrationApplyFits([mig("fits", "x", 37)]);
+  requirePluginMigrationApplyFits([mig("first-party", "x", 97)], 100);
+  requirePluginMigrationApplyFits([mig("uncapped", "x", 1000)], 0);
+  let thrown;
+  try {
+    requirePluginMigrationApplyFits([mig("fits", "x", 1), mig("wide", "x", 38)]);
+  } catch (err) {
+    thrown = err;
+  }
+  assert.ok(thrown, "a 41-statement batch is refused");
+  assert.equal(thrown.wireCode, "limit_exceeded");
+  assert.deepEqual(thrown.limit, { limit: "maxStatements", cap: 40, used: 41 });
+  assert.match(thrown.message, /`wide`/);
+  assert.match(thrown.message, /at most 37 operations/);
+}
+console.log("ok migration apply batch fits maxStatements");

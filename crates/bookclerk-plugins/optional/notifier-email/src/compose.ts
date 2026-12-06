@@ -17,6 +17,7 @@ import { MARK_IMAGE, markPng } from "@bookclerk/email/mark";
 import {
   buildMessage,
   escapeHtml,
+  isListUnsubscribeUrl,
   messageId,
   trimWhiteSpace,
   type InlineImage,
@@ -162,9 +163,27 @@ export function linkLabel(sender: string): string {
  */
 export function plainFooter(message: NotificationMessage): string {
   const home = libraryHome(message);
-  return home === undefined
-    ? `Sent by your library with Bookclerk (${BOOKCLERK_SITE}). ${FOOTER_NOTE}`
-    : `Sent by your library at ${home} with Bookclerk (${BOOKCLERK_SITE}). ${FOOTER_NOTE}`;
+  const sent =
+    home === undefined
+      ? `Sent by your library with Bookclerk (${BOOKCLERK_SITE}). ${FOOTER_NOTE}`
+      : `Sent by your library at ${home} with Bookclerk (${BOOKCLERK_SITE}). ${FOOTER_NOTE}`;
+  const unsubscribe = unsubscribeLink(message);
+  return unsubscribe === undefined ? sent : `${sent}\n${UNSUBSCRIBE_TEXT}: ${unsubscribe}`;
+}
+
+/** The footer's unsubscribe line, before the link. */
+const UNSUBSCRIBE_TEXT = "Stop getting these notifications at this address";
+
+/**
+ * The message's one-click unsubscribe link, when the host gave one that
+ * fits a `List-Unsubscribe` header; the footer links to the same URL.
+ *
+ * @param message - The rendered message.
+ * @returns The URL, or `undefined`.
+ */
+export function unsubscribeLink(message: NotificationMessage): string | undefined {
+  const url = message.unsubscribeUrl;
+  return url !== undefined && isListUnsubscribeUrl(url) ? url : undefined;
 }
 
 /**
@@ -177,14 +196,20 @@ export function plainFooter(message: NotificationMessage): string {
 function footerParts(message: NotificationMessage): (string | LinkSpec)[] {
   const bookclerk: LinkSpec = { href: BOOKCLERK_SITE, text: "Bookclerk" };
   const home = libraryHome(message);
-  if (home === undefined) return ["Sent by your library with ", bookclerk, `. ${FOOTER_NOTE}`];
-  return [
-    "Sent by your library at ",
-    { href: home, text: linkHost(home) ?? home },
-    " with ",
-    bookclerk,
-    `. ${FOOTER_NOTE}`,
-  ];
+  const parts: (string | LinkSpec)[] =
+    home === undefined
+      ? ["Sent by your library with ", bookclerk, `. ${FOOTER_NOTE}`]
+      : [
+          "Sent by your library at ",
+          { href: home, text: linkHost(home) ?? home },
+          " with ",
+          bookclerk,
+          `. ${FOOTER_NOTE}`,
+        ];
+  const unsubscribe = unsubscribeLink(message);
+  if (unsubscribe !== undefined)
+    parts.push(" ", { href: unsubscribe, text: UNSUBSCRIBE_TEXT }, ".");
+  return parts;
 }
 
 /**
@@ -296,7 +321,8 @@ export function brandedProps(message: NotificationMessage, sender: string): Bran
 
 /**
  * The plain HTML body, used when the branded layout cannot be rendered:
- * the content, the fields as a table and the link under its short label, in
+ * the content, the fields as a table, the link under its short label and
+ * the unsubscribe link when there is one, in
  * a minimal document with a language and a title.
  *
  * @param message - The rendered message.
@@ -318,7 +344,12 @@ export function simpleHtml(message: NotificationMessage, sender: string): string
     message.link !== undefined && !content.includes(escapeHtml(message.link))
       ? `\n<p><a href="${escapeHtml(message.link)}">${escapeHtml(linkLabel(sender))}</a></p>`
       : "";
-  return `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(message.title)}</title></head>\n<body>\n${content}${table}${link}\n</body></html>\n`;
+  const unsubscribe = unsubscribeLink(message);
+  const stop =
+    unsubscribe === undefined
+      ? ""
+      : `\n<p><a href="${escapeHtml(unsubscribe)}">${UNSUBSCRIBE_TEXT}</a></p>`;
+  return `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(message.title)}</title></head>\n<body>\n${content}${table}${link}${stop}\n</body></html>\n`;
 }
 
 /**
@@ -370,5 +401,6 @@ export async function compose(
     messageId: messageId(worded.notificationId, envelope.destinationId, envelope.from),
     date: envelope.date,
     boundary: envelope.boundary,
+    listUnsubscribe: unsubscribeLink(worded),
   });
 }

@@ -45,6 +45,12 @@ export type CatalogTitle = {
   rating_overall?: number | null;
   /** Present when the title is already on the current user’s wishlist. */
   wishlist_uuid?: string | null;
+  /**
+   * The library work the viewer's open wish for this title names, when
+   * there is one: the work the taste radar measures it as, so a wish is
+   * never compared with itself.
+   */
+  wish_work_id?: string | null;
   notes?: string | null;
   /** People who have this title on an open wishlist. */
   wishers?: QueueWisher[];
@@ -713,6 +719,7 @@ export function catalogTitleFromRequest(req: TitleRequest): CatalogTitle {
     genres: req.genres ?? null,
     language: req.language ?? null,
     wishlist_uuid: req.uuid,
+    wish_work_id: req.status === "open" && req.work_id ? req.work_id : null,
     notes: req.notes,
   });
 }
@@ -822,6 +829,13 @@ export function attachWishlistCommerce(
   if (!req) return title;
   const fromWish = catalogTitleFromRequest(req);
   const store_editions = mergeStoreEditions(title.store_editions, fromWish.store_editions);
+  // The radar measures the wish's work, so a title matched by its name
+  // alone does not borrow it: the radar reads the shown title's text.
+  // A `soft:` key is made from the title, so it says nothing of the work.
+  const titleKeys = identityKeys(title);
+  const sameWork = [...identityKeys(fromWish)].some(
+    (key) => !key.startsWith("soft:") && titleKeys.has(key),
+  );
   return withAudibleEditionFromAsin({
     ...title,
     asin: pickStr(title.asin, fromWish.asin),
@@ -837,6 +851,7 @@ export function attachWishlistCommerce(
     ],
     purchase_hints: mergePurchaseHints(title.purchase_hints, fromWish.purchase_hints),
     wishlist_uuid: title.wishlist_uuid ?? fromWish.wishlist_uuid,
+    wish_work_id: title.wish_work_id ?? (sameWork ? fromWish.wish_work_id : null),
   });
 }
 

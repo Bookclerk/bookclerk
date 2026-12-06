@@ -239,6 +239,36 @@ function signInFailed(step: string, reason: string, clear: string): Response {
 }
 
 /**
+ * The page for a sign-in GitHub turned away for load (HTTP 429 or 503 after
+ * the retries in `exchangeCode`). The member did nothing wrong, so it asks
+ * them to wait and start again rather than calling the sign-in refused.
+ *
+ * @param busy - GitHub's last status and `Retry-After` in seconds.
+ * @param clear - Set-Cookie value that clears the sign-in cookie.
+ * @returns A 503 page with a `Retry-After` header.
+ */
+function signInBusy(busy: { status: number; retryAfter: number | null }, clear: string): Response {
+  console.error(
+    `sign-in code exchange throttled: HTTP ${busy.status}, Retry-After ${busy.retryAfter ?? "none"}`,
+  );
+  const seconds = Math.max(busy.retryAfter ?? 60, 1);
+  const when =
+    seconds <= 90 ? "in a minute" : `in about ${String(Math.ceil(seconds / 60))} minutes`;
+  return htmlResponse(
+    messagePage(
+      "GitHub is busy",
+      html`<p>GitHub asked Bookclerk to slow down while finishing your sign-in, so it could not
+          finish. Nothing is wrong with your account. Try again ${when}.</p>
+        <p class="notice">GitHub's answer: <code>HTTP ${String(busy.status)}</code></p>
+        ${SIGN_IN_AGAIN}`,
+    ),
+    503,
+    { "Retry-After": String(seconds) },
+    [clear],
+  );
+}
+
+/**
  * `GET /auth/callback`: finishes sign-in.
  *
  * @param request - Incoming request.
@@ -291,6 +321,7 @@ export async function finishSignIn(
       redirectUri: callbackUrl(request),
       verifier,
     });
+    if ("busy" in exchanged) return signInBusy(exchanged.busy, clear);
     if ("error" in exchanged) return signInFailed("code exchange", exchanged.error, clear);
     let got;
     try {

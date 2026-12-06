@@ -267,6 +267,16 @@ pub fn shelf_is_disabled(shelf_id: &str, disabled: &[String]) -> bool {
     false
 }
 
+/// How a shelf orders titles of equal key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ties {
+    /// They keep the order the recommendations came in.
+    Kept,
+    /// The highest whole score first; equal on that too, they keep their
+    /// order.
+    ByScore,
+}
+
 /// How a shelf's See all page orders its titles.
 #[derive(
     Debug,
@@ -664,15 +674,29 @@ pub fn build_discover_feed_with(
     sources.sort();
     sources.dedup();
     sources.sort_by_key(|s| !taste.owned_sources.contains(s));
+    // Each store's shelf is ordered as its subtitle says, by how well a
+    // title fits the taste by meaning, the fit its radar shows: a title
+    // the radar finds little overlap with does not lead it on points from
+    // a genre label or a popular list. Titles of equal fit (none, for a
+    // taste with no profile yet) keep the order they were ranked in,
+    // highest whole score first.
     for source in sources {
         let display = store_display_name(&source);
         let id = format!("from_{source}");
-        builder.push(
+        if shelf_is_disabled(&id, disabled_shelves) {
+            continue;
+        }
+        let items = builder.take_by(
+            |r| placed.get(&recommendation_map_key(r)) == Some(&source),
+            SeriesRule::Cap,
+            |r| r.taste_points,
+            Ties::ByScore,
+        );
+        builder.push_items(
             &id,
             &format!("Picked for you on {display}"),
             Some("Ranked by your taste, shown where it costs least"),
-            |r| placed.get(&recommendation_map_key(r)) == Some(&source),
-            SeriesRule::Cap,
+            items,
         );
     }
 
@@ -738,6 +762,7 @@ fn push_similar(builder: &mut FeedBuilder<'_>, disabled_shelves: &[String]) {
         |r| has_category(r, "similar_taste"),
         SeriesRule::CapAuthors,
         |r| r.taste_points,
+        Ties::Kept,
     );
     builder.push_items(
         "similar_taste",
@@ -928,14 +953,23 @@ impl<'a> FeedBuilder<'a> {
     }
 
     /// The titles that satisfy `pred`, best first by `key`, de-duplicated
-    /// by product key.
+    /// by product key; `ties` says how titles of equal key are ordered.
     fn sorted(
         &self,
         pred: impl Fn(&Recommendation) -> bool,
         key: &impl Fn(&Recommendation) -> f64,
+        ties: Ties,
     ) -> Vec<&'a Recommendation> {
         let recs: &'a [Recommendation] = self.recs;
         let mut sorted: Vec<&'a Recommendation> = recs.iter().filter(|r| pred(r)).collect();
+        match ties {
+            Ties::Kept => {}
+            Ties::ByScore => sorted.sort_by(|a, b| {
+                b.score
+                    .partial_cmp(&a.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }),
+        }
         sorted.sort_by(|a, b| {
             key(b)
                 .partial_cmp(&key(a))
@@ -955,7 +989,7 @@ impl<'a> FeedBuilder<'a> {
         pred: impl Fn(&Recommendation) -> bool,
         rule: SeriesRule,
     ) -> Vec<Recommendation> {
-        self.take_by(pred, rule, |r| r.score)
+        self.take_by(pred, rule, |r| r.score, Ties::Kept)
     }
 
     /// How many titles at the head of a shelf [`varied`] spreads across
@@ -970,12 +1004,13 @@ impl<'a> FeedBuilder<'a> {
     }
 
     /// [`Self::take`], ordering the titles by `key` (highest first) instead
-    /// of their score.
+    /// of their score; `ties` says how titles of equal key are ordered.
     fn take_by(
         &mut self,
         pred: impl Fn(&Recommendation) -> bool,
         rule: SeriesRule,
         key: impl Fn(&Recommendation) -> f64,
+        ties: Ties,
     ) -> Vec<Recommendation> {
         let sorted = self.sorted(
             |r| {
@@ -983,6 +1018,7 @@ impl<'a> FeedBuilder<'a> {
                 pred(r) && !self.wished.contains(&k) && !self.fills_up(&k)
             },
             &key,
+            ties,
         );
         let all = sorted.len();
         let ordered = match rule {
@@ -1005,7 +1041,7 @@ impl<'a> FeedBuilder<'a> {
         pred: impl Fn(&Recommendation) -> bool,
         key: impl Fn(&Recommendation) -> f64,
     ) -> Vec<Recommendation> {
-        let sorted = self.sorted(pred, &key);
+        let sorted = self.sorted(pred, &key, Ties::Kept);
         let mut wished = interleave_series(&sorted, sorted.len());
         wished.truncate(self.layout.depth);
         wished
@@ -1765,6 +1801,29 @@ mod tests {
     }
 
     #[test]
+    fn a_store_shelf_is_ranked_by_taste_fit_not_whole_score() {
+        let fitting = |title: &str, score: f64, taste_points: f64| Recommendation {
+            taste_points,
+            series: None,
+            ..rec(title, score, &["from_store"])
+        };
+        let recs = vec![
+            // Points from a genre label or a popular list, little fit.
+            fitting("Far Off", 9.0, 0.05),
+            fitting("Close", 3.0, 2.5),
+            fitting("Closer", 2.0, 3.0),
+            // No fit either: kept in the order of their whole score.
+            fitting("Unplaced A", 1.5, 0.0),
+            fitting("Unplaced B", 1.0, 0.0),
+        ];
+        let feed = build_discover_feed(&recs, &ShelfTaste::default(), 8, &[]);
+        assert_eq!(
+            titles(&feed, "from_audible"),
+            vec!["Closer", "Close", "Far Off", "Unplaced A", "Unplaced B"]
+        );
+    }
+
+    #[test]
     fn a_wish_names_its_own_shelf_without_the_wished_title() {
         let taste = ShelfTaste {
             wish_titles: vec!["Dune".into()],
@@ -1782,7 +1841,8 @@ mod tests {
         let feed = build_discover_feed(&recs, &taste, 8, &[]);
         assert_eq!(ids(&feed), vec!["wish:dune", "from_audible"]);
         assert_eq!(titles(&feed, "wish:dune"), vec!["Dune Messiah"]);
-        // The wished title itself and the unrelated card go to the store.
+        // The wished title itself and the unrelated card go to the store,
+        // highest score first: neither fits the taste.
         assert_eq!(titles(&feed, "from_audible"), vec!["Unrelated", "Dune"]);
     }
 

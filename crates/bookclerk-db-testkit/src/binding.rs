@@ -79,7 +79,7 @@ impl BindingDatabase {
             .map_err(|err| PluginError::invalid_params(err.to_string()))?;
         let caps = profile.capabilities();
         let exec = ProfileExec::new(db.clone(), caps.clone());
-        apply_registration_under_profile(&db, &exec, &registered).await?;
+        apply_registration_under_profile(&db, &exec, &registered, caps.max_statements).await?;
         Ok(Self {
             profile,
             caps,
@@ -180,12 +180,15 @@ impl GuestDatabase for BindingDatabase {
 /// Applies every pending migration of `registered` on `db`, one apply unit
 /// (serialization slot, the migration's operations, the journal row) per
 /// typed batch through `exec`, which holds the batch to the profile the way
-/// the adapter would. The unit is fresh, so a failure is final: the host's
-/// retry loop over a lost reply has nothing to recover here.
+/// the adapter would. A migration whose batch exceeds `max_statements` is
+/// refused before it runs, as the host refuses it. The unit is fresh, so a
+/// failure is final: the host's retry loop over a lost reply has nothing to
+/// recover here.
 async fn apply_registration_under_profile(
     db: &DatabaseConnection,
     exec: &ProfileExec,
     registered: &PluginMigrationSequence,
+    max_statements: u32,
 ) -> Result<(), PluginError> {
     loop {
         let history = load_plugin_migration_history(db)
@@ -196,6 +199,13 @@ async fn apply_registration_under_profile(
         else {
             return Ok(());
         };
+        // As the host refuses it: before anything runs, naming the
+        // migration to split.
+        bookclerk_plugin_abi::require_plugin_migration_apply_fits(
+            &migration.id,
+            migration.operations.len(),
+            max_statements,
+        )?;
         let ordinal_i64 = i64::try_from(ordinal).unwrap_or(i64::MAX);
         let request = ExecuteRequest {
             operation_id: format!("testkit-plugin-migrate-ord{ordinal}-{}", migration.id),
