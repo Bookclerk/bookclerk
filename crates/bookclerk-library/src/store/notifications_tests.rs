@@ -1690,7 +1690,7 @@ async fn postgres_unsubscribes_racing_on_the_defaults_keep_both_addresses_off() 
             destination_id: mail.parse().unwrap(),
             notification_type: kind.clone(),
         };
-        tokio::spawn(async move { store.unsubscribe_patron_address(&scope).await })
+        bookclerk_config::task::spawn(async move { store.unsubscribe_patron_address(&scope).await })
     };
     crate::store::event_outbox::guard_tests::wait_for_a_lock_waiter(&first).await;
     first
