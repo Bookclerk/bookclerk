@@ -284,7 +284,7 @@ async fn take(
     } else {
         crate::jobs::TakeFor::Job(&session.job_id)
     };
-    if let Err(refusal) = crate::jobs::take_offered_copy(
+    let taken = crate::jobs::take_offered_copy(
         state,
         library,
         &session.upload_id,
@@ -294,7 +294,19 @@ async fn take(
         offered_pdf,
     )
     .await
-    {
+    .map(|_| ());
+    // A catalog title the library already holds (the branch changed the
+    // files of a title it delivered before) is not taken again: the
+    // library keeps its own copy, and the commit records the new manifest
+    // as delivered, so the branch does not offer it on every pass.
+    let taken = match taken {
+        Err(crate::jobs::TakeRefused::EditionAcquired) if session.is_catalog() => {
+            tracing::info!(upload_id = %session.upload_id, holding_id = %session.holding_id, "the library already holds this shared title; recording the branch's files as delivered");
+            Ok(())
+        }
+        other => other,
+    };
+    if let Err(refusal) = taken {
         match refusal {
             crate::jobs::TakeRefused::FenceLost => return Take::Lost,
             // The acquire took the copy before it failed: the branch's store
@@ -309,6 +321,9 @@ async fn take(
             crate::jobs::TakeRefused::NotTaken | crate::jobs::TakeRefused::Failed
                 if session.is_catalog() =>
             {
+                // The offer is aborted first: a refusal is not recorded
+                // beside an open offer.
+                super::uploads::abort_and_discard(state, library, &session.upload_id).await;
                 if let Err(err) = refuse_catalog_title(library, &session.holding_id).await {
                     tracing::warn!(upload_id = %session.upload_id, error = %err, "could not record a catalog title the library could not take");
                 }

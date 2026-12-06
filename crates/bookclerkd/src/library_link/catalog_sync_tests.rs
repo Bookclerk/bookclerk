@@ -686,6 +686,113 @@ impl BranchShelf for FlakyList {
     }
 }
 
+/// A branch that changes the files of a title the library already took
+/// is not asked for them again on every pass: the library keeps its own
+/// copy and records the new files as delivered. A title the library's
+/// acquire cannot take is refused for a while rather than offered again
+/// on every pass.
+#[tokio::test]
+async fn a_changed_or_untakeable_title_is_not_offered_on_every_pass() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let logs = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_ansi(false)
+        .with_writer(logs.clone())
+        .finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+    let offered = || {
+        String::from_utf8_lossy(&logs.0.lock().unwrap())
+            .lines()
+            .filter(|line| line.contains("a host's offered file is kept aside"))
+            .count()
+    };
+    let a_files = tempfile::tempdir().unwrap();
+    let (a_state, a) = crate::node_api::tests::test_state(&a_files).await;
+    let a_addr = serve(crate::api::router(Arc::clone(&a_state), None)).await;
+    let a_origin = public_origin(&a_state, &format!("http://127.0.0.1:{}", a_addr.port())).await;
+    let (riley, _token) = owner_account(&a, b"riley-token-v1").await;
+    let a_out = tempfile::tempdir().unwrap();
+    crate::node_api::uploads::set_test_destination(a_files.path(), a_out.path());
+
+    let b_files = tempfile::tempdir().unwrap();
+    let b = host_store(b_files.path()).await;
+    let b_out = tempfile::tempdir().unwrap();
+    own_book(&b, b_out.path(), "libro", "b-store-acct", "b1").await;
+    // b2's audio is no audio file the library's acquire can read.
+    own_book(&b, b_out.path(), "libro", "b-store-acct", "b2").await;
+    std::fs::write(b_out.path().join("Author/b2/b2.m4b"), payload("b2", 4096)).unwrap();
+    let b_link = join(&a, &b, riley, &a_origin, None).await.unwrap();
+    let (b_handle, _b_stop) = start(&b, &b_link).await;
+    let b_sync = CatalogSync::new(
+        b.clone(),
+        b_link.parent_library_id.clone(),
+        b_handle,
+        DirShelf(b_out.path().to_path_buf()),
+    );
+    let report = b_sync.sync_once().await.unwrap();
+    assert_eq!((report.sent, report.delivered), (2, 1));
+    assert_eq!(title_files(a_out.path(), "Title b1"), vec!["jpg", "m4b"]);
+    assert!(title_files(a_out.path(), "Title b2").is_empty());
+    let taken = std::fs::read(
+        a_out.path().join(
+            tree(a_out.path())
+                .into_iter()
+                .find(|key| key.starts_with("Title b1/") && key.ends_with(".jpg"))
+                .unwrap(),
+        ),
+    )
+    .unwrap();
+
+    // b2 was refused: the next pass does not offer it again.
+    let before = offered();
+    let report = b_sync.sync_once().await.unwrap();
+    assert_eq!(report.delivered, 0);
+    assert_eq!(offered(), before, "the refused title was offered again");
+
+    // B changes b1's cover: the change is offered once and recorded as
+    // delivered; A keeps the copy it took.
+    std::fs::write(
+        b_out.path().join("Author/b1/b1.jpg"),
+        payload("b1-new", 1200),
+    )
+    .unwrap();
+    // B records the change, as its acquire would (the title's change time
+    // moves past the sync cursor).
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let plugin = "path:file:///tmp/libro";
+    let b1 = b
+        .scope(plugin, "libro")
+        .upsert_book(&new_book(plugin, "libro", "b-store-acct", "b1"))
+        .await
+        .unwrap();
+    b.set_acquire_status(
+        &b1.holding_id,
+        "b-store-acct",
+        AcquireStatus::Acquired,
+        Some("Author/b1/b1.m4b"),
+        None,
+    )
+    .await
+    .unwrap();
+    let report = b_sync.sync_once().await.unwrap();
+    assert_eq!((report.sent, report.delivered), (1, 1));
+    let after_change = offered();
+    assert!(after_change > before);
+    let report = b_sync.sync_once().await.unwrap();
+    assert_eq!((report.sent, report.delivered), (0, 0));
+    assert_eq!(
+        offered(),
+        after_change,
+        "the changed title was offered again"
+    );
+    let kept = tree(a_out.path())
+        .into_iter()
+        .find(|key| key.starts_with("Title b1/") && key.ends_with(".jpg"))
+        .unwrap();
+    assert_eq!(std::fs::read(a_out.path().join(kept)).unwrap(), taken);
+}
+
 /// A title whose files cannot be listed for a moment is not taken as gone:
 /// the titles after it are still sent, but the pass from the start does
 /// not end, so the library withdraws nothing, and the next pass tries

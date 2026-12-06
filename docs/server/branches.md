@@ -1227,8 +1227,10 @@ C is B's.
   when a setting changes. Each file a title lists carries a content
   version from B's storage (its change signature, entity tag or
   modification time), so a file B replaces under the same name and size
-  is sent to A again once B lists the title again (at the latest on the
-  next full pass). It is incremental and resumes after a
+  is offered to A again once B lists the title again (at the latest on
+  the next full pass). A title A already took keeps A's own copy: A
+  records B's new files as delivered without taking them again, so the
+  title isn't offered on every pass. It is incremental and resumes after a
   reconnect. A full pass (after a setting changes, and once a day) also
   withdraws titles B no longer has. If B can't list a title's files (its
   destination is briefly unreachable), the pass keeps the title and tries
