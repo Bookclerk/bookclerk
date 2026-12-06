@@ -1,8 +1,8 @@
 # ADR: BookclerkSQL v2 transactions and D1 retirement
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-06)
 - **Date:** 2026-12-06
-- **Supersedes in part, once accepted:**
+- **Supersedes in part:**
   [SQL database contract](sql-database-contract.md) (D1 as a supported
   backend, host minimums that D1 can satisfy, the host-private interactive
   `begin` proxy, and slot rows as the only exclusion primitive). The

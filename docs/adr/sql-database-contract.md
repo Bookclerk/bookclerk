@@ -1,7 +1,7 @@
 # Adapter-owned lowering over host-resolved SQL-v1
 
 - **Status:** Accepted (amended 2026-12-02: backup capture and restore go
-  through adapter-held unit handles). Partly superseded, once accepted, by
+  through adapter-held unit handles). Partly superseded by
   [BookclerkSQL v2](bookclerk-sql-v2.md): D1 retires, the host
   minimums stop following D1, and transactions move to adapter-held
   handles. This record still describes the runtime until the v2 pull
