@@ -197,6 +197,23 @@ describe("SamplePlayer", () => {
     expect(audio.src).toBe("/api/samples/tok");
   });
 
+  it("settles a failure deferred before a pause when the listener resumes", async () => {
+    const { audio, player } = setup();
+    const fallback = vi.fn(async () => ({ url: "/api/samples/tok", kind: "store" as const }));
+    player.play({ ...target, fallback });
+    audio.fire("playing");
+    audio.fire("error");
+    player.toggle();
+    audio.fire("pause");
+    await flush();
+    expect(player.state.status).toBe("paused");
+    expect(fallback).not.toHaveBeenCalled();
+    player.resume();
+    await flush();
+    expect(fallback).toHaveBeenCalledTimes(1);
+    expect(audio.src).toBe("/api/samples/tok");
+  });
+
   it("loads the fallback paused when the listener paused while it was asked for", async () => {
     const { audio, player } = setup();
     let answer: (value: { url: string; kind: "store" }) => void = () => {};

@@ -251,6 +251,13 @@ export class SamplePlayer {
     }
     if (this.state.status === "playing") return;
     this.wantPlay = true;
+    if (this.failedWhilePlaying) {
+      // Paused after the source failed: the failed source cannot carry on,
+      // so settle the failure now (the store's sample, or the error).
+      this.failedWhilePlaying = false;
+      void this.settleFailure();
+      return;
+    }
     this.deps.pauseBook();
     this.start();
   }
