@@ -1192,7 +1192,12 @@ async fn relocate(
         };
         let from = format!("{prefix}{}", member.key);
         let to = format!("{prefix}{target}/{item_key}{rest}");
-        let moved = if backend.capabilities().delete_if_match {
+        let capabilities = backend.capabilities();
+        let moved = if capabilities.conditioned_move && options.if_source_match.is_some() {
+            // The backend binds its own move to the listed version (a local
+            // claim and rename), which keeps a same-device move a rename.
+            backend.move_object(&from, &to, &options).await.map(|_| ())
+        } else if capabilities.delete_if_match {
             // Read the listed version and remove it through the provider's
             // precondition. A native move need not offer this guarantee.
             if options.if_source_match.is_none() {

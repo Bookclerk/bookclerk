@@ -218,3 +218,102 @@ async fn a_blocked_source_open_keeps_the_tokio_worker_available() {
     assert!(progressed, "the FIFO open blocked the Tokio worker");
     assert!(result.is_err());
 }
+
+/// A local backend in a fresh directory, treated as a local file system.
+fn local_backend(dir: &tempfile::TempDir) -> LocalFsBackend {
+    LocalFsBackend::new(dir.path().into())
+        .unwrap()
+        .with_fs_kind(crate::fs_kind::FsKind::Local)
+}
+
+#[tokio::test]
+async fn a_conditioned_delete_removes_the_listed_body_and_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = local_backend(&dir);
+    assert!(backend.capabilities().delete_if_match);
+    assert!(backend.capabilities().conditioned_move);
+    let listed = put_tagged(&backend, "drop/a.m4b", b"listed", "listed")
+        .await
+        .if_source_match
+        .unwrap();
+
+    backend
+        .delete_if_match("drop/a.m4b", &listed)
+        .await
+        .unwrap();
+
+    assert!(!backend.exists("drop/a.m4b").await.unwrap());
+    assert!(!backend
+        .exists(&bookclerk_meta_sidecar_key("drop/a.m4b"))
+        .await
+        .unwrap());
+    // No claim folder is left beside the deleted file.
+    let left: Vec<_> = std::fs::read_dir(dir.path().join("drop"))
+        .unwrap()
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    // Deleting it again finds nothing to delete.
+    backend
+        .delete_if_match("drop/a.m4b", &listed)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_conditioned_delete_keeps_a_file_that_replaced_the_listed_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = local_backend(&dir);
+    let listed = put_tagged(&backend, "drop/a.m4b", b"listed", "listed")
+        .await
+        .if_source_match
+        .unwrap();
+    // A writer replaces the file between the listing and the delete.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    put_tagged(&backend, "drop/a.m4b", b"replacement!", "replacement").await;
+
+    let err = backend
+        .delete_if_match("drop/a.m4b", &listed)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, crate::StorageError::Conflict(_)), "{err}");
+    assert_tagged(&backend, "drop/a.m4b", b"replacement!", "replacement").await;
+}
+
+#[tokio::test]
+async fn a_conditioned_delete_refuses_an_empty_identity_and_a_network_share() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = local_backend(&dir);
+    let listed = put_tagged(&backend, "a", b"listed", "listed")
+        .await
+        .if_source_match
+        .unwrap();
+    assert!(backend.delete_if_match("a", "").await.is_err());
+
+    let share = LocalFsBackend::new(dir.path().into())
+        .unwrap()
+        .with_fs_kind(crate::fs_kind::FsKind::Remote);
+    let err = share.delete_if_match("a", &listed).await.unwrap_err();
+    assert!(matches!(err, crate::StorageError::Conflict(_)), "{err}");
+    assert_tagged(&backend, "a", b"listed", "listed").await;
+}
+
+#[tokio::test]
+async fn a_conditioned_delete_through_the_guest_adapter_keeps_a_changed_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = local_backend(&dir);
+    let listed = put_tagged(&backend, "k", b"one", "one")
+        .await
+        .if_source_match
+        .unwrap();
+    let features = guest::storage_features(backend.capabilities());
+    assert!(features.iter().any(|f| f == "storage.deleteIfMatch"));
+    assert!(features.iter().any(|f| f == "storage.conditionedMove"));
+    let err = backend
+        .delete_if_match("k", &format!("{listed}-other"))
+        .await
+        .map_err(guest::plugin_error)
+        .unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::Conflict);
+    assert!(backend.exists("k").await.unwrap());
+}

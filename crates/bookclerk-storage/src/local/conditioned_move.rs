@@ -215,6 +215,102 @@ pub(super) fn run(
     archive_and_retain(&selection, &src, &dest, &dst_meta, kind)
 }
 
+/// Deletes `key` only while it is still the object listed as `expected`.
+///
+/// The body and its metadata sidecar are claimed under a private name in
+/// one rename each, verified there, and only then unlinked, so a file that
+/// replaced the listed one is never removed. A missing object is already
+/// deleted. Runs on the blocking pool.
+///
+/// # Arguments
+///
+/// * `backend` - the local backend that owns `key`.
+/// * `key` - the object to delete.
+/// * `expected` - the listing signature of the object the caller selected.
+///
+/// # Errors
+///
+/// Returns a conflict when the object changed since it was listed, when
+/// its file system cannot claim a name in one rename (a network share),
+/// or when a claimed name could not be put back; filesystem errors
+/// otherwise.
+pub(super) fn delete(backend: &LocalFsBackend, key: &str, expected: &str) -> Result<()> {
+    if expected.is_empty() {
+        return Err(StorageError::InvalidKey(format!(
+            "{key}: a conditioned delete needs a listed identity"
+        )));
+    }
+    let src = backend.resolve(key)?;
+    let body = match PinnedFile::open(&src) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        result => result.map_err(io_for(key))?,
+    };
+    let kind = backend
+        .fs_kind_override
+        .unwrap_or_else(|| fs_kind::classify(&src));
+    if !body.metadata.is_file() || body.signature(&body.metadata, kind).as_deref() != Some(expected)
+    {
+        return Err(StorageError::Conflict(format!(
+            "{key} changed since it was listed"
+        )));
+    }
+    if !kind.is_local() {
+        // A rename on a network share is not proven exclusive, so the
+        // claim below could not tell a replacement from the listed file.
+        return Err(StorageError::Conflict(format!(
+            "{key} is on a network or userspace file system, where a delete cannot be bound to the listed file"
+        )));
+    }
+    let src_meta = backend.resolve(&bookclerk_meta_sidecar_key(key))?;
+    let sidecar = match PinnedFile::open(&src_meta) {
+        Ok(file) => Some(file),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err.into()),
+    };
+    body.verify_name(&src)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(crate::list_index::MOVE_SCRATCH_PREFIX);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let recovery = builder.tempdir_in(src.parent().unwrap_or(&src))?.keep();
+    let mut body_claim = Claim::new(&src, &body, &recovery)?;
+    let mut meta_claim = sidecar
+        .as_ref()
+        .map(|file| Claim::new(&src_meta, file, &recovery))
+        .transpose()?;
+    let claimed = (|| -> Result<()> {
+        body_claim.take(kind)?;
+        if let Some(claim) = &mut meta_claim {
+            claim.take(kind)?;
+        }
+        Ok(())
+    })();
+    if let Err(cause) = claimed {
+        let body_result = body_claim.restore();
+        let meta_result = meta_claim.as_ref().map(Claim::restore).transpose();
+        if body_result.is_err() || meta_result.is_err() {
+            return Err(StorageError::Conflict(format!(
+                "delete failed ({cause}). Inspect {} before retrying: body {body_result:?}, metadata {meta_result:?}",
+                recovery.display()
+            )));
+        }
+        let _ = fs::remove_dir(&recovery);
+        return Err(cause);
+    }
+    // Both names now hold exactly the selected files and nothing public
+    // points at them, so unlinking them cannot remove anyone else's write.
+    fs::remove_file(&body_claim.saved)?;
+    if let Some(claim) = &meta_claim {
+        fs::remove_file(&claim.saved)?;
+    }
+    fs::remove_dir(&recovery)?;
+    sync_directory(src.parent());
+    Ok(())
+}
+
 /// A private name holds exactly what the filesystem moved out of a public name.
 struct Claim<'a> {
     /// Original source name. Recovery never overwrites it.

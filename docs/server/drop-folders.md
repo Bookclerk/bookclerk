@@ -65,7 +65,13 @@ For a local drop folder on one filesystem, Bookclerk claims the selected file
 and its metadata in a private directory beside the source. It then renames
 each claimed file into the archive. Cleanup preserves uploads arriving under
 the original names. Local drop-folder moves also preserve existing archive
-files.
+files. A local `delete`, and pruning of old `_imported/` days, claim the
+listed file and its metadata the same way and unlink them only after
+checking they are still the listed file, so a newer upload under the same
+name is never deleted.
+
+On a remote filesystem a local `delete` keeps the file and reports a cleanup
+conflict, because a rename there cannot prove which file it claimed.
 
 If the archive is on another mount, the filesystem is remote, or the
 filesystem lacks the required rename operation, Bookclerk copies the opened

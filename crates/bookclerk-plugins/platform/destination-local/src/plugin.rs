@@ -256,6 +256,13 @@ impl Destination for LocalDestination {
         guest::move_object(&self.backend, from, to, options).await
     }
 
+    async fn delete_if_match(&self, key: &str, etag: &str) -> Result<()> {
+        self.backend
+            .delete_if_match(key, etag)
+            .await
+            .map_err(map_storage)
+    }
+
     async fn move_many(&self, request: MoveManyRequest) -> Result<MoveManyPage> {
         guest::move_many(&self.backend, request).await
     }
