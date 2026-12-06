@@ -146,6 +146,15 @@ fn a_multipart_body_is_split_on_its_boundary_and_its_field_read_whole() {
     assert!(!ok(typed, &field(named, "One-Click\r\nmore")));
     assert!(!ok(
         typed,
+        &field(named, "One-Click\r\n--b0--extra\r\nmore")
+    ));
+    assert!(!ok(typed, &field(named, "One-Click\r\n--b0x\r\nmore")));
+    assert!(ok(
+        typed,
+        &format!("--b0\r\nContent-Disposition: {named}\r\n\r\nOne-Click\r\n--b0-- \t")
+    ));
+    assert!(!ok(
+        typed,
         &field(&format!("{named}; filename=\"a\""), "One-Click")
     ));
     assert!(!ok(

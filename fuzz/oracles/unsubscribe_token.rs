@@ -218,10 +218,9 @@ fn multipart_expected(body: &[u8]) -> bool {
     let mut reading = Reading::Preamble;
     for (n, line) in lines.into_iter().chain(std::iter::once(last)).enumerate() {
         let ends_in_crlf = n + 1 < total;
-        let close = line.starts_with(b"--x--");
-        let open = ends_in_crlf
-            && line.starts_with(b"--x")
-            && line[3..].iter().all(|b| *b == b' ' || *b == b'\t');
+        let blank = |rest: &[u8]| rest.iter().all(|b| *b == b' ' || *b == b'\t');
+        let close = line.starts_with(b"--x--") && blank(&line[5..]);
+        let open = ends_in_crlf && line.starts_with(b"--x") && blank(&line[3..]);
         if close || open {
             if let Reading::Value(verdicts, value) = &reading {
                 if !verdicts.is_empty()

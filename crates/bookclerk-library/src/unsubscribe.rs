@@ -234,10 +234,11 @@ const MAX_BOUNDARY_BYTES: usize = 70;
 /// Whether a multipart body split on `boundary` has a part that is the
 /// one-click field ([`is_one_click_part`]).
 ///
-/// A delimiter is CRLF, `--`, the boundary, then either `--` (the close
-/// delimiter, after which nothing is read) or optional spaces and tabs and
-/// a CRLF. The body's first line may be a delimiter too. Only a part closed
-/// by a later delimiter counts.
+/// A delimiter is CRLF, `--`, the boundary, optionally `--` (the close
+/// delimiter, after which nothing is read), then optional spaces and tabs
+/// and a CRLF (or, for the close delimiter, the body's end). The body's
+/// first line may be a delimiter too. Only a part closed by a later
+/// delimiter counts.
 fn multipart_has_one_click(boundary: &[u8], body: &[u8]) -> bool {
     let mut data = Vec::with_capacity(body.len() + 2);
     data.extend_from_slice(b"\r\n");
@@ -250,17 +251,17 @@ fn multipart_has_one_click(boundary: &[u8], body: &[u8]) -> bool {
         let after_at = at + delimiter.len();
         let after = &data[after_at..];
         let close = after.starts_with(b"--");
-        let line_end = if close {
-            None
-        } else {
-            let pad = after.iter().take_while(|b| is_ows(b)).count();
-            if !after[pad..].starts_with(b"\r\n") {
-                // The boundary followed by anything else is part content.
-                from = at + 1;
-                continue;
-            }
-            Some(after_at + pad + 2)
-        };
+        // After the boundary (and `--` for the close delimiter) only spaces
+        // and tabs may follow before the line's CRLF, or the body's end
+        // for the close delimiter; anything else is part content.
+        let tail = if close { &after[2..] } else { after };
+        let pad = tail.iter().take_while(|b| is_ows(b)).count();
+        let line_ends = tail[pad..].starts_with(b"\r\n");
+        if !(line_ends || (close && pad == tail.len())) {
+            from = at + 1;
+            continue;
+        }
+        let line_end = (!close).then_some(after_at + pad + 2);
         // A delimiter line right after another leaves no part between.
         if let Some(part) = part_start.and_then(|start| data.get(start..at)) {
             if is_one_click_part(part) {

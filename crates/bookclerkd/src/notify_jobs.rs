@@ -204,6 +204,10 @@ pub async fn run_notify_send(
             reason: format!("the notifier could not be reached: {err}"),
         },
     };
+    // A notifier may echo the message (its one-click unsubscribe URL
+    // included) in an error; scrub secrets before the reason reaches the
+    // delivery log, the job's progress or its failure.
+    let outcome = redact_outcome(outcome);
     match outcome {
         SendOutcome::Delivered { provider_id } => {
             library
@@ -471,6 +475,21 @@ async fn fail_stalled_sends(
     }
 }
 
+/// `outcome` with secrets (registered values and known token shapes, such
+/// as a quoted `/unsubscribe/{token}`) scrubbed from its reason.
+fn redact_outcome(outcome: SendOutcome) -> SendOutcome {
+    match outcome {
+        SendOutcome::Delivered { provider_id } => SendOutcome::Delivered { provider_id },
+        SendOutcome::Failed { reason } => SendOutcome::Failed {
+            reason: bookclerk_config::redact_str(&reason),
+        },
+        SendOutcome::Retry { after, reason } => SendOutcome::Retry {
+            after,
+            reason: bookclerk_config::redact_str(&reason),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -615,6 +634,30 @@ mod tests {
             notify_delivery: Some(delivery.id),
             ..JobPayload::default()
         }
+    }
+
+    #[test]
+    fn an_echoed_unsubscribe_link_is_scrubbed_from_the_reason() {
+        let link =
+            "https://library.example/unsubscribe/AQAAAABnAAAAAAAAAAAAAAcS3jVVVVVVVVVVVVVVVVVVVV";
+        let scrubbed = |outcome| match redact_outcome(outcome) {
+            SendOutcome::Failed { reason } | SendOutcome::Retry { reason, .. } => reason,
+            SendOutcome::Delivered { .. } => String::new(),
+        };
+        let failed = scrubbed(SendOutcome::Failed {
+            reason: format!("rejected {link}"),
+        });
+        assert!(!failed.contains("AQAAAABn"), "{failed}");
+        assert!(failed.starts_with("rejected "), "{failed}");
+        let retry = scrubbed(SendOutcome::Retry {
+            after: None,
+            reason: format!("busy: {link}"),
+        });
+        assert!(!retry.contains("AQAAAABn"), "{retry}");
+        assert!(matches!(
+            redact_outcome(SendOutcome::Delivered { provider_id: Some("m1".into()) }),
+            SendOutcome::Delivered { provider_id: Some(id) } if id == "m1"
+        ));
     }
 
     #[tokio::test]
