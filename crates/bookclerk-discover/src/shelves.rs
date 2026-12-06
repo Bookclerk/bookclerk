@@ -241,6 +241,16 @@ pub fn shelf_is_disabled(shelf_id: &str, disabled: &[String]) -> bool {
     false
 }
 
+/// How a shelf orders titles of equal key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ties {
+    /// They keep the order the recommendations came in.
+    Kept,
+    /// The highest whole score first; equal on that too, they keep their
+    /// order.
+    ByScore,
+}
+
 /// How a shelf treats several titles of one series.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SeriesRule {
@@ -302,7 +312,7 @@ pub fn build_discover_feed(
     // titles past the shelf's size are claimed too, so they never reach
     // another shelf.
     let wished = |r: &Recommendation| has_category(r, "requests") || r.from_request;
-    let wishlist = builder.take_by(wished, SeriesRule::Interleave, taste_only_score);
+    let wishlist = builder.take_by(wished, SeriesRule::Interleave, taste_only_score, Ties::Kept);
     builder.claimed.extend(
         recs.iter()
             .filter(|r| wished(r))
@@ -431,6 +441,7 @@ pub fn build_discover_feed(
             |r| has_category(r, "similar_taste"),
             SeriesRule::CapAuthors,
             |r| r.taste_points,
+            Ties::Kept,
         );
         builder.push_items(
             "similar_taste",
@@ -495,6 +506,7 @@ pub fn build_discover_feed(
             |r| placed.get(&recommendation_map_key(r)) == Some(&source),
             SeriesRule::Cap,
             |r| r.taste_points,
+            Ties::ByScore,
         );
         builder.push_items(
             &id,
@@ -574,22 +586,31 @@ impl FeedBuilder<'_> {
         pred: impl Fn(&Recommendation) -> bool,
         rule: SeriesRule,
     ) -> Vec<Recommendation> {
-        self.take_by(pred, rule, |r| r.score)
+        self.take_by(pred, rule, |r| r.score, Ties::Kept)
     }
 
     /// [`Self::take`], ordering the titles by `key` (highest first) instead
-    /// of their score.
+    /// of their score; `ties` says how titles of equal key are ordered.
     fn take_by(
         &mut self,
         pred: impl Fn(&Recommendation) -> bool,
         rule: SeriesRule,
         key: impl Fn(&Recommendation) -> f64,
+        ties: Ties,
     ) -> Vec<Recommendation> {
         let mut sorted: Vec<&Recommendation> = self
             .recs
             .iter()
             .filter(|r| pred(r) && !self.claimed.contains(&recommendation_map_key(r)))
             .collect();
+        match ties {
+            Ties::Kept => {}
+            Ties::ByScore => sorted.sort_by(|a, b| {
+                b.score
+                    .partial_cmp(&a.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }),
+        }
         sorted.sort_by(|a, b| {
             key(b)
                 .partial_cmp(&key(a))
@@ -1336,8 +1357,8 @@ mod tests {
         assert_eq!(ids(&feed), vec!["wish:dune", "from_audible"]);
         assert_eq!(titles(&feed, "wish:dune"), vec!["Dune Messiah"]);
         // The wished title itself and the unrelated card go to the store,
-        // in the order they were ranked in: neither fits the taste.
-        assert_eq!(titles(&feed, "from_audible"), vec!["Dune", "Unrelated"]);
+        // highest score first: neither fits the taste.
+        assert_eq!(titles(&feed, "from_audible"), vec!["Unrelated", "Dune"]);
     }
 
     #[test]

@@ -736,7 +736,7 @@ export function DiscoverPage({
       const [, queue] = await Promise.all([refreshFeed(), fetchRequestQueue()]);
       setSelected((prev) => {
         if (!prev || prev.wishlist_uuid !== title.wishlist_uuid) return prev;
-        return attachWishersFromQueue({ ...prev, wishlist_uuid: null }, queue);
+        return attachWishersFromQueue({ ...prev, wishlist_uuid: null, wish_work_id: null }, queue);
       });
     } catch (err) {
       setError(userFacingApiError(err, "Couldn't remove that title from your wishlist."));

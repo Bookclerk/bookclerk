@@ -236,7 +236,9 @@ export function TastePage({
                       own.
                       {taste.uses_library
                         ? " Some of the parts here come from them right now."
-                        : " None of the parts here come from them right now, so this changes nothing yet: your taste is built from your own books and wishes."}
+                        : taste.library_prior === "on"
+                          ? " None of the parts here come from them right now, so this changes nothing yet: your taste is built from your own books and wishes."
+                          : " None of the parts here come from them right now: your taste is built from your own books and wishes."}
                     </span>
                   </span>
                 </label>

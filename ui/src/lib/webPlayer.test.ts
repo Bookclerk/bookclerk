@@ -76,6 +76,7 @@ describe("followBarInSession", () => {
           currentTime: 0,
           duration: Number.NaN,
           error: null,
+          ended: false,
           play: () => Promise.resolve(),
           pause: () => {},
           load: () => {},

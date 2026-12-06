@@ -524,6 +524,25 @@ fn wishes_for(profile: &SemanticProfile, work_id: &str) -> bool {
         .any(|member| member.work_id == work_id && is_own_wish(member))
 }
 
+/// Whether `work_id` is wished for and held by nobody: a wish made since
+/// the stored profile, which holds only works with a vector, so not on it
+/// yet. A wish for a held work is judged by the scope like the work.
+///
+/// # Errors
+///
+/// Returns the library read error.
+async fn open_wish_for_unheld(
+    library: &LibraryStore,
+    work_id: &str,
+) -> bookclerk_library::Result<bool> {
+    let wished = library
+        .list_title_requests(Some(bookclerk_library::RequestStatus::Open))
+        .await?
+        .iter()
+        .any(|wish| wish.work_id == work_id);
+    Ok(wished && library.held_works(&[work_id.to_string()]).await?.is_empty())
+}
+
 /// Whose works make `axis`.
 pub(crate) fn provenance(axis: &ProfileAxis) -> AxisProvenance {
     let own = axis.members.iter().filter(|member| is_own(member)).count();
@@ -831,11 +850,14 @@ pub(crate) async fn taste_radar(
         };
     };
     if let (Some(id), Some(err)) = (work_id, refused) {
-        if !stored
+        let wished = stored
             .profile
             .as_ref()
             .is_some_and(|profile| wishes_for(profile, id))
-        {
+            || open_wish_for_unheld(&library, id)
+                .await
+                .map_err(|err| read_failed(ROUTE, &err).into_response())?;
+        if !wished {
             return Err(err.into_response());
         }
     }
@@ -1656,6 +1678,36 @@ pub(crate) mod tests {
         assert!(
             fantasy.score <= axis(&by_text, "Fantasy").score,
             "no closer than with itself in the axis"
+        );
+        // A wish made since the profile was stored has no vector and is
+        // not on it yet.
+        let newer = library
+            .create_title_request(&bookclerk_library::NewTitleRequest {
+                uuid: None,
+                identity_id: None,
+                title: "Dragon Wing".into(),
+                authors: None,
+                asin: Some("B0WISH0002".into()),
+                isbn: None,
+                notes: None,
+                status: bookclerk_library::RequestStatus::Open,
+                resolved_edition_id: None,
+                cover_url: None,
+            })
+            .await
+            .unwrap();
+        // A scoped caller's radar lets such a wish through by the wish
+        // itself; a held work, or one nobody wished for, is left to the
+        // scope.
+        assert!(open_wish_for_unheld(&library, &newer.work_id)
+            .await
+            .unwrap());
+        let held = work(&library, "A Dragon Tale").await.work_id.unwrap();
+        assert!(!open_wish_for_unheld(&library, &held).await.unwrap());
+        assert!(
+            !open_wish_for_unheld(&library, "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")
+                .await
+                .unwrap()
         );
         // A work the caller neither may see nor wished for is still refused.
         let stranger = RadarRequest {

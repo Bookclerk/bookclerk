@@ -1087,8 +1087,7 @@ pub async fn fetch_allocated_subject_candidates(
             // The store's earlier rows stay, except titles browsed for a
             // genre this fetch no longer browses (a starter genre once the
             // taste filled in): those would keep their shelf forever.
-            prune_unbrowsed_genres(library, subject, &store, &store_id, taste.scope, &browsed)
-                .await?;
+            prune_unbrowsed_genres(library, subject, &store_id, &browsed).await?;
             report.stores_failed.push(store);
             continue;
         }
@@ -1164,57 +1163,38 @@ fn still_browsed(genre: Option<&str>, browsed: &[String]) -> bool {
 }
 
 /// Drops a store's stored candidates that were browsed for a genre the
-/// current fetch no longer browses, keeping the rest, when the store did
-/// not answer this time.
+/// current fetch no longer browses, keeping the rest as stored (their seed
+/// scope included), when the store did not answer this time.
 ///
 /// # Arguments
 ///
-/// * `store` / `store_id` - The store's id and candidate key.
-/// * `scope` - The seed scope the rows are saved under.
+/// * `store_id` - The store's candidate key.
 /// * `browsed` - The genres the fetch browses.
 ///
 /// # Errors
 ///
-/// Returns the library error from reading or saving the rows.
+/// Returns the library error from reading or deleting the rows.
 async fn prune_unbrowsed_genres(
     library: &LibraryStore,
     subject: &DiscoverSubject,
-    store: &str,
     store_id: &str,
-    scope: SeedScope,
     browsed: &[String],
 ) -> Result<()> {
-    let stored: Vec<_> = library
+    let mut obsolete: Vec<String> = library
         .list_discover_candidates(subject)
         .await?
         .into_iter()
         .filter(|c| c.store_key == store_id)
+        .filter_map(|c| c.starter_genre)
+        .filter(|genre| !still_browsed(Some(genre), browsed))
         .collect();
-    if stored
-        .iter()
-        .all(|c| still_browsed(c.starter_genre.as_deref(), browsed))
-    {
+    obsolete.sort();
+    obsolete.dedup();
+    if obsolete.is_empty() {
         return Ok(());
     }
-    let mut seen = HashSet::new();
-    let rows: Vec<CandidateRef> = stored
-        .into_iter()
-        .filter(|c| still_browsed(c.starter_genre.as_deref(), browsed))
-        .filter(|c| seen.insert(c.listing.id.clone()))
-        .map(|c| CandidateRef {
-            listing_id: c.listing.id,
-            origin: c.origin,
-            seed_title: c.seed_title,
-            seed_categories: c.seed_categories,
-            starter_genre: c.starter_genre,
-        })
-        .collect();
-    let key = CandidateStore {
-        key: store_id,
-        source: store,
-    };
     library
-        .replace_discover_candidates(subject, key, scope, &rows)
+        .forget_discover_candidates_of_genres(subject, store_id, &obsolete)
         .await?;
     Ok(())
 }
@@ -6149,6 +6129,7 @@ mod tests {
         let rows = library.list_discover_candidates(&subject).await.unwrap();
         let kept: Vec<&str> = rows.iter().map(|r| r.listing.product_id.as_str()).collect();
         assert_eq!(kept, ["seeded"]);
+        assert_eq!(rows[0].seed_scope, SeedScope::Household, "kept as stored");
         assert!(still_browsed(Some("fantasy"), &[String::from("Fantasy")]));
         assert!(!still_browsed(Some("Romance"), &[String::from("Fantasy")]));
         assert!(still_browsed(None, &[]));

@@ -77416,7 +77416,7 @@
         "properties": {
           "work_id": {
             "type": "string",
-            "description": "The library work to place. When set, the other fields are read\nonly while the work has no vector yet, as the store title they\ndescribe.",
+            "description": "The library work to place. When set, the other fields are read\nonly while the work has no vector yet, as the store title they\ndescribe, and only when its text fields take at most 16,384 bytes\ntogether; otherwise the work waits for its own vector.",
             "example": "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b",
             "nullable": true
           },

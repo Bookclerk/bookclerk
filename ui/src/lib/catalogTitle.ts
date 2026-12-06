@@ -827,6 +827,10 @@ export function attachWishlistCommerce(
   if (!req) return title;
   const fromWish = catalogTitleFromRequest(req);
   const store_editions = mergeStoreEditions(title.store_editions, fromWish.store_editions);
+  // The radar measures the wish's work, so a title matched by its name
+  // alone does not borrow it: the radar reads the shown title's text.
+  const titleKeys = identityKeys(title);
+  const sameWork = [...identityKeys(fromWish)].some((key) => titleKeys.has(key));
   return withAudibleEditionFromAsin({
     ...title,
     asin: pickStr(title.asin, fromWish.asin),
@@ -842,7 +846,7 @@ export function attachWishlistCommerce(
     ],
     purchase_hints: mergePurchaseHints(title.purchase_hints, fromWish.purchase_hints),
     wishlist_uuid: title.wishlist_uuid ?? fromWish.wishlist_uuid,
-    wish_work_id: title.wish_work_id ?? fromWish.wish_work_id,
+    wish_work_id: title.wish_work_id ?? (sameWork ? fromWish.wish_work_id : null),
   });
 }
 

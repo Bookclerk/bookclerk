@@ -421,6 +421,11 @@ pub(crate) struct WorkVectors {
     pub(crate) search_work: SearchSlots,
     /// Blocking CPU searches allowed at once, including superseded matrices.
     pub(crate) rank_work: SearchSlots,
+    /// When this daemon's last `discover_embed` turn ended in an error, in
+    /// Unix seconds; 0 when the last turn did not fail. A ranking does not
+    /// wait for an embedding that failed lately
+    /// (`embedding::ranking_waits_for_embedding`).
+    pub(crate) embed_failed_at: std::sync::atomic::AtomicI64,
 }
 
 /// Most store searches whose model work may be under way at once. A model

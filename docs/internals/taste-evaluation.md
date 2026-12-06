@@ -191,16 +191,20 @@ What the numbers say:
   and orders worse than the one centroid. A library's own books are
   therefore not used as a background.
 
-The scale that ships sets a fit of 0 at the upper end (the 90% point)
-of where the works of the taste's other interests sit, and at most 0.20
-below the axis's own works. Other widths, on the committed fixture:
+The scale that ships (calibration 3) sets a fit of 0 at the higher of
+two points: the upper end (the 90% point) of where the works of the
+taste's other interests sit, and 0.20 below halfway between the axis's
+own works and where a further book of its kind is expected. Calibration
+2 used 0.20 below the axis's own works instead. Other widths, on the
+committed fixture:
 
 | A fit of 0 | NDCG@10 | Similar: own kind | Similar: other kind |
 | --- | --- | --- | --- |
 | The mean of the other interests' works, no limit | 0.960 | 0.72 | 0.18 |
 | Their 90% point, no limit | 0.963 | 0.59 | 0.09 |
 | Their 90% point, at most 0.15 below | 0.964 | 0.33 | 0.01 |
-| At most 0.20 below (shipped) | 0.967 | 0.41 | 0.01 |
+| At most 0.20 below (calibration 2) | 0.967 | 0.41 | 0.01 |
+| 0.20 below halfway to the expected further book (calibration 3, shipped) | 0.965 | 0.53 | 0.03 |
 | At most 0.25 below | 0.965 | 0.49 | 0.03 |
 | At most 0.30 below | 0.965 | 0.56 | 0.03 |
 | At most half of what the axis's works lack to a cosine of 1 | 0.959 | 0.17 | 0.00 |

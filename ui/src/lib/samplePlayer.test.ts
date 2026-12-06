@@ -9,6 +9,7 @@ function fakeAudio() {
     currentTime: 0,
     duration: Number.NaN,
     error: null as unknown,
+    ended: false,
     paused: true,
     playResult: Promise.resolve() as Promise<void>,
     play: vi.fn(() => audio.playResult),
@@ -85,8 +86,12 @@ describe("SamplePlayer", () => {
     player.play(target);
     audio.fire("playing");
     audio.fire("error");
+    // At the end the element pauses first, then ends.
+    audio.ended = true;
+    audio.fire("pause");
     audio.fire("ended");
     expect(player.state).toMatchObject({ status: "paused", error: null });
+    audio.ended = false;
     audio.fire("waiting");
     expect(player.state.error).toBeNull();
 

@@ -46,4 +46,23 @@ describe("a wished title's work", () => {
     expect(catalogTitleFromRequest({ ...wish, status: "fulfilled" }).wish_work_id).toBeNull();
     expect(attachWishlistCommerce(card, []).wish_work_id).toBeUndefined();
   });
+
+  it("is not lent to a title that shares only the wish's name", () => {
+    const namesake: CatalogTitle = {
+      work_key: "asin:B0OTHER0001",
+      title: "The Eye of the World",
+      authors: "Someone Else",
+      narrators: null,
+      series: null,
+      asin: "B0OTHER0001",
+      isbn: null,
+      cover_url: null,
+      cover_path: null,
+      store_editions: [],
+      sources: [],
+    };
+    const merged = attachWishlistCommerce(namesake, [wish]);
+    expect(merged.wishlist_uuid).toBe("wish-1");
+    expect(merged.wish_work_id).toBeNull();
+  });
 });

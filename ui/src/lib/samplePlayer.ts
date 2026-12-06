@@ -26,6 +26,8 @@ export interface SampleAudio {
   readonly duration: number;
   /** Set once the element failed to load or decode its source. */
   readonly error: unknown;
+  /** True once playback reached the end of the sample. */
+  readonly ended: boolean;
   /** Starts playback. */
   play(): Promise<void>;
   /** Pauses playback. */
@@ -326,8 +328,9 @@ export class SamplePlayer {
 
   /** The element paused. */
   private onPaused(): void {
-    // Stopped by itself after a failure, not by the listener.
-    if (this.failedWhilePlaying && this.wantPlay && this.state.target) {
+    // Stopped by itself after a failure, not by the listener; a pause at
+    // the end of the sample (it comes before `ended`) is no failure.
+    if (this.failedWhilePlaying && this.wantPlay && this.state.target && !this.audio?.ended) {
       this.failedWhilePlaying = false;
       void this.settleFailure();
       return;

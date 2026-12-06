@@ -422,6 +422,10 @@ pub(crate) async fn enqueue_discover_embed(
 /// ranking on the stand-in: a few minutes of embedding on a small machine.
 pub(crate) const RANKING_WAIT_MAX_MISSING: u64 = 256;
 
+/// How long after a failed embedding turn rankings stop waiting for the
+/// embedding and rank on what serves, as they did before waiting existed.
+const EMBED_FAILURE_HOLD: chrono::Duration = chrono::Duration::hours(1);
+
 /// Whether a subject's ranking should wait for the `discover_embed` job
 /// rather than rank on the stand-in's vectors, and so leave its stored
 /// shelves (or the page's placeholders) as they are.
@@ -434,8 +438,10 @@ pub(crate) const RANKING_WAIT_MAX_MISSING: u64 = 256;
 /// at most [`RANKING_WAIT_MAX_MISSING`] works lack its vector, too many for
 /// the model's space to serve on its own (`library_meaning::nearly_covering`),
 /// and the embedding is queued or running. A new library, or one that a new
-/// model has hardly started on, ranks on the stand-in as before. The
-/// embedding job ranks every stored feed again when it ends, and a page
+/// model has hardly started on, ranks on the stand-in as before. So does a
+/// ranking within [`EMBED_FAILURE_HOLD`] of a failed embedding turn: it
+/// does not wait on a job that may keep failing. The embedding job ranks
+/// every stored feed again when it ends, also when it fails, and a page
 /// with no feed yet asks for a ranking on its next read.
 ///
 /// # Errors
@@ -447,7 +453,7 @@ pub(crate) async fn ranking_waits_for_embedding(
 ) -> anyhow::Result<bool> {
     let node = node_embedder(state).await;
     let current = node.space().clone();
-    if bookclerk_discover::is_stand_in(&current) {
+    if bookclerk_discover::is_stand_in(&current) || embed_failed_lately(state, Utc::now()) {
         return Ok(false);
     }
     let works = library.count_works().await?;
@@ -543,7 +549,7 @@ pub(crate) async fn run_discover_embed(
     payload: &JobPayload,
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
-    run_embed_turn(
+    let turn = run_embed_turn(
         state,
         payload,
         ctx,
@@ -551,7 +557,31 @@ pub(crate) async fn run_discover_embed(
         EMBED_TURN,
         bookclerk_discover::serving_space,
     )
-    .await
+    .await;
+    embed_turn_ended(state, turn.is_err(), Utc::now()).await;
+    turn
+}
+
+/// Records how an embedding turn ended. After a failure, rankings stop
+/// waiting for the embedding for [`EMBED_FAILURE_HOLD`], and the feeds
+/// whose rankings waited for it are ranked now, on what serves.
+async fn embed_turn_ended(state: &AppState, failed: bool, now: chrono::DateTime<Utc>) {
+    let failed_at = if failed { now.timestamp() } else { 0 };
+    state
+        .work_vectors
+        .embed_failed_at
+        .store(failed_at, Ordering::Relaxed);
+    if failed {
+        let library = state.library_snapshot().await;
+        rerank_every_feed(state, &library).await;
+    }
+}
+
+/// Whether this daemon's embedding failed within [`EMBED_FAILURE_HOLD`]
+/// of `now`.
+fn embed_failed_lately(state: &AppState, now: chrono::DateTime<Utc>) -> bool {
+    let failed_at = state.work_vectors.embed_failed_at.load(Ordering::Relaxed);
+    failed_at != 0 && now.timestamp().saturating_sub(failed_at) < EMBED_FAILURE_HOLD.num_seconds()
 }
 
 /// Runs slices with fenced progress until completion or a waiting
@@ -1046,6 +1076,12 @@ pub(crate) mod tests {
         }
         assert!(ranking_waits_for_embedding(&state, &library).await.unwrap());
         assert_eq!(pending(&library, JobKind::DiscoverEmbed).await, 1);
+        // An embedding that just failed is not waited for; one that failed
+        // longer ago than the hold is again.
+        embed_turn_ended(&state, true, Utc::now()).await;
+        assert!(!ranking_waits_for_embedding(&state, &library).await.unwrap());
+        embed_turn_ended(&state, true, Utc::now() - EMBED_FAILURE_HOLD).await;
+        assert!(ranking_waits_for_embedding(&state, &library).await.unwrap());
         run_discover_embed(&state, &payload(&state).await, None)
             .await
             .unwrap();

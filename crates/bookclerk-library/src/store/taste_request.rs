@@ -27,7 +27,8 @@ pub const MAX_RADAR_TITLE_BYTES: usize = 16 * 1024;
 pub struct RadarRequest {
     /// The library work to place. When set, the other fields are read
     /// only while the work has no vector yet, as the store title they
-    /// describe.
+    /// describe, and only when its text fields take at most 16,384 bytes
+    /// together; otherwise the work waits for its own vector.
     #[schema(example = "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")]
     pub work_id: Option<String>,
     /// Display title of a store title; required without `work_id`.
