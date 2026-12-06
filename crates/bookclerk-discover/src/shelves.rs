@@ -958,6 +958,17 @@ impl<'a> FeedBuilder<'a> {
         self.take_by(pred, rule, |r| r.score)
     }
 
+    /// How many titles at the head of a shelf [`varied`] spreads across
+    /// taste axes: the row Discover shows first, or the whole shelf for the
+    /// partitioned (CLI) layout, which has no rows.
+    fn variety_window(&self) -> usize {
+        if self.layout.first_screen >= self.layout.depth {
+            self.layout.depth
+        } else {
+            self.layout.depth.min(ROW_LEN)
+        }
+    }
+
     /// [`Self::take`], ordering the titles by `key` (highest first) instead
     /// of their score.
     fn take_by(
@@ -977,7 +988,7 @@ impl<'a> FeedBuilder<'a> {
         let ordered = match rule {
             SeriesRule::Cap => cap_series(&sorted, all, None),
             SeriesRule::CapAuthors => cap_series(
-                &varied(&sorted, self.layout.depth.min(ROW_LEN), &key),
+                &varied(&sorted, self.variety_window(), &key),
                 all,
                 Some(AUTHOR_CAP),
             ),
@@ -1384,8 +1395,35 @@ fn genre_slug(genre: &str) -> String {
     }
 }
 
+/// Longest slug in a shelf id, in bytes, so every id the builder makes
+/// stays within [`crate::shelf_request::SHELF_ID_MAX_BYTES`] and See all
+/// can open it. The longest prefix (`starter_genre:`) plus a genre slug's
+/// hash suffix still leaves room.
+const SLUG_MAX_BYTES: usize = 120;
+
 /// Lowercase ASCII slug used in shelf ids (`More from Jane Doe` → `jane-doe`).
+///
+/// A slug longer than [`SLUG_MAX_BYTES`] is cut and ends with `-` and the
+/// first eight hex digits of the hash of `s`, so two long names that share
+/// a start still get two ids.
 fn slugish(s: &str) -> String {
+    let out = slug_letters(s);
+    if out.len() <= SLUG_MAX_BYTES {
+        return out;
+    }
+    let hash = crate::embed::text_hash(s);
+    let short = hash.get(..8).unwrap_or(&hash);
+    // The slug is ASCII, so any byte offset is a char boundary.
+    let mut cut = out[..SLUG_MAX_BYTES - short.len() - 1].to_string();
+    while cut.ends_with('-') {
+        cut.pop();
+    }
+    format!("{cut}-{short}")
+}
+
+/// [`slugish`] before the length cap: ASCII letters and digits, lowercase,
+/// with one `-` for each run of anything else.
+fn slug_letters(s: &str) -> String {
     let mut out = String::new();
     let mut dash = false;
     for c in s.chars() {
@@ -2308,6 +2346,25 @@ mod tests {
             &[],
         );
         assert_eq!(ids(&feed), ["top_picks"]);
+    }
+
+    #[test]
+    fn every_shelf_id_fits_a_see_all_request() {
+        let long = "A Very Long Title ".repeat(30);
+        let other = format!("{long} but different");
+        for id in [
+            wish_shelf_id(&long),
+            format!("author:{}", slugish(&long.to_lowercase())),
+            format!("starter_genre:{}", genre_slug(&format!("{long} ü"))),
+        ] {
+            assert!(
+                crate::shelf_request::ShelfId::parse(&id).is_ok(),
+                "{id} ({} bytes)",
+                id.len()
+            );
+        }
+        assert_ne!(wish_shelf_id(&long), wish_shelf_id(&other));
+        assert_eq!(slugish("More from Jane Doe"), "more-from-jane-doe");
     }
 
     #[test]

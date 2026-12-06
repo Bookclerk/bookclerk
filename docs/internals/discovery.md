@@ -382,7 +382,9 @@ the card, read as `best` for a patron who may not see prices; `shortest`;
 `longest`) and cut to `offset` (at most 10,000) and `limit` (48 by
 default, at most 96). A malformed id or query (an unknown `sort`, a
 repeated parameter, a non-numeric number) is a 400; the request is read
-by `parse_shelf_page_request`, a fuzzed boundary. It answers `next_offset` until the last page, the
+by `parse_shelf_page_request`, a fuzzed boundary. Every id the ranking
+makes fits it: a name's slug past 120 bytes is cut and ends with a short
+hash of the name. It answers `next_offset` until the last page, the
 ranking's `computed_at` and a `revision` of the whole shelf's order under
 that sort for that caller, so the page stops adding pages once the order
 changed (a newer ranking, or a catalog refresh that changed a date or

@@ -351,10 +351,7 @@ export function DiscoverPage({
         const ticket = feedReads.current.begin();
         void fetchDiscoverFeed()
           .then((next) => {
-            if (feedReads.current.accept(ticket)) {
-              setShown((prev) => applyFeedRead(prev, next, "live"));
-              setFeedLoaded(true);
-            }
+            if (feedReads.current.accept(ticket)) applyAcceptedRead(ticket, next, "live");
             // A newer read was applied first; run the effect again so
             // polling continues from what it showed.
             else setPollRetry((n) => n + 1);
