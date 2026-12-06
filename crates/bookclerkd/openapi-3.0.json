@@ -36133,7 +36133,7 @@
           {
             "name": "shelf_id",
             "in": "path",
-            "description": "The shelf's id, as the feed gives it.",
+            "description": "The shelf's id, as the feed gives it: 1 to 200 lowercase letters, digits, `:`, `_` or `-`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -36143,7 +36143,7 @@
           {
             "name": "offset",
             "in": "query",
-            "description": "Titles to skip (default 0).",
+            "description": "Titles to skip (default 0, at most 10000).",
             "required": false,
             "schema": {
               "type": "integer",
@@ -36153,7 +36153,7 @@
           {
             "name": "limit",
             "in": "query",
-            "description": "Most titles to return (default 48, at most 96).",
+            "description": "Most titles to return (default 48; 0 reads as 1, more than 96 as 96).",
             "required": false,
             "schema": {
               "type": "integer",
@@ -36163,18 +36163,10 @@
           {
             "name": "sort",
             "in": "query",
-            "description": "How the titles are ordered (default `best`; `price` reads as `best` for\na caller who may not see prices).",
+            "description": "How the titles are ordered (default `best`; `price` reads as `best` for a caller who may not see prices).",
             "required": false,
             "schema": {
-              "type": "string",
-              "description": "How a shelf's See all page orders its titles.",
-              "enum": [
-                "best",
-                "newest",
-                "price",
-                "shortest",
-                "longest"
-              ]
+              "$ref": "#/components/schemas/ShelfSort"
             }
           }
         ],
@@ -36190,13 +36182,13 @@
             }
           },
           "400": {
-            "description": "A query parameter does not parse, such as a `sort` the route does not know.",
+            "description": "The shelf id or a query parameter is malformed: an unknown `sort`, a repeated parameter, a non-numeric `offset` or `limit`, or an `offset` past 10000.",
             "content": {
               "text/plain": {
                 "schema": {
                   "type": "string"
                 },
-                "example": "Failed to deserialize query string: sort: unknown variant `rating`"
+                "example": "sort must be best, newest, price, shortest or longest"
               }
             }
           },

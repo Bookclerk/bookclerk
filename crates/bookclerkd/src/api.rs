@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::extract::Request;
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::extract::{Path as AxumPath, Query, RawQuery, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware;
 use axum::middleware::Next;
@@ -6895,20 +6895,6 @@ async fn discover_recommendations(
     Ok(Json(feed))
 }
 
-/// Query of `GET /api/discover/shelves/{shelf_id}`.
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
-struct DiscoverShelfQuery {
-    /// Titles to skip (default 0).
-    offset: Option<usize>,
-    /// Most titles to return (default 48, at most 96).
-    limit: Option<usize>,
-    /// How the titles are ordered (default `best`; `price` reads as `best` for
-    /// a caller who may not see prices).
-    #[param(inline)]
-    sort: Option<bookclerk_discover::ShelfSort>,
-}
-
 /// One page of a shelf's See all view.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 struct DiscoverShelfPage {
@@ -6930,11 +6916,6 @@ struct DiscoverShelfPage {
     computed_at: Option<String>,
 }
 
-/// Default and largest page of a shelf's See all view.
-const SHELF_PAGE_DEFAULT: usize = 48;
-/// Largest page of a shelf's See all view one request may ask for.
-const SHELF_PAGE_MAX: usize = 96;
-
 /// Returns one page of a stored Discover shelf, for its See all view; never
 /// builds shelves on the request.
 ///
@@ -6945,12 +6926,14 @@ const SHELF_PAGE_MAX: usize = 96;
     get,
     path = "/api/discover/shelves/{shelf_id}",
     params(
-        ("shelf_id" = String, Path, description = "The shelf's id, as the feed gives it.", example = "author:ursula-k-le-guin"),
-        DiscoverShelfQuery,
+        ("shelf_id" = String, Path, description = "The shelf's id, as the feed gives it: 1 to 200 lowercase letters, digits, `:`, `_` or `-`.", example = "author:ursula-k-le-guin"),
+        ("offset" = Option<usize>, Query, description = "Titles to skip (default 0, at most 10000)."),
+        ("limit" = Option<usize>, Query, description = "Most titles to return (default 48; 0 reads as 1, more than 96 as 96)."),
+        ("sort" = Option<bookclerk_discover::ShelfSort>, Query, description = "How the titles are ordered (default `best`; `price` reads as `best` for a caller who may not see prices)."),
     ),
     responses(
         (status = 200, description = "One page of the shelf.", body = DiscoverShelfPage),
-        (status = 400, description = "A query parameter does not parse, such as a `sort` the route does not know.", body = String, content_type = "text/plain", example = json!("Failed to deserialize query string: sort: unknown variant `rating`")),
+        (status = 400, description = "The shelf id or a query parameter is malformed: an unknown `sort`, a repeated parameter, a non-numeric `offset` or `limit`, or an `offset` past 10000.", body = String, content_type = "text/plain", example = json!("sort must be best, newest, price, shortest or longest")),
         (status = 401, description = "The caller has no portal identity, or their session ended.", body = String, content_type = "text/plain", example = json!("Unauthorized")),
         (status = 404, description = "The caller's stored feed has no such shelf (it was hidden, or a newer ranking replaced it).", body = String, content_type = "text/plain", example = json!("no such shelf")),
         (status = 500, description = "The lookup failed, or the caller's scope could not be read (no shelf is shown unfiltered).", body = String, content_type = "text/plain", example = json!("ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection")),
@@ -6960,24 +6943,23 @@ async fn discover_shelf(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(shelf_id): AxumPath<String>,
-    Query(query): Query<DiscoverShelfQuery>,
+    RawQuery(query): RawQuery,
 ) -> Result<Json<DiscoverShelfPage>, ErrorResponse> {
-    let offset = query.offset.unwrap_or(0);
-    let limit = query
-        .limit
-        .unwrap_or(SHELF_PAGE_DEFAULT)
-        .clamp(1, SHELF_PAGE_MAX);
+    let request =
+        bookclerk_discover::parse_shelf_page_request(&shelf_id, query.as_deref().unwrap_or(""))
+            .map_err(|err| ErrorResponse::from((StatusCode::BAD_REQUEST, err.to_string())))?;
+    let offset = request.offset;
     // Ordering by price would show a patron who may not see prices which
     // titles cost less, so their price order is the stored one.
-    let mut sort = query.sort.unwrap_or_default();
+    let mut sort = request.sort;
     if sort == bookclerk_discover::ShelfSort::Price && !caller_sees_prices(&state, &headers).await {
         sort = bookclerk_discover::ShelfSort::Best;
     }
     let window = bookclerk_discover::FeedWindow::Shelf {
-        id: shelf_id,
+        id: request.id.as_str().to_string(),
         sort,
         offset,
-        limit,
+        limit: request.limit,
     };
     let mut feed = read_caller_feed(&state, &headers, &window, "GET /api/discover/shelves").await?;
     let Some(shelf) = feed.shelves.pop() else {

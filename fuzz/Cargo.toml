@@ -751,6 +751,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "shelf_request"
+path = "fuzz_targets/shelf_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "notify_address_body"
 path = "fuzz_targets/notify_address_body.rs"
 test = false

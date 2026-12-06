@@ -377,8 +377,10 @@ page's rows stay small however deep the stored shelves are.
 stored feed, filtered the same way, but only that shelf, ordered by `sort`
 (`best`, the stored order; `newest`; `price`, lowest member or list price on
 the card, read as `best` for a patron who may not see prices; `shortest`;
-`longest`) and cut to `offset` and `limit` (48 by
-default, at most 96). It answers `next_offset` until the last page and the
+`longest`) and cut to `offset` (at most 10,000) and `limit` (48 by
+default, at most 96). A malformed id or query (an unknown `sort`, a
+repeated parameter, a non-numeric number) is a 400; the request is read
+by `parse_shelf_page_request`, a fuzzed boundary. It answers `next_offset` until the last page and the
 ranking's `computed_at`, so the page stops adding pages from a newer ranking
 and offers to reload the shelf instead; it answers 404
 when the caller's stored feed holds no such shelf (hidden, or replaced by a

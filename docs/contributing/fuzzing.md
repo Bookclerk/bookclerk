@@ -129,6 +129,7 @@ boundary extends it.
 | `account_mail_request` | Account mail's notifier, the body of `PUT /api/notifications/account-mail`, and the token of a verification link, the body of `POST /api/auth/verify-email` | `bookclerk-library::notifications::parse_account_mail_settings`, `parse_verify_email_request` (the routes read the same request types with the JSON extractor) |
 | `password_reset_request` | Self-service password reset and recovery: the address from `POST /api/auth/password-reset`, a link's token from `/check` and `/passkey`, the finish body from `/finish`, the recovery body from `/recovery`, a cancel link's token from `POST /api/auth/recovery/cancel`, and the Owner's waits from `PUT /api/auth/recovery-policy` | `bookclerk-library::notifications::parse_password_reset_ask`, `parse_password_reset_link`, `parse_password_reset_finish`, `parse_password_reset_recovery`, `parse_recovery_cancel`, `parse_recovery_policy` (the routes read the same request types with the JSON extractor) |
 | `pace_request` | A person's pace for one of their store accounts, the body of `POST /api/portal/sources/{source}/connections/{account_id}/pace` | `bookclerk-library::pacing::parse_pace_request` |
+| `shelf_request` | What a patron sends a Discover shelf's See all route: the shelf id path part and the `offset`, `limit` and `sort` query parameters of `GET /api/discover/shelves/{shelf_id}` | `bookclerk-discover::parse_shelf_page_request` |
 | `title_meta_fill` | A signed-in user's title-meta query (the body of `POST /api/discover/title-meta`, each entry of its batch route, and the body of `POST /api/discover/title-sample`) and the storefront catalog-detail lookups its store editions and ISBN plan | `bookclerk-discover::check_title_meta_query`, `plan_title_meta_fill` |
 | `window_policy` | Requests a page sends on the desktop window's custom scheme, which reach the router with the window's own credential (the operator token or its patron's session cookies) unless refused, the URLs the window is asked to open, and which pages may start the window's live updates | `bookclerk-window-policy` |
 
@@ -1231,6 +1232,15 @@ only that. The others check:
   (else an empty token), and any other event's name is at most 64 bytes.
   The shared oracle is `fuzz/oracles/player_socket.rs`, replayed from
   `bookclerk-player-api`.
+- **`shelf_request`**: an input is the shelf id, a zero byte, then the
+  raw query string. The oracle splits and percent-decodes the query
+  itself. A request is accepted exactly when the id is 1 to 200 bytes of
+  ASCII lowercase letters, digits, `:`, `_` or `-`, no parameter of
+  `offset`, `limit` and `sort` is given twice, `offset` and `limit` are 1
+  to 6 ASCII digits, `offset` is at most 10,000 and `sort` is one of the
+  five orders; `limit` is cut to 1 to 96. A refusal names the first rule
+  broken. The shared oracle is `fuzz/oracles/shelf_request.rs`, replayed
+  from `bookclerk-discover`.
 - **`taste_request`**: the first byte picks a radar body, an axis body, a
   taste settings body, an axis id or a work id. The oracle reads a body
   key by key as untyped JSON values. A radar body is accepted exactly

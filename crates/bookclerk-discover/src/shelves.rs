@@ -508,25 +508,12 @@ pub fn build_discover_feed_with(
         );
     }
 
-    // Ordered by how well a title fits the taste by meaning, not by its
-    // whole score: a liked author or narrator adds more points than a fit
-    // does, and would fill this shelf with that one person's books. A
-    // taste built on one author's books fits that author's other books
-    // best, so the shelf also takes no more than [`AUTHOR_CAP`] by one
-    // author; "More from {Author}" is the shelf for those. Titles of equal
-    // fit keep the order they were given in.
-    if !shelf_is_disabled("similar_taste", disabled_shelves) {
-        let items = builder.take_by(
-            |r| has_category(r, "similar_taste"),
-            SeriesRule::CapAuthors,
-            |r| r.taste_points,
-        );
-        builder.push_items(
-            "similar_taste",
-            "Similar to your books and wishes",
-            Some("Embedding / taste overlap"),
-            items,
-        );
+    // Discover opens with the shelf that fits the taste best; the CLI's
+    // partitioned feed keeps its old order, where the named shelves claim
+    // their titles first.
+    let partitioned = builder.layout.first_screen >= builder.layout.depth;
+    if !partitioned {
+        push_similar(&mut builder, disabled_shelves);
     }
 
     // More from top liked authors.
@@ -593,6 +580,10 @@ pub fn build_discover_feed_with(
         );
     }
 
+    if partitioned {
+        push_similar(&mut builder, disabled_shelves);
+    }
+
     // Genres the stores were browsed by (the genres the taste leans to,
     // and the starter genres while it is thin): one shelf per genre, best
     // title first.
@@ -609,6 +600,10 @@ pub fn build_discover_feed_with(
             },
             SeriesRule::Cap,
         );
+    }
+
+    if partitioned {
+        push_chirp_deals(&mut builder);
     }
 
     // Every title goes under the store where it costs the subject least;
@@ -640,13 +635,9 @@ pub fn build_discover_feed_with(
         );
     }
 
-    builder.push(
-        "chirp_deals",
-        "Chirp deals right now",
-        Some("Top and free deals from Chirp"),
-        |r| has_category(r, "chirp_deals"),
-        SeriesRule::Cap,
-    );
+    if !partitioned {
+        push_chirp_deals(&mut builder);
+    }
 
     let FeedBuilder { mut shelves, .. } = builder;
     for shelf in &mut shelves {
@@ -685,6 +676,43 @@ pub fn build_discover_feed_with(
         state: None,
         computed_at: None,
     }
+}
+
+/// Adds the "Similar to your books and wishes" shelf, unless it is hidden.
+///
+/// Ordered by how well a title fits the taste by meaning, not by its
+/// whole score: a liked author or narrator adds more points than a fit
+/// does, and would fill this shelf with that one person's books. A taste
+/// built on one author's books fits that author's other books best, so
+/// the shelf also takes no more than [`AUTHOR_CAP`] by one author; "More
+/// from {Author}" is the shelf for those. Titles of equal fit keep the
+/// order they were given in.
+fn push_similar(builder: &mut FeedBuilder<'_>, disabled_shelves: &[String]) {
+    if shelf_is_disabled("similar_taste", disabled_shelves) {
+        return;
+    }
+    let items = builder.take_by(
+        |r| has_category(r, "similar_taste"),
+        SeriesRule::CapAuthors,
+        |r| r.taste_points,
+    );
+    builder.push_items(
+        "similar_taste",
+        "Similar to your books and wishes",
+        Some("Embedding / taste overlap"),
+        items,
+    );
+}
+
+/// Adds the "Chirp deals right now" shelf.
+fn push_chirp_deals(builder: &mut FeedBuilder<'_>) {
+    builder.push(
+        "chirp_deals",
+        "Chirp deals right now",
+        Some("Top and free deals from Chirp"),
+        |r| has_category(r, "chirp_deals"),
+        SeriesRule::Cap,
+    );
 }
 
 /// Gives the first [`FIRST_SCREEN`] places of each shelf of `feed` back to
@@ -2275,6 +2303,13 @@ mod tests {
         // The second shelf has only four titles the first does not open
         // with, so it keeps those alone.
         assert_eq!(titles(&feed, "from_audible"), ["T8", "T9", "T0", "T1"]);
+    }
+
+    #[test]
+    fn the_cli_feed_keeps_named_shelves_ahead_of_similar_taste() {
+        let recs = loose("T", 10, &["author", "similar_taste"]);
+        let cli = build_discover_feed(&recs, &ada_taste(), 12, &[]);
+        assert_eq!(ids(&cli), ["author:ada-author"]);
     }
 
     #[test]

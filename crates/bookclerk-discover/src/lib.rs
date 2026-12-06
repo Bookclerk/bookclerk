@@ -32,6 +32,7 @@ mod purchase;
 mod recommend;
 mod request_queue;
 mod scope_filter;
+mod shelf_request;
 mod shelves;
 mod stored_feed;
 mod stored_taste;
@@ -97,6 +98,10 @@ pub use recommend::{
     recommend_feed, RankedQueueEntry, RecommendOptions, Recommendation, WISH_COUNT_WEIGHT,
 };
 pub use request_queue::{read_request_queue, StoredRequestQueue, REQUEST_QUEUE_MAX_AGE};
+pub use shelf_request::{
+    parse_shelf_page_request, ShelfId, ShelfPageRequest, ShelfRequestError, SHELF_ID_MAX_BYTES,
+    SHELF_OFFSET_MAX, SHELF_PAGE_DEFAULT, SHELF_PAGE_MAX,
+};
 pub use shelves::{
     build_discover_feed, build_discover_feed_with, flatten_feed, order_shelf, reopen_first_screens,
     shelf_is_disabled, shelf_kind_catalog, DiscoverFeed, DiscoverShelf, FeedState, ShelfKindInfo,
