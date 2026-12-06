@@ -55348,7 +55348,7 @@
             }
           },
           "401": {
-            "description": "The upload token is missing or wrong, or has expired (`unauthorized`).",
+            "description": "The upload id is unknown, its token is missing, wrong or expired, or the upload is no longer open (committed, aborted or superseded by a newer offer) (`unauthorized`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -55518,7 +55518,7 @@
         },
         "responses": {
           "200": {
-            "description": "The library's own acquire took the offered copy and the commit is recorded (`committed`). For a branch's catalog offer of a title this library already holds, the library keeps its own copy and records the offered files as delivered.",
+            "description": "The commit is recorded (`committed`): the library's own acquire took the offered copy, or found the title's copy already in its destinations and kept that. For a branch's catalog offer of a title this library already holds, the library keeps its own copy. A catalog title is recorded as delivered only while the branch still shares the manifest the offer was granted for; otherwise the branch offers the title again after listing it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -55544,7 +55544,7 @@
             }
           },
           "401": {
-            "description": "The upload token is missing or wrong, or has expired (`unauthorized`).",
+            "description": "The upload id is unknown, or its token is missing, wrong or expired (`unauthorized`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -55610,7 +55610,7 @@
             }
           },
           "422": {
-            "description": "The commit was refused (`refused`), with the cause in `reason`: the body does not parse (`invalid_body`); the upload is unknown, aborted (superseded, or already ended by an answered refusal), or its job was cancelled (`unknown_upload`, `upload_aborted`, `job_cancelled`); the upload is not an offer (`not_an_offer`); not every offered file arrived (`files_missing`); the title's holding is gone (`unknown_title`); the library's own acquire could not take the copy and nothing of it was written, so the title fails on the branch (`copy_not_taken`); the acquire failed after it took the copy, or whether it did is unknown (`take_failed`); no output destination is deployed here any more (`no_destination`); the commit could not be recorded, after the acquire took the copy or, for a catalog title this library already held, without taking it (`commit_failed`); the title's listing now sells another edition than the one the offer was granted for (`edition_changed`); or an earlier take already acquired the title, so the branch shares its files (`edition_acquired`).",
+            "description": "The commit was refused (`refused`), with the cause in `reason`: the body does not parse (`invalid_body`); the upload is unknown, aborted (superseded, or already ended by an answered refusal), or its job was cancelled (`unknown_upload`, `upload_aborted`, `job_cancelled`); the upload is not an offer (`not_an_offer`); not every offered file arrived (`files_missing`); the title's holding is gone (`unknown_title`); the library's own acquire could not take the copy, so the title fails on the branch; the acquire may have written part of it before it failed (`copy_not_taken`); the acquire failed after it took the copy, or whether it did is unknown (`take_failed`); no output destination is deployed here any more (`no_destination`); the commit could not be recorded, after the acquire took the copy or, for a catalog title this library already held, without taking it (`commit_failed`); the title's listing now sells another edition than the one the offer was granted for (`edition_changed`); or an earlier take already acquired the title, so the branch shares its files (`edition_acquired`).",
             "content": {
               "application/json": {
                 "schema": {

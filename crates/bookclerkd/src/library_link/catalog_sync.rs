@@ -985,6 +985,17 @@ impl<S: BranchShelf> CatalogSync<S> {
                 seen = seen.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
                 hasher.update(&buf[..n]);
             }
+            // The bytes must still be the ones the title was listed with:
+            // the offer carries that listing's digest, so a file whose size
+            // moved since waits for the next pass to list it again.
+            if let Some(listed) = title.files.iter().find(|listed| listed.key == file.key) {
+                if listed.size != seen {
+                    anyhow::bail!(
+                        "{:?} changed since the title was listed; it is offered on the next pass",
+                        file.key
+                    );
+                }
+            }
             let probe = (file.bitrate_kbps.is_some()
                 || file.lossless
                 || file.source_store.is_some())

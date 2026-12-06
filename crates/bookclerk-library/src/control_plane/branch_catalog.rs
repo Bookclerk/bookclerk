@@ -1586,13 +1586,18 @@ pub(super) async fn commit_catalog_offer(
                 AND EXISTS (SELECT 1 FROM nodes WHERE node_id = ? AND catalog_fence = ? \
                              AND share_books = 1) \
                 AND EXISTS (SELECT 1 FROM node_credentials \
-                             WHERE node_id = ? AND revoked_at IS NULL)",
+                             WHERE node_id = ? AND revoked_at IS NULL) \
+                AND EXISTS (SELECT 1 FROM holdings WHERE holdings.id = ? \
+                               AND holdings.listing_id IN \
+                                   (SELECT id FROM store_listings WHERE edition_id = ?))",
             vec![
                 text(&now),
                 text(&session.upload_id),
                 text(&session.node_id),
                 batch::int(session.generation),
                 text(&session.node_id),
+                text(&session.holding_id),
+                text(edition),
             ],
         ),
         exec(
@@ -1624,9 +1629,16 @@ pub(super) async fn commit_catalog_offer(
     .await?;
     if batch::rows_affected(&reply, 0) != 1 {
         // A concurrent identical commit may have landed in between.
+        // Or the listing moved to another edition since the check above.
         let again = super::uploads::load_upload(store, &session.upload_id).await?;
         return Ok(match again {
             Some(row) if row.state == super::uploads::STATE_COMMITTED => UploadCommit::Committed,
+            Some(row)
+                if row.state == "open"
+                    && !holding_sells_edition(store, &session.holding_id, edition).await? =>
+            {
+                UploadCommit::Refused("edition_changed")
+            }
             Some(row) if row.state == "open" => UploadCommit::Lost,
             _ => UploadCommit::Refused("upload_aborted"),
         });
