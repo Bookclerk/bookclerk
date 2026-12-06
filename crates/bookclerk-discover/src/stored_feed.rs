@@ -923,7 +923,8 @@ mod tests {
     }
 
     /// The candidates digest moves with a field no card shows, a deleted
-    /// row and a row of the scope read, and not with a row of another scope.
+    /// row and one edition's offer aging out, and not with a row of another
+    /// scope.
     #[test]
     fn the_candidates_digest_moves_with_every_row_read() {
         let now = chrono::Utc::now();
@@ -942,6 +943,30 @@ mod tests {
         other.push(row(&candidate("chirp", "C1", "Third.")));
         other[2].seed_scope = SeedScope::Household;
         assert_eq!(candidates_digest(&other, SeedScope::Own, now), digest);
+
+        // Two priced editions: the older offer ages out while the other
+        // stays fresh, and the digest moves with it.
+        let offer = |age_hours: i64| bookclerk_library::ListingOffer {
+            audience: bookclerk_library::OfferAudience::NonMember,
+            price_cents: Some(1999),
+            price_label: None,
+            currency: Some("USD".into()),
+            observed_at: now - chrono::Duration::hours(age_hours),
+        };
+        let mut priced = both.clone();
+        priced[0].listing.offers = vec![offer(23)];
+        priced[1].listing.offers = vec![offer(1)];
+        let fresh = candidates_digest(&priced, SeedScope::Own, now);
+        assert_eq!(
+            candidates_digest(&priced, SeedScope::Own, now + chrono::Duration::minutes(30)),
+            fresh,
+            "no offer aged out yet"
+        );
+        assert_ne!(
+            candidates_digest(&priced, SeedScope::Own, now + chrono::Duration::hours(2)),
+            fresh,
+            "the first edition's offer aged out"
+        );
     }
 
     /// Deleting the pooled row behind a card moves the digest even when the
