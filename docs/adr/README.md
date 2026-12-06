@@ -71,6 +71,9 @@ a later change supersedes one, its **Status** says so.
 - [Notifications](notifications.md): the host routes events into send
   jobs by administrator rules and patron preferences, notifier plugins
   send them, and account mail carries reset and recovery.
+- [One-click unsubscribe](one-click-unsubscribe.md): a signed link in each
+  patron notification turns that type off at that address, with no
+  sign-in.
 - [Drop folders](drop-folders.md): a storage instance can be a watched
   drop folder instead of a destination, settled by the host and added by
   the ingest job.

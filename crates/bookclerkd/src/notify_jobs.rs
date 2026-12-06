@@ -205,6 +205,10 @@ pub async fn run_notify_send(
             reason: format!("the notifier could not be reached: {err}"),
         },
     };
+    // A notifier may echo the message (its one-click unsubscribe URL
+    // included) in an error; scrub secrets before the reason reaches the
+    // delivery log, the job's progress or its failure.
+    let outcome = redact_outcome(outcome);
     match outcome {
         SendOutcome::Delivered { provider_id } => {
             library
@@ -276,8 +280,9 @@ async fn fail(
     Err(JobFailedForGood(reason.to_string()).into())
 }
 
-/// The params of one send: the stored message with its link built from
-/// the public origin, and the destination.
+/// The params of one send: the stored message with its link, home page and
+/// (for a patron's own address) one-click unsubscribe link built from the
+/// public origin, and the destination.
 async fn send_params(state: &AppState, work: &SendWork) -> NotifySendParams {
     let origin = state.config.read().await.integrations.public_origin.clone();
     let stored = &work.notification;
@@ -290,12 +295,25 @@ async fn send_params(state: &AppState, work: &SendWork) -> NotifySendParams {
             destination_id: d.id.clone(),
             address_json: d.address_json.clone(),
         });
+    let mut message =
+        stored
+            .notification
+            .message(&stored.id, link, link_for(origin.as_deref(), Some("/")));
+    message.unsubscribe_url = work.destination.as_ref().and_then(|d| {
+        // The token key comes from the master key; without it the message
+        // goes out with no unsubscribe link rather than not at all.
+        let dek = bookclerk_library::require_master_key(None).ok()?;
+        let issued_at = u64::try_from(chrono::Utc::now().timestamp()).unwrap_or(0);
+        bookclerk_library::notifications::unsubscribe_link(
+            origin.as_deref(),
+            &stored.notification,
+            d,
+            &bookclerk_library::unsubscribe::UnsubscribeKey::from_master(&dek),
+            issued_at,
+        )
+    });
     NotifySendParams {
-        message: stored.notification.message(
-            &stored.id,
-            link,
-            link_for(origin.as_deref(), Some("/")),
-        ),
+        message,
         destination,
     }
 }
@@ -461,6 +479,21 @@ async fn fail_stalled_sends(
     }
 }
 
+/// `outcome` with secrets (registered values and known token shapes, such
+/// as a quoted `/unsubscribe/{token}`) scrubbed from its reason.
+fn redact_outcome(outcome: SendOutcome) -> SendOutcome {
+    match outcome {
+        SendOutcome::Delivered { provider_id } => SendOutcome::Delivered { provider_id },
+        SendOutcome::Failed { reason } => SendOutcome::Failed {
+            reason: bookclerk_config::redact_str(&reason),
+        },
+        SendOutcome::Retry { after, reason } => SendOutcome::Retry {
+            after,
+            reason: bookclerk_config::redact_str(&reason),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -605,6 +638,62 @@ mod tests {
             notify_delivery: Some(delivery.id),
             ..JobPayload::default()
         }
+    }
+
+    #[test]
+    fn a_link_cut_at_the_reason_limit_keeps_none_of_its_token() {
+        use bookclerk_plugin_abi::notifications::classify_send_reply;
+        let token = "AQAAAABnAAAAAAAAAAAAAAcS3jVVVVVVVVVVVVVVVVVVVVVVYm9va19yZWFkeQ";
+        // Pad so the reason limit falls a few characters into the token,
+        // whatever the code prefix: every cut point from 1 to 30 token
+        // characters in.
+        for into in 1..30 {
+            for reply in [
+                PluginError::rate_limited("x", None),
+                PluginError::invalid_params("x"),
+            ] {
+                let prefix_len = format!("{}: ", reply.code).len();
+                let link = "https://l.example/unsubscribe/";
+                let pad = 512usize.saturating_sub(prefix_len + link.len() + into);
+                let message = format!("{}{link}{token}", "p".repeat(pad));
+                let err = PluginError { message, ..reply };
+                let reason = match redact_outcome(classify_send_reply(&Err(err))) {
+                    SendOutcome::Failed { reason } | SendOutcome::Retry { reason, .. } => reason,
+                    SendOutcome::Delivered { .. } => panic!("an error reply was delivered"),
+                };
+                // The whole `/unsubscribe/<prefix>` is replaced, however
+                // few token characters survived the cut.
+                assert!(!reason.contains("/unsubscribe/"), "{into}: {reason}");
+                assert!(
+                    reason.ends_with(bookclerk_config::REDACTED),
+                    "{into}: {reason}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_echoed_unsubscribe_link_is_scrubbed_from_the_reason() {
+        let link =
+            "https://library.example/unsubscribe/AQAAAABnAAAAAAAAAAAAAAcS3jVVVVVVVVVVVVVVVVVVVV";
+        let scrubbed = |outcome| match redact_outcome(outcome) {
+            SendOutcome::Failed { reason } | SendOutcome::Retry { reason, .. } => reason,
+            SendOutcome::Delivered { .. } => String::new(),
+        };
+        let failed = scrubbed(SendOutcome::Failed {
+            reason: format!("rejected {link}"),
+        });
+        assert!(!failed.contains("AQAAAABn"), "{failed}");
+        assert!(failed.starts_with("rejected "), "{failed}");
+        let retry = scrubbed(SendOutcome::Retry {
+            after: None,
+            reason: format!("busy: {link}"),
+        });
+        assert!(!retry.contains("AQAAAABn"), "{retry}");
+        assert!(matches!(
+            redact_outcome(SendOutcome::Delivered { provider_id: Some("m1".into()) }),
+            SendOutcome::Delivered { provider_id: Some(id) } if id == "m1"
+        ));
     }
 
     #[tokio::test]

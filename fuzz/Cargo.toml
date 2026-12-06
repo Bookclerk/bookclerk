@@ -68,6 +68,8 @@ capnp = "0.28"
 base64 = "0.23"
 hmac = "0.13"
 sha2 = "0.11"
+# Destination ids in unsubscribe_token scopes.
+uuid = "1"
 url = "2"
 sea-orm = { version = "2.0.0", default-features = false }
 # Runtime for mux_peer: the mux is driven through tokio reader and writer tasks.
@@ -788,6 +790,13 @@ bench = false
 [[bin]]
 name = "notify_cursor"
 path = "fuzz_targets/notify_cursor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "unsubscribe_token"
+path = "fuzz_targets/unsubscribe_token.rs"
 test = false
 doc = false
 bench = false

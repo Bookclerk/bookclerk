@@ -288,12 +288,17 @@ const TAGS: &[(&str, &str, &str)] = &[
     (
         "Notifications",
         "/api/notifications",
-        "Channels, routing rules, patron offers, the delivery log, and each user's own notification settings and inbox.",
+        "Channels, routing rules, patron offers, the delivery log, each user's own notification settings and inbox, and one-click unsubscribe links.",
     ),
     (
         "Notifications",
         "/api/me/notifications",
-        "Channels, routing rules, patron offers, the delivery log, and each user's own notification settings and inbox.",
+        "Channels, routing rules, patron offers, the delivery log, each user's own notification settings and inbox, and one-click unsubscribe links.",
+    ),
+    (
+        "Notifications",
+        "/unsubscribe",
+        "Channels, routing rules, patron offers, the delivery log, each user's own notification settings and inbox, and one-click unsubscribe links.",
     ),
     ("Events", "/api/events", "Domain events and their deliveries."),
     ("Events", "/api/queues", "Domain events and their deliveries."),

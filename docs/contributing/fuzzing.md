@@ -66,6 +66,7 @@ boundary extends it.
 | `notify_address_body` | The `address` object of a patron's `POST /api/me/notifications/destinations` body: a flat object of strings with no key written twice | `bookclerk-plugin-abi::notifications::AddressFields` |
 | `browse_revision` | The `since` token on `GET /api/library/works` and the revisions eligible for a conditional response | `bookclerk_library::reconcile_browse_revision` |
 | `linked_works_page` | The `q` search grammar and matching, `after` cursor, sorted linked holdings and `work_ids` attachment selector of `GET /api/config/join/window` | `bookclerk_library::control_plane::WindowSearch::parse`, `matches`, `WindowSnapshot::page`, `attachments` |
+| `unsubscribe_token` | The token in the unsigned `/unsubscribe/{token}` routes and the one-click `POST` body: which patron, address and notification type one click turns off | `bookclerk-library::unsubscribe::open` and `is_one_click_body` |
 | `notify_cursor` | The `cursor` query parameter of the notification delivery log and a patron's inbox: a token the caller sends back | `bookclerk-library::NotifyCursor::decode` |
 | `event_read` | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds | `bookclerk-plugin-abi::validate_event_read_request` |
 | `delete_if_match` | The object key and provider identity in a `Destination.deleteIfMatch` RPC request | `bookclerk-plugin-abi::read_delete_if_match` |
@@ -669,6 +670,17 @@ only that. The others check:
   decoder and an untyped reading of the JSON agree. An accepted token
   re-encodes to one that decodes to the same cursor. The shared oracle is
   `fuzz/oracles/notify_cursor.rs`, replayed from `bookclerk-library`.
+- **`unsubscribe_token`**: the input is the token. It opens only when an
+  independent HMAC-SHA256 re-signing of the scope it names (straight from
+  the `hmac` crate) reproduces it byte for byte, so no other spelling,
+  version, shortened tag or foreign key turns a notification off; an
+  opened scope has a positive patron and a routed type id, decided by the
+  oracle byte by byte, and never opens under a second key. From its second
+  byte on the input is also a scope (issue time, patron, destination,
+  type) to mint and round-trip, and the one-click body under the content
+  type its first byte picks: a form body is one exactly when one of its
+  `&`-separated pairs is `List-Unsubscribe=One-Click`. The shared oracle is
+  `fuzz/oracles/unsubscribe_token.rs`, replayed from `bookclerk-library`.
 - **`event_read`**: byte 0 modulo 4 picks a `/events/read` JSON body (0),
   a bare cursor (1), or a Cap'n Proto `EventReadRequest` (2) or
   `EventReadPage` (3). The body parser accepts exactly the JSON objects whose

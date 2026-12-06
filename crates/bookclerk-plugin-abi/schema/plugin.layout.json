@@ -12139,7 +12139,7 @@
       "name": "NotificationMessage",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 11,
+      "pointerCount": 12,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -12274,6 +12274,15 @@
             "kind": "text"
           },
           "offset": 10
+        },
+        {
+          "name": "unsubscribeUrl",
+          "codeOrder": 14,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 11
         }
       ]
     },

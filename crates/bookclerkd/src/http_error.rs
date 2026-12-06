@@ -498,7 +498,43 @@ pub(crate) fn branded_page(status: StatusCode) -> String {
 fn render_html(status: StatusCode, message: &str) -> String {
     let code = status.as_u16();
     let reason = html_escape(status.canonical_reason().unwrap_or("Error"));
-    let message = html_escape(message);
+    branded_document(&BrandedPage {
+        title: &format!("{code} {reason}"),
+        eyebrow: &format!("{code} · {reason}"),
+        heading: &reason,
+        message: &html_escape(message),
+        actions: r#"<a class="primary" href="/">Open library</a>
+    <a class="secondary" href="javascript:history.back()">Go back</a>"#,
+    })
+}
+
+/// The parts of a branded page outside the SPA; every field is HTML the
+/// caller already escaped.
+pub(crate) struct BrandedPage<'a> {
+    /// The document title, before ` · Bookclerk`.
+    pub(crate) title: &'a str,
+    /// The small line above the heading.
+    pub(crate) eyebrow: &'a str,
+    /// The heading.
+    pub(crate) heading: &'a str,
+    /// The paragraph under the heading.
+    pub(crate) message: &'a str,
+    /// Links and forms under the paragraph (`a.primary`, `a.secondary`,
+    /// `button`).
+    pub(crate) actions: &'a str,
+}
+
+/// A branded HTML page outside the SPA, with the wordmark and CSS inlined
+/// so it works without `ui/dist`: the error pages and the one-click
+/// unsubscribe pages.
+pub(crate) fn branded_document(page: &BrandedPage<'_>) -> String {
+    let BrandedPage {
+        title,
+        eyebrow,
+        heading,
+        message,
+        actions,
+    } = page;
     let logo = LOGO_SVG
         .trim_start_matches("\u{feff}")
         .trim_start()
@@ -513,7 +549,7 @@ fn render_html(status: StatusCode, message: &str) -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <meta name="theme-color" content="#0B3553" media="(prefers-color-scheme: light)"/>
 <meta name="theme-color" content="#121c26" media="(prefers-color-scheme: dark)"/>
-<title>{code} {reason} · Bookclerk</title>
+<title>{title} · Bookclerk</title>
 <style>
 :root {{
   --ink: #0b3553;
@@ -617,11 +653,21 @@ a {{
   font-size: 0.95rem;
   text-decoration: none;
 }}
-a.primary {{
+a.primary, button {{
   background: var(--ink);
   color: var(--parchment);
 }}
-a.primary:hover {{ background: var(--ink-soft); }}
+a.primary:hover, button:hover {{ background: var(--ink-soft); }}
+form {{ margin: 0; }}
+button {{
+  padding: 0.55rem 1rem;
+  border: 0;
+  border-radius: 0.4rem;
+  font: inherit;
+  font-weight: 600;
+  font-size: 0.95rem;
+  cursor: pointer;
+}}
 a.secondary {{
   background: color-mix(in srgb, var(--fold) 70%, var(--paper));
   color: var(--ink);
@@ -637,12 +683,11 @@ a.secondary:hover {{ background: var(--fold); }}
 <body>
 <main>
   <div class="brand">{logo}</div>
-  <p class="status">{code} · {reason}</p>
-  <h1>{reason}</h1>
+  <p class="status">{eyebrow}</p>
+  <h1>{heading}</h1>
   <p>{message}</p>
   <div class="actions">
-    <a class="primary" href="/">Open library</a>
-    <a class="secondary" href="javascript:history.back()">Go back</a>
+    {actions}
   </div>
 </main>
 </body>
@@ -652,7 +697,7 @@ a.secondary:hover {{ background: var(--fold); }}
 }
 
 /// Escapes `& < > " '` so status text cannot break the error HTML.
-fn html_escape(input: &str) -> String {
+pub(crate) fn html_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for c in input.chars() {
         match c {

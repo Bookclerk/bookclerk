@@ -168,6 +168,8 @@ paths = [
     "fuzz/oracles/linked_works_search.rs",
     "fuzz/corpus/notify_cursor/**",
     "fuzz/oracles/notify_cursor.rs",
+    "fuzz/corpus/unsubscribe_token/**",
+    "fuzz/oracles/unsubscribe_token.rs",
     "fuzz/corpus/guest_sql_authz/**",
     "fuzz/oracles/guest_sql_authz.rs",
     "fuzz/corpus/plan_authz/**",

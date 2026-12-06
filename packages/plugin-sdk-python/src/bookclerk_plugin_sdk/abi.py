@@ -6683,6 +6683,16 @@ class NotificationMessage(TypedDict):
         libraryOrigin: The library's home page (`https://library.example.com/`), built
             from its public origin like `link`; absent when no public origin is set.
             Email footers link to it. Omitted when absent (wire zero value).
+        unsubscribeUrl: One-click unsubscribe link (RFC 8058) for a patron notification
+            sent to one patron's personal address, built from the public origin like
+            `link`: a POST of `List-Unsubscribe=One-Click` to it turns this notification
+            type off at this address, and a GET shows a confirmation page. Absent for
+            channel destinations, account mail and when the public origin is not set or
+            not `https`. Email notifiers put it in `List-Unsubscribe` with `List-
+            Unsubscribe-Post` and link it from the footer. The URL is a credential (its
+            token turns the type off without signing in): the plugin and SDKs must never
+            log it, even when `sensitive` is false. Omitted when absent (wire zero
+            value).
     """
 
     notificationId: str
@@ -6699,6 +6709,7 @@ class NotificationMessage(TypedDict):
     alertKey: NotRequired[str]
     sensitive: bool
     libraryOrigin: NotRequired[str]
+    unsubscribeUrl: NotRequired[str]
 
 
 class NotifyDestination(TypedDict):

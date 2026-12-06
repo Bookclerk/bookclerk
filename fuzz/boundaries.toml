@@ -252,6 +252,13 @@ input_from = "signed-in operator or owner"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.unsubscribe_token]
+crate = "bookclerk-library"
+boundary = "The token in the unsigned /unsubscribe/{token} routes: which patron, address and notification type one click turns off"
+input_from = "anyone who can reach the library"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.notify_cursor]
 crate = "bookclerk-library"
 boundary = "The cursor query parameter of the notification delivery log and a patron's inbox: a token the caller sends back"

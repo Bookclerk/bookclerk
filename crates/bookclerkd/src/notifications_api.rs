@@ -349,6 +349,23 @@ pub(crate) async fn get_catalog(
     Ok(Json(catalog(&state, &library).await?))
 }
 
+/// The title of notification type `id` as the catalog names it, for the
+/// one-click unsubscribe pages; `None` for a type no installed plugin or
+/// the host declares, or when the catalog cannot be read.
+pub(crate) async fn type_title(
+    state: &AppState,
+    library: &LibraryStore,
+    id: &str,
+) -> Option<String> {
+    catalog(state, library)
+        .await
+        .ok()?
+        .types
+        .into_iter()
+        .find(|t| t.id == id)
+        .map(|t| t.title)
+}
+
 /// Whether `plugin_instance_id` is an installed notifier whose plugin sends
 /// account mail.
 ///
