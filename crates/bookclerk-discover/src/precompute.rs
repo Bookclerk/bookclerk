@@ -1472,6 +1472,10 @@ async fn fetch_one_store(
         }))
         .collect();
     let mut cache = AnswerCache::read(library, &id, &planned).await;
+    // A seed whose related list the catalog fill read lately is answered
+    // from the pool: its related titles and its series at this store. The
+    // budget then goes to seeds the pool knows nothing about yet.
+    pool_edges(library, source, region, seeds, &seed_key, &mut cache).await;
     let keep = |p: &PooledCandidate| {
         !(exclude_series_sets
             && id.eq_ignore_ascii_case("graphicaudio")
@@ -1828,6 +1832,131 @@ impl AnswerCache {
             hits.iter()
                 .all(|hit| self.listings.contains_key(&hit.listing_id))
         })
+    }
+}
+
+/// Most series siblings one seed's pool answer adds after its related
+/// titles.
+const SERIES_EDGES: usize = 12;
+
+/// Answers, in `cache`, each seed of this store whose related list the
+/// catalog fill read within [`crate::RELATED_MAX_AGE`]: the store's related
+/// titles in its order, then the other books of the seed's series at the
+/// store ([`LibraryStore::series_sibling_listings`]). Such a seed is then
+/// read like a cached answer and costs no store call; a seed with no fresh
+/// related list, or one the cache already answers, is left alone. A failed
+/// read leaves every seed to the store.
+async fn pool_edges(
+    library: &LibraryStore,
+    source: &dyn ContentSource,
+    region: &str,
+    seeds: &[SeedTitle],
+    seed_key: &(dyn Fn(&bookclerk_source::ExpandSeed) -> String + Sync),
+    cache: &mut AnswerCache,
+) {
+    if !source.answers_related_listing() {
+        return;
+    }
+    let own = |seed: &SeedTitle| {
+        let s = seed.seed.source.as_str();
+        !seed.seed.product_id.trim().is_empty()
+            && (s.eq_ignore_ascii_case(source.id()) || s.eq_ignore_ascii_case(source.plugin_key()))
+    };
+    let wanted: Vec<(&SeedTitle, String)> = seeds
+        .iter()
+        .filter(|seed| own(seed))
+        .map(|seed| (seed, seed_key(&seed.seed)))
+        .filter(|(_, key)| !cache.holds(key))
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let products: Vec<bookclerk_library::ListedProduct> = wanted
+        .iter()
+        .map(|(seed, _)| {
+            bookclerk_library::ListedProduct::new(
+                source.plugin_key(),
+                region,
+                &seed.seed.product_id,
+            )
+        })
+        .collect();
+    let read = async {
+        let pooled = library.pooled_products(&products).await?;
+        let seed_listings: Vec<String> = pooled.values().map(|l| l.id.clone()).collect();
+        let related = library
+            .listing_relations_from(
+                &seed_listings,
+                bookclerk_library::RelationKind::Related,
+                Utc::now() - crate::RELATED_MAX_AGE,
+            )
+            .await?;
+        let fresh: Vec<String> = related.keys().cloned().collect();
+        let siblings = library
+            .series_sibling_listings(&fresh, source.plugin_key(), SERIES_EDGES)
+            .await?;
+        let named: Vec<String> = related
+            .values()
+            .chain(siblings.values())
+            .flatten()
+            .filter(|id| !cache.listings.contains_key(*id))
+            .cloned()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let listings = library.catalog_listings(&named).await?;
+        Ok::<_, bookclerk_library::LibraryError>((pooled, related, siblings, listings))
+    };
+    let (pooled, related, siblings, listings) = match read.await {
+        Ok(read) => read,
+        Err(err) => {
+            tracing::debug!(store = %source.id(), error = %err, "discover pool edges read failed");
+            return;
+        }
+    };
+    for listing in listings {
+        cache.listings.insert(listing.id.clone(), listing);
+    }
+    let id = source.id();
+    for ((seed, key), product) in wanted.into_iter().zip(products) {
+        let Some(from) = pooled.get(&product).map(|l| l.id.as_str()) else {
+            continue;
+        };
+        let Some(related) = related.get(from) else {
+            continue;
+        };
+        let title = seed.seed.title.trim();
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut hits = Vec::new();
+        for listing_id in related {
+            if seen.insert(listing_id) {
+                hits.push(StoreCallHit {
+                    listing_id: listing_id.clone(),
+                    origin: format!("{id} related to “{title}”"),
+                    rank_hint: u32::try_from(hits.len() + 1).ok(),
+                });
+            }
+        }
+        let series = seed.seed.series.as_deref().map_or("", str::trim);
+        for listing_id in siblings.get(from).into_iter().flatten() {
+            if seen.insert(listing_id) {
+                hits.push(StoreCallHit {
+                    listing_id: listing_id.clone(),
+                    origin: if series.is_empty() {
+                        format!("{id} series of “{title}”")
+                    } else {
+                        format!("{id} series (“{series}”)")
+                    },
+                    rank_hint: None,
+                });
+            }
+        }
+        // An answer naming a listing the pool no longer has would read as
+        // no answer; only listings read here are kept.
+        hits.retain(|hit| cache.listings.contains_key(&hit.listing_id));
+        if !hits.is_empty() {
+            cache.calls.insert(key, hits);
+        }
     }
 }
 
@@ -3015,6 +3144,8 @@ mod tests {
         calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         /// Price lookups made to the store.
         price_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        /// Whether it answers related lists (`relatedListing`).
+        related: bool,
     }
 
     #[async_trait::async_trait]
@@ -3073,6 +3204,10 @@ mod tests {
             _opts: &bookclerk_source::FetchOptions,
         ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
             Err(bookclerk_source::SourceError::api("unused"))
+        }
+
+        fn answers_related_listing(&self) -> bool {
+            self.related
         }
 
         async fn list_deals(&self, _limit: usize) -> bookclerk_source::Result<Vec<CatalogHit>> {
@@ -4228,6 +4363,7 @@ mod tests {
             deals: Some(vec!["d1", "d2", "d3"]),
             calls: std::sync::Arc::default(),
             price_calls: std::sync::Arc::default(),
+            related: false,
         }));
         let opts = RecommendOptions::default();
         assert!(
@@ -5976,6 +6112,7 @@ mod tests {
             deals: Some(vec!["d1", "d2"]),
             calls: std::sync::Arc::default(),
             price_calls: std::sync::Arc::default(),
+            related: false,
         }));
         let opts = RecommendOptions::default();
         // With no stored taste, a ranking loads it and stores it.
@@ -6109,6 +6246,7 @@ mod tests {
             calls: std::sync::Arc::default(),
             deals: Some(Vec::new()),
             price_calls: std::sync::Arc::clone(&prices),
+            related: false,
         };
         let allowance = CallAllowance {
             fetch_id: &fetch_id,
@@ -6143,6 +6281,105 @@ mod tests {
         assert_eq!(prices.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
+    /// A seed whose related list the catalog fill read is answered from the
+    /// pool, its related titles in the store's order, and costs no store
+    /// call; a store that does not answer related lists is still asked.
+    #[tokio::test]
+    async fn a_seed_with_a_fresh_related_list_is_answered_from_the_pool() {
+        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let now = Utc::now();
+        let hit = |id: &str| CatalogHit {
+            product_id: id.to_string(),
+            title: format!("Title {id}"),
+            work_kind: bookclerk_source::records::WorkKind::Book,
+            expression_kind: bookclerk_source::records::ExpressionKind::Narration,
+            media_kind: bookclerk_source::records::MediaKind::Audio,
+            ..CatalogHit::default()
+        };
+        let ids: Vec<String> = library
+            .record_catalog_listings(
+                &["B1", "R1", "R2"]
+                    .map(|id| crate::pool::catalog_listing("rel", "us", &hit(id), now)),
+            )
+            .await
+            .unwrap()
+            .ids
+            .into_iter()
+            .map(Option::unwrap)
+            .collect();
+        library
+            .record_listing_relations(
+                &ids[0],
+                bookclerk_library::RelationKind::Related,
+                &[ids[2].clone(), ids[1].clone()],
+                now,
+            )
+            .await
+            .unwrap();
+        let seeds = [SeedTitle {
+            seed: bookclerk_source::ExpandSeed {
+                source: String::from("rel"),
+                product_id: String::from("B1"),
+                title: String::from("Held"),
+                authors: Some(String::from("Ann Author")),
+                narrators: None,
+                series: None,
+                series_asin: None,
+                asin: None,
+                isbn: None,
+                region: String::from("us"),
+            },
+            categories: None,
+        }];
+        let plan = FetchPlan {
+            seeds: &seeds,
+            taste_genres: &[],
+            starter_genres: &[],
+            region: "us",
+            budget: 5,
+            allowance: None,
+            exclude_series_sets: false,
+        };
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let store = FakeStore {
+            id: "rel",
+            instance: None,
+            deals: Some(Vec::new()),
+            calls: std::sync::Arc::clone(&calls),
+            price_calls: std::sync::Arc::default(),
+            related: true,
+        };
+        let fetched = fetch_one_store(&library, &store, &plan).await;
+        // Only the deals call reached the store.
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let found: Vec<(&str, &str)> = fetched
+            .candidates
+            .iter()
+            .map(|p| (p.candidate.product_id.as_str(), p.candidate.origin.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("R2", "rel related to “Held”"),
+                ("R1", "rel related to “Held”")
+            ]
+        );
+
+        let plain_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let plain = FakeStore {
+            id: "rel",
+            instance: None,
+            deals: Some(Vec::new()),
+            calls: std::sync::Arc::clone(&plain_calls),
+            price_calls: std::sync::Arc::default(),
+            related: false,
+        };
+        fetch_one_store(&library, &plain, &plan).await;
+        assert_eq!(plain_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
     /// Prices answered once are stored on the listings for every later
     /// fetch, so a refresh only asks the store about titles it has not priced.
     #[tokio::test]
@@ -6157,6 +6394,7 @@ mod tests {
             deals: Some(Vec::new()),
             calls: std::sync::Arc::default(),
             price_calls: std::sync::Arc::clone(&price_calls),
+            related: false,
         };
         // Two seeds found "a": one question, both copies priced.
         let mut first = pooled_titles(&library, "memo", &["a", "b", "a"]).await;
@@ -6190,6 +6428,7 @@ mod tests {
             deals: Some(Vec::new()),
             calls: std::sync::Arc::default(),
             price_calls: std::sync::Arc::clone(&price_calls),
+            related: false,
         };
         for _ in 0..2 {
             let mut batch = pooled_titles(&library, "limited", &["a", "b"]).await;
@@ -6233,6 +6472,7 @@ mod tests {
             deals: Some(vec!["a", "b"]),
             calls: std::sync::Arc::clone(&up_calls),
             price_calls: std::sync::Arc::default(),
+            related: false,
         }));
         registry.register(std::sync::Arc::new(FakeStore {
             id: "down",
@@ -6240,6 +6480,7 @@ mod tests {
             deals: None,
             calls: std::sync::Arc::clone(&down_calls),
             price_calls: std::sync::Arc::default(),
+            related: false,
         }));
         let opts = RecommendOptions::default();
 
@@ -6298,6 +6539,7 @@ mod tests {
             deals: Some(Vec::new()),
             calls: std::sync::Arc::clone(&calls),
             price_calls: std::sync::Arc::default(),
+            related: false,
         }));
         let opts = RecommendOptions::default();
         for _ in 0..2 {
@@ -6346,6 +6588,7 @@ mod tests {
             deals: Some(Vec::new()),
             calls: std::sync::Arc::default(),
             price_calls: std::sync::Arc::default(),
+            related: false,
         }));
         let report =
             fetch_subject_candidates(&library, &registry, &subject, &RecommendOptions::default())
@@ -6380,6 +6623,7 @@ mod tests {
                 deals: Some(vec![deal]),
                 calls: std::sync::Arc::clone(&calls),
                 price_calls: std::sync::Arc::default(),
+                related: false,
             }));
             (registry, calls)
         };
@@ -6437,6 +6681,7 @@ mod tests {
             deals: Some(vec!["d1"]),
             calls: std::sync::Arc::clone(&calls),
             price_calls: std::sync::Arc::default(),
+            related: false,
         }));
         let (library, _) = two_member_library().await;
         // Deals plus one seed.
@@ -6512,6 +6757,7 @@ mod tests {
             deals: Some(vec!["d1"]),
             calls: std::sync::Arc::clone(&calls),
             price_calls: std::sync::Arc::default(),
+            related: false,
         }));
 
         for attempt in 1..=2 {
@@ -6572,6 +6818,7 @@ mod tests {
                     deals: Some(vec!["d1", "d2", "d3"]),
                     calls: std::sync::Arc::clone(&calls),
                     price_calls: std::sync::Arc::clone(&prices),
+                    related: false,
                 }));
                 fetch_allocated_subject_candidates(
                     &library,
@@ -6600,6 +6847,7 @@ mod tests {
                 deals: Some(vec!["d1"]),
                 calls: std::sync::Arc::clone(&calls),
                 price_calls: std::sync::Arc::default(),
+                related: false,
             }));
         }
         for (total, expected) in [(0, 0), (1, 1), (4, 4)] {

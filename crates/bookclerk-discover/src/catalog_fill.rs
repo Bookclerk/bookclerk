@@ -32,6 +32,12 @@ const DEFAULT_REGION: &str = "us";
 /// Most related titles kept for one listing.
 pub const RELATED_LIMIT: usize = 24;
 
+/// How long a related list read by the catalog fill stands in for asking
+/// the store: Discover's fetch answers a seed from the pool while its list
+/// is younger than this (the fill reads each list again once it is 30 days
+/// old).
+pub const RELATED_MAX_AGE: chrono::TimeDelta = chrono::TimeDelta::days(30);
+
 /// How one target's listing ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FillEnd {
