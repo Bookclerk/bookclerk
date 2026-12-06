@@ -477,6 +477,36 @@ test("Discover candidates for a Chirp seed come from related titles, then its se
   );
 });
 
+test("a seed naming only a Chirp product answers its related list alone", async () => {
+  fake = installFake((seen) => {
+    switch (seen.operation) {
+      case "BookclerkRelatedAudiobooks":
+        return {
+          data: {
+            audiobook: {
+              relatedAudiobooks: [{ id: "10" }, { id: "11" }],
+              seriesAudiobook: { series: { id: "s", name: "Saga", slug: "saga-audiobooks" } },
+            },
+          },
+        };
+      default:
+        return assert.fail(`unexpected ${seen.operation}`);
+    }
+  });
+  const hits = await expandCandidates(client(), {
+    source: "chirp",
+    productId: "1",
+    title: "",
+    limit: 24,
+  } as never);
+  assert.deepEqual(
+    hits.map((h) => h.productId),
+    ["10", "11"],
+  );
+  // Only the related list was asked for, not the series.
+  assert.deepEqual(fake.operations(), ["BookclerkRelatedAudiobooks"]);
+});
+
 test("Discover candidates for another store's seed search by author and title", async () => {
   fake = installFake((seen) => {
     switch (seen.operation) {

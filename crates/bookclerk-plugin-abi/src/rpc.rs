@@ -7062,6 +7062,7 @@ mod tests {
                 quality_offers: true,
                 series_listing: true,
                 contributor_listing: false,
+                related_listing: true,
             },
             ..PluginDescribe::default()
         };
@@ -7084,6 +7085,7 @@ mod tests {
         assert!(back.catalog.quality_offers);
         assert!(back.catalog.series_listing);
         assert!(!back.catalog.contributor_listing);
+        assert!(back.catalog.related_listing);
         assert_eq!(back, declared);
 
         // A guest that never sets the struct declares nothing.

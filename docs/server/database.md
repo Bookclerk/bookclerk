@@ -1031,7 +1031,8 @@ transient, so a database migration does not copy them; a wish whose
 lookups are lost keeps its card's own rows.
 
 `store_entities` holds what a store says about one of its series or people
-(name, blurb or biography, image, page, book count), keyed like the
+(name, blurb or biography, image, page, book count), or that one of its
+listings has a related list to read (`kind` `related`), keyed like the
 `series_identifiers` and `contributor_identifiers` row that names the
 entity, and when the `catalog_fill` job wanted and last listed it;
 `catalog_fill_calls` counts that job's listing calls per store and day (see
@@ -1115,7 +1116,11 @@ library holds as works, expressions and editions:
   listing with no holding is a catalog title a store returned to Discover;
   Discover's candidates and its storefront call cache refer to listings
   instead of keeping their own copies
-  ([Shared listing pool](../internals/discovery.md#shared-listing-pool));
+  ([Shared listing pool](../internals/discovery.md#shared-listing-pool)),
+  and `listing_relations` keeps a store's related list for one of its
+  listings, in the store's order (derived: the catalog fill reads it
+  again, so a database migration does not copy it; see
+  [Catalog fill](../internals/discovery.md#catalog-fill));
 - `contributors` and `credits`, `series` and `series_entries`, with
   `contributor_identifiers` and `series_identifiers` (the store ids that
   join records into one person or series) and `entity_merges` (rows a

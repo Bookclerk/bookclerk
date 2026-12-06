@@ -71,6 +71,8 @@ const VALUES: readonly unknown[] = [
   "OL1W",
   "/works/OL27482W",
   "/books/OL7M",
+  "/authors/OL23919A",
+  ["OL1A", "ol2a"],
   "ol99w",
   "OL1234567890123W",
   "978-0-547-92822-7",
@@ -93,6 +95,7 @@ const KEYS: readonly string[] = [
   "title",
   "subtitle",
   "author_name",
+  "author_key",
   "first_sentence",
   "cover_i",
   "first_publish_year",
@@ -280,7 +283,7 @@ function wellFormed(value: string): boolean {
  * @param suffix - `W` or `M`.
  * @returns The ids.
  */
-function mentionedIds(body: unknown, suffix: "W" | "M"): Set<string> {
+function mentionedIds(body: unknown, suffix: "A" | "W" | "M"): Set<string> {
   const out = new Set<string>();
   const stack: unknown[] = [body];
   while (stack.length > 0) {
@@ -370,6 +373,10 @@ function checkRecord(record: MetadataRecord, body: unknown, request: SearchReque
     checkText(c.name, "credit name");
     assert.equal(c.role, "author");
     assert.equal(c.level, "roleDefault");
+    if (c.storeContributorId !== undefined) {
+      assert.match(c.storeContributorId, /^OL\d{1,12}A$/);
+      assert.ok(mentionedIds(body, "A").has(c.storeContributorId), "author id not in the body");
+    }
   }
   assert.ok(record.genres.length <= MAX_SUBJECTS);
   for (const label of record.genres) {

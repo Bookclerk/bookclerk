@@ -88,6 +88,8 @@ struct Identity {
     answers_series_listing: bool,
     /// Whether the store lists contributors by its own ids for them.
     answers_contributor_listing: bool,
+    /// Whether the store answers a product's related list.
+    answers_related_listing: bool,
     /// The declared `[acquire]` pace.
     acquire_pace: bookclerk_library::pacing::AcquirePace,
 }
@@ -114,6 +116,7 @@ impl Identity {
                 .answers_entity_listing(bookclerk_source::EntityKind::Series),
             answers_contributor_listing: guest
                 .answers_entity_listing(bookclerk_source::EntityKind::Contributor),
+            answers_related_listing: guest.answers_related_listing(),
             acquire_pace: guest.acquire_pace(),
         }
     }
@@ -402,6 +405,10 @@ impl ContentSource for OnDemandSource {
         }
     }
 
+    fn answers_related_listing(&self) -> bool {
+        self.identity.answers_related_listing
+    }
+
     async fn list_entity(
         &self,
         query: &bookclerk_source::EntityQuery,
@@ -441,6 +448,15 @@ impl ContentSource for OnDemandSource {
     ) -> bookclerk_source::Result<Vec<CatalogHit>> {
         let (guest, _busy) = self.awake().await?;
         guest.expand_candidates(seed, limit).await
+    }
+
+    async fn related_listing(
+        &self,
+        seed: &ExpandSeed,
+        limit: usize,
+    ) -> bookclerk_source::Result<Vec<CatalogHit>> {
+        let (guest, _busy) = self.awake().await?;
+        guest.related_listing(seed, limit).await
     }
 
     async fn purchase_hint(

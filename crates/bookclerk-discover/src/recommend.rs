@@ -941,11 +941,16 @@ pub(crate) async fn rank_candidates(
         attach_purchase_hints(&mut recs, registry, opts).await;
     }
 
-    // Sort flat list for callers that still want a single ranking.
+    // Sort flat list for callers that still want a single ranking. Equal
+    // scores keep a fixed order (by work key, then edition), so one set
+    // of inputs always ranks alike.
     recs.sort_by(|a, b| {
         b.score
             .partial_cmp(&a.score)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.work_key.cmp(&b.work_key))
+            .then_with(|| a.candidate_source.cmp(&b.candidate_source))
+            .then_with(|| a.candidate_product_id.cmp(&b.candidate_product_id))
     });
     Ok(recs)
 }

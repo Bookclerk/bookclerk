@@ -790,6 +790,7 @@ fn contributor_row(
         store_id,
         merge_id: None,
         attach: false,
+        authors_only: false,
     }
 }
 
@@ -843,6 +844,86 @@ fn identity_batches(
         batches.push(batch);
     }
     batches
+}
+
+impl LibraryStore {
+    /// Attaches a catalog's own author ids to the people `work_id` credits
+    /// as authors, by cleaned name, the way a store listing's ids are
+    /// attached. A narrator or other credit of the same name is never
+    /// matched, and a person may receive more than one id.
+    ///
+    /// For each `(name, value)`: when another contributor already holds
+    /// the id, the work's contributor of that name merges into it (so the
+    /// person's works on both sides join); the id is then attached to the
+    /// work's contributor. A name the work does not credit attaches
+    /// nothing, and no credit or contributor is made. Each person is two
+    /// atomic batches: the merge, then the attach.
+    ///
+    /// # Arguments
+    ///
+    /// * `work_id` - The work whose credited people are named.
+    /// * `scheme` - The catalog's scheme (its plugin key, such as
+    ///   `openlibrary`); its ids are not scoped by marketplace.
+    /// * `people` - Credited names with the catalog's id for each.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a batch fails.
+    pub async fn attach_catalog_contributor_ids(
+        &self,
+        work_id: &str,
+        scheme: &str,
+        people: &[(String, String)],
+    ) -> Result<()> {
+        let mut seen = BTreeSet::new();
+        for (name, value) in people {
+            let name_key = resolve::normalize::clean_author(name);
+            let value = value.trim();
+            if work_id.is_empty()
+                || name_key.is_empty()
+                || value.is_empty()
+                || !seen.insert((name_key.clone(), value.to_string()))
+            {
+                continue;
+            }
+            let store_id = EntityStoreIdRow {
+                scheme: scheme.to_string(),
+                marketplace: String::new(),
+                value: value.to_string(),
+            };
+            let row = ContributorRow {
+                id: entity_row_id("ctb", &name_key, work_id, Some(&store_id)),
+                name: name.trim().to_string(),
+                sort_name: sort_name(name.trim()),
+                name_key,
+                work_id: work_id.to_string(),
+                store_id: Some(store_id),
+                merge_id: None,
+                attach: false,
+                authors_only: true,
+            };
+            // The merge, then the attach, as a listing's ids are written:
+            // each batch stays small, and a merge whose attach fails is
+            // attached by the next pass.
+            for step in [
+                ContributorRow {
+                    merge_id: Some(Uuid::new_v4().to_string()),
+                    ..row.clone()
+                },
+                ContributorRow {
+                    attach: true,
+                    ..row
+                },
+            ] {
+                self.run_write_credits(CreditBatchParams {
+                    contributors: vec![step],
+                    ..CreditBatchParams::default()
+                })
+                .await?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The credit and series batches for `plan`, each within

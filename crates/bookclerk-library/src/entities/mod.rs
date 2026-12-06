@@ -88,6 +88,7 @@ pub mod link_imports;
 pub mod link_requests;
 pub mod listening_progress;
 pub mod listing_offers;
+pub mod listing_relations;
 pub mod metadata_claims;
 pub mod node_credentials;
 pub mod node_enrollment_links;

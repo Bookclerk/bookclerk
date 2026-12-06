@@ -1548,6 +1548,10 @@ async fn fetch_one_store(
         }))
         .collect();
     let mut cache = AnswerCache::read(library, &id, &planned).await;
+    // A seed whose related list the catalog fill read lately is answered
+    // from the pool: its related titles and its series at this store. The
+    // budget then goes to seeds the pool knows nothing about yet.
+    pool_edges(library, source, region, seeds, &seed_key, &mut cache).await;
     // Compilations repeat books sold on their own, so shelves leave them
     // out (search still lists them).
     let keep = |p: &PooledCandidate| {
@@ -1910,6 +1914,141 @@ impl AnswerCache {
     }
 }
 
+/// Most series siblings one seed's pool answer adds after its related
+/// titles.
+const SERIES_EDGES: usize = 12;
+
+/// Answers, in `cache`, each seed of this store whose related list the
+/// catalog fill read within [`crate::RELATED_MAX_AGE`]: the store's related
+/// titles in its order, then the other books of the seed's series at the
+/// store ([`LibraryStore::series_sibling_listings`]). Such a seed is then
+/// read like a cached answer and costs no store call; a seed with no fresh
+/// related list, or one the cache already answers, is left alone. A failed
+/// read leaves every seed to the store.
+async fn pool_edges(
+    library: &LibraryStore,
+    source: &dyn ContentSource,
+    region: &str,
+    seeds: &[SeedTitle],
+    seed_key: &(dyn Fn(&bookclerk_source::ExpandSeed) -> String + Sync),
+    cache: &mut AnswerCache,
+) {
+    if !source.answers_related_listing() {
+        return;
+    }
+    let own = |seed: &SeedTitle| {
+        let s = seed.seed.source.as_str();
+        !seed.seed.product_id.trim().is_empty()
+            && (s.eq_ignore_ascii_case(source.id()) || s.eq_ignore_ascii_case(source.plugin_key()))
+    };
+    let wanted: Vec<(&SeedTitle, String)> = seeds
+        .iter()
+        .filter(|seed| own(seed))
+        .map(|seed| (seed, seed_key(&seed.seed)))
+        .filter(|(_, key)| !cache.holds(key))
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let products: Vec<bookclerk_library::ListedProduct> = wanted
+        .iter()
+        .map(|(seed, _)| {
+            bookclerk_library::ListedProduct::new(
+                source.plugin_key(),
+                region,
+                &seed.seed.product_id,
+            )
+        })
+        .collect();
+    let read = async {
+        // Only a listing in the seed's own marketplace (or one that names
+        // none) answers it: another market's list holds other products and
+        // prices.
+        let pooled: HashMap<_, _> = library
+            .pooled_products(&products)
+            .await?
+            .into_iter()
+            .filter(|(_, listing)| {
+                listing.marketplace.is_empty() || listing.marketplace.eq_ignore_ascii_case(region)
+            })
+            .collect();
+        let seed_listings: Vec<String> = pooled.values().map(|l| l.id.clone()).collect();
+        let related = library
+            .listing_relations_from(
+                &seed_listings,
+                bookclerk_library::RelationKind::Related,
+                Utc::now() - crate::RELATED_MAX_AGE,
+            )
+            .await?;
+        let fresh: Vec<String> = related.keys().cloned().collect();
+        let siblings = library
+            .series_sibling_listings(&fresh, source.plugin_key(), SERIES_EDGES)
+            .await?;
+        let named: Vec<String> = related
+            .values()
+            .chain(siblings.values())
+            .flatten()
+            .filter(|id| !cache.listings.contains_key(*id))
+            .cloned()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let listings = library.catalog_listings(&named).await?;
+        Ok::<_, bookclerk_library::LibraryError>((pooled, related, siblings, listings))
+    };
+    let (pooled, related, siblings, listings) = match read.await {
+        Ok(read) => read,
+        Err(err) => {
+            tracing::debug!(store = %source.id(), error = %err, "discover pool edges read failed");
+            return;
+        }
+    };
+    for listing in listings {
+        cache.listings.insert(listing.id.clone(), listing);
+    }
+    let id = source.id();
+    for ((seed, key), product) in wanted.into_iter().zip(products) {
+        let Some(from) = pooled.get(&product).map(|l| l.id.as_str()) else {
+            continue;
+        };
+        let Some(related) = related.get(from) else {
+            continue;
+        };
+        let title = seed.seed.title.trim();
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut hits = Vec::new();
+        for listing_id in related {
+            if seen.insert(listing_id) {
+                hits.push(StoreCallHit {
+                    listing_id: listing_id.clone(),
+                    origin: format!("{id} related to “{title}”"),
+                    rank_hint: u32::try_from(hits.len() + 1).ok(),
+                });
+            }
+        }
+        let series = seed.seed.series.as_deref().map_or("", str::trim);
+        for listing_id in siblings.get(from).into_iter().flatten() {
+            if seen.insert(listing_id) {
+                hits.push(StoreCallHit {
+                    listing_id: listing_id.clone(),
+                    origin: if series.is_empty() {
+                        format!("{id} series of “{title}”")
+                    } else {
+                        format!("{id} series (“{series}”)")
+                    },
+                    rank_hint: None,
+                });
+            }
+        }
+        // An answer naming a listing the pool no longer has would read as
+        // no answer; only listings read here are kept.
+        hits.retain(|hit| cache.listings.contains_key(&hit.listing_id));
+        if !hits.is_empty() {
+            cache.calls.insert(key, hits);
+        }
+    }
+}
+
 /// The candidates a store answer's listings read as, in the answer's order.
 ///
 /// # Returns
@@ -1981,6 +2120,16 @@ pub struct RankReport {
     /// newer taste before it could be stored: the stored feed is as it
     /// was, and the next read or event ranks again.
     pub stored: bool,
+    /// Whether nothing was ranked because the stored feed was ranked from
+    /// exactly what a ranking would read now (the same taste input
+    /// revisions, taste, options, policy and candidate fetch): the stored
+    /// feed stands as it is, so `stored` is set and nothing was written.
+    pub skipped: bool,
+    /// Whether the stored shelves differ from the ones stored before
+    /// (a digest of its shelves, cards and seeds). An unchanged feed is
+    /// still stored under its newer revisions, but open pages are not told
+    /// to read it again.
+    pub changed: bool,
 }
 
 /// Most rankings one call makes when what a ranking read moves under it.
@@ -2037,7 +2186,33 @@ async fn rank_feed_once(
     subject: &DiscoverSubject,
     opts: &RecommendOptions,
 ) -> Result<RankReport> {
+    // The stored feed, read once: whether a ranking would read anything
+    // new, and which headings keep their shelves.
+    let row = library.get_discover_feed(subject).await?;
+    let previous_digest = row
+        .as_ref()
+        .and_then(|row| crate::stored_feed::feed_content_digest(&row.feed_json));
+    let before = row.and_then(|row| subject_feed_of(subject, row));
+    let previous_shown = before
+        .as_ref()
+        .and_then(|b| b.scored.as_ref())
+        .and_then(|s| s.shown.clone());
+    if let Some(before) = &before {
+        if ranked_from_current_inputs(library, subject, opts, before).await? {
+            return Ok(RankReport {
+                stored: true,
+                skipped: true,
+                changed: false,
+                scope: before.scope,
+                shelves: before.feed.shelves.len(),
+                candidates: 0,
+                cards: before.feed.shelves.iter().map(|s| s.items.len()).sum(),
+                stored_bytes: 0,
+            });
+        }
+    }
     let (scope, taste, scored) = ranking_taste(library, subject, opts).await?;
+    let scored = scored.ranked_with(opts);
     // With storefront candidates turned off, stored rows from before stay
     // out of the feed; rows fetched for another seed scope (before the
     // subject had taste of their own, or after they lost it) do too.
@@ -2051,6 +2226,12 @@ async fn rank_feed_once(
         Vec::new()
     };
     let now = Utc::now();
+    // Every candidate read, so a later ranking can tell any of them moved.
+    let scored = scored.reading(crate::stored_feed::candidates_digest(&stored, scope, now));
+    // And the wishlist queue, read before the ranking reads it: a wish's
+    // price can move with no taste revision.
+    let queue = library.list_global_request_queue().await?;
+    let scored = scored.queued(crate::stored_feed::queue_digest(&queue));
     let rows: Vec<StorefrontCandidate> = stored
         .iter()
         .filter(|row| row.seed_scope == scope)
@@ -2070,7 +2251,10 @@ async fn rank_feed_once(
     let mut rank_opts = opts.clone();
     rank_opts.include_purchase_hints = false;
     rank_opts.disabled_shelves = Vec::new();
-    let candidates: Vec<StorefrontCandidate> = map.into_values().collect();
+    // In a fixed order, so ties rank alike each time and a ranking from
+    // the same inputs stores the same shelves.
+    let mut candidates: Vec<StorefrontCandidate> = map.into_values().collect();
+    candidates.sort_by(|a, b| (&a.source, &a.product_id).cmp(&(&b.source, &b.product_id)));
     let languages = taste.language_set();
     let recs = rank_candidates(
         library,
@@ -2085,8 +2269,7 @@ async fn rank_feed_once(
     let shelf = taste.shelf;
     // The headings the stored feed shows keep their shelves while they
     // still fit the taste, so a ranking does not swap rows for small moves.
-    let previous: Vec<String> = stored_subject_feed_state(library, subject)
-        .await?
+    let previous: Vec<String> = before
         .map(|stored| stored.feed.shelves.into_iter().map(|s| s.id).collect())
         .unwrap_or_default();
     let mut feed = feed_from_recommendations(
@@ -2102,11 +2285,18 @@ async fn rank_feed_once(
     let json = encode_stored_feed(&mut feed, &pool, Some(&scored), STORED_FEED_MAX_BYTES).map_err(
         |e| crate::error::DiscoverError::message(format!("encode the discover feed: {e}")),
     )?;
+    // The cards kept, as the stored context records them.
+    let shown = crate::stored_feed::shown_digest(&feed, &pool);
+    // Open pages read the feed again only when its shelves, or what the
+    // pool shows on their cards (a cover, a price), changed.
+    let changed = previous_digest.is_none()
+        || crate::stored_feed::feed_content_digest(&json) != previous_digest
+        || previous_shown.as_deref() != Some(shown.as_str());
     // A ranking always names its taste and the revisions it read at.
     let written = match scored.guard() {
         Some(guard) => {
             library
-                .put_discover_feed_if_current(subject, &json, scope, newest, &guard)
+                .put_discover_feed_if_current(subject, &json, scope, newest, &guard, changed)
                 .await?
         }
         None => false,
@@ -2114,12 +2304,118 @@ async fn rank_feed_once(
     let stored_bytes = serde_json::to_string(&json).map_or(json.len(), |escaped| escaped.len());
     Ok(RankReport {
         stored: written,
+        skipped: false,
+        changed: written && changed,
         scope,
         shelves: feed.shelves.len(),
         candidates: stored.len(),
         cards: feed.shelves.iter().map(|s| s.items.len()).sum(),
         stored_bytes,
     })
+}
+
+/// Whether `stored` was ranked from exactly what a ranking would read
+/// now, so ranking again would store the same feed: it names the subject's
+/// taste input revisions as they stand, the active taste (still activated
+/// at those revisions and young enough to serve), this release's policy,
+/// options that digest alike and the newest candidate fetch, and none of
+/// its cards is a book the library holds now.
+///
+/// Anything it cannot tell (a feed stored before it recorded these) reads
+/// as moved, and the subject is ranked.
+///
+/// # Errors
+///
+/// Returns the library read error.
+async fn ranked_from_current_inputs(
+    library: &LibraryStore,
+    subject: &DiscoverSubject,
+    opts: &RecommendOptions,
+    stored: &StoredSubjectFeed,
+) -> Result<bool> {
+    let Some(scored) = &stored.scored else {
+        return Ok(false);
+    };
+    let Some(inputs) = scored.inputs else {
+        return Ok(false);
+    };
+    if scored.ranking_policy != crate::RANKING_POLICY_VERSION
+        || scored.ranked_with.as_deref()
+            != Some(crate::stored_feed::ranking_options_digest(opts).as_str())
+    {
+        return Ok(false);
+    }
+    let fence = library.taste_input_fence(subject).await?;
+    if inputs != fence {
+        return Ok(false);
+    }
+    let Some(row) = library.get_discover_taste(subject).await? else {
+        return Ok(false);
+    };
+    if scored.profile_revision != Some(row.revision.get())
+        || row.input_fence != Some(fence)
+        || row.seed_scope != stored.scope
+        || !is_fresh(row.computed_at, Utc::now())
+    {
+        return Ok(false);
+    }
+    if library.newest_discover_candidate_fetch(subject).await? != stored.candidates_fetched_at {
+        return Ok(false);
+    }
+    // What the pool shows on the cards (metadata, and prices that age out
+    // of the pool) is read now as a ranking would read it.
+    let Some(shown) = scored.shown.as_deref() else {
+        return Ok(false);
+    };
+    let rows = if opts.fetch_storefront_candidates {
+        library.list_discover_candidates(subject).await?
+    } else {
+        Vec::new()
+    };
+    if crate::stored_feed::shown_digest(&stored.feed, &CandidatePool::from_rows(&rows)) != shown {
+        return Ok(false);
+    }
+    // Every candidate the ranking read, shown or not: an author, a series
+    // or a price that moved on any of them, a row deleted, or rows a fetch
+    // wrote before it stopped partway, can move the shelves.
+    let read = crate::stored_feed::candidates_digest(&rows, stored.scope, Utc::now());
+    if scored.candidates.as_deref() != Some(read.as_str()) {
+        return Ok(false);
+    }
+    // The wishlist queue it ranked: a wish's store price can move without
+    // moving any taste revision.
+    let queue = library.list_global_request_queue().await?;
+    if scored.queue.as_deref() != Some(crate::stored_feed::queue_digest(&queue).as_str()) {
+        return Ok(false);
+    }
+    // A book bought since moves none of these revisions: the feed's own
+    // cards are checked against the library, as a ranking would.
+    let (mut asins, mut isbns, mut products) = (Vec::new(), Vec::new(), Vec::new());
+    let mut works = std::collections::BTreeSet::new();
+    for card in stored.feed.shelves.iter().flat_map(|s| &s.items) {
+        works.extend(card.work_id.clone());
+        asins.extend(card.asin.clone());
+        if let Some(isbn) = card.isbn.as_deref() {
+            isbns.push(isbn.to_string());
+            let canonical = bookclerk_enrich::canonicalize_isbn(isbn);
+            if !canonical.is_empty() {
+                isbns.push(canonical);
+            }
+        }
+        if let Some(product) = &card.candidate_product_id {
+            asins.push(product.clone());
+            isbns.push(product.clone());
+            products.push(product.clone());
+        }
+    }
+    let held = library.held_identifiers(&asins, &isbns, &products).await?;
+    if !(held.asins.is_empty() && held.isbns.is_empty() && held.product_ids.is_empty()) {
+        return Ok(false);
+    }
+    // Another recording of a shown work moves no card identifier either:
+    // a ranking drops every card whose work the library now holds.
+    let works: Vec<String> = works.into_iter().collect();
+    Ok(library.held_works(&works).await?.is_empty())
 }
 
 /// Loads `subject`'s taste from the library and stores it, so the next
@@ -2951,21 +3247,29 @@ pub async fn stored_subject_feed_state(
     library: &LibraryStore,
     subject: &DiscoverSubject,
 ) -> Result<Option<StoredSubjectFeed>> {
-    let Some(stored) = library.get_discover_feed(subject).await? else {
-        return Ok(None);
-    };
+    Ok(library
+        .get_discover_feed(subject)
+        .await?
+        .and_then(|stored| subject_feed_of(subject, stored)))
+}
+
+/// `stored` decoded for `subject`; `None` when it does not decode.
+fn subject_feed_of(
+    subject: &DiscoverSubject,
+    stored: bookclerk_library::StoredFeed,
+) -> Option<StoredSubjectFeed> {
     let Some(DecodedFeed { feed, scored }) = decode_stored_feed(&stored.feed_json) else {
         tracing::debug!(subject = %subject.key(), "stored discover feed does not decode");
-        return Ok(None);
+        return None;
     };
-    Ok(Some(StoredSubjectFeed {
+    Some(StoredSubjectFeed {
         feed,
         scored,
         scope: stored.seed_scope,
         computed_at: stored.computed_at,
         candidates_fetched_at: stored.candidates_fetched_at,
         shelf_order: None,
-    }))
+    })
 }
 
 #[cfg(test)]
@@ -3123,6 +3427,8 @@ mod tests {
         calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         /// Price lookups made to the store.
         price_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        /// Whether it answers related lists (`relatedListing`).
+        related: bool,
     }
 
     #[async_trait::async_trait]
@@ -3181,6 +3487,10 @@ mod tests {
             _opts: &bookclerk_source::FetchOptions,
         ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
             Err(bookclerk_source::SourceError::api("unused"))
+        }
+
+        fn answers_related_listing(&self) -> bool {
+            self.related
         }
 
         async fn list_deals(&self, _limit: usize) -> bookclerk_source::Result<Vec<CatalogHit>> {
@@ -4336,6 +4646,7 @@ mod tests {
             deals: Some(vec!["d1", "d2", "d3"]),
             calls: std::sync::Arc::default(),
             price_calls: std::sync::Arc::default(),
+            related: false,
         }));
         let opts = RecommendOptions::default();
         assert!(
@@ -5551,6 +5862,7 @@ mod tests {
                     scope,
                     None,
                     &older.guard().unwrap(),
+                    true,
                 )
                 .await
                 .unwrap();
@@ -6074,6 +6386,219 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_ranking_whose_inputs_did_not_move_is_skipped() {
+        let (library, alice) = two_member_library().await;
+        let subject = DiscoverSubject::User(alice.user_id.unwrap());
+        let mut registry = SourceRegistry::new();
+        registry.register(std::sync::Arc::new(FakeStore {
+            id: "up",
+            instance: None,
+            deals: Some(vec!["d1", "d2"]),
+            calls: std::sync::Arc::default(),
+            price_calls: std::sync::Arc::default(),
+            related: false,
+        }));
+        let opts = RecommendOptions::default();
+        fetch_subject_candidates(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        let first = rank_subject_feed(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        assert!(first.stored && first.changed && !first.skipped);
+        let ranked_at = |library: &LibraryStore| {
+            let library = library.clone();
+            let subject = subject.clone();
+            async move {
+                stored_subject_feed_state(&library, &subject)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .computed_at
+            }
+        };
+        let at = ranked_at(&library).await;
+
+        // Nothing it reads moved: nothing is ranked or written.
+        let again = rank_subject_feed(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        assert!(again.stored && again.skipped && !again.changed);
+        assert_eq!(again.shelves, first.shelves);
+        assert_eq!(ranked_at(&library).await, at);
+
+        // The taste is published again unchanged: a new revision, so it
+        // ranks again, and stores the same shelves under it without
+        // announcing them.
+        let row = library.get_discover_taste(&subject).await.unwrap().unwrap();
+        library
+            .put_discover_taste(&subject, &row.taste_json, None, row.seed_scope)
+            .await
+            .unwrap();
+        let republished = rank_subject_feed(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        assert!(republished.stored && !republished.skipped && !republished.changed);
+        let stored = stored_subject_feed_state(&library, &subject)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored.scored.unwrap().profile_revision,
+            library
+                .discover_taste_revision(&subject)
+                .await
+                .unwrap()
+                .map(TasteRevision::get)
+        );
+
+        // An option the ranking reads moved: it ranks again.
+        let other = RecommendOptions {
+            external_user_id: Some("someone".into()),
+            ..opts.clone()
+        };
+        let moved = rank_subject_feed(&library, &registry, &subject, &other)
+            .await
+            .unwrap();
+        assert!(moved.stored && !moved.skipped);
+        let stored = stored_subject_feed_state(&library, &subject)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored.scored.unwrap().ranked_with,
+            Some(crate::stored_feed::ranking_options_digest(&other))
+        );
+        let settled = rank_subject_feed(&library, &registry, &subject, &other)
+            .await
+            .unwrap();
+        assert!(settled.skipped);
+
+        // Another recording of a shown work is held now: no card id moved,
+        // but the work did, so it ranks again.
+        let held_work = library
+            .work_for(&bookclerk_library::TitleQuery {
+                title: "Alice Book",
+                authors: Some("Ann Author"),
+                asin: None,
+                isbn: Some("9780000000001"),
+                series: None,
+                series_index: None,
+            })
+            .await
+            .unwrap()
+            .expect("the held book's work");
+        let stored = stored_subject_feed_state(&library, &subject)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            ranked_from_current_inputs(&library, &subject, &other, &stored)
+                .await
+                .unwrap()
+        );
+        let mut moved_work = stored.clone();
+        let card = moved_work
+            .feed
+            .shelves
+            .iter_mut()
+            .flat_map(|shelf| shelf.items.iter_mut())
+            .next()
+            .expect("a shown card");
+        card.work_id = Some(held_work);
+        assert!(
+            !ranked_from_current_inputs(&library, &subject, &other, &moved_work)
+                .await
+                .unwrap()
+        );
+
+        // A candidate the ranking read moved, shown or not, or the wishlist
+        // queue it read did: it ranks again.
+        let mut read_other = stored.clone();
+        if let Some(scored) = read_other.scored.as_mut() {
+            scored.candidates = Some("0000000000000000".into());
+        }
+        assert!(
+            !ranked_from_current_inputs(&library, &subject, &other, &read_other)
+                .await
+                .unwrap()
+        );
+        let mut queue_moved = stored.clone();
+        if let Some(scored) = queue_moved.scored.as_mut() {
+            scored.queue = Some("0000000000000000".into());
+        }
+        assert!(
+            !ranked_from_current_inputs(&library, &subject, &other, &queue_moved)
+                .await
+                .unwrap()
+        );
+
+        // A store's rows were deleted and no fetch finished since: no row
+        // is newer than the fetch, but the candidates read moved.
+        library
+            .replace_discover_candidates(
+                &subject,
+                CandidateStore::standalone("up"),
+                SeedScope::Own,
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            !ranked_from_current_inputs(&library, &subject, &other, &stored)
+                .await
+                .unwrap()
+        );
+
+        // A fetch that wrote a store's rows and stopped before finishing
+        // is new input too.
+        let pooled = pooled_titles(&library, "shop", &["partial"]).await;
+        let rows: Vec<CandidateRef> = pooled
+            .iter()
+            .map(|p| CandidateRef {
+                listing_id: p.listing_id.clone(),
+                origin: String::new(),
+                seed_title: None,
+                seed_categories: None,
+                starter_genre: None,
+            })
+            .collect();
+        library
+            .replace_discover_candidates(
+                &subject,
+                CandidateStore::standalone("shop"),
+                SeedScope::Own,
+                &rows,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !ranked_from_current_inputs(&library, &subject, &other, &stored)
+                .await
+                .unwrap()
+        );
+        // Once a ranking read those rows, they are not new input again
+        // although no fetch finished since.
+        let partial = rank_subject_feed(&library, &registry, &subject, &other)
+            .await
+            .unwrap();
+        assert!(partial.stored && !partial.skipped);
+        let after_partial = rank_subject_feed(&library, &registry, &subject, &other)
+            .await
+            .unwrap();
+        assert!(after_partial.skipped);
+
+        // A new fetch is new input.
+        fetch_subject_candidates(&library, &registry, &subject, &other)
+            .await
+            .unwrap();
+        let fetched = rank_subject_feed(&library, &registry, &subject, &other)
+            .await
+            .unwrap();
+        assert!(fetched.stored && !fetched.skipped);
+    }
+
+    #[tokio::test]
     async fn a_ranking_reads_the_taste_the_fetch_stored() {
         let (library, alice) = two_member_library().await;
         let subject = DiscoverSubject::User(alice.user_id.unwrap());
@@ -6084,6 +6609,7 @@ mod tests {
             deals: Some(vec!["d1", "d2"]),
             calls: std::sync::Arc::default(),
             price_calls: std::sync::Arc::default(),
+            related: false,
         }));
         let opts = RecommendOptions::default();
         // With no stored taste, a ranking loads it and stores it.
@@ -6217,6 +6743,7 @@ mod tests {
             calls: std::sync::Arc::default(),
             deals: Some(Vec::new()),
             price_calls: std::sync::Arc::clone(&prices),
+            related: false,
         };
         let allowance = CallAllowance {
             fetch_id: &fetch_id,
@@ -6251,6 +6778,105 @@ mod tests {
         assert_eq!(prices.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
+    /// A seed whose related list the catalog fill read is answered from the
+    /// pool, its related titles in the store's order, and costs no store
+    /// call; a store that does not answer related lists is still asked.
+    #[tokio::test]
+    async fn a_seed_with_a_fresh_related_list_is_answered_from_the_pool() {
+        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let now = Utc::now();
+        let hit = |id: &str| CatalogHit {
+            product_id: id.to_string(),
+            title: format!("Title {id}"),
+            work_kind: bookclerk_source::records::WorkKind::Book,
+            expression_kind: bookclerk_source::records::ExpressionKind::Narration,
+            media_kind: bookclerk_source::records::MediaKind::Audio,
+            ..CatalogHit::default()
+        };
+        let ids: Vec<String> = library
+            .record_catalog_listings(
+                &["B1", "R1", "R2"]
+                    .map(|id| crate::pool::catalog_listing("rel", "us", &hit(id), now)),
+            )
+            .await
+            .unwrap()
+            .ids
+            .into_iter()
+            .map(Option::unwrap)
+            .collect();
+        library
+            .record_listing_relations(
+                &ids[0],
+                bookclerk_library::RelationKind::Related,
+                &[ids[2].clone(), ids[1].clone()],
+                now,
+            )
+            .await
+            .unwrap();
+        let seeds = [SeedTitle {
+            seed: bookclerk_source::ExpandSeed {
+                source: String::from("rel"),
+                product_id: String::from("B1"),
+                title: String::from("Held"),
+                authors: Some(String::from("Ann Author")),
+                narrators: None,
+                series: None,
+                series_asin: None,
+                asin: None,
+                isbn: None,
+                region: String::from("us"),
+            },
+            categories: None,
+        }];
+        let plan = FetchPlan {
+            seeds: &seeds,
+            taste_genres: &[],
+            starter_genres: &[],
+            region: "us",
+            budget: 5,
+            allowance: None,
+            exclude_series_sets: false,
+        };
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let store = FakeStore {
+            id: "rel",
+            instance: None,
+            deals: Some(Vec::new()),
+            calls: std::sync::Arc::clone(&calls),
+            price_calls: std::sync::Arc::default(),
+            related: true,
+        };
+        let fetched = fetch_one_store(&library, &store, &plan).await;
+        // Only the deals call reached the store.
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let found: Vec<(&str, &str)> = fetched
+            .candidates
+            .iter()
+            .map(|p| (p.candidate.product_id.as_str(), p.candidate.origin.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("R2", "rel related to “Held”"),
+                ("R1", "rel related to “Held”")
+            ]
+        );
+
+        let plain_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let plain = FakeStore {
+            id: "rel",
+            instance: None,
+            deals: Some(Vec::new()),
+            calls: std::sync::Arc::clone(&plain_calls),
+            price_calls: std::sync::Arc::default(),
+            related: false,
+        };
+        fetch_one_store(&library, &plain, &plan).await;
+        assert_eq!(plain_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
     /// Prices answered once are stored on the listings for every later
     /// fetch, so a refresh only asks the store about titles it has not priced.
     #[tokio::test]
@@ -6265,6 +6891,7 @@ mod tests {
             deals: Some(Vec::new()),
             calls: std::sync::Arc::default(),
             price_calls: std::sync::Arc::clone(&price_calls),
+            related: false,
         };
         // Two seeds found "a": one question, both copies priced.
         let mut first = pooled_titles(&library, "memo", &["a", "b", "a"]).await;
@@ -6298,6 +6925,7 @@ mod tests {
             deals: Some(Vec::new()),
             calls: std::sync::Arc::default(),
             price_calls: std::sync::Arc::clone(&price_calls),
+            related: false,
         };
         for _ in 0..2 {
             let mut batch = pooled_titles(&library, "limited", &["a", "b"]).await;
@@ -6341,6 +6969,7 @@ mod tests {
             deals: Some(vec!["a", "b"]),
             calls: std::sync::Arc::clone(&up_calls),
             price_calls: std::sync::Arc::default(),
+            related: false,
         }));
         registry.register(std::sync::Arc::new(FakeStore {
             id: "down",
@@ -6348,6 +6977,7 @@ mod tests {
             deals: None,
             calls: std::sync::Arc::clone(&down_calls),
             price_calls: std::sync::Arc::default(),
+            related: false,
         }));
         let opts = RecommendOptions::default();
 
@@ -6406,6 +7036,7 @@ mod tests {
             deals: Some(Vec::new()),
             calls: std::sync::Arc::clone(&calls),
             price_calls: std::sync::Arc::default(),
+            related: false,
         }));
         let opts = RecommendOptions::default();
         for _ in 0..2 {
@@ -6454,6 +7085,7 @@ mod tests {
             deals: Some(Vec::new()),
             calls: std::sync::Arc::default(),
             price_calls: std::sync::Arc::default(),
+            related: false,
         }));
         let report =
             fetch_subject_candidates(&library, &registry, &subject, &RecommendOptions::default())
@@ -6488,6 +7120,7 @@ mod tests {
                 deals: Some(vec![deal]),
                 calls: std::sync::Arc::clone(&calls),
                 price_calls: std::sync::Arc::default(),
+                related: false,
             }));
             (registry, calls)
         };
@@ -6545,6 +7178,7 @@ mod tests {
             deals: Some(vec!["d1"]),
             calls: std::sync::Arc::clone(&calls),
             price_calls: std::sync::Arc::default(),
+            related: false,
         }));
         let (library, _) = two_member_library().await;
         // Deals plus one seed.
@@ -6620,6 +7254,7 @@ mod tests {
             deals: Some(vec!["d1"]),
             calls: std::sync::Arc::clone(&calls),
             price_calls: std::sync::Arc::default(),
+            related: false,
         }));
 
         for attempt in 1..=2 {
@@ -6680,6 +7315,7 @@ mod tests {
                     deals: Some(vec!["d1", "d2", "d3"]),
                     calls: std::sync::Arc::clone(&calls),
                     price_calls: std::sync::Arc::clone(&prices),
+                    related: false,
                 }));
                 fetch_allocated_subject_candidates(
                     &library,
@@ -6708,6 +7344,7 @@ mod tests {
                 deals: Some(vec!["d1"]),
                 calls: std::sync::Arc::clone(&calls),
                 price_calls: std::sync::Arc::default(),
+                related: false,
             }));
         }
         for (total, expected) in [(0, 0), (1, 1), (4, 4)] {

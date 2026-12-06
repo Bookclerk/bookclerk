@@ -1538,6 +1538,22 @@ and enrichment by declaring it:
   (see [Series and people listings](#series-and-people-listings)). A
   store that leaves them off is never asked.
 
+- **Related lists.** Set `catalog.relatedListing` in `describe()` when
+  `expandCandidates`, given a seed that names only your product id (no
+  title, authors or series), answers that product's own related list and
+  nothing else, in your order. The host's catalog fill then asks once a
+  month for the related list of each of your listings that a library
+  holds or wishes for, keeps it, and answers Discover's seeds from it
+  without calling you (see
+  [Catalog fill](../internals/discovery.md#catalog-fill)). A store whose
+  expand answer mixes in searches by title or author leaves it off.
+
+- **Author ids from metadata providers.** A metadata provider may set
+  `Credit.storeContributorId` on its records' credits to its own id for
+  the person. The host attaches it to the person of that name the
+  matched work credits, under the provider's plugin key (see
+  [Metadata gap-fill](../internals/discovery.md#metadata-gap-fill-open-library-compliance)).
+
 - **Price lookup by identifier.** Set `catalog.priceByIsbn` and
   `catalog.priceByAsin` in `describe()` when `purchaseHint` prices an exact
   ISBN or ASIN (see [Price lookups](#price-lookups)). The host never sends
@@ -1549,7 +1565,7 @@ ASIN) and authors (by author ASIN), Libro.fm answers ISBN and product
 detail lookups and prices exact ISBNs, GraphicAudio answers product detail
 lookups and lists series (by the path of the series page), and Chirp lists
 series (by slug). All four answer title searches
-with records.
+with records and declare related lists.
 
 #### Series and people listings
 

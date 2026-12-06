@@ -7509,6 +7509,7 @@ pub(crate) mod recovery_requests;
 pub(crate) mod request_queue;
 pub(crate) mod retention;
 pub(crate) mod scan_state;
+pub(crate) mod series_siblings;
 pub(crate) mod storage_scan;
 pub(crate) mod store_entities;
 pub(crate) mod taste_choices;

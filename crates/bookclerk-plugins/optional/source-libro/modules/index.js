@@ -117,6 +117,7 @@ export default class LibroPlugin extends BookclerkEntrypoint {
                 qualityOffers: false,
                 seriesListing: false,
                 contributorListing: false,
+                relatedListing: true,
             },
         });
     }

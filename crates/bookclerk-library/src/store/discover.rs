@@ -1966,6 +1966,9 @@ impl LibraryStore {
     /// * `scope` - Seeds it was ranked from.
     /// * `candidates_fetched_at` - Newest candidate fetch it used, when any.
     /// * `guard` - What the ranking read before it started.
+    /// * `announce` - Whether to bump the Discover live topic, so open
+    ///   pages read the feed again; unset when its shelves are the ones
+    ///   already stored and only the revisions it names moved.
     ///
     /// # Returns
     ///
@@ -1982,6 +1985,7 @@ impl LibraryStore {
         scope: SeedScope,
         candidates_fetched_at: Option<DateTime<Utc>>,
         guard: &FeedGuard,
+        announce: bool,
     ) -> Result<bool> {
         let key = subject.key();
         let (inline, version, parts) = self.stage_feed_pieces(&key, feed_json).await?;
@@ -2016,7 +2020,7 @@ impl LibraryStore {
         update.extend(current_binds());
         // The row is created when there is none, then written: the
         // second statement counts 1 exactly when the feed is stored.
-        let statements = vec![
+        let mut statements = vec![
             batch::exec(
                 &format!(
                     "INSERT OR IGNORE INTO discover_feeds (subject_key, feed_json, seed_scope, \
@@ -2033,8 +2037,10 @@ impl LibraryStore {
                 ),
                 update,
             ),
-            crate::control_plane::bump(LiveTopic::Discover),
         ];
+        if announce {
+            statements.push(crate::control_plane::bump(LiveTopic::Discover));
+        }
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("discover-feed-{}", uuid::Uuid::new_v4()),
@@ -3669,7 +3675,14 @@ mod tests {
                 let alice = &alice;
                 async move {
                     store
-                        .put_discover_feed_if_current(alice, json, SeedScope::Own, None, &guard)
+                        .put_discover_feed_if_current(
+                            alice,
+                            json,
+                            SeedScope::Own,
+                            None,
+                            &guard,
+                            true,
+                        )
                         .await
                         .unwrap()
                 }
@@ -3739,7 +3752,8 @@ mod tests {
                         &wide,
                         SeedScope::Own,
                         None,
-                        &guard(at, 1)
+                        &guard(at, 1),
+                        true
                     )
                     .await
                     .unwrap(),
@@ -3761,7 +3775,8 @@ mod tests {
                         &wide,
                         SeedScope::Own,
                         None,
-                        &guard(at, 2)
+                        &guard(at, 2),
+                        true
                     )
                     .await
                     .unwrap(),
