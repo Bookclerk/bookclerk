@@ -82,6 +82,17 @@ What the code does today:
   reads and writes. Plugin-binding connections take separate paths that
   bypass the gate. The SQLite adapter has its own connection mutex and
   transaction gate besides.
+- In front of the guest, the host serializes too: each plugin session's
+  RPC loop (`rpc_session.rs`) awaits a whole database call, stream
+  collection included, before it takes the next one from an unbounded
+  queue, for the library and for bindings alike. So one long query holds
+  up every other database call through that session.
+- The typed executor reloads the schema and type catalog before every
+  batch on PostgreSQL (`catalog_env_for_typed`; only SQLite has a memo),
+  which is a full `pg_catalog` read per request.
+- A streamed reply is collected whole at both ends: the guest builds the
+  full reply and then frames it, and the host reassembles the frames into
+  one reply. That is framed transport, not incremental consumption.
 - The SQLite guest runs one connection behind a mutex in `TRUNCATE`
   journal mode, so every read waits behind every write.
 
@@ -340,17 +351,37 @@ The rules:
 - The RPC dispatch path must not serialize independent handles behind a
   global mutex, and conformance tests check that independent handles
   really overlap on PostgreSQL.
-- **Narrowing the shared-library gate is v1-compatible work** that lands
-  on its own, before the handles, because it already serializes today's
-  batches. It starts with an audit of every gate user and the shared
-  state it protects (per-operation execution, deadline and fault state,
-  backup and restore, schema migration, invariant protection), keeps
-  bounded ordering per handle and explicit exclusive coordination for
-  maintenance, and is checked by correctness tests that overlap inline
-  and streamed batches, a backup view against ordinary writes, and mixed
-  paths. The gate is not simply deleted. SQLite keeps a topology of its
-  own (one writer, a reader pool under WAL), so its connection gate is
-  not removed either.
+- **Bounded end-to-end database multiplexing is v1-compatible work**
+  that lands on its own, before the handles, because today's batches
+  already queue twice: in the host's per-session RPC loop and behind the
+  guest's shared-library gate. It covers every layer: host admission and
+  a bounded queue, vat dispatch, the SDK client, workerd's native
+  forwarding, the guest, and the pool.
+  - It uses independently owned session capabilities or a bounded set of
+    session lanes, never unbounded spawning, and keeps authority fencing,
+    per-handle ordering, cancellation, shutdown, exclusive maintenance and
+    binding isolation.
+  - Queue waits count against the request's deadline, and an expired or
+    cancelled request is dropped before dispatch. Control and lifecycle
+    calls stay responsive when the database lanes are full.
+  - Narrowing the guest gate starts with an audit of every gate user and
+    the state it protects (per-operation execution, deadline and fault
+    state, backup and restore, schema migration, invariant protection).
+    The gate is not simply deleted. SQLite keeps a topology of its own
+    (one writer, a reader pool under WAL), so its connection gate stays.
+  - Tests overlap ordinary queries through the real host, workerd and
+    native PostgreSQL path, not only guest helpers: two bindings, streams,
+    a backup view and ordinary writes. Correctness is the test, not a
+    benchmark.
+- **Catalog reuse is also v1-compatible work.** The typed executor keeps
+  an immutable type environment scoped to the database identity and its
+  schema generation, instead of reading the full catalog per batch. The
+  schema revision stays authoritative: migration, restore and rebind
+  fence it, other nodes see it change, a transaction's own DDL gets a
+  transaction-local view that a rollback discards, and an unverified
+  host cache is never trusted. A cheap revision check, if one is needed,
+  counts in the request's query budget. Proof authorization is not
+  loosened, and tests count the physical queries per request.
 
 #### Host-side operations, retries and receipts
 
@@ -387,8 +418,10 @@ The rules:
   claiming it, is a **replay outcome**, not a domain error: the attempt
   aborts, the receipt is read in a fresh transaction, its scope and
   fingerprint are checked, and the original committed result is
-  returned. A receipt that is absent from one read is never permission to
-  replay.
+  returned. If the fresh read finds no receipt (a serialization failure
+  can happen with none committed), the operation runs again only through
+  the same claim protocol after the abort is confirmed. A receipt that is
+  absent from one read is never permission to run the body.
 - An unknown outcome is resolved durably, even when the caller has timed
   out or the host restarts: the caller sees an "outcome unknown" answer
   carrying the operation id, and the same id can be resumed later. An
@@ -428,11 +461,16 @@ adapter conformance suite covers them.
 
 **Streaming is a prerequisite, not just an advertisement.** An isolate
 (workerd) adapter can't stream past one scalar today, because its
-streamed reply crosses the launcher inline (the deferred part of #764).
-v2 is switched on only when streaming works end to end for every adapter
-kind the SDKs support: the launcher carries the reply as a byte source,
-with bounded memory, backpressure and cancellation, and the advertised
-budget is one the adapter can deliver.
+streamed reply crosses the launcher inline (the deferred part of #764),
+and native adapters frame a reply that both ends hold whole. v2 is
+switched on only when streaming works end to end for every adapter kind
+the SDKs support, from the engine through the guest, the bridge and the
+host to the consuming repository code: bounded memory with aggregate
+limits, backpressure for a slow consumer, cancellation and fair
+scheduling, and an advertised budget the adapter can deliver. A batch
+that writes never streams tentative results as committed; it uses
+bounded, validated buffering or spooling, and streaming of large results
+belongs to read-only batches and snapshots.
 
 ### Event-driven execution
 
@@ -498,9 +536,10 @@ current rule stands, with a pointer to this record.
   1. **Baseline and D1 recovery check.** Measure idle traffic by
      subsystem, audit the guest session topology, and run the D1 to
      SQLite and D1 to PostgreSQL recovery described above.
-  2. **SQLite WAL, polling, and the PostgreSQL gate.** WAL and polling
-     are already under way; narrowing the shared-library gate described
-     above joins them as v1-compatible work.
+  2. **SQLite WAL, polling, multiplexing and catalog reuse.** WAL and
+     polling are already under way; end-to-end database multiplexing
+     (host dispatch and the guest gate) and catalog reuse, described
+     above, join them as v1-compatible work.
   3. **D1 removal, the v2 spec and transport prerequisites.** The
      cleanup pull request (#1621 becomes moot), `v2.md` with the limits
      and invariant protocols, and isolate streaming through the
