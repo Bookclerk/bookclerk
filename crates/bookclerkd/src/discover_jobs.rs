@@ -848,11 +848,15 @@ pub async fn run_discover_feed(
     // follow-up ranking into this job (the dedup key covers running jobs),
     // so rank again until the candidates read are the newest stored.
     let mut passes = 0;
+    // Whether any pass stored a changed feed: a later pass may find the
+    // inputs that pass stored and skip, and the change is still published.
+    let mut changed = false;
     let report = loop {
         passes += 1;
         let read = library.newest_discover_candidate_fetch(&subject).await?;
         let report =
             bookclerk_discover::rank_subject_feed(&library, &sources, &subject, &opts).await?;
+        changed |= report.stored && report.changed;
         if passes >= MAX_RANK_PASSES
             || library.newest_discover_candidate_fetch(&subject).await? == read
         {
@@ -861,6 +865,12 @@ pub async fn run_discover_feed(
     };
     if forget_if_removed(&library, &subject).await? {
         return Ok(format!("subject={} removed", subject.key()));
+    }
+    if changed {
+        warm_feed_covers(state, &library, &subject).await;
+        // Open Discover pages on this node re-read at once; other nodes
+        // see the live topic's bump on their next revision read.
+        crate::live::poke(bookclerk_library::control_plane::LiveTopic::Discover);
     }
     if !report.stored {
         // Every ranking was overtaken by a change. The stored feed is as
@@ -878,7 +888,8 @@ pub async fn run_discover_feed(
         ));
     }
     if report.skipped {
-        // Nothing a ranking reads moved since the stored feed was ranked.
+        // Nothing a ranking reads moved since the stored feed was ranked
+        // (by this job's earlier pass, or before it).
         return Ok(format!(
             "subject={} scope={} unchanged inputs, not ranked",
             subject.key(),
@@ -893,23 +904,13 @@ pub async fn run_discover_feed(
         bytes = report.stored_bytes,
         "stored discover feed"
     );
-    if report.changed {
-        warm_feed_covers(state, &library, &subject).await;
-        // Open Discover pages on this node re-read at once; other nodes
-        // see the live topic's bump on their next revision read.
-        crate::live::poke(bookclerk_library::control_plane::LiveTopic::Discover);
-    }
     Ok(format!(
         "subject={} scope={} shelves={} candidates={} passes={passes} vectors={ranked_with}{}",
         subject.key(),
         report.scope.as_str(),
         report.shelves,
         report.candidates,
-        if report.changed {
-            ""
-        } else {
-            " shelves unchanged"
-        }
+        if changed { "" } else { " shelves unchanged" }
     ))
 }
 

@@ -54,6 +54,11 @@ pub enum FillEnd {
     Interrupted(StoreEntityProfile),
     /// The store does not list this kind; nothing was asked.
     Unsupported,
+    /// A related target whose listing the pool no longer holds, or that no
+    /// one holds or wishes for any more: nothing was asked, and the target
+    /// leaves the queue so a later holding or wish queues it again, due at
+    /// once.
+    Retired,
     /// The store (other than a rate limit) or the pool write failed; the
     /// message says which, pages pooled before it stay pooled, and the
     /// target stays due.
@@ -214,9 +219,10 @@ async fn fill_related(
         return report;
     }
     let Some(from) = target.listing_id.as_deref() else {
-        // The pool no longer holds the listing: there is nothing to relate
-        // titles to until a holding or wish names it again.
-        report.end = FillEnd::Listed(StoreEntityProfile::default());
+        // The pool no longer holds the listing, or no one wants it: there
+        // is nothing to relate titles to until a holding or wish names it
+        // again.
+        report.end = FillEnd::Retired;
         return report;
     };
     if max_calls == 0 {
@@ -265,12 +271,25 @@ async fn fill_related(
         };
         let related: Vec<String> = recorded.ids.into_iter().flatten().collect();
         report.books = related.len();
-        if let Err(err) = library
-            .record_listing_relations(from, RelationKind::Related, &related, now)
-            .await
-        {
-            report.end = FillEnd::Failed(err.to_string());
+        if recorded.unresolved > 0 {
+            // Part of the answer could not be pooled this time: the list
+            // read before stands, and the target stays due to read it whole.
+            report.end = FillEnd::Failed(format!(
+                "{} related title(s) could not be pooled",
+                recorded.unresolved
+            ));
             return report;
+        }
+        // An answer that names only the listing itself, or titles the pool
+        // refused, replaces nothing: the list read before stands.
+        if related.iter().any(|id| id != from) {
+            if let Err(err) = library
+                .record_listing_relations(from, RelationKind::Related, &related, now)
+                .await
+            {
+                report.end = FillEnd::Failed(err.to_string());
+                return report;
+            }
         }
     }
     report.end = FillEnd::Listed(StoreEntityProfile {

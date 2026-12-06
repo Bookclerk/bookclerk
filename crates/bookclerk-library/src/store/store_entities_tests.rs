@@ -612,12 +612,13 @@ async fn a_held_listings_related_list_is_stored_and_replaced() {
             store.record_catalog_listing(&other).await.unwrap();
         }
         let held = listing_id(&store, "B000000001").await;
-        let work = series_entries::Entity::find()
-            .one(&store.db)
+        let work = store
+            .works_of_listings(std::slice::from_ref(&held))
             .await
             .unwrap()
-            .unwrap()
-            .work_id;
+            .into_iter()
+            .next()
+            .expect("the held listing's work");
         let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
         store
             .want_store_entities_for_works(std::slice::from_ref(&work), t0)
@@ -632,6 +633,33 @@ async fn a_held_listings_related_list_is_stored_and_replaced() {
         assert_eq!(due[0].key, key(StoreEntityKindKey::Related, "B000000001"));
         assert_eq!(due[0].listing_id.as_deref(), Some(held.as_str()));
         assert_eq!(due[0].name.as_deref(), Some("Leviathan Wakes"));
+
+        // A related row whose listing no one holds or wishes for (its wish
+        // closed) comes back without a listing, and can be dropped.
+        let unwanted = key(StoreEntityKindKey::Related, "B000000002");
+        store
+            .record_store_entity_fill(
+                &unwanted,
+                &StoreEntityProfile::default(),
+                t0 - Duration::days(60),
+            )
+            .await
+            .unwrap();
+        let due = store
+            .due_store_entities("audible", &[StoreEntityKindKey::Related], t0, 10)
+            .await
+            .unwrap();
+        let stale = due
+            .iter()
+            .find(|t| t.key == unwanted)
+            .expect("the unwanted row is due");
+        assert!(stale.listing_id.is_none(), "{profile:?}");
+        store.forget_store_entity(&unwanted).await.unwrap();
+        let due = store
+            .due_store_entities("audible", &[StoreEntityKindKey::Related], t0, 10)
+            .await
+            .unwrap();
+        assert_eq!(due.len(), 1, "{profile:?}");
 
         let two = listing_id(&store, "B000000002").await;
         let three = listing_id(&store, "B000000003").await;

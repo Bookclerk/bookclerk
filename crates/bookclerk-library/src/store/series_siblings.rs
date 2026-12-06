@@ -20,8 +20,9 @@ use crate::error::Result;
 type Track = (String, Option<String>);
 
 impl LibraryStore {
-    /// For each of `listing_ids`, the listings of `plugin_key` whose works
-    /// share a series with its work, in the same track, in series order.
+    /// For each of `listing_ids`, the listings of `plugin_key` in the same
+    /// marketplace whose works share a series with its work, in the same
+    /// track, in series order.
     ///
     /// # Arguments
     ///
@@ -146,8 +147,10 @@ impl LibraryStore {
             .iter()
             .map(|x| (x.id.as_str(), x))
             .collect();
-        // (work, track) -> listings at the store, in pool title order.
-        let mut at_store: BTreeMap<(String, Track), Vec<(String, String)>> = BTreeMap::new();
+        // (work, track, marketplace) -> listings at the store, in pool
+        // title order.
+        let mut at_store: BTreeMap<(String, Track, String), Vec<(String, String)>> =
+            BTreeMap::new();
         for listing in sibling_listings {
             let Some(expression) = expression_of_edition
                 .get(listing.edition_id.as_str())
@@ -159,6 +162,7 @@ impl LibraryStore {
                 .entry((
                     expression.work_id.clone(),
                     (expression.kind.clone(), expression.language.clone()),
+                    listing.marketplace.to_ascii_lowercase(),
                 ))
                 .or_default()
                 .push((listing.title, listing.id));
@@ -197,6 +201,8 @@ impl LibraryStore {
                 continue;
             };
             let track: Track = (expression.kind.clone(), expression.language.clone());
+            // Siblings come from the listing's own marketplace only.
+            let market = listing.marketplace.to_ascii_lowercase();
             let mut seen: BTreeSet<&str> = BTreeSet::new();
             let mut siblings = Vec::new();
             for series in series_of_work
@@ -208,7 +214,9 @@ impl LibraryStore {
                     if entry.work_id == expression.work_id || !seen.insert(&entry.work_id) {
                         continue;
                     }
-                    if let Some(found) = at_store.get(&(entry.work_id.clone(), track.clone())) {
+                    if let Some(found) =
+                        at_store.get(&(entry.work_id.clone(), track.clone(), market.clone()))
+                    {
                         // One listing per sibling work: its first in the pool.
                         if let Some((_, id)) = found.first() {
                             siblings.push(id.clone());

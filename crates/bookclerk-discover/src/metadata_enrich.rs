@@ -375,6 +375,9 @@ async fn apply_record(
         let people: Vec<(String, String)> = record
             .credits
             .iter()
+            // Only authors: an author's id must never reach a narrator or
+            // translator of the same name.
+            .filter(|c| c.role == bookclerk_plugin_sdk::CreditRole::Author)
             .filter_map(|c| {
                 let id = c.store_contributor_id.as_deref()?;
                 Some((c.name.clone(), id.to_string()))

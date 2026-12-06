@@ -751,11 +751,76 @@ impl LibraryStore {
                 .one(&self.db)
                 .await
                 .map_err(LibraryError::from_db_err)?;
+            // A listing no one holds or wishes for any more is not filled:
+            // the target carries no listing, and the fill drops its row.
             if let Some(listing) = listing {
-                target.name = Some(listing.title);
-                target.listing_id = Some(listing.id);
+                if self.listing_is_wanted(&listing.id).await? {
+                    target.name = Some(listing.title);
+                    target.listing_id = Some(listing.id);
+                }
             }
         }
+        Ok(())
+    }
+
+    /// Whether someone holds the pool listing `listing_id`, or an open wish
+    /// names it as a source.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn listing_is_wanted(&self, listing_id: &str) -> Result<bool> {
+        let held = super::holdings::find_holdings()
+            .filter(holdings::Column::ListingId.eq(listing_id))
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::from_db_err)?;
+        if held.is_some() {
+            return Ok(true);
+        }
+        let request_ids: Vec<i64> = find_chunked_paged(
+            self,
+            &[listing_id.to_string()],
+            &[title_request_sources::Column::Id],
+            |chunk| {
+                title_request_sources::Entity::find()
+                    .filter(title_request_sources::Column::ListingId.is_in(chunk.iter().cloned()))
+            },
+        )
+        .await?
+        .into_iter()
+        .map(|s| s.title_request_id)
+        .collect();
+        let open = super::library_model::find_chunked_paged_by(
+            self,
+            &request_ids,
+            &[title_requests::Column::Id],
+            |chunk| {
+                title_requests::Entity::find()
+                    .filter(title_requests::Column::Id.is_in(chunk.iter().copied()))
+                    .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()))
+            },
+        )
+        .await?;
+        Ok(!open.is_empty())
+    }
+
+    /// Drops one store id from the fill queue: a related target whose
+    /// listing no one holds or wishes for. A later holding or wish queues
+    /// it again, due at once.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn forget_store_entity(&self, key: &StoreEntityKey) -> Result<()> {
+        store_entities::Entity::delete_many()
+            .filter(store_entities::Column::Kind.eq(key.kind.as_str()))
+            .filter(store_entities::Column::Scheme.eq(key.scheme.as_str()))
+            .filter(store_entities::Column::Marketplace.eq(key.marketplace.as_str()))
+            .filter(store_entities::Column::Value.eq(key.value.as_str()))
+            .exec(&self.db)
+            .await
+            .map_err(LibraryError::from_db_err)?;
         Ok(())
     }
 

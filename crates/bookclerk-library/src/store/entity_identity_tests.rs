@@ -356,5 +356,21 @@ async fn a_catalog_author_id_joins_the_people_of_two_works() {
             .await
             .unwrap();
         assert_eq!(mays, 2, "{profile:?}");
+        // An author id under the narrator's name finds no author credit of
+        // that name, so it attaches nothing.
+        let leviathan = work_titled(&store, LEVIATHAN.0).await;
+        store
+            .attach_catalog_contributor_ids(
+                &leviathan,
+                "openlibrary",
+                &[("Jefferson Mays".to_string(), "OL5A".to_string())],
+            )
+            .await
+            .unwrap();
+        let held = contributor_identifiers::Entity::find()
+            .count(&store.db)
+            .await
+            .unwrap();
+        assert_eq!(held, 1, "{profile:?}");
     }
 }

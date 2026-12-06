@@ -847,17 +847,20 @@ export class Catalog {
   }
 
   /**
-   * A product's related titles and the rest of its series.
+   * A product's related titles and, unless `relatedOnly`, the rest of its
+   * series.
    *
    * @param productId - The product.
+   * @param relatedOnly - Answer the product page's related titles alone
+   *   (a seed that names only the product asks for that list).
    * @returns The products, first occurrence of each id.
    * @throws What {@link Catalog.page} throws.
    */
-  async related(productId: string): Promise<CatalogProduct[]> {
+  async related(productId: string, relatedOnly = false): Promise<CatalogProduct[]> {
     const html = await this.page(this.productUrl(productId));
     const out = new Map<string, CatalogProduct>();
     for (const p of parseRelatedProducts(html)) if (!out.has(p.productId)) out.set(p.productId, p);
-    const seriesUrl = seriesPageUrl(html, this.base);
+    const seriesUrl = relatedOnly ? undefined : seriesPageUrl(html, this.base);
     if (seriesUrl !== undefined) {
       const page = await this.page(seriesUrl);
       const series = seriesNameFromPage(page);
@@ -931,9 +934,15 @@ export class Catalog {
     if (limit <= 0) return [];
     const byId = new Map<string, CatalogHit>();
     const own = asciiLower(seed.source) === ID;
+    // A seed naming only a product asks for its related list and nothing
+    // else (the host's catalog fill stores the answer as that list).
+    const bare =
+      trim(seed.title) === "" &&
+      (seed.authors === undefined || trim(seed.authors) === "") &&
+      (seed.series === undefined || trim(seed.series) === "");
     if (own && seed.productId !== "") {
       try {
-        for (const p of await this.related(seed.productId)) {
+        for (const p of await this.related(seed.productId, bare)) {
           if (!byId.has(p.productId)) {
             byId.set(
               p.productId,

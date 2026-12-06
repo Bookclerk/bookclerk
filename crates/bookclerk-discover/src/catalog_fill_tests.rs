@@ -320,8 +320,17 @@ async fn a_related_list_is_pooled_and_kept_in_order() {
         .await
         .unwrap();
     let ids = stored.get(&held).cloned().unwrap_or_default();
-    // The listing itself is not related to itself.
+    // The listing itself is not related to itself, and the store's order
+    // is kept: book 3 before book 1.
     assert_eq!(ids.len(), 2, "{ids:?}");
+    let products: Vec<String> = library
+        .catalog_listings(&ids)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|listing| listing.product_id)
+        .collect();
+    assert_eq!(products, ["B000000003", "B000000001"]);
 
     // An empty answer keeps what was read before.
     let mut empty = store(false, false);
@@ -351,8 +360,22 @@ async fn a_related_list_is_pooled_and_kept_in_order() {
     );
     let lost = target(StoreEntityKindKey::Related, "B000000009");
     let report = fill_target(&answering, &library, &lost, 5).await;
-    assert_eq!(report.calls, 0);
+    assert_eq!((report.calls, report.end), (0, FillEnd::Retired));
+
+    // An answer that names only the listing itself keeps the list too.
+    let mut only_self = store(false, false);
+    only_self.related = Some(vec![book(9)]);
+    let report = fill_target(&only_self, &library, &related, 5).await;
     assert!(matches!(report.end, FillEnd::Listed(_)), "{report:?}");
+    let kept = library
+        .listing_relations_from(
+            std::slice::from_ref(&held),
+            bookclerk_library::RelationKind::Related,
+            now - chrono::Duration::seconds(1),
+        )
+        .await
+        .unwrap();
+    assert_eq!(kept.get(&held), Some(&ids));
 
     // A store whose durable key differs from its alias still recognizes
     // the seed as its own: the seed names the alias.

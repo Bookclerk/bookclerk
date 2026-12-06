@@ -369,6 +369,9 @@ pub(crate) async fn run_catalog_fill(
                 }
                 bookclerk_discover::FillEnd::OutOfCalls => break 'run,
                 bookclerk_discover::FillEnd::Unsupported => {}
+                bookclerk_discover::FillEnd::Retired => {
+                    library.forget_store_entity(&target.key).await?;
+                }
                 bookclerk_discover::FillEnd::Failed(err) => {
                     warn!(%scheme, id = %target.key.value, error = %err, "catalog fill of one store id failed");
                     // To the back of the queue, so ids that keep failing do

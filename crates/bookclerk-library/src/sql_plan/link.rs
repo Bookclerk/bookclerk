@@ -744,6 +744,7 @@ impl EntityLookup {
         name_key: &str,
         work_id: &str,
         store_id: Option<&crate::library_link::EntityStoreIdRow>,
+        authors_only: bool,
     ) -> Self {
         let identified = store_id.map(|sid| {
             (
@@ -761,20 +762,28 @@ impl EntityLookup {
             )
         });
         let on_work = match table {
-            // Any credit on the work, its expressions or its editions.
+            // Any credit on the work, its expressions or its editions; as an
+            // author only, when the row asks (a fixed literal, so the batch
+            // stays within the smallest payload limits).
             EntityTable::Contributor => (
-                "(SELECT cr.contributor_id FROM credits cr \
-                 JOIN contributors c ON c.id = cr.contributor_id \
-                 WHERE c.name_key = ? AND (\
-                    (cr.target_kind = 'work' AND cr.target_id = ?) \
-                    OR (cr.target_kind = 'expression' AND cr.target_id IN \
-                        (SELECT id FROM expressions WHERE work_id = ?)) \
-                    OR (cr.target_kind = 'edition' AND cr.target_id IN \
-                        (SELECT e.id FROM editions e \
-                         JOIN expressions x ON x.id = e.expression_id \
-                         WHERE x.work_id = ?))\
-                 ) ORDER BY cr.contributor_id LIMIT 1)"
-                    .to_string(),
+                format!(
+                    "(SELECT cr.contributor_id FROM credits cr \
+                     JOIN contributors c ON c.id = cr.contributor_id \
+                     WHERE c.name_key = ? AND (\
+                        (cr.target_kind = 'work' AND cr.target_id = ?) \
+                        OR (cr.target_kind = 'expression' AND cr.target_id IN \
+                            (SELECT id FROM expressions WHERE work_id = ?)) \
+                        OR (cr.target_kind = 'edition' AND cr.target_id IN \
+                            (SELECT e.id FROM editions e \
+                             JOIN expressions x ON x.id = e.expression_id \
+                             WHERE x.work_id = ?))\
+                     ){} ORDER BY cr.contributor_id LIMIT 1)",
+                    if authors_only {
+                        " AND cr.role='author'"
+                    } else {
+                        ""
+                    }
+                ),
                 vec![
                     j_str(name_key),
                     j_str(work_id),
@@ -969,6 +978,7 @@ pub(super) fn plan_write_credits(p: &CreditBatchParams, now: &str) -> Vec<SqlStm
             &c.name_key,
             &c.work_id,
             c.store_id.as_ref(),
+            c.authors_only,
         )
     };
     for c in &p.contributors {
@@ -1030,6 +1040,7 @@ pub(super) fn plan_write_credits(p: &CreditBatchParams, now: &str) -> Vec<SqlStm
             &s.name_key,
             &s.work_id,
             s.store_id.as_ref(),
+            false,
         )
     };
     for s in &p.series {

@@ -94,6 +94,12 @@ pub struct ScoringContext {
     /// recorded it, which is always ranked again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ranked_with: Option<String>,
+    /// A digest of what the candidate pool showed on the feed's cards
+    /// when it was ranked: their catalog metadata and the prices still
+    /// current then (`shown_digest`). `None` for a feed stored before
+    /// feeds recorded it, which is then ranked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
 }
 
 impl ScoringContext {
@@ -129,6 +135,17 @@ impl ScoringContext {
             ranking_policy: crate::RANKING_POLICY_VERSION,
             inputs: None,
             ranked_with: None,
+            shown: None,
+        }
+    }
+
+    /// This context, of a ranking whose cards the pool showed as `shown`
+    /// (`shown_digest`).
+    #[must_use]
+    pub fn showing(self, shown: String) -> Self {
+        Self {
+            shown: Some(shown),
+            ..self
         }
     }
 
@@ -179,6 +196,7 @@ pub fn ranking_options_digest(opts: &crate::RecommendOptions) -> String {
     part(&opts.limit.to_string());
     part(&opts.vectors.space.model);
     part(&opts.vectors.space.revision);
+    part(&opts.vectors.space.packs);
     part(&opts.region);
     part(opts.external_user_id.as_deref().unwrap_or(""));
     part(if opts.include_listening { "1" } else { "0" });
@@ -367,6 +385,58 @@ macro_rules! pool_fields {
     };
 }
 
+/// A digest of what `pool` shows on the cards of `feed`: each card's
+/// catalog metadata, length and price as the pool holds them now (a price
+/// older than the pool's offer age is already left off). Stored with a
+/// ranking, it tells a later read that a cover, a description or a price
+/// on a shown card moved although the shelves did not.
+///
+/// # Arguments
+///
+/// * `feed` - The feed, stored or just ranked; only its cards' edition
+///   keys are read, so a stripped card digests like the full one.
+/// * `pool` - The subject's candidate pool.
+///
+/// # Returns
+///
+/// 16 hex characters.
+#[must_use]
+pub fn shown_digest(feed: &DiscoverFeed, pool: &CandidatePool) -> String {
+    use sha2::Digest as _;
+    let mut digest = sha2::Sha256::new();
+    let mut part = |text: Option<&str>| {
+        if let Some(text) = text {
+            digest.update([1]);
+            digest.update(text.as_bytes());
+        }
+        digest.update([0]);
+    };
+    for card in feed.shelves.iter().flat_map(|shelf| &shelf.items) {
+        let rows = pool.rows_for(card);
+        macro_rules! shown {
+            ($field:ident, $from:ident) => {
+                part(pool_value(&rows, |c| c.$from.as_deref()));
+            };
+        }
+        pool_fields!(shown);
+        part(
+            pool_value(&rows, |c| c.length_minutes.as_ref())
+                .map(ToString::to_string)
+                .as_deref(),
+        );
+        part(
+            pool_value(&rows, |c| c.price_cents.as_ref())
+                .map(ToString::to_string)
+                .as_deref(),
+        );
+        part(pool_value(&rows, |c| c.currency.as_deref()));
+        part(pool_value(&rows, |c| c.price_label.as_deref()));
+    }
+    let mut out = hex::encode(digest.finalize());
+    out.truncate(16);
+    out
+}
+
 /// Leaves out of `card` each metadata field the pool gives back unchanged.
 ///
 /// # Arguments
@@ -546,7 +616,12 @@ pub fn encode_stored_feed(
     for card in feed.shelves.iter_mut().flat_map(|s| s.items.iter_mut()) {
         strip_card(card, pool);
     }
-    fit_feed_within(feed, budget, |feed| encode_envelope(feed, scored))
+    // The scoring context records what the pool shows on the cards kept,
+    // after any are cut to fit.
+    fit_feed_within(feed, budget, |feed| {
+        let scored = scored.map(|s| s.clone().showing(shown_digest(feed, pool)));
+        encode_envelope(feed, scored.as_ref())
+    })
 }
 
 /// Decodes a stored feed, without its pool metadata yet.
@@ -761,6 +836,27 @@ mod tests {
             serde_json::to_value(&read).unwrap(),
             serde_json::to_value(&original).unwrap()
         );
+    }
+
+    /// What the pool shows on the cards is recorded with the feed, reads
+    /// the same from the stripped stored cards, and moves with a cover.
+    #[test]
+    fn the_stored_context_records_what_the_pool_shows() {
+        let a = candidate("audible", "B001", "Blurb.");
+        let pool = CandidatePool::from_rows(&[row(&a)]);
+        let original = feed(vec![card_from(&a)]);
+        let scored = ScoringContext::of(None, &Default::default());
+        let mut stored = original.clone();
+        let json = encode_stored_feed(&mut stored, &pool, Some(&scored), 192 * 1024).unwrap();
+        let read = decode_stored_feed(&json).unwrap();
+        let shown = shown_digest(&original, &pool);
+        assert_eq!(read.scored.unwrap().shown.as_deref(), Some(shown.as_str()));
+        assert_eq!(shown_digest(&read.feed, &pool), shown);
+
+        let mut recovered = a.clone();
+        recovered.cover_url = Some("https://covers.example/new.jpg".into());
+        let moved = CandidatePool::from_rows(&[row(&recovered)]);
+        assert_ne!(shown_digest(&read.feed, &moved), shown);
     }
 
     /// A field whose card value differs from the pool's, such as metadata

@@ -385,11 +385,16 @@ test("series ids are series page paths and nothing else", () => {
   assert.equal(seriesPath("/catalog/product/view/id/1"), undefined);
 });
 
-test("a bare product id seed answers the related list and searches nothing", async () => {
-  const product = `<div class="products-related"><ol>${item(1, "Related One")}</ol></div>`;
-  fake = searches({}, (seen) =>
-    seen.path === "/catalog/product/view/id/1716" ? html(product) : undefined,
-  );
+test("a bare product id seed answers the related list alone", async () => {
+  // The product page links its series, whose page is never read for it.
+  const product = `<a href="/our-productions/series/m-r/mistborn.html">Series</a>
+    <div class="products-related"><ol>${item(1, "Related One")}</ol></div>`;
+  fake = searches({}, (seen) => {
+    if (seen.path === "/catalog/product/view/id/1716") return html(product);
+    if (seen.path === "/our-productions/series/m-r/mistborn.html")
+      return assert.fail("the series page was read for a bare seed");
+    return undefined;
+  });
   const hits = await new Catalog(STORE).expand(seed({ title: "" }));
   assert.deepEqual(
     hits.map((h) => h.title),

@@ -335,6 +335,11 @@ pub struct ContributorRow {
     /// by the shared work (or the row made for the listing).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub attach: bool,
+    /// When true, the shared-work join only finds a contributor credited
+    /// on the work as an author, so an id a catalog gives an author never
+    /// lands on a narrator of the same name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub authors_only: bool,
 }
 
 /// A `credits` row.

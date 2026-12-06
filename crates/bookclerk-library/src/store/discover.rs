@@ -1613,6 +1613,32 @@ impl LibraryStore {
         Ok(())
     }
 
+    /// Returns when the newest of one subject's candidate rows was written.
+    ///
+    /// A fetch writes each store's rows as it goes and marks itself
+    /// finished only at the end, so a row newer than the last finished
+    /// fetch means a fetch changed the candidates and stopped partway.
+    ///
+    /// # Returns
+    ///
+    /// `None` when the subject has no candidate rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn newest_discover_candidate_row(
+        &self,
+        subject: &DiscoverSubject,
+    ) -> Result<Option<DateTime<Utc>>> {
+        let row = discover_candidates::Entity::find()
+            .filter(discover_candidates::Column::SubjectKey.eq(subject.key()))
+            .order_by_desc(discover_candidates::Column::FetchedAt)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(row.map(|m| parse_dt(&m.fetched_at)))
+    }
+
     /// Returns when one subject's last candidate fetch finished.
     ///
     /// # Returns

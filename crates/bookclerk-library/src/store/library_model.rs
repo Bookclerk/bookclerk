@@ -790,6 +790,7 @@ fn contributor_row(
         store_id,
         merge_id: None,
         attach: false,
+        authors_only: false,
     }
 }
 
@@ -846,15 +847,17 @@ fn identity_batches(
 }
 
 impl LibraryStore {
-    /// Attaches a catalog's own ids to the people `work_id` credits, by
-    /// cleaned name, the way a store listing's ids are attached.
+    /// Attaches a catalog's own author ids to the people `work_id` credits
+    /// as authors, by cleaned name, the way a store listing's ids are
+    /// attached. A narrator or other credit of the same name is never
+    /// matched, and a person may receive more than one id.
     ///
     /// For each `(name, value)`: when another contributor already holds
     /// the id, the work's contributor of that name merges into it (so the
     /// person's works on both sides join); the id is then attached to the
     /// work's contributor. A name the work does not credit attaches
-    /// nothing, and no credit or contributor is made. Each person is one
-    /// atomic batch.
+    /// nothing, and no credit or contributor is made. Each person is two
+    /// atomic batches: the merge, then the attach.
     ///
     /// # Arguments
     ///
@@ -879,7 +882,7 @@ impl LibraryStore {
             if work_id.is_empty()
                 || name_key.is_empty()
                 || value.is_empty()
-                || !seen.insert(name_key.clone())
+                || !seen.insert((name_key.clone(), value.to_string()))
             {
                 continue;
             }
@@ -895,14 +898,29 @@ impl LibraryStore {
                 name_key,
                 work_id: work_id.to_string(),
                 store_id: Some(store_id),
-                merge_id: Some(Uuid::new_v4().to_string()),
-                attach: true,
+                merge_id: None,
+                attach: false,
+                authors_only: true,
             };
-            self.run_write_credits(CreditBatchParams {
-                contributors: vec![row],
-                ..CreditBatchParams::default()
-            })
-            .await?;
+            // The merge, then the attach, as a listing's ids are written:
+            // each batch stays small, and a merge whose attach fails is
+            // attached by the next pass.
+            for step in [
+                ContributorRow {
+                    merge_id: Some(Uuid::new_v4().to_string()),
+                    ..row.clone()
+                },
+                ContributorRow {
+                    attach: true,
+                    ..row
+                },
+            ] {
+                self.run_write_credits(CreditBatchParams {
+                    contributors: vec![step],
+                    ..CreditBatchParams::default()
+                })
+                .await?;
+            }
         }
         Ok(())
     }

@@ -1,5 +1,5 @@
 //! A listing's series siblings come from the pool alone, at one store, in
-//! series order and in the listing's track.
+//! series order and in the listing's track and marketplace.
 
 use bookclerk_resolve as resolve;
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
@@ -8,11 +8,22 @@ use crate::entities::store_listings;
 use crate::test_support::Profile;
 use crate::LibraryStore;
 
-/// Book `n` of The Expanse at `store`, recorded as `kind`.
+/// Book `n` of The Expanse at `store`'s US marketplace, recorded as `kind`.
 fn book(store: &str, product: &str, n: u32, kind: resolve::ExpressionKind) -> resolve::Listing {
+    book_in(store, "us", product, n, kind)
+}
+
+/// Book `n` of The Expanse at `store`'s `market`, recorded as `kind`.
+fn book_in(
+    store: &str,
+    market: &str,
+    product: &str,
+    n: u32,
+    kind: resolve::ExpressionKind,
+) -> resolve::Listing {
     let draft = resolve::ListingDraft {
         plugin_key: store.into(),
-        marketplace: Some("us".into()),
+        marketplace: Some(market.into()),
         product_id: product.into(),
         work_kind: Some(resolve::WorkKind::Book),
         expression_kind: Some(kind),
@@ -55,6 +66,8 @@ async fn siblings_are_read_in_series_order_at_one_store_and_track() {
             book("audible", "B000000002", 2, Narration),
             book("audible", "B000000022", 2, Dramatisation),
             book("chirp", "C4", 4, Narration),
+            // Only in the UK: never a sibling of a US listing.
+            book_in("audible", "uk", "B000000005", 5, Narration),
         ] {
             store.record_catalog_listing(&listing).await.unwrap();
         }

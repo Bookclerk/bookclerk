@@ -258,27 +258,39 @@ operator, a household user, or a portal identity) has a **subject key**
 
    **Before a ranking.** The record also names the ranking options it was
    ranked with (`ranked_with`, a digest of the card limit, the vector
-   space, the region, the listening scope and the storefront and
-   GraphicAudio switches). A ranking first reads the stored feed: when
+   space with its model, revision and packs, the region, the listening
+   scope and the storefront and GraphicAudio switches) and what the pool
+   showed on its cards (`shown`, a digest of each card's catalog
+   metadata, length and price as the candidate pool held them). A
+   ranking first reads the stored feed: when
    its `inputs` equal the input revisions as they stand now (all five,
    the library's and the catalog's included), the active taste is still
    `profile_revision`, activated at those revisions and less than a day
-   old, the policy and the options digest alike, and no candidate fetch
-   finished since, and none of the feed's cards is a book the library
+   old, the policy and the options digest alike, no candidate fetch
+   finished since and no candidate row was written after the last one
+   that finished (a fetch that stops partway writes rows without
+   marking itself finished), the pool shows the cards as `shown` says
+   (a cover changed, or a price aged out of the pool, moves it), and
+   none of the feed's cards is a book the library
    holds now (a purchase moves none of those revisions, so the cards are
    checked by ASIN, ISBN and product id as a ranking checks them, and
    by work, so another recording of a shown work counts as held too),
    ranking again would store the same feed. It ranks
    nothing and writes nothing, and the job's summary says `unchanged
-   inputs, not ranked`. A feed that records no `ranked_with` is ranked.
+   inputs, not ranked`. A feed that records no `ranked_with` or `shown`
+   is ranked.
 
    **When nothing on it changed.** A ranking that does run compares what
-   it stores with the stored feed, the record left out. When the shelves,
-   cards and heading seeds are the same, the feed is still stored (its
+   it stores with the stored feed, the record left out, and what the pool
+   shows on the cards with the stored `shown`. When the shelves, cards
+   and heading seeds are the same and the pool shows them alike, the feed
+   is still stored (its
    record names the newer revisions) but the Discover live topic is not
    bumped and the job's summary ends `shelves unchanged`, so open pages
    do not read it again. Equal scores rank in a fixed order (by work,
    then store edition), so the same inputs always store the same shelves.
+   When one job ranks twice (a fetch finished during the first pass) and
+   only the first pass changed the feed, the change is still announced.
 
    **When the feed is read.** `GET /api/discover/recommendations` and
    `GET /api/discover/status` compare the record with the revisions and
@@ -342,7 +354,9 @@ already holds. A seed whose store listing has a [related list](#catalog-fill)
 read within 30 days (`RELATED_MAX_AGE`) is answered with that list, in the
 store's order, as if the store had answered its expand call; the books of
 the seed's series that the store sells in the same track (expression kind
-and language), up to 12, follow it. These answers go into the fetch's
+and language) and the same marketplace, up to 12, follow it. Only a
+listing in the seed's own marketplace (or one that names none) answers
+it, so another market's products and prices never stand in. These answers go into the fetch's
 answer cache, so they cost no call from the store's budget, and each hit
 names where it came from (`related to "<title>"`, `series ("<series>")`).
 A seed with no fresh related list is asked as before.
@@ -573,8 +587,9 @@ Per [Open Library API guidelines](https://openlibrary.org/developers/api):
   the next run asks again
 - A record whose credits carry the provider's own author ids
   (`Credit.storeContributorId`; the `openlibrary` plugin reports Open
-  Library author keys such as `OL26320A`) attaches each id to the person
-  of the same name that the edition's work credits, under the provider's
+  Library author keys such as `OL26320A`) attaches each author's id to
+  the person of the same name that the edition's work credits as an
+  author (never a narrator or translator of that name), under the provider's
   plugin key as the scheme and no marketplace. When another person
   already holds the id, the work's person merges into them, as a store id
   joins people ([Series and contributor identity](../adr/entity-identity.md)),
@@ -2066,9 +2081,14 @@ holds or wishes for, through each store that can list them (see
    store's alias, as Discover's own seeds do; at most 24 books), pools
    the books it returns and records them, in the store's order, in
    `listing_relations` (`kind` `related`). A new answer replaces the
-   listing's earlier list; an empty answer keeps it. The list is read
-   again after 30 days, like a series or a person. Discover answers its
-   seeds from these lists ([Edges from the pool](#edges-from-the-pool)).
+   listing's earlier list; an empty answer, one that names only the
+   listing itself, or one the pool could not take whole (a title it
+   could not resolve this time; the target stays due) keeps it. The list
+   is read again after 30 days, like a series or a person. A `related`
+   row whose listing left the pool, or that no one holds or wishes for
+   any more, costs no call: the row is dropped, and a later holding or
+   wish queues it again, due at once. Discover answers its seeds from
+   these lists ([Edges from the pool](#edges-from-the-pool)).
 
 `store_entities`, `catalog_fill_calls` and `listing_relations` are
 derived: a database migration does not copy them, and the fill lists the

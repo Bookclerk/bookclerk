@@ -1882,7 +1882,17 @@ async fn pool_edges(
         })
         .collect();
     let read = async {
-        let pooled = library.pooled_products(&products).await?;
+        // Only a listing in the seed's own marketplace (or one that names
+        // none) answers it: another market's list holds other products and
+        // prices.
+        let pooled: HashMap<_, _> = library
+            .pooled_products(&products)
+            .await?
+            .into_iter()
+            .filter(|(_, listing)| {
+                listing.marketplace.is_empty() || listing.marketplace.eq_ignore_ascii_case(region)
+            })
+            .collect();
         let seed_listings: Vec<String> = pooled.values().map(|l| l.id.clone()).collect();
         let related = library
             .listing_relations_from(
@@ -2104,6 +2114,10 @@ async fn rank_feed_once(
         .as_ref()
         .and_then(|row| crate::stored_feed::feed_content_digest(&row.feed_json));
     let before = row.and_then(|row| subject_feed_of(subject, row));
+    let previous_shown = before
+        .as_ref()
+        .and_then(|b| b.scored.as_ref())
+        .and_then(|s| s.shown.clone());
     if let Some(before) = &before {
         if ranked_from_current_inputs(library, subject, opts, before).await? {
             return Ok(RankReport {
@@ -2186,9 +2200,13 @@ async fn rank_feed_once(
     let json = encode_stored_feed(&mut feed, &pool, Some(&scored), STORED_FEED_MAX_BYTES).map_err(
         |e| crate::error::DiscoverError::message(format!("encode the discover feed: {e}")),
     )?;
-    // Open pages read the feed again only when its shelves changed.
+    // The cards kept, as the stored context records them.
+    let shown = crate::stored_feed::shown_digest(&feed, &pool);
+    // Open pages read the feed again only when its shelves, or what the
+    // pool shows on their cards (a cover, a price), changed.
     let changed = previous_digest.is_none()
-        || crate::stored_feed::feed_content_digest(&json) != previous_digest;
+        || crate::stored_feed::feed_content_digest(&json) != previous_digest
+        || previous_shown.as_deref() != Some(shown.as_str());
     // A ranking always names its taste and the revisions it read at.
     let written = match scored.guard() {
         Some(guard) => {
@@ -2257,6 +2275,25 @@ async fn ranked_from_current_inputs(
         return Ok(false);
     }
     if library.newest_discover_candidate_fetch(subject).await? != stored.candidates_fetched_at {
+        return Ok(false);
+    }
+    // What the pool shows on the cards (metadata, and prices that age out
+    // of the pool) is read now as a ranking would read it.
+    let Some(shown) = scored.shown.as_deref() else {
+        return Ok(false);
+    };
+    let rows = if opts.fetch_storefront_candidates {
+        library.list_discover_candidates(subject).await?
+    } else {
+        Vec::new()
+    };
+    if crate::stored_feed::shown_digest(&stored.feed, &CandidatePool::from_rows(&rows)) != shown {
+        return Ok(false);
+    }
+    // A fetch that stopped partway wrote rows without marking itself
+    // finished: rows newer than the finished fetch are new input too.
+    let newest_row = library.newest_discover_candidate_row(subject).await?;
+    if newest_row.is_some_and(|row| stored.candidates_fetched_at.is_none_or(|done| row > done)) {
         return Ok(false);
     }
     // A book bought since moves none of these revisions: the feed's own
@@ -6350,6 +6387,34 @@ mod tests {
         card.work_id = Some(held_work);
         assert!(
             !ranked_from_current_inputs(&library, &subject, &other, &moved_work)
+                .await
+                .unwrap()
+        );
+
+        // A fetch that wrote a store's rows and stopped before finishing
+        // is new input too.
+        let pooled = pooled_titles(&library, "shop", &["partial"]).await;
+        let rows: Vec<CandidateRef> = pooled
+            .iter()
+            .map(|p| CandidateRef {
+                listing_id: p.listing_id.clone(),
+                origin: String::new(),
+                seed_title: None,
+                seed_categories: None,
+                starter_genre: None,
+            })
+            .collect();
+        library
+            .replace_discover_candidates(
+                &subject,
+                CandidateStore::standalone("shop"),
+                SeedScope::Own,
+                &rows,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !ranked_from_current_inputs(&library, &subject, &other, &stored)
                 .await
                 .unwrap()
         );
