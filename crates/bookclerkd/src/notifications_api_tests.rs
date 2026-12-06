@@ -710,3 +710,170 @@ async fn the_deliverability_check_needs_an_administrator_and_a_notifier() {
         "/api/notifications/notifiers/smtp-1/test"
     ));
 }
+
+/// A personal address posted through the route is stored as the running
+/// webhook notifier normalised it, with its suggested label; a refused
+/// address is the route's 400 and stores nothing.
+///
+/// The notifier runs as a workerd guest through the host's front door, as
+/// on a server; without the helpers beside the test binary the test is
+/// skipped unless `BOOKCLERK_REQUIRE_TEST_GUESTS` is set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_posted_address_is_stored_as_the_running_notifier_normalised_it() {
+    use bookclerk_config::{Isolation, Paths};
+    use bookclerk_library::control_plane::{ensure_plugin_instance, ConfigActor};
+    use bookclerk_library::notifications::PatronOffer;
+    use bookclerk_plugin_abi::ExtensibleConfig;
+    use bookclerk_plugin_host::{
+        consent_request, discover_plugins, prepared_open_from_resolved, ExternalIntegration,
+        PluginGrantStore, SessionServices,
+    };
+    use std::sync::Arc;
+
+    /// A Standard Webhooks signing secret (24 zero bytes in base64).
+    const SECRET: &str = "whsec_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+    let (state, app, library) = crate::auth::tests::phase2_harness(TOKEN).await;
+    let member = crate::auth::tests::portal_cookie_for(&library, "test", "member-ext").await;
+    let member_id = user_of(&library, "member-ext").await;
+
+    // Install the shipped webhook notifier and approve what it asks for.
+    let files = tempfile::tempdir().expect("tempdir");
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../bookclerk-plugins/optional/notifier-webhook");
+    let root = files.path().join("plugins").join("webhook");
+    std::fs::create_dir_all(root.join("modules")).expect("install dir");
+    // No shipped plugin declares a patron type yet, so this copy of the
+    // manifest adds one for the offer the route requires.
+    let manifest = std::fs::read_to_string(source.join("plugin.toml")).expect("manifest");
+    std::fs::write(
+        root.join("plugin.toml"),
+        format!(
+            "{manifest}\n[[notifications.types]]\nid = \"digest\"\naudience = \"patron\"\ntitle = \"Digest\"\n"
+        ),
+    )
+    .expect("manifest copy");
+    for entry in std::fs::read_dir(source.join("modules")).expect("modules") {
+        let path = entry.expect("module").path();
+        std::fs::copy(&path, root.join("modules").join(path.file_name().unwrap()))
+            .expect("module copy");
+    }
+    let config = {
+        let mut config = state.config.write().await;
+        config.paths = Some(Paths::from_files_dir(files.path().to_path_buf()));
+        config.plugins.isolation = Isolation::Required;
+        config.clone()
+    };
+    let plugin = discover_plugins(&config)
+        .expect("discover")
+        .into_iter()
+        .find(|found| found.manifest.id == "webhook")
+        .expect("the webhook notifier is discovered");
+    let mut grants = PluginGrantStore::default();
+    grants.upsert(consent_request(&plugin.manifest, plugin.plugin_key()));
+    grants.save(files.path()).expect("write plugin-grants.json");
+
+    // Its instance, offered to patrons for a patron type.
+    let instance = ensure_plugin_instance(
+        &library,
+        &ConfigActor::Operator { id: "test".into() },
+        plugin.plugin_key().canonical(),
+    )
+    .await
+    .expect("instance");
+    let instance_id = instance.id.as_str().to_string();
+    library
+        .set_patron_offers(
+            "webhook:digest",
+            &[PatronOffer {
+                plugin_instance_id: instance_id.clone(),
+                default_on: false,
+            }],
+        )
+        .await
+        .expect("offer stored");
+
+    // The notifier running on this server, as the deployment would start it.
+    let empty = || ExtensibleConfig::json(&serde_json::json!({}));
+    let spawned = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        ExternalIntegration::spawn_prepared(
+            &plugin,
+            &config,
+            SessionServices::default(),
+            prepared_open_from_resolved(empty(), empty(), 0),
+            false,
+        ),
+    )
+    .await
+    .expect("spawn timed out");
+    let mut notifier = match spawned {
+        Ok(notifier) => notifier,
+        Err(err) => {
+            assert!(
+                std::env::var_os("BOOKCLERK_REQUIRE_TEST_GUESTS").is_none(),
+                "the webhook notifier did not start: {err}"
+            );
+            eprintln!("skipping: no workerd helpers beside the test binary ({err})");
+            return;
+        }
+    };
+    notifier.bind_plugin_instance(&instance_id);
+    state
+        .integrations
+        .write()
+        .await
+        .register(Arc::new(notifier));
+
+    // The patron's address, with stray spaces the notifier trims.
+    let body = serde_json::json!({
+        "plugin_instance_id": instance_id,
+        "address": {
+            "url": "  https://hooks.example.com/bookclerk  ",
+            "secret": format!(" {SECRET} "),
+        },
+    });
+    let (status, created) = call(
+        &app,
+        Some(&member),
+        "POST",
+        "/api/me/notifications/destinations",
+        Some(&body.to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["label"], "hooks.example.com");
+    let stored = library
+        .personal_destinations(member_id)
+        .await
+        .expect("destinations read");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].label, "hooks.example.com");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&stored[0].address_json).unwrap(),
+        serde_json::json!({ "url": "https://hooks.example.com/bookclerk", "secret": SECRET }),
+    );
+
+    // An address without its secret is a 400, and nothing more is stored.
+    let refused = serde_json::json!({
+        "plugin_instance_id": instance_id,
+        "address": { "url": "https://hooks.example.com/" },
+    });
+    let (status, answer) = call(
+        &app,
+        Some(&member),
+        "POST",
+        "/api/me/notifications/destinations",
+        Some(&refused.to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(
+        library
+            .personal_destinations(member_id)
+            .await
+            .expect("destinations read")
+            .len(),
+        1
+    );
+}

@@ -164,6 +164,14 @@ paths = [
     "crates/bookclerk-plugins/optional/notifier-webhook/modules/**",
 ]
 
+# The daemon's personal-destination route test spawns the same bundle.
+[[test_input]]
+package = "bookclerkd"
+paths = [
+    "crates/bookclerk-plugins/optional/notifier-webhook/plugin.toml",
+    "crates/bookclerk-plugins/optional/notifier-webhook/modules/**",
+]
+
 # The guest SQL authorizer oracle is shared by the fuzz target and the
 # bookclerk-library replay test through `#[path]`.
 [[test_input]]
