@@ -483,7 +483,11 @@ mod tests {
         let taken = taken.expect("a budget the reply fits");
         assert_eq!(taken.status, atomic_status::OK);
         assert!(!taken.replayed, "the refused attempts left no receipt");
-        assert!(store.take_oidc_rp_state("big").await.unwrap().is_none());
+        assert!(store
+            .take_oidc_rp_state("big", &ConsumeCallId::new())
+            .await
+            .unwrap()
+            .is_none());
         // The same reply just over the budget (timing digits vary by a few
         // bytes) is refused and the state stays.
         store
@@ -513,7 +517,11 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("maxAtomicResultBytes"), "{err}");
-        assert!(store.take_oidc_rp_state("bia").await.unwrap().is_some());
+        assert!(store
+            .take_oidc_rp_state("bia", &ConsumeCallId::new())
+            .await
+            .unwrap()
+            .is_some());
     }
 
     #[test]
