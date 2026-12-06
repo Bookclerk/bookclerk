@@ -208,6 +208,9 @@ async fn a_link_that_cannot_be_used_gets_the_neutral_page_and_counts_against_the
         .is_empty());
 
     // A token that does not open: neutral, until the client is throttled.
+    let bad_post = send(&app, "POST", "/unsubscribe/not-a-token", FORM, ONE_CLICK).await;
+    assert_eq!(bad_post.status, StatusCode::OK);
+    assert!(bad_post.body.contains("can't be used"), "{}", bad_post.body);
     let mut throttled = false;
     for _ in 0..50 {
         let reply = send(&app, "GET", "/unsubscribe/not-a-token", None, "").await;
@@ -219,6 +222,22 @@ async fn a_link_that_cannot_be_used_gets_the_neutral_page_and_counts_against_the
         assert!(reply.body.contains("can't be used"));
     }
     assert!(throttled, "bad tokens are throttled");
+    // Once throttled, both routes refuse before opening anything, even a
+    // good link.
+    let good = link(&UnsubscribeScope {
+        patron,
+        destination_id: address.parse().expect("uuid"),
+        notification_type: "echo:book_new".into(),
+    });
+    let reply = send(&app, "GET", &good, None, "").await;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    let reply = send(&app, "POST", &good, FORM, ONE_CLICK).await;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(library
+        .patron_choices(patron)
+        .await
+        .expect("choices")
+        .is_empty());
     // The throttle is its own bucket: signing in is still answered.
     let login = send(
         &app,

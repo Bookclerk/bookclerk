@@ -2199,14 +2199,31 @@ impl RequestOutcome {
     }
 }
 
-/// The root span of one web request: its method, path and route, and the
-/// caller's trace when [`trusted_traceparent`] allows continuing it.
+/// What a request's span records as its path: the path itself, except that
+/// a path whose segment is a bearer credential (a one-click unsubscribe
+/// token) records the route's placeholder instead, so logs never hold a
+/// usable link.
+///
+/// # Arguments
+///
+/// * `path` - The request's URI path.
+fn logged_path(path: &str) -> &str {
+    if path.starts_with(bookclerk_library::notifications::UNSUBSCRIBE_PATH) {
+        "/unsubscribe/{token}"
+    } else {
+        path
+    }
+}
+
+/// The root span of one web request: its method, path (see [`logged_path`])
+/// and route, and the caller's trace when [`trusted_traceparent`] allows
+/// continuing it.
 fn request_span(request: &Request, signed_in: &SignedInRoutes) -> tracing::Span {
     let span = tracing::span!(
         Level::INFO,
         "http.request",
         method = %request.method(),
-        path = %request.uri().path(),
+        path = %logged_path(request.uri().path()),
         route = request_route(request),
     );
     if signed_in.contains(request.uri().path()) {
@@ -9860,6 +9877,18 @@ default_port = 5432
         assert!(core.core);
         assert_eq!(core.pending, 0);
         assert!(core.consumers.is_empty());
+    }
+
+    /// A request span never records an unsubscribe token from the path.
+    #[test]
+    fn request_spans_leave_unsubscribe_tokens_out_of_the_path() {
+        assert_eq!(
+            super::logged_path("/unsubscribe/AQID"),
+            "/unsubscribe/{token}"
+        );
+        assert_eq!(super::logged_path("/unsubscribe/"), "/unsubscribe/{token}");
+        assert_eq!(super::logged_path("/api/status"), "/api/status");
+        assert_eq!(super::logged_path("/unsubscribed"), "/unsubscribed");
     }
 
     /// A response names its request's trace; a request with credentials

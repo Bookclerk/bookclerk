@@ -142,7 +142,8 @@ grants nothing but this one change, and it stops working when the
 address is removed. A link that can't be used gets the same neutral page,
 and repeated bad links from one client are throttled like failed
 sign-ins (in a separate count, so they never lock the client out of
-signing in). The design is recorded in the
+signing in). Request logs record these paths as `/unsubscribe/{token}`,
+never the token itself. The design is recorded in the
 [one-click unsubscribe ADR](../adr/one-click-unsubscribe.md).
 
 ## The bell, browser and desktop notifications
