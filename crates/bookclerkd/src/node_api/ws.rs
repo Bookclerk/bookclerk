@@ -55,6 +55,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
+use tracing::Instrument as _;
 
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -418,7 +419,12 @@ pub async fn get_connect(State(state): State<Arc<AppState>>, request: Request) -
         .protocols([SUBPROTOCOL])
         .max_message_size(MAX_FRAME_BYTES)
         .max_frame_size(MAX_FRAME_BYTES)
-        .on_upgrade(move |socket| run(state, socket, peer, permit))
+        .on_upgrade(move |socket| {
+            run(state, socket, peer, permit).instrument(bookclerk_config::root_span!(
+                "ws.connection",
+                route = "node"
+            ))
+        })
 }
 
 /// A refused handshake.
