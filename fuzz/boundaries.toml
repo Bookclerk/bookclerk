@@ -752,6 +752,14 @@ input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.accept_language]
+crate = "bookclerk-audible-catalog"
+boundary = "A browser's Accept-Language header, read into the Audible marketplace the library's sign-in page preselects"
+input_from = "anyone who can open a sign-in page"
+# The audible guest reads it while serving the sign-in the host forwards.
+side = "guest"
+artifacts = ["bookclerk"]
+
 [targets.html_parse]
 crate = "bookclerk-plugin-sdk"
 boundary = "A store's HTML pages, read into a tree and searched with selectors by storefront guests"

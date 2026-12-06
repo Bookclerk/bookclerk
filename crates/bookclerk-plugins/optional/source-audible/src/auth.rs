@@ -34,6 +34,7 @@ pub(crate) fn login_defaults(marketplace: Option<&str>) -> LoginDefaults {
         default_marketplaces: None,
         plain: true,
         embedded: true,
+        preselect: Some(bookclerk_audible_catalog::marketplace_for_languages),
     }
 }
 

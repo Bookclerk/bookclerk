@@ -63,6 +63,11 @@ pub struct LoginDefaults {
     /// `None`, and the finish and error pages point back to that app instead
     /// of a terminal. The other fields keep their values unasked.
     pub embedded: bool,
+    /// Reads a browser's `Accept-Language` into a marketplace code to
+    /// preselect on the embedded config page when `country_code` is `None`
+    /// (the embedding app supplies it; an answer that is not a known
+    /// marketplace is ignored).
+    pub preselect: Option<fn(&str) -> Option<&'static str>>,
 }
 
 /// The login choice + captured code, returned by [`LoginServer::run`].
@@ -456,7 +461,8 @@ async fn route(
             .headers
             .get(hyper::header::ACCEPT_LANGUAGE)
             .and_then(|value| value.to_str().ok())
-            .and_then(marketplace_for_languages);
+            .and_then(|value| state.defaults.preselect.and_then(|read| read(value)))
+            .filter(|code| locale::find(code).is_some());
         return Ok(html_owned(
             StatusCode::OK,
             landing_html(state, None, in_progress, preferred),
@@ -777,49 +783,6 @@ fn rewrite_location(location: &str, amazon_base: &str, proxy_prefix: &str) -> St
 }
 
 /// The Amazon-styled config page (marketplace / device / pre-merger).
-/// The marketplace a browser's `Accept-Language` points to, for preselecting
-/// the embedded config page.
-///
-/// Takes the first language tag (by order, ignoring weights) that names a
-/// known marketplace: by its region subtag (`en-GB` is `uk`, `de-AT` is
-/// `de`), else by its language alone (`ja` is `jp`). Any input is accepted;
-/// the answer is always one of [`locale::LOCALES`]' codes or `None`.
-pub(crate) fn marketplace_for_languages(header: &str) -> Option<&'static str> {
-    header.split(',').find_map(|item| {
-        let tag = item.split(';').next()?.trim();
-        let mut parts = tag.split(['-', '_']);
-        let language = parts.next()?.to_ascii_lowercase();
-        let region = parts
-            .find(|part| part.len() == 2 && part.chars().all(|c| c.is_ascii_alphabetic()))
-            .map(str::to_ascii_uppercase);
-        let by_region = region.as_deref().and_then(|region| match region {
-            "US" => Some("us"),
-            "CA" => Some("ca"),
-            "GB" | "UK" | "IE" => Some("uk"),
-            "AU" | "NZ" => Some("au"),
-            "FR" | "BE" => Some("fr"),
-            "DE" | "AT" | "CH" => Some("de"),
-            "JP" => Some("jp"),
-            "IT" => Some("it"),
-            "IN" => Some("in"),
-            "ES" => Some("es"),
-            "BR" => Some("br"),
-            _ => None,
-        });
-        by_region.or(match language.as_str() {
-            "en" => Some("us"),
-            "de" => Some("de"),
-            "fr" => Some("fr"),
-            "ja" => Some("jp"),
-            "it" => Some("it"),
-            "es" => Some("es"),
-            "pt" => Some("br"),
-            "hi" => Some("in"),
-            _ => None,
-        })
-    })
-}
-
 /// The finish and error pages, worded for the CLI or for an embedding app.
 struct Pages {
     /// Shown once the authorization code is captured.
@@ -1060,6 +1023,7 @@ mod tests {
             default_marketplaces: None,
             plain: true,
             embedded: false,
+            preselect: None,
         });
         let html = landing_html(&state, None, false, None);
         assert!(html.contains(r#"action="/tok/__start""#), "{html}");
@@ -1111,6 +1075,7 @@ mod tests {
             default_marketplaces: None,
             plain: false,
             embedded: false,
+            preselect: None,
         });
         let html = landing_html(&state, Some("bad <x> & \"y\""), false, None);
         assert!(html.contains("bad &lt;x&gt; &amp; &quot;y&quot;"), "{html}");
@@ -1190,6 +1155,7 @@ mod tests {
             default_marketplaces: None,
             plain: true,
             embedded: true,
+            preselect: None,
         });
         let html = landing_html(&state, None, false, Some("uk"));
         assert!(html.contains(r#"<option value="uk" selected>"#), "{html}");
@@ -1207,35 +1173,5 @@ mod tests {
         assert!(!pages(true).success.contains("terminal"));
         assert!(!pages(true).not_found.contains("terminal"));
         assert!(pages(false).success.contains("terminal"));
-    }
-
-    #[test]
-    fn browser_languages_pick_a_known_marketplace() {
-        assert_eq!(marketplace_for_languages("en-GB,en;q=0.9"), Some("uk"));
-        assert_eq!(marketplace_for_languages("de-AT"), Some("de"));
-        assert_eq!(marketplace_for_languages("ja"), Some("jp"));
-        assert_eq!(
-            marketplace_for_languages("zh-Hant-TW, fr-CA;q=0.8"),
-            Some("ca")
-        );
-        assert_eq!(marketplace_for_languages("en_US"), Some("us"));
-        assert_eq!(marketplace_for_languages("xx, *"), None);
-        assert_eq!(marketplace_for_languages(""), None);
-        // Whatever arrives, the answer is a marketplace the page offers.
-        let alphabet = b"enDEgbUS-_,;q=0.9 jaxz\xc3";
-        let mut seed = 0x9e37_79b9_u32;
-        for _ in 0..2000 {
-            let mut header = String::new();
-            for _ in 0..(seed % 24) {
-                seed ^= seed << 13;
-                seed ^= seed >> 17;
-                seed ^= seed << 5;
-                let pick = usize::try_from(seed).unwrap() % alphabet.len();
-                header.push(char::from(alphabet[pick]));
-            }
-            if let Some(code) = marketplace_for_languages(&header) {
-                assert!(locale::find(code).is_some(), "{header:?} -> {code}");
-            }
-        }
     }
 }

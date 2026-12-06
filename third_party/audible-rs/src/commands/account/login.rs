@@ -218,6 +218,7 @@ pub(super) async fn login_server(ctx: &Ctx, args: ServerArgs) -> Result<()> {
         default_marketplaces: args.reg.default_marketplaces.clone(),
         plain: args.reg.plain,
         embedded: false,
+        preselect: None,
     };
     let server = login_flow::LoginServer::bind(addr, defaults).await?;
     let port = server.local_port();

@@ -1,4 +1,5 @@
-//! Replays the checked-in `audible_catalog` fuzz corpus in PR CI (no
+//! Replays the checked-in `audible_catalog` and `accept_language` fuzz
+//! corpora in PR CI (no
 //! libFuzzer required), through the same oracle the target uses, so a
 //! catalog answer that once broke a parsing invariant stays fixed
 //! (`docs/adr/untrusted-input-fuzzing.md`).
@@ -12,13 +13,18 @@ use std::path::{Path, PathBuf};
 #[path = "../../../fuzz/oracles/audible_catalog.rs"]
 mod oracle;
 
-/// Regular files directly under `fuzz/corpus/audible_catalog/`,
+/// The `accept_language` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/accept_language.rs"]
+mod accept_language;
+
+/// Regular files directly under `fuzz/corpus/<target>/`,
 /// canonicalized and confined to that directory.
 // Test helper: a missing corpus is a failed test, not a handled error.
 #[allow(clippy::expect_used)]
-fn corpus_files() -> Vec<PathBuf> {
+fn corpus_files(target: &str) -> Vec<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fuzz/corpus/audible_catalog")
+        .join("../../fuzz/corpus")
+        .join(target)
         .canonicalize()
         .expect("canonicalize fuzz corpus");
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
@@ -29,7 +35,7 @@ fn corpus_files() -> Vec<PathBuf> {
         .filter(|path| path.starts_with(&dir) && path.is_file())
         .collect();
     files.sort();
-    assert!(!files.is_empty(), "empty audible_catalog corpus");
+    assert!(!files.is_empty(), "empty {target} corpus");
     files
 }
 
@@ -37,7 +43,7 @@ fn corpus_files() -> Vec<PathBuf> {
 #[allow(clippy::expect_used)]
 fn audible_catalog_corpus_keeps_every_invariant() {
     let mut genres = 0usize;
-    for path in corpus_files() {
+    for path in corpus_files("audible_catalog") {
         let data = std::fs::read(&path).expect("read corpus file");
         oracle::check(&data);
         if let Some((&selector, body)) = data.split_first() {
@@ -54,6 +60,24 @@ fn audible_catalog_corpus_keeps_every_invariant() {
     }
     // The seeds include real answers, so the per-title genre checks run.
     assert!(genres > 0, "no corpus input yielded a title with genres");
+}
+
+#[test]
+#[allow(clippy::expect_used)]
+fn accept_language_corpus_keeps_every_invariant() {
+    let mut picked = 0usize;
+    for path in corpus_files("accept_language") {
+        let data = std::fs::read(&path).expect("read corpus file");
+        accept_language::check(&data);
+        picked += usize::from(
+            std::str::from_utf8(&data)
+                .ok()
+                .and_then(bookclerk_audible_catalog::marketplace_for_languages)
+                .is_some(),
+        );
+    }
+    // The seeds include real browser headers, so the matching paths run.
+    assert!(picked > 0, "no seed picked a marketplace");
 }
 
 #[test]
