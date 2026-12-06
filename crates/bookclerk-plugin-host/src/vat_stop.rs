@@ -212,7 +212,7 @@ fn register_in(
 /// # Arguments
 ///
 /// * `grace` - Longest the whole stop may take. The database wave keeps
-///   [`DATABASE_SHARE`] of it (at most half, at least a third), and the
+///   10 seconds of it (at most half, at least a third), and the
 ///   plugin wave gets the rest. Vats still running then are left to process
 ///   exit.
 ///
