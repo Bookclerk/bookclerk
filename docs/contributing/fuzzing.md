@@ -2111,9 +2111,10 @@ In `dashboard/github.ts`:
   newest parseable update.
 - **Sign-in and token decoders** (`decodeInstallationId`,
   `decodeInstallationToken`, `decodeAccessToken`, `oauthErrorCode`,
-  `decodeUser`). Corpus `corpus/github_auth/`. Oracle: tokens, ids and users
-  accepted only when well-formed; an OAuth error code kept only when it is
-  a short lowercase identifier.
+  `decodeUser`, `retryAfterSeconds`). Corpus `corpus/github_auth/`. Oracle:
+  tokens, ids and users accepted only when well-formed; an OAuth error code
+  kept only when it is a short lowercase identifier; a `Retry-After` wait
+  only when it is 1 to 6 digits, at most a day.
 - **Issue notice** (`parseIssueNotify`) and **single-issue decoder**
   (`decodeIssue`), from the ingest Action, decide which issue is re-read
   and whether it stays linked. Corpora `corpus/issue_notify/` and
