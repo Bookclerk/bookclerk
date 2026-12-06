@@ -635,7 +635,7 @@ pub async fn guest_execute_atomic(
 ///
 /// Only SQLite serves one (its library file runs in WAL with read
 /// connections), and only for a batch whose every statement is a `SELECT`
-/// with no guest receipt to write. Such a batch skips the writer gate: its
+/// returning rows, with no guest receipt to write. Such a batch skips the writer gate: its
 /// `BEGIN` opens on a read connection (see
 /// [`bookclerk_db_exec::with_read_snapshot`]), which refuses any write, so a
 /// mislabelled statement fails rather than writes outside the gate.
@@ -643,15 +643,22 @@ fn reads_beside_writer(conn: &DatabaseConnection, envelope: &AdapterExecuteReque
     conn.get_database_backend() == DbBackend::Sqlite
         && envelope.guest_receipt.is_absent()
         && !envelope.request.statements.is_empty()
-        && envelope
-            .request
-            .statements
-            .iter()
-            .all(|stmt| match stmt.kind {
+        && envelope.request.statements.iter().all(|stmt| {
+            let select = match stmt.kind {
                 bookclerk_plugin_abi::DbPlanStatementKind::Select => true,
                 bookclerk_plugin_abi::DbPlanStatementKind::Execute
                 | bookclerk_plugin_abi::DbPlanStatementKind::Returning => false,
-            })
+            };
+            // Only a statement that returns rows runs as a query; any
+            // other selection runs through `execute`, which a read
+            // snapshot refuses.
+            let rows = match stmt.result_selection {
+                bookclerk_plugin_abi::DbResultSelection::Rows => true,
+                bookclerk_plugin_abi::DbResultSelection::Discard
+                | bookclerk_plugin_abi::DbResultSelection::AffectedRows => false,
+            };
+            select && rows
+        })
 }
 
 /// [`guest_execute_atomic`] answered as a streamed reply: the batch runs

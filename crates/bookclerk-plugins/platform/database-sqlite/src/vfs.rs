@@ -94,7 +94,8 @@ fn register() -> Result<(), String> {
 ///
 /// # Safety
 ///
-/// SQLite calls this with a NUL-terminated UTF-8 path (or NULL).
+/// SQLite calls this with a NUL-terminated path (or NULL): UTF-8 on
+/// Windows, any bytes on Unix.
 unsafe extern "C" fn truncate_delete(
     _vfs: *mut ffi::sqlite3_vfs,
     name: *const c_char,
@@ -104,30 +105,48 @@ unsafe extern "C" fn truncate_delete(
         return ffi::SQLITE_IOERR_DELETE;
     }
     // SAFETY: SQLite passes a valid NUL-terminated string that lives for the call.
-    let Ok(path) = unsafe { CStr::from_ptr(name) }.to_str() else {
-        return ffi::SQLITE_IOERR_DELETE;
-    };
-    if !is_sidecar(path) {
+    let bytes = unsafe { CStr::from_ptr(name) }.to_bytes();
+    if !is_sidecar(bytes) {
         // SAFETY: `BASE` is the default VFS `register` copied, alive for the
         // process; its `xDelete` takes the same arguments SQLite gave us.
         return unsafe { base_delete(name, sync_dir) };
     }
-    let name = path;
-    match truncate_file(Path::new(name)) {
+    let Some(path) = sidecar_path(bytes) else {
+        return ffi::SQLITE_IOERR_DELETE;
+    };
+    match truncate_file(path) {
         Ok(true) => ffi::SQLITE_OK,
         Ok(false) => ffi::SQLITE_IOERR_DELETE_NOENT,
         Err(err) => {
-            tracing::warn!(path = name, error = %err, "sqlite could not truncate a journal file");
+            tracing::warn!(path = %path.display(), error = %err, "sqlite could not truncate a journal file");
             ffi::SQLITE_IOERR_DELETE
         }
     }
 }
 
 /// True for the sidecars the jail grants (`-journal`, `-wal`, `-shm`).
-fn is_sidecar(path: &str) -> bool {
-    ["-journal", "-wal", "-shm"]
+///
+/// Matches raw bytes: a Unix path need not be UTF-8.
+fn is_sidecar(path: &[u8]) -> bool {
+    [b"-journal".as_slice(), b"-wal", b"-shm"]
         .iter()
         .any(|suffix| path.ends_with(suffix))
+}
+
+/// The path SQLite named, from its bytes.
+///
+/// Unix paths are bytes and are taken as they are. Windows SQLite passes
+/// UTF-8; anything else gives `None`.
+fn sidecar_path(bytes: &[u8]) -> Option<&Path> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(Path::new(std::ffi::OsStr::from_bytes(bytes)))
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(bytes).ok().map(Path::new)
+    }
 }
 
 /// Deletes `name` through the default VFS.
@@ -216,12 +235,31 @@ mod tests {
         assert!(super::truncate_file(&path).expect("truncate"));
         assert_eq!(std::fs::metadata(&path).expect("still there").len(), 0);
         assert!(!super::truncate_file(&dir.path().join("missing")).expect("missing"));
-        assert!(super::is_sidecar("/x/library.db-wal"));
-        assert!(super::is_sidecar("/x/library.db-shm"));
-        assert!(super::is_sidecar("/x/library.db-journal"));
-        assert!(!super::is_sidecar("/x/library.db-mj01ABCDEF"));
-        assert!(!super::is_sidecar("/x/library.db"));
+        assert!(super::is_sidecar(b"/x/library.db-wal"));
+        assert!(super::is_sidecar(b"/x/library.db-shm"));
+        assert!(super::is_sidecar(b"/x/library.db-journal"));
+        assert!(!super::is_sidecar(b"/x/library.db-mj01ABCDEF"));
+        assert!(!super::is_sidecar(b"/x/library.db"));
         super::ensure_registered().expect("register");
         super::ensure_registered().expect("second call reuses the registration");
+    }
+
+    /// A Unix path that is not UTF-8 still has its journal truncated.
+    #[cfg(unix)]
+    #[test]
+    fn a_journal_on_a_non_utf8_path_is_truncated() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let name = std::ffi::OsStr::from_bytes(b"lib\xff.db-journal");
+        let path = dir.path().join(name);
+        if std::fs::write(&path, b"journal").is_err() {
+            // The filesystem refuses non-UTF-8 names (some macOS volumes).
+            return;
+        }
+        let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("no interior NUL");
+        // SAFETY: a valid NUL-terminated path, as SQLite would pass.
+        let rc = unsafe { super::truncate_delete(std::ptr::null_mut(), c_path.as_ptr(), 0) };
+        assert_eq!(rc, rusqlite::ffi::SQLITE_OK);
+        assert_eq!(std::fs::metadata(&path).expect("still there").len(), 0);
     }
 }

@@ -889,6 +889,13 @@ impl PluginSession {
                 plugin.manifest.id
             )));
         }
+        // Counted until the vat registers (inside `connect_spawned`), so a
+        // host stop that begins meanwhile waits for this guest too.
+        let Some(_launch) = crate::vat_stop::begin_launch() else {
+            return Err(PluginError::unavailable(
+                "the host is stopping; no new plugin guest starts",
+            ));
+        };
         let plan = SpawnPlan::resolve(plugin, services.spawn_transport)?;
         let spawned = crate::spawn_stdio::spawn_stdio_guest(
             plugin,
@@ -2937,10 +2944,10 @@ impl Drop for DbCallRunning {
 /// How long a stopping vat waits for its running database calls to answer
 /// before it asks the guest to stop anyway.
 ///
-/// Short against the database's share of the stop (at least a third of the
-/// daemon's 20 s), so the guest still has [`SIBLING_STOP_GRACE`] to roll
-/// back and checkpoint after it.
-const DB_CALL_DRAIN: Duration = Duration::from_secs(3);
+/// The database's share of the stop covers this and [`SIBLING_STOP_GRACE`]
+/// after it (see `vat_stop`), so the guest still has time to roll back and
+/// checkpoint.
+pub(crate) const DB_CALL_DRAIN: Duration = Duration::from_secs(3);
 
 /// Waits until every running database call has answered, `budget` passes,
 /// or the session's fence rises.
@@ -3551,7 +3558,7 @@ async fn reap_siblings(
 ///
 /// Enough for the SQLite guest to roll back and checkpoint its WAL on a
 /// loaded machine; a guest that is already gone ends the wait at once.
-const SIBLING_STOP_GRACE: Duration = Duration::from_secs(6);
+pub(crate) const SIBLING_STOP_GRACE: Duration = Duration::from_secs(6);
 
 /// Asks both siblings to stop and waits (up to [`SIBLING_STOP_GRACE`]) for
 /// them to exit, without reaping them.
@@ -3934,6 +3941,15 @@ fn vat_thread(
                     biased;
                     () = wait_flag(Arc::clone(&session_cancel)) => {
                         Err(crate::authority::fenced_error())
+                    }
+                    // Callers send work only once `ready` answers, so what
+                    // arrives now is a stop (the shutdown wave or a revoked
+                    // grant) or the last sender going away. A database vat's
+                    // stop raises no fence, so without this arm it would wait
+                    // out the describe.
+                    work = rx.recv() => {
+                        drop(work);
+                        Err(PluginError::unavailable("plugin stopped during startup"))
                     }
                     result = client.describe() => result.map_err(map_abi),
                     () = sibling_exit(&mut child, &mut guest) => {

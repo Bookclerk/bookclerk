@@ -958,6 +958,11 @@ const PLUGIN_STOP_GRACE: Duration = Duration::from_secs(20);
 /// library database last), so the database guest checkpoints its WAL and
 /// no `bookclerk-workerd` front outlives the daemon (issue #1655).
 pub(crate) async fn stop_plugin_vats() {
+    // Unit tests share one process: a stop there would leave the registry
+    // stopping, and every later test's guests would be refused.
+    if cfg!(test) {
+        return;
+    }
     let left = bookclerk_plugin_host::stop_all_vats(PLUGIN_STOP_GRACE).await;
     if left == 0 {
         tracing::info!("plugin guests stopped");

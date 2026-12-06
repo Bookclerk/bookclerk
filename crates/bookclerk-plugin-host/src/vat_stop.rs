@@ -13,7 +13,7 @@
 //! vats stop first, the library database vats last, so plugins that write
 //! on their way down still reach the database.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -51,8 +51,12 @@ struct Registry {
     /// Source of registration tokens.
     next_token: AtomicU64,
     /// Set once [`stop_all_vats`] begins: a vat that registers afterwards
-    /// (a reconciler respawning a guest mid-stop) is asked to stop at once.
+    /// (a reconciler respawning a guest mid-stop) is asked to stop at once,
+    /// and no new launch starts.
     stopping: AtomicBool,
+    /// Launches between process creation and registration. The stop waits
+    /// for them too: such a vat registers after the waves have looked.
+    launching: AtomicUsize,
 }
 
 impl Registry {
@@ -62,7 +66,24 @@ impl Registry {
             entries: Mutex::new(Vec::new()),
             next_token: AtomicU64::new(1),
             stopping: AtomicBool::new(false),
+            launching: AtomicUsize::new(0),
         }
+    }
+
+    /// Counts a launch until the returned guard drops.
+    ///
+    /// # Returns
+    ///
+    /// `None` once the stop has begun: nothing new may start then.
+    fn begin_launch(&'static self) -> Option<LaunchGuard> {
+        self.launching.fetch_add(1, Ordering::SeqCst);
+        // Checked after counting, so a stop that began in between either
+        // refuses this launch here or waits for it.
+        if self.stopping.load(Ordering::SeqCst) {
+            self.launching.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(LaunchGuard { registry: self })
     }
 
     /// Locks the table, recovering it if a holder panicked.
@@ -83,6 +104,40 @@ impl Registry {
 
 /// The process's vats.
 static VATS: Registry = Registry::new();
+
+/// A plugin launch the stop waits for; hold it from before the guest
+/// processes start until the vat has registered (or the launch failed).
+pub(crate) struct LaunchGuard {
+    /// Table that counts the launch.
+    registry: &'static Registry,
+}
+
+impl Drop for LaunchGuard {
+    fn drop(&mut self) {
+        self.registry.launching.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Starts counting a plugin launch, so a stop that begins before its vat
+/// registers still waits for that vat.
+///
+/// # Returns
+///
+/// `None` once [`stop_all_vats`] has begun: the host is on its way out and
+/// starts no new guest.
+pub(crate) fn begin_launch() -> Option<LaunchGuard> {
+    VATS.begin_launch()
+}
+
+/// The database wave's share of the stop: time for its in-flight calls to
+/// answer ([`crate::rpc_session::DB_CALL_DRAIN`]), then for the guest to
+/// roll back, checkpoint and exit ([`crate::rpc_session::SIBLING_STOP_GRACE`]),
+/// with a second to spare.
+const DATABASE_SHARE: Duration = Duration::from_secs(
+    crate::rpc_session::DB_CALL_DRAIN.as_secs()
+        + crate::rpc_session::SIBLING_STOP_GRACE.as_secs()
+        + 1,
+);
 
 /// How often [`stop_all_vats`] checks whether a wave has finished.
 const POLL: Duration = Duration::from_millis(25);
@@ -156,9 +211,10 @@ fn register_in(
 ///
 /// # Arguments
 ///
-/// * `grace` - Longest the whole stop may take. The plugin wave gets at most
-///   two thirds of it and the database wave the rest. Vats still running
-///   then are left to process exit.
+/// * `grace` - Longest the whole stop may take. The database wave keeps
+///   [`DATABASE_SHARE`] of it (at most half, at least a third), and the
+///   plugin wave gets the rest. Vats still running then are left to process
+///   exit.
 ///
 /// # Returns
 ///
@@ -172,9 +228,9 @@ pub async fn stop_all_vats(grace: Duration) -> usize {
 async fn stop_vats_in(registry: &Registry, grace: Duration) -> usize {
     registry.stopping.store(true, Ordering::SeqCst);
     let started = tokio::time::Instant::now();
-    // Plugins may use at most two thirds of the grace, so plugins slow to
-    // stop never leave the database wave without time to checkpoint.
-    let plugins_by = started + grace.saturating_sub(grace / 3);
+    // Plugins slow to stop never leave the database wave without time to
+    // drain, checkpoint and exit.
+    let plugins_by = started + grace.saturating_sub(database_share(grace));
     let all_by = started + grace;
     for wave in [StopWave::Plugins, StopWave::Database] {
         let deadline = match wave {
@@ -197,6 +253,13 @@ async fn stop_vats_in(registry: &Registry, grace: Duration) -> usize {
             tokio::time::sleep(POLL).await;
         }
     }
+    // A launch that was under way when the waves looked registers late and
+    // is asked to stop then; wait for it as well.
+    while (registry.launching.load(Ordering::SeqCst) > 0 || !registry.running().is_empty())
+        && tokio::time::Instant::now() < all_by
+    {
+        tokio::time::sleep(POLL).await;
+    }
     let left = registry.running().len();
     if left > 0 {
         tracing::warn!(
@@ -207,9 +270,15 @@ async fn stop_vats_in(registry: &Registry, grace: Duration) -> usize {
     left
 }
 
+/// The database wave's share of a stop allowed `grace`: [`DATABASE_SHARE`],
+/// but never more than half of `grace` nor less than a third.
+fn database_share(grace: Duration) -> Duration {
+    DATABASE_SHARE.min(grace / 2).max(grace / 3)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{register_in, stop_vats_in, Registry, StopWave};
+    use super::{database_share, register_in, stop_vats_in, Registry, StopWave};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -311,5 +380,47 @@ mod tests {
         assert_eq!(registry.remaining(StopWave::Database), 0);
         assert_eq!(registry.remaining(StopWave::Plugins), 1);
         drop(stuck);
+    }
+
+    /// The database keeps its full share of the daemon's 20 s, and a short
+    /// grace still splits between the waves.
+    #[test]
+    fn the_database_share_covers_its_drain_and_stop() {
+        assert_eq!(
+            database_share(Duration::from_secs(20)),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            database_share(Duration::from_secs(60)),
+            Duration::from_secs(20)
+        );
+        assert_eq!(
+            database_share(Duration::from_secs(6)),
+            Duration::from_secs(3)
+        );
+    }
+
+    /// A launch that began before the stop is waited for; one that begins
+    /// after it is refused.
+    #[tokio::test]
+    async fn the_stop_waits_for_a_launch_and_refuses_new_ones() {
+        let registry: &'static Registry = Box::leak(Box::new(Registry::new()));
+        let launch = registry.begin_launch().expect("launch before the stop");
+        let finished = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&finished);
+        bookclerk_config::task::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            done.store(true, Ordering::SeqCst);
+            drop(launch);
+        });
+        assert_eq!(stop_vats_in(registry, Duration::from_secs(5)).await, 0);
+        assert!(
+            finished.load(Ordering::SeqCst),
+            "the stop returned before the launch ended"
+        );
+        assert!(
+            registry.begin_launch().is_none(),
+            "a launch started after the stop"
+        );
     }
 }

@@ -53,6 +53,21 @@ struct SqliteState {
     conn: Connection,
     /// Open transaction nesting (`0` = autocommit; savepoints when `> 1`).
     txn_depth: u32,
+    /// Set by the shutdown checkpoint once it has rolled back what was open.
+    ///
+    /// A statement still queued behind the writer mutex must not run after
+    /// that rollback: alone, in autocommit, it would keep half of a batch
+    /// whose caller never got its reply. Every later statement, `BEGIN` and
+    /// `COMMIT` fails instead.
+    closed: bool,
+}
+
+/// The error a writer statement gets after the shutdown checkpoint.
+fn closed_for_shutdown() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE),
+        Some("the sqlite database is closed for shutdown".into()),
+    )
 }
 
 impl SqliteState {
@@ -62,6 +77,9 @@ impl SqliteState {
     ///
     /// Returns a rusqlite error when the engine rejects `BEGIN` or `SAVEPOINT`.
     fn begin(&mut self) -> rusqlite::Result<()> {
+        if self.closed {
+            return Err(closed_for_shutdown());
+        }
         if self.txn_depth == 0 {
             // Depth can be 0 while SQLite still has a transaction open when a
             // previous attempt ended without COMMIT/ROLLBACK (a dropped BEGIN
@@ -87,6 +105,9 @@ impl SqliteState {
     ///
     /// Returns a rusqlite error when the engine rejects `COMMIT` or `RELEASE`.
     fn commit(&mut self) -> rusqlite::Result<()> {
+        if self.closed {
+            return Err(closed_for_shutdown());
+        }
         if self.txn_depth == 0 {
             return Ok(());
         }
@@ -260,7 +281,11 @@ impl SqliteProxy {
             }),
         )?;
         Ok(Self {
-            conn: Arc::new(Mutex::new(SqliteState { conn, txn_depth: 0 })),
+            conn: Arc::new(Mutex::new(SqliteState {
+                conn,
+                txn_depth: 0,
+                closed: false,
+            })),
             txn_gate: Arc::new(AsyncMutex::new(())),
             txn_lease: Arc::new(Mutex::new(None)),
             budget,
@@ -319,7 +344,8 @@ impl SqliteProxy {
     /// takes no lock, and the first read fixes the batch's WAL snapshot.
     /// A failure is noted on the task like a failed writer `BEGIN`.
     async fn begin_snapshot(&self, id: u64, pool: &Arc<ReaderPool>) {
-        let conn = match pool.checkout().await {
+        let budget = current_exec_budget().unwrap_or_else(ExecBudget::unlimited);
+        let conn = match pool.checkout(&budget).await {
             Ok(conn) => conn,
             Err(err) => {
                 note_begin_failed(err.to_string());
@@ -345,9 +371,16 @@ impl SqliteProxy {
     /// The outermost end commits (or, when `commit` is false or the batch
     /// failed, rolls back) and returns the reader to the pool.
     ///
+    /// A rollback does not wait for a statement still running on the
+    /// reader: that statement holds its own handle, and the reader rolls
+    /// back and goes back to the pool when the last handle drops.
+    ///
     /// # Returns
     ///
-    /// `false` outside a read-only batch, so the call is the writer's.
+    /// `false` outside a read-only batch, so the call is the writer's. A
+    /// read-only batch whose `BEGIN` failed has no read transaction and
+    /// still answers `true`: it never touches the writer, which another
+    /// batch may be using.
     fn end_snapshot(&self, commit: bool) -> bool {
         let Some(key) = self.read_batch() else {
             return false;
@@ -355,7 +388,7 @@ impl SqliteProxy {
         let ended = {
             let mut snapshots = self.lock_snapshots();
             let Some(snap) = snapshots.get_mut(&key) else {
-                return false;
+                return true;
             };
             snap.depth = snap.depth.saturating_sub(1);
             if snap.depth > 0 {
@@ -364,8 +397,8 @@ impl SqliteProxy {
             snapshots.remove(&key)
         };
         if let Some(snap) = ended {
-            let conn = snap.conn.lock().unwrap_or_else(|e| e.into_inner());
             if commit && !is_txn_broken() {
+                let conn = snap.conn.lock().unwrap_or_else(|e| e.into_inner());
                 if let Err(err) = conn.batch("COMMIT") {
                     note_commit_failed(format_rusqlite_error(&err));
                     tracing::error!(error = %err, "sqlite read commit failed");
@@ -564,6 +597,9 @@ impl SqliteProxy {
             let conn = conn
                 .lock()
                 .map_err(|e| DbErr::Custom(format!("sqlite mutex poisoned: {e}")))?;
+            if conn.closed {
+                return Err(rusqlite_db_err(closed_for_shutdown()));
+            }
             run_query(&conn.conn, &statement, &budget, ReadRoute::Writer)?
                 .ok_or_else(|| DbErr::Custom("sqlite writer declined a query".into()))
         })
@@ -632,6 +668,9 @@ impl SqliteProxy {
             let conn = conn
                 .lock()
                 .map_err(|e| DbErr::Custom(format!("sqlite mutex poisoned: {e}")))?;
+            if conn.closed {
+                return Err(rusqlite_db_err(closed_for_shutdown()));
+            }
             let binds = statement_binds(&statement);
             conn.conn
                 .execute(&statement.sql, rusqlite::params_from_iter(binds.iter()))
@@ -884,17 +923,43 @@ impl ReaderPool {
         })
     }
 
-    /// Takes an idle read connection for a read transaction, waiting for one
-    /// if all are busy.
+    /// Waits for a free read connection, within `budget`.
     ///
     /// # Errors
     ///
-    /// Returns [`DbErr`] when the pool is closed.
-    async fn checkout(self: &Arc<Self>) -> std::result::Result<SnapshotConn, DbErr> {
-        let permit = Arc::clone(&self.permits)
-            .acquire_owned()
-            .await
-            .map_err(|_| DbErr::Custom("sqlite read pool closed".into()))?;
+    /// Returns [`DbErr`] when the pool is closed, or when the request is
+    /// cancelled or its deadline passes before a connection frees up.
+    async fn permit(
+        &self,
+        budget: &ExecBudget,
+    ) -> std::result::Result<tokio::sync::OwnedSemaphorePermit, DbErr> {
+        loop {
+            let wait = Arc::clone(&self.permits).acquire_owned();
+            match tokio::time::timeout(BEGIN_CONTENTION_PAUSE, wait).await {
+                Ok(permit) => {
+                    return permit.map_err(|_| DbErr::Custom("sqlite read pool closed".into()))
+                }
+                Err(_) => {
+                    if let Some(stop) = budget_interrupt(budget) {
+                        return Err(stop);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes an idle read connection for a read transaction, waiting for one
+    /// within `budget` if all are busy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbErr`] when the pool is closed, or the wait outlasts the
+    /// request's deadline or cancellation.
+    async fn checkout(
+        self: &Arc<Self>,
+        budget: &ExecBudget,
+    ) -> std::result::Result<SnapshotConn, DbErr> {
+        let permit = self.permit(budget).await?;
         let reader = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
         match reader {
             Some(reader) => Ok(SnapshotConn {
@@ -922,10 +987,7 @@ impl ReaderPool {
         statement: Statement,
         budget: Arc<ExecBudget>,
     ) -> std::result::Result<Option<Vec<ProxyRow>>, DbErr> {
-        let permit = Arc::clone(&self.permits)
-            .acquire_owned()
-            .await
-            .map_err(|_| DbErr::Custom("sqlite read pool closed".into()))?;
+        let permit = self.permit(&budget).await?;
         let pool = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
@@ -1212,39 +1274,56 @@ pub fn checkpoint_open_databases() -> usize {
             .filter_map(std::sync::Weak::upgrade)
             .collect()
     };
-    let mut done = 0;
-    for writer in writers {
-        let mut state = writer.lock().unwrap_or_else(|e| e.into_inner());
-        while state.txn_depth > 0 {
-            if let Err(err) = state.rollback() {
-                tracing::warn!(error = %err, "sqlite rollback before the shutdown checkpoint");
-                state.txn_depth = 0;
-            }
+    writers
+        .iter()
+        .filter(|writer| checkpoint_for_shutdown(writer))
+        .count()
+}
+
+/// Rolls back whatever `writer` has open, closes it to later statements,
+/// and copies its WAL into the database file.
+///
+/// # Returns
+///
+/// `true` when the WAL was copied in full and truncated; `false` when a
+/// reader held it (the next open replays it) or the checkpoint failed.
+fn checkpoint_for_shutdown(writer: &Mutex<SqliteState>) -> bool {
+    let mut state = writer.lock().unwrap_or_else(|e| e.into_inner());
+    while state.txn_depth > 0 {
+        if let Err(err) = state.rollback() {
+            tracing::warn!(error = %err, "sqlite rollback before the shutdown checkpoint");
+            state.txn_depth = 0;
         }
-        if !state.conn.is_autocommit() {
-            let _ = state.conn.execute_batch("ROLLBACK");
-        }
-        let result = state
-            .conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            });
-        match result {
-            Ok((0, log, copied)) if log == copied => done += 1,
-            Ok((busy, log, copied)) => tracing::warn!(
+    }
+    if !state.conn.is_autocommit() {
+        let _ = state.conn.execute_batch("ROLLBACK");
+    }
+    state.closed = true;
+    let result = state
+        .conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        });
+    match result {
+        Ok((0, log, copied)) if log == copied => true,
+        Ok((busy, log, copied)) => {
+            tracing::warn!(
                 busy,
                 log,
                 copied,
                 "sqlite shutdown checkpoint did not finish; the next open replays the WAL"
-            ),
-            Err(err) => tracing::warn!(error = %err, "sqlite shutdown checkpoint failed"),
+            );
+            false
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "sqlite shutdown checkpoint failed");
+            false
         }
     }
-    done
 }
 
 /// Refuses a migration-preview source that a read-only open would have to
@@ -1932,8 +2011,9 @@ struct BeginPause {
     /// Database file whose connections this pause applies to (canonical).
     ///
     /// Tests in this binary run in parallel threads and share the static
-    /// slot; scoping the pause to one file keeps another test's `BEGIN` from
-    /// consuming it (issue #1656).
+    /// list; scoping each pause to one file keeps another test's `BEGIN`
+    /// from consuming it, and another test's arm or disarm from replacing
+    /// it (issue #1656).
     path: PathBuf,
     /// Which point in `BEGIN` this pause occupies.
     point: BeginPausePoint,
@@ -1944,7 +2024,7 @@ struct BeginPause {
 }
 
 #[cfg(test)]
-static BEGIN_PAUSE: Mutex<Option<BeginPause>> = Mutex::new(None);
+static BEGIN_PAUSE: Mutex<Vec<BeginPause>> = Mutex::new(Vec::new());
 
 #[cfg(test)]
 fn arm_begin_pause(
@@ -1954,12 +2034,27 @@ fn arm_begin_pause(
     release: std::sync::mpsc::Receiver<()>,
 ) {
     let path = std::fs::canonicalize(path).expect("paused database exists");
-    *BEGIN_PAUSE.lock().unwrap_or_else(|err| err.into_inner()) = Some(BeginPause {
+    let mut pauses = BEGIN_PAUSE.lock().unwrap_or_else(|err| err.into_inner());
+    pauses.retain(|pause| pause.path != path);
+    pauses.push(BeginPause {
         path,
         point,
         entered,
         release,
     });
+}
+
+/// Removes any pause still armed for the database file at `path`, leaving
+/// other files' pauses in place.
+#[cfg(test)]
+fn disarm_begin_pause(path: &Path) {
+    let Ok(path) = std::fs::canonicalize(path) else {
+        return;
+    };
+    BEGIN_PAUSE
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .retain(|pause| pause.path != path);
 }
 
 /// Blocks the blocking thread at `point` until the test releases it.
@@ -1977,15 +2072,11 @@ fn pause_begin_for_test(conn: &Mutex<SqliteState>, point: BeginPausePoint) {
             .and_then(|path| std::fs::canonicalize(path).ok())
     };
     let pause = {
-        let mut slot = BEGIN_PAUSE.lock().unwrap_or_else(|err| err.into_inner());
-        if slot
-            .as_ref()
-            .is_some_and(|pause| pause.point == point && file.as_ref() == Some(&pause.path))
-        {
-            slot.take()
-        } else {
-            None
-        }
+        let mut pauses = BEGIN_PAUSE.lock().unwrap_or_else(|err| err.into_inner());
+        pauses
+            .iter()
+            .position(|pause| pause.point == point && file.as_ref() == Some(&pause.path))
+            .map(|at| pauses.remove(at))
     };
     if let Some(pause) = pause {
         let _ = pause.entered.send(());
@@ -2281,7 +2372,11 @@ mod tests {
             "CREATE TABLE t (id INTEGER PRIMARY KEY); BEGIN IMMEDIATE; INSERT INTO t (id) VALUES (1);",
         )
         .expect("orphan begin");
-        let mut state = super::SqliteState { conn, txn_depth: 0 };
+        let mut state = super::SqliteState {
+            conn,
+            txn_depth: 0,
+            closed: false,
+        };
         assert!(
             !state.conn.is_autocommit(),
             "the raw BEGIN must still be open"
@@ -2432,18 +2527,13 @@ mod tests {
         .await
         .unwrap_or_else(|err| panic!("{label}: committed work is not visible: {err}"))
         .unwrap_or_else(|| panic!("{label}: committed table missing"));
-        *super::BEGIN_PAUSE
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = None;
+        super::disarm_begin_pause(&dir.path().join("begin.db"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     async fn cancelled_begin_does_not_leak_a_write_lock_or_share_a_transaction() {
         cancel_begin_at(super::BeginPausePoint::BeforeBegin, "before").await;
         cancel_begin_at(super::BeginPausePoint::AfterBegin, "after").await;
-        *super::BEGIN_PAUSE
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = None;
         let _ = bookclerk_db_exec::take_txn_fault();
         deadline_stops_a_contended_begin().await;
         commit_waits_for_a_reader_on_another_connection().await;
@@ -3120,6 +3210,55 @@ mod tests {
         assert_eq!(count_seen(&db).await, 1);
     }
 
+    /// A read that cannot get a read connection gives up at its deadline or
+    /// cancellation instead of waiting for one to free up.
+    #[tokio::test]
+    async fn a_reader_wait_ends_at_the_request_deadline() {
+        let pool = std::sync::Arc::new(super::ReaderPool {
+            idle: std::sync::Mutex::new(Vec::new()),
+            permits: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
+        });
+        let expired = bookclerk_db_exec::ExecBudget::new(Some(1), 0);
+        let err = pool
+            .checkout(&expired)
+            .await
+            .err()
+            .expect("no reader within the deadline");
+        assert!(err.to_string().contains("deadline"), "{err}");
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let cancelled = bookclerk_db_exec::ExecBudget::with_cancel(None, 0, Some(cancel));
+        let err = pool
+            .permit(&cancelled)
+            .await
+            .err()
+            .expect("no reader once cancelled");
+        assert!(err.to_string().contains("cancelled"), "{err}");
+    }
+
+    /// Runs the shutdown checkpoint on the open writer of the file at
+    /// `path` alone.
+    fn checkpoint_file(path: &std::path::Path) -> bool {
+        let want = std::fs::canonicalize(path).expect("database exists");
+        let writers: Vec<_> = super::WAL_WRITERS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect();
+        let writer = writers
+            .into_iter()
+            .find(|writer| {
+                let state = writer.lock().unwrap_or_else(|e| e.into_inner());
+                state
+                    .conn
+                    .path()
+                    .and_then(|p| std::fs::canonicalize(p).ok())
+                    .is_some_and(|p| p == want)
+            })
+            .expect("the file has an open writer");
+        super::checkpoint_for_shutdown(&writer)
+    }
+
     /// The last connection to close checkpoints the WAL and keeps `-wal`
     /// (truncated) and `-shm` instead of deleting them, so the jail, which
     /// forbids deletes, never fails the close and a later read-only preview
@@ -3142,15 +3281,24 @@ mod tests {
             std::fs::metadata(sidecar("-wal")).expect("wal").len() > 0,
             "committed pages sit in the WAL"
         );
-        assert!(super::checkpoint_open_databases() >= 1);
+        // Only this file's writer: the registry walk would also roll back
+        // and close other tests' databases running in this process.
+        assert!(checkpoint_file(&path), "the checkpoint finished");
         assert_eq!(
             std::fs::metadata(sidecar("-wal")).expect("wal kept").len(),
             0,
             "the shutdown checkpoint empties the WAL"
         );
+        let err = db
+            .execute_unprepared("INSERT INTO seen (id) VALUES (99)")
+            .await
+            .expect_err("a write after the shutdown checkpoint");
+        assert!(err.to_string().contains("closed for shutdown"), "{err}");
+        drop(db);
+        let db = super::open(&path).await.expect("reopen");
         db.execute_unprepared("INSERT INTO seen (id) VALUES (2)")
             .await
-            .expect("insert after checkpoint");
+            .expect("insert after reopening");
         drop(db);
         for suffix in ["-wal", "-shm"] {
             assert!(
