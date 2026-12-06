@@ -172,7 +172,10 @@ supports_suspend = true
   integration family runs under the host's shared isolation key rather
   than the operator's, because a guest that receives integration
   deliveries never runs as the operator. Its `[sockets]`, when declared,
-  are that guest's too.
+  are that guest's too. The exception is a plugin that declares both
+  `storefront` and `storage`: the daemon serves only its storefront (and
+  its integration side), and the CLI runs its storage in a second guest
+  for now.
 - Unknown capability keys are parse errors, not silent defaults. A typo in
   a security-relevant field must not read as "whatever we would have
   picked".

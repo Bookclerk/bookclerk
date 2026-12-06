@@ -341,7 +341,10 @@ checks that only need to know which destination is which do not wake it.
 > [!NOTE]
 > A plugin that belongs to more than one family, such as a storage plugin
 > that also consumes events, runs as one guest that serves every family it
-> declares, and stays running for now.
+> declares, and stays running for now. A plugin that declares both
+> `storefront` and `storage` is the exception: the daemon serves only its
+> storefront and integration side, and the CLI runs its storage in a
+> second guest for now.
 
 A Python plugin's first start takes several seconds while Python loads and
 the plugin imports its modules. The host keeps a snapshot of the plugin
