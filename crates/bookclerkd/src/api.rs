@@ -1976,6 +1976,7 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
             let covers = Arc::clone(&state.covers);
             Arc::new(move |url: &str| covers.thumb_src(url))
         },
+        sign_ins: bookclerk_integrations::SignInRoutes::default(),
     };
 
     // The document is built from the same route groups the router serves.
@@ -2106,6 +2107,8 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     #[cfg(test)]
     let app = app.layer(middleware::from_fn(crate::openapi_contract::check));
     app.layer(NormalizePathLayer::trim_trailing_slash())
+        // Outside the trim: a sign-in page sees the path the browser sent.
+        .layer(middleware::from_fn(keep_sign_in_target))
         .layer(middleware::from_fn(log_request_outcome))
         .layer(middleware::from_fn(trace_response_header))
         .layer(
@@ -2202,7 +2205,7 @@ fn request_span(request: &Request, signed_in: &SignedInRoutes) -> tracing::Span 
         Level::INFO,
         "http.request",
         method = %request.method(),
-        path = %request.uri().path(),
+        path = traced_path(request.uri().path()),
         route = request_route(request),
     );
     if signed_in.contains(request.uri().path()) {
@@ -2211,6 +2214,27 @@ fn request_span(request: &Request, signed_in: &SignedInRoutes) -> tracing::Span 
         }
     }
     span
+}
+
+/// The path a browser sign-in page's request is traced under: the mount
+/// with `{token}` in place of the token and nothing after it.
+const TRACED_SIGN_IN_PATH: &str = "/api/portal/sign-in/{token}";
+
+/// The request path as the `http.request` span records it.
+///
+/// A browser sign-in page's path carries the token that admits it, and the
+/// page is live while the person signs in, so its span records
+/// [`TRACED_SIGN_IN_PATH`] instead; every other path is recorded as sent.
+///
+/// # Arguments
+///
+/// * `path` - The request's path.
+fn traced_path(path: &str) -> &str {
+    if path.starts_with(bookclerk_integrations::SIGN_IN_MOUNT) {
+        TRACED_SIGN_IN_PATH
+    } else {
+        path
+    }
 }
 
 /// Whether a route group's layer refuses a request without valid
@@ -2420,6 +2444,30 @@ async fn spa_document_csp(req: Request, next: Next) -> Response {
     res
 }
 
+/// Keeps the request target of a browser sign-in page as the browser sent
+/// it ([`bookclerk_integrations::RawSignInTarget`]), before
+/// [`NormalizePathLayer`] trims a trailing slash the store's pages rely on.
+async fn keep_sign_in_target(mut req: Request, next: Next) -> Response {
+    if req
+        .uri()
+        .path()
+        .starts_with(bookclerk_integrations::SIGN_IN_MOUNT)
+    {
+        let target = req
+            .uri()
+            .path_and_query()
+            .map_or_else(|| req.uri().path().to_string(), ToString::to_string);
+        req.extensions_mut()
+            .insert(bookclerk_integrations::RawSignInTarget(target));
+    }
+    next.run(req).await
+}
+
+/// How long one browser sign-in page may take: the store's own page is
+/// fetched through the plugin, and a slow store page should load rather than
+/// be cut off.
+const SIGN_IN_PAGE_BUDGET: Duration = Duration::from_secs(30);
+
 /// The `text/plain` body of the 504 [`api_timeout_middleware`] returns.
 pub(crate) const API_TIMEOUT_MESSAGE: &str = "request timed out";
 
@@ -2514,6 +2562,9 @@ fn api_timeout_for_path(path: &str) -> Duration {
         // delivered message (`deliverabilityCheckDeadlineMs`).
         check if crate::notifications_api::is_deliverability_path(check) => {
             crate::notifications_api::DELIVERABILITY_ROUTE_BUDGET
+        }
+        sign_in if sign_in.starts_with(bookclerk_integrations::SIGN_IN_MOUNT) => {
+            SIGN_IN_PAGE_BUDGET
         }
         _ => Duration::from_secs(8),
     }
@@ -9983,6 +10034,17 @@ default_port = 5432
 
     /// A response names its request's trace; a request with credentials
     /// continues the caller's trace, and one without starts its own.
+    #[test]
+    fn sign_in_tokens_stay_out_of_traced_paths() {
+        assert!(super::TRACED_SIGN_IN_PATH.starts_with(bookclerk_integrations::SIGN_IN_MOUNT));
+        let page = format!(
+            "{}/0123456789abcdef0123456789abcdef/ap/signin",
+            bookclerk_integrations::SIGN_IN_MOUNT
+        );
+        assert_eq!(super::traced_path(&page), super::TRACED_SIGN_IN_PATH);
+        assert_eq!(super::traced_path("/api/status"), "/api/status");
+    }
+
     #[tokio::test]
     async fn a_response_names_the_trace_a_trusted_caller_continues() {
         use axum::body::Body;

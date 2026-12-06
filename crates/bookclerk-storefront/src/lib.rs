@@ -45,6 +45,7 @@ pub use types::{
     AccountMatch, CatalogHit, CatalogSearchField, CatalogSearchOpts, CatalogSearchSort,
     CatalogSortDir, ChapterKind, ConfigOptionValue, ExpandSeed, ImportCredentialsOptions,
     LoginOptions, OAuthProgress, PlainAudioPart, PlainFetch, PriceLookup, PricedAnswer,
-    PricedListing, PurchaseHintOpts, ScanOptions, ScanSummary, SourceAccount, SourceConfigOption,
-    SourceFetch, SourcePurchaseHint, StoreRecords, DEFAULT_CATALOG_SEARCH_LIMIT,
+    PricedListing, PurchaseHintOpts, ScanOptions, ScanSummary, SignInHttpRequest,
+    SignInHttpResponse, SignInRoute, SourceAccount, SourceConfigOption, SourceFetch,
+    SourcePurchaseHint, StoreRecords, DEFAULT_CATALOG_SEARCH_LIMIT,
 };

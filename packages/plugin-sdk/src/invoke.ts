@@ -787,6 +787,13 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.ContentSourceLoginCompleteResultsCodec,
       okPass,
     ),
+    loginRequest: withParams(
+      "storefront",
+      "loginRequest",
+      W.ContentSourceLoginRequestParamsCodec,
+      W.ContentSourceLoginRequestResultsCodec,
+      okPass,
+    ),
     searchCatalog: withParams(
       "storefront",
       "searchCatalog",

@@ -96,7 +96,7 @@ every content signal to `no` (`use=immediate`).
 2. The visitor's `DemoSession` Durable Object (`src/session.ts`) starts the
    container with a fresh operator token and `master.key` password, and the
    demo's own origin as bookclerkd's `public_origin` (so bookclerkd's own
-   cross-site checks and store sign-in callbacks use it), waits for
+   cross-site checks and the store sign-in pages it serves use it), waits for
    `/health`, and approves and deploys the four storefronts and media_download as
    the operator (as an operator would in Settings; visitors cannot). It
    reads the plugin instance list first and leaves any plugin already
@@ -133,6 +133,17 @@ every content signal to `no` (`use=immediate`).
      sign-in page (whose sign-in the demo refuses). The Worker's cookie
      already lets that browser fetch it from `/_demo/enter`;
    - counts store sign-in starts against per-session and per-day limits;
+   - serves store sign-in pages (`/api/portal/sign-in/<token>`, where
+     bookclerkd serves a storefront's browser sign-in such as Audible's).
+     Such a page runs in a sandbox with no origin, so the browser sends its
+     form posts and subresource requests without the demo's `SameSite=Lax`
+     cookies. The first request, the visitor's tab opening the page, carries
+     them, and the Worker records which session opened that token (a
+     SHA-256 of it, in D1, for six minutes); later requests without a
+     cookie are routed by the token. bookclerkd admits the page by its
+     token alone and never hands the library's cookies to the store. The
+     Worker leaves COEP and the banner off these pages and sends them with
+     `Referrer-Policy: no-referrer`;
    - forwards the request as the visitor's own session, so bookclerkd
      authorizes everything as the visitor's Owner account and
      scans only the visitor's store accounts. The visitor may elevate to

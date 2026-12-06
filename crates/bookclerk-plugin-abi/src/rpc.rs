@@ -32,13 +32,13 @@ use crate::generated::{
     read_purchase_hints_params, read_purchase_hints_reply, read_quality_offers_params,
     read_quality_offers_reply, read_refresh_credentials_params, read_refresh_credentials_reply,
     read_revoke_account_params, read_scan_library_params, read_scan_params, read_scan_reply,
-    read_search_catalog_params, read_source_accounts_reply, read_sync_listening_reply,
-    write_authenticate_user_params, write_brand, write_catalog_detail_params,
-    write_catalog_detail_reply, write_catalog_hits_reply, write_cli_invoke_params,
-    write_cli_invoke_reply, write_cli_schema, write_cli_schema_reply, write_config_option,
-    write_database_adapter_config, write_diagnose_reply, write_download_results_reply,
-    write_event_poll_reply, write_expand_candidates_params, write_external_user_reply,
-    write_fetch_title_params, write_invocation, write_list_deals_params,
+    read_search_catalog_params, read_sign_in_request, read_sign_in_response_reply,
+    read_source_accounts_reply, read_sync_listening_reply, write_authenticate_user_params,
+    write_brand, write_catalog_detail_params, write_catalog_detail_reply, write_catalog_hits_reply,
+    write_cli_invoke_params, write_cli_invoke_reply, write_cli_schema, write_cli_schema_reply,
+    write_config_option, write_database_adapter_config, write_diagnose_reply,
+    write_download_results_reply, write_event_poll_reply, write_expand_candidates_params,
+    write_external_user_reply, write_fetch_title_params, write_invocation, write_list_deals_params,
     write_login_complete_params, write_login_params, write_login_reply, write_login_start_reply,
     write_media_download_params, write_metadata_chapters_params, write_metadata_chapters_reply,
     write_metadata_lookup_params, write_metadata_records_reply, write_metadata_search_params,
@@ -46,11 +46,12 @@ use crate::generated::{
     write_purchase_hints_params, write_purchase_hints_reply, write_quality_offers_params,
     write_quality_offers_reply, write_refresh_credentials_params, write_refresh_credentials_reply,
     write_revoke_account_params, write_scan_library_params, write_scan_params, write_scan_reply,
-    write_search_catalog_params, write_source_accounts_reply, write_sync_listening_reply,
-    CatalogDetail, CatalogHits, DiagnoseResult, DownloadResult, DownloadResults, EventPollResult,
-    Invocation, MediaDownloadParams, MetadataChapters, MetadataChaptersParams,
-    MetadataLookupParams, MetadataRecord, MetadataRecords, MetadataSearchParams, PluginEvent,
-    PublishOk, PurchaseHintResult, PurchaseHintsResult, SourceAccounts, SyncListeningResult,
+    write_search_catalog_params, write_sign_in_request, write_sign_in_response_reply,
+    write_source_accounts_reply, write_sync_listening_reply, CatalogDetail, CatalogHits,
+    DiagnoseResult, DownloadResult, DownloadResults, EventPollResult, Invocation,
+    MediaDownloadParams, MetadataChapters, MetadataChaptersParams, MetadataLookupParams,
+    MetadataRecord, MetadataRecords, MetadataSearchParams, PluginEvent, PublishOk,
+    PurchaseHintResult, PurchaseHintsResult, SourceAccounts, SyncListeningResult,
 };
 #[cfg(feature = "host")]
 use crate::host_roles::HostAdapterDatabaseSession;
@@ -102,7 +103,8 @@ use crate::{
     PluginError, PluginMigration, PluginMigrationOp, PurchaseHint, PurchaseHintParams,
     PurchaseHintsParams, QualityOffersParams, QualityOffersResult, RefreshCredentialsParams,
     RefreshCredentialsResult, Result, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
-    SearchCatalogParams, SourceAccount, MAX_PLUGIN_MIGRATION_ID_BYTES,
+    SearchCatalogParams, SignInRequest, SignInResponse, SourceAccount,
+    MAX_PLUGIN_MIGRATION_ID_BYTES,
 };
 
 use crate::generated::RoundTripFailure;
@@ -3032,6 +3034,16 @@ impl content_source_capnp::Server for ContentSourceServer {
         write_login_reply(results.get().init_result(), &outcome)
     }
 
+    async fn login_request(
+        self: Rc<Self>,
+        params: content_source_capnp::LoginRequestParams,
+        mut results: content_source_capnp::LoginRequestResults,
+    ) -> capnp::Result<()> {
+        let params = read_sign_in_request(params.get()?.get_params()?)?;
+        let outcome = self.inner.login_request(params).await;
+        write_sign_in_response_reply(results.get().init_result(), &outcome)
+    }
+
     async fn search_catalog(
         self: Rc<Self>,
         params: content_source_capnp::SearchCatalogParams,
@@ -5051,6 +5063,22 @@ impl ContentSource for ContentSourceClient {
         write_login_complete_params(req.get().init_params(), &params).map_err(from_capnp)?;
         let reply = req.send().promise.await.map_err(from_capnp)?;
         read_login_reply(reply_result!(reply)).map_err(from_capnp)?
+    }
+    async fn login_request(&self, params: SignInRequest) -> Result<SignInResponse> {
+        let mut req = self.client.login_request_request();
+        write_sign_in_request(req.get().init_params(), &params).map_err(from_capnp)?;
+        // A guest built before the method answers `Unimplemented`: it cannot
+        // serve a sign-in on the library's origin.
+        let reply = req.send().promise.await.map_err(|err| {
+            if err.kind == capnp::ErrorKind::Unimplemented {
+                PluginError::unsupported(
+                    "ContentSource.loginRequest is not implemented by this guest",
+                )
+            } else {
+                from_capnp(err)
+            }
+        })?;
+        read_sign_in_response_reply(reply_result!(reply)).map_err(from_capnp)?
     }
     async fn search_catalog(&self, params: SearchCatalogParams) -> Result<Vec<CatalogHit>> {
         let mut req = self.client.search_catalog_request();
@@ -8068,6 +8096,78 @@ mod tests {
                     .await
                     .expect_err("a rate limit");
                 assert_eq!(err.code, PluginErrorCode::RateLimited, "{err}");
+            })
+            .await;
+    }
+
+    /// Echoes a sign-in request back as the page body, or refuses one for
+    /// an unknown session.
+    struct SignInStore;
+
+    #[async_trait::async_trait(?Send)]
+    impl ContentSource for SignInStore {
+        async fn login_request(&self, params: SignInRequest) -> Result<SignInResponse> {
+            if params.session_id != "s1" {
+                return Err(PluginError::not_found("unknown sign-in session"));
+            }
+            Ok(SignInResponse {
+                status: 302,
+                headers: vec![crate::OriginHeader {
+                    name: "location".into(),
+                    value: format!("{}/next", params.target),
+                }],
+                body: [params.method.as_bytes(), b" ", params.body.as_slice()].concat(),
+            })
+        }
+    }
+
+    /// A sign-in request and its answer cross the wire unchanged, a guest
+    /// error keeps its code, and a guest without the method answers
+    /// `unsupported`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn login_request_round_trips_over_capnp() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let client = ContentSourceClient {
+                    client: capnp_rpc::new_client(ContentSourceServer {
+                        inner: Arc::new(SignInStore),
+                    }),
+                };
+                let request = SignInRequest {
+                    session_id: "s1".into(),
+                    method: "POST".into(),
+                    target: "/sign-in/abc/ap".into(),
+                    headers: vec![crate::OriginHeader {
+                        name: "content-type".into(),
+                        value: "application/x-www-form-urlencoded".into(),
+                    }],
+                    body: b"email=a".to_vec(),
+                };
+                let answer = client.login_request(request.clone()).await.expect("answer");
+                assert_eq!(answer.status, 302);
+                assert_eq!(answer.headers[0].value, "/sign-in/abc/ap/next");
+                assert_eq!(answer.body, b"POST email=a");
+
+                let err = client
+                    .login_request(SignInRequest {
+                        session_id: "other".into(),
+                        ..request.clone()
+                    })
+                    .await
+                    .expect_err("unknown session");
+                assert_eq!(err.code, PluginErrorCode::NotFound, "{err}");
+
+                let old_guest = ContentSourceClient {
+                    client: capnp_rpc::new_client(ContentSourceServer {
+                        inner: Arc::new(PricingStore { limited: false }),
+                    }),
+                };
+                let err = old_guest
+                    .login_request(request)
+                    .await
+                    .expect_err("no sign-in pages");
+                assert_eq!(err.code, PluginErrorCode::Unsupported, "{err}");
             })
             .await;
     }

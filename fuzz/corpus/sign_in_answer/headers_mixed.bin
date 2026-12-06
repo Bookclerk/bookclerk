@@ -1,0 +1,9 @@
+Accept:text/html
+Cookie:session=abc
+Authorization:Bearer t
+Host:evil
+X-Forwarded-For:1.2.3.4
+Origin:null
+Content-Type:application/x-www-form-urlencoded
+bad name:x
+User-Agent:Firefox

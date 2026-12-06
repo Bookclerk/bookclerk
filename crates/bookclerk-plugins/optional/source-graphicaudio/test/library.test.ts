@@ -78,6 +78,7 @@ function loginParams(over: Partial<LoginParams> = {}): LoginParams {
     force: false,
     external: false,
     showQr: false,
+    signIn: { path: "" },
     extra: {},
     ...over,
   } as LoginParams;

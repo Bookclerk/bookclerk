@@ -86,14 +86,14 @@ impl std::fmt::Display for IngressOrigin {
 }
 
 /// True for a header field value: visible ASCII, spaces and tabs.
-fn is_field_value(value: &str) -> bool {
+pub(crate) fn is_field_value(value: &str) -> bool {
     value
         .bytes()
         .all(|b| b == b'\t' || (0x20..0x7f).contains(&b))
 }
 
 /// True when `name` is one of `list`, ignoring ASCII case.
-fn named(name: &str, list: &[&str]) -> bool {
+pub(crate) fn named(name: &str, list: &[&str]) -> bool {
     list.iter().any(|entry| entry.eq_ignore_ascii_case(name))
 }
 
@@ -148,7 +148,7 @@ fn check_headers(headers: &[OriginHeader], side: &str) -> Result<()> {
 
 /// True for an origin-form request target: `/`, then visible ASCII with no
 /// fragment.
-fn is_origin_form(target: &str) -> bool {
+pub(crate) fn is_origin_form(target: &str) -> bool {
     target.starts_with('/')
         && !target.starts_with("//")
         && target
