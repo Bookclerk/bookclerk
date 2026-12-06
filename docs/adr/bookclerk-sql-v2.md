@@ -71,10 +71,17 @@ What the code does today:
   view across several batches without a host-held transaction.
 - Atomic batches on PostgreSQL run at the default `READ COMMITTED`, and
   invariants are held by guarded statements and `bookclerk_slots` rows.
-- The shared guest library (`bookclerk-db-guest`) keeps one process-wide
-  session behind a mutex and serializes every top-level transaction
-  behind one process-wide gate, on PostgreSQL as well as SQLite. So a
-  PostgreSQL pool does not give overlapping transactions today.
+- The shared guest library (`bookclerk-db-guest`) takes one
+  process-wide transaction gate (`txn_gate`) around every operation on
+  the shared library connection: ordinary atomic batches (read-only ones
+  included), streamed batches, top-level transactions, and backup read
+  views, which hold it for their whole life. The PostgreSQL adapter
+  routes library work through these paths, so **today's v1 library
+  batches already run one at a time per guest process**, in front of
+  PostgreSQL's pool, and an open backup view blocks ordinary library
+  reads and writes. Plugin-binding connections take separate paths that
+  bypass the gate. The SQLite adapter has its own connection mutex and
+  transaction gate besides.
 - The SQLite guest runs one connection behind a mutex in `TRUNCATE`
   journal mode, so every read waits behind every write.
 
@@ -331,9 +338,19 @@ The rules:
   open transactions, snapshots, streams and pooled connections, with fair
   acquisition and backpressure when a budget is full.
 - The RPC dispatch path must not serialize independent handles behind a
-  global mutex. The process-wide session and transaction gate in
-  `bookclerk-db-guest` are reworked for this, and conformance and load
-  tests check that independent handles really overlap on PostgreSQL.
+  global mutex, and conformance tests check that independent handles
+  really overlap on PostgreSQL.
+- **Narrowing the shared-library gate is v1-compatible work** that lands
+  on its own, before the handles, because it already serializes today's
+  batches. It starts with an audit of every gate user and the shared
+  state it protects (per-operation execution, deadline and fault state,
+  backup and restore, schema migration, invariant protection), keeps
+  bounded ordering per handle and explicit exclusive coordination for
+  maintenance, and is checked by correctness tests that overlap inline
+  and streamed batches, a backup view against ordinary writes, and mixed
+  paths. The gate is not simply deleted. SQLite keeps a topology of its
+  own (one writer, a reader pool under WAL), so its connection gate is
+  not removed either.
 
 #### Host-side operations, retries and receipts
 
@@ -481,7 +498,9 @@ current rule stands, with a pointer to this record.
   1. **Baseline and D1 recovery check.** Measure idle traffic by
      subsystem, audit the guest session topology, and run the D1 to
      SQLite and D1 to PostgreSQL recovery described above.
-  2. **SQLite WAL and polling.** Already under way.
+  2. **SQLite WAL, polling, and the PostgreSQL gate.** WAL and polling
+     are already under way; narrowing the shared-library gate described
+     above joins them as v1-compatible work.
   3. **D1 removal, the v2 spec and transport prerequisites.** The
      cleanup pull request (#1621 becomes moot), `v2.md` with the limits
      and invariant protocols, and isolate streaming through the
