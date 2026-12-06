@@ -42,6 +42,7 @@ mod event_worker;
 mod file_probes;
 mod heartbeat;
 mod http_error;
+mod idle_wait;
 mod ingress;
 mod intake;
 mod job_handler;

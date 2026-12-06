@@ -30,7 +30,7 @@ use bookclerk_intake::{
     signature_of, step, ItemGrouper, ItemMember, ListedObject, ObservedItem, Step,
 };
 use bookclerk_library::control_plane::{
-    apply_intake_writes, batch_members, cancel_batch, finish_intake_item, intake_settings,
+    apply_intake_writes, batch_members, cancel_batch, finish_intake_item, intake_settings_cached,
     load_batch, load_intake_items, CleanupAction, CleanupOutcome, CleanupPlan, IngestBatchId,
     IngestMember, IngestState, IntakeFinish, IntakeItemRecord, IntakeRef, IntakeWrite,
     MemberOutcome, MemberSpec,
@@ -1524,7 +1524,7 @@ pub(crate) fn spawn_intake_runner(state: Arc<AppState>) {
             let library = state.library_snapshot().await;
             for intake in intakes {
                 let id = intake.id.as_str().to_string();
-                let settings = match intake_settings(&library, &id).await {
+                let settings = match intake_settings_cached(&library, &id).await {
                     Ok(Some(settings)) => intake
                         .settings
                         .effective_intake(settings, intake.backend.capabilities()),
