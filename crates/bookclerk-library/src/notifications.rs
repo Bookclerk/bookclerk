@@ -1667,7 +1667,7 @@ mod tests {
     #[test]
     fn only_a_patrons_own_address_gets_an_unsubscribe_link() {
         use crate::unsubscribe::{open, UnsubscribeKey};
-        let key = UnsubscribeKey::from_bytes([3; 32]);
+        let key = UnsubscribeKey::from_bytes(rand::random());
         let mut patron = operational();
         patron.audience = NotificationAudience::Patron;
         patron.patron = Some(7);
