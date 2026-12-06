@@ -2132,6 +2132,14 @@ pub struct CatalogCapabilities {
     /// only when set.
     #[serde(default)]
     pub contributor_listing: bool,
+    /// True when `expandCandidates`, sent a seed that names only one of this
+    /// store's own product ids (its `source` and `productId`, with no title,
+    /// people or series), answers that product's related list as the store
+    /// shows it ("listeners also enjoyed", "you might also like") and nothing
+    /// else. The host's catalog fill asks only stores that declare it for the
+    /// related lists of the books the library holds or wishes for.
+    #[serde(default)]
+    pub related_listing: bool,
 }
 
 /// Portal brand crossing the RPC boundary. Distinct from `plugin.toml`
@@ -5406,6 +5414,7 @@ pub fn write_catalog_capabilities(
     b.set_quality_offers(v.quality_offers);
     b.set_series_listing(v.series_listing);
     b.set_contributor_listing(v.contributor_listing);
+    b.set_related_listing(v.related_listing);
     Ok(())
 }
 
@@ -5425,6 +5434,7 @@ pub fn read_catalog_capabilities(
         quality_offers: r.get_quality_offers(),
         series_listing: r.get_series_listing(),
         contributor_listing: r.get_contributor_listing(),
+        related_listing: r.get_related_listing(),
     })
 }
 

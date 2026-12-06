@@ -2206,6 +2206,7 @@ def _write_catalog_capabilities(s: _CapnpStruct, v: Any, caps: _CapTable) -> Non
     s.set_bool(4, v["qualityOffers"])
     s.set_bool(5, v["seriesListing"])
     s.set_bool(6, v["contributorListing"])
+    s.set_bool(7, v["relatedListing"])
 
 
 def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
@@ -2217,6 +2218,7 @@ def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
         "qualityOffers": s.get_bool(4),
         "seriesListing": s.get_bool(5),
         "contributorListing": s.get_bool(6),
+        "relatedListing": s.get_bool(7),
     }
 
 

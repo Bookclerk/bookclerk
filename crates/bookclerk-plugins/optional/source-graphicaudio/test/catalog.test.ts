@@ -385,6 +385,19 @@ test("series ids are series page paths and nothing else", () => {
   assert.equal(seriesPath("/catalog/product/view/id/1"), undefined);
 });
 
+test("a bare product id seed answers the related list and searches nothing", async () => {
+  const product = `<div class="products-related"><ol>${item(1, "Related One")}</ol></div>`;
+  fake = searches({}, (seen) =>
+    seen.path === "/catalog/product/view/id/1716" ? html(product) : undefined,
+  );
+  const hits = await new Catalog(STORE).expand(seed({ title: "" }));
+  assert.deepEqual(
+    hits.map((h) => h.title),
+    ["Related One"],
+  );
+  assert.deepEqual(asked(fake), []);
+});
+
 test("expansion from another store searches only a named series; failures are skipped", async () => {
   fake = searches({ Mistborn: ["Mistborn 1"] }, () => html("down", 500));
   const catalog = new Catalog(STORE);

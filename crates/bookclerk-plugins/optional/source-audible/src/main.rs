@@ -59,6 +59,8 @@ impl PluginWorker for AudibleRoot {
                 quality_offers: true,
                 series_listing: true,
                 contributor_listing: true,
+                // A bare ASIN seed asks only for the similar titles.
+                related_listing: true,
             },
             ..PluginDescribe::default()
         })

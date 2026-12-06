@@ -359,6 +359,8 @@ pub struct ExternalSource {
     series_listing: bool,
     /// Declared `CatalogCapabilities.contributorListing` from `describe()`.
     contributor_listing: bool,
+    /// Declared `CatalogCapabilities.relatedListing` from `describe()`.
+    related_listing: bool,
     /// Declared `[acquire]` download pace from the manifest.
     acquire_pace: bookclerk_library::pacing::AcquirePace,
     /// Scoped data directory for this plugin only.
@@ -659,6 +661,7 @@ impl ExternalSource {
         let quality_offers = describe.catalog.quality_offers;
         let series_listing = describe.catalog.series_listing;
         let contributor_listing = describe.catalog.contributor_listing;
+        let related_listing = describe.catalog.related_listing;
         let acquire_pace = plugin.manifest.acquire.as_ref().map_or_else(
             bookclerk_library::pacing::AcquirePace::default,
             |declared| {
@@ -687,6 +690,7 @@ impl ExternalSource {
             quality_offers,
             series_listing,
             contributor_listing,
+            related_listing,
             acquire_pace,
             plugin_data_dir,
             source_config,
@@ -1224,6 +1228,10 @@ impl ContentSource for ExternalSource {
             bookclerk_source::EntityKind::Series => self.series_listing,
             bookclerk_source::EntityKind::Contributor => self.contributor_listing,
         }
+    }
+
+    fn answers_related_listing(&self) -> bool {
+        self.related_listing
     }
 
     async fn list_entity(

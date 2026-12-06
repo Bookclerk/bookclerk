@@ -125,6 +125,7 @@ export default class GraphicAudioPlugin extends BookclerkEntrypoint {
                 // Series pages answer by path; authors have no store page.
                 seriesListing: true,
                 contributorListing: false,
+                relatedListing: true,
             },
         });
     }

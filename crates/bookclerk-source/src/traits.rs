@@ -352,6 +352,17 @@ pub trait ContentSource: Send + Sync {
         false
     }
 
+    /// Whether [`Self::expand_candidates`], sent a seed that names only one
+    /// of this store's own product ids, answers that product's related list
+    /// and nothing else (the guest's declared
+    /// `CatalogCapabilities.relatedListing`).
+    ///
+    /// Default: `false`, so the catalog fill never asks the store for a
+    /// related list.
+    fn answers_related_listing(&self) -> bool {
+        false
+    }
+
     /// One page of the books the store lists for a series or contributor,
     /// by the store's own id (`listSeries` / `listContributor`).
     ///

@@ -2213,6 +2213,15 @@
             "kind": "bool"
           },
           "offset": 6
+        },
+        {
+          "name": "relatedListing",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 7
         }
       ]
     },

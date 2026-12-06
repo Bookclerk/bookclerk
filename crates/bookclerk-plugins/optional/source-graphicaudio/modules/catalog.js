@@ -917,8 +917,10 @@ export class Catalog {
             }
         }
         const series = seed.series === undefined ? "" : trim(seed.series);
-        if ((own || series !== "") && byId.size < limit) {
-            const query = series !== "" ? series : seed.title;
+        // A bare seed (only a product id) asks for the related list alone, so
+        // no search runs without a series or title to search for.
+        const query = series !== "" ? series : own ? trim(seed.title) : "";
+        if (query !== "" && byId.size < limit) {
             const found = (await this.searchPage(query, 1)) ?? [];
             for (const p of found) {
                 if (!byId.has(p.productId)) {
