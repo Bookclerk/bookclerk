@@ -185,7 +185,22 @@ pub fn db_consume_operation_id(op: &DbAtomicParams, call: &ConsumeCallId) -> Str
         DbAtomicParams::TakeWebauthnChallenge { challenge_id, kind } => {
             format!("takeWebauthnChallenge:{challenge_id}:{kind}:{call}")
         }
-        other => db_atomic_operation_id(other),
+        // Not consume-once: listed by name so a new op has to choose.
+        other @ (DbAtomicParams::DeleteUser { .. }
+        | DbAtomicParams::SetUserStatus { .. }
+        | DbAtomicParams::SetUserPasswordHash { .. }
+        | DbAtomicParams::SetUserRole { .. }
+        | DbAtomicParams::RedeemClaimTicket { .. }
+        | DbAtomicParams::EnqueueJob { .. }
+        | DbAtomicParams::ReserveJobTemp { .. }
+        | DbAtomicParams::ConfirmTotpEnrollment { .. }
+        | DbAtomicParams::DisableUserTotp { .. }
+        | DbAtomicParams::PublishDomainEvent { .. }
+        | DbAtomicParams::SetAcquireStatus { .. }
+        | DbAtomicParams::DispatchEventDeliveries { .. }
+        | DbAtomicParams::ClaimNextEventDelivery { .. }
+        | DbAtomicParams::LinkListing { .. }
+        | DbAtomicParams::WriteCredits { .. }) => db_atomic_operation_id(other),
     }
 }
 

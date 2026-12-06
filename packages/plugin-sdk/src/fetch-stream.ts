@@ -386,8 +386,28 @@ interface RecordedFailure {
 const failures = new Map<string, RecordedFailure>();
 
 /**
+ * Whether `err` names its own wire code: a {@link PluginError}, or one from
+ * another copy of the SDK read structurally. Anything else (a runtime
+ * `TypeError` from a dropped connection, say) carries no code to keep.
+ *
+ * @param err - The thrown value.
+ * @returns `true` when the error carries a string `wireCode`.
+ */
+function isTypedFailure(err: unknown): boolean {
+  return (
+    err !== null &&
+    typeof err === "object" &&
+    typeof (err as { wireCode?: unknown }).wireCode === "string"
+  );
+}
+
+/**
  * Records `err` as the mid-stream failure of body `id`, dropping expired
  * records and, past {@link MAX_PENDING_FETCH_STREAMS}, the oldest.
+ *
+ * Only a typed failure is recorded: an untyped one would settle as
+ * `internal`, so it is left out and the host keeps the transport error its
+ * read already failed with (an interrupted download stays retryable).
  *
  * @param id - The body's id.
  * @param err - What its stream failed with.
@@ -398,6 +418,7 @@ function recordFailure(id: string, err: unknown): void {
     if (recorded.expires <= now) failures.delete(key);
   }
   failures.delete(id);
+  if (!isTypedFailure(err)) return;
   while (failures.size >= MAX_PENDING_FETCH_STREAMS) {
     const oldest = failures.keys().next().value;
     if (oldest === undefined) break;

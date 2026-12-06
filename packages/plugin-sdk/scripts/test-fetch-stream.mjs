@@ -1239,6 +1239,27 @@ const separately = (files) =>
     },
   );
   await assert.rejects(failingLookup.getReader().read(), /gone/);
+  // An untyped failure (a dropped connection) records nothing, so the host
+  // keeps the transport error its read failed with.
+  const [untyped] = fs.registerFetchReply([
+    {
+      open: () =>
+        new ReadableStream({
+          type: "bytes",
+          start(c) {
+            c.enqueue(text("par"));
+          },
+          pull() {
+            throw new TypeError("Network connection lost.");
+          },
+        }),
+      startOffset: 0,
+    },
+  ]);
+  const untypedReader = (await fs.openFetchStream(untyped.id)).getReader();
+  assert.equal(decode((await untypedReader.read()).value), "par");
+  await assert.rejects(untypedReader.read(), /Network connection lost/);
+  assert.equal(fs.takeFetchStreamFailure(untyped.id), null, "nothing recorded");
   // A body that ends cleanly records nothing.
   const [clean] = fs.registerFetchReply([{ open: () => text("whole"), startOffset: 0 }]);
   assert.equal(await new Response(await fs.openFetchStream(clean.id)).text(), "whole");

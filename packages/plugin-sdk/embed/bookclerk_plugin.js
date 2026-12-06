@@ -855,6 +855,9 @@ async function openFetchStream(id) {
 }
 var FETCH_STREAM_FAILURE_TTL_MS = 5 * 60 * 1e3;
 var failures = /* @__PURE__ */ new Map();
+function isTypedFailure(err) {
+  return err !== null && typeof err === "object" && typeof err.wireCode === "string";
+}
 function recordFailure(id, err) {
   const now = Date.now();
   for (const [key, recorded] of failures) {
@@ -862,6 +865,8 @@ function recordFailure(id, err) {
       failures.delete(key);
   }
   failures.delete(id);
+  if (!isTypedFailure(err))
+    return;
   while (failures.size >= MAX_PENDING_FETCH_STREAMS) {
     const oldest = failures.keys().next().value;
     if (oldest === void 0)
