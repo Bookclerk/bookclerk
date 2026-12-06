@@ -4,6 +4,7 @@ import {
   appendShelfPage,
   applyFeedRead,
   EMPTY_SHOWN_FEED,
+  FeedReadIntent,
   orderRowKeepingFirstScreen,
   readWithIntent,
   searchWithSeeAll,
@@ -69,6 +70,31 @@ describe("applyFeedRead", () => {
     const withheld = applyFeedRead(shown, { shelves: [], state: "preparing" }, "live");
     expect(withheld.feed.shelves).toEqual([]);
     expect(withheld.feed.state).toBe("preparing");
+  });
+
+  it("lets a poll that wins the race over Refresh replace the shelves", () => {
+    // Refresh takes ticket 2; a poll started after it (ticket 3) answers
+    // first, so Refresh's own answer is dropped as older.
+    const intent = new FeedReadIntent();
+    const shown = applyFeedRead(EMPTY_SHOWN_FEED, feed("t1", "refreshing", ["a"]), "load");
+    intent.ask("refresh", 2);
+    const polled = applyFeedRead(
+      shown,
+      feed("t1", "refreshing", ["a"]),
+      intent.accepted(3, "live"),
+    );
+    expect(polled.awaitingRefresh).toBe(true);
+    const landed = applyFeedRead(polled, feed("t2", "ready", ["b"]), intent.accepted(4, "live"));
+    expect(landed.feed.shelves.map((s) => s.id)).toEqual(["b"]);
+    expect(landed.awaitingRefresh).toBe(false);
+  });
+
+  it("keeps the intent for its own read and drops it when that read fails", () => {
+    const intent = new FeedReadIntent();
+    intent.ask("refresh", 5);
+    expect(intent.accepted(4, "live")).toBe("live");
+    intent.failed(5);
+    expect(intent.accepted(6, "live")).toBe("live");
   });
 
   it("lets a live read that wins carry the viewer's Refresh", () => {

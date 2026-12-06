@@ -57,8 +57,8 @@ import {
   appendShelfPage,
   applyFeedRead,
   EMPTY_SHOWN_FEED,
+  FeedReadIntent,
   orderRowKeepingFirstScreen,
-  readWithIntent,
   searchWithSeeAll,
   seeAllShelfFromSearch,
   shelfHasMore,
@@ -280,14 +280,14 @@ export function DiscoverPage({
     // wishlist read never hides shelves that did load; the first failure is
     // still thrown for the caller to report.
     const ticket = feedReads.current.begin();
-    if (read !== "live") askedRead.current = { read, ticket };
+    if (read !== "live") feedIntent.current.ask(read, ticket);
     const [f, w] = await Promise.allSettled([fetchDiscoverFeed(), fetchWishlist()]);
     if (f.status === "fulfilled") {
       if (feedReads.current.accept(ticket)) applyAcceptedRead(ticket, f.value, read);
       setFeedFailed(false);
       setVisibleShelvesCount(SHELVES_INITIAL);
     } else {
-      if (askedRead.current?.ticket === ticket) askedRead.current = null;
+      feedIntent.current.failed(ticket);
       setFeedFailed(true);
     }
     if (w.status === "fulfilled") setWishlist(w.value);
@@ -304,12 +304,9 @@ export function DiscoverPage({
   // The newest Refresh or load not applied yet. A live read that started
   // after it and answers first wins the ticket race, so it is applied
   // with that intent instead, and the viewer need not press Refresh again.
-  const askedRead = useRef<{ read: FeedRead; ticket: number } | null>(null);
+  const feedIntent = useRef(new FeedReadIntent());
   function applyAcceptedRead(ticket: number, next: DiscoverFeed, read: FeedRead) {
-    const asked = askedRead.current;
-    const carries = asked !== null && asked.ticket <= ticket;
-    if (carries) askedRead.current = null;
-    const effective = carries ? readWithIntent(read, asked.read) : read;
+    const effective = feedIntent.current.accepted(ticket, read);
     setShown((prev) => applyFeedRead(prev, next, effective));
     setFeedLoaded(true);
   }

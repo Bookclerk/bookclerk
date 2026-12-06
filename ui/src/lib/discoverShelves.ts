@@ -97,6 +97,52 @@ export function readWithIntent(read: FeedRead, asked: FeedRead): FeedRead {
   return read === "live" ? asked : read;
 }
 
+/**
+ * The newest Refresh or load the viewer asked for whose answer has not been
+ * applied yet. Feed reads race (a Refresh, a live update, a poll), and only
+ * the read with the newest ticket is applied; a live read or poll that
+ * started after the viewer's Refresh and wins the race carries its intent,
+ * so the viewer need not press Refresh again.
+ */
+export class FeedReadIntent {
+  /** The pending Refresh or load, with the ticket its read took. */
+  private asked: { read: FeedRead; ticket: number } | null = null;
+
+  /**
+   * Records a Refresh or load the viewer asked for.
+   *
+   * @param read - `refresh` or `load`.
+   * @param ticket - The ticket its read took.
+   */
+  ask(read: FeedRead, ticket: number): void {
+    this.asked = { read, ticket };
+  }
+
+  /**
+   * Forgets the pending intent when its own read failed.
+   *
+   * @param ticket - The failed read's ticket.
+   */
+  failed(ticket: number): void {
+    if (this.asked?.ticket === ticket) this.asked = null;
+  }
+
+  /**
+   * The reason to apply an accepted read with, consuming the pending
+   * intent when the read started at or after it.
+   *
+   * @param ticket - The accepted read's ticket.
+   * @param read - Why that read was made.
+   * @returns The reason for {@link applyFeedRead}.
+   */
+  accepted(ticket: number, read: FeedRead): FeedRead {
+    const asked = this.asked;
+    if (asked === null || asked.ticket > ticket) return read;
+    this.asked = null;
+    return readWithIntent(read, asked.read);
+  }
+}
+
 /** Query parameter that names the shelf a See all view shows. */
 export const SEE_ALL_PARAM = "shelf";
 
