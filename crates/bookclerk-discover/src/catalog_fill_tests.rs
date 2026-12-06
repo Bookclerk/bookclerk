@@ -20,6 +20,10 @@ struct Store {
     fail_page: Option<u32>,
     /// The pages it was asked for.
     asked: Arc<Mutex<Vec<u32>>>,
+    /// Its related list for any product, when it answers related lists.
+    related: Option<Vec<CatalogHit>>,
+    /// The seeds its related lists were asked with.
+    seeds: Arc<Mutex<Vec<bookclerk_source::ExpandSeed>>>,
 }
 
 #[async_trait::async_trait]
@@ -80,6 +84,28 @@ impl ContentSource for Store {
         self.lists_series && kind == EntityKind::Series
     }
 
+    fn answers_related_listing(&self) -> bool {
+        self.related.is_some()
+    }
+
+    async fn expand_candidates(
+        &self,
+        seed: &bookclerk_source::ExpandSeed,
+        limit: usize,
+    ) -> bookclerk_source::Result<Vec<CatalogHit>> {
+        self.seeds.lock().unwrap().push(seed.clone());
+        if self.limited {
+            return Err(bookclerk_source::SourceError::RateLimited(None));
+        }
+        Ok(self
+            .related
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .take(limit)
+            .collect())
+    }
+
     async fn list_entity(
         &self,
         query: &EntityQuery,
@@ -131,6 +157,8 @@ fn store(lists_series: bool, limited: bool) -> Store {
         limited,
         fail_page: None,
         asked: Arc::new(Mutex::new(Vec::new())),
+        related: None,
+        seeds: Arc::new(Mutex::new(Vec::new())),
     }
 }
 
@@ -144,6 +172,7 @@ fn target(kind: StoreEntityKindKey, value: &str) -> FillTarget {
             value: value.into(),
         },
         name: Some("The Expanse".into()),
+        listing_id: None,
     }
 }
 
@@ -231,4 +260,90 @@ async fn a_fill_stops_at_its_budget_a_rate_limit_or_an_unlisted_kind() {
     assert_eq!(failed.calls, 2);
     assert_eq!(failed.books, 2);
     assert!(matches!(failed.end, FillEnd::Failed(_)), "{failed:?}");
+}
+
+/// A held listing's related list is read with a seed naming only its
+/// product id, pooled and kept in the store's order; an empty answer keeps
+/// the list read before, and a store that does not answer related lists is
+/// not asked.
+#[tokio::test]
+async fn a_related_list_is_pooled_and_kept_in_order() {
+    let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        .await
+        .unwrap();
+    let now = chrono::Utc::now();
+    let held = library
+        .record_catalog_listings(&[crate::pool::catalog_listing("audible", "us", &book(9), now)])
+        .await
+        .unwrap()
+        .ids
+        .into_iter()
+        .flatten()
+        .next()
+        .expect("held listing pooled");
+    let mut related = target(StoreEntityKindKey::Related, "B000000009");
+    related.listing_id = Some(held.clone());
+
+    // Not asked when the store does not answer related lists.
+    let plain = store(false, false);
+    let report = fill_target(&plain, &library, &related, 5).await;
+    assert_eq!((report.calls, report.end), (0, FillEnd::Unsupported));
+
+    let mut answering = store(false, false);
+    answering.related = Some(vec![book(3), book(1), book(9)]);
+    let report = fill_target(&answering, &library, &related, 5).await;
+    assert_eq!(report.calls, 1);
+    assert!(matches!(report.end, FillEnd::Listed(_)), "{report:?}");
+    let seed = answering.seeds.lock().unwrap()[0].clone();
+    assert_eq!(
+        (
+            seed.source.as_str(),
+            seed.product_id.as_str(),
+            seed.title.as_str()
+        ),
+        ("audible", "B000000009", "")
+    );
+    assert!(seed.authors.is_none() && seed.series.is_none());
+    let stored = library
+        .listing_relations_from(
+            std::slice::from_ref(&held),
+            bookclerk_library::RelationKind::Related,
+            now - chrono::Duration::seconds(1),
+        )
+        .await
+        .unwrap();
+    let ids = stored.get(&held).cloned().unwrap_or_default();
+    // The listing itself is not related to itself.
+    assert_eq!(ids.len(), 2, "{ids:?}");
+
+    // An empty answer keeps what was read before.
+    let mut empty = store(false, false);
+    empty.related = Some(Vec::new());
+    let report = fill_target(&empty, &library, &related, 5).await;
+    assert!(matches!(report.end, FillEnd::Listed(_)), "{report:?}");
+    let again = library
+        .listing_relations_from(
+            std::slice::from_ref(&held),
+            bookclerk_library::RelationKind::Related,
+            now - chrono::Duration::seconds(1),
+        )
+        .await
+        .unwrap();
+    assert_eq!(again.get(&held), Some(&ids));
+
+    // No calls left, a rate limit, or a listing the pool lost.
+    assert_eq!(
+        fill_target(&answering, &library, &related, 0).await.end,
+        FillEnd::OutOfCalls
+    );
+    let mut limited = store(false, true);
+    limited.related = Some(vec![book(1)]);
+    assert_eq!(
+        fill_target(&limited, &library, &related, 5).await.end,
+        FillEnd::RateLimited
+    );
+    let lost = target(StoreEntityKindKey::Related, "B000000009");
+    let report = fill_target(&answering, &library, &lost, 5).await;
+    assert_eq!(report.calls, 0);
+    assert!(matches!(report.end, FillEnd::Listed(_)), "{report:?}");
 }

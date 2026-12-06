@@ -2,7 +2,6 @@
 //! each one, records what the store said and counts its calls.
 
 use bookclerk_resolve as resolve;
-use bookclerk_storefront::EntityKind;
 use chrono::{Duration, TimeZone as _, Utc};
 use sea_orm::EntityTrait;
 
@@ -86,7 +85,7 @@ async fn a_held_books_store_ids_wait_until_listed_then_come_due_again() {
             ["audible"],
             "{profile:?}"
         );
-        let both = [EntityKind::Series, EntityKind::Contributor];
+        let both = [StoreEntityKindKey::Series, StoreEntityKindKey::Contributor];
         let due = store
             .due_store_entities("audible", &both, t0, 10)
             .await
@@ -110,7 +109,7 @@ async fn a_held_books_store_ids_wait_until_listed_then_come_due_again() {
         );
         // A store that lists only series is asked only for series.
         let series_only = store
-            .due_store_entities("audible", &[EntityKind::Series], t0, 10)
+            .due_store_entities("audible", &[StoreEntityKindKey::Series], t0, 10)
             .await
             .unwrap();
         assert_eq!(series_only.len(), 1, "{profile:?}");
@@ -289,7 +288,7 @@ async fn many_store_ids_are_wanted_together_and_a_deferred_one_waits() {
             .want_store_entities_for_works(&works, t0)
             .await
             .unwrap();
-        let people = [EntityKind::Contributor];
+        let people = [StoreEntityKindKey::Contributor];
         // The keyset reader pages for the minimum profile's one result row
         // per statement.
         let all = store
@@ -371,7 +370,7 @@ async fn the_store_ids_of_many_works_are_wanted_at_once() {
             .await
             .unwrap();
         let due = store
-            .due_store_entities("audible", &[EntityKind::Contributor], t0, 100)
+            .due_store_entities("audible", &[StoreEntityKindKey::Contributor], t0, 100)
             .await
             .unwrap();
         assert_eq!(due.len(), 40, "{profile:?}");
@@ -429,7 +428,7 @@ async fn a_long_profile_is_cut_to_the_cell_limit() {
         let due = store
             .due_store_entities(
                 "audible",
-                &[EntityKind::Series],
+                &[StoreEntityKindKey::Series],
                 t0 + Duration::seconds(1),
                 10,
             )
@@ -492,7 +491,7 @@ async fn store_ids_reported_later_are_attached() {
             store
                 .due_store_entities(
                     "audible",
-                    &[EntityKind::Series, EntityKind::Contributor],
+                    &[StoreEntityKindKey::Series, StoreEntityKindKey::Contributor],
                     t0,
                     10
                 )
@@ -563,5 +562,123 @@ async fn works_held_since_reads_only_new_holdings() {
             (vec![], None),
             "{profile:?}"
         );
+    }
+}
+
+/// The pool id of the audible listing `product_id`.
+async fn listing_id(store: &LibraryStore, product_id: &str) -> String {
+    use sea_orm::{ColumnTrait as _, QueryFilter as _};
+    crate::entities::store_listings::Entity::find()
+        .filter(crate::entities::store_listings::Column::ProductId.eq(product_id))
+        .one(&store.db)
+        .await
+        .unwrap()
+        .expect("listing in the pool")
+        .id
+}
+
+/// A held listing waits for its related list; the list is stored in the
+/// store's order, replaced by the next read, read back only while fresh,
+/// and pruned with the listings it names, under every database profile.
+#[tokio::test]
+async fn a_held_listings_related_list_is_stored_and_replaced() {
+    use super::RelationKind;
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        store
+            .upsert_account("audible", "acct-1", "us", None, true, "store")
+            .await
+            .unwrap();
+        store
+            .record_listing(
+                &book(),
+                &resolve::HoldingDraft {
+                    holder: resolve::Holder::Account("acct-1".into()),
+                    entitlement: resolve::Entitlement::Purchase,
+                    purchased_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        for n in 2..=4 {
+            let other = resolve::Listing {
+                key: resolve::ListingKey {
+                    product_id: format!("B00000000{n}"),
+                    ..book().key
+                },
+                title: format!("Related {n}"),
+                ..book()
+            };
+            store.record_catalog_listing(&other).await.unwrap();
+        }
+        let held = listing_id(&store, "B000000001").await;
+        let work = series_entries::Entity::find()
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .work_id;
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+        store
+            .want_store_entities_for_works(std::slice::from_ref(&work), t0)
+            .await
+            .unwrap();
+        let due = store
+            .due_store_entities("audible", &[StoreEntityKindKey::Related], t0, 10)
+            .await
+            .unwrap();
+        // Only the held listing has a related row; the catalog ones do not.
+        assert_eq!(due.len(), 1, "{profile:?}");
+        assert_eq!(due[0].key, key(StoreEntityKindKey::Related, "B000000001"));
+        assert_eq!(due[0].listing_id.as_deref(), Some(held.as_str()));
+        assert_eq!(due[0].name.as_deref(), Some("Leviathan Wakes"));
+
+        let two = listing_id(&store, "B000000002").await;
+        let three = listing_id(&store, "B000000003").await;
+        let four = listing_id(&store, "B000000004").await;
+        // The listing itself and repeats are skipped.
+        store
+            .record_listing_relations(
+                &held,
+                RelationKind::Related,
+                &[three.clone(), held.clone(), two.clone(), three.clone()],
+                t0,
+            )
+            .await
+            .unwrap();
+        let read = store
+            .listing_relations_from(std::slice::from_ref(&held), RelationKind::Related, t0)
+            .await
+            .unwrap();
+        assert_eq!(
+            read.get(&held),
+            Some(&vec![three.clone(), two.clone()]),
+            "{profile:?}"
+        );
+        assert!(store
+            .listing_relations_from(
+                std::slice::from_ref(&held),
+                RelationKind::Related,
+                t0 + Duration::seconds(1)
+            )
+            .await
+            .unwrap()
+            .is_empty());
+        store
+            .record_listing_relations(&held, RelationKind::Related, &[four.clone()], t0)
+            .await
+            .unwrap();
+        let read = store
+            .listing_relations_from(std::slice::from_ref(&held), RelationKind::Related, t0)
+            .await
+            .unwrap();
+        assert_eq!(read.get(&held), Some(&vec![four]), "{profile:?}");
+        // Pruning every unreferenced listing takes the relation with it.
+        assert!(store.prune_catalog_listings_over(0).await.unwrap() >= 1);
+        assert!(store
+            .listing_relations_from(std::slice::from_ref(&held), RelationKind::Related, t0)
+            .await
+            .unwrap()
+            .is_empty());
     }
 }

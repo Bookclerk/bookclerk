@@ -7,9 +7,14 @@
 //! ([`bookclerk_library::LibraryStore::record_store_entity_fill`]); this
 //! module asks the store and pools its answers. See
 //! `docs/internals/discovery.md`, *Catalog fill*.
+//!
+//! A related target (a held or wished listing) is read with one
+//! `expandCandidates` call that names only the listing's product id; the
+//! store's related titles are pooled and kept, in its order, as the
+//! listing's `listing_relations`.
 
-use bookclerk_library::{FillTarget, LibraryStore, StoreEntityProfile};
-use bookclerk_source::{ContentSource, EntityKind, EntityQuery, SourceError};
+use bookclerk_library::{FillTarget, LibraryStore, RelationKind, StoreEntityProfile};
+use bookclerk_source::{ContentSource, EntityQuery, ExpandSeed, SourceError};
 use chrono::Utc;
 
 use crate::pool::catalog_listing;
@@ -23,6 +28,9 @@ pub const MAX_FILL_PAGES: u32 = 10;
 
 /// Marketplace a store id without one is listed in.
 const DEFAULT_REGION: &str = "us";
+
+/// Most related titles kept for one listing.
+pub const RELATED_LIMIT: usize = 24;
 
 /// How one target's listing ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,20 +88,22 @@ pub async fn fill_target(
     target: &FillTarget,
     max_calls: u64,
 ) -> FillReport {
-    let kind = EntityKind::from(target.key.kind);
     let mut report = FillReport {
         calls: 0,
         books: 0,
         end: FillEnd::Unsupported,
     };
-    if !source.answers_entity_listing(kind) {
-        return report;
-    }
     let region = if target.key.marketplace.is_empty() {
         DEFAULT_REGION.to_string()
     } else {
         target.key.marketplace.clone()
     };
+    let Some(kind) = target.key.kind.entity_kind() else {
+        return fill_related(source, library, target, &region, max_calls).await;
+    };
+    if !source.answers_entity_listing(kind) {
+        return report;
+    }
     let mut profile: Option<StoreEntityProfile> = None;
     let mut page = 1u32;
     let mut interrupted = false;
@@ -163,6 +173,104 @@ pub async fn fill_target(
         // of the id.
         None => FillEnd::Listed(StoreEntityProfile::default()),
     };
+    report
+}
+
+/// Reads the related list of a held or wished listing: one
+/// `expandCandidates` call naming only its product id, the hits pooled and
+/// stored, in the store's order, as the listing's relations.
+///
+/// An empty answer stores nothing (a guest's failure can read as an empty
+/// success), so relations read earlier stay until a later answer replaces
+/// them; the target still counts as listed.
+///
+/// # Arguments
+///
+/// * `source` - The storefront the listing belongs to.
+/// * `library` - Where the related titles are pooled.
+/// * `target` - The listing's store id, with its pool id when the pool
+///   still holds it.
+/// * `region` - The marketplace asked.
+/// * `max_calls` - Calls this fill may make.
+async fn fill_related(
+    source: &dyn ContentSource,
+    library: &LibraryStore,
+    target: &FillTarget,
+    region: &str,
+    max_calls: u64,
+) -> FillReport {
+    let mut report = FillReport {
+        calls: 0,
+        books: 0,
+        end: FillEnd::Unsupported,
+    };
+    if !source.answers_related_listing() {
+        return report;
+    }
+    let Some(from) = target.listing_id.as_deref() else {
+        // The pool no longer holds the listing: there is nothing to relate
+        // titles to until a holding or wish names it again.
+        report.end = FillEnd::Listed(StoreEntityProfile::default());
+        return report;
+    };
+    if max_calls == 0 {
+        report.end = FillEnd::OutOfCalls;
+        return report;
+    }
+    let seed = ExpandSeed {
+        source: source.plugin_key().to_string(),
+        product_id: target.key.value.clone(),
+        title: String::new(),
+        authors: None,
+        narrators: None,
+        series: None,
+        series_asin: None,
+        asin: None,
+        isbn: None,
+        region: region.to_string(),
+    };
+    report.calls = 1;
+    let hits = match source.expand_candidates(&seed, RELATED_LIMIT).await {
+        Ok(hits) => hits,
+        Err(SourceError::RateLimited(_)) => {
+            report.end = FillEnd::RateLimited;
+            return report;
+        }
+        Err(err) => {
+            report.end = FillEnd::Failed(err.to_string());
+            return report;
+        }
+    };
+    let now = Utc::now();
+    let listings: Vec<_> = hits
+        .iter()
+        .take(RELATED_LIMIT)
+        .map(|hit| catalog_listing(source.plugin_key(), region, hit, now))
+        .collect();
+    if !listings.is_empty() {
+        let recorded = match library.record_catalog_listings(&listings).await {
+            Ok(recorded) => recorded,
+            Err(err) => {
+                report.end = FillEnd::Failed(err.to_string());
+                return report;
+            }
+        };
+        let related: Vec<String> = recorded.ids.into_iter().flatten().collect();
+        report.books = related.len();
+        if let Err(err) = library
+            .record_listing_relations(from, RelationKind::Related, &related, now)
+            .await
+        {
+            report.end = FillEnd::Failed(err.to_string());
+            return report;
+        }
+    }
+    report.end = FillEnd::Listed(StoreEntityProfile {
+        found: true,
+        name: target.name.clone(),
+        book_count: u32::try_from(report.books).ok(),
+        ..StoreEntityProfile::default()
+    });
     report
 }
 

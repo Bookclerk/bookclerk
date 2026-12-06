@@ -69,6 +69,10 @@ pub const LEFT_BEHIND_TABLES: &[(&str, &str)] = &[
         "derived: the catalog fill job lists each store's series and people again",
     ),
     (
+        "listing_relations",
+        "derived: the catalog fill job reads each store's related lists again",
+    ),
+    (
         "catalog_fill_calls",
         "transient: today's count of catalog fill calls per store",
     ),

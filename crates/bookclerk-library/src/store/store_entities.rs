@@ -11,6 +11,12 @@
 //! ([`LibraryStore::record_store_entity_fill`]). Calls are counted per store
 //! and day ([`LibraryStore::catalog_fill_calls_on`]) so the job keeps to its
 //! daily cap. See `docs/internals/discovery.md`, *Catalog fill*.
+//!
+//! The held and wished listings themselves get `related` rows, keyed by the
+//! store's product id: the fill asks the store for the listing's related
+//! list and keeps it in `listing_relations`
+//! ([`LibraryStore::record_listing_relations`]), which Discover's ranking
+//! reads as edges ([`LibraryStore::listing_relations_from`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,10 +29,11 @@ use super::catalog_listings::cell_room;
 use super::keyset::{read_keyset_limit, KeyOrder};
 use super::library_model::{find_chunked, find_chunked_paged};
 use super::LibraryStore;
+use crate::control_plane::batch;
 use crate::entities::{
     catalog_fill_calls, contributor_identifiers, contributors, credits, editions, expressions,
-    holdings, series, series_entries, series_identifiers, store_entities, store_listings,
-    title_requests,
+    holdings, listing_relations, series, series_entries, series_identifiers, store_entities,
+    store_listings, title_request_sources, title_requests,
 };
 use crate::error::{LibraryError, Result};
 use crate::RequestStatus;
@@ -55,35 +62,31 @@ fn token_fit(value: Option<&str>, room: usize) -> Option<String> {
 /// Credit roles whose people get pages (and so get listed).
 const LISTED_ROLES: [&str; 2] = ["author", "narrator"];
 
-/// One store id of a series or person.
+/// One store id of a series or person, or (for [`StoreEntityKindKey::Related`])
+/// of a held or wished listing.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StoreEntityKey {
-    /// Series or contributor.
+    /// Series, contributor or a listing's related list.
     pub kind: StoreEntityKindKey,
     /// The store's plugin key.
     pub scheme: String,
     /// Lower-cased marketplace; empty when the store's ids have none.
     pub marketplace: String,
-    /// The store's id.
+    /// The store's id (its product id, for a related list).
     pub value: String,
 }
 
-/// [`EntityKind`] in a form that orders, for [`StoreEntityKey`].
+/// What a `store_entities` row lists: an [`EntityKind`] (`listSeries`,
+/// `listContributor`) or a listing's related list (`expandCandidates` with a
+/// bare product id), in a form that orders, for [`StoreEntityKey`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StoreEntityKindKey {
     /// A series.
     Series,
     /// A contributor.
     Contributor,
-}
-
-impl From<StoreEntityKindKey> for EntityKind {
-    fn from(kind: StoreEntityKindKey) -> Self {
-        match kind {
-            StoreEntityKindKey::Series => Self::Series,
-            StoreEntityKindKey::Contributor => Self::Contributor,
-        }
-    }
+    /// The related list of one of the store's listings.
+    Related,
 }
 
 impl From<EntityKind> for StoreEntityKindKey {
@@ -96,10 +99,34 @@ impl From<EntityKind> for StoreEntityKindKey {
 }
 
 impl StoreEntityKindKey {
-    /// Stored spelling (`series`, `contributor`).
+    /// Stored spelling (`series`, `contributor`, `related`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
-        EntityKind::from(self).as_str()
+        match self {
+            Self::Series => EntityKind::Series.as_str(),
+            Self::Contributor => EntityKind::Contributor.as_str(),
+            Self::Related => "related",
+        }
+    }
+
+    /// Reads the stored spelling back; `None` for any other text.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "related" => Some(Self::Related),
+            other => EntityKind::parse(other).map(Self::from),
+        }
+    }
+
+    /// The entity the store lists for this kind; `None` for a related list,
+    /// which is not an entity listing.
+    #[must_use]
+    pub fn entity_kind(self) -> Option<EntityKind> {
+        match self {
+            Self::Series => Some(EntityKind::Series),
+            Self::Contributor => Some(EntityKind::Contributor),
+            Self::Related => None,
+        }
     }
 }
 
@@ -109,8 +136,31 @@ pub struct FillTarget {
     /// The store id.
     pub key: StoreEntityKey,
     /// The name of the series or person the id names in the library, a hint
-    /// for stores that list people by a name search.
+    /// for stores that list people by a name search; a related target's
+    /// listing title.
     pub name: Option<String>,
+    /// For a related target, the pool listing whose related list it is
+    /// (`store_listings.id`); `None` for series and people, and for a
+    /// listing the pool no longer holds.
+    pub listing_id: Option<String>,
+}
+
+/// The kind of a `listing_relations` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RelationKind {
+    /// The store's own related list for the listing ("listeners also
+    /// enjoyed").
+    Related,
+}
+
+impl RelationKind {
+    /// Stored spelling (`related`).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Related => "related",
+        }
+    }
 }
 
 /// What a store's listing said about one of its series or people.
@@ -257,6 +307,10 @@ impl LibraryStore {
                 value: id.value,
             });
         }
+
+        // The held and wished listings of the works: each store's related
+        // list for them.
+        keys.extend(self.related_keys_for_works(work_ids).await?);
 
         let schemes: BTreeSet<String> = keys.iter().map(|k| k.scheme.clone()).collect();
         let keys: Vec<StoreEntityKey> = keys.into_iter().collect();
@@ -475,7 +529,7 @@ impl LibraryStore {
     pub async fn due_store_entities(
         &self,
         scheme: &str,
-        kinds: &[EntityKind],
+        kinds: &[StoreEntityKindKey],
         stale_before: DateTime<Utc>,
         limit: u64,
     ) -> Result<Vec<FillTarget>> {
@@ -506,15 +560,16 @@ impl LibraryStore {
         let mut targets: Vec<FillTarget> = rows
             .into_iter()
             .filter_map(|row| {
-                let kind = EntityKind::parse(&row.kind)?;
+                let kind = StoreEntityKindKey::parse(&row.kind)?;
                 Some(FillTarget {
                     key: StoreEntityKey {
-                        kind: kind.into(),
+                        kind,
                         scheme: row.scheme,
                         marketplace: row.marketplace,
                         value: row.value,
                     },
                     name: None,
+                    listing_id: None,
                 })
             })
             .collect();
@@ -553,8 +608,10 @@ impl LibraryStore {
                         person_of.insert(triple, row.contributor_id);
                     }
                 }
+                StoreEntityKindKey::Related => {}
             }
         }
+        self.name_related_targets(targets).await?;
         let series_ids: Vec<String> = series_of.values().cloned().collect();
         let series_names: BTreeMap<String, String> =
             find_chunked::<series::Entity, _>(self, &series_ids, |chunk| {
@@ -586,9 +643,228 @@ impl LibraryStore {
                     .get(&triple)
                     .and_then(|id| person_names.get(id))
                     .cloned(),
+                StoreEntityKindKey::Related => continue,
             };
         }
         Ok(())
+    }
+
+    /// The `related` keys of the pool listings of `work_ids` that someone
+    /// holds or an open wish names: one per store listing (its plugin key,
+    /// marketplace and product id).
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn related_keys_for_works(&self, work_ids: &[String]) -> Result<Vec<StoreEntityKey>> {
+        let expression_ids: Vec<String> =
+            find_chunked_paged(self, work_ids, &[expressions::Column::Id], |chunk| {
+                expressions::Entity::find()
+                    .filter(expressions::Column::WorkId.is_in(chunk.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        let edition_ids: Vec<String> =
+            find_chunked_paged(self, &expression_ids, &[editions::Column::Id], |chunk| {
+                editions::Entity::find()
+                    .filter(editions::Column::ExpressionId.is_in(chunk.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        let listings =
+            find_chunked_paged(self, &edition_ids, &[store_listings::Column::Id], |chunk| {
+                store_listings::Entity::find()
+                    .filter(store_listings::Column::EditionId.is_in(chunk.iter().cloned()))
+            })
+            .await?;
+        let listing_ids: Vec<String> = listings.iter().map(|l| l.id.clone()).collect();
+        let mut wanted: BTreeSet<String> =
+            find_chunked_paged(self, &listing_ids, &[holdings::Column::Id], |chunk| {
+                holdings::Entity::find()
+                    .filter(holdings::Column::ListingId.is_in(chunk.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|h| h.listing_id)
+            .collect();
+        let wish_sources = find_chunked_paged(
+            self,
+            &listing_ids,
+            &[title_request_sources::Column::Id],
+            |chunk| {
+                title_request_sources::Entity::find()
+                    .filter(title_request_sources::Column::ListingId.is_in(chunk.iter().cloned()))
+            },
+        )
+        .await?;
+        // A wish for one of the works is open when its row says so; its
+        // sources name the listings it wants.
+        let open: BTreeSet<i64> =
+            find_chunked_paged(self, work_ids, &[title_requests::Column::Id], |chunk| {
+                title_requests::Entity::find()
+                    .filter(title_requests::Column::WorkId.is_in(chunk.iter().cloned()))
+                    .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()))
+            })
+            .await?
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        wanted.extend(
+            wish_sources
+                .into_iter()
+                .filter(|s| open.contains(&s.title_request_id))
+                .filter_map(|s| s.listing_id),
+        );
+        Ok(listings
+            .into_iter()
+            .filter(|l| wanted.contains(&l.id))
+            .map(|l| StoreEntityKey {
+                kind: StoreEntityKindKey::Related,
+                scheme: l.plugin_key,
+                marketplace: l.marketplace,
+                value: l.product_id,
+            })
+            .collect())
+    }
+
+    /// Fills each related target's [`FillTarget::listing_id`] and
+    /// [`FillTarget::name`] from the pool listing its store id names.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn name_related_targets(&self, targets: &mut [FillTarget]) -> Result<()> {
+        for target in targets
+            .iter_mut()
+            .filter(|t| t.key.kind == StoreEntityKindKey::Related)
+        {
+            let k = &target.key;
+            let listing = store_listings::Entity::find()
+                .filter(store_listings::Column::PluginKey.eq(k.scheme.as_str()))
+                .filter(store_listings::Column::Marketplace.eq(k.marketplace.as_str()))
+                .filter(store_listings::Column::ProductId.eq(k.value.as_str()))
+                .one(&self.db)
+                .await
+                .map_err(LibraryError::from_db_err)?;
+            if let Some(listing) = listing {
+                target.name = Some(listing.title);
+                target.listing_id = Some(listing.id);
+            }
+        }
+        Ok(())
+    }
+
+    /// Replaces the `kind` relations of one listing with `to_listing_ids`,
+    /// in the store's order, in one atomic batch.
+    ///
+    /// # Arguments
+    ///
+    /// * `from_listing_id` - The listing the store related titles to.
+    /// * `kind` - The relation (`related`).
+    /// * `to_listing_ids` - The related listings, best first; the listing
+    ///   itself and repeats are skipped.
+    /// * `now` - When the store was read.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn record_listing_relations(
+        &self,
+        from_listing_id: &str,
+        kind: RelationKind,
+        to_listing_ids: &[String],
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let stamp = now.to_rfc3339();
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let ordered: Vec<&str> = to_listing_ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| *id != from_listing_id && seen.insert(id))
+            .collect();
+        let mut statements = vec![batch::exec(
+            "DELETE FROM listing_relations WHERE from_listing_id = ? AND kind = ?",
+            vec![batch::text(from_listing_id), batch::text(kind.as_str())],
+        )];
+        // Five binds per row; each insert stays within the bind limit.
+        let per = (self.lookup_chunk() / 5).max(1);
+        for (offset, chunk) in (0_i64..).step_by(per).zip(ordered.chunks(per)) {
+            let mut sql = String::from(
+                "INSERT INTO listing_relations                  (from_listing_id, kind, to_listing_id, rank, observed_at) VALUES ",
+            );
+            let mut binds = Vec::new();
+            for (i, (rank, to)) in (offset..).zip(chunk).enumerate() {
+                if i > 0 {
+                    sql.push_str(", ");
+                }
+                sql.push_str("(?, ?, ?, ?, ?)");
+                binds.push(batch::text(from_listing_id));
+                binds.push(batch::text(kind.as_str()));
+                binds.push(batch::text(to));
+                binds.push(batch::int(rank));
+                binds.push(batch::text(&stamp));
+            }
+            statements.push(batch::exec(&sql, binds));
+        }
+        let operation_id = format!("listing-relations-{}", uuid::Uuid::new_v4());
+        self.execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
+        Ok(())
+    }
+
+    /// The `kind` relations of `from_listing_ids` read since `fresh_since`,
+    /// each listing's in the store's order.
+    ///
+    /// # Returns
+    ///
+    /// For each listing with relations, its related listing ids, best
+    /// first. A listing whose relations are older than `fresh_since`, or
+    /// that has none, is absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn listing_relations_from(
+        &self,
+        from_listing_ids: &[String],
+        kind: RelationKind,
+        fresh_since: DateTime<Utc>,
+    ) -> Result<BTreeMap<String, Vec<String>>> {
+        let stamp = fresh_since.to_rfc3339();
+        let rows = find_chunked_paged(
+            self,
+            from_listing_ids,
+            &[
+                listing_relations::Column::FromListingId,
+                listing_relations::Column::Kind,
+                listing_relations::Column::ToListingId,
+            ],
+            |chunk| {
+                listing_relations::Entity::find()
+                    .filter(listing_relations::Column::FromListingId.is_in(chunk.iter().cloned()))
+                    .filter(listing_relations::Column::Kind.eq(kind.as_str()))
+                    .filter(listing_relations::Column::ObservedAt.gte(stamp.clone()))
+            },
+        )
+        .await?;
+        let mut ranked: BTreeMap<String, Vec<(i64, String)>> = BTreeMap::new();
+        for row in rows {
+            ranked
+                .entry(row.from_listing_id)
+                .or_default()
+                .push((row.rank, row.to_listing_id));
+        }
+        Ok(ranked
+            .into_iter()
+            .map(|(from, mut to)| {
+                to.sort();
+                (from, to.into_iter().map(|(_, id)| id).collect())
+            })
+            .collect())
     }
 
     /// Moves a store id to the back of the fill queue, as if wanted at
