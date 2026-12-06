@@ -21,7 +21,7 @@ pub const MAX_RADAR_TITLE_BYTES: usize = 16 * 1024;
 
 /// Body of `POST /api/discover/taste/radar`: a library work by id, or a
 /// store title by what is known of it.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, utoipa::ToSchema)]
 pub struct RadarRequest {
     /// The library work to place. When set, the other fields are not read.
     #[schema(example = "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")]
@@ -102,12 +102,10 @@ fn named(field: Option<&String>) -> Option<&str> {
 
 /// Body of `PATCH /api/discover/taste/axes/{axis_id}`: each field left
 /// out stays as it is.
-#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Default, utoipa::ToSchema)]
 pub struct AxisChoiceBody {
     /// The caller's name for the axis, at most 60 characters; `null`
     /// gives back the profile's name.
-    #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<String>, example = "Cosy mysteries")]
     pub name: Option<Option<String>>,
     /// How much the axis should count.
@@ -137,8 +135,7 @@ impl AxisChoiceBody {
 }
 
 /// Body of `PATCH /api/discover/taste`.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, utoipa::ToSchema)]
 pub struct TasteSettingsBody {
     /// Whether the library's shelves may stand in while the caller has few
     /// books of their own.
@@ -152,6 +149,83 @@ impl TasteSettingsBody {
         self.library_prior
     }
 }
+
+/// Implements `Deserialize` for a body from its field-for-field remote
+/// shadow, accepting only a JSON object: a derived struct also reads from
+/// an array of its fields in order, which the routes refuse.
+macro_rules! object_body {
+    ($body:ty, $shadow:ty, $expecting:literal) => {
+        impl<'de> Deserialize<'de> for $body {
+            fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                /// Reads the body from a map only.
+                struct ObjectOnly;
+                impl<'de> serde::de::Visitor<'de> for ObjectOnly {
+                    type Value = $body;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str($expecting)
+                    }
+                    fn visit_map<A>(self, map: A) -> std::result::Result<$body, A::Error>
+                    where
+                        A: serde::de::MapAccess<'de>,
+                    {
+                        <$shadow>::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    }
+                }
+                deserializer.deserialize_map(ObjectOnly)
+            }
+        }
+    };
+}
+
+/// The fields of [`RadarRequest`] as JSON reads them.
+#[derive(Deserialize)]
+#[serde(remote = "RadarRequest")]
+struct RadarRequestFields {
+    /// See [`RadarRequest::work_id`].
+    work_id: Option<String>,
+    /// See [`RadarRequest::title`].
+    title: Option<String>,
+    /// See [`RadarRequest::authors`].
+    authors: Option<String>,
+    /// See [`RadarRequest::series`].
+    series: Option<String>,
+    /// See [`RadarRequest::genres`].
+    genres: Option<String>,
+    /// See [`RadarRequest::description`].
+    description: Option<String>,
+}
+
+object_body!(RadarRequest, RadarRequestFields, "a radar request object");
+
+/// The fields of [`AxisChoiceBody`] as JSON reads them.
+#[derive(Deserialize)]
+#[serde(remote = "AxisChoiceBody", deny_unknown_fields)]
+struct AxisChoiceFields {
+    /// See [`AxisChoiceBody::name`].
+    #[serde(default, deserialize_with = "present")]
+    name: Option<Option<String>>,
+    /// See [`AxisChoiceBody::importance`].
+    importance: Option<TasteImportance>,
+}
+
+object_body!(AxisChoiceBody, AxisChoiceFields, "an axis choice object");
+
+/// The fields of [`TasteSettingsBody`] as JSON reads them.
+#[derive(Deserialize)]
+#[serde(remote = "TasteSettingsBody", deny_unknown_fields)]
+struct TasteSettingsFields {
+    /// See [`TasteSettingsBody::library_prior`].
+    library_prior: LibraryPrior,
+}
+
+object_body!(
+    TasteSettingsBody,
+    TasteSettingsFields,
+    "a taste settings object"
+);
 
 /// Reads a field that is present, `null` included, as `Some`.
 fn present<'de, D>(deserializer: D) -> std::result::Result<Option<Option<String>>, D::Error>
@@ -213,6 +287,24 @@ pub fn parse_taste_settings_request(body: &[u8]) -> Result<LibraryPrior> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// A body written as an array of its fields in order is refused, as
+    /// the routes refuse it: each body is a JSON object only.
+    #[test]
+    fn an_array_of_the_fields_is_refused() {
+        let radar = parse_taste_radar_request(br#"["s","x_id","tes","x_id","s","aix_des"]"#);
+        assert!(matches!(radar, Err(LibraryError::Invalid(_))), "{radar:?}");
+        let axis = parse_taste_axis_request(br#"[null,"more"]"#);
+        assert!(matches!(axis, Err(LibraryError::Invalid(_))), "{axis:?}");
+        let settings = parse_taste_settings_request(br#"["on"]"#);
+        assert!(
+            matches!(settings, Err(LibraryError::Invalid(_))),
+            "{settings:?}"
+        );
+        // The object forms still read.
+        parse_taste_axis_request(br#"{"name":null,"importance":"more"}"#).unwrap();
+        parse_taste_settings_request(br#"{"library_prior":"on"}"#).unwrap();
+    }
 
     /// A radar names a work, or a title within the bound; a work id wins.
     #[test]
