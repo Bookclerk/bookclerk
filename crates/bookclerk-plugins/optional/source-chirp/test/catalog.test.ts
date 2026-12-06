@@ -503,6 +503,8 @@ test("a seed naming only a Chirp product answers its related list alone", async 
     hits.map((h) => h.productId),
     ["10", "11"],
   );
+  // Only the related list was asked for, not the series.
+  assert.deepEqual(fake.operations(), ["BookclerkRelatedAudiobooks"]);
 });
 
 test("Discover candidates for another store's seed search by author and title", async () => {

@@ -27,7 +27,7 @@ use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, Set};
 
 use super::catalog_listings::cell_room;
 use super::keyset::{read_keyset_limit, KeyOrder};
-use super::library_model::{find_chunked, find_chunked_paged};
+use super::library_model::{find_chunked, find_chunked_paged, find_chunked_paged_by};
 use super::LibraryStore;
 use crate::control_plane::batch;
 use crate::entities::{
@@ -676,7 +676,7 @@ impl LibraryStore {
             .into_iter()
             .map(|e| e.id)
             .collect();
-        let listings =
+        let mut listings =
             find_chunked_paged(self, &edition_ids, &[store_listings::Column::Id], |chunk| {
                 store_listings::Entity::find()
                     .filter(store_listings::Column::EditionId.is_in(chunk.iter().cloned()))
@@ -692,19 +692,11 @@ impl LibraryStore {
             .into_iter()
             .map(|h| h.listing_id)
             .collect();
-        let wish_sources = find_chunked_paged(
-            self,
-            &listing_ids,
-            &[title_request_sources::Column::Id],
-            |chunk| {
-                title_request_sources::Entity::find()
-                    .filter(title_request_sources::Column::ListingId.is_in(chunk.iter().cloned()))
-            },
-        )
-        .await?;
-        // A wish for one of the works is open when its row says so; its
-        // sources name the listings it wants.
-        let open: BTreeSet<i64> =
+        // An open wish for one of the works names the listings it wants in
+        // its sources, read from the wish itself: a wish may name a listing
+        // of another work than its own (two pooled listings it was made
+        // from that resolved apart).
+        let open: Vec<i64> =
             find_chunked_paged(self, work_ids, &[title_requests::Column::Id], |chunk| {
                 title_requests::Entity::find()
                     .filter(title_requests::Column::WorkId.is_in(chunk.iter().cloned()))
@@ -714,12 +706,29 @@ impl LibraryStore {
             .into_iter()
             .map(|r| r.id)
             .collect();
-        wanted.extend(
-            wish_sources
-                .into_iter()
-                .filter(|s| open.contains(&s.title_request_id))
-                .filter_map(|s| s.listing_id),
+        let wished: BTreeSet<String> =
+            find_chunked_paged_by(self, &open, &[title_request_sources::Column::Id], |chunk| {
+                title_request_sources::Entity::find().filter(
+                    title_request_sources::Column::TitleRequestId.is_in(chunk.iter().copied()),
+                )
+            })
+            .await?
+            .into_iter()
+            .filter_map(|s| s.listing_id)
+            .collect();
+        let elsewhere: Vec<String> = wished
+            .iter()
+            .filter(|id| !listing_ids.contains(id))
+            .cloned()
+            .collect();
+        listings.extend(
+            find_chunked_paged(self, &elsewhere, &[store_listings::Column::Id], |chunk| {
+                store_listings::Entity::find()
+                    .filter(store_listings::Column::Id.is_in(chunk.iter().cloned()))
+            })
+            .await?,
         );
+        wanted.extend(wished);
         Ok(listings
             .into_iter()
             .filter(|l| wanted.contains(&l.id))

@@ -244,7 +244,7 @@ async fn fill_related(
         region: region.to_string(),
     };
     report.calls = 1;
-    let hits = match source.expand_candidates(&seed, RELATED_LIMIT).await {
+    let hits = match source.related_listing(&seed, RELATED_LIMIT).await {
         Ok(hits) => hits,
         Err(SourceError::RateLimited(_)) => {
             report.end = FillEnd::RateLimited;

@@ -1803,6 +1803,31 @@ impl ContentSource for ExternalSource {
         }
     }
 
+    async fn related_listing(
+        &self,
+        seed: &ExpandSeed,
+        limit: usize,
+    ) -> bookclerk_source::Result<Vec<CatalogHit>> {
+        let params = expand_candidates_params(seed, limit);
+        // Unlike Discover's soft-failing expansion, a failed call stays an
+        // error: the catalog fill must not record an empty list as read.
+        let call = self
+            .session
+            .storefront(move |src| async move { src.expand_candidates(params).await })
+            .await;
+        match call {
+            Ok(hits) => Ok(hits
+                .into_iter()
+                .filter(|hit| self.declared_hit(hit))
+                .map(catalog_hit_from_abi)
+                .collect()),
+            Err(crate::PluginError::RateLimited { retry_after, .. }) => {
+                Err(bookclerk_source::SourceError::RateLimited(retry_after))
+            }
+            Err(err) => Err(bookclerk_source::SourceError::api(err.to_string())),
+        }
+    }
+
     async fn purchase_hint(
         &self,
         opts: &PurchaseHintOpts,

@@ -2228,6 +2228,10 @@ async fn rank_feed_once(
     let now = Utc::now();
     // Every candidate read, so a later ranking can tell any of them moved.
     let scored = scored.reading(crate::stored_feed::candidates_digest(&stored, scope, now));
+    // And the wishlist queue, read before the ranking reads it: a wish's
+    // price can move with no taste revision.
+    let queue = library.list_global_request_queue().await?;
+    let scored = scored.queued(crate::stored_feed::queue_digest(&queue));
     let rows: Vec<StorefrontCandidate> = stored
         .iter()
         .filter(|row| row.seed_scope == scope)
@@ -2376,6 +2380,12 @@ async fn ranked_from_current_inputs(
     // wrote before it stopped partway, can move the shelves.
     let read = crate::stored_feed::candidates_digest(&rows, stored.scope, Utc::now());
     if scored.candidates.as_deref() != Some(read.as_str()) {
+        return Ok(false);
+    }
+    // The wishlist queue it ranked: a wish's store price can move without
+    // moving any taste revision.
+    let queue = library.list_global_request_queue().await?;
+    if scored.queue.as_deref() != Some(crate::stored_feed::queue_digest(&queue).as_str()) {
         return Ok(false);
     }
     // A book bought since moves none of these revisions: the feed's own
@@ -6502,13 +6512,23 @@ mod tests {
                 .unwrap()
         );
 
-        // A candidate the ranking read moved, shown or not: it ranks again.
+        // A candidate the ranking read moved, shown or not, or the wishlist
+        // queue it read did: it ranks again.
         let mut read_other = stored.clone();
         if let Some(scored) = read_other.scored.as_mut() {
             scored.candidates = Some("0000000000000000".into());
         }
         assert!(
             !ranked_from_current_inputs(&library, &subject, &other, &read_other)
+                .await
+                .unwrap()
+        );
+        let mut queue_moved = stored.clone();
+        if let Some(scored) = queue_moved.scored.as_mut() {
+            scored.queue = Some("0000000000000000".into());
+        }
+        assert!(
+            !ranked_from_current_inputs(&library, &subject, &other, &queue_moved)
                 .await
                 .unwrap()
         );

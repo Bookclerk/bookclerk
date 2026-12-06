@@ -450,6 +450,15 @@ impl ContentSource for OnDemandSource {
         guest.expand_candidates(seed, limit).await
     }
 
+    async fn related_listing(
+        &self,
+        seed: &ExpandSeed,
+        limit: usize,
+    ) -> bookclerk_source::Result<Vec<CatalogHit>> {
+        let (guest, _busy) = self.awake().await?;
+        guest.related_listing(seed, limit).await
+    }
+
     async fn purchase_hint(
         &self,
         opts: &PurchaseHintOpts,

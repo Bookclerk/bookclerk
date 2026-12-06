@@ -2593,7 +2593,7 @@ tree and on its text, in `npm test` (the `workerd_guests` check).
   is not a list. Records stay within the limit, each work and edition id
   appears in the body, ISBNs have the ISBN shape, the URL names the edition
   or else the work, and covers are Open Library cover URLs. Credits are
-  distinct authors, each author id has the `OL…A` shape and appears in
+  authors with distinct names, each author id has the `OL…A` shape and appears in
   the body, and lists stay within their caps. Every string is
   non-empty, well-formed UTF-16 and at most `MAX_TEXT` long, and the
   mapping is deterministic.

@@ -266,6 +266,21 @@ pub trait ContentSource: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// The related list of one of this store's own products: what
+    /// [`Self::expand_candidates`] answers a seed that names only
+    /// `seed.product_id`, with a failed call kept as an error (the store's
+    /// "slow down" as [`crate::SourceError::RateLimited`]) instead of an
+    /// empty answer, so a caller can tell a failure from an empty list.
+    ///
+    /// Default: [`Self::expand_candidates`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the call's failure.
+    async fn related_listing(&self, seed: &ExpandSeed, limit: usize) -> Result<Vec<CatalogHit>> {
+        self.expand_candidates(seed, limit).await
+    }
+
     /// Resolve a purchase / catalog URL (optionally with live price).
     ///
     /// Default: none.

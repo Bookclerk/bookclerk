@@ -715,3 +715,68 @@ async fn a_held_listings_related_list_is_stored_and_replaced() {
             .is_empty());
     }
 }
+
+/// A wish names the listings it wants in its sources: one that belongs to
+/// another work than the wish's own still gets its related row, under every
+/// database profile.
+#[tokio::test]
+async fn a_wished_listing_of_another_work_waits_for_its_related_list() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        // A pooled listing no wish resolves to: its own work.
+        let other = resolve::Listing {
+            key: resolve::ListingKey {
+                product_id: "B000000009".into(),
+                ..book().key
+            },
+            title: "Unrelated Title".into(),
+            ..book()
+        };
+        store.record_catalog_listing(&other).await.unwrap();
+        let named = listing_id(&store, "B000000009").await;
+        let wish = store
+            .create_title_request(&crate::NewTitleRequest {
+                uuid: None,
+                identity_id: None,
+                title: "A Wish of Its Own".into(),
+                authors: Some("Wren Writer".into()),
+                asin: None,
+                isbn: None,
+                notes: None,
+                status: crate::RequestStatus::Open,
+                resolved_edition_id: None,
+                cover_url: None,
+            })
+            .await
+            .unwrap();
+        let other_work = store
+            .works_of_listings(std::slice::from_ref(&named))
+            .await
+            .unwrap();
+        assert!(!other_work.contains(&wish.work_id), "{profile:?}");
+        store
+            .upsert_title_request_sources(
+                wish.id,
+                &[crate::NewTitleRequestSource {
+                    source: "audible".into(),
+                    product_id: "B000000009".into(),
+                    listing_id: Some(named.clone()),
+                    ..crate::NewTitleRequestSource::default()
+                }],
+            )
+            .await
+            .unwrap();
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+        store
+            .want_store_entities_for_works(std::slice::from_ref(&wish.work_id), t0)
+            .await
+            .unwrap();
+        let due = store
+            .due_store_entities("audible", &[StoreEntityKindKey::Related], t0, 10)
+            .await
+            .unwrap();
+        assert_eq!(due.len(), 1, "{profile:?}");
+        assert_eq!(due[0].key, key(StoreEntityKindKey::Related, "B000000009"));
+        assert_eq!(due[0].listing_id.as_deref(), Some(named.as_str()));
+    }
+}

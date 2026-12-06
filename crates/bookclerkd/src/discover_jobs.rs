@@ -856,7 +856,16 @@ pub async fn run_discover_feed(
         let read = library.newest_discover_candidate_fetch(&subject).await?;
         let report =
             bookclerk_discover::rank_subject_feed(&library, &sources, &subject, &opts).await?;
-        changed |= report.stored && report.changed;
+        if report.stored && report.changed && !changed {
+            // Published as soon as it is stored, so a read that fails after
+            // it (and a retry that then finds the feed current and skips)
+            // cannot lose the announcement.
+            changed = true;
+            warm_feed_covers(state, &library, &subject).await;
+            // Open Discover pages on this node re-read at once; other nodes
+            // see the live topic's bump on their next revision read.
+            crate::live::poke(bookclerk_library::control_plane::LiveTopic::Discover);
+        }
         if passes >= MAX_RANK_PASSES
             || library.newest_discover_candidate_fetch(&subject).await? == read
         {
@@ -865,12 +874,6 @@ pub async fn run_discover_feed(
     };
     if forget_if_removed(&library, &subject).await? {
         return Ok(format!("subject={} removed", subject.key()));
-    }
-    if changed {
-        warm_feed_covers(state, &library, &subject).await;
-        // Open Discover pages on this node re-read at once; other nodes
-        // see the live topic's bump on their next revision read.
-        crate::live::poke(bookclerk_library::control_plane::LiveTopic::Discover);
     }
     if !report.stored {
         // Every ranking was overtaken by a change. The stored feed is as
@@ -891,9 +894,14 @@ pub async fn run_discover_feed(
         // Nothing a ranking reads moved since the stored feed was ranked
         // (by this job's earlier pass, or before it).
         return Ok(format!(
-            "subject={} scope={} unchanged inputs, not ranked",
+            "subject={} scope={} unchanged inputs, not ranked{}",
             subject.key(),
             report.scope.as_str(),
+            if changed {
+                " again (an earlier pass of this job stored changed shelves)"
+            } else {
+                ""
+            },
         ));
     }
     info!(

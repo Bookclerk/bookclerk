@@ -274,7 +274,9 @@ operator, a household user, or a portal identity) has a **subject key**
    pool held them, so a deleted row counts as a change too) and every
    candidate it read (`candidates`, a digest of each candidate row of
    its seed scope as the ranking saw it, authors, series and current
-   prices included, shown on a card or not). A
+   prices included, shown on a card or not, in the order it merged
+   them) and the wishlist queue it read (`queue`, a digest of every
+   queue entry with its store editions and prices). A
    ranking first reads the stored feed: when
    its `inputs` equal the input revisions as they stand now (all five,
    the library's and the catalog's included), the active taste is still
@@ -285,15 +287,16 @@ operator, a household user, or a portal identity) has a **subject key**
    candidate rows digest as `candidates` says (a row written, changed or
    deleted, or any edition's offer aging out, moves it, so rows a fetch
    wrote before it stopped partway are ranked once and then count as
-   read), and
+   read), the wishlist queue digests as `queue` says (a wish's store
+   price can move with no taste revision), and
    none of the feed's cards is a book the library
    holds now (a purchase moves none of those revisions, so the cards are
    checked by ASIN, ISBN and product id as a ranking checks them, and
    by work, so another recording of a shown work counts as held too),
    ranking again would store the same feed. It ranks
    nothing and writes nothing, and the job's summary says `unchanged
-   inputs, not ranked`. A feed that records no `ranked_with`, `shown`
-   or `candidates` is ranked. Text similarity is not part of the record:
+   inputs, not ranked`. A feed that records no `ranked_with`, `shown`,
+   `candidates` or `queue` is ranked. Text similarity is not part of the record:
    a ranking that ran out of embedding time is not ranked again for that
    alone (issue #1669).
 
@@ -2117,7 +2120,10 @@ holds or wishes for, through each store that can list them (see
    `listing_relations` (`kind` `related`). A new answer replaces the
    listing's earlier list; an empty answer, one that names only the
    listing itself, or one the pool could not take whole (a title it
-   could not resolve this time; the target stays due) keeps it. The list
+   could not resolve this time; the target stays due) keeps it. A call
+   that fails (the guest timed out or errored) is not an empty answer:
+   the target stays due, and a store's "slow down" pauses the pass as it
+   does for any other row. The list
    is read again after 30 days, like a series or a person. A `related`
    row whose listing left the pool, or that no one holds or wishes for
    any more, costs no call: the row is dropped, and a later holding or

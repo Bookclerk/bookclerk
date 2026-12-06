@@ -106,6 +106,11 @@ pub struct ScoringContext {
     /// recorded it, which is then ranked again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidates: Option<String>,
+    /// A digest of the wishlist queue the ranking read (`queue_digest`):
+    /// its wished works with their store editions and prices. `None` for a
+    /// feed stored before feeds recorded it, which is then ranked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<String>,
 }
 
 impl ScoringContext {
@@ -143,6 +148,17 @@ impl ScoringContext {
             ranked_with: None,
             shown: None,
             candidates: None,
+            queue: None,
+        }
+    }
+
+    /// This context, of a ranking that read the wishlist queue `queue`
+    /// digests (`queue_digest`).
+    #[must_use]
+    pub fn queued(self, queue: String) -> Self {
+        Self {
+            queue: Some(queue),
+            ..self
         }
     }
 
@@ -460,8 +476,9 @@ pub fn shown_digest(feed: &DiscoverFeed, pool: &CandidatePool) -> String {
 
 /// A digest of the candidates a ranking of `scope` reads from `rows` at
 /// `now`: each row of that scope as the ranking sees it (a price older than
-/// the pool's offer age already left off) with its pooled work, in edition
-/// order. A row written, changed or deleted, or an offer that ages out,
+/// the pool's offer age already left off) with its pooled work, in the
+/// order the ranking reads them (the first of two rows that merge wins).
+/// A row written, changed, deleted or moved, or an offer that ages out,
 /// moves it.
 ///
 /// # Arguments
@@ -480,19 +497,37 @@ pub fn candidates_digest(
     now: chrono::DateTime<chrono::Utc>,
 ) -> String {
     use sha2::Digest as _;
-    let mut read: Vec<(String, String, String)> = rows
-        .iter()
-        .filter(|row| row.seed_scope == scope)
-        .map(|row| {
-            let c = candidate_from_stored(row, now);
-            let text = serde_json::to_string(&(&c, &row.listing.work_id)).unwrap_or_default();
-            (c.source, c.product_id, text)
-        })
-        .collect();
-    read.sort();
+    // In the order the ranking reads them: where two rows merge into one
+    // card, the first one's fields win, so the order is input too.
     let mut digest = sha2::Sha256::new();
-    for (_, _, text) in &read {
+    for row in rows.iter().filter(|row| row.seed_scope == scope) {
+        let c = candidate_from_stored(row, now);
+        let text = serde_json::to_string(&(&c, &row.listing.work_id)).unwrap_or_default();
         digest.update(text.as_bytes());
+        digest.update([0]);
+    }
+    let mut out = hex::encode(digest.finalize());
+    out.truncate(16);
+    out
+}
+
+/// A digest of the wishlist queue a ranking reads: every entry as the
+/// library lists it, prices and store editions included, in its order.
+///
+/// # Arguments
+///
+/// * `queue` - The global request queue
+///   ([`bookclerk_library::LibraryStore::list_global_request_queue`]).
+///
+/// # Returns
+///
+/// 16 hex characters.
+#[must_use]
+pub fn queue_digest(queue: &[bookclerk_library::GlobalQueueEntry]) -> String {
+    use sha2::Digest as _;
+    let mut digest = sha2::Sha256::new();
+    for entry in queue {
+        digest.update(serde_json::to_string(entry).unwrap_or_default().as_bytes());
         digest.update([0]);
     }
     let mut out = hex::encode(digest.finalize());
@@ -934,7 +969,11 @@ mod tests {
         let digest = candidates_digest(&both, SeedScope::Own, now);
         let mut reordered = both.clone();
         reordered.reverse();
-        assert_eq!(candidates_digest(&reordered, SeedScope::Own, now), digest);
+        assert_ne!(
+            candidates_digest(&reordered, SeedScope::Own, now),
+            digest,
+            "the order rows merge in is input"
+        );
         let mut moved = both.clone();
         moved[1].listing.detail.series = Some("Saga".into());
         assert_ne!(candidates_digest(&moved, SeedScope::Own, now), digest);
@@ -967,6 +1006,31 @@ mod tests {
             fresh,
             "the first edition's offer aged out"
         );
+    }
+
+    /// The queue digest moves with any field of a wished work.
+    #[test]
+    fn the_queue_digest_moves_with_the_queue() {
+        let entry = |subtitle: &str| -> bookclerk_library::GlobalQueueEntry {
+            serde_json::from_value(serde_json::json!({
+                "work_key": "k",
+                "work_id": "w1",
+                "title": "Wished",
+                "subtitle": subtitle,
+                "store_editions": [],
+                "purchase_hints": [],
+                "wish_count": 1,
+                "wishers": [],
+                "sample_uuids": [],
+                "first_requested_at": "2026-12-01T00:00:00Z",
+                "last_requested_at": "2026-12-01T00:00:00Z",
+            }))
+            .unwrap()
+        };
+        let digest = queue_digest(&[entry("One")]);
+        assert_eq!(queue_digest(&[entry("One")]), digest);
+        assert_ne!(queue_digest(&[entry("Two")]), digest);
+        assert_ne!(queue_digest(&[]), digest);
     }
 
     /// Deleting the pooled row behind a card moves the digest even when the
