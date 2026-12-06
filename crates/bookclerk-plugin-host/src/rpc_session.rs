@@ -3473,11 +3473,12 @@ async fn reap_siblings(
     }
 }
 
-/// How long a stopping guest gets after SIGTERM before its group is killed.
+/// How long a stopping guest gets after its stop request (SIGTERM, or the
+/// transport closing on Windows) before it is killed.
 ///
-/// Enough for the SQLite guest to roll back and checkpoint its WAL; a
-/// guest that is already gone ends the wait at once.
-const SIBLING_STOP_GRACE: Duration = Duration::from_secs(3);
+/// Enough for the SQLite guest to roll back and checkpoint its WAL on a
+/// loaded machine; a guest that is already gone ends the wait at once.
+const SIBLING_STOP_GRACE: Duration = Duration::from_secs(6);
 
 /// Asks both siblings to stop and waits (up to [`SIBLING_STOP_GRACE`]) for
 /// them to exit, without reaping them.
@@ -3486,7 +3487,8 @@ const SIBLING_STOP_GRACE: Duration = Duration::from_secs(3);
 /// cleanly (the SQLite guest checkpoints its WAL, issue #1655). The leaders
 /// stay unreaped zombies so the SIGKILL that follows in [`reap_siblings`]
 /// still matches their start times and sweeps anything left in the groups.
-/// Windows has no SIGTERM; the session Job ends the tree there.
+/// Windows has no SIGTERM; the vat closes the transport instead before it
+/// gets here (see `wait_for_siblings_to_exit`).
 #[cfg_attr(not(unix), allow(clippy::unused_async))]
 async fn ask_siblings_to_stop(
     gateway: &tokio::process::Child,
@@ -3514,6 +3516,27 @@ async fn ask_siblings_to_stop(
     #[cfg(not(unix))]
     {
         let _ = (gateway, guest, identities);
+    }
+}
+
+/// Waits up to `grace` for the gateway and the native guest both to exit.
+///
+/// Reaps them, so it is only for Windows, where nothing matches a process
+/// by its unreaped leader afterwards.
+#[cfg(windows)]
+async fn wait_for_siblings_to_exit(
+    gateway: &mut tokio::process::Child,
+    guest: &mut Option<tokio::process::Child>,
+    grace: Duration,
+) {
+    fn gone(child: &mut tokio::process::Child) -> bool {
+        !matches!(child.try_wait(), Ok(None))
+    }
+    let deadline = tokio::time::Instant::now() + grace;
+    while !(gone(gateway) && guest.as_mut().is_none_or(gone))
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -3816,7 +3839,8 @@ fn vat_thread(
                 let stderr_tail = spawned.stderr_tail;
                 let (client, rpc) =
                     connect_plugin(spawned.stdout, spawned.stdin, MAX_STREAM_WINDOW_BYTES);
-                bookclerk_config::task::spawn_local(rpc);
+                #[cfg_attr(not(windows), allow(unused_variables))]
+                let rpc_task = bookclerk_config::task::spawn_local(rpc);
                 // A sibling that exits before describe completes must fail the
                 // spawn. Cap'n Proto does not always surface that EOF (seen on
                 // macOS), so the wait is raced with process exit.
@@ -5013,8 +5037,17 @@ fn vat_thread(
                         }
                     }
                 }
+                // Windows has no SIGTERM: closing the transport is the stop
+                // request there. The guest's `serve` returns, the SQLite
+                // guest checkpoints, and both siblings exit before the
+                // session Job ends whatever is left (issue #1655).
                 #[cfg(windows)]
-                drop(_session_job);
+                {
+                    rpc_task.abort();
+                    let _ = rpc_task.await;
+                    wait_for_siblings_to_exit(&mut child, &mut guest, SIBLING_STOP_GRACE).await;
+                    drop(_session_job);
+                }
                 reap_siblings(&mut child, &mut guest, &identities).await;
                 drop(child);
                 drop(guest);

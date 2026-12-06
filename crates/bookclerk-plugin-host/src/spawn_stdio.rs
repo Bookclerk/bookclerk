@@ -1096,6 +1096,15 @@ async fn spawn_siblings(
     })
 }
 
+/// Windows `DETACHED_PROCESS`: start without the host's console.
+///
+/// A process attached to the daemon's console gets its Ctrl+C and dies at
+/// once (0xC000013A), taking the guest with it before the daemon can stop
+/// plugins in order. Detached, plugin processes stop only when the host
+/// stops them. Their stdio are pipes, so nothing needs the console.
+#[cfg(windows)]
+const DETACHED_PROCESS: u32 = 0x0000_0008;
+
 /// `bookclerk-jail -- program args`, or `program args` when unconfined.
 fn command_for_start(start: &Start, program: &std::path::Path, args: &[String]) -> Command {
     match start {
@@ -1107,6 +1116,8 @@ fn command_for_start(start: &Start, program: &std::path::Path, args: &[String]) 
             // jail skips its `Drop` and leaves `workerd` holding the session dir.
             #[cfg(unix)]
             cmd.process_group(0);
+            #[cfg(windows)]
+            cmd.creation_flags(DETACHED_PROCESS);
             cmd
         }
         Start::Unconfined { reason } => {
@@ -1119,6 +1130,8 @@ fn command_for_start(start: &Start, program: &std::path::Path, args: &[String]) 
             cmd.args(args);
             #[cfg(unix)]
             cmd.process_group(0);
+            #[cfg(windows)]
+            cmd.creation_flags(DETACHED_PROCESS);
             cmd
         }
     }

@@ -887,7 +887,7 @@ async fn serve_listeners(host: HostParts) -> anyhow::Result<()> {
 }
 
 /// Longest the daemon waits on its way out for plugin guests to stop.
-const PLUGIN_STOP_GRACE: Duration = Duration::from_secs(15);
+const PLUGIN_STOP_GRACE: Duration = Duration::from_secs(20);
 
 /// Stops every plugin guest before the process exits (plugins first, the
 /// library database last), so the database guest checkpoints its WAL and
