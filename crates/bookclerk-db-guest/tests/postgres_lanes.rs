@@ -8,8 +8,8 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bookclerk_db_guest::{
-    guest_close_handle, guest_execute_on_handle, guest_execute_request, guest_open_read_view,
-    set_connection,
+    guest_close_handle, guest_execute_on_handle, guest_execute_request, guest_execute_request_on,
+    guest_open_read_view, guest_open_read_view_in_lanes, set_connection, ConnectionLanes,
 };
 use bookclerk_plugin_abi::{
     AdapterExecuteRequest, DbPlanStatementKind, DbResultSelection, ExecuteReply, ExecuteRequest,
@@ -230,4 +230,49 @@ async fn postgres_library_work_overlaps_in_lanes() {
         after.statements[0].rows.is_empty(),
         "the expired batch never ran: {after:?}"
     );
+}
+
+/// A binding's dedicated connection gets lanes sized to its own pool, and a
+/// read view on it holds one: with two pooled connections there is one
+/// lane, so a batch waiting for it past its deadline fails before it runs,
+/// and runs once the view closes.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_binding_batches_share_the_binding_lanes() {
+    let url = postgres_test_url();
+    let db_name = format!("binding_lanes_{}", uuid::Uuid::new_v4().simple());
+    let admin = sea_orm::Database::connect(url.as_str())
+        .await
+        .expect("connect to BOOKCLERK_TEST_POSTGRES_URL");
+    exec(&admin, &format!("CREATE DATABASE {db_name}")).await;
+    let mut opt = sea_orm::ConnectOptions::new(postgres_url_with_db(&url, &db_name));
+    opt.max_connections(2);
+    let binding = sea_orm::Database::connect(opt)
+        .await
+        .expect("connect to the binding database");
+    bookclerk_library::apply_host_schema(&binding)
+        .await
+        .expect("host schema");
+    let lanes = ConnectionLanes::for_connection(&binding);
+
+    let view = guest_open_read_view_in_lanes(binding.clone(), &lanes)
+        .await
+        .expect("read view on the binding");
+    let mut late = write(
+        "binding-late",
+        "INSERT INTO bookclerk_slots (slot_key, bump) VALUES ('late', 1)",
+    );
+    late.deadline_unix_ms = unix_ms_after(300);
+    let err = lanes
+        .enter(late.deadline_unix_ms)
+        .await
+        .expect_err("the view holds the binding's only lane");
+    assert_eq!(err.code, PluginErrorCode::DeadlineExceeded, "{err}");
+    guest_close_handle(&view.id).await.expect("close view");
+
+    let _lane = lanes.enter(0).await.expect("the lane is free again");
+    late.deadline_unix_ms = 0;
+    guest_execute_request_on(&binding, stamp(late))
+        .await
+        .expect("the batch runs in the freed lane");
 }

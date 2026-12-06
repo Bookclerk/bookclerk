@@ -10,8 +10,8 @@ use bookclerk_db_guest::{
     guest_execute_request_on, guest_execute_streamed_request, guest_execute_streamed_request_on,
     guest_export_identity, guest_export_identity_on, guest_import_identity,
     guest_import_identity_on, guest_list_user_relations, guest_list_user_relations_on,
-    guest_prepare_unit_restore, guest_prepare_unit_restore_on, host_session, host_session_on,
-    set_connection, StagedUnit,
+    guest_prepare_unit_restore, guest_prepare_unit_restore_on, host_session, host_session_in_lanes,
+    set_connection, ConnectionLanes, StagedUnit,
 };
 use bookclerk_plugin_abi::db::{connect_params_from_bindings, DbConnectParams};
 use bookclerk_plugin_abi::HostAdapterDatabaseSession;
@@ -109,6 +109,7 @@ impl PluginWorker for PostgresRoot {
         let database: Box<dyn Database> =
             if let Some((conn, unit_url)) = binding_from_values(&values).await? {
                 Box::new(PostgresDatabase {
+                    lanes: ConnectionLanes::for_connection(&conn),
                     dedicated: Some(conn),
                     admin_url,
                     unit_url,
@@ -116,6 +117,7 @@ impl PluginWorker for PostgresRoot {
             } else {
                 connect_from_bindings(&values).await?;
                 Box::new(PostgresDatabase {
+                    lanes: ConnectionLanes::default(),
                     dedicated: None,
                     unit_url: admin_url.clone(),
                     admin_url,
@@ -132,6 +134,9 @@ impl PluginWorker for PostgresRoot {
 /// connection for named plugin database bindings.
 struct PostgresDatabase {
     dedicated: Option<sea_orm::DatabaseConnection>,
+    /// Lanes of the dedicated connection, shared by every session on it
+    /// (empty for the library, whose lanes live in the guest session).
+    lanes: ConnectionLanes,
     admin_url: String,
     /// URL that reaches this unit's database (library or binding).
     unit_url: String,
@@ -142,6 +147,7 @@ impl Database for PostgresDatabase {
     async fn open_session(&self) -> Result<Box<dyn AdapterDatabaseSession>, PluginError> {
         Ok(Box::new(PostgresSession {
             dedicated: self.dedicated.clone(),
+            lanes: self.lanes.clone(),
             unit_url: self.unit_url.clone(),
         }))
     }
@@ -154,7 +160,10 @@ impl Database for PostgresDatabase {
 
     fn host_session(&self) -> Option<Box<dyn HostAdapterDatabaseSession>> {
         if let Some(conn) = &self.dedicated {
-            return Some(Box::new(host_session_on(conn.clone())));
+            return Some(Box::new(host_session_in_lanes(
+                conn.clone(),
+                self.lanes.clone(),
+            )));
         }
         Some(Box::new(host_session()))
     }
@@ -162,6 +171,9 @@ impl Database for PostgresDatabase {
 
 struct PostgresSession {
     dedicated: Option<sea_orm::DatabaseConnection>,
+    /// Lanes of the dedicated connection, shared with the database's other
+    /// sessions on it.
+    lanes: ConnectionLanes,
     /// URL that reaches this unit's database (library or binding).
     unit_url: String,
 }
@@ -251,7 +263,10 @@ impl AdapterDatabaseSession for PostgresSession {
 
     async fn execute(&self, request: AdapterExecuteRequest) -> Result<ExecuteReply, PluginError> {
         match &self.dedicated {
-            Some(conn) => guest_execute_request_on(conn, request).await,
+            Some(conn) => {
+                let _lane = self.lanes.enter(request.request.deadline_unix_ms).await?;
+                guest_execute_request_on(conn, request).await
+            }
             None => guest_execute_request(request).await,
         }
     }
@@ -261,7 +276,10 @@ impl AdapterDatabaseSession for PostgresSession {
         request: AdapterExecuteRequest,
     ) -> Result<ExecuteStream, PluginError> {
         match &self.dedicated {
-            Some(conn) => guest_execute_streamed_request_on(conn, request).await,
+            Some(conn) => {
+                let _lane = self.lanes.enter(request.request.deadline_unix_ms).await?;
+                guest_execute_streamed_request_on(conn, request).await
+            }
             None => guest_execute_streamed_request(request).await,
         }
     }
@@ -333,7 +351,12 @@ impl AdapterDatabaseSession for PostgresSession {
     }
 
     async fn open_read_view(&self) -> Result<DbUnitHandle, PluginError> {
-        bookclerk_db_guest::guest_open_read_view(self.dedicated.clone()).await
+        match &self.dedicated {
+            Some(conn) => {
+                bookclerk_db_guest::guest_open_read_view_in_lanes(conn.clone(), &self.lanes).await
+            }
+            None => bookclerk_db_guest::guest_open_read_view(None).await,
+        }
     }
 
     async fn open_staged_unit(&self) -> Result<DbUnitHandle, PluginError> {

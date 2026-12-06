@@ -26,7 +26,7 @@ use tokio::sync::Mutex;
 use crate::session::{
     guest_begin_isolated, guest_begin_on_isolated, guest_execute_atomic_on_txn_envelope,
     guest_export_identity_on, guest_export_identity_on_txn, guest_import_identity_on,
-    guest_rollback,
+    guest_rollback, ConnectionLanes, LanePermit,
 };
 
 /// Result of a unit-handle call, with a typed plugin error.
@@ -72,6 +72,9 @@ enum HandleState {
     ReadView {
         /// Guest transaction id of the snapshot.
         txn_id: String,
+        /// Lane of a binding's connection the view holds while open (the
+        /// library view holds its lane in its transaction worker).
+        _lane: Option<LanePermit>,
     },
     /// A staged restore unit and its adapter-owned swap.
     Staged(Box<dyn StagedUnit>),
@@ -98,7 +101,7 @@ enum HandleTarget {
 async fn target(id: &str) -> Result<HandleTarget> {
     let handles = HANDLES.lock().await;
     match handles.get(id) {
-        Some(HandleState::ReadView { txn_id }) => Ok(HandleTarget::ReadView(txn_id.clone())),
+        Some(HandleState::ReadView { txn_id, .. }) => Ok(HandleTarget::ReadView(txn_id.clone())),
         Some(HandleState::Staged(unit)) => Ok(HandleTarget::Staged(
             unit.connection().clone(),
             unit.is_library(),
@@ -131,7 +134,40 @@ pub async fn guest_open_read_view(conn: Option<DatabaseConnection>) -> Result<Db
         Some(conn) => guest_begin_on_isolated(conn, IsolationReq::ConsistentSnapshot).await,
     }
     .map_err(plugin_error_from_engine)?;
-    Ok(register(HandleState::ReadView { txn_id }, false).await)
+    Ok(register(
+        HandleState::ReadView {
+            txn_id,
+            _lane: None,
+        },
+        false,
+    )
+    .await)
+}
+
+/// [`guest_open_read_view`] on a binding's dedicated connection, holding
+/// one of `lanes` while the view is open so the binding's batches and its
+/// views never need more connections than its pool has.
+///
+/// # Errors
+///
+/// What [`guest_open_read_view`] returns. A view has no deadline, so it
+/// waits for a lane.
+pub async fn guest_open_read_view_in_lanes(
+    conn: DatabaseConnection,
+    lanes: &ConnectionLanes,
+) -> Result<DbUnitHandle> {
+    let lane = lanes.enter(0).await?;
+    let txn_id = guest_begin_on_isolated(conn, IsolationReq::ConsistentSnapshot)
+        .await
+        .map_err(plugin_error_from_engine)?;
+    Ok(register(
+        HandleState::ReadView {
+            txn_id,
+            _lane: Some(lane),
+        },
+        false,
+    )
+    .await)
 }
 
 /// Registers a staged unit the adapter just created.
@@ -266,7 +302,7 @@ pub async fn guest_close_handle(id: &str) -> Result<()> {
     let state = HANDLES.lock().await.remove(id);
     match state {
         None => Ok(()),
-        Some(HandleState::ReadView { txn_id }) => guest_rollback(txn_id)
+        Some(HandleState::ReadView { txn_id, .. }) => guest_rollback(txn_id)
             .await
             .map_err(plugin_error_from_engine),
         Some(HandleState::Staged(unit)) => unit.discard().await,

@@ -275,6 +275,9 @@ Library batches run side by side, each on its own pooled connection.
   hosts (a shared branch, the CLI beside the daemon) already write to one
   PostgreSQL library at once, so guarded statements, slot rows and
   receipts in the database keep it consistent.
+- A plugin's database binding gets lanes of its own the same way, sized to
+  the binding's pool: its batches, streamed reads, envelopes and backup
+  read views share them. Its transactions take no lane.
 - The daemon keeps up to 32 database calls in flight to the guest and
   queues the rest (see
   [Calls arrive side by side](../plugins/abi.md#calls-arrive-side-by-side)).

@@ -214,6 +214,67 @@ fn lanes_for_pool(max_connections: u32) -> usize {
     (usize::try_from(max_connections).unwrap_or(2) / 2).max(1)
 }
 
+/// Lanes of one dedicated PostgreSQL connection (a plugin database
+/// binding), shared by every session the adapter opens on it.
+///
+/// A binding's batches no longer queue behind each other in the host, so
+/// they take a lane here exactly as library batches do: half the binding
+/// pool's connections, so a batch that needs a second connection to
+/// describe an empty `SELECT` always finds one. Other engines get no lanes
+/// (their bindings keep their own rules).
+#[derive(Clone, Debug, Default)]
+pub struct ConnectionLanes {
+    /// Lane semaphore; `None` when `conn` is not PostgreSQL.
+    lanes: Option<Arc<Semaphore>>,
+}
+
+/// A held lane of a [`ConnectionLanes`] (released on drop). Empty when the
+/// connection has no lanes.
+#[derive(Debug)]
+pub struct LanePermit {
+    /// The lane, while held.
+    _lane: Option<OwnedSemaphorePermit>,
+}
+
+impl ConnectionLanes {
+    /// Lanes sized to `conn`'s pool when it is PostgreSQL, none otherwise.
+    #[must_use]
+    pub fn for_connection(conn: &DatabaseConnection) -> Self {
+        Self {
+            lanes: (conn.get_database_backend() == DbBackend::Postgres)
+                .then(|| Arc::new(Semaphore::new(postgres_lane_count(conn)))),
+        }
+    }
+
+    /// Takes a lane, waiting no longer than the request's deadline.
+    ///
+    /// # Arguments
+    ///
+    /// * `deadline_unix_ms` - The request's deadline in Unix milliseconds
+    ///   (`0` = none).
+    ///
+    /// # Errors
+    ///
+    /// `deadline_exceeded` when the deadline passes before a lane frees up
+    /// (the request never reaches the database).
+    pub async fn enter(
+        &self,
+        deadline_unix_ms: u64,
+    ) -> std::result::Result<LanePermit, PluginError> {
+        let lane = match &self.lanes {
+            None => None,
+            Some(lanes) => Some(
+                wait_for_lane(
+                    Arc::clone(lanes),
+                    (deadline_unix_ms > 0).then_some(deadline_unix_ms),
+                )
+                .await?,
+            ),
+        };
+        Ok(LanePermit { _lane: lane })
+    }
+}
+
 /// Waits for the shared library connection's permit.
 ///
 /// # Arguments
@@ -295,8 +356,7 @@ async fn library_permit_str(deadline_unix_ms: Option<u64>) -> Result<LibraryPerm
 ///
 /// * `conn` - Opened SeaORM database connection for this guest process.
 pub async fn set_connection(conn: DatabaseConnection) {
-    let lanes = (conn.get_database_backend() == DbBackend::Postgres)
-        .then(|| Arc::new(Semaphore::new(postgres_lane_count(&conn))));
+    let lanes = ConnectionLanes::for_connection(&conn).lanes;
     let mut session = SESSION.lock().await;
     session.conn = Some(conn);
     session.lanes = lanes;
@@ -2383,6 +2443,32 @@ mod tests {
             .as_millis();
         let now = i64::try_from(now).expect("ms");
         u64::try_from(now + offset_ms).expect("positive")
+    }
+
+    #[tokio::test]
+    async fn binding_lanes_bound_batches_and_skip_engines_without_lanes() {
+        use bookclerk_plugin_abi::PluginErrorCode;
+        let sqlite = bookclerk_plugin_database_sqlite::open_memory()
+            .await
+            .unwrap();
+        let none = ConnectionLanes::for_connection(&sqlite);
+        assert!(none.lanes.is_none(), "only PostgreSQL bindings get lanes");
+        none.enter(unix_ms_from_now(-1_000))
+            .await
+            .expect("no lanes, no wait, even past the deadline");
+
+        let one = ConnectionLanes {
+            lanes: Some(Arc::new(Semaphore::new(1))),
+        };
+        let shared = one.clone();
+        let held = one.enter(0).await.expect("the free lane");
+        let err = shared
+            .enter(unix_ms_from_now(50))
+            .await
+            .expect_err("a clone shares the lane, which stays taken");
+        assert_eq!(err.code, PluginErrorCode::DeadlineExceeded, "{err}");
+        drop(held);
+        shared.enter(0).await.expect("the lane is free again");
     }
 
     #[tokio::test]
