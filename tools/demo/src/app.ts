@@ -7,6 +7,7 @@
 
 import { CACHE_CONTROL } from "./cache-control.ts";
 import { classify } from "./routes.ts";
+import { routedSession, type SignInPageStore } from "./sign-in-pages.ts";
 import {
   admit,
   claimSignInPage,
@@ -464,48 +465,17 @@ export function withNoTransform(value: string | null): string {
 /** Where bookclerkd serves a store's browser sign-in pages. */
 const SIGN_IN_PAGES = "/api/portal/sign-in/";
 
-/** A sign-in page's path: bookclerkd's 32-hex-digit token, then anything. */
-const SIGN_IN_PAGE_PATH = /^\/api\/portal\/sign-in\/([0-9a-f]{32})(?:\/|$)/;
-
 /**
- * Hex SHA-256 of a sign-in page's token, the key it is routed by.
- *
- * @param token - The token from the path.
- * @returns 64 lowercase hex digits.
- */
-async function signInTokenHash(token: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-/**
- * The session a request is routed to. A store's sign-in page runs in a
- * sandbox with no origin, so the browser sends its requests without the
- * demo's cookies (they are `SameSite=Lax`); the first request, a top-level
- * navigation from the visitor's tab, carries the cookie and records which
- * session opened the page, and later ones without a cookie are routed by
- * the page's token. bookclerkd admits sign-in pages by that token alone.
+ * The demo's sign-in page claims, kept in D1.
  *
  * @param env - Worker env.
- * @param path - The request's path.
- * @param id - The session from the cookie, if any.
- * @param now - Current Unix seconds.
- * @returns The session id, or null when there is none.
+ * @returns A store over `sign_in_pages`.
  */
-async function routedSession(
-  env: ConfiguredEnv,
-  path: string,
-  id: string | null,
-  now: number,
-): Promise<string | null> {
-  const token = SIGN_IN_PAGE_PATH.exec(path)?.[1];
-  if (token === undefined) return id;
-  const tokenHash = await signInTokenHash(token);
-  if (id) {
-    await claimSignInPage(env.DB, { tokenHash, id, now });
-    return id;
-  }
-  return signInPageSession(env.DB, tokenHash, now);
+function signInPages(env: ConfiguredEnv): SignInPageStore {
+  return {
+    claim: (tokenHash, id, expiresAt) => claimSignInPage(env.DB, { tokenHash, id, expiresAt }),
+    lookup: (tokenHash, now) => signInPageSession(env.DB, tokenHash, now),
+  };
 }
 
 /**
@@ -800,7 +770,7 @@ export async function handle(
 
   // An id implies a configured env; the second test only tells tsc so.
   if (configured(env)) {
-    id = await routedSession(env, path, id, Math.floor(deps.now() / 1000));
+    id = await routedSession(signInPages(env), path, id, Math.floor(deps.now() / 1000));
   }
   if (!id || !configured(env)) {
     if (path === "/" && request.method === "GET") {

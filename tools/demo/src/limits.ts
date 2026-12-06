@@ -310,29 +310,23 @@ export async function overdue(
 }
 
 /**
- * How long a sign-in page routes to the session that opened it, in seconds:
- * bookclerkd's sign-in timeout (five minutes) plus its one-minute grace.
- */
-export const SIGN_IN_PAGE_SECONDS = 6 * 60;
-
-/**
  * Records that a session opened a sign-in page. The first session wins, so
  * a later request with another cookie cannot take the page over.
  *
  * @param db - Database.
  * @param p - SHA-256 of the page's token (hex), the session id and the
- *   current Unix seconds.
+ *   Unix seconds after which the claim no longer routes.
  */
 export async function claimSignInPage(
   db: D1Database,
-  p: { tokenHash: string; id: string; now: number },
+  p: { tokenHash: string; id: string; expiresAt: number },
 ): Promise<void> {
   await db
     .prepare(
       `INSERT INTO sign_in_pages (token_hash, session_id, expires_at) VALUES (?, ?, ?)
        ON CONFLICT (token_hash) DO NOTHING`,
     )
-    .bind(p.tokenHash, p.id, p.now + SIGN_IN_PAGE_SECONDS)
+    .bind(p.tokenHash, p.id, p.expiresAt)
     .run();
 }
 

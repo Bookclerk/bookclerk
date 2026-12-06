@@ -2260,8 +2260,8 @@ fuzzing in `npm test`.
 
 `tools/demo/test/inputs.fuzz.test.ts` replays the corpora under
 `tools/demo/corpus/` and runs seeded mutation fuzzing in `npm test`. The
-inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts` and
-`src/live.ts`.
+inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts`,
+`src/sign-in-pages.ts` and `src/live.ts`.
 
 - **Route check** (`classify`) decides whether a visitor's request may
   reach their container. Corpus `route/`. Oracle: a forwarded path decodes
@@ -2271,6 +2271,14 @@ inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts` and
   `cookie/`. Oracle: the session cookie is found exactly when a separate
   walk finds a well-formed `__Host-demo`, and no `__Host-` or `__Secure-`
   cookie is forwarded.
+- **Sign-in page routing** (`signInPageToken`, `routedSession`). A store's
+  sign-in page sends its requests without the demo's cookies, so its path's
+  token picks the session. Corpus `sign_in_path/`. Oracle: the token is
+  exactly a separate walk's 32-lowercase-hex first segment after the
+  mount, and over random request sequences (paths, cookies, times) a
+  request without a cookie reaches only the session whose cookie request
+  first opened that token's page, and only for six minutes; the store
+  holds token hashes, never tokens.
 - **Container `Set-Cookie` lines** (`rewriteSetCookie`,
   `portalSessionFrom`). Corpus `set_cookie/`. Oracle: a rewritten
   `Set-Cookie` keeps its name, has no `Domain`, ends in exactly one
