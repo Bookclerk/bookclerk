@@ -619,6 +619,21 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_title_requests_identity_status ON title_requests(identity_id, status)",
     ),
+    // Store work waiting for the `intake_drain` job: a wish saved at once
+    // with the card's own text, whose store lookups and prices the job does
+    // in batches (`store::catalog_intake`).
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS catalog_intake (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('wish')),
+        subject TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_catalog_intake_created ON catalog_intake(created_at, id)",
+    ),
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS title_request_sources (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

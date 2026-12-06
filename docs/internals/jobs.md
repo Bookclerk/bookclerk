@@ -209,6 +209,7 @@ stateDiagram-v2
 | `discover_candidates` | `discover_candidates:subject={key}` (pinned: `…:instance={id}`) | `network` | `run_discover_candidates`: asks this node's stores, admits one pinned job per storefront instance deployed only elsewhere, then admits the subject's `discover_feed` |
 | `discover_feed` | `discover_feed:subject={key}` | `network` | `run_discover_feed` (no network; ranks stored candidates) |
 | `discover_embed` | `discover_embed:node={id}` | `network` | `run_discover_embed` on the node whose plugin serves the text embedding model (pinned by `payload.node_id`); embeds works whose vector is missing or stale, then admits every stored feed's `discover_feed` (see [Embedding the library](discovery.md#embedding-the-library)) |
+| `intake_drain` | `intake_drain` | `network` | `run_intake_drain`: asks the stores about wishes saved since the last drain (purchase hints, edition lookups), pools their answers, then points each wish at its work and announces it (see [Batched intake](discovery.md#batched-intake)) |
 | `discover_request_queue` | `discover_request_queue` | `network` | `run_discover_request_queue` (no network; ranks the shared request queue) |
 | `cache_sweep` | `cache_sweep:node={id}` | `network` | `run_cache_sweep` (no network; one node's image caches and job scratch) |
 | `search_index_rebuild` | `search_index_rebuild:node={id}` | `network` | `run_search_index_rebuild` (no network; rebuilds one node's search index) |

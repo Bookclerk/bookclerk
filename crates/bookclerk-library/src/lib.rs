@@ -206,6 +206,7 @@ pub use store::work_tags::{
 pub use store::RecoveryCodeIssue;
 pub use store::{
     apply_user_states,
+    catalog_intake::{IntakeItem, IntakeKind, Repointed},
     catalog_listings::{
         CatalogListing, CatalogListingRecord, ListedProduct, ListingDetail, ListingOffer,
         OfferAudience, RecordedListings, CATALOG_LISTING_REFRESH,

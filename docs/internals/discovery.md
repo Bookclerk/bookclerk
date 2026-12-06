@@ -358,10 +358,14 @@ and a new answer only refreshes its offers, so members whose tastes overlap
 cost one resolution a day per title. A title that other writers kept
 changing on every attempt is skipped and stays stale, so the next answer
 resolves it again, and the answer that skipped it is not cached; any other
-read or write failure fails the whole call. A `discover_candidates` job also
-deletes listings that no store has reported for a week and that nothing
-refers to: no holding, candidate, cached call, wish or resolution override (at
-most once an hour on each daemon). The edition and work they made stay.
+read or write failure fails the whole call. The pool keeps every store
+record it is given, up to a size budget: `discovery.pool_max_listings`
+(100,000 listings by default, at least 1,000). A `discover_candidates` job
+(at most once an hour on each daemon) deletes listings over the budget,
+those no store has reported for longest first, and only listings nothing
+refers to: no holding, candidate, cached call, wish or resolution
+override. A library under its budget deletes nothing. The edition and work
+they made stay.
 A new catalog listing emits no library event; a scan that later holds it
 announces it with `holding_added`. A catalog answer that fills or relinks a
 stored edition announces that change as a scan would.
@@ -1824,9 +1828,11 @@ title is **not** in the household library.
   `requests` shelf (the first row) carries the same `wishers` / `wish_count` fields.
   The route only reads a stored ranking; see [Request queue](#request-queue).
 - Identity merge: a wish is resolved to a library work when it is created
-  and stores the `work_id`. A wish that names a store edition the server
-  could look up is for the work that edition's pooled listing resolved to
-  (see **Per-source snapshots**); otherwise its own title, authors and
+  and stores the `work_id`. A wish that names a store edition the shared
+  pool already lists is for the work that listing resolved to; once the
+  stores have answered (see [Batched intake](#batched-intake)) it moves to
+  the work of the first edition they placed, or is cancelled in favour of
+  the wisher's earlier open wish for that work; otherwise its own title, authors and
   identifiers find the work (`LibraryStore::work_for_wish`, the same
   resolution a scanned listing gets); wishes with the same work are one queue entry,
   and Discover treats such an entry as owned when a library title resolves
@@ -1837,22 +1843,14 @@ title is **not** in the household library.
   present, else ASIN, else soft title+author; ASIN-keyed and ISBN-keyed rows
   for the same work are merged (ISBN is **not** universal across Chirp / GA /
   Audible public search)
-- **Per-source snapshots:** `POST /api/wishlist` resolves live prices
-  and further stores (server-side purchase hints) while it asks each store
-  about every edition the wish names (`catalog_detail`, at most eight
-  editions at once), so a slow price lookup never costs the wish its
-  editions. Editions that only the price lookup found are asked about with
-  the time left. It records the store's answer in the
-  [shared listing pool](#shared-listing-pool), with any member price a
-  purchase hint quoted. It then persists the editions, HTML description and
-  purchase hints into `title_request_sources` (one row per `source` +
-  `product_id`), each naming its pooled listing in `listing_id` when the store
-  answered. The pool holds only what stores reported: the text and prices the
-  browser sends stay on the wish's own rows, so one person's wish never
-  changes what anyone else's Discover shows. The hints and the edition
-  lookups share one 5 s deadline, well inside the route's 8 s budget, so the
-  wish is always saved; an edition whose store is not deployed, fails or does
-  not answer in time is saved without a listing. `GET /api/wishlist` / request-queue merge those rows for the richest
+- **Per-source snapshots:** `POST /api/wishlist` saves the wish with the
+  card's own editions, text and prices in `title_request_sources` (one row
+  per `source` + `product_id`) and answers `202` at once; the stores are
+  asked later, in a batch (see [Batched intake](#batched-intake)). Each row
+  names its pooled listing in `listing_id` when the store answered. The
+  pool holds only what stores reported: the text and prices the browser
+  sends stay on the wish's own rows, so one person's wish never changes
+  what anyone else's Discover shows. `GET /api/wishlist` / request-queue merge those rows for the richest
   blurb and multi-store Where-to-buy links (legacy thin rows still fall back to
   provider title-meta). Title detail loads Audible reviews via paginated
   `POST /api/discover/title-reviews` (`sort_by=MostHelpful|MostRecent`,
@@ -1901,6 +1899,40 @@ title is **not** in the household library.
 
 Multi-region storefronts are deferred (US default for now).
 
+### Batched intake
+
+A wish answers as fast as a database write, and the store calls it needs
+run later in one job with every other wish made meanwhile:
+
+1. `POST /api/wishlist` reads only the shared pool. A wish naming an
+   edition the pool lists is for that listing's work; otherwise its own
+   title, authors and identifiers find the work, with no store call. The
+   route saves the wish and the card's store rows, appends one
+   `catalog_intake` item carrying the wish's body, and answers `202`.
+2. It admits the library's one `intake_drain` job, claimable two seconds
+   later. The job's dedup key covers waiting and running jobs, so a burst
+   of wishes folds into one job, and a running job reads the intake again
+   until it finds nothing.
+3. The job takes the waiting items 64 at a time, oldest first, four wishes
+   at once. For each it resolves live prices and further stores (purchase
+   hints) while it asks each store about every edition the wish names
+   (`catalog_detail`), then asks about editions only the prices found. The
+   stores' answers go to the [shared listing pool](#shared-listing-pool),
+   with any member price a hint quoted. One wish's lookups share a 20 s
+   deadline; a store that is not deployed, fails or does not answer in
+   time only leaves fewer rows.
+4. It writes the wish's store rows, points the wish at the work of the
+   first edition the stores placed (or cancels it in favour of the
+   wisher's earlier open wish for that work), and publishes
+   `wishlist_changed`, so the wishlist and Discover read the new sources
+   and prices. A wish removed or closed meanwhile is skipped.
+
+Every item the job takes is removed, whether its stores answered or not. A
+cancelled job stops before its next item and leaves the rest for the next
+drain, and the scheduler admits a drain every five minutes while items are
+waiting, so a drain missed by a restart still runs. The items are
+transient: a database migration does not copy them.
+
 ### Request queue
 
 The shared queue is ranked by a job, not inside the page request. Ranking
@@ -1942,6 +1974,7 @@ storefront_max_remote_calls = 32
 # exclude_graphicaudio_series_sets = true  # opt-in; default keeps Magento series sets
 listen_sync_interval_minutes = 60  # 0 disables daemon listening sync
 recommend_limit = 20
+pool_max_listings = 100000  # shared listing pool size budget (at least 1000)
 ```
 
 Listening sync fans out through `IntegrationRegistry` (every integration with

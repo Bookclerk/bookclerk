@@ -65,6 +65,10 @@ use crate::store::LibraryStore;
 pub const LEFT_BEHIND_TABLES: &[(&str, &str)] = &[
     ("discover_candidates", "derived: Discover jobs refetch it"),
     (
+        "catalog_intake",
+        "transient: store lookups for new wishes, which keep the card's own text without them",
+    ),
+    (
         "account_mail",
         "transient: account-mail deliveries, which can be sent again",
     ),

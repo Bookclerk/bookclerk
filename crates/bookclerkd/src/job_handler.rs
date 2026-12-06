@@ -214,6 +214,9 @@ impl JobTransport for InProcessJobTransport {
             JobKind::DiscoverRequestQueue => {
                 crate::request_queue_job::run_discover_request_queue(&self.state, Some(&ctx)).await
             }
+            JobKind::IntakeDrain => {
+                crate::wish_intake::run_intake_drain(&self.state, Some(&ctx)).await
+            }
             JobKind::DiscoverEmbed => {
                 crate::embedding::run_discover_embed(&self.state, &cmd.payload, Some(&ctx)).await
             }

@@ -1,0 +1,452 @@
+//! Batched intake: store work a route accepts at once and the
+//! `intake_drain` job does later, in batches.
+//!
+//! A wish is saved with the text and identifiers its card already carries
+//! and answers straight away; the store lookups and prices it needs wait
+//! in `catalog_intake` until the job drains them. See
+//! `docs/internals/discovery.md`, *Batched intake*.
+
+use std::collections::{BTreeSet, HashMap};
+
+use chrono::Utc;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
+use uuid::Uuid;
+
+use super::catalog_listings::{CatalogListingRecord, ListedProduct};
+use super::keyset::{read_keyset_limit, KeyOrder};
+use super::LibraryStore;
+use crate::entities::{catalog_intake, store_listings, title_requests};
+use crate::error::{LibraryError, Result};
+use crate::{RequestStatus, WishWork};
+
+/// Ids removed per statement: within the smallest bind cap the host
+/// connects to ([`bookclerk_plugin_abi::HOST_MIN_BINDS`]).
+const REMOVE_CHUNK: usize = 24;
+
+/// What an intake item is waiting for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IntakeKind {
+    /// A new wish's store lookups and prices; the subject is its uuid.
+    Wish,
+}
+
+impl IntakeKind {
+    /// The stored `catalog_intake.kind`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Wish => "wish",
+        }
+    }
+
+    /// Parses a stored kind; `None` for one this build does not know.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "wish" => Some(Self::Wish),
+            _ => None,
+        }
+    }
+}
+
+/// One waiting intake item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntakeItem {
+    /// Intake id.
+    pub id: String,
+    /// What it waits for; `None` for a kind this build does not know, which
+    /// the drain removes.
+    pub kind: Option<IntakeKind>,
+    /// What it is for (a wish's uuid).
+    pub subject: String,
+    /// The JSON the route wrote for the job.
+    pub payload: String,
+}
+
+/// What [`LibraryStore::repoint_title_request`] did with a wish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Repointed {
+    /// The wish already named that work and edition.
+    Unchanged,
+    /// The wish now names the work (and edition) the stores placed it on.
+    Moved,
+    /// The wisher already wished for that work, so this wish was cancelled
+    /// in favour of the earlier one, whose uuid this is.
+    Folded(String),
+    /// The wish is gone or no longer open; nothing changed.
+    Closed,
+}
+
+impl LibraryStore {
+    /// Appends an intake item for the `intake_drain` job.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - What it waits for.
+    /// * `subject` - What it is for (a wish's uuid).
+    /// * `payload` - The JSON the job reads.
+    ///
+    /// # Returns
+    ///
+    /// The new item's id.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn append_catalog_intake(
+        &self,
+        kind: IntakeKind,
+        subject: &str,
+        payload: &str,
+    ) -> Result<String> {
+        let id = Uuid::new_v4().to_string();
+        catalog_intake::Entity::insert(catalog_intake::ActiveModel {
+            id: Set(id.clone()),
+            kind: Set(kind.as_str().to_string()),
+            subject: Set(subject.to_string()),
+            payload: Set(payload.to_string()),
+            created_at: Set(Utc::now().to_rfc3339()),
+        })
+        .exec_without_returning(&self.db)
+        .await
+        .map_err(LibraryError::from_db_err)?;
+        Ok(id)
+    }
+
+    /// The oldest waiting intake items, at most `limit` of them, oldest
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn catalog_intake_page(&self, limit: u64) -> Result<Vec<IntakeItem>> {
+        let rows = read_keyset_limit(
+            self,
+            catalog_intake::Entity::find(),
+            &[
+                catalog_intake::Column::CreatedAt,
+                catalog_intake::Column::Id,
+            ],
+            KeyOrder::Ascending,
+            limit,
+        )
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| IntakeItem {
+                kind: IntakeKind::parse(&row.kind),
+                id: row.id,
+                subject: row.subject,
+                payload: row.payload,
+            })
+            .collect())
+    }
+
+    /// Removes drained intake items.
+    ///
+    /// # Returns
+    ///
+    /// How many were removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn remove_catalog_intake(&self, ids: &[String]) -> Result<u64> {
+        let mut removed = 0;
+        for part in ids.chunks(REMOVE_CHUNK) {
+            removed += catalog_intake::Entity::delete_many()
+                .filter(catalog_intake::Column::Id.is_in(part.iter().cloned()))
+                .exec(&self.db)
+                .await
+                .map_err(LibraryError::from_db_err)?
+                .rows_affected;
+        }
+        Ok(removed)
+    }
+
+    /// The shared pool's listing of each of `products`, read from the pool
+    /// alone (no store is asked): the listing in the product's own
+    /// marketplace when the pool has one, else any marketplace's.
+    ///
+    /// # Returns
+    ///
+    /// The listing of each product the pool knows; products it does not
+    /// know are absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn pooled_products(
+        &self,
+        products: &[ListedProduct],
+    ) -> Result<HashMap<ListedProduct, CatalogListingRecord>> {
+        let ids: Vec<String> = products
+            .iter()
+            .map(|p| bookclerk_resolve::stored_product_id(&p.product_id))
+            .filter(|p| !p.is_empty())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = super::library_model::find_chunked_paged::<store_listings::Entity, _>(
+            self,
+            &ids,
+            &[store_listings::Column::Id],
+            |part| {
+                store_listings::Entity::find()
+                    .filter(store_listings::Column::ProductId.is_in(part.iter().cloned()))
+            },
+        )
+        .await?;
+        let mut chosen: HashMap<ListedProduct, String> = HashMap::new();
+        for product in products {
+            let stored = bookclerk_resolve::stored_product_id(&product.product_id);
+            let mut of_product = rows
+                .iter()
+                .filter(|row| row.plugin_key == product.plugin_key && row.product_id == stored);
+            let wanted = product.marketplace.trim();
+            let in_market = rows.iter().find(|row| {
+                row.plugin_key == product.plugin_key
+                    && row.product_id == stored
+                    && !wanted.is_empty()
+                    && row.marketplace.eq_ignore_ascii_case(wanted)
+            });
+            if let Some(row) = in_market.or_else(|| of_product.next()) {
+                chosen.insert(product.clone(), row.id.clone());
+            }
+        }
+        let listing_ids: Vec<String> = chosen
+            .values()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let records = self.catalog_listings(&listing_ids).await?;
+        Ok(chosen
+            .into_iter()
+            .filter_map(|(product, id)| {
+                let record = records.iter().find(|r| r.id == id)?.clone();
+                Some((product, record))
+            })
+            .collect())
+    }
+
+    /// Points an open wish at the work (and edition) the stores placed it
+    /// on, once its store lookups are done.
+    ///
+    /// When the wisher already has an open wish for that work, this wish
+    /// is cancelled instead, since wishing twice for one work is one wish.
+    /// A change publishes `wishlist_changed` for the wish.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn repoint_title_request(&self, uuid: &str, work: &WishWork) -> Result<Repointed> {
+        let Some(row) = title_requests::Entity::find()
+            .filter(title_requests::Column::Uuid.eq(uuid))
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::from_db_err)?
+        else {
+            return Ok(Repointed::Closed);
+        };
+        if row.status != RequestStatus::Open.as_str() {
+            return Ok(Repointed::Closed);
+        }
+        if row.work_id == work.work_id
+            && (work.edition_id.is_none() || row.edition_id == work.edition_id)
+        {
+            return Ok(Repointed::Unchanged);
+        }
+        if row.work_id != work.work_id {
+            if let Some(existing) = self
+                .find_open_wishlist(row.identity_id, &work.work_id)
+                .await?
+            {
+                self.update_title_request_status(uuid, RequestStatus::Cancelled, None)
+                    .await?;
+                return Ok(Repointed::Folded(existing.uuid));
+            }
+        }
+        let now = Utc::now().to_rfc3339();
+        let edition_id = work.edition_id.clone().or(row.edition_id.clone());
+        title_requests::Entity::update_many()
+            .col_expr(
+                title_requests::Column::WorkId,
+                sea_orm::sea_query::Expr::value(work.work_id.clone()),
+            )
+            .col_expr(
+                title_requests::Column::EditionId,
+                sea_orm::sea_query::Expr::value(edition_id),
+            )
+            .col_expr(
+                title_requests::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(now),
+            )
+            .filter(title_requests::Column::Uuid.eq(uuid))
+            .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()))
+            .exec(&self.db)
+            .await
+            .map_err(LibraryError::from_db_err)?;
+        self.publish_wishlist_changed(uuid, row.identity_id, RequestStatus::Open.as_str())
+            .await;
+        Ok(Repointed::Moved)
+    }
+}
+
+impl LibraryStore {
+    /// Publishes `wishlist_changed` for an open wish whose store lookups
+    /// were just drained, so the wishlist and Discover read its new sources
+    /// and prices. A wish that is gone or closed publishes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error of the read.
+    pub async fn announce_drained_wish(&self, uuid: &str) -> Result<()> {
+        let Some(row) = title_requests::Entity::find()
+            .filter(title_requests::Column::Uuid.eq(uuid))
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::from_db_err)?
+        else {
+            return Ok(());
+        };
+        if row.status == RequestStatus::Open.as_str() {
+            self.publish_wishlist_changed(uuid, row.identity_id, &row.status)
+                .await;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{IntakeKind, Repointed};
+    use crate::test_support::Profile;
+    use crate::{LibraryStore, NewTitleRequest, RequestStatus, TitleRequestRecord, WishWork};
+
+    /// A store over a fresh in-memory library under `profile`.
+    async fn store_under(profile: Profile) -> LibraryStore {
+        crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store()
+    }
+
+    /// An open wish for `title` by Frank Herbert, on the work its text
+    /// resolves to.
+    async fn wish(store: &LibraryStore, title: &str) -> TitleRequestRecord {
+        store
+            .create_title_request_for(
+                &NewTitleRequest {
+                    uuid: None,
+                    identity_id: None,
+                    title: title.into(),
+                    authors: Some("Frank Herbert".into()),
+                    asin: None,
+                    isbn: None,
+                    notes: None,
+                    status: RequestStatus::Open,
+                    resolved_edition_id: None,
+                    cover_url: None,
+                },
+                None,
+            )
+            .await
+            .expect("wish")
+    }
+
+    /// Intake items come back oldest first, a page at a time, and leave
+    /// once removed, under every database profile.
+    #[tokio::test]
+    async fn intake_pages_oldest_first_and_removes() {
+        for profile in Profile::ALL {
+            let store = store_under(profile).await;
+            let mut ids = Vec::new();
+            for n in 0..3 {
+                let id = store
+                    .append_catalog_intake(IntakeKind::Wish, &format!("w{n}"), "{}")
+                    .await
+                    .expect("append");
+                ids.push(id);
+                // created_at is the key's first part; keep it ordered.
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+            let page = store.catalog_intake_page(2).await.expect("page");
+            let subjects: Vec<&str> = page.iter().map(|i| i.subject.as_str()).collect();
+            assert_eq!(subjects, ["w0", "w1"], "{profile:?}");
+            assert!(page.iter().all(|i| i.kind == Some(IntakeKind::Wish)));
+            assert_eq!(store.remove_catalog_intake(&ids[..2]).await.expect("rm"), 2);
+            let rest = store.catalog_intake_page(64).await.expect("rest");
+            assert_eq!(rest.len(), 1, "{profile:?}");
+            assert_eq!(rest[0].subject, "w2");
+        }
+    }
+
+    /// A drained wish moves to the work the stores placed it on, folds into
+    /// the wisher's earlier wish for that work, and leaves a closed wish be.
+    #[tokio::test]
+    async fn a_drained_wish_moves_or_folds_into_an_earlier_wish() {
+        let store = store_under(Profile::FirstParty).await;
+        let dune = wish(&store, "Dune").await;
+        let messiah = wish(&store, "Dune Messiah").await;
+        let children = wish(&store, "Children of Dune").await;
+        assert_ne!(dune.work_id, messiah.work_id);
+
+        let same = WishWork {
+            work_id: dune.work_id.clone(),
+            edition_id: None,
+        };
+        assert_eq!(
+            store
+                .repoint_title_request(&dune.uuid, &same)
+                .await
+                .unwrap(),
+            Repointed::Unchanged
+        );
+        // Messiah was placed on Dune's work: one wish for one work.
+        assert_eq!(
+            store
+                .repoint_title_request(&messiah.uuid, &same)
+                .await
+                .unwrap(),
+            Repointed::Folded(dune.uuid.clone())
+        );
+        let folded = store
+            .get_title_request_by_uuid(&messiah.uuid)
+            .await
+            .unwrap()
+            .expect("kept");
+        assert_eq!(folded.status, RequestStatus::Cancelled);
+        assert_eq!(
+            store
+                .repoint_title_request(&messiah.uuid, &same)
+                .await
+                .unwrap(),
+            Repointed::Closed
+        );
+        // Children moves to Messiah's work, now free of an open wish.
+        let elsewhere = WishWork {
+            work_id: messiah.work_id.clone(),
+            edition_id: None,
+        };
+        assert_eq!(
+            store
+                .repoint_title_request(&children.uuid, &elsewhere)
+                .await
+                .unwrap(),
+            Repointed::Moved
+        );
+        let moved = store
+            .get_title_request_by_uuid(&children.uuid)
+            .await
+            .unwrap()
+            .expect("kept");
+        assert_eq!(moved.work_id, messiah.work_id);
+        assert_eq!(
+            store.repoint_title_request("gone", &same).await.unwrap(),
+            Repointed::Closed
+        );
+    }
+}

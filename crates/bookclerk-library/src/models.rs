@@ -1454,6 +1454,10 @@ pub enum JobKind {
     /// ranking (`discover_request_queue`); no network. One job serves
     /// everyone, since the queue is not personalized.
     DiscoverRequestQueue,
+    /// Drain the batched intake (`intake_drain`): the store lookups and
+    /// prices of wishes that were saved at once with their card's text.
+    /// One job serves the library; a burst of wishes folds into it.
+    IntakeDrain,
     /// Embed every work with the model one node serves for text embeddings
     /// (`discover_embed`), after the model lands there or changes; only
     /// the node named by [`JobPayload::node_id`] claims it, since another
@@ -1508,7 +1512,7 @@ pub enum JobKind {
 impl JobKind {
     /// Every kind, in declaration order; the SQL plans derive their kind
     /// lists from it so a new kind cannot be left unclaimable.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Scan,
         Self::Acquire,
         Self::ListenSync,
@@ -1518,6 +1522,7 @@ impl JobKind {
         Self::DiscoverCandidates,
         Self::DiscoverFeed,
         Self::DiscoverRequestQueue,
+        Self::IntakeDrain,
         Self::DiscoverEmbed,
         Self::CacheSweep,
         Self::SearchIndexRebuild,
@@ -1543,6 +1548,7 @@ impl JobKind {
             Self::DiscoverCandidates => "discover_candidates",
             Self::DiscoverFeed => "discover_feed",
             Self::DiscoverRequestQueue => "discover_request_queue",
+            Self::IntakeDrain => "intake_drain",
             Self::DiscoverEmbed => "discover_embed",
             Self::CacheSweep => "cache_sweep",
             Self::SearchIndexRebuild => "search_index_rebuild",
@@ -1569,6 +1575,7 @@ impl JobKind {
             "discover_candidates" => Some(Self::DiscoverCandidates),
             "discover_feed" => Some(Self::DiscoverFeed),
             "discover_request_queue" => Some(Self::DiscoverRequestQueue),
+            "intake_drain" => Some(Self::IntakeDrain),
             "discover_embed" => Some(Self::DiscoverEmbed),
             "cache_sweep" => Some(Self::CacheSweep),
             "search_index_rebuild" => Some(Self::SearchIndexRebuild),
@@ -1683,6 +1690,9 @@ impl JobKind {
             // One active ranking of the shared queue: a burst of taste
             // events folds into the job already queued.
             Self::DiscoverRequestQueue => "discover_request_queue".into(),
+            // One waiting drain for the library: wishes made while one waits
+            // fold into it.
+            Self::IntakeDrain => "intake_drain".into(),
             // One queued or running embedding per node: a second model
             // change folds into the pass already waiting.
             Self::DiscoverEmbed => format!(

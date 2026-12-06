@@ -1,0 +1,426 @@
+//! Batched wish intake: `POST /api/wishlist` saves the wish at once with
+//! the text and identifiers its card already carries, and the
+//! `intake_drain` job asks the stores about it later, together with every
+//! other wish made meanwhile.
+//!
+//! The route reads only the shared listing pool, so it answers as fast as
+//! a database write. Each accepted wish appends one `catalog_intake` item
+//! and admits the library's one `intake_drain` job, claimable two seconds
+//! later, so a burst of wishes folds into one job. The job looks up each
+//! wish's store editions and prices, pools what the stores answered,
+//! points the wish at the work the pool placed it on, writes its store
+//! rows and announces it. See `docs/internals/discovery.md`, *Batched
+//! intake*.
+
+use std::time::Duration;
+
+use axum::http::{HeaderMap, StatusCode};
+use bookclerk_library::{
+    EnqueueJobSpec, IntakeKind, JobKind, JobPayload, JobTrigger, LibraryStore, ListedProduct,
+    NewTitleRequest, RequestStatus, TitleRequestRecord, WishWork,
+};
+use chrono::Utc;
+use futures::stream::{self, StreamExt as _};
+use serde::{Deserialize, Serialize};
+
+use crate::api::{
+    check_card_recording, source_from_purchase_hint, wishlist_sources_from_body, AppState,
+    CreateRequestBody,
+};
+use crate::auth;
+use crate::job_handler::JobExecCtx;
+use crate::jobs::{admit, job_cancelled, queue_limits, AdmitJob};
+
+/// Marketplace a wish's store editions are looked up in.
+const WISH_REGION: &str = "us";
+
+/// How long the drain spends asking the stores about one wish, hints and
+/// edition lookups together. A wish whose stores are slow keeps what
+/// arrived in time and the card's own rows.
+const WISH_DRAIN_BUDGET: Duration = Duration::from_secs(20);
+
+/// How long after a wish its drain may run, so wishes made together are
+/// drained together.
+const DRAIN_DEBOUNCE: Duration = Duration::from_secs(2);
+
+/// Most wishes one drain reads at a time.
+const DRAIN_PAGE: u64 = 64;
+
+/// Wishes whose stores are asked at once.
+const DRAIN_CONCURRENCY: usize = 4;
+
+/// What a wish's intake item carries for the drain.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct WishIntake {
+    /// The wish's body as the route accepted it.
+    body: CreateRequestBody,
+}
+
+/// Saves a wish for the caller and queues its store lookups.
+///
+/// The wish is for the work of the first edition it names that the shared
+/// pool already lists, and otherwise for the work its own text resolves to
+/// (a database dry run, no store call). Its store rows carry the card's
+/// text and prices, and the pool's listing where the pool has one.
+///
+/// # Errors
+///
+/// 400 for a blank title or one over the listing limits, 401 for a caller
+/// who cannot be identified, 500 when a read or write fails.
+pub(crate) async fn accept_wish(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: CreateRequestBody,
+) -> Result<TitleRequestRecord, auth::TextRefusal> {
+    if body.title.trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, String::from("title is required")).into());
+    }
+    // A wish whose caller cannot be identified is refused rather than
+    // stored as the operator's.
+    let identity_id = auth::caller_portal_identity(state, headers)
+        .await?
+        .map(|identity| identity.id);
+    let library = state.library_snapshot().await;
+    let mut sources = wishlist_sources_from_body(&body);
+    let products: Vec<ListedProduct> = {
+        let registry = state.sources.read().await;
+        sources
+            .iter()
+            .filter_map(|s| {
+                let plugin_key = registry.get(&s.source)?.plugin_key().to_string();
+                Some(ListedProduct::new(&plugin_key, WISH_REGION, &s.product_id))
+            })
+            .collect()
+    };
+    // The pool alone: a failed read leaves the wish to its own text.
+    let pooled = match library.pooled_products(&products).await {
+        Ok(pooled) => pooled,
+        Err(err) => {
+            tracing::debug!(error = %err, "wish's editions not read from the pool");
+            Default::default()
+        }
+    };
+    let mut work = None;
+    for (source, product) in sources.iter_mut().zip(products.iter()) {
+        if let Some(record) = pooled.get(product) {
+            source.listing_id = Some(record.id.clone());
+            if work.is_none() {
+                work = record.work_id.clone().map(|work_id| WishWork {
+                    work_id,
+                    edition_id: Some(record.edition_id.clone()),
+                });
+            }
+        }
+    }
+    let mut row = library
+        .create_title_request_for(
+            &NewTitleRequest {
+                uuid: None,
+                identity_id,
+                title: body.title.clone(),
+                authors: body.authors.clone(),
+                asin: body.asin.clone(),
+                isbn: body.isbn.clone(),
+                notes: body.notes.clone(),
+                status: RequestStatus::Open,
+                resolved_edition_id: None,
+                cover_url: body.cover_url.clone(),
+            },
+            work.as_ref(),
+        )
+        .await
+        .map_err(|err| match err {
+            // A title over the listing limits names no work.
+            bookclerk_library::LibraryError::Invalid(message) => (StatusCode::BAD_REQUEST, message),
+            other => crate::api::internal_err(other),
+        })?;
+    if !sources.is_empty() {
+        row = library
+            .upsert_title_request_sources(row.id, &sources)
+            .await
+            .map_err(crate::api::internal_err)?;
+    }
+    // The wish is saved; its store lookups are best effort from here.
+    let payload = serde_json::to_string(&WishIntake { body }).map_err(|err| {
+        crate::api::internal_err(anyhow::anyhow!("wish intake not encoded: {err}"))
+    })?;
+    match library
+        .append_catalog_intake(IntakeKind::Wish, &row.uuid, &payload)
+        .await
+    {
+        Ok(_) => {
+            if let Err(err) = enqueue_intake_drain(state, JobTrigger::Api, DRAIN_DEBOUNCE).await {
+                tracing::warn!(error = %err, "could not queue the wish intake drain");
+            }
+        }
+        Err(err) => {
+            tracing::warn!(request = %row.uuid, error = %err, "wish saved without its store lookups");
+        }
+    }
+    Ok(row)
+}
+
+/// Admits the library's intake drain, claimable after `delay`; a drain
+/// already waiting takes the new items instead.
+///
+/// # Errors
+///
+/// Returns the admission error.
+pub(crate) async fn enqueue_intake_drain(
+    state: &AppState,
+    trigger: JobTrigger,
+    delay: Duration,
+) -> anyhow::Result<AdmitJob> {
+    let (max_pending, max_attempts) = queue_limits(state).await;
+    let run_after = (!delay.is_zero())
+        .then(|| chrono::Duration::from_std(delay).ok())
+        .flatten()
+        .map(|d| Utc::now() + d);
+    admit(
+        state,
+        EnqueueJobSpec {
+            kind: JobKind::IntakeDrain,
+            payload: JobPayload {
+                trigger,
+                ..JobPayload::default()
+            },
+            priority: 0,
+            max_attempts,
+            max_pending,
+            run_after,
+        },
+    )
+    .await
+}
+
+/// How often waiting intake is looked for outside a wish, so an item whose
+/// drain was missed (a daemon stopped mid-drain, a wish saved as a drain
+/// finished) still drains.
+pub(crate) const INTAKE_SWEEP: Duration = Duration::from_secs(5 * 60);
+
+/// Runs an `intake_drain` job: drains waiting intake items, oldest first,
+/// [`DRAIN_PAGE`] at a time, until none is left.
+///
+/// A wish saved while the job runs folds its admission into this job (the
+/// dedup key covers running jobs), so the job reads again until a read
+/// finds nothing.
+///
+/// # Errors
+///
+/// Returns the library error of reading or removing the items, or a
+/// cancellation; a wish whose stores fail keeps the card's rows and is
+/// removed all the same.
+pub(crate) async fn run_intake_drain(
+    state: &AppState,
+    ctx: Option<&JobExecCtx>,
+) -> anyhow::Result<String> {
+    let library = state.library_snapshot().await;
+    let mut total = 0usize;
+    loop {
+        let items = library.catalog_intake_page(DRAIN_PAGE).await?;
+        if items.is_empty() {
+            break;
+        }
+        let drained: Vec<Option<String>> = stream::iter(items)
+            .map(|item| {
+                let library = &library;
+                async move {
+                    // An item not started is left for the next drain.
+                    if job_cancelled(ctx, library).await {
+                        return None;
+                    }
+                    match item.kind {
+                        Some(IntakeKind::Wish) => {
+                            if let Err(err) =
+                                drain_wish(state, library, &item.subject, &item.payload).await
+                            {
+                                tracing::warn!(request = %item.subject, error = %err, "wish store lookups failed; the wish keeps its card's rows");
+                            }
+                        }
+                        None => {
+                            tracing::warn!(intake = %item.id, "unknown intake kind; dropped");
+                        }
+                    }
+                    Some(item.id)
+                }
+            })
+            .buffer_unordered(DRAIN_CONCURRENCY)
+            .collect()
+            .await;
+        let left = drained.iter().any(Option::is_none);
+        let drained: Vec<String> = drained.into_iter().flatten().collect();
+        total += drained.len();
+        library.remove_catalog_intake(&drained).await?;
+        if left {
+            anyhow::bail!("intake drain cancelled after {total} item(s)");
+        }
+    }
+    Ok(format!("drained {total} intake item(s)"))
+}
+
+/// Admits a drain when intake is waiting; the periodic backstop for
+/// [`accept_wish`]'s own admission.
+///
+/// # Errors
+///
+/// Returns the library or admission error.
+pub(crate) async fn sweep_intake(state: &AppState) -> anyhow::Result<bool> {
+    let library = state.library_snapshot().await;
+    if library.catalog_intake_page(1).await?.is_empty() {
+        return Ok(false);
+    }
+    enqueue_intake_drain(state, JobTrigger::Scheduler, Duration::ZERO).await?;
+    Ok(true)
+}
+
+/// Asks the stores about one accepted wish: live prices and further
+/// storefronts, and the editions it names, which are pooled. The wish is
+/// pointed at the work the first pooled edition resolved to, gains the
+/// stores' rows, and is announced.
+///
+/// # Errors
+///
+/// Returns a decode or library error; store failures only leave fewer
+/// rows.
+async fn drain_wish(
+    state: &AppState,
+    library: &LibraryStore,
+    uuid: &str,
+    payload: &str,
+) -> anyhow::Result<()> {
+    let intake: WishIntake = serde_json::from_str(payload)?;
+    let body = intake.body;
+    let Some(row) = library.get_title_request_by_uuid(uuid).await? else {
+        return Ok(());
+    };
+    if row.status != RequestStatus::Open {
+        return Ok(());
+    }
+    let hint_query = bookclerk_discover::PurchaseHintsQuery {
+        title: body.title.clone(),
+        authors: body.authors.clone(),
+        asin: body.asin.clone(),
+        isbn: body.isbn.clone(),
+        candidate_source: None,
+        candidate_product_id: None,
+        store_editions: body.store_editions.clone(),
+        region: Some(String::from(WISH_REGION)),
+        preferred_sources: Vec::new(),
+    };
+    let mut sources = wishlist_sources_from_body(&body);
+    let deadline = tokio::time::Instant::now() + WISH_DRAIN_BUDGET;
+    let named: Vec<(String, String)> = sources
+        .iter()
+        .map(|s| (s.source.clone(), s.product_id.clone()))
+        .collect();
+    let pooled = {
+        let registry = state.sources.read().await;
+        let hints_lookup = async {
+            let resolve =
+                bookclerk_discover::resolve_purchase_hints(&registry, Some(library), &hint_query);
+            match tokio::time::timeout_at(deadline, resolve).await {
+                Ok(Ok(mut resolved)) => {
+                    // Keep only prices for the recording the wish names,
+                    // when the listing pool already knows it.
+                    check_card_recording(library, &registry, &hint_query, &mut resolved, deadline)
+                        .await;
+                    resolved.hints
+                }
+                Ok(Err(err)) => {
+                    tracing::debug!(error = %err, "wish purchase-hint resolve soft-failed");
+                    Vec::new()
+                }
+                Err(_) => {
+                    tracing::debug!(
+                        stores = registry.all().len(),
+                        "wish purchase-hint resolve ran out of time"
+                    );
+                    Vec::new()
+                }
+            }
+        };
+        // Each store is asked about the editions the wish names; only the
+        // stores' answers enter the shared pool, and the card's text and
+        // prices stay on the wish's own rows.
+        let named_lookup = async {
+            let pool = bookclerk_discover::pool_wish_editions(
+                library,
+                &registry,
+                &named,
+                &[],
+                WISH_REGION,
+            );
+            match tokio::time::timeout_at(deadline, pool).await {
+                Ok(pooled) => pooled,
+                Err(_) => {
+                    // Each pool write is its own atomic batch, so a lookup
+                    // cut off here leaves only whole store answers.
+                    tracing::debug!(
+                        editions = named.len(),
+                        "wish edition lookup ran out of time"
+                    );
+                    Vec::new()
+                }
+            }
+        };
+        let (hints, mut pooled) = tokio::join!(hints_lookup, named_lookup);
+        // Member prices the stores quoted for the named editions.
+        bookclerk_discover::record_wish_member_offers(library, &pooled, &hints).await;
+        // Editions only the price lookups found are pooled with what time
+        // is left; they add prices, not the wish's identity.
+        let mut extra: Vec<(String, String)> = Vec::new();
+        for hint in &hints {
+            let source = source_from_purchase_hint(hint, &body);
+            let pair = (source.source.clone(), source.product_id.clone());
+            if !named.contains(&pair) && !extra.contains(&pair) {
+                extra.push(pair);
+            }
+            sources.push(source);
+        }
+        if !extra.is_empty() {
+            let pool = bookclerk_discover::pool_wish_editions(
+                library,
+                &registry,
+                &extra,
+                &hints,
+                WISH_REGION,
+            );
+            match tokio::time::timeout_at(deadline, pool).await {
+                Ok(more) => pooled.extend(more),
+                Err(_) => tracing::debug!(
+                    editions = extra.len(),
+                    "wish price-edition lookup ran out of time"
+                ),
+            }
+        }
+        pooled
+    };
+    for source in &mut sources {
+        let source_id = source.source.trim().to_ascii_lowercase();
+        let product_id = source.product_id.trim();
+        source.listing_id = pooled
+            .iter()
+            .find(|p| p.source == source_id && p.product_id == product_id)
+            .map(|p| p.listing_id.clone());
+    }
+    if !sources.is_empty() {
+        library
+            .upsert_title_request_sources(row.id, &sources)
+            .await?;
+    }
+    // The wish is for the work of the first pooled edition it names, as the
+    // pool resolved it; a wish naming none keeps the work its text found.
+    // A move announces the wish itself.
+    let repointed = match pooled.iter().find_map(|p| p.work.clone()) {
+        Some(work) => library.repoint_title_request(uuid, &work).await?,
+        None => bookclerk_library::Repointed::Unchanged,
+    };
+    match repointed {
+        bookclerk_library::Repointed::Unchanged => library.announce_drained_wish(uuid).await?,
+        // Moved announced it; folded or closed, the wish is no longer open.
+        bookclerk_library::Repointed::Moved
+        | bookclerk_library::Repointed::Folded(_)
+        | bookclerk_library::Repointed::Closed => {}
+    }
+    Ok(())
+}

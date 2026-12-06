@@ -4135,7 +4135,7 @@ mod tests {
         use crate::models::JobKind;
         // Exhaustive on purpose: a new variant stops this from compiling
         // until it is added here, and the assertion fails until `ALL` has it.
-        fn every(kind: JobKind) -> [JobKind; 19] {
+        fn every(kind: JobKind) -> [JobKind; 20] {
             match kind {
                 JobKind::Scan
                 | JobKind::Acquire
@@ -4146,6 +4146,7 @@ mod tests {
                 | JobKind::DiscoverCandidates
                 | JobKind::DiscoverFeed
                 | JobKind::DiscoverRequestQueue
+                | JobKind::IntakeDrain
                 | JobKind::DiscoverEmbed
                 | JobKind::CacheSweep
                 | JobKind::SearchIndexRebuild
@@ -4165,6 +4166,7 @@ mod tests {
                     JobKind::DiscoverCandidates,
                     JobKind::DiscoverFeed,
                     JobKind::DiscoverRequestQueue,
+                    JobKind::IntakeDrain,
                     JobKind::DiscoverEmbed,
                     JobKind::CacheSweep,
                     JobKind::SearchIndexRebuild,

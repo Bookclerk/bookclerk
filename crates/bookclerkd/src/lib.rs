@@ -95,6 +95,7 @@ mod totp;
 mod tray_companion;
 mod uploads;
 mod webhooks;
+mod wish_intake;
 mod work_tags;
 mod work_vectors;
 

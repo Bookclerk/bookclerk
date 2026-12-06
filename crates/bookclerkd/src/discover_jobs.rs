@@ -1731,7 +1731,7 @@ mod tests {
 
         let wish = |title: &str| serde_json::json!({ "title": title, "authors": "Frank Herbert" });
         let (status, owned) = post_json(&app, "/api/wishlist", wish("Dune")).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{owned}");
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED, "{owned}");
         let dune_work = library.work_of_holding(&book_uuid(&library).await).await;
         assert_eq!(
             owned["work_id"].as_str(),
@@ -1739,9 +1739,35 @@ mod tests {
             "{owned}"
         );
         let (status, sequel) = post_json(&app, "/api/wishlist", wish("Dune Messiah")).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{sequel}");
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED, "{sequel}");
         assert!(sequel["work_id"].is_string(), "{sequel}");
         assert_ne!(sequel["work_id"], owned["work_id"], "{sequel}");
+
+        // Each wish waits in the intake for one drain job, which asks the
+        // stores later and empties the intake.
+        assert_eq!(library.catalog_intake_page(64).await.unwrap().len(), 2);
+        let drains: Vec<_> = library
+            .list_jobs(100)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|job| job.kind == JobKind::IntakeDrain)
+            .collect();
+        assert_eq!(drains.len(), 1, "the two wishes share one drain");
+        assert!(crate::wish_intake::sweep_intake(&state).await.unwrap());
+        let summary = crate::wish_intake::run_intake_drain(&state, None)
+            .await
+            .unwrap();
+        assert_eq!(summary, "drained 2 intake item(s)");
+        assert!(library.catalog_intake_page(64).await.unwrap().is_empty());
+        assert!(!crate::wish_intake::sweep_intake(&state).await.unwrap());
+        let kept = library
+            .get_title_request_by_uuid(owned["uuid"].as_str().unwrap())
+            .await
+            .unwrap()
+            .expect("wish kept");
+        assert_eq!(kept.status, bookclerk_library::RequestStatus::Open);
+        assert_eq!(Some(kept.work_id.as_str()), owned["work_id"].as_str());
     }
 
     /// A wish whose title is over the listing limits names no work, so it is a

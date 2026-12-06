@@ -7458,6 +7458,7 @@ pub(crate) mod account_mail;
 pub(crate) mod acquire_state_sql;
 pub(crate) mod acquire_title;
 pub(crate) mod acquired_keys;
+pub(crate) mod catalog_intake;
 pub(crate) mod catalog_listings;
 pub(crate) mod chapters;
 pub(crate) mod chapters_request;
