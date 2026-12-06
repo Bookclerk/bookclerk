@@ -190,7 +190,8 @@ async fn a_fill_stops_at_its_budget_a_rate_limit_or_an_unlisted_kind() {
 
     let report = fill_target(&store(true, false), &library, &series, 2).await;
     assert_eq!((report.calls, report.books), (2, 4));
-    assert!(matches!(report.end, FillEnd::Listed(_)));
+    // A third page remained, so the series is not listed whole.
+    assert!(matches!(report.end, FillEnd::Interrupted(_)), "{report:?}");
 
     let none = fill_target(&store(true, false), &library, &series, 0).await;
     assert_eq!(

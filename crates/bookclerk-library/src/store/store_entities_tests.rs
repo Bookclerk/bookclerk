@@ -315,3 +315,65 @@ async fn many_store_ids_are_wanted_together_and_a_deferred_one_waits() {
         assert_eq!(last.last().map(|t| &t.key), Some(&first), "{profile:?}");
     }
 }
+
+/// Wanting the store ids of more works than one lookup chunk holds reads
+/// their credits in statements within every profile's bind limit, keyset
+/// cursor included.
+#[tokio::test]
+async fn the_store_ids_of_many_works_are_wanted_at_once() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        for n in 0..40 {
+            let name = format!("Writer {n:02}");
+            let draft = resolve::ListingDraft {
+                plugin_key: "audible".into(),
+                marketplace: Some("us".into()),
+                product_id: format!("B0000001{n:02}"),
+                work_kind: Some(resolve::WorkKind::Book),
+                expression_kind: Some(resolve::ExpressionKind::Narration),
+                media_kind: Some(resolve::MediaKind::Audio),
+                title: format!("Book {n:02}"),
+                credits: vec![
+                    (name.clone(), resolve::CreditRole::Author, None),
+                    (
+                        format!("Reader {n:02}"),
+                        resolve::CreditRole::Narrator,
+                        None,
+                    ),
+                ],
+                store_ids: vec![resolve::DraftStoreId {
+                    kind: Some(resolve::StoreEntityKind::Contributor),
+                    name,
+                    value: format!("WRITER{n:02}"),
+                }],
+                ..resolve::ListingDraft::default()
+            };
+            store
+                .record_catalog_listing(&resolve::Listing::from_draft(&draft).unwrap())
+                .await
+                .unwrap();
+        }
+        // Read in keyset pages: the minimum profile answers one row a time.
+        let works: Vec<String> = crate::store::keyset::read_keyset(
+            &store,
+            crate::entities::works::Entity::find(),
+            &[crate::entities::works::Column::Id],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|w| w.id)
+        .collect();
+        assert_eq!(works.len(), 40, "{profile:?}");
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+        store
+            .want_store_entities_for_works(&works, t0)
+            .await
+            .unwrap();
+        let due = store
+            .due_store_entities("audible", &[EntityKind::Contributor], t0, 100)
+            .await
+            .unwrap();
+        assert_eq!(due.len(), 40, "{profile:?}");
+    }
+}

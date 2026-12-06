@@ -84,6 +84,7 @@ async fn listing_sources(state: &AppState) -> Vec<(Arc<dyn ContentSource>, Vec<E
 /// Returns the admission error.
 pub(crate) async fn enqueue_catalog_fill(
     state: &AppState,
+    plugin_key: &str,
     instance_id: &str,
     trigger: JobTrigger,
     delay: Duration,
@@ -100,6 +101,7 @@ pub(crate) async fn enqueue_catalog_fill(
             payload: JobPayload {
                 trigger,
                 plugin_instance_id: Some(instance_id.to_string()),
+                plugin_id: Some(plugin_key.to_string()),
                 ..JobPayload::default()
             },
             priority: 0,
@@ -155,7 +157,7 @@ async fn queue_fills(
             continue;
         }
         if let Some(instance) = source.plugin_instance_id() {
-            enqueue_catalog_fill(state, instance, trigger, delay).await?;
+            enqueue_catalog_fill(state, source.plugin_key(), instance, trigger, delay).await?;
             queued += 1;
         }
     }
@@ -311,7 +313,12 @@ pub(crate) async fn run_catalog_fill(
             if job_cancelled(ctx, &library).await {
                 anyhow::bail!("catalog fill cancelled after {listed} listing(s)");
             }
-            if remaining == 0 || listed >= TARGETS_PER_RUN {
+            // A target starts only with calls enough to list it whole
+            // (or the whole cap, when that is less).
+            if remaining < cap.min(u64::from(bookclerk_discover::MAX_FILL_PAGES))
+                || remaining == 0
+                || listed >= TARGETS_PER_RUN
+            {
                 break 'run;
             }
             tried.insert((
@@ -337,6 +344,19 @@ pub(crate) async fn run_catalog_fill(
                 }
                 bookclerk_discover::FillEnd::RateLimited => {
                     info!(%scheme, "catalog fill paused: the store asked to slow down");
+                    break 'run;
+                }
+                bookclerk_discover::FillEnd::Interrupted(profile) => {
+                    // A cap below a whole listing can never list it whole:
+                    // what it reached is the listing. Otherwise the id stays
+                    // due and today's calls are spent.
+                    if cap < u64::from(bookclerk_discover::MAX_FILL_PAGES) {
+                        library
+                            .record_store_entity_fill(&target.key, &profile, Utc::now())
+                            .await?;
+                        listed += 1;
+                        books += report.books;
+                    }
                     break 'run;
                 }
                 bookclerk_discover::FillEnd::OutOfCalls => break 'run,
@@ -439,7 +459,13 @@ async fn queue_due(state: &AppState, library: &LibraryStore) -> anyhow::Result<(
             continue;
         }
         if let Some(instance) = source.plugin_instance_id() {
-            enqueue_catalog_fill(state, instance, JobTrigger::Scheduler, Duration::ZERO).await?;
+            enqueue_catalog_fill(
+                state,
+                source.plugin_key(),
+                instance,
+                JobTrigger::Scheduler,
+                Duration::ZERO,
+            ).await?;
         }
     }
     Ok(())

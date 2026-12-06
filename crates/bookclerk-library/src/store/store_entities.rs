@@ -19,8 +19,8 @@ use chrono::{DateTime, Utc};
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, Set};
 
-use super::keyset::{read_keyset, read_keyset_limit, KeyOrder};
-use super::library_model::find_chunked;
+use super::keyset::{read_keyset_limit, KeyOrder};
+use super::library_model::{find_chunked, find_chunked_paged};
 use super::LibraryStore;
 use crate::entities::{
     catalog_fill_calls, contributor_identifiers, contributors, credits, editions, expressions,
@@ -135,7 +135,7 @@ impl LibraryStore {
         }
         let mut keys: BTreeSet<StoreEntityKey> = BTreeSet::new();
 
-        let entries = read_many(
+        let entries = find_chunked_paged(
             self,
             work_ids,
             &[
@@ -154,7 +154,7 @@ impl LibraryStore {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        for id in read_many(
+        for id in find_chunked_paged(
             self,
             &series_ids,
             &[
@@ -180,7 +180,7 @@ impl LibraryStore {
         // People are credited on the work, or (narrators) on one of its
         // expressions.
         let expression_ids: Vec<String> =
-            read_many(self, work_ids, &[expressions::Column::Id], |chunk| {
+            find_chunked_paged(self, work_ids, &[expressions::Column::Id], |chunk| {
                 expressions::Entity::find()
                     .filter(expressions::Column::WorkId.is_in(chunk.iter().cloned()))
             })
@@ -190,7 +190,7 @@ impl LibraryStore {
             .collect();
         let mut people: BTreeSet<String> = BTreeSet::new();
         for (kind, targets) in [("work", work_ids), ("expression", &expression_ids[..])] {
-            for credit in read_many(
+            for credit in find_chunked_paged(
                 self,
                 targets,
                 &[
@@ -212,7 +212,7 @@ impl LibraryStore {
             }
         }
         let people: Vec<String> = people.into_iter().collect();
-        for id in read_many(
+        for id in find_chunked_paged(
             self,
             &people,
             &[
@@ -680,37 +680,6 @@ impl LibraryStore {
             .map_err(LibraryError::from_db_err)?;
         Ok(())
     }
-}
-
-/// Rows of `E` that `query` selects for `ids`, where one id may match many
-/// rows: the ids are read in chunks within the bind limit, and each
-/// chunk's rows in keyset pages by `key` within the result-row limit.
-///
-/// # Arguments
-///
-/// * `store` - The store to read.
-/// * `ids` - The ids to look up.
-/// * `key` - Columns unique together among the rows, all `NOT NULL`.
-/// * `query` - The filtered, unordered select for one chunk of ids.
-///
-/// # Errors
-///
-/// Returns the database error.
-async fn read_many<E, F>(
-    store: &LibraryStore,
-    ids: &[String],
-    key: &[E::Column],
-    query: F,
-) -> Result<Vec<E::Model>>
-where
-    E: EntityTrait,
-    F: Fn(&[String]) -> sea_orm::Select<E>,
-{
-    let mut rows = Vec::new();
-    for chunk in ids.chunks(store.lookup_chunk().max(1)) {
-        rows.extend(read_keyset(store, query(chunk), key).await?);
-    }
-    Ok(rows)
 }
 
 #[cfg(test)]

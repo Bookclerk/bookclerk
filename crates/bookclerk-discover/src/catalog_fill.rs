@@ -34,6 +34,10 @@ pub enum FillEnd {
     RateLimited,
     /// The call budget ran out before the first page; the target stays due.
     OutOfCalls,
+    /// The call budget ran out before the last page: the pages listed are
+    /// pooled, the profile is what the first page said, and the target
+    /// stays due to be listed whole.
+    Interrupted(StoreEntityProfile),
     /// The store does not list this kind; nothing was asked.
     Unsupported,
     /// The store (other than a rate limit) or the pool write failed; the
@@ -92,8 +96,11 @@ pub async fn fill_target(
     };
     let mut profile: Option<StoreEntityProfile> = None;
     let mut page = 1u32;
+    let mut interrupted = false;
     for _ in 0..MAX_FILL_PAGES {
         if report.calls >= max_calls {
+            // Pages remain (the loop only continues to a next page).
+            interrupted = report.calls > 0;
             break;
         }
         let query = EntityQuery {
@@ -149,6 +156,7 @@ pub async fn fill_target(
         }
     }
     report.end = match profile {
+        Some(profile) if interrupted => FillEnd::Interrupted(profile),
         Some(profile) => FillEnd::Listed(profile),
         None if report.calls == 0 => FillEnd::OutOfCalls,
         // The store answered nothing for a kind it lists: it knows nothing

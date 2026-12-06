@@ -1702,11 +1702,16 @@ impl JobKind {
             // One waiting drain for the library: wishes made while one waits
             // fold into it.
             Self::IntakeDrain => "intake_drain".into(),
-            // One queued or running fill per storefront instance: the
-            // store's slow lane, whatever triggered it.
+            // One queued or running fill per store, whichever instance
+            // runs it: the store's slow lane, whose daily call count only
+            // one fill at a time reads and adds to.
             Self::CatalogFill => format!(
-                "catalog_fill:instance={}",
-                payload.plugin_instance_id.as_deref().unwrap_or("-")
+                "catalog_fill:store={}",
+                payload
+                    .plugin_id
+                    .as_deref()
+                    .or(payload.plugin_instance_id.as_deref())
+                    .unwrap_or("-")
             ),
             // One queued or running embedding per node: a second model
             // change folds into the pass already waiting.
@@ -1945,7 +1950,8 @@ pub struct JobPayload {
     /// hold the library database).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub force: bool,
-    /// Destination plugin id for [`JobKind::PluginCopy`].
+    /// Destination plugin id for [`JobKind::PluginCopy`]; the storefront's
+    /// plugin key for [`JobKind::CatalogFill`], which keys its dedup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,
     /// Source object key for [`JobKind::PluginCopy`].

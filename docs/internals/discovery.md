@@ -1949,9 +1949,10 @@ holds or wishes for, through each store that can list them (see
    event consumer does this when a holding is added (`holding_added`) or a
    wish opens (`wishlist_changed`), and the scheduler does it for every
    held and wished book once a week. A row that exists stays as it is.
-2. **One lane per store.** Each storefront instance has one `catalog_fill`
-   job at a time: its dedup key is the instance, and it is pinned to a node
-   that runs it. An event queues it a minute later, so the holdings of one
+2. **One lane per store.** Each store has one `catalog_fill` job at a
+   time, whichever instance runs it: its dedup key is the store's plugin
+   key, so the store's daily call count has one writer, and it is pinned
+   to a node that runs the instance that queued it. An event queues it a minute later, so the holdings of one
    scan fold into one job, and every six hours the scheduler queues it for
    each local store with due ids.
 3. **Listing.** The job takes the store's due ids, oldest wanted first: an
@@ -1961,14 +1962,20 @@ holds or wishes for, through each store that can list them (see
    pool](#shared-listing-pool), placed in its series and under its people
    by the store's own ids. The store's first page gives the row its
    profile (name, blurb or biography, image, store page and book count)
-   and its `filled_at`.
+   and its `filled_at`. An id starts only while the store has calls
+   enough left today to list it whole (10, or the whole cap when that is
+   less); a listing the cap still cuts short stays due and is listed
+   whole another day, unless the cap is below 10, when what it reached is
+   the listing.
 4. **Daily cap.** Calls are counted per store and UTC day in
    `catalog_fill_calls`; the job stops when the store has made
    `discovery.catalog_fill_daily_calls` calls today (500 by default; 0
    turns catalog fill off). It also stops when the store asks to slow
    down, and after 200 ids; the next six-hourly check continues. An id the
    store fails on is logged and stays due, and is not tried twice in one
-   run.
+   run; it also moves to the back of the queue, so ids that keep failing
+   never hold up the ones behind them. A failed listing counts every call
+   it made.
 
 Both tables are derived: a database migration does not copy them, and the
 fill lists the stores again.
