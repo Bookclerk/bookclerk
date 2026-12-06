@@ -4,11 +4,11 @@
 //! its `-journal`, `-wal` and `-shm` sidecars, not for the directory around
 //! them, so it may write those files but never unlink them. SQLite deletes
 //! sidecars in a few places: the rollback journal when a connection switches
-//! to WAL or rolls back a hot journal in DELETE mode, and `-wal` when the
-//! last connection closes. Each of those goes through the VFS's `xDelete`
-//! and would fail with `SQLITE_IOERR_DELETE` inside the jail. (The `-shm`
-//! file is removed at close by the shared-memory code itself, which ignores
-//! a failed unlink, so inside the jail it simply stays.)
+//! to WAL or rolls back a hot journal in DELETE mode, and the `-wal` / `-shm`
+//! pair when the last connection closes. The journal deletes go through the
+//! VFS's `xDelete` and would fail with `SQLITE_IOERR_DELETE` inside the
+//! jail. Library connections also set [`persist_wal`], so the close keeps
+//! `-wal` (truncated) and `-shm` rather than deleting them.
 //!
 //! This VFS is the platform default VFS with one method replaced: `xDelete`
 //! truncates the file to zero bytes and syncs it. SQLite treats a zero-length
@@ -131,6 +131,40 @@ fn truncate_file(path: &Path) -> std::io::Result<bool> {
     file.set_len(0)?;
     file.sync_all()?;
     Ok(true)
+}
+
+/// Keeps the `-wal` and `-shm` files when this connection is the last to
+/// close (`SQLITE_FCNTL_PERSIST_WAL`).
+///
+/// Without it the last close deletes both, which the jail forbids. With it
+/// SQLite truncates the WAL to the connection's `journal_size_limit`
+/// instead, and the shared-memory file stays, so a later read-only open (a
+/// migration preview) finds both sidecars.
+///
+/// # Errors
+///
+/// Returns the engine error when the file control is refused.
+pub(crate) fn persist_wal(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let mut on: c_int = 1;
+    // SAFETY: `handle` is the live connection `conn` owns, used only for the
+    // duration of this call; the file control reads and writes one `c_int`
+    // that outlives the call.
+    let rc = unsafe {
+        ffi::sqlite3_file_control(
+            conn.handle(),
+            c"main".as_ptr(),
+            ffi::SQLITE_FCNTL_PERSIST_WAL,
+            std::ptr::from_mut(&mut on).cast(),
+        )
+    };
+    if rc == ffi::SQLITE_OK {
+        Ok(())
+    } else {
+        Err(rusqlite::Error::SqliteFailure(
+            ffi::Error::new(rc),
+            Some("SQLITE_FCNTL_PERSIST_WAL refused".into()),
+        ))
+    }
 }
 
 #[cfg(test)]

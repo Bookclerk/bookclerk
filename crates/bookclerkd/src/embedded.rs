@@ -536,10 +536,11 @@ impl EmbeddedHost {
         track::open_track(self.app.clone(), credential, path, start_ms).await
     }
 
-    /// Stops the integration watchers before the process exits, as
-    /// `bookclerkd` does on shutdown.
+    /// Stops the integration watchers and every plugin guest before the
+    /// process exits, as `bookclerkd` does on shutdown.
     pub async fn shutdown(&self) {
         self.state.integrations.read().await.stop_all().await;
+        crate::stop_plugin_vats().await;
     }
 }
 

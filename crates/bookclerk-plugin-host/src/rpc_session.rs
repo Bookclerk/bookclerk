@@ -1073,6 +1073,18 @@ impl PluginSession {
         let guard = SpawnGuard {
             spawned: Some(spawned),
         };
+        let stop_tx = tx.clone();
+        let registration = crate::vat_stop::register(
+            if manifest.primary_family() == bookclerk_plugin_manifest::PluginFamily::Database {
+                crate::vat_stop::StopWave::Database
+            } else {
+                crate::vat_stop::StopWave::Plugins
+            },
+            Arc::clone(&cancel),
+            Arc::new(move || {
+                let _ = stop_tx.send(Work::Shutdown);
+            }),
+        );
         // The vat outlives the call that started it, so its lifecycle lines
         // (cancel, exit, errors) sit in a trace of their own.
         let vat_span = bookclerk_config::root_span!("plugin.vat", plugin = %id);
@@ -1080,6 +1092,8 @@ impl PluginSession {
             thread::Builder::new().name(vat_thread_name(&id)),
             move || {
                 let _entered = vat_span.enter();
+                // Dropped when the vat (and its process teardown) is done.
+                let _registration = registration;
                 vat_thread(
                     guard,
                     manifest,
@@ -3408,6 +3422,7 @@ async fn reap_siblings(
     guest: &mut Option<tokio::process::Child>,
     identities: &crate::spawn_stdio::SiblingIdentities,
 ) {
+    ask_siblings_to_stop(gateway, guest.as_ref(), identities).await;
     identities.kill_matching();
     let _ = gateway.start_kill();
     if let Some(child) = guest.as_mut() {
@@ -3416,6 +3431,50 @@ async fn reap_siblings(
     let _ = tokio::time::timeout(Duration::from_secs(5), gateway.wait()).await;
     if let Some(child) = guest.as_mut() {
         let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+    }
+}
+
+/// How long a stopping guest gets after SIGTERM before its group is killed.
+///
+/// Enough for the SQLite guest to roll back and checkpoint its WAL; a
+/// guest that is already gone ends the wait at once.
+const SIBLING_STOP_GRACE: Duration = Duration::from_secs(3);
+
+/// Asks both siblings to stop and waits (up to [`SIBLING_STOP_GRACE`]) for
+/// them to exit, without reaping them.
+///
+/// On Unix each recorded process group gets SIGTERM, so a guest can finish
+/// cleanly (the SQLite guest checkpoints its WAL, issue #1655). The leaders
+/// stay unreaped zombies so the SIGKILL that follows in [`reap_siblings`]
+/// still matches their start times and sweeps anything left in the groups.
+/// Windows has no SIGTERM; the session Job ends the tree there.
+#[cfg_attr(not(unix), allow(clippy::unused_async))]
+async fn ask_siblings_to_stop(
+    gateway: &tokio::process::Child,
+    guest: Option<&tokio::process::Child>,
+    identities: &crate::spawn_stdio::SiblingIdentities,
+) {
+    #[cfg(unix)]
+    {
+        fn running(child: &tokio::process::Child) -> bool {
+            child
+                .id()
+                .is_some_and(|pid| !crate::spawn_stdio::exited_without_reaping(pid))
+        }
+        if !running(gateway) && !guest.is_some_and(running) {
+            return;
+        }
+        identities.terminate_matching();
+        let deadline = tokio::time::Instant::now() + SIBLING_STOP_GRACE;
+        while (running(gateway) || guest.is_some_and(running))
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (gateway, guest, identities);
     }
 }
 

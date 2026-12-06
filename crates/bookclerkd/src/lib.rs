@@ -878,11 +878,25 @@ async fn serve_listeners(host: HostParts) -> anyhow::Result<()> {
 
     // Best-effort stop of integration watchers on process exit.
     state.integrations.read().await.stop_all().await;
+    stop_plugin_vats().await;
     if restart::is_requested() {
         // New bootstrap files (a shared branch join): start again on them.
         restart::reexec()?;
     }
     Ok(())
+}
+
+/// Longest the daemon waits on its way out for plugin guests to stop.
+const PLUGIN_STOP_GRACE: Duration = Duration::from_secs(15);
+
+/// Stops every plugin guest before the process exits (plugins first, the
+/// library database last), so the database guest checkpoints its WAL and
+/// no `bookclerk-workerd` front outlives the daemon (issue #1655).
+pub(crate) async fn stop_plugin_vats() {
+    let left = bookclerk_plugin_host::stop_all_vats(PLUGIN_STOP_GRACE).await;
+    if left == 0 {
+        tracing::info!("plugin guests stopped");
+    }
 }
 
 /// The cover service caching under `<cache>/covers`, or a detached one that

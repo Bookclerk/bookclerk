@@ -635,7 +635,11 @@ impl ReaderPool {
         for _ in 0..count {
             let mut conn = open_file_connection(path)?;
             let _ = conn.busy_timeout(BEGIN_BUSY_SLICE);
-            conn.execute_batch("PRAGMA query_only = ON;")?;
+            // Any connection may be the last to close; each keeps the sidecars.
+            crate::vfs::persist_wal(&conn)?;
+            conn.execute_batch(&format!(
+                "PRAGMA query_only = ON; PRAGMA journal_size_limit = {WAL_SIZE_LIMIT_BYTES};"
+            ))?;
             let budget = Arc::new(Mutex::new(ExecBudget::unlimited()));
             let handler_budget = Arc::clone(&budget);
             conn.progress_handler(
@@ -874,6 +878,7 @@ pub async fn open(path: &Path) -> std::result::Result<DatabaseConnection, DbErr>
             "PRAGMA journal_size_limit = {WAL_SIZE_LIMIT_BYTES};"
         ))
         .map_err(rusqlite_db_err)?;
+        crate::vfs::persist_wal(&conn).map_err(rusqlite_db_err)?;
         let readers = ReaderPool::open(&path, READER_CONNECTIONS).map_err(rusqlite_db_err)?;
         let proxy = SqliteProxy::new(conn).map_err(rusqlite_db_err)?;
         register_wal_writer(&proxy.conn);
@@ -2632,9 +2637,10 @@ mod tests {
         assert_eq!(count_seen(&db).await, 1);
     }
 
-    /// The last connection to close checkpoints the WAL and SQLite deletes
-    /// `-wal`; the truncating VFS keeps the file (empty) so the jail, which
-    /// forbids deletes, never fails the close. The shutdown
+    /// The last connection to close checkpoints the WAL and keeps `-wal`
+    /// (truncated) and `-shm` instead of deleting them, so the jail, which
+    /// forbids deletes, never fails the close and a later read-only preview
+    /// finds both sidecars. The shutdown
     /// checkpoint empties the WAL while the library is still open.
     #[tokio::test]
     async fn checkpoints_and_close_truncate_the_wal_instead_of_deleting_it() {
@@ -2663,12 +2669,12 @@ mod tests {
             .await
             .expect("insert after checkpoint");
         drop(db);
-        // `-shm` is removed by the VFS's shared-memory code, not `xDelete`,
-        // which ignores a failed unlink; inside the jail it simply stays.
-        assert!(
-            sidecar("-wal").exists(),
-            "closing must truncate -wal, never unlink it"
-        );
+        for suffix in ["-wal", "-shm"] {
+            assert!(
+                sidecar(suffix).exists(),
+                "closing must keep {suffix}, never unlink it"
+            );
+        }
         assert_eq!(std::fs::metadata(sidecar("-wal")).expect("wal").len(), 0);
         let db = super::open(&path).await.expect("reopen");
         assert_eq!(
