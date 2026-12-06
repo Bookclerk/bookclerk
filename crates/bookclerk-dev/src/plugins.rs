@@ -874,11 +874,17 @@ fn stage_guest(
         }
     } else if let Some(bin_name) = &guest.bin_name {
         let src_bin = resolve_binary(bin_dir, bin_name)?;
-        let dest_bin = out.join(src_bin.file_name().context("binary has no file name")?);
+        let staged_name = src_bin
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("binary has no UTF-8 file name")?;
+        let dest_bin = out.join(staged_name);
         fs::copy(&src_bin, &dest_bin)
             .with_context(|| format!("copy {} -> {}", src_bin.display(), dest_bin.display()))?;
         set_executable(&dest_bin)?;
-        patch_command(&manifest_dest, bin_name)?;
+        // Name the file actually staged (`.exe` on Windows), not the Cargo
+        // binary name, so the host finds it.
+        patch_command(&manifest_dest, staged_name)?;
         if needs_onnxruntime(&guest.dir)? {
             stage_onnxruntime(bin_dir, &out)?;
         }
@@ -976,14 +982,24 @@ fn resolve_binary(bin_dir: &Path, name: &str) -> Result<PathBuf> {
     )
 }
 
-/// Rewrites the staged `plugin.toml` `command` to `./{bin_name}` beside the manifest.
-fn patch_command(manifest_path: &Path, bin_name: &str) -> Result<()> {
+/// Rewrites the staged `plugin.toml` `command` to `./{file_name}` beside the manifest.
+///
+/// # Arguments
+///
+/// * `manifest_path` - The staged `plugin.toml` to rewrite in place.
+/// * `file_name` - The staged executable's file name, including any platform
+///   suffix such as `.exe`.
+///
+/// # Errors
+///
+/// Returns when the manifest cannot be read or written.
+fn patch_command(manifest_path: &Path, file_name: &str) -> Result<()> {
     let text = fs::read_to_string(manifest_path)
         .with_context(|| format!("read {}", manifest_path.display()))?;
     let mut lines = Vec::new();
     for line in text.lines() {
         if line.trim_start().starts_with("command") {
-            lines.push(format!("command = \"./{bin_name}\""));
+            lines.push(format!("command = \"./{file_name}\""));
         } else {
             lines.push(line.to_string());
         }
@@ -1131,6 +1147,28 @@ mod tests {
             .into_iter()
             .find(|g| g.id == id)
             .unwrap_or_else(|| panic!("missing platform guest {id}"))
+    }
+
+    #[test]
+    fn staged_command_names_the_platform_executable() {
+        let guest = platform_guest("sqlite");
+        let bin_name = guest.bin_name.clone().expect("sqlite is a native guest");
+        let file_name = format!("{bin_name}{}", std::env::consts::EXE_SUFFIX);
+        let bin_dir = tempfile::tempdir().unwrap();
+        fs::write(bin_dir.path().join(&file_name), b"guest").unwrap();
+        let dest = tempfile::tempdir().unwrap();
+
+        stage_guest(&workspace_root(), bin_dir.path(), dest.path(), &guest, None).unwrap();
+
+        let out = dest.path().join(guest_install_leaf(&guest).unwrap());
+        assert!(out.join(&file_name).is_file());
+        let manifest = fs::read_to_string(out.join("plugin.toml")).unwrap();
+        assert!(
+            manifest
+                .lines()
+                .any(|line| line == format!("command = \"./{file_name}\"")),
+            "{manifest}"
+        );
     }
 
     fn write_plugin_toml(dir: &Path, body: &str) {

@@ -487,6 +487,12 @@ The only task is `textEmbeddings`. No task may repeat in a list.
 `command` is granted read access on its own, so a manifest may point at a
 binary installed elsewhere.
 
+`command` names the file exactly as it is on disk; the host adds no
+suffix. On Windows that includes `.exe`. `cargo stage-plugins` and
+`cargo install-platform` write the name of the file they staged, so a
+staged manifest names `./bookclerk-plugin-database-sqlite.exe` on Windows
+and `./bookclerk-plugin-database-sqlite` elsewhere.
+
 ### `[workerd]`
 
 For `runtime = "workerd"`, the host finds `bookclerk-workerd` beside
