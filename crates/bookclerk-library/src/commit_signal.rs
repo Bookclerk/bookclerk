@@ -245,9 +245,10 @@ where
     signal(topics);
 }
 
-/// The table a write statement names first after its verb: `INSERT [OR
-/// <action>] INTO <table>`, `REPLACE INTO <table>`, `UPDATE [OR <action>]
-/// <table>` or `DELETE FROM <table>`, matched without regard to case.
+/// The table a write statement names first after its verb:
+/// `INSERT [OR <action>] INTO <table>`, `REPLACE INTO <table>`,
+/// `UPDATE [OR <action>] <table>` or `DELETE FROM <table>`, matched without
+/// regard to case.
 ///
 /// # Returns
 ///

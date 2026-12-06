@@ -864,7 +864,7 @@ pub async fn load_node_runtime(
 
 /// [`load_node_runtime`] answered from memory while no control-plane
 /// write committed here and the read is fresh
-/// ([`documents::load_document_cached`]): for the heartbeat, which reads it
+/// (`load_document_cached`): for the heartbeat, which reads it
 /// on every beat.
 ///
 /// # Errors

@@ -92,7 +92,7 @@ pub async fn intake_settings(
 /// [`intake_settings`] through the revision-keyed document cache: a pass
 /// that runs every few seconds reads the database again only after a
 /// control-plane commit on this node or once the cache entry is a minute
-/// old (see [`documents::load_document_cached`]).
+/// old (see `load_document_cached`).
 ///
 /// # Errors
 ///

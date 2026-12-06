@@ -202,7 +202,7 @@ pub async fn load_cache_settings(
 
 /// [`load_cache_settings`] answered from memory while no control-plane
 /// write committed here and the read is fresh
-/// ([`super::documents::load_document_cached`]): for the heartbeat, which
+/// (`load_document_cached`): for the heartbeat, which
 /// reads it on every beat.
 ///
 /// # Errors
