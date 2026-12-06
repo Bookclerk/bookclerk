@@ -19245,12 +19245,27 @@ function isbn10To13(isbn10) {
     sum13 += Number(body[i]) * (i % 2 === 0 ? 1 : 3);
   return `${body}${(10 - sum13 % 10) % 10}`;
 }
-function seriesEntries(name, position) {
+function seriesEntries(name, position, storeSeriesId) {
   const series = name == null ? "" : trim(name);
   if (series === "")
     return [];
+  const entry = { name: series };
   const place = position == null ? "" : trim(position);
-  return [place === "" ? { name: series } : { name: series, position: place }];
+  if (place !== "")
+    entry.position = place;
+  const id = storeSeriesId == null ? "" : trim(storeSeriesId);
+  if (id !== "")
+    entry.storeSeriesId = id;
+  return [entry];
+}
+var MAX_ENTITY_PAGE = 100;
+var DEFAULT_ENTITY_PAGE = 20;
+function entityPageWindow(total, page, limit) {
+  const size = limit <= 0 ? DEFAULT_ENTITY_PAGE : Math.min(limit, MAX_ENTITY_PAGE);
+  const index = Math.max(1, page) - 1;
+  const start = Math.min(index * size, total);
+  const end = Math.min(start + size, total);
+  return end < total ? { start, end, nextPage: index + 2 } : { start, end };
 }
 function sampleUrl(raw) {
   const url = trim(raw);
@@ -21075,6 +21090,7 @@ export {
   AiEntrypoint,
   BookclerkEntrypoint,
   CliEntrypoint,
+  DEFAULT_ENTITY_PAGE,
   DEFAULT_PREFERRED_LANGUAGE,
   DatabaseAdapterEntrypoint,
   Destination,
@@ -21109,6 +21125,7 @@ export {
   MAX_CHANGES_CURSOR_BYTES,
   MAX_CHANGES_PAGE,
   MAX_CHECKPOINT_BYTES,
+  MAX_ENTITY_PAGE,
   MAX_EVENT_PAYLOAD_BYTES,
   MAX_HOST_KEY_BYTES,
   MAX_LIST_PAGE,
@@ -21182,6 +21199,7 @@ export {
   encodeExecuteResultReply,
   encodeExecuteStream,
   encodeStartTlsFrame,
+  entityPageWindow,
   eventBatchResults,
   executeAdapterBatch,
   executeAdapterBatchStreamed,
