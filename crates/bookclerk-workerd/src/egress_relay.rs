@@ -362,7 +362,8 @@ const DROPPED_REQUEST_HEADERS: [&str; 6] = [
 /// # Errors
 ///
 /// [`HeadError`] when the head is malformed or the target is not an absolute
-/// `http`/`https` URL or a `CONNECT` authority.
+/// `http`/`https` URL or a `CONNECT` authority, or when a `CONNECT` host
+/// ends in the STARTTLS suffix without a well-formed name before it.
 pub fn parse_request_head(head: &[u8]) -> std::result::Result<RelayRequest, HeadError> {
     let (start, headers) = split_head(head)?;
     let mut parts = start.split(' ');
@@ -381,6 +382,14 @@ pub fn parse_request_head(head: &[u8]) -> std::result::Result<RelayRequest, Head
                 host: real.to_string(),
                 port: target.port,
             }));
+        }
+        // A suffixed name the strip refused (`a..starttls…`, `.starttls…`)
+        // names no real host: refuse it rather than dial the suffix itself.
+        if target
+            .host
+            .ends_with(crate::egress_starttls::STARTTLS_HOST_SUFFIX)
+        {
+            return Err(HeadError::BadTarget);
         }
         return Ok(RelayRequest::Tunnel(target));
     }
@@ -1423,6 +1432,14 @@ mod tests {
             (b"CONNECT [1:2]:443 HTTP/1.1\r\n\r\n", HeadError::BadTarget),
             (
                 b"CONNECT [2::1:b3.starttls.bookclerk.invalid]:8443 HTTP/1.1\r\n\r\n",
+                HeadError::BadTarget,
+            ),
+            (
+                b"CONNECT 127..starttls.bookclerk.invalid:443 HTTP/1.1\r\n\r\n",
+                HeadError::BadTarget,
+            ),
+            (
+                b"CONNECT .starttls.bookclerk.invalid:443 HTTP/1.1\r\n\r\n",
                 HeadError::BadTarget,
             ),
             (b"GET https://x/ HTTP/1.0\r\n\r\n", HeadError::BadStartLine),
