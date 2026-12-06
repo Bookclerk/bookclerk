@@ -361,8 +361,9 @@ const DROPPED_REQUEST_HEADERS: [&str; 6] = [
 ///
 /// # Errors
 ///
-/// [`HeadError`] when the head is malformed or the target is not an absolute
-/// `http`/`https` URL or a `CONNECT` authority.
+/// [`HeadError`] when the head is malformed, the target is not an absolute
+/// `http`/`https` URL or a `CONNECT` authority, or a `CONNECT` host carries
+/// the STARTTLS suffix with no name before it.
 pub fn parse_request_head(head: &[u8]) -> std::result::Result<RelayRequest, HeadError> {
     let (start, headers) = split_head(head)?;
     let mut parts = start.split(' ');
@@ -381,6 +382,14 @@ pub fn parse_request_head(head: &[u8]) -> std::result::Result<RelayRequest, Head
                 host: real.to_string(),
                 port: target.port,
             }));
+        }
+        // A host that carries the suffix but names nothing before it (empty,
+        // or ending in a dot) is neither a framed tunnel nor a real host.
+        if target
+            .host
+            .ends_with(crate::egress_starttls::STARTTLS_HOST_SUFFIX)
+        {
+            return Err(HeadError::BadTarget);
         }
         return Ok(RelayRequest::Tunnel(target));
     }

@@ -112,7 +112,9 @@ checks the real host against the `tcp` grant (an IPv6 literal is refused,
 since TLS checks the certificate for a name; refusals name the real host),
 and dials with the suffix kept; the relay strips it again and
 opens the host tunnel to the real host, so the host checks and resolves
-the same name as for a plain socket.
+the same name as for a plain socket. A `CONNECT` whose host carries the
+suffix with no name before it (empty, or ending in a dot) is refused as
+a malformed request.
 
 From then on every byte between the plugin and the relay is a frame: a
 kind byte, a big-endian 16-bit payload length, then the payload
