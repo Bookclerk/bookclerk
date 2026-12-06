@@ -66,7 +66,7 @@ import {
   type LibraryPlace,
 } from "@/lib/libraryMerge";
 import { useWindowBooks } from "@/lib/useWindowBooks";
-import { isDesktopWindow } from "@/lib/desktop";
+import { canListenAs } from "@/lib/desktop";
 import { useLiveRefresh } from "@/lib/live";
 import { playableEdition } from "@/lib/playTarget";
 import { playWork } from "@/lib/webPlayer";
@@ -744,7 +744,7 @@ export function LibraryPage({
 
   // The operator is no library user, so it has nothing to play as. In the
   // desktop window a patron who elevated keeps listening as themselves.
-  const canListen = (role != null && role !== "operator") || (isDesktopWindow() && elevated);
+  const canListen = canListenAs(role, elevated);
 
   async function onScan() {
     setBusyKey("scan");

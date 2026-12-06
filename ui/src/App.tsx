@@ -37,6 +37,7 @@ import {
   syncUrlToView,
   viewFromPath,
 } from "@/lib/routes";
+import { canListenAs } from "@/lib/desktop";
 import { showStatusNav } from "@/lib/nav";
 import { setPricesVisible } from "@/lib/pricesVisible";
 import { warmPageImages } from "@/lib/pageImageWarm";
@@ -512,7 +513,14 @@ export default function App() {
       />
     );
   } else if (view === "discover") {
-    page = <DiscoverPage onLogout={onLogout} nav={nav} role={role} />;
+    page = (
+      <DiscoverPage
+        onLogout={onLogout}
+        nav={nav}
+        role={role}
+        library={{ canAcquire, canListen: canListenAs(role, session.elevated) }}
+      />
+    );
   } else if (view === "status" && showStatusNav(role, session.administers_nodes)) {
     page = <StatusPage onLogout={onLogout} nav={nav} role={role} />;
   }

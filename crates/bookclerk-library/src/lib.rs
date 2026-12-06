@@ -198,8 +198,8 @@ pub use store::library_index::{
 };
 pub use store::taste_rows::TASTE_ROWS_LAYOUT;
 pub use store::work_detail::{
-    EditionDetail, EditionListing, HoldingHolder, ListingHolding, StoreGenres, WorkDetail,
-    WorkGenre,
+    genre_concepts_of, EditionDetail, EditionListing, HoldingHolder, ListingHolding, StoreGenres,
+    WorkDetail, WorkGenre,
 };
 pub use store::work_search::WorkSearchDoc;
 pub use store::work_tags::{

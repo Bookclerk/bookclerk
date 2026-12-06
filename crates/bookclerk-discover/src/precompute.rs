@@ -240,55 +240,131 @@ pub(crate) const BROAD_GENRES: [&str; 8] = [
     "general",
 ];
 
-/// The genre labels of one title, each once, as (label as written,
-/// lowercase key): its genres as [`bookclerk_library::genre_labels`]
-/// splits them, without those in [`BROAD_GENRES`].
-pub(crate) fn genre_labels(genres: &str) -> Vec<(String, String)> {
-    let mut labels: Vec<(String, String)> = Vec::new();
-    for label in bookclerk_library::genre_labels(genres) {
-        let key = label.to_lowercase();
-        if BROAD_GENRES.contains(&key.as_str()) || labels.iter().any(|(_, seen)| *seen == key) {
-            continue;
-        }
-        labels.push((label.to_string(), key));
-    }
-    labels
+/// The share of a taste's genre-tagged seeds a genre must be carried by to
+/// be browsed (and at least [`TASTE_GENRE_MIN_SEEDS`] of them), so a label
+/// a store files a handful of books under does not steer the shelves.
+const TASTE_GENRE_MIN_SHARE: f64 = 0.1;
+
+/// Fewest seeds a browsed taste genre must be carried by.
+const TASTE_GENRE_MIN_SEEDS: usize = 2;
+
+/// A more specific genre is browsed instead of its parent while it carries
+/// at least this share of the parent's weight: a store's popular titles in
+/// a broad genre ("Fantasy") are what everyone reads, not this person.
+const TASTE_GENRE_NARROW_SHARE: f64 = 0.5;
+
+/// The weight of the seed at `rank` (0 for the strongest): seeds come
+/// strongest first, so a genre the closest books share counts most.
+fn seed_fit(rank: usize) -> f64 {
+    let rank = u32::try_from(rank).unwrap_or(u32::MAX);
+    1.0 / (1.0 + f64::from(rank) / 8.0)
 }
 
-/// The genres a person's taste leans to, most common first: the labels
-/// their seeds (books and wishes) carry, counted, at most [`TASTE_GENRES`].
+/// The genres a person's taste leans to, strongest first, as names of the
+/// library's genre vocabulary: what each store is browsed for.
 ///
-/// A label is one part of a seed's genres as
-/// [`bookclerk_library::genre_labels`] splits them. Labels that differ only
-/// in case count as one, a label in [`BROAD_GENRES`] is left out, and equal
-/// counts keep the order the seeds name them in, so the newest wish and the
-/// strongest book lead.
+/// Each seed's genre text is resolved to vocabulary concepts (genre facet
+/// only) the way a work's genres are, and each concept and its ancestors
+/// count once per seed, weighted by the seed's place ([`seed_fit`]). A
+/// genre is kept when at least [`TASTE_GENRE_MIN_SHARE`] of the seeds that
+/// have genres (and [`TASTE_GENRE_MIN_SEEDS`]) carry it. A genre whose
+/// kept child carries at least [`TASTE_GENRE_NARROW_SHARE`] of its weight,
+/// and a root genre with any kept child, is left to the child, and a genre
+/// related to one already chosen is skipped. Equal
+/// weights keep the order the seeds name them in.
 ///
 /// # Arguments
 ///
-/// * `seeds` - The seeds of one fetch, in the order they are asked about.
+/// * `seeds` - The seeds of one fetch, strongest first.
 #[must_use]
 pub fn taste_genres(seeds: &[SeedTitle]) -> Vec<String> {
-    // (label as first written, lowercase key, seeds naming it)
-    let mut counted: Vec<(String, String, usize)> = Vec::new();
-    for seed in seeds {
-        let Some(categories) = seed.categories.as_deref() else {
+    let vocabulary = bookclerk_genres::Vocabulary::bundled();
+    // (concept, weight, seeds naming it), in order of first mention
+    let mut counted: Vec<(&bookclerk_genres::Concept, f64, usize)> = Vec::new();
+    let mut tagged = 0usize;
+    for (rank, seed) in seeds.iter().enumerate() {
+        let Some(categories) = seed.categories.as_deref().filter(|c| !c.trim().is_empty()) else {
             continue;
         };
-        for (label, key) in genre_labels(categories) {
-            match counted.iter_mut().find(|(_, of, _)| *of == key) {
-                Some((_, _, count)) => *count += 1,
-                None => counted.push((label, key, 1)),
+        let mut named: Vec<&bookclerk_genres::Concept> = Vec::new();
+        for genre in bookclerk_library::genre_concepts_of(&[categories]) {
+            let Ok(id) = bookclerk_genres::ConceptId::parse(&genre.id) else {
+                continue;
+            };
+            let Some(concept) = vocabulary.concept(&id) else {
+                continue;
+            };
+            if concept.facet != bookclerk_genres::Facet::Genre {
+                continue;
+            }
+            for c in std::iter::once(concept).chain(vocabulary.ancestors(&id)) {
+                if !named.iter().any(|n| n.id == c.id) {
+                    named.push(c);
+                }
+            }
+        }
+        if named.is_empty() {
+            continue;
+        }
+        tagged += 1;
+        let fit = seed_fit(rank);
+        for concept in named {
+            match counted.iter_mut().find(|(c, _, _)| c.id == concept.id) {
+                Some((_, weight, count)) => {
+                    *weight += fit;
+                    *count += 1;
+                }
+                None => counted.push((concept, fit, 1)),
             }
         }
     }
-    // A stable sort: equal counts keep the order of first mention.
-    counted.sort_by_key(|counted| std::cmp::Reverse(counted.2));
-    counted
-        .into_iter()
-        .take(TASTE_GENRES)
-        .map(|(label, _, _)| label)
-        .collect()
+    // A share of a count, rounded up; counts are small, so the float is exact.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let share_min = (f64::from(u32::try_from(tagged).unwrap_or(u32::MAX)) * TASTE_GENRE_MIN_SHARE)
+        .ceil() as usize;
+    let min_seeds = TASTE_GENRE_MIN_SEEDS.max(share_min);
+    let kept: Vec<&(&bookclerk_genres::Concept, f64, usize)> = counted
+        .iter()
+        .filter(|(_, _, count)| *count >= min_seeds)
+        .collect();
+    let weight_of = |id: &bookclerk_genres::ConceptId| {
+        kept.iter()
+            .find(|(c, _, _)| c.id == *id)
+            .map_or(0.0, |(_, w, _)| *w)
+    };
+    let related = |a: &bookclerk_genres::Concept, b: &bookclerk_genres::Concept| {
+        a.id == b.id
+            || vocabulary.ancestors(&a.id).iter().any(|p| p.id == b.id)
+            || vocabulary.ancestors(&b.id).iter().any(|p| p.id == a.id)
+    };
+    let mut ordered = kept.clone();
+    // A stable sort: equal weights keep the order of first mention.
+    ordered.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut chosen: Vec<&bookclerk_genres::Concept> = Vec::new();
+    for (concept, weight, _) in ordered {
+        if chosen.len() == TASTE_GENRES {
+            break;
+        }
+        // A narrower kept child that carries most of the weight speaks for
+        // this person, and a root is every store's broad shelf, so it is
+        // browsed only when none of its children is kept.
+        let children: Vec<f64> = kept
+            .iter()
+            .filter(|(child, _, _)| child.parent.as_ref() == Some(&concept.id))
+            .map(|(child, _, _)| weight_of(&child.id))
+            .collect();
+        let narrower = children
+            .iter()
+            .any(|w| *w >= weight * TASTE_GENRE_NARROW_SHARE);
+        if narrower || (concept.parent.is_none() && !children.is_empty()) {
+            continue;
+        }
+        if chosen.iter().any(|c| related(c, concept)) {
+            continue;
+        }
+        chosen.push(concept);
+    }
+    chosen.into_iter().map(|c| c.label.clone()).collect()
 }
 
 /// One call a store is asked in a fetch, after its deals.
@@ -1472,10 +1548,13 @@ async fn fetch_one_store(
         }))
         .collect();
     let mut cache = AnswerCache::read(library, &id, &planned).await;
+    // Compilations repeat books sold on their own, so shelves leave them
+    // out (search still lists them).
     let keep = |p: &PooledCandidate| {
-        !(exclude_series_sets
-            && id.eq_ignore_ascii_case("graphicaudio")
-            && crate::candidates::looks_like_series_set(&p.candidate.title))
+        !crate::candidates::looks_like_compilation(&p.candidate.title)
+            && !(exclude_series_sets
+                && id.eq_ignore_ascii_case("graphicaudio")
+                && crate::candidates::looks_like_series_set(&p.candidate.title))
     };
     let (answer, asked) = cached_or_call(library, &store, &mut cache, &deal_key, || {
         source.list_deals(32)
@@ -2931,26 +3010,55 @@ mod tests {
     }
 
     #[test]
-    fn taste_genres_are_the_labels_most_seeds_carry() {
+    fn taste_genres_are_vocabulary_genres_most_seeds_carry() {
         let seeds = [
+            seed_with(
+                "Neuromancer",
+                Some("Science Fiction & Fantasy > Science Fiction > Cyberpunk"),
+            ),
             seed_with("Dune", Some("Science Fiction, Space Opera, Fiction")),
-            seed_with("Emma", Some("Romance; Classics")),
             seed_with("Hyperion", Some("science fiction > Space Opera")),
             seed_with("Untagged", None),
             seed_with(
-                "Persuasion",
-                Some("Classics, Classics, Romance, Audiobooks"),
+                "Snow Crash",
+                Some(
+                    "Science Fiction & Fantasy > Science Fiction > Cyberpunk; \
+                     Science Fiction & Fantasy > Fantasy > Paranormal & Urban",
+                ),
             ),
-            seed_with("Gideon", Some("Fantasy")),
+            seed_with("Emma", Some("Romance; Classics")),
+            seed_with("Persuasion", Some("Classics, Romance, Audiobooks")),
         ];
-        // Four labels are named by two seeds: the first three named are
-        // kept, in that order. The broad labels and the single mention of
-        // Fantasy drop out, and a label a seed repeats counts once for it.
-        assert_eq!(
-            taste_genres(&seeds),
-            ["Science Fiction", "Space Opera", "Romance"]
-        );
+        // Space Opera and Cyberpunk are each carried by two seeds and speak
+        // for their root, Science Fiction (Space Opera's seeds are the
+        // stronger pair); Romance (a root with no kept child) follows. A
+        // genre one seed names (from Audible's "Paranormal & Urban")
+        // steers nothing.
+        let genres = taste_genres(&seeds);
+        assert_eq!(genres, ["Space Opera", "Cyberpunk", "Romance"]);
         assert!(taste_genres(&[seed_with("Untagged", None)]).is_empty());
+    }
+
+    #[test]
+    fn a_taste_genre_needs_a_share_of_the_tagged_seeds() {
+        // Twenty fantasy seeds and two that name paranormal: two is under a
+        // tenth of twenty-two, so only the fantasy genre is browsed.
+        let mut seeds: Vec<SeedTitle> = (0..20)
+            .map(|n| seed_with(&format!("Epic {n}"), Some("Fantasy > Epic")))
+            .collect();
+        seeds.push(seed_with("Shifter", Some("Fantasy > Paranormal")));
+        seeds.push(seed_with("Witch", Some("Fantasy > Paranormal")));
+        assert_eq!(taste_genres(&seeds), ["Epic Fantasy"]);
+        // The strongest seeds weigh most: with the same counts, the genre
+        // the first seeds carry leads.
+        let close = [
+            seed_with("a", Some("Fantasy > Epic")),
+            seed_with("b", Some("Fantasy > Epic")),
+            seed_with("c", Some("Science Fiction > Cyberpunk")),
+            seed_with("d", Some("Science Fiction > Cyberpunk")),
+        ];
+        assert_eq!(taste_genres(&close), ["Epic Fantasy", "Cyberpunk"]);
+        assert!(seed_fit(0) > seed_fit(8));
     }
 
     #[test]

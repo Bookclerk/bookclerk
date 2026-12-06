@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { inLibraryLabel, type CatalogSearchHit } from "./api";
 import { catalogTitleFromHit } from "./catalogTitle";
+import { titleDetailFromCatalog } from "./titleDetail";
 
 describe("inLibraryLabel", () => {
   it("names the held edition and another held edition", () => {
@@ -25,8 +26,15 @@ describe("inLibraryLabel", () => {
       store_editions: [{ source: "audible", product_id: "B002V1OF70" }],
       sources: ["audible"],
       in_library: "this_edition",
+      library_work_id: "w-dune",
     };
     expect(catalogTitleFromHit(hit).in_library).toBe("this_edition");
     expect(catalogTitleFromHit({ ...hit, in_library: undefined }).in_library).toBeNull();
+    // The held work reaches the dialog, which loads the library's record.
+    expect(titleDetailFromCatalog(catalogTitleFromHit(hit)).held_work_id).toBe("w-dune");
+    expect(
+      titleDetailFromCatalog(catalogTitleFromHit({ ...hit, library_work_id: undefined }))
+        .held_work_id,
+    ).toBeNull();
   });
 });

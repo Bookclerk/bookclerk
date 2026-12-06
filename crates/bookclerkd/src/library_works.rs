@@ -506,6 +506,12 @@ pub(crate) struct ListingJson {
     /// The storefront plugin that lists it.
     #[schema(example = "audible")]
     plugin_key: String,
+    /// The id of the deployed storefront whose plugin is `plugin_key`
+    /// (what store names and icons are looked up by), when one is deployed
+    /// on this node; a plugin installed from a path has a key that is not
+    /// its id.
+    #[schema(example = "audible")]
+    store: Option<String>,
     /// Store marketplace; empty when the store has one.
     #[schema(example = "us")]
     marketplace: String,
@@ -618,49 +624,10 @@ pub(crate) struct WorkDetailJson {
     can_edit_state: bool,
     /// The genre vocabulary concepts the work's labels resolve to, most
     /// specific only.
-    genres: Vec<WorkGenreJson>,
+    genres: Vec<bookclerk_discover::GenreConcept>,
     /// The genre labels each source gave, as stored ("What the stores
     /// say"): the work's own metadata first, then each store listing.
     store_genres: Vec<StoreGenresJson>,
-}
-
-/// One genre vocabulary concept of a work.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct WorkGenreJson {
-    /// The concept's id, which `value` of `GET /api/library/works` takes
-    /// for the `genre` facet.
-    #[schema(example = "epic-fantasy")]
-    id: String,
-    /// The concept's name.
-    #[schema(example = "Epic Fantasy")]
-    label: String,
-    /// The vocabulary facet the concept belongs to.
-    facet: GenreFacetJson,
-}
-
-/// A facet of the genre vocabulary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum GenreFacetJson {
-    /// What kind of story or subject the book is (the browsable tree).
-    Genre,
-    /// Who the book is written for.
-    Audience,
-    /// How the book is made (short stories, dramatized, graphic novel).
-    Form,
-    /// Tropes, settings and representation.
-    Theme,
-}
-
-impl From<bookclerk_genres::Facet> for GenreFacetJson {
-    fn from(facet: bookclerk_genres::Facet) -> Self {
-        match facet {
-            bookclerk_genres::Facet::Genre => Self::Genre,
-            bookclerk_genres::Facet::Audience => Self::Audience,
-            bookclerk_genres::Facet::Form => Self::Form,
-            bookclerk_genres::Facet::Theme => Self::Theme,
-        }
-    }
 }
 
 /// The genre labels one source gave a work.
@@ -670,6 +637,10 @@ pub(crate) struct StoreGenresJson {
     /// metadata.
     #[schema(example = "audible")]
     plugin_key: Option<String>,
+    /// The id of the deployed storefront whose plugin is `plugin_key`,
+    /// when one is deployed on this node.
+    #[schema(example = "audible")]
+    store: Option<String>,
     /// Each label path, its pieces joined with `" > "`.
     #[schema(example = json!(["Science Fiction & Fantasy > Fantasy > Epic"]))]
     labels: Vec<String>,
@@ -849,10 +820,28 @@ fn holding_json(holding: ListingHolding) -> HoldingJson {
     }
 }
 
+/// The deployed storefronts' ids by their plugin key, so the wire names a
+/// listing's store by the id store names and icons are looked up by.
+pub(crate) type StoreIds = std::collections::HashMap<String, String>;
+
+/// [`StoreIds`] of the storefronts deployed on this node.
+///
+/// # Arguments
+///
+/// * `sources` - The deployed storefronts.
+pub(crate) fn store_ids(sources: &bookclerk_source::SourceRegistry) -> StoreIds {
+    sources
+        .all()
+        .into_iter()
+        .map(|source| (source.plugin_key().to_string(), source.id().to_string()))
+        .collect()
+}
+
 /// The wire form of one listing.
-fn listing_json(listing: EditionListing) -> ListingJson {
+fn listing_json(listing: EditionListing, stores: &StoreIds) -> ListingJson {
     ListingJson {
         id: listing.id,
+        store: stores.get(&listing.plugin_key).cloned(),
         plugin_key: listing.plugin_key,
         marketplace: listing.marketplace,
         product_id: listing.product_id,
@@ -862,7 +851,11 @@ fn listing_json(listing: EditionListing) -> ListingJson {
 }
 
 /// The wire form of one edition, with its cover path signed by `covers`.
-fn edition_json(edition: EditionDetail, covers: &crate::covers::CoverService) -> EditionJson {
+fn edition_json(
+    edition: EditionDetail,
+    covers: &crate::covers::CoverService,
+    stores: &StoreIds,
+) -> EditionJson {
     EditionJson {
         cover_path: edition
             .cover_url
@@ -880,7 +873,11 @@ fn edition_json(edition: EditionDetail, covers: &crate::covers::CoverService) ->
         published_at: edition.published_at,
         duration_minutes: edition.duration_minutes,
         acquire_status: edition.acquire_status,
-        listings: edition.listings.into_iter().map(listing_json).collect(),
+        listings: edition
+            .listings
+            .into_iter()
+            .map(|l| listing_json(l, stores))
+            .collect(),
     }
 }
 
@@ -890,6 +887,7 @@ fn detail_json(
     state: Option<UserTitleState>,
     can_edit_state: bool,
     covers: &crate::covers::CoverService,
+    stores: &StoreIds,
 ) -> WorkDetailJson {
     WorkDetailJson {
         id: detail.id,
@@ -902,27 +900,16 @@ fn detail_json(
         editions: detail
             .editions
             .into_iter()
-            .map(|e| edition_json(e, covers))
+            .map(|e| edition_json(e, covers, stores))
             .collect(),
         state: state.map(state_json),
         can_edit_state,
-        genres: detail
-            .genres
-            .into_iter()
-            .filter_map(|g| {
-                let id = bookclerk_genres::ConceptId::parse(&g.id).ok()?;
-                let concept = bookclerk_genres::Vocabulary::bundled().concept(&id)?;
-                Some(WorkGenreJson {
-                    id: g.id,
-                    label: g.label,
-                    facet: concept.facet.into(),
-                })
-            })
-            .collect(),
+        genres: bookclerk_discover::genre_concepts_json(detail.genres),
         store_genres: detail
             .store_genres
             .into_iter()
             .map(|g| StoreGenresJson {
+                store: g.plugin_key.as_ref().and_then(|k| stores.get(k).cloned()),
                 plugin_key: g.plugin_key,
                 labels: g.labels,
             })
@@ -1421,11 +1408,13 @@ pub(crate) async fn get_work(
             .map_err(|err| read_failed("GET /api/library/works/{id}", &err))?,
         None => None,
     };
+    let stores = store_ids(&*state.sources.read().await);
     Ok(Json(detail_json(
         detail,
         user_state,
         user_id.is_some(),
         &state.covers,
+        &stores,
     )))
 }
 
@@ -1657,7 +1646,7 @@ pub(crate) struct FacetValueJson {
     parent: Option<String>,
     /// For `genre`: the vocabulary facet the concept belongs to.
     #[serde(skip_serializing_if = "Option::is_none")]
-    group: Option<GenreFacetJson>,
+    group: Option<bookclerk_discover::GenreFacet>,
 }
 
 /// The wire form of one facet value, with its genre concept when the
