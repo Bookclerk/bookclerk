@@ -493,7 +493,8 @@ mod tests {
         }
         assert_eq!(
             chunk_bytes(&DbCapabilities::host_minimum()),
-            (usize::try_from(bookclerk_plugin_abi::HOST_MIN_CELL_BYTES).unwrap() - CELL_HEADROOM) / 4
+            (usize::try_from(bookclerk_plugin_abi::HOST_MIN_CELL_BYTES).unwrap() - CELL_HEADROOM)
+                / 4
                 * 3
         );
     }
