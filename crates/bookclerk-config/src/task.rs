@@ -209,8 +209,38 @@ where
     R: Send + 'static,
 {
     let span = tracing::Span::current();
-    let dispatch = tracing::dispatcher::get_default(Clone::clone);
-    move || tracing::dispatcher::with_default(&dispatch, || span.in_scope(work))
+    let dispatch = caller_dispatch();
+    move || in_dispatch(dispatch.as_ref(), || span.in_scope(work))
+}
+
+/// The caller's subscriber, or `None` while no subscriber has ever been set.
+///
+/// Installing even an empty default would mark a subscriber as set, which
+/// turns off `tracing`'s fallback to the `log` crate for the whole process.
+///
+/// # Returns
+///
+/// The dispatcher to carry onto another thread, if there is one.
+fn caller_dispatch() -> Option<tracing::Dispatch> {
+    tracing::dispatcher::has_been_set().then(|| tracing::dispatcher::get_default(Clone::clone))
+}
+
+/// Runs `work` with `dispatch` as the thread's default subscriber, or as
+/// is when there is none to carry.
+///
+/// # Arguments
+///
+/// * `dispatch` - The subscriber from [`caller_dispatch`].
+/// * `work` - The work to run.
+///
+/// # Returns
+///
+/// What `work` returns.
+fn in_dispatch<R>(dispatch: Option<&tracing::Dispatch>, work: impl FnOnce() -> R) -> R {
+    match dispatch {
+        Some(dispatch) => tracing::dispatcher::with_default(dispatch, work),
+        None => work(),
+    }
 }
 
 /// Starts an OS thread from `builder` that runs `work` inside the caller's
@@ -289,8 +319,8 @@ where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
-    let dispatch = tracing::dispatcher::get_default(Clone::clone);
-    builder.spawn(move || tracing::dispatcher::with_default(&dispatch, work))
+    let dispatch = caller_dispatch();
+    builder.spawn(move || in_dispatch(dispatch.as_ref(), work))
 }
 
 /// [`JoinSet`] spawns that keep the caller's current span, as [`spawn`]
