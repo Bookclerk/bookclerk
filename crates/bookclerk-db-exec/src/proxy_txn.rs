@@ -63,6 +63,8 @@ tokio::task_local! {
     static TASK_EXEC_BUDGET: Arc<ExecBudget>;
     /// Id of the read-only batch running in this future, if any.
     static TASK_READ_SNAPSHOT: u64;
+    /// Id of the atomic batch running in this future, if any.
+    static TASK_BATCH_SCOPE: u64;
 }
 
 /// Request-scoped deadline and query row cap for one atomic attempt.
@@ -475,6 +477,28 @@ pub async fn with_read_snapshot<Fut: Future>(fut: Fut) -> Fut::Output {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     TASK_READ_SNAPSHOT.scope(id, fut).await
+}
+
+/// Runs `fut` as one atomic batch with its own id, unless it already runs
+/// inside one (a nested batch keeps the outer id).
+///
+/// An engine that shares one connection between callers keys the batch's
+/// transaction by [`current_batch_scope`] rather than by Tokio task, so two
+/// batches polled by one task (`join!`, an RPC server polling calls inline)
+/// never run statements in each other's transaction.
+pub async fn with_batch_scope<Fut: Future>(fut: Fut) -> Fut::Output {
+    if current_batch_scope().is_some() {
+        return fut.await;
+    }
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    TASK_BATCH_SCOPE.scope(id, fut).await
+}
+
+/// Id of the [`with_batch_scope`] batch this future runs in, if any.
+#[must_use]
+pub fn current_batch_scope() -> Option<u64> {
+    TASK_BATCH_SCOPE.try_with(|id| *id).ok()
 }
 
 /// Id of the [`with_read_snapshot`] batch this future runs in, if any.

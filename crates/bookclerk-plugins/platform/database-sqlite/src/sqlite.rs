@@ -7,9 +7,9 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use bookclerk_db_exec::{
-    consume_begin_injection, consume_commit_injection, current_exec_budget, current_read_snapshot,
-    is_txn_broken, note_begin_failed, note_commit_failed, set_positional_result_columns,
-    txn_broken_err, ExecBudget,
+    consume_begin_injection, consume_commit_injection, current_batch_scope, current_exec_budget,
+    current_read_snapshot, is_txn_broken, note_begin_failed, note_commit_failed,
+    set_positional_result_columns, txn_broken_err, ExecBudget,
 };
 #[cfg(feature = "host-helpers")]
 use bookclerk_library::{apply_host_schema, LibraryStore};
@@ -127,8 +127,29 @@ impl SqliteState {
 struct TxnLease {
     /// Held until the outer transaction ends so other tasks cannot interleave statements.
     _guard: OwnedMutexGuard<()>,
-    /// Tokio task that opened the transaction (`None` under `#[tokio::test]` `block_on`).
-    owner: Option<TaskId>,
+    /// Who opened the transaction; only it may run statements in it.
+    owner: LeaseOwner,
+}
+
+/// The caller that holds the writer's transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeaseOwner {
+    /// An atomic batch ([`bookclerk_db_exec::current_batch_scope`]): only
+    /// that batch, not other futures on its task, joins the transaction.
+    Batch(u64),
+    /// Code outside a batch scope: the Tokio task (`None` under
+    /// `#[tokio::test]` `block_on`).
+    Task(Option<TaskId>),
+}
+
+impl LeaseOwner {
+    /// The caller running now.
+    fn current() -> Self {
+        match current_batch_scope() {
+            Some(id) => Self::Batch(id),
+            None => Self::Task(try_id()),
+        }
+    }
 }
 
 /// Held for the duration of one statement so it cannot run inside another
@@ -409,8 +430,20 @@ impl SqliteProxy {
             .clone()
     }
 
+    /// True when the caller running now owns a lease held by `owner`.
+    ///
+    /// A batch's lease belongs to that batch alone. A lease taken outside a
+    /// batch belongs to its task, which also covers a batch that task runs
+    /// inside its own open transaction.
+    fn same_task(owner: LeaseOwner) -> bool {
+        match owner {
+            LeaseOwner::Batch(id) => current_batch_scope() == Some(id),
+            LeaseOwner::Task(task) => Self::same_tokio_task(task),
+        }
+    }
+
     /// True when `owner` is this Tokio task, or both sides lack a task id (sync tests).
-    fn same_task(owner: Option<TaskId>) -> bool {
+    fn same_tokio_task(owner: Option<TaskId>) -> bool {
         match (owner, try_id()) {
             (Some(a), Some(b)) => a == b,
             // `#[tokio::test]` drives the body with `block_on`, which has no
@@ -1644,7 +1677,7 @@ impl ProxyDatabaseTrait for SqliteProxy {
                     let guard = held.adopt();
                     *self.lock_lease() = Some(TxnLease {
                         _guard: guard,
-                        owner: try_id(),
+                        owner: LeaseOwner::current(),
                     });
                     return;
                 }
