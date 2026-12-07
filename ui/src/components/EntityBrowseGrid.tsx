@@ -15,7 +15,8 @@ const EMPTY: Record<EntityKind, string> = {
 
 /**
  * The Library's Series, Authors or Narrators view: a grid of tiles, by
- * name, each opening its page. Reads a page at a time as it scrolls.
+ * name, each opening its page. Reads a page at a time as it scrolls; a
+ * page that fails to load waits for the patron's retry.
  *
  * @param props - Which list to show.
  */
@@ -25,6 +26,7 @@ export function EntityBrowseGrid({ kind }: { kind: EntityKind }) {
   const [next, setNext] = useState<string | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const [loadingMore, setLoadingMore] = useState(false);
+  const [moreFailed, setMoreFailed] = useState(false);
   const sentinel = useRef<HTMLDivElement | null>(null);
 
   const loadFirst = useCallback(async () => {
@@ -42,18 +44,22 @@ export function EntityBrowseGrid({ kind }: { kind: EntityKind }) {
   useEffect(() => {
     setItems([]);
     setNext(null);
+    setMoreFailed(false);
     void loadFirst();
   }, [loadFirst]);
 
   const loadMore = useCallback(async () => {
     if (!next || loadingMore) return;
     setLoadingMore(true);
+    setMoreFailed(false);
     try {
       const page = await fetchLibraryEntities(kind, next);
       setItems((prev) => [...prev, ...page.items]);
       setNext(page.next_cursor ?? null);
     } catch {
-      /* the sentinel asks again when it comes back into view */
+      // Stop the sentinel from asking again at once: a failing server
+      // would otherwise be called in a loop. The patron retries by hand.
+      setMoreFailed(true);
     } finally {
       setLoadingMore(false);
     }
@@ -61,13 +67,13 @@ export function EntityBrowseGrid({ kind }: { kind: EntityKind }) {
 
   useEffect(() => {
     const el = sentinel.current;
-    if (!el || !next) return;
+    if (!el || !next || moreFailed) return;
     const obs = new IntersectionObserver((entries) => {
       if (entries.some((e) => e.isIntersecting)) void loadMore();
     });
     obs.observe(el);
     return () => obs.disconnect();
-  }, [next, loadMore]);
+  }, [next, loadMore, moreFailed]);
 
   if (state === "loading") {
     return (
@@ -124,6 +130,16 @@ export function EntityBrowseGrid({ kind }: { kind: EntityKind }) {
       </ul>
       <div ref={sentinel} className="h-8" aria-hidden />
       {loadingMore ? <p className="text-center text-xs text-ink/70">Loading more…</p> : null}
+      {moreFailed ? (
+        <div className="flex flex-col items-center gap-2">
+          <p className="text-xs text-ink/70" role="alert">
+            Couldn&apos;t load more.
+          </p>
+          <Button variant="secondary" onClick={() => void loadMore()}>
+            Try again
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }
