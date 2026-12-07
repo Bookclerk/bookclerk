@@ -30,11 +30,14 @@ export const MAX_EVENT_LIMIT = 200;
 /** Most report ids `list_issue_reports` returns per page. */
 export const MAX_ISSUE_REPORTS = 200;
 
-/** Largest window `get_sealed_file` returns as text, in bytes. */
-export const MAX_TEXT_WINDOW = 256 * 1024;
-
-/** Largest window `get_sealed_file` returns as base64, in bytes. */
-export const MAX_BINARY_WINDOW = 64 * 1024;
+/**
+ * Most bytes of a file one `get_sealed_file` call reads, in either mode.
+ * The answer carries them twice (text block and structured result): as
+ * base64 that is under 90 KiB, and as sanitized text at most twice the
+ * bytes once JSON escapes quotes, backslashes and newlines, so either fits
+ * the reply limit.
+ */
+export const MAX_FILE_WINDOW = 32 * 1024;
 
 /** Largest page offset a cursor may name. */
 export const MAX_OFFSET = 100_000;
@@ -54,8 +57,8 @@ const SIGNATURE = /^[0-9a-f]{16}$/;
 /** A page cursor: a decimal offset up to {@link MAX_OFFSET}. */
 const CURSOR = /^(?:100000|[0-9]{1,5})$/;
 
-/** Most files a sealed archive index may name. */
-const MAX_FILE_INDEX = 999_999;
+/** Highest member index of a sealed archive (`MAX_TAR_MEMBERS` - 1). */
+const MAX_FILE_INDEX = 999;
 
 /** Parsed arguments, by tool. */
 export type ToolArgs =
@@ -116,6 +119,8 @@ export type ToolArgs =
       tool: "list_sealed_files";
       /** Sealed report id. */
       id: string;
+      /** First member index to list. */
+      offset: number;
     }
   | {
       /** Tool. */
@@ -126,6 +131,8 @@ export type ToolArgs =
       index: number;
       /** First byte. */
       offset: number;
+      /** `preview` (sanitized text, lossy) or `exact` (base64 of the original bytes). */
+      mode: "preview" | "exact";
     };
 
 /** One tool as `tools/list` describes it, plus the scope it needs. */
@@ -308,11 +315,11 @@ export const TOOLS: readonly ToolDefinition[] = [
     name: "list_sealed_files",
     title: "List a sealed report's files",
     description:
-      "Lists the files inside one sealed CI report archive (maintainers only), each with the index get_sealed_file takes." +
+      "Lists the files inside one sealed CI report archive (maintainers only), each with the index get_sealed_file takes, its size and SHA-256, in pages." +
       FORMAT_NOTE,
     inputSchema: {
       type: "object",
-      properties: { id: SEALED_ID_SCHEMA },
+      properties: { id: SEALED_ID_SCHEMA, cursor: CURSOR_SCHEMA },
       required: ["id"],
       additionalProperties: false,
     },
@@ -324,7 +331,11 @@ export const TOOLS: readonly ToolDefinition[] = [
     name: "get_sealed_file",
     title: "Read a file from a sealed report",
     description:
-      "Reads one regular file from a sealed CI report archive (maintainers only): UTF-8 text in pages of up to 256 KiB, anything else as base64 in pages of up to 64 KiB." +
+      "Reads one regular file from a sealed CI report archive (maintainers only), 32 KiB of the original file per call. " +
+      "mode `preview` (the default) returns UTF-8 text sanitized for reading, which is not the file's exact bytes " +
+      "(binary data comes as base64); mode `exact` returns the original bytes as base64. In both modes offset and " +
+      "next_offset count bytes of the original file, and the file's size and SHA-256 come with every page, so exact " +
+      "pages can be joined and checked." +
       FORMAT_NOTE,
     inputSchema: {
       type: "object",
@@ -341,7 +352,13 @@ export const TOOLS: readonly ToolDefinition[] = [
           minimum: 0,
           maximum: Number.MAX_SAFE_INTEGER,
           default: 0,
-          description: "First byte to read.",
+          description: "First byte of the original file to read.",
+        },
+        mode: {
+          type: "string",
+          enum: ["preview", "exact"],
+          default: "preview",
+          description: "preview: sanitized text (lossy); exact: base64 of the original bytes.",
         },
       },
       required: ["id", "index"],
@@ -545,22 +562,32 @@ export function parseToolArgs(name: string, args: Record<string, unknown>): Tool
       return { tool: "list_sealed", kind };
     }
     case "list_sealed_files": {
-      if (!only(args, ["id"])) return { error: "list_sealed_files takes id only." };
+      if (!only(args, ["id", "cursor"])) return { error: "list_sealed_files takes id and cursor." };
       const id = str(args, "id", SEALED_ID);
+      const offset = cursor(args);
       if (!id) return { error: "id must be a sealed report id from list_sealed." };
-      return { tool: "list_sealed_files", id };
+      if (offset === null) return { error: "cursor must be a next_cursor from this server." };
+      return { tool: "list_sealed_files", id, offset };
     }
     case "get_sealed_file": {
-      if (!only(args, ["id", "index", "offset"])) {
-        return { error: "get_sealed_file takes id, index and offset." };
+      if (!only(args, ["id", "index", "offset", "mode"])) {
+        return { error: "get_sealed_file takes id, index, offset and mode." };
       }
+      const mode = str(args, "mode", /^(?:preview|exact)$/);
       const id = str(args, "id", SEALED_ID);
       const index = Object.hasOwn(args, "index") ? int(args, "index", 0, MAX_FILE_INDEX, 0) : null;
       const offset = int(args, "offset", 0, Number.MAX_SAFE_INTEGER, 0);
       if (!id) return { error: "id must be a sealed report id from list_sealed." };
       if (index === null) return { error: "index must be a file index from list_sealed_files." };
       if (offset === null) return { error: "offset must be a non-negative integer." };
-      return { tool: "get_sealed_file", id, index, offset };
+      if (mode === null) return { error: "mode must be preview or exact." };
+      return {
+        tool: "get_sealed_file",
+        id,
+        index,
+        offset,
+        mode: mode === "exact" ? "exact" : "preview",
+      };
     }
     default:
       return { error: "Unknown tool." };

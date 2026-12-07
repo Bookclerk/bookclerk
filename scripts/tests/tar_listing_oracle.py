@@ -7,8 +7,9 @@ Python's ``tarfile``, and requires the same members whenever the TypeScript
 reader accepts an archive. Each line of stdin is the standard base64 of one
 tar archive; each line of stdout is its answer:
 
-- ``{"members": [{"name", "type", "size", "linkname"}, ...]}`` from
-  ``tarfile.open(mode="r:")``, with ``type`` the type flag as one character;
+- ``{"members": [{"name", "type", "size", "linkname", "offset"}, ...]}``
+  from ``tarfile.open(mode="r:")``, with ``type`` the type flag as one
+  character and ``offset`` the member's ``offset_data``;
 - ``{"error": "<exception class>"}`` when ``tarfile`` refuses the archive.
 """
 
@@ -40,6 +41,7 @@ def _list(data: bytes) -> dict[str, object]:
                 "type": m.type.decode("latin-1"),
                 "size": m.size,
                 "linkname": m.linkname,
+                "offset": m.offset_data,
             }
             for m in members
         ]

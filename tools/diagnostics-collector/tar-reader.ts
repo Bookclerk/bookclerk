@@ -48,7 +48,15 @@ export type TarMember = {
   size: number;
   /** Link target for hard links and symlinks; empty otherwise. */
   linkname: string;
+  /**
+   * Where the member's data starts in the tar stream, in bytes (Python's
+   * `offset_data`): just past its own header block.
+   */
+  offset: number;
 };
+
+/** Receives every byte of member data while scanning. */
+export type TarSink = (index: number, bytes: Uint8Array) => void;
 
 /** A slice of one member's data to keep while scanning. */
 export type TarWindow = {
@@ -70,6 +78,15 @@ export class TarError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "TarError";
+  }
+}
+
+/** An archive refused for holding more than {@link MAX_TAR_MEMBERS} members. */
+export class TarLimitError extends TarError {
+  /** Creates the error. */
+  constructor() {
+    super("the archive has too many members");
+    this.name = "TarLimitError";
   }
 }
 
@@ -279,14 +296,21 @@ export class TarScanner {
   private dataIndex = -1;
   /** Total bytes fed. */
   private total = 0;
+  /** Bytes consumed so far by the state machine (the stream position). */
+  private position = 0;
+  /** Receiver of every member's data, if any. */
+  private readonly sink: TarSink | null;
 
   /**
    * Creates a reader.
    *
    * @param window - A slice of one member to keep, or null to list only.
+   * @param sink - Called with each run of member data, in order and
+   *   without the block padding, or null.
    */
-  constructor(window: TarWindow | null = null) {
+  constructor(window: TarWindow | null = null, sink: TarSink | null = null) {
     this.window = window;
+    this.sink = sink;
   }
 
   /** Whether the end marker was reached or the kept window is complete. */
@@ -321,6 +345,7 @@ export class TarScanner {
         this.keep(chunk.subarray(pos, pos + take));
         this.remaining -= take;
         pos += take;
+        this.position += take;
         if (this.remaining === 0) this.mode = "header";
         continue;
       }
@@ -328,6 +353,7 @@ export class TarScanner {
       this.buffer.set(chunk.subarray(pos, pos + take), this.filled);
       this.filled += take;
       pos += take;
+      this.position += take;
       if (this.filled === this.buffer.length) this.complete();
     }
   }
@@ -340,6 +366,12 @@ export class TarScanner {
   private keep(bytes: Uint8Array): void {
     const w = this.window;
     const member = this.members[this.dataIndex];
+    if (this.sink && member && this.dataPos < member.size) {
+      this.sink(
+        this.dataIndex,
+        bytes.subarray(0, Math.min(bytes.length, member.size - this.dataPos)),
+      );
+    }
     if (w && member && w.index === this.dataIndex) {
       const start = Math.max(w.offset, this.dataPos);
       const end = Math.min(w.offset + w.length, this.dataPos + bytes.length, member.size);
@@ -407,8 +439,7 @@ export class TarScanner {
    * @param header - Its own header.
    */
   private member(header: Header): void {
-    if (this.members.length >= MAX_TAR_MEMBERS)
-      throw new TarError("the archive has too many members");
+    if (this.members.length >= MAX_TAR_MEMBERS) throw new TarLimitError();
     let { name, linkname, size } = header;
     const type = header.type;
     const dir = type === "5";
@@ -435,7 +466,7 @@ export class TarScanner {
     }
     this.pending = [];
     const index = this.members.length;
-    this.members.push({ index, name, type, size, linkname });
+    this.members.push({ index, name, type, size, linkname, offset: this.position });
     this.remaining = blocks(skip);
     this.dataPos = 0;
     this.dataIndex = index;

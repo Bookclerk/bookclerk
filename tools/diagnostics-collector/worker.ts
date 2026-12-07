@@ -634,6 +634,8 @@ export function b2SealedStore(env: Env): SealedStore {
       return (await b2Upload(upload, key, bytes, {}, "application/octet-stream")).fileId;
     },
     get: async (fileId) => b2DownloadBytesById(await authorized(), fileId),
+    getRange: async (fileId, start, length) =>
+      b2DownloadRange(await authorized(), fileId, start, length),
     remove: async (key) => b2DeleteObject(await authorized(), env.B2_BUCKET_ID ?? "", key),
   };
 }
@@ -1568,19 +1570,45 @@ async function b2DownloadBytesById(auth: B2Auth, fileId: string): Promise<Uint8A
 }
 
 /**
+ * Downloads a byte range of one object.
+ *
+ * @param auth - Authorization.
+ * @param fileId - B2 file ID.
+ * @param start - First byte.
+ * @param length - Bytes wanted (at least 1).
+ * @returns At most `length` bytes from `start`.
+ * @throws {UpstreamError} When B2 refuses.
+ */
+async function b2DownloadRange(
+  auth: B2Auth,
+  fileId: string,
+  start: number,
+  length: number,
+): Promise<Uint8Array> {
+  const res = await b2Download(auth, fileId, `bytes=${start}-${start + length - 1}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  // A server that ignores Range answers 200 with the whole object.
+  return res.status === 206 ? bytes.subarray(0, length) : bytes.subarray(start, start + length);
+}
+
+/**
  * Starts one object's download.
  *
  * @param auth - Authorization.
  * @param fileId - B2 file ID.
+ * @param range - A `Range` header value, or undefined for the whole object.
  * @returns B2's successful answer, body unread.
  * @throws {UpstreamError} When B2 refuses.
  */
-async function b2Download(auth: B2Auth, fileId: string): Promise<Response> {
+async function b2Download(auth: B2Auth, fileId: string, range?: string): Promise<Response> {
   const res = await upstreamFetch(
     "b2 download",
     `${auth.downloadUrl}/b2api/v2/b2_download_file_by_id?fileId=${encodeURIComponent(fileId)}`,
     {
-      headers: { Authorization: auth.authorizationToken },
+      headers: {
+        Authorization: auth.authorizationToken,
+        ...(range === undefined ? {} : { Range: range }),
+      },
     },
   );
   if (!res.ok) throw await b2Error("b2 download", res);

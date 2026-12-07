@@ -17,7 +17,10 @@ import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
 import { describe, it } from "vitest";
-import { TarError, readTar, type TarMember } from "./tar-reader.ts";
+import { TarError, TarScanner, readTar, type TarMember } from "./tar-reader.ts";
+
+/** Type flags with no data after the header (every other member type has data). */
+const NO_DATA_TYPES = ["1", "2", "3", "4", "5", "6"];
 import { rng } from "./test-support/fuzz.ts";
 
 const CORPUS = new URL("corpus/sealed_tar/", import.meta.url);
@@ -60,11 +63,12 @@ function oracle(archives: Uint8Array[]): OracleAnswer[] {
  */
 function ours(bytes: Uint8Array, chunk: number): Omit<TarMember, "index">[] | "refused" {
   try {
-    return readTar(bytes, null, chunk).members.map(({ name, type, size, linkname }) => ({
+    return readTar(bytes, null, chunk).members.map(({ name, type, size, linkname, offset }) => ({
       name,
       type,
       size,
       linkname,
+      offset,
     }));
   } catch (error) {
     if (error instanceof TarError) return "refused";
@@ -207,6 +211,36 @@ describe("tar reader", () => {
       }
     }
     assert.equal(readTar(archive, { index: 99, offset: 0, length: 10 }).data, null);
+    // The data offset points at the member's bytes in the tar stream.
+    assert.deepEqual(archive.slice(input.offset, input.offset + input.size), expected);
+  });
+
+  it("hands every member's data to the sink without padding", () => {
+    for (const [name, archive] of seeds()) {
+      let listed;
+      try {
+        listed = readTar(archive).members;
+      } catch (error) {
+        if (error instanceof TarError) continue;
+        throw error;
+      }
+      for (const chunk of [1, 509, 65536]) {
+        const got = new Map<number, number[]>();
+        const scanner = new TarScanner(null, (index, bytes) => {
+          got.set(index, [...(got.get(index) ?? []), ...bytes]);
+        });
+        for (let at = 0; at < archive.length && !scanner.done; at += chunk)
+          scanner.push(archive.subarray(at, at + chunk));
+        scanner.finish();
+        for (const m of listed) {
+          const want = !NO_DATA_TYPES.includes(m.type)
+            ? [...archive.slice(m.offset, m.offset + m.size)]
+            : undefined;
+          if (want === undefined || want.length === 0) assert.equal(got.get(m.index), undefined);
+          else assert.deepEqual(got.get(m.index), want, `${name} #${m.index}/${chunk}`);
+        }
+      }
+    }
   });
 
   it("refuses empty, truncated and extension-only archives", () => {

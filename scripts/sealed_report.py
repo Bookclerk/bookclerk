@@ -28,6 +28,7 @@ against an oracle.
 from __future__ import annotations
 
 import argparse
+import gzip
 import io
 import json
 import os
@@ -42,6 +43,15 @@ from pathlib import Path
 
 #: Largest report the collector accepts, bytes (``MAX_SEALED_BYTES``).
 MAX_REPORT_BYTES = 32 * 1024 * 1024
+
+#: Most bytes the tar stream may hold before compression, padding included
+#: (the collector's ``MAX_INDEXED_BYTES``): larger archives are refused at
+#: upload, because the MCP tools could not read them.
+MAX_UNPACKED_BYTES = 32 * 1024 * 1024
+
+#: Most members (files and directories) one archive may list (the
+#: collector's ``MAX_TAR_MEMBERS``).
+MAX_MEMBERS = 1000
 
 #: Longest identity token accepted from GitHub, characters (the collector's
 #: ``MAX_TOKEN_CHARS``).
@@ -212,16 +222,23 @@ def pack(directory: Path) -> bytes:
         The archive bytes.
 
     Raises:
-        ReportError: When the directory is missing, or the archive is empty
-            or over ``MAX_REPORT_BYTES``.
+        ReportError: When the directory is missing, or the archive is empty,
+            lists more than ``MAX_MEMBERS`` members, unpacks past
+            ``MAX_UNPACKED_BYTES`` or compresses past ``MAX_REPORT_BYTES``.
     """
     if not directory.is_dir():
         raise ReportError(f"no report directory at {directory}")
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+    with tarfile.open(fileobj=buf, mode="w:") as tar:
         for child in sorted(directory.iterdir()):
             tar.add(child, arcname=child.name, filter=_safe_member)
-    data = buf.getvalue()
+        members = len(tar.getmembers())
+    raw = buf.getvalue()
+    if members > MAX_MEMBERS:
+        raise ReportError(f"report lists {members} files, over the {MAX_MEMBERS} file limit")
+    if len(raw) > MAX_UNPACKED_BYTES:
+        raise ReportError(f"report unpacks to {len(raw)} bytes, over the {MAX_UNPACKED_BYTES} byte limit")
+    data = gzip.compress(raw, compresslevel=9, mtime=0)
     if len(data) > MAX_REPORT_BYTES:
         raise ReportError(f"report is {len(data)} bytes, over the {MAX_REPORT_BYTES} byte limit")
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:

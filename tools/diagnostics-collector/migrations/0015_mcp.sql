@@ -46,3 +46,17 @@ CREATE TABLE mcp_reads (
   reads INTEGER NOT NULL,
   PRIMARY KEY (user_id, day)
 ) WITHOUT ROWID;
+
+-- The index the MCP tools read sealed archives through (sealed-index.ts),
+-- built once at upload: index_state is 'ready' (index_key/index_file_id name
+-- the derived B2 object of encrypted chunks with the encrypted member list at
+-- index_offset/index_length), or 'unreadable' when the gzip or tar layer was
+-- refused (dashboard download only). NULL for reports uploaded before this.
+-- unpacked and members describe the tar stream.
+ALTER TABLE sealed_reports ADD COLUMN index_state TEXT;
+ALTER TABLE sealed_reports ADD COLUMN index_key TEXT;
+ALTER TABLE sealed_reports ADD COLUMN index_file_id TEXT;
+ALTER TABLE sealed_reports ADD COLUMN index_offset INTEGER;
+ALTER TABLE sealed_reports ADD COLUMN index_length INTEGER;
+ALTER TABLE sealed_reports ADD COLUMN unpacked INTEGER;
+ALTER TABLE sealed_reports ADD COLUMN members INTEGER;

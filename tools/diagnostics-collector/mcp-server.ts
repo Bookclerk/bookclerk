@@ -44,9 +44,8 @@ import {
 } from "./mcp-reply.ts";
 import { screenReport, screenText, type InjectionCheck } from "./mcp-screen.ts";
 import {
-  MAX_BINARY_WINDOW,
+  MAX_FILE_WINDOW,
   MAX_OFFSET,
-  MAX_TEXT_WINDOW,
   SEALED_SCOPE,
   TOOL_NAMES,
   isArgError,
@@ -55,8 +54,14 @@ import {
   toolDefinition,
   type ToolArgs,
 } from "./mcp-tools.ts";
-import { SEALED_KINDS, listSealed, openSealed, type SealedStore } from "./sealed-reports.ts";
-import { TarScanner, type TarMember, type TarWindow } from "./tar-reader.ts";
+import { openIndex, readUnpacked, type SealedIndex } from "./sealed-index.ts";
+import {
+  SEALED_KINDS,
+  listSealed,
+  parseSealKey,
+  type SealedRow,
+  type SealedStore,
+} from "./sealed-reports.ts";
 
 /** The server's name and version in `serverInfo`. */
 export const SERVER_INFO = { name: "bookclerk-diagnostics", version: "1" };
@@ -73,9 +78,6 @@ export const DEFAULT_DAILY_READS = 2000;
 
 /** Largest serialized answer `get_report` returns, in UTF-16 code units. */
 export const MAX_REPORT_ANSWER_CHARS = 256 * 1024;
-
-/** Most bytes a sealed archive may unpack to. */
-export const MAX_UNPACKED_BYTES = 32 * 1024 * 1024;
 
 /** How often `mcp_approvals.last_used_at` is refreshed, at most. */
 const LAST_USED_EVERY_MS = 5 * 60_000;
@@ -673,59 +675,61 @@ export function fileKind(type: string): FileKind {
   return "other";
 }
 
-/**
- * Opens a sealed archive and scans it.
- *
- * @param bytes - The decrypted `.tar.gz`.
- * @param window - A slice of one member to keep, or null.
- * @returns What the scanner found, or null when the archive is refused
- *   (bad gzip, bad tar, more than {@link MAX_UNPACKED_BYTES}).
- */
-export async function scanSealed(
-  bytes: Uint8Array,
-  window: TarWindow | null,
-): Promise<{ members: TarMember[]; data: Uint8Array | null; unpacked: number } | null> {
-  const reader = new Blob([bytes])
-    .stream()
-    .pipeThrough(new DecompressionStream("gzip"))
-    .getReader();
-  const scanner = new TarScanner(window);
-  let unpacked = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      unpacked += value.byteLength;
-      if (unpacked > MAX_UNPACKED_BYTES) throw new Error("too large");
-      scanner.push(value);
-      if (scanner.done) {
-        await reader.cancel();
-        break;
-      }
-    }
-    return { ...scanner.finish(), unpacked };
-  } catch {
-    await reader.cancel().catch(() => undefined);
-    return null;
-  }
-}
+/** A sealed report's index, opened. */
+type OpenedIndex = {
+  /** Its row. */
+  row: SealedRow;
+  /** The member list. */
+  index: SealedIndex;
+  /** The sealing key. */
+  key: Uint8Array;
+};
 
 /**
- * Reads a sealed archive for a tool, with the budget and maintainer checks
- * already passed.
+ * Opens a sealed report's index for a tool, with the budget and maintainer
+ * checks already passed: one D1 read and one ranged download of the
+ * encrypted member list, whatever the archive's size.
  *
  * @param ctx - Context.
  * @param id - Sealed report id.
- * @returns The decrypted bytes, or the error answer.
+ * @returns The opened index, or the error answer.
  */
-async function sealedBytes(ctx: McpContext, id: string): Promise<Uint8Array | ToolAnswer> {
-  const found = await openSealed(ctx.env, ctx.sealed, id, ctx.now);
-  if (found === "unconfigured") return toolError("This deployment has no sealing key.");
-  if (!found) return toolError("No unexpired sealed report has this id.");
-  if (found.bytes === null)
-    return toolError("The stored report does not decrypt with this deployment's key.");
-  return found.bytes;
+async function sealedIndex(ctx: McpContext, id: string): Promise<OpenedIndex | ToolAnswer> {
+  const key = parseSealKey(ctx.env.SEALED_REPORTS_KEY);
+  if (!key) return toolError("This deployment has no sealing key.");
+  const row = await first<SealedRow>(
+    ctx.db,
+    "SELECT * FROM sealed_reports WHERE id = ? AND expires_at > ?",
+    id,
+    ctx.now,
+  );
+  if (!row) return toolError("No unexpired sealed report has this id.");
+  if (row.index_state === "unreadable")
+    return toolError(
+      "The archive is not a tar.gz this server can read safely; download it from the dashboard.",
+    );
+  if (
+    row.index_state !== "ready" ||
+    row.index_file_id === null ||
+    row.index_offset === null ||
+    row.index_length === null
+  ) {
+    return toolError(
+      "This report was uploaded before archives were indexed; download it from the dashboard.",
+    );
+  }
+  const bytes = await ctx.sealed.getRange(
+    row.index_file_id,
+    Number(row.index_offset),
+    Number(row.index_length),
+  );
+  const index = await openIndex(key, id, bytes);
+  if (!index) return toolError("The stored index does not decrypt with this deployment's key.");
+  return { row, index, key };
 }
+
+/** Most members one `list_sealed_files` page lists. */
+const FILES_PAGE = 200;
 
 /**
  * `list_sealed_files`.
@@ -741,23 +745,29 @@ async function sealedFilesTool(
   a: Extract<ToolArgs, { tool: "list_sealed_files" }>,
 ): Promise<ToolAnswer> {
   if (!(await spendRead(ctx, caller))) return toolError(BUDGET_SPENT);
-  const bytes = await sealedBytes(ctx, a.id);
-  if (!(bytes instanceof Uint8Array)) return bytes;
-  const scanned = await scanSealed(bytes, null);
-  if (!scanned) return toolError("The archive is not a tar.gz this server can read safely.");
+  const opened = await sealedIndex(ctx, a.id);
+  if (!("index" in opened)) return opened;
+  const { entries, unpacked } = opened.index;
+  const page = entries.slice(a.offset, a.offset + FILES_PAGE);
+  const next = a.offset + page.length;
   const cuts: Cuts = { truncated: false };
   return toolAnswer(
-    { id: a.id, files: scanned.members.length, unpacked_bytes: scanned.unpacked },
+    {
+      id: a.id,
+      files: entries.length,
+      unpacked_bytes: unpacked,
+      sizes: page.map((m) => ({ index: m.index, size: m.size, sha256: m.sha256 })),
+      next_cursor: page.length > 0 && next < entries.length ? String(next) : null,
+    },
     {
       provenance: SEALED_PROVENANCE,
-      files: scanned.members.map((m) => ({
+      files: page.map((m) => ({
         index: m.index,
-        path: sanitizeText(m.name, ctx.allow, cuts, 1024),
+        path: sanitizeText(m.path, ctx.allow, cuts, 1024),
         kind: fileKind(m.type),
-        size: m.size,
-        ...(m.linkname ? { link_target: sanitizeText(m.linkname, ctx.allow, cuts, 1024) } : {}),
+        ...(m.link ? { link_target: sanitizeText(m.link, ctx.allow, cuts, 1024) } : {}),
       })),
-      truncated: cuts.truncated,
+      truncated: cuts.truncated || page.some((m) => m.cut),
     },
   );
 }
@@ -783,6 +793,20 @@ export function windowText(data: Uint8Array): { text: string; used: number } | n
 }
 
 /**
+ * Standard base64 of some bytes.
+ *
+ * @param bytes - Bytes.
+ * @returns The text.
+ */
+function base64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+/**
  * `get_sealed_file`.
  *
  * @param ctx - Context.
@@ -796,21 +820,30 @@ async function sealedFileTool(
   a: Extract<ToolArgs, { tool: "get_sealed_file" }>,
 ): Promise<ToolAnswer> {
   if (!(await spendRead(ctx, caller))) return toolError(BUDGET_SPENT);
-  const bytes = await sealedBytes(ctx, a.id);
-  if (!(bytes instanceof Uint8Array)) return bytes;
-  const scanned = await scanSealed(bytes, {
-    index: a.index,
-    offset: a.offset,
-    length: MAX_TEXT_WINDOW,
-  });
-  if (!scanned) return toolError("The archive is not a tar.gz this server can read safely.");
-  const member = scanned.members[a.index];
-  if (!member || scanned.data === null)
-    return toolError("The archive has no file with this index.");
+  const opened = await sealedIndex(ctx, a.id);
+  if (!("index" in opened)) return opened;
+  const member = opened.index.entries[a.index];
+  if (!member) return toolError("The archive has no file with this index.");
   if (fileKind(member.type) !== "file") {
     return toolError(
       "Only regular files can be read; links and directories are listed, not followed.",
     );
+  }
+  if (a.offset > member.size) return toolError("offset is past the end of the file.");
+  const want = Math.min(MAX_FILE_WINDOW, member.size - a.offset);
+  let data: Uint8Array = new Uint8Array(0);
+  if (want > 0) {
+    const read = await readUnpacked(
+      opened.key,
+      a.id,
+      opened.index.unpacked,
+      member.offset + a.offset,
+      want,
+      (start, length) => ctx.sealed.getRange(opened.row.index_file_id ?? "", start, length),
+    );
+    if (read === null)
+      return toolError("The stored archive does not decrypt with this deployment's key.");
+    data = read;
   }
   await logAccess(
     ctx.db,
@@ -820,23 +853,20 @@ async function sealedFileTool(
     ctx.now,
     caller.clientDomain,
   );
-  const decoded = windowText(scanned.data);
   const cuts: Cuts = { truncated: false };
   let used: number;
   let submitted: Record<string, unknown>;
-  if (decoded && decoded.used > 0) {
+  const decoded = a.mode === "preview" ? windowText(data) : null;
+  if (decoded && (decoded.used > 0 || data.length === 0)) {
     used = decoded.used;
     submitted = {
       provenance: SEALED_PROVENANCE,
       encoding: "text",
-      text: sanitizeText(decoded.text, ctx.allow, cuts, MAX_TEXT_WINDOW),
+      text: sanitizeText(decoded.text, ctx.allow, cuts, MAX_FILE_WINDOW),
     };
   } else {
-    const slice = scanned.data.subarray(0, MAX_BINARY_WINDOW);
-    used = slice.byteLength;
-    let binary = "";
-    for (const b of slice) binary += String.fromCharCode(b);
-    submitted = { provenance: SEALED_PROVENANCE, encoding: "base64", bytes_base64: btoa(binary) };
+    used = data.length;
+    submitted = { provenance: SEALED_PROVENANCE, encoding: "base64", bytes_base64: base64(data) };
   }
   submitted.truncated = cuts.truncated;
   const end = a.offset + used;
@@ -844,7 +874,11 @@ async function sealedFileTool(
     {
       id: a.id,
       index: a.index,
+      mode: a.mode,
+      // Only base64 pages are the file's own bytes; sanitized text is not.
+      exact: submitted.encoding === "base64",
       size: member.size,
+      sha256: member.sha256,
       offset: a.offset,
       bytes: used,
       next_offset: end < member.size ? end : null,

@@ -38,6 +38,18 @@ export default defineConfig({
     // node:test had no per-test timeout; the fuzz tests and coverage runs
     // take longer than Vitest's 5 s default.
     testTimeout: 120_000,
+    // The Workers runtime's DecompressionStream also reports a corrupt gzip
+    // stream as an unhandled rejection of its own, even when the reader's
+    // rejection is caught (sealed-index.ts catches it and calls the archive
+    // unreadable). sealed-index.fuzz.test.ts feeds corrupt streams on purpose,
+    // so exactly those two runtime messages are not failures; anything else is.
+    onUnhandledError(error) {
+      const text = `${error.name}: ${error.message}`;
+      return !(
+        text === "TypeError: Decompression failed." ||
+        text === "TypeError: Called close() on a decompression stream with incomplete data"
+      );
+    },
     // `npm run coverage`: V8 coverage from both projects, merged.
     coverage: {
       provider: "v8",
