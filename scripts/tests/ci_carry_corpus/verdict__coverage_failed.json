@@ -38,6 +38,12 @@
     "test-os": {
       "result": "skipped"
     },
+    "test-os-build": {
+      "result": "skipped"
+    },
+    "test-os-shared": {
+      "result": "skipped"
+    },
     "tray": {
       "result": "skipped"
     },
