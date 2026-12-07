@@ -51,7 +51,7 @@ const BATCH_BYTES_EIGHTHS: usize = 7;
 ///
 /// The smallest of `maxCellBytes` less [`CELL_HEADROOM`] (a chunk is read
 /// back as one cell) and `maxPayloadBytes`, `maxResultBytes`, `maxAtomicResultBytes`,
-/// `maxRequestBytes`, `maxLoweredStatementBytes` and the ABI's scalar cap
+/// `maxRequestBytes` and the ABI's scalar cap
 /// less [`CHUNK_HEADROOM`], then cut to the share whose base64 form fits:
 /// an adapter may carry or count a blob as base64 text (the shipped sqlite
 /// adapter charges a blob cell its JSON length). A cap
@@ -72,7 +72,6 @@ pub(crate) fn chunk_bytes(caps: &DbCapabilities) -> usize {
         less(caps.max_result_bytes, CHUNK_HEADROOM),
         less(caps.max_atomic_result_bytes, CHUNK_HEADROOM),
         less(caps.max_request_bytes, CHUNK_HEADROOM),
-        less(caps.max_lowered_statement_bytes, CHUNK_HEADROOM),
         less(MAX_SCALAR_BYTES, CHUNK_HEADROOM),
     ]
     .into_iter()
@@ -497,6 +496,14 @@ mod tests {
                 / 4
                 * 3
         );
+    }
+
+    #[test]
+    fn the_retired_lowered_statement_field_does_not_shrink_a_chunk() {
+        let caps = DbCapabilities::host_minimum();
+        let mut legacy = caps.clone();
+        legacy.max_lowered_statement_bytes = 16;
+        assert_eq!(chunk_bytes(&legacy), chunk_bytes(&caps));
     }
 
     #[test]

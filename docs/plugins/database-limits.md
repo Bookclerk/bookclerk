@@ -251,7 +251,7 @@ const perStatement = Math.floor(caps.maxBinds / COLUMNS);
 
 Caps on replies matter for writes too. A TEXT value up to `maxPayloadBytes`
 can be written on a session whose `maxCellBytes` is smaller (the minimum
-advertisement allows 3,667-byte statements but 1,024-byte cells), and the
+advertisement allows 128 KiB statements but 64 KiB cells), and the
 row it lands in can then never be read back. Check what you store against
 `maxCellBytes` before sending it.
 
