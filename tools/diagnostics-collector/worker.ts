@@ -22,7 +22,8 @@
  * GitHub sign-in page and `/dash`, `/reports`, `/reports/<id>` and `/issues`
  * serve organization members, and `/sealed` lists sealed CI reports for
  * repository maintainers (dashboard/sealed.ts); without it `/` answers like
- * `/health`.
+ * `/health`. With the dashboard and OAUTH_KV, `/mcp` is a read-only MCP
+ * server for members' agents (mcp-oauth.ts, mcp-server.ts).
  *
  * Object layout: diagnostics/<version>/<report_id>.json
  *
@@ -50,7 +51,9 @@
  *   TRIAGE_DAILY_NEURONS    — optional; /triage neuron cap per UTC day
  *
  * Bindings: AI (Workers AI), TRIAGE_BUDGET (KV, the daily neuron ledger),
- * DASHBOARD_DB (D1, the dashboard's report index and sessions), ASSETS
+ * DASHBOARD_DB (D1, the dashboard's report index and sessions), OAUTH_KV
+ * (KV, MCP grants and tokens; see mcp-oauth.ts), MCP_LIMIT (rate limit on
+ * MCP tool calls), ASSETS
  * (dashboard styles, script and fonts under /static/), LIVE (the LiveHub
  * Durable Object that pushes "changed" to open dashboard pages; see
  * dashboard/live.ts).
@@ -93,6 +96,7 @@ import {
 } from "./checkin.ts";
 import { sweepDemoRuns } from "./demo-runs.ts";
 import { lookupFetch } from "./lookup.ts";
+import { authorizationServer, mcpOAuthFetch } from "./mcp-oauth.ts";
 import { sealedFetch } from "./dashboard/sealed.ts";
 import { parseSealKey, sealedCiFetch, sweepSealed, type SealedStore } from "./sealed-reports.ts";
 import { newAccessCode, pruneAccess, storeAccess } from "./report-access.ts";
@@ -427,6 +431,17 @@ export default {
           }),
         );
       }
+      if (env.OAUTH_KV) {
+        // Expired MCP grants and tokens. Purging reads keys, never the
+        // issuer, so any valid origin builds the server.
+        ctx.waitUntil(
+          authorizationServer("https://diagnostics.invalid")
+            .purgeExpiredData(env)
+            .catch((err: unknown) => {
+              console.error(`MCP token purge failed: ${errorText(err)}`);
+            }),
+        );
+      }
       ctx.waitUntil(
         sweepDemoRuns(db, Math.floor(now / 1000))
           .then(async (closed) => {
@@ -465,6 +480,13 @@ async function respond(request: Request, env: Env, ctx: Background): Promise<Res
   }
 
   try {
+    const mcp = await mcpOAuthFetch(request, env, ctx, path, {
+      b2: b2Access(env),
+      sealed: b2SealedStore(env),
+      now: Date.now(),
+    });
+    if (mcp) return mcp;
+
     const page = await dashboardFetch(request, env, ctx, path, b2Access(env));
     if (page) return page;
 

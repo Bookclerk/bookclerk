@@ -1,0 +1,6 @@
+{
+ "name": "list_sealed",
+ "arguments": {
+  "kind": "fuzz"
+ }
+}

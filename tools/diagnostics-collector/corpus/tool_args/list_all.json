@@ -1,0 +1,13 @@
+{
+ "name": "list_reports",
+ "arguments": {
+  "version": "0.9.1",
+  "platform": "linux x86_64",
+  "signature": "0123456789abcdef",
+  "source": "installs",
+  "triage": "needs",
+  "since_days": 30,
+  "limit": 50,
+  "cursor": "25"
+ }
+}

@@ -1,0 +1,6 @@
+{
+ "name": "list_issue_reports",
+ "arguments": {
+  "limit": 10
+ }
+}

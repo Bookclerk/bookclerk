@@ -24,5 +24,8 @@
     "typescript": "^7.0.2",
     "vitest": "^5.1.1",
     "wrangler": "^4.167.0"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.4.0"
   }
 }

@@ -3,6 +3,10 @@
 name = "bookclerk-diagnostics"
 main = "worker.ts"
 compatibility_date = "2026-01-01"
+# The MCP server (mcp-oauth.ts) fetches each client's Client ID Metadata
+# Document from the URL the client names; this flag keeps global fetch() to
+# public addresses, so a client id cannot point the Worker at a private one.
+compatibility_flags = ["global_fetch_strictly_public"]
 # Off here: with the DOMAIN variable set, the deploy workflow adds the custom
 # domain `diagnostics.<DOMAIN>` and serves only there. With DOMAIN unset (a
 # fork without a domain) it turns workers_dev on instead.
@@ -28,6 +32,9 @@ INGEST_REPAIR_DAILY_ROWS = "500"
 # for maintenance, headroom and the effect of changing any of these limits.
 DASHBOARD_INDEX_DAILY_ROWS = "2000"
 CHECKIN_DAILY_ROWS = "5000"
+# Report bodies and sealed archives one member's agents may read per UTC day
+# through /mcp (each read costs one B2 download and two D1 row writes).
+MCP_DAILY_READS = "2000"
 
 [ai]
 binding = "AI"
@@ -39,6 +46,19 @@ binding = "AI"
 name = "LOOKUP_LIMIT"
 namespace_id = "1010"
 simple = { limit = 10, period = 60 }
+
+# /mcp (mcp-server.ts): at most 60 tool calls a minute per member, keyed by
+# GitHub user id.
+[[ratelimits]]
+name = "MCP_LIMIT"
+namespace_id = "1011"
+simple = { limit = 60, period = 60 }
+
+# OAuth grants and tokens for MCP clients (mcp-oauth.ts), stored hashed and
+# encrypted by the OAuth library. No id: created on the first deploy like
+# TRIAGE_BUDGET. Writes happen only on approval, refresh and revocation.
+[[kv_namespaces]]
+binding = "OAUTH_KV"
 
 # Daily neuron ledger for /triage. No id: wrangler creates the namespace on
 # the first deploy and keeps it linked, so a fork needs no setup.

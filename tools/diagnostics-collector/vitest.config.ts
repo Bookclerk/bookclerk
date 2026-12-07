@@ -22,7 +22,7 @@ const COMPATIBILITY_DATE = /^compatibility_date = "([0-9-]+)"$/m.exec(
 if (COMPATIBILITY_DATE === undefined) throw new Error("wrangler.toml has no compatibility_date");
 
 /** Tests that run outside the Workers runtime. */
-const NODE_TESTS = ["summary.fuzz.test.ts", "triage-now.fuzz.test.ts"];
+const NODE_TESTS = ["summary.fuzz.test.ts", "tar-reader.fuzz.test.ts", "triage-now.fuzz.test.ts"];
 
 /**
  * Tests that read the Worker's source text. The nightly mutation run sets
@@ -52,8 +52,12 @@ export default defineConfig({
             miniflare: {
               compatibilityDate: COMPATIBILITY_DATE,
               // Test files use node:assert and node:crypto; the Worker itself does not.
-              compatibilityFlags: ["nodejs_compat"],
+              // global_fetch_strictly_public is wrangler.toml's; the OAuth
+              // library refuses client metadata documents without it.
+              compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"],
               d1Databases: Array.from({ length: TEST_DB_POOL_SIZE }, (_, i) => `TEST_DB_${i}`),
+              // The MCP tests' OAuth store (mcp.test.ts).
+              kvNamespaces: ["TEST_OAUTH_KV"],
               bindings: {
                 TEST_MIGRATIONS: await readD1Migrations(
                   fileURLToPath(new URL("migrations", import.meta.url)),

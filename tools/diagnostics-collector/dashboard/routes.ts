@@ -124,6 +124,7 @@ import {
   type Member,
 } from "./session.ts";
 import { readStoredReport, type B2Access } from "./storage.ts";
+import { revokeAllGrants } from "../mcp-oauth.ts";
 import {
   indexSubmitted,
   reindexSlice,
@@ -594,6 +595,8 @@ export async function dashboardFetch(
     if (path === "/admin/sign-out-all") {
       await logAccess(db, member, "sign-out-all", null, now);
       await endAllSessions(db);
+      // Agents too: every MCP grant ends with the sessions.
+      await revokeAllGrants(env, db, new URL(request.url).origin);
       await closeAllLive(env);
       return redirect("/");
     }

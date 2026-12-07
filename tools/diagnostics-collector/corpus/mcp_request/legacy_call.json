@@ -1,0 +1,10 @@
+{
+ "method": "POST",
+ "origin": null,
+ "contentType": "application/json",
+ "accept": "application/json, text/event-stream",
+ "protocolVersion": "2025-11-25",
+ "mcpMethod": null,
+ "mcpName": null,
+ "body": "{\"jsonrpc\": \"2.0\", \"id\": 6, \"method\": \"tools/call\", \"params\": {\"name\": \"list_reports\", \"arguments\": {\"limit\": 5}}}"
+}

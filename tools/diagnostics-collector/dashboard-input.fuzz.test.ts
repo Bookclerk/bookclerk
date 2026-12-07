@@ -604,7 +604,7 @@ function isDashboardPage(next: string): boolean {
   } catch {
     return false;
   }
-  const pages = new Set(["/dash", "/reports", "/issues", "/sealed"]);
+  const pages = new Set(["/dash", "/reports", "/issues", "/sealed", "/agents", "/oauth/authorize"]);
   const page =
     pages.has(url.pathname) ||
     (url.pathname.startsWith("/reports/") && UUID.test(url.pathname.slice(9))) ||
@@ -667,6 +667,9 @@ const NEXT_FRAGMENTS = [
   "reports",
   "issues",
   "sealed",
+  "agents",
+  "oauth/authorize",
+  "oauth/token",
   "auth",
   "@",
   "/:",
@@ -691,6 +694,9 @@ describe("safeNext", () => {
     const byName = (name: string): string => seedNamed(all, name);
     assert.equal(safeNext(byName("report.txt")), byName("report.txt"));
     assert.equal(safeNext(byName("reports_query.txt")), byName("reports_query.txt"));
+    assert.equal(safeNext(byName("agents.txt")), "/agents");
+    assert.equal(safeNext(byName("oauth_authorize.txt")), byName("oauth_authorize.txt"));
+    assert.equal(safeNext(byName("oauth_token.txt")), null);
     for (const off of [
       "protocol_relative.txt",
       "absolute.txt",

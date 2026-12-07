@@ -12,7 +12,8 @@ export interface CollectorPage {
 
 /**
  * Every page template the collector serves: the public sign-in and report
- * lookup pages, and the member dashboard.
+ * lookup pages, the member dashboard, and the MCP server's consent and
+ * Connected agents pages.
  */
 export const VISUAL_PAGES: readonly CollectorPage[] = [
   { name: "sign-in", path: "/" },
@@ -28,6 +29,8 @@ export const VISUAL_PAGES: readonly CollectorPage[] = [
   { name: "issue", path: "/issue" },
   { name: "demo", path: "/demo" },
   { name: "sealed", path: "/sealed" },
+  { name: "agent-consent", path: "/oauth/authorize" },
+  { name: "connected-agents", path: "/agents" },
 ];
 
 /**

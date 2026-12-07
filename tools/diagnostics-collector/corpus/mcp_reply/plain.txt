@@ -1,0 +1,1 @@
+thread 'main' panicked at crates/bookclerk-library/src/sync.rs:42:7: called `Option::unwrap()` on a `None` value

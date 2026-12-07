@@ -1,0 +1,8 @@
+{
+ "name": "list_issue_reports",
+ "arguments": {
+  "issue": 412,
+  "limit": 200,
+  "cursor": "0"
+ }
+}

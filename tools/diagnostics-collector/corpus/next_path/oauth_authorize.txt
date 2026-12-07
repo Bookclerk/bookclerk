@@ -1,0 +1,1 @@
+/oauth/authorize?response_type=code&client_id=https%3A%2F%2Fagent.example.test%2Fclient.json&redirect_uri=http%3A%2F%2F127.0.0.1%3A33418%2Fcallback&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&scope=reports%3Aread+sealed%3Aread&state=xyz&resource=https%3A%2F%2Fdiagnostics.bookclerk.app%2Fmcp
