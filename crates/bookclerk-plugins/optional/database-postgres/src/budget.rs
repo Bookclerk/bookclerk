@@ -761,4 +761,122 @@ mod tests {
         .options("postgres://u@h/db".into(), 1);
         assert_eq!(keep.get_idle_timeout(), Some(None));
     }
+
+    /// A URL nothing listens on (port 1 refuses at once).
+    const UNREACHABLE: &str = "postgres://bc@127.0.0.1:1/none";
+
+    /// Opens `pool` without a server: a lazy sqlx pool (nothing connects
+    /// until a query) on budget room, as `open_pool` would leave it.
+    async fn install_lazy_pool(pool: &BindingPool) {
+        let far = Instant::now() + Duration::from_secs(5);
+        let permit = pool
+            .budget
+            .acquire(2, 2, None, far, "test")
+            .await
+            .expect("room for the pool");
+        let mut options = pool.budget.options(UNREACHABLE.into(), 2);
+        options.connect_lazy(true);
+        let conn = Database::connect(options).await.expect("lazy pool");
+        let lanes = ConnectionLanes::for_connection(&conn);
+        *pool.slot.open.write().await = Some(OpenPool {
+            conn,
+            lanes,
+            permit,
+        });
+    }
+
+    #[tokio::test]
+    async fn idle_binding_pools_make_room_and_leased_ones_do_not() {
+        let b = budget(PostgresConnectionBudget {
+            max: 6,
+            library: 2,
+            per_binding: 2,
+            maintenance: 0,
+            listener: 0,
+            ..PostgresConnectionBudget::default()
+        });
+        let (a, busy) = (b.binding(UNREACHABLE.into()), b.binding(UNREACHABLE.into()));
+        let closed = b.binding(UNREACHABLE.into());
+        install_lazy_pool(&a).await;
+        install_lazy_pool(&busy).await;
+        assert_eq!(b.shared.available_permits(), 0, "both pools hold room");
+        assert!(format!("{a:?}").contains("open_size: Some(2)"), "{a:?}");
+        assert!(!format!("{a:?}").contains("127.0.0.1"), "the URL stays out");
+        assert!(format!("{b:?}").contains("binding_room_free: 0"), "{b:?}");
+
+        // An open pool is leased without connecting.
+        let lease = busy.lease(b.deadline(0)).await.expect("lease busy");
+        assert_eq!(lease.size(), 2);
+        drop(lease.lanes().enter(0).await.expect("a lane"));
+        let _ = lease.connection();
+
+        // `a` is idle and least recently used: its room goes to a new pool.
+        let far = Instant::now() + Duration::from_secs(5);
+        let room = b.acquire(2, 2, None, far, "b").await.expect("room from a");
+        assert!(a.slot.open.read().await.is_none(), "a was closed");
+        assert!(busy.slot.open.read().await.is_some(), "busy stays open");
+
+        // Nothing else is idle: the leased pool and the never-opened one
+        // give nothing, so the wait runs to its deadline.
+        let short = Instant::now() + Duration::from_millis(120);
+        let err = b.acquire(2, 2, None, short, "b").await.unwrap_err();
+        assert!(matches!(
+            err,
+            DbErr::ConnectionAcquire(ConnAcquireErr::Timeout)
+        ));
+        assert!(closed.slot.open.read().await.is_none());
+
+        // Once the lease ends the busy pool is idle and closes for a waiter.
+        drop(lease);
+        let again = b
+            .acquire(2, 2, None, far, "b")
+            .await
+            .expect("room from busy");
+        assert!(busy.slot.open.read().await.is_none());
+        drop((room, again));
+
+        // Dropped pools leave the eviction list on the next registration.
+        drop((a, busy, closed));
+        let _fresh = b.binding(UNREACHABLE.into());
+        assert_eq!(lock(&b.bindings).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_lease_gives_up_when_another_caller_holds_the_pool_past_the_deadline() {
+        let b = budget(PostgresConnectionBudget::default());
+        let pool = b.binding(UNREACHABLE.into());
+        let writer = Arc::clone(&pool.slot.open).write_owned().await;
+        let Err(err) = pool.lease(Instant::now() + Duration::from_millis(30)).await else {
+            panic!("the lease waited past its deadline");
+        };
+        assert!(matches!(
+            err,
+            DbErr::ConnectionAcquire(ConnAcquireErr::Timeout)
+        ));
+        drop(writer);
+        install_lazy_pool(&pool).await;
+        let reader = Arc::clone(&pool.slot.open).read_owned().await;
+        let lease = pool.lease(b.deadline(0)).await.expect("shared read");
+        drop((reader, lease));
+    }
+
+    #[tokio::test]
+    async fn opening_against_an_unreachable_server_fails_and_returns_the_room() {
+        let b = budget(PostgresConnectionBudget {
+            acquire_timeout_secs: 1,
+            ..PostgresConnectionBudget::default()
+        });
+        let started = Instant::now();
+        assert!(b.connect_library(UNREACHABLE).await.is_err());
+        let Err(err) = b.maintenance(UNREACHABLE, Some("s".into()), 1).await else {
+            panic!("nothing listens there");
+        };
+        assert!(!err.to_string().is_empty());
+        let pool = b.binding(UNREACHABLE.into());
+        assert!(pool.lease(b.deadline(0)).await.is_err());
+        assert!(pool.slot.open.read().await.is_none(), "nothing stays open");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(b.shared.available_permits(), 8, "every permit came back");
+        assert_eq!(b.maintenance.available_permits(), 2);
+    }
 }

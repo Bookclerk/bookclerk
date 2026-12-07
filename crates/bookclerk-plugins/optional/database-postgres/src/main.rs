@@ -45,7 +45,19 @@ static BUDGET: OnceLock<Arc<ConnectionBudget>> = OnceLock::new();
 ///
 /// `invalid_params` when the first settings fail validation.
 fn budget_for(settings: PostgresConnectionBudget) -> Result<Arc<ConnectionBudget>, PluginError> {
-    if let Some(budget) = BUDGET.get() {
+    budget_in(&BUDGET, settings)
+}
+
+/// [`budget_for`] over the cell `cell` holds the process's budget in.
+///
+/// # Errors
+///
+/// `invalid_params` when the first settings fail validation.
+fn budget_in(
+    cell: &OnceLock<Arc<ConnectionBudget>>,
+    settings: PostgresConnectionBudget,
+) -> Result<Arc<ConnectionBudget>, PluginError> {
+    if let Some(budget) = cell.get() {
         static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if *budget.settings() != settings
             && !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed)
@@ -59,7 +71,7 @@ fn budget_for(settings: PostgresConnectionBudget) -> Result<Arc<ConnectionBudget
     }
     let budget = ConnectionBudget::new(settings, DEFAULT_APPLICATION_NAME)
         .map_err(|err| PluginError::invalid_params(err.to_string()))?;
-    Ok(Arc::clone(BUDGET.get_or_init(|| budget)))
+    Ok(Arc::clone(cell.get_or_init(|| budget)))
 }
 
 /// Maps an engine error to a plugin error: running out of connections or
@@ -559,4 +571,178 @@ impl AdapterDatabaseSession for PostgresSession {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     serve(PostgresRoot).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bookclerk_plugin_abi::db::binding_values_from_params;
+    use bookclerk_plugin_abi::{ExecuteRequest, GuestReceiptPersist, PluginErrorCode};
+    use sea_orm::ConnAcquireErr;
+
+    /// A server nothing listens on.
+    const UNREACHABLE: &str = "postgres://bc@127.0.0.1:1/none";
+
+    /// A budget whose library takes every connection, so a binding pool
+    /// fails to open at once without touching the network.
+    fn full_budget() -> Arc<ConnectionBudget> {
+        ConnectionBudget::new(
+            PostgresConnectionBudget {
+                max: 2,
+                library: 2,
+                maintenance: 0,
+                listener: 0,
+                ..PostgresConnectionBudget::default()
+            },
+            DEFAULT_APPLICATION_NAME,
+        )
+        .expect("valid budget")
+    }
+
+    /// Connect params for `binding` at the unreachable server.
+    fn params(binding: Option<&str>, database: Option<&str>) -> DbConnectParams {
+        DbConnectParams::Postgres {
+            plugin_data_dir: "/tmp/pg".into(),
+            url: UNREACHABLE.into(),
+            binding: binding.map(Into::into),
+            database: database.map(Into::into),
+            provision: true,
+            connections: PostgresConnectionBudget::default(),
+        }
+    }
+
+    #[test]
+    fn the_first_budget_serves_the_process_and_later_settings_are_ignored() {
+        let cell = OnceLock::new();
+        let invalid = PostgresConnectionBudget {
+            library: 1,
+            ..PostgresConnectionBudget::default()
+        };
+        let err = budget_in(&cell, invalid).unwrap_err();
+        assert_eq!(err.code, PluginErrorCode::InvalidParams);
+        let first = budget_in(&cell, PostgresConnectionBudget::default()).expect("first");
+        let other = PostgresConnectionBudget {
+            max: 30,
+            ..PostgresConnectionBudget::default()
+        };
+        let later = budget_in(&cell, other).expect("later");
+        assert!(Arc::ptr_eq(&first, &later));
+        assert_eq!(later.settings().max, 20);
+        assert!(Arc::ptr_eq(
+            &budget_for(PostgresConnectionBudget::default()).expect("process"),
+            &budget_for(other).expect("process again"),
+        ));
+    }
+
+    #[test]
+    fn running_out_of_connections_is_unavailable_and_other_errors_internal() {
+        let busy = engine_error("x", DbErr::ConnectionAcquire(ConnAcquireErr::Timeout));
+        assert_eq!(busy.code, PluginErrorCode::Unavailable);
+        assert!(busy.message.contains("[database.postgres.connections]"));
+        let other = engine_error("x", DbErr::Custom("boom".into()));
+        assert_eq!(other.code, PluginErrorCode::Internal);
+        assert!(other.message.contains("x: "), "{}", other.message);
+    }
+
+    #[tokio::test]
+    async fn connect_params_decode_into_a_binding_or_the_library() {
+        let values = binding_values_from_params(&params(None, None)).expect("values");
+        let library = postgres_params(&values).expect("library params");
+        assert!(binding_from_params(&library)
+            .await
+            .expect("no binding")
+            .is_none());
+
+        let values = binding_values_from_params(&params(Some("cache"), None)).expect("values");
+        let missing = postgres_params(&values).expect("params");
+        let err = binding_from_params(&missing).await.unwrap_err();
+        assert!(
+            err.message.contains("missing its database name"),
+            "{}",
+            err.message
+        );
+
+        for provision in [true, false] {
+            let mut unsafe_name = postgres_params(
+                &binding_values_from_params(&params(Some("cache"), Some("a;b"))).expect("values"),
+            )
+            .expect("params");
+            unsafe_name.provision = provision;
+            let err = binding_from_params(&unsafe_name).await.unwrap_err();
+            assert!(
+                err.message.contains("database binding `cache`"),
+                "{}",
+                err.message
+            );
+        }
+
+        let sqlite = DbConnectParams::Sqlite {
+            plugin_data_dir: "/tmp/s".into(),
+            sqlite_path: None,
+            binding: None,
+            provision: true,
+        };
+        let values = binding_values_from_params(&sqlite).expect("values");
+        let err = postgres_params(&values).map(|_| ()).unwrap_err();
+        assert_eq!(err.code, PluginErrorCode::InvalidParams);
+    }
+
+    #[tokio::test]
+    async fn a_binding_that_cannot_open_fails_every_call_without_a_connection() {
+        let budget = full_budget();
+        let pool = budget.binding(UNREACHABLE.into());
+        let database = PostgresDatabase {
+            dedicated: Some(pool.clone()),
+            budget: Arc::clone(&budget),
+            admin_url: UNREACHABLE.into(),
+            unit_url: UNREACHABLE.into(),
+        };
+        let err = database.drop_unit("a;b").await.unwrap_err();
+        assert!(
+            err.message.contains("drop plugin database"),
+            "{}",
+            err.message
+        );
+
+        let host = database.host_session().expect("binding host session");
+        let request = || {
+            AdapterExecuteRequest::new(ExecuteRequest::default(), GuestReceiptPersist::default())
+        };
+        let refused = |err: PluginError| {
+            assert_eq!(err.code, PluginErrorCode::Internal, "{}", err.message);
+            assert!(
+                err.message.contains("plugin database binding"),
+                "{}",
+                err.message
+            );
+        };
+        let Err(err) = host.begin(IsolationReq::default()).await else {
+            panic!("a transaction needs the pool");
+        };
+        refused(err);
+        refused(host.execute(request()).await.unwrap_err());
+
+        let session = database.open_session().await.expect("session");
+        assert_eq!(
+            session.capabilities().await.expect("static"),
+            DbCapabilities::advertised_postgres()
+        );
+        assert_eq!(
+            session.bootstrap().await.expect("static"),
+            DbBootstrap::postgres()
+        );
+        refused(session.execute(request()).await.unwrap_err());
+        let Err(err) = session.execute_streamed(request()).await else {
+            panic!("a streamed execute needs the pool");
+        };
+        refused(err);
+        refused(session.export_identity().await.unwrap_err());
+        refused(session.import_identity(&[]).await.unwrap_err());
+        refused(session.list_user_relations().await.unwrap_err());
+        refused(session.prepare_unit_restore().await.unwrap_err());
+        refused(session.drop_user_relations(&[]).await.unwrap_err());
+        refused(session.assert_restore_constraints().await.unwrap_err());
+        refused(session.open_read_view().await.unwrap_err());
+        refused(session.open_staged_unit().await.unwrap_err());
+    }
 }

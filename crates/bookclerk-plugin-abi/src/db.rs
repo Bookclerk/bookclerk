@@ -415,6 +415,41 @@ mod host_tests {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "host")]
+    #[test]
+    fn postgres_budgets_name_the_first_setting_out_of_range() {
+        let base = PostgresConnectionBudget::default();
+        assert_eq!(base.validate(), Ok(()));
+        assert_eq!(base.binding_room(), 8);
+        for (budget, needle) in [
+            (
+                PostgresConnectionBudget { library: 1, ..base },
+                "connections.library",
+            ),
+            (
+                PostgresConnectionBudget {
+                    per_binding: 1,
+                    ..base
+                },
+                "connections.per_binding",
+            ),
+            (
+                PostgresConnectionBudget {
+                    acquire_timeout_secs: 0,
+                    ..base
+                },
+                "acquire_timeout_secs",
+            ),
+            (
+                PostgresConnectionBudget { max: 11, ..base },
+                "(12) exceeds connections.max (11)",
+            ),
+        ] {
+            let err = budget.validate().unwrap_err();
+            assert!(err.contains(needle), "{err}");
+        }
+    }
+
     #[test]
     fn adapter_config_roundtrips_through_database_context() {
         let settings = serde_json::json!({ "url": "custom://host/db", "poolSize": 4 });

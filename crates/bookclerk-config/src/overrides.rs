@@ -666,6 +666,30 @@ mod tests {
         assert!(unchanged.is_empty(), "no effect: {unchanged:?}");
     }
 
+    #[test]
+    fn connection_budget_overrides_set_numbers_and_ignore_the_rest() {
+        let keys = [
+            "max",
+            "library",
+            "per_binding",
+            "maintenance",
+            "listener",
+            "idle_timeout_secs",
+            "acquire_timeout_secs",
+        ];
+        for key in keys {
+            let key = format!("database.postgres.connections.{key}");
+            let set = with(&key, " 42 ").database.postgres.connections;
+            assert_ne!(set, crate::PostgresConnectionsConfig::default(), "{key}");
+            let ignored = with(&key, "many").database.postgres.connections;
+            assert_eq!(
+                ignored,
+                crate::PostgresConnectionsConfig::default(),
+                "{key}"
+            );
+        }
+    }
+
     /// Applies one override to a default configuration.
     fn with(key: &str, value: &str) -> Config {
         let mut cfg = Config::default();
