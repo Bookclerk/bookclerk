@@ -811,8 +811,12 @@ async fn snapshot_key_row(
 ///
 /// * `unit` names the database.
 /// * `revision` is the [schema revision](SCHEMA_REVISION_INSTALL_SQL) token,
-///   `NULL` unless its event trigger is installed as this adapter installs
-///   it and enabled for every session.
+///   `NULL` unless its event trigger and the commit-time constraint trigger
+///   are installed exactly as this adapter installs them (events, function,
+///   no `WHEN` condition, deferral) and enabled for every session. The
+///   token carries both triggers' row versions (`xmin`), so turning either
+///   back on after a pause, when schema changes may have gone unrecorded,
+///   yields a revision no process has remembered.
 /// * `watched` is true when both binding catalog tables of this schema
 ///   carry the statement trigger that bumps the revision on any row write.
 /// * `physical` digests the live columns, `catalog` the binding catalog and
@@ -833,17 +837,20 @@ macro_rules! postgres_key_sql {
             coalesce(current_schema()::text, '') AS db_unit"
     };
     (revision) => {
-        "(SELECT d.description FROM pg_catalog.pg_event_trigger e \
+        "(SELECT d.description || '.' || e.xmin::text || '.' || p.xmin::text \
+            FROM pg_catalog.pg_event_trigger e \
             JOIN pg_catalog.pg_description d ON d.objoid = e.oid \
             AND d.classoid = 'pg_catalog.pg_event_trigger'::regclass AND d.objsubid = 0 \
+            JOIN pg_catalog.pg_trigger p \
+            ON p.tgrelid = to_regclass('bookclerk_schema_revision.pending') \
+            AND p.tgname = 'bookclerk_schema_revision' AND p.tgenabled = 'A' \
+            AND p.tgdeferrable AND p.tginitdeferred \
+            AND p.tgtype = 5 AND p.tgqual IS NULL AND p.tgnargs = 0 \
+            AND cardinality(p.tgattr::int2[]) = 0 \
+            AND p.tgfoid = to_regprocedure('bookclerk_schema_revision.on_commit()') \
             WHERE e.evtname = 'bookclerk_schema_revision' AND e.evtenabled = 'A' \
             AND e.evtevent = 'ddl_command_end' AND e.evttags IS NULL \
             AND e.evtfoid = to_regprocedure('bookclerk_schema_revision.on_ddl()') \
-            AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger p \
-                WHERE p.tgrelid = to_regclass('bookclerk_schema_revision.pending') \
-                AND p.tgname = 'bookclerk_schema_revision' AND p.tgenabled = 'A' \
-                AND p.tgdeferrable AND p.tginitdeferred \
-                AND p.tgfoid = to_regprocedure('bookclerk_schema_revision.on_commit()')) \
             AND current_setting('bookclerk.schema_changed', true) IS DISTINCT FROM 'on') \
             AS revision"
     };

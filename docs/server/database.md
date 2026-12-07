@@ -354,7 +354,9 @@ with `ALTER EVENT TRIGGER bookclerk_schema_revision DISABLE;`.
 > trigger, a catalog table restored without its trigger) it reads the
 > digests instead, so a missing or altered trigger costs speed, never
 > correctness. It never re-enables or replaces an event trigger that
-> exists: to pause the revision, disable the trigger. A superuser who turns
+> exists: to pause the revision, disable the trigger. Turning it back on
+> starts a new revision, so schema changes made while it was off are never
+> missed. A superuser who turns
 > event triggers off for a session on purpose is outside what it can
 > detect.
 

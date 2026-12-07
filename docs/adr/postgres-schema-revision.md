@@ -55,7 +55,9 @@ enforces.
    remembered snapshot is reused when its key matches, but never stored.
 5. The adapter installs the event trigger only when none exists, and never
    re-enables or replaces one: an operator pauses the revision by disabling
-   it. The functions run with `search_path = pg_catalog, pg_temp` and
+   it. The key carries both triggers' row versions with the token, so
+   turning either back on starts a revision no process has remembered, and
+   schema changes made during the pause are never missed. The functions run with `search_path = pg_catalog, pg_temp` and
    qualified names, and the install refuses a schema or table of theirs
    owned by a role that isn't a superuser.
 6. Independently of the revision, the binding catalog and the live tables

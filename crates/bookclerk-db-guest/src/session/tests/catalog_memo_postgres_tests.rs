@@ -309,6 +309,28 @@ async fn postgres_the_revision_key_changes_with_every_schema_change_and_never_re
     assert!(changed != last && undone != changed && undone != last);
     assert_ne!(undone, first);
 
+    // A commit trigger recreated for other events never moves the token, so
+    // it hands everything back to the digests until it is put back.
+    for events in ["UPDATE", "INSERT"] {
+        for sql in [
+            "DROP TRIGGER bookclerk_schema_revision ON bookclerk_schema_revision.pending"
+                .to_owned(),
+            format!(
+                "CREATE CONSTRAINT TRIGGER bookclerk_schema_revision \
+                 AFTER {events} ON bookclerk_schema_revision.pending \
+                 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW \
+                 EXECUTE FUNCTION bookclerk_schema_revision.on_commit()"
+            ),
+            "ALTER TABLE bookclerk_schema_revision.pending \
+             ENABLE ALWAYS TRIGGER bookclerk_schema_revision"
+                .to_owned(),
+        ] {
+            postgres_exec(&other, &sql).await;
+        }
+        let in_force = postgres_key(&db).await.1.contains("rev:");
+        assert_eq!(in_force, events == "INSERT", "commit trigger on {events}");
+    }
+
     // A disabled statement trigger hands the catalog back to its digests,
     // and a disabled event trigger hands everything back.
     postgres_exec(
@@ -324,6 +346,18 @@ async fn postgres_the_revision_key_changes_with_every_schema_change_and_never_re
     )
     .await;
     assert!(!postgres_key(&db).await.1.contains("rev:"));
+
+    // A schema change made while the revision is paused goes unrecorded, so
+    // turning the trigger back on must not bring back the paused revision.
+    postgres_exec(&other, "CREATE TABLE paused_change (id integer)").await;
+    postgres_exec(
+        &other,
+        "ALTER EVENT TRIGGER bookclerk_schema_revision ENABLE ALWAYS",
+    )
+    .await;
+    let (_, resumed) = postgres_key(&db).await;
+    assert!(resumed.starts_with("rev:"), "{resumed}");
+    assert_ne!(resumed, now, "a resumed revision is never a remembered one");
 }
 
 /// Inside a transaction that has changed the schema itself, the revision
