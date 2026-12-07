@@ -68,6 +68,7 @@ boundary extends it.
 | `browse_revision` | The `since` token on `GET /api/library/works` and the revisions eligible for a conditional response | `bookclerk_library::reconcile_browse_revision` |
 | `linked_works_page` | The `q` search grammar and matching, `after` cursor, sorted linked holdings and `work_ids` attachment selector of `GET /api/config/join/window` | `bookclerk_library::control_plane::WindowSearch::parse`, `matches`, `WindowSnapshot::page`, `attachments` |
 | `unsubscribe_token` | The token in the unsigned `/unsubscribe/{token}` routes and the one-click `POST` body: which patron, address and notification type one click turns off | `bookclerk-library::unsubscribe::open` and `is_one_click_body` |
+| `entity_browse_cursor` | The `cursor` query parameter of the Library's series, authors and narrators lists: a token the caller sends back | `bookclerk-library::EntityBrowseCursor::decode` |
 | `notify_cursor` | The `cursor` query parameter of the notification delivery log and a patron's inbox: a token the caller sends back | `bookclerk-library::NotifyCursor::decode` |
 | `event_read` | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds | `bookclerk-plugin-abi::validate_event_read_request` |
 | `delete_if_match` | The object key and provider identity in a `Destination.deleteIfMatch` RPC request | `bookclerk-plugin-abi::read_delete_if_match` |
@@ -679,6 +680,14 @@ only that. The others check:
   one-result pages against an independent scan of the fixture columns.
   The Library replays the same target and verifies the expected work sets
   recorded in the named search seeds.
+- **`entity_browse_cursor`**: the input is the token. It is accepted
+  exactly when it is at most 2048 bytes of unpadded base64url whose bytes
+  are one JSON object with exactly the keys `name_key` and `id`, each
+  written once, each a string of at most 1024 bytes with no U+0000, as
+  the oracle's own base64url decoder and an untyped reading of the JSON
+  agree. An accepted token re-encodes to one that decodes to the same
+  cursor. The shared oracle is `fuzz/oracles/entity_browse_cursor.rs`,
+  replayed from `bookclerk-library`.
 - **`notify_cursor`**: the input is the token. It is accepted exactly
   when it is at most 512 bytes of unpadded base64url whose bytes are one
   JSON object with exactly the keys `created_at` and `id`, each written

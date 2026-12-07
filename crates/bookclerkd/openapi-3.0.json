@@ -31009,6 +31009,1032 @@
         "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
       }
     },
+    "/api/series/{id}": {
+      "get": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Reads a series page: every entry the caller may see in reading order,\nheld ones from the Library and the rest as store cards.",
+        "description": "Reads stored data only. When the series' store text is missing or more\nthan a week old, a catalog fill is queued and `store.filling` is true;\nread the page again when the caller's jobs change.",
+        "operationId": "get_series_page",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The series' id, as a card, a title or a browse list gives it; an id a merge retired reads the series it merged into.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The series page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesPageJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such series, or the caller's scope hides it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "series not found"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/contributors/{id}": {
+      "get": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Reads an author or narrator page: their held books, their series,\ntheir other books the pool knows and, on an author page, the narrators\nthey work with (on a narrator page, the top genres of their books).",
+        "description": "Reads stored data only. When the person's store text is missing or more\nthan a week old, a catalog fill is queued and `store.filling` is true.",
+        "operationId": "get_person_page",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The person's id, as a card, a title or a browse list gives it; an id a merge retired reads the person it merged into.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "description": "`author` (default) or `narrator`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "The role a person page lists.",
+              "enum": [
+                "author",
+                "narrator"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The person page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonPageJson"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`role` is neither `author` nor `narrator`.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize query string: role: unknown variant `editor`, expected `author` or `narrator`"
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such person, or the caller's scope hides them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "person not found"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/works/{work_id}/entities": {
+      "get": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Reads the series, authors and narrators of one work, so a card or a\ntitle can link its names to their pages.",
+        "description": "Names the caller's scope hides are left out; a work with none reads as\nthree empty lists.",
+        "operationId": "get_work_entities",
+        "parameters": [
+          {
+            "name": "work_id",
+            "in": "path",
+            "description": "The work's id, as a card or a Library row gives it.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The work's series and people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkEntitiesJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/library/series": {
+      "get": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "Lists the series of the works the library holds, by name, with how many\nof them the caller may see.",
+        "operationId": "browse_library_series",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Tiles per page, 1 to 200 (default 60).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of series.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityBrowseJson"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The cursor is not one this list handed out.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "invalid page cursor"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/library/authors": {
+      "get": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "Lists the authors of the works the library holds, by name.",
+        "operationId": "browse_library_authors",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Tiles per page, 1 to 200 (default 60).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of authors.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityBrowseJson"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The cursor is not one this list handed out.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "invalid page cursor"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/library/narrators": {
+      "get": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "Lists the narrators of the works the library holds, by name.",
+        "operationId": "browse_library_narrators",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Tiles per page, 1 to 200 (default 60).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of narrators.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityBrowseJson"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The cursor is not one this list handed out.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "invalid page cursor"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
     "/api/library/works/{id}/state": {
       "put": {
         "tags": [
@@ -62138,6 +63164,33 @@
           }
         }
       },
+      "CollaboratorJson": {
+        "type": "object",
+        "description": "A person a page names with a count of shared books.",
+        "required": [
+          "id",
+          "name",
+          "works"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The person's id.",
+            "example": "ctb_5d1f0e4a"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name.",
+            "example": "Jefferson Mays"
+          },
+          "works": {
+            "type": "integer",
+            "description": "Books on the page they are credited on.",
+            "example": 9,
+            "minimum": 0
+          }
+        }
+      },
       "ConfigOptionValueInfo": {
         "type": "object",
         "description": "One allowed value for a storefront config option.",
@@ -64707,6 +65760,82 @@
           "own"
         ]
       },
+      "EntityBrowseJson": {
+        "type": "object",
+        "description": "One page of a Library browse list.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntityTileJson"
+            },
+            "description": "The tiles, by name."
+          },
+          "next_cursor": {
+            "type": "string",
+            "description": "Pass as `cursor` for the next page; absent on the last page.",
+            "example": "eyJuYW1lX2tleSI6ImR1bmUiLCJpZCI6InNlcl8xIn0",
+            "nullable": true
+          }
+        }
+      },
+      "EntityLinkJson": {
+        "type": "object",
+        "description": "A series or person, as a page links to it.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The library's id for the series or person.",
+            "example": "ser_923b1b33f6d5e7adca185a308b05436c"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name.",
+            "example": "The Expanse"
+          }
+        }
+      },
+      "EntityTileJson": {
+        "type": "object",
+        "description": "One tile of a Library browse list.",
+        "required": [
+          "id",
+          "name",
+          "works"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The series' or person's id.",
+            "example": "ser_923b1b33f6d5e7adca185a308b05436c"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name.",
+            "example": "The Expanse"
+          },
+          "works": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Held works it names that the caller may see.",
+            "example": 4,
+            "minimum": 0
+          },
+          "cover_path": {
+            "type": "string",
+            "description": "Same-origin path of one of those works' covers.",
+            "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ",
+            "nullable": true
+          }
+        }
+      },
       "ErrorAnswer": {
         "anyOf": [
           {
@@ -65460,6 +66589,31 @@
           "form",
           "theme"
         ]
+      },
+      "GenreRowJson": {
+        "type": "object",
+        "description": "One genre row of a narrator page.",
+        "required": [
+          "name",
+          "work_ids"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The genre label.",
+            "example": "Science Fiction"
+          },
+          "work_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The works of `others` in it, in their order there.",
+            "example": [
+              "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+            ]
+          }
+        }
       },
       "GuestReservation": {
         "type": "object",
@@ -68749,6 +69903,47 @@
           "restore"
         ],
         "example": "mark_missing"
+      },
+      "MissingPrice": {
+        "type": "object",
+        "description": "What the books a patron is missing from a series cost together.",
+        "required": [
+          "total_cents",
+          "currency",
+          "priced",
+          "unpriced"
+        ],
+        "properties": {
+          "total_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The sum of each priced book's cheapest price, in minor units of\n`currency`.",
+            "example": 4497
+          },
+          "currency": {
+            "type": "string",
+            "description": "ISO 4217 currency of `total_cents`.",
+            "example": "USD"
+          },
+          "source": {
+            "type": "string",
+            "description": "The store every priced book's cheapest price is from; absent when\nthey come from more than one.",
+            "example": "audible",
+            "nullable": true
+          },
+          "priced": {
+            "type": "integer",
+            "description": "Books the sum covers.",
+            "example": 3,
+            "minimum": 0
+          },
+          "unpriced": {
+            "type": "integer",
+            "description": "Missing books with no current price (or one in another currency),\nleft out of the sum.",
+            "example": 1,
+            "minimum": 0
+          }
+        }
       },
       "ModelInstallState": {
         "type": "string",
@@ -72868,6 +74063,118 @@
             "type": "boolean",
             "description": "Always false.",
             "example": false
+          }
+        }
+      },
+      "PersonPageJson": {
+        "type": "object",
+        "description": "`GET /api/contributors/{id}`.",
+        "required": [
+          "id",
+          "name",
+          "role",
+          "store",
+          "held",
+          "series",
+          "others",
+          "collaborators",
+          "genres"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The person's id: the one asked for, or the one it merged into.",
+            "example": "ctb_5d1f0e4a"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name.",
+            "example": "James S. A. Corey"
+          },
+          "role": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RoleParam"
+              }
+            ],
+            "description": "The role the page lists books in."
+          },
+          "store": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StoreTextJson"
+              }
+            ],
+            "description": "What a store says about the person."
+          },
+          "held": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkSummaryJson"
+            },
+            "description": "Their books the library holds, by title."
+          },
+          "series": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonSeriesJson"
+            },
+            "description": "The series of their books, by name."
+          },
+          "others": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Recommendation"
+            },
+            "description": "Their other books the pool knows, newest first."
+          },
+          "collaborators": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollaboratorJson"
+            },
+            "description": "On an author page, the narrators of their books, most books first."
+          },
+          "genres": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GenreRowJson"
+            },
+            "description": "On a narrator page, the top genres of `others`."
+          }
+        }
+      },
+      "PersonSeriesJson": {
+        "type": "object",
+        "description": "A series on a person page.",
+        "required": [
+          "id",
+          "name",
+          "books",
+          "held"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The series' id.",
+            "example": "ser_923b1b33f6d5e7adca185a308b05436c"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name.",
+            "example": "The Expanse"
+          },
+          "books": {
+            "type": "integer",
+            "description": "The person's books in it that the page shows.",
+            "example": 9,
+            "minimum": 0
+          },
+          "held": {
+            "type": "integer",
+            "description": "How many of those the library holds.",
+            "example": 4,
+            "minimum": 0
           }
         }
       },
@@ -79524,6 +80831,14 @@
           }
         }
       },
+      "RoleParam": {
+        "type": "string",
+        "description": "The role a person page lists.",
+        "enum": [
+          "author",
+          "narrator"
+        ]
+      },
       "RouteJson": {
         "type": "object",
         "description": "One route: a channel, or the built-in \"In app\" target, and the least\nseverity it takes.",
@@ -79944,6 +81259,383 @@
           }
         }
       },
+      "SeriesEntryJson": {
+        "type": "object",
+        "description": "One entry of a series page, in reading order.",
+        "required": [
+          "work_id",
+          "wished"
+        ],
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "description": "The entry's work.",
+            "example": "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+          },
+          "position": {
+            "type": "string",
+            "description": "Position in the series, as the store gave it.",
+            "example": "2",
+            "nullable": true
+          },
+          "held": {
+            "description": "The work as the Library lists it, when the library holds it.",
+            "type": "object",
+            "required": [
+              "id",
+              "kind",
+              "title",
+              "media_kinds",
+              "acquire_status",
+              "edition_count",
+              "holding_count",
+              "added_at",
+              "acquirable_editions"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Work id.",
+                "example": "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+              },
+              "kind": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/WorkKindJson"
+                  }
+                ],
+                "description": "Book or podcast."
+              },
+              "title": {
+                "type": "string",
+                "description": "Display title.",
+                "example": "The Left Hand of Darkness"
+              },
+              "authors": {
+                "type": "string",
+                "description": "Authors (hosts for a podcast), joined for display.",
+                "example": "Ursula K. Le Guin",
+                "nullable": true
+              },
+              "series": {
+                "type": "string",
+                "description": "First series the work belongs to.",
+                "example": "Hainish Cycle",
+                "nullable": true
+              },
+              "series_position": {
+                "type": "string",
+                "description": "Position in `series`, as the store gave it.",
+                "example": "4",
+                "nullable": true
+              },
+              "cover_edition_id": {
+                "type": "string",
+                "description": "The edition whose cover the list shows.",
+                "example": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+                "nullable": true
+              },
+              "cover_path": {
+                "type": "string",
+                "description": "Same-origin path of that cover, when it has one.",
+                "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ",
+                "nullable": true
+              },
+              "media_kinds": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/MediaKindJson"
+                },
+                "description": "Carriers of the work's editions."
+              },
+              "acquire_status": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/AcquireStatus"
+                  }
+                ],
+                "description": "The furthest acquire state any edition reached."
+              },
+              "edition_count": {
+                "type": "integer",
+                "format": "int64",
+                "description": "How many editions the work has.",
+                "example": 2,
+                "minimum": 0
+              },
+              "holding_count": {
+                "type": "integer",
+                "format": "int64",
+                "description": "How many holdings the work's listings have.",
+                "example": 3,
+                "minimum": 0
+              },
+              "added_at": {
+                "type": "string",
+                "description": "RFC 3339 time of the newest holding.",
+                "example": "2026-11-14T09:30:00.000000Z"
+              },
+              "length_minutes": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Runtime in minutes of the longest held edition, when known.",
+                "example": 1212,
+                "minimum": 0,
+                "nullable": true
+              },
+              "purchased_at": {
+                "type": "string",
+                "description": "RFC 3339 time of the newest purchase a store reported.",
+                "example": "2024-03-02T18:04:11Z",
+                "nullable": true
+              },
+              "acquirable_editions": {
+                "type": "integer",
+                "format": "int64",
+                "description": "How many held editions an acquire would still queue: neither\nacquired, queued nor downloading. The library offers Acquire while\nit is above 0, even when `acquire_status` is `acquired` (an acquired\naudio edition beside a held ebook, or a second narration).",
+                "example": 1,
+                "minimum": 0
+              }
+            },
+            "nullable": true
+          },
+          "card": {
+            "description": "The store card, when the library does not hold it.",
+            "type": "object",
+            "required": [
+              "title",
+              "score",
+              "reasons",
+              "purchase_hints",
+              "from_request"
+            ],
+            "properties": {
+              "work_id": {
+                "type": "string",
+                "description": "Library `works.id` of the work the card's edition belongs to, when\nthe library's data model places it (a wish, or a store listing from\nthe shared listing pool). Cards for one work are one card.",
+                "example": "5b7e2c1d-8a4f-4e3b-9c6d-2f1a0b9e8d7c",
+                "nullable": true
+              },
+              "title": {
+                "type": "string",
+                "description": "Display title as shown on the storefront or library card.",
+                "example": "The Left Hand of Darkness"
+              },
+              "authors": {
+                "type": "string",
+                "description": "Comma-separated author names when the storefront provides them.",
+                "example": "Ursula K. Le Guin",
+                "nullable": true
+              },
+              "narrators": {
+                "type": "string",
+                "description": "Comma-separated narrator names when known.",
+                "example": "George Guidall",
+                "nullable": true
+              },
+              "series": {
+                "type": "string",
+                "description": "Series name when the title belongs to a named series.",
+                "example": "Hainish Cycle",
+                "nullable": true
+              },
+              "series_index": {
+                "type": "string",
+                "description": "Position within the series (e.g. `1`, `1.5`) when known.",
+                "example": "4",
+                "nullable": true
+              },
+              "asin": {
+                "type": "string",
+                "description": "Audible / Amazon ASIN when this edition is sold on Audible.",
+                "example": "B002V0QK4C",
+                "nullable": true
+              },
+              "isbn": {
+                "type": "string",
+                "description": "Canonical ISBN-13 (or ISBN-10 normalized) when published.",
+                "example": "9780441478125",
+                "nullable": true
+              },
+              "score": {
+                "type": "number",
+                "format": "double",
+                "description": "Ranking score (higher is better); units are algorithm-specific.",
+                "example": 120.87
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Short human-readable explanations for why this item was ranked here.",
+                "example": [
+                  "wishlisted by 3 people",
+                  "matches liked author (Ursula K. Le Guin)"
+                ]
+              },
+              "purchase_hints": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PurchaseHint"
+                },
+                "description": "Buy / open-in-store links with optional member vs list pricing."
+              },
+              "from_request": {
+                "type": "boolean",
+                "description": "True when sourced from an open title request rather than storefront discovery.",
+                "example": true
+              },
+              "request_uuid": {
+                "type": "string",
+                "description": "Wishlist / title-request UUID when this card came from a request.",
+                "example": "7c1e5a2b-3d4f-4e6a-9b8c-0d1e2f3a4b5c",
+                "nullable": true
+              },
+              "candidate_source": {
+                "type": "string",
+                "description": "Storefront that proposed this title (`audible`, `libro`, …).",
+                "example": "libro",
+                "nullable": true
+              },
+              "candidate_product_id": {
+                "type": "string",
+                "description": "Storefront product id of the edition that produced this card.",
+                "example": "9780441478125",
+                "nullable": true
+              },
+              "store_editions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/StoreEdition"
+                },
+                "description": "All known storefront editions (for multi-store purchase links)."
+              },
+              "seed_categories": {
+                "type": "string",
+                "description": "Categories/subjects copied from the taste seed that produced this hit.",
+                "example": "Science Fiction & Fantasy > Science Fiction",
+                "nullable": true
+              },
+              "categories": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Stable shelf-kind tags for prefs (`finish_series`, `author`, `chirp_deals`, …).\nDynamic shelf titles stay in `build_discover_feed`; membership uses these.",
+                "example": [
+                  "finish_series",
+                  "author"
+                ]
+              },
+              "work_key": {
+                "type": "string",
+                "description": "Stable bibliographic key for wishlist / merge (`isbn:` / `asin:` / `soft:`…).",
+                "example": "isbn:9780441478125"
+              },
+              "cover_url": {
+                "type": "string",
+                "description": "Cover art URL when known from a storefront catalog hit or wishlist row.",
+                "example": "https://images.example.com/covers/9780441478125.jpg",
+                "nullable": true
+              },
+              "cover_path": {
+                "type": "string",
+                "description": "Same-origin path of this cover's processed images, set by the daemon\nwhen `cover_url` is an `https` URL. Append `/128`\n(thumbnail), `/360` (card) or `/full`, so a client can show covers\nwithout loading `cover_url` from another site.",
+                "example": "/api/covers/aHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGc.q2fW1n4bJm0Rg9xV3kTzPA",
+                "nullable": true
+              },
+              "subtitle": {
+                "type": "string",
+                "description": "Optional bibliographic extras from storefront catalog / Audnexus.",
+                "example": "A Hainish Novel",
+                "nullable": true
+              },
+              "description": {
+                "type": "string",
+                "description": "Publisher or storefront synopsis; may be truncated for embeddings.",
+                "example": "An envoy to the planet Gethen must win the trust of a people who have no fixed gender.",
+                "nullable": true
+              },
+              "publisher": {
+                "type": "string",
+                "description": "Publisher imprint as reported by the catalog.",
+                "example": "Blackstone Publishing",
+                "nullable": true
+              },
+              "length_minutes": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Audiobook runtime in whole minutes when known.",
+                "example": 560,
+                "nullable": true
+              },
+              "published_at": {
+                "type": "string",
+                "description": "Publication date string from the catalog (ISO or storefront format).",
+                "example": "2005-06-21",
+                "nullable": true
+              },
+              "genres": {
+                "type": "string",
+                "description": "Candidate genres (not taste-seed `seed_categories`).",
+                "example": "Science Fiction, Classics",
+                "nullable": true
+              },
+              "language": {
+                "type": "string",
+                "description": "BCP-47 / storefront language code (`en`, `de`, …) when known.",
+                "example": "en",
+                "nullable": true
+              },
+              "is_explicit": {
+                "type": "boolean",
+                "description": "When `Some(true)`, a storefront marks the edition explicit (adult)\ncontent; `None` when none said (a wishlist entry says nothing).",
+                "example": false,
+                "nullable": true
+              },
+              "wishers": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/QueueWisher"
+                },
+                "description": "Distinct people who have this title on an open wishlist."
+              },
+              "wish_count": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Number of distinct users who wishlisted this title (may exceed `wishers.len()`).",
+                "example": 3
+              },
+              "seed_title": {
+                "type": "string",
+                "description": "Title of the book or wish the storefront was asked about to find this\ncard, when it came from such an expansion.",
+                "example": "Dune",
+                "nullable": true
+              },
+              "starter_genre": {
+                "type": "string",
+                "description": "Starter genre this card was browsed from while the taste was thin.",
+                "example": "Science Fiction",
+                "nullable": true
+              },
+              "available_through": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/BranchAvailability"
+                },
+                "description": "Branches of this library that currently list this title (they\nanswered a catalog lookup for its work). Filled when the feed is\nread, never stored with it."
+              }
+            },
+            "nullable": true
+          },
+          "wished": {
+            "type": "boolean",
+            "description": "True when an open wish names the work.",
+            "example": false
+          }
+        }
+      },
       "SeriesPage": {
         "type": "object",
         "description": "A page of series.",
@@ -80011,6 +81703,100 @@
             "type": "string",
             "description": "The include list, echoed.",
             "example": ""
+          }
+        }
+      },
+      "SeriesPageJson": {
+        "type": "object",
+        "description": "`GET /api/series/{id}`.",
+        "required": [
+          "id",
+          "name",
+          "authors",
+          "store",
+          "entries",
+          "held"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The series' id: the one asked for, or the one it merged into.",
+            "example": "ser_923b1b33f6d5e7adca185a308b05436c"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name.",
+            "example": "The Expanse"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntityLinkJson"
+            },
+            "description": "The series' authors, most books first."
+          },
+          "store": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StoreTextJson"
+              }
+            ],
+            "description": "What a store says about the series."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeriesEntryJson"
+            },
+            "description": "The entries the caller may see, in reading order."
+          },
+          "held": {
+            "type": "integer",
+            "description": "How many of `entries` the library holds.",
+            "example": 4,
+            "minimum": 0
+          },
+          "missing": {
+            "description": "What the entries the library lacks cost together, from each one's\ncheapest store; absent when none has a price, or for a caller who\nmay not see prices.",
+            "type": "object",
+            "required": [
+              "total_cents",
+              "currency",
+              "priced",
+              "unpriced"
+            ],
+            "properties": {
+              "total_cents": {
+                "type": "integer",
+                "format": "int64",
+                "description": "The sum of each priced book's cheapest price, in minor units of\n`currency`.",
+                "example": 4497
+              },
+              "currency": {
+                "type": "string",
+                "description": "ISO 4217 currency of `total_cents`.",
+                "example": "USD"
+              },
+              "source": {
+                "type": "string",
+                "description": "The store every priced book's cheapest price is from; absent when\nthey come from more than one.",
+                "example": "audible",
+                "nullable": true
+              },
+              "priced": {
+                "type": "integer",
+                "description": "Books the sum covers.",
+                "example": 3,
+                "minimum": 0
+              },
+              "unpriced": {
+                "type": "integer",
+                "description": "Missing books with no current price (or one in another currency),\nleft out of the sum.",
+                "example": 1,
+                "minimum": 0
+              }
+            },
+            "nullable": true
           }
         }
       },
@@ -81525,6 +83311,46 @@
             "example": [
               "Science Fiction & Fantasy > Fantasy > Epic"
             ]
+          }
+        }
+      },
+      "StoreTextJson": {
+        "type": "object",
+        "description": "What a store says about a series or person.",
+        "required": [
+          "filling"
+        ],
+        "properties": {
+          "description": {
+            "type": "string",
+            "description": "The store's description or biography, whole.",
+            "example": "Humanity has colonized the solar system.",
+            "nullable": true
+          },
+          "image_path": {
+            "type": "string",
+            "description": "Same-origin path of the store's image (a series cover or a photo).",
+            "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ",
+            "nullable": true
+          },
+          "page_url": {
+            "type": "string",
+            "description": "The store's own page; absent for a caller who may not see store\nlinks.",
+            "example": "https://www.audible.com/series/B0123",
+            "nullable": true
+          },
+          "book_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many books the store lists in the series (or by the person).",
+            "example": 9,
+            "minimum": 0,
+            "nullable": true
+          },
+          "filling": {
+            "type": "boolean",
+            "description": "True while a catalog fill queued for this page has not finished:\nread the page again when the caller's jobs change.",
+            "example": false
           }
         }
       },
@@ -84620,6 +86446,38 @@
               "$ref": "#/components/schemas/StoreGenresJson"
             },
             "description": "The genre labels each source gave, as stored (\"What the stores\nsay\"): the work's own metadata first, then each store listing."
+          }
+        }
+      },
+      "WorkEntitiesJson": {
+        "type": "object",
+        "description": "`GET /api/works/{work_id}/entities`.",
+        "required": [
+          "series",
+          "authors",
+          "narrators"
+        ],
+        "properties": {
+          "series": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntityLinkJson"
+            },
+            "description": "The work's series."
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntityLinkJson"
+            },
+            "description": "Its authors (on the work, a recording or an edition)."
+          },
+          "narrators": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntityLinkJson"
+            },
+            "description": "Its narrators."
           }
         }
       },

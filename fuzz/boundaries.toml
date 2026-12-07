@@ -266,6 +266,13 @@ input_from = "anyone who can reach the library"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.entity_browse_cursor]
+crate = "bookclerk-library"
+boundary = "The cursor query parameter of the Library's series, authors and narrators lists: a token the caller sends back"
+input_from = "signed-in patron"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.notify_cursor]
 crate = "bookclerk-library"
 boundary = "The cursor query parameter of the notification delivery log and a patron's inbox: a token the caller sends back"

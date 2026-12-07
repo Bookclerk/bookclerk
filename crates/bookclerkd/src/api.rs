@@ -1742,6 +1742,12 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
         ))
         .routes(routes!(crate::my_taste::reset_taste_choices))
         .routes(routes!(crate::library_works::get_work))
+        .routes(routes!(crate::entity_pages::get_series_page))
+        .routes(routes!(crate::entity_pages::get_person_page))
+        .routes(routes!(crate::entity_pages::get_work_entities))
+        .routes(routes!(crate::entity_pages::browse_library_series))
+        .routes(routes!(crate::entity_pages::browse_library_authors))
+        .routes(routes!(crate::entity_pages::browse_library_narrators))
         .routes(routes!(crate::library_works::put_work_state))
         .routes(routes!(crate::library_works::list_facet_values))
         .routes(routes!(crate::library_works::get_edition_cover))
@@ -2056,6 +2062,11 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 "/",
                 "/discover",
                 "/library",
+                // Series, author and narrator pages; the id is the
+                // library's own series or contributor id.
+                "/series/{id}",
+                "/authors/{id}",
+                "/narrators/{id}",
                 "/wishlist",
                 // A patron's own view of their taste.
                 "/taste",
@@ -7196,7 +7207,7 @@ async fn read_caller_feed(
 /// Whether the caller may see prices and store links (the "See prices
 /// and store links" member control). Discover answers and wishlist rows
 /// drop both for a patron it is off for.
-async fn caller_sees_prices(state: &AppState, headers: &HeaderMap) -> bool {
+pub(crate) async fn caller_sees_prices(state: &AppState, headers: &HeaderMap) -> bool {
     crate::patron_scopes::caller_may(
         state,
         headers,

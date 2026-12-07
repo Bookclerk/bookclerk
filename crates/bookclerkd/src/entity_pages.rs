@@ -1,0 +1,933 @@
+//! Series, author and narrator pages, and the Library's browse lists of
+//! them.
+//!
+//! A page reads stored data only: the works the library holds come from
+//! the Library's own rows, the series' or person's other books from the
+//! shared listing pool, and the store's description from `store_entities`.
+//! When that text is missing or older than a week, opening the page
+//! queues a catalog fill and says so; the page reads again when the job
+//! ends (see `docs/internals/discovery.md`).
+//!
+//! Patron scopes apply as everywhere: a scope that hides the series' or
+//! person's name makes the page not found, held works outside the scope
+//! are left out entirely, and store cards are kept only when the scope
+//! admits them by their own metadata.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::Json;
+use bookclerk_discover::{MissingPrice, Recommendation};
+use bookclerk_library::{
+    BrowseKind, EntityBrowseCursor, EntityRef, EntityStoreText, LibraryStore, PersonRole,
+    WorkFacet, WorkScope,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::api::AppState;
+use crate::http_error::ErrorMessage;
+use crate::library_works::{caller_scope, read_failed, summaries, WorkSummaryJson, WorksError};
+
+/// Most collaborators a person page lists.
+const MAX_COLLABORATORS: usize = 24;
+
+/// Most genre rows a narrator page lists.
+const MAX_GENRE_ROWS: usize = 3;
+
+/// Tiles one browse page returns when the caller does not say.
+const DEFAULT_BROWSE_LIMIT: u64 = 60;
+
+/// Most tiles one browse page returns.
+const MAX_BROWSE_LIMIT: u64 = 200;
+
+/// A series or person, as a page links to it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct EntityLinkJson {
+    /// The library's id for the series or person.
+    #[schema(example = "ser_923b1b33f6d5e7adca185a308b05436c")]
+    id: String,
+    /// Display name.
+    #[schema(example = "The Expanse")]
+    name: String,
+}
+
+impl From<EntityRef> for EntityLinkJson {
+    fn from(e: EntityRef) -> Self {
+        Self {
+            id: e.id,
+            name: e.name,
+        }
+    }
+}
+
+/// What a store says about a series or person.
+#[derive(Debug, Default, Serialize, utoipa::ToSchema)]
+pub(crate) struct StoreTextJson {
+    /// The store's description or biography, whole.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Humanity has colonized the solar system.")]
+    description: Option<String>,
+    /// Same-origin path of the store's image (a series cover or a photo).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ")]
+    image_path: Option<String>,
+    /// The store's own page; absent for a caller who may not see store
+    /// links.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "https://www.audible.com/series/B0123")]
+    page_url: Option<String>,
+    /// How many books the store lists in the series (or by the person).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = 9)]
+    book_count: Option<u32>,
+    /// True while a catalog fill queued for this page has not finished:
+    /// read the page again when the caller's jobs change.
+    #[schema(example = false)]
+    filling: bool,
+}
+
+/// One entry of a series page, in reading order.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct SeriesEntryJson {
+    /// The entry's work.
+    #[schema(example = "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")]
+    work_id: String,
+    /// Position in the series, as the store gave it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "2")]
+    position: Option<String>,
+    /// The work as the Library lists it, when the library holds it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held: Option<WorkSummaryJson>,
+    /// The store card, when the library does not hold it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    card: Option<Recommendation>,
+    /// True when an open wish names the work.
+    #[schema(example = false)]
+    wished: bool,
+}
+
+/// `GET /api/series/{id}`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct SeriesPageJson {
+    /// The series' id: the one asked for, or the one it merged into.
+    #[schema(example = "ser_923b1b33f6d5e7adca185a308b05436c")]
+    id: String,
+    /// Display name.
+    #[schema(example = "The Expanse")]
+    name: String,
+    /// The series' authors, most books first.
+    authors: Vec<EntityLinkJson>,
+    /// What a store says about the series.
+    store: StoreTextJson,
+    /// The entries the caller may see, in reading order.
+    entries: Vec<SeriesEntryJson>,
+    /// How many of `entries` the library holds.
+    #[schema(example = 4)]
+    held: usize,
+    /// What the entries the library lacks cost together, from each one's
+    /// cheapest store; absent when none has a price, or for a caller who
+    /// may not see prices.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    missing: Option<MissingPrice>,
+}
+
+/// A series on a person page.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct PersonSeriesJson {
+    /// The series' id.
+    #[schema(example = "ser_923b1b33f6d5e7adca185a308b05436c")]
+    id: String,
+    /// Display name.
+    #[schema(example = "The Expanse")]
+    name: String,
+    /// The person's books in it that the page shows.
+    #[schema(example = 9)]
+    books: usize,
+    /// How many of those the library holds.
+    #[schema(example = 4)]
+    held: usize,
+}
+
+/// A person a page names with a count of shared books.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct CollaboratorJson {
+    /// The person's id.
+    #[schema(example = "ctb_5d1f0e4a")]
+    id: String,
+    /// Display name.
+    #[schema(example = "Jefferson Mays")]
+    name: String,
+    /// Books on the page they are credited on.
+    #[schema(example = 9)]
+    works: usize,
+}
+
+/// One genre row of a narrator page.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct GenreRowJson {
+    /// The genre label.
+    #[schema(example = "Science Fiction")]
+    name: String,
+    /// The works of `others` in it, in their order there.
+    #[schema(example = json!(["0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"]))]
+    work_ids: Vec<String>,
+}
+
+/// `GET /api/contributors/{id}`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct PersonPageJson {
+    /// The person's id: the one asked for, or the one it merged into.
+    #[schema(example = "ctb_5d1f0e4a")]
+    id: String,
+    /// Display name.
+    #[schema(example = "James S. A. Corey")]
+    name: String,
+    /// The role the page lists books in.
+    role: RoleParam,
+    /// What a store says about the person.
+    store: StoreTextJson,
+    /// Their books the library holds, by title.
+    held: Vec<WorkSummaryJson>,
+    /// The series of their books, by name.
+    series: Vec<PersonSeriesJson>,
+    /// Their other books the pool knows, newest first.
+    others: Vec<Recommendation>,
+    /// On an author page, the narrators of their books, most books first.
+    collaborators: Vec<CollaboratorJson>,
+    /// On a narrator page, the top genres of `others`.
+    genres: Vec<GenreRowJson>,
+}
+
+/// The role a person page lists.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RoleParam {
+    /// Books they wrote (hosted, for a podcast).
+    #[default]
+    Author,
+    /// Books they narrated.
+    Narrator,
+}
+
+impl From<RoleParam> for PersonRole {
+    fn from(r: RoleParam) -> Self {
+        match r {
+            RoleParam::Author => Self::Author,
+            RoleParam::Narrator => Self::Narrator,
+        }
+    }
+}
+
+impl RoleParam {
+    /// The scope facet that hides a person in this role.
+    fn facet(self) -> WorkFacet {
+        match self {
+            Self::Author => WorkFacet::Author,
+            Self::Narrator => WorkFacet::Narrator,
+        }
+    }
+}
+
+/// Query of `GET /api/contributors/{id}`.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct PersonQuery {
+    /// `author` (default) or `narrator`.
+    #[param(inline)]
+    role: Option<RoleParam>,
+}
+
+/// Query of the Library browse lists.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct BrowseQuery {
+    /// `next_cursor` of the previous page.
+    cursor: Option<String>,
+    /// Tiles per page, 1 to 200 (default 60).
+    limit: Option<u64>,
+}
+
+/// One tile of a Library browse list.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct EntityTileJson {
+    /// The series' or person's id.
+    #[schema(example = "ser_923b1b33f6d5e7adca185a308b05436c")]
+    id: String,
+    /// Display name.
+    #[schema(example = "The Expanse")]
+    name: String,
+    /// Held works it names that the caller may see.
+    #[schema(example = 4)]
+    works: u64,
+    /// Same-origin path of one of those works' covers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ")]
+    cover_path: Option<String>,
+}
+
+/// One page of a Library browse list.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct EntityBrowseJson {
+    /// The tiles, by name.
+    items: Vec<EntityTileJson>,
+    /// Pass as `cursor` for the next page; absent on the last page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "eyJuYW1lX2tleSI6ImR1bmUiLCJpZCI6InNlcl8xIn0")]
+    next_cursor: Option<String>,
+}
+
+/// `GET /api/works/{work_id}/entities`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct WorkEntitiesJson {
+    /// The work's series.
+    series: Vec<EntityLinkJson>,
+    /// Its authors (on the work, a recording or an edition).
+    authors: Vec<EntityLinkJson>,
+    /// Its narrators.
+    narrators: Vec<EntityLinkJson>,
+}
+
+/// A 404 that reads the same for a missing and a hidden page.
+fn not_found(what: &str) -> WorksError {
+    (
+        StatusCode::NOT_FOUND,
+        Json(ErrorMessage::new(format!("{what} not found"))),
+    )
+}
+
+/// What a page shows of a list of works: the held ones the caller may see,
+/// the store cards of the rest the scope admits, and how many it hid.
+struct VisibleWorks {
+    /// Held works inside the scope, by work id.
+    held: BTreeMap<String, WorkSummaryJson>,
+    /// Cards of works the library does not hold, by work id.
+    cards: BTreeMap<String, Recommendation>,
+    /// Works left out because the scope hides them.
+    hidden: usize,
+}
+
+impl VisibleWorks {
+    /// Works shown.
+    fn len(&self) -> usize {
+        self.held.len() + self.cards.len()
+    }
+}
+
+/// Splits `work_ids` into what the caller may see.
+async fn visible_works(
+    state: &AppState,
+    library: &LibraryStore,
+    work_ids: &[String],
+    scope: Option<&WorkScope>,
+    sees_prices: bool,
+    route: &str,
+) -> Result<VisibleWorks, WorksError> {
+    let all_held: BTreeSet<String> = library
+        .held_works_among(work_ids, None)
+        .await
+        .map_err(|e| read_failed(route, &e))?
+        .into_iter()
+        .map(|r| r.work_id)
+        .collect();
+    let rows = library
+        .held_works_among(work_ids, scope)
+        .await
+        .map_err(|e| read_failed(route, &e))?;
+    let held: BTreeMap<String, WorkSummaryJson> = summaries(state, library, rows, route)
+        .await?
+        .into_iter()
+        .map(|s| (s.id.clone(), s))
+        .collect();
+    let mut hidden = all_held.len() - held.len().min(all_held.len());
+    let unheld: Vec<String> = work_ids
+        .iter()
+        .filter(|w| !all_held.contains(*w))
+        .cloned()
+        .collect();
+    let mut cards = bookclerk_discover::work_cards(library, &unheld, chrono::Utc::now())
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, route, "store cards could not be read");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorMessage::new("the library could not be read")),
+            )
+        })?;
+    if let Some(scope) = scope {
+        let before = cards.len();
+        cards.retain(|_, card| scope.admits_unheld(&card.unheld_item()));
+        hidden += before - cards.len();
+    }
+    for card in cards.values_mut() {
+        state
+            .covers
+            .decorate(card.cover_url.as_deref(), &mut card.cover_path);
+        if !sees_prices {
+            card.hide_prices_and_links();
+        }
+    }
+    crate::covers::prefetch(
+        state,
+        cards
+            .values()
+            .filter_map(|c| c.cover_url.clone())
+            .collect::<Vec<_>>(),
+    );
+    Ok(VisibleWorks {
+        held,
+        cards,
+        hidden,
+    })
+}
+
+/// The wire form of a page's store text; queues a fill when it is due.
+async fn store_text(
+    state: &AppState,
+    library: &LibraryStore,
+    text: EntityStoreText,
+    sees_links: bool,
+) -> StoreTextJson {
+    let filling = crate::catalog_fill::want_page_entities(state, library, &text.keys).await;
+    let Some(profile) = text.profile else {
+        return StoreTextJson {
+            filling,
+            ..StoreTextJson::default()
+        };
+    };
+    StoreTextJson {
+        description: profile.description,
+        image_path: profile
+            .image_url
+            .as_deref()
+            .and_then(|url| state.covers.path_for(url)),
+        page_url: profile.page_url.filter(|_| sees_links),
+        book_count: profile.book_count,
+        filling,
+    }
+}
+
+/// The people credited in `role` on `works`, most works first, without
+/// those the scope hides by name.
+async fn people_by_count(
+    library: &LibraryStore,
+    works: &[String],
+    role: PersonRole,
+    scope: Option<&WorkScope>,
+    skip: Option<&str>,
+    route: &str,
+) -> Result<Vec<CollaboratorJson>, WorksError> {
+    let facet = match role {
+        PersonRole::Author => WorkFacet::Author,
+        PersonRole::Narrator => WorkFacet::Narrator,
+    };
+    let mut people: Vec<CollaboratorJson> = library
+        .people_of_works(works, role)
+        .await
+        .map_err(|e| read_failed(route, &e))?
+        .into_iter()
+        .filter(|p| Some(p.entity.id.as_str()) != skip)
+        .filter(|p| scope.is_none_or(|s| !s.hides_name(facet, &p.entity.name)))
+        .map(|p| CollaboratorJson {
+            works: p.work_ids.len(),
+            id: p.entity.id,
+            name: p.entity.name,
+        })
+        .collect();
+    // Already by name; a stable sort keeps that order among equal counts.
+    people.sort_by_key(|p| std::cmp::Reverse(p.works));
+    Ok(people)
+}
+
+/// Reads a series page: every entry the caller may see in reading order,
+/// held ones from the Library and the rest as store cards.
+///
+/// Reads stored data only. When the series' store text is missing or more
+/// than a week old, a catalog fill is queued and `store.filling` is true;
+/// read the page again when the caller's jobs change.
+#[utoipa::path(
+    get,
+    path = "/api/series/{id}",
+    params(("id" = String, Path, description = "The series' id, as a card, a title or a browse list gives it; an id a merge retired reads the series it merged into.")),
+    responses(
+        (status = 200, description = "The series page.", body = SeriesPageJson),
+        (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
+        (status = 404, description = "No such series, or the caller's scope hides it.", body = ErrorMessage, example = json!({"error": "series not found"})),
+        (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
+    ),
+)]
+pub(crate) async fn get_series_page(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<SeriesPageJson>, WorksError> {
+    const ROUTE: &str = "GET /api/series/{id}";
+    let library = state.library_snapshot().await;
+    let scope = caller_scope(&state, &library, &headers, ROUTE).await?;
+    let Some(page) = library
+        .series_page_rows(&id)
+        .await
+        .map_err(|e| read_failed(ROUTE, &e))?
+    else {
+        return Err(not_found("series"));
+    };
+    if scope
+        .as_ref()
+        .is_some_and(|s| s.hides_name(WorkFacet::Series, &page.series.name))
+    {
+        return Err(not_found("series"));
+    }
+    let sees_prices = crate::api::caller_sees_prices(&state, &headers).await;
+    let works: Vec<String> = page.entries.iter().map(|e| e.work_id.clone()).collect();
+    let mut visible =
+        visible_works(&state, &library, &works, scope.as_ref(), sees_prices, ROUTE).await?;
+    if visible.len() == 0 && visible.hidden > 0 {
+        return Err(not_found("series"));
+    }
+    let wished = library
+        .wished_among(&visible.cards.keys().cloned().collect::<Vec<_>>())
+        .await
+        .map_err(|e| read_failed(ROUTE, &e))?;
+    let shown: Vec<String> = works
+        .iter()
+        .filter(|w| visible.held.contains_key(*w) || visible.cards.contains_key(*w))
+        .cloned()
+        .collect();
+    let authors = people_by_count(
+        &library,
+        &shown,
+        PersonRole::Author,
+        scope.as_ref(),
+        None,
+        ROUTE,
+    )
+    .await?
+    .into_iter()
+    .map(|p| EntityLinkJson {
+        id: p.id,
+        name: p.name,
+    })
+    .collect();
+    let missing = if sees_prices {
+        bookclerk_discover::missing_price(visible.cards.values())
+    } else {
+        None
+    };
+    let held = visible.held.len();
+    let mut entries = Vec::with_capacity(shown.len());
+    let mut seen = BTreeSet::new();
+    for entry in page.entries {
+        // A work listed twice in one series (two positions) shows once.
+        if !seen.insert(entry.work_id.clone()) {
+            continue;
+        }
+        let held = visible.held.remove(&entry.work_id);
+        let card = visible.cards.remove(&entry.work_id);
+        if held.is_none() && card.is_none() {
+            continue;
+        }
+        entries.push(SeriesEntryJson {
+            wished: wished.contains(&entry.work_id),
+            work_id: entry.work_id,
+            position: entry.position,
+            held,
+            card,
+        });
+    }
+    let store = store_text(&state, &library, page.store, sees_prices).await;
+    Ok(Json(SeriesPageJson {
+        id: page.series.id,
+        name: page.series.name,
+        authors,
+        store,
+        entries,
+        held,
+        missing,
+    }))
+}
+
+/// Reads an author or narrator page: their held books, their series,
+/// their other books the pool knows and, on an author page, the narrators
+/// they work with (on a narrator page, the top genres of their books).
+///
+/// Reads stored data only. When the person's store text is missing or more
+/// than a week old, a catalog fill is queued and `store.filling` is true.
+#[utoipa::path(
+    get,
+    path = "/api/contributors/{id}",
+    params(
+        ("id" = String, Path, description = "The person's id, as a card, a title or a browse list gives it; an id a merge retired reads the person it merged into."),
+        PersonQuery,
+    ),
+    responses(
+        (status = 200, description = "The person page.", body = PersonPageJson),
+        (status = 400, description = "`role` is neither `author` nor `narrator`.", body = String, content_type = "text/plain", example = json!("Failed to deserialize query string: role: unknown variant `editor`, expected `author` or `narrator`")),
+        (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
+        (status = 404, description = "No such person, or the caller's scope hides them.", body = ErrorMessage, example = json!({"error": "person not found"})),
+        (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
+    ),
+)]
+pub(crate) async fn get_person_page(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<PersonQuery>,
+) -> Result<Json<PersonPageJson>, WorksError> {
+    const ROUTE: &str = "GET /api/contributors/{id}";
+    let role = query.role.unwrap_or_default();
+    let library = state.library_snapshot().await;
+    let scope = caller_scope(&state, &library, &headers, ROUTE).await?;
+    let Some(page) = library
+        .person_page_rows(&id, role.into())
+        .await
+        .map_err(|e| read_failed(ROUTE, &e))?
+    else {
+        return Err(not_found("person"));
+    };
+    if scope
+        .as_ref()
+        .is_some_and(|s| s.hides_name(role.facet(), &page.person.name))
+    {
+        return Err(not_found("person"));
+    }
+    let sees_prices = crate::api::caller_sees_prices(&state, &headers).await;
+    let visible = visible_works(
+        &state,
+        &library,
+        &page.work_ids,
+        scope.as_ref(),
+        sees_prices,
+        ROUTE,
+    )
+    .await?;
+    if visible.len() == 0 && visible.hidden > 0 {
+        return Err(not_found("person"));
+    }
+    let shown: Vec<String> = visible
+        .held
+        .keys()
+        .chain(visible.cards.keys())
+        .cloned()
+        .collect();
+    let series = library
+        .series_of_works(&shown)
+        .await
+        .map_err(|e| read_failed(ROUTE, &e))?
+        .into_iter()
+        .filter(|s| {
+            scope
+                .as_ref()
+                .is_none_or(|sc| !sc.hides_name(WorkFacet::Series, &s.entity.name))
+        })
+        .map(|s| PersonSeriesJson {
+            held: s
+                .work_ids
+                .iter()
+                .filter(|w| visible.held.contains_key(*w))
+                .count(),
+            books: s.work_ids.len(),
+            id: s.entity.id,
+            name: s.entity.name,
+        })
+        .collect();
+    let collaborators = match role {
+        RoleParam::Author => {
+            let mut people = people_by_count(
+                &library,
+                &shown,
+                PersonRole::Narrator,
+                scope.as_ref(),
+                None,
+                ROUTE,
+            )
+            .await?;
+            people.truncate(MAX_COLLABORATORS);
+            people
+        }
+        RoleParam::Narrator => Vec::new(),
+    };
+    let mut held: Vec<WorkSummaryJson> = visible.held.into_values().collect();
+    held.sort_by(|a, b| {
+        a.title
+            .to_lowercase()
+            .cmp(&b.title.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let mut others: Vec<Recommendation> = visible.cards.into_values().collect();
+    others.sort_by(|a, b| {
+        b.published_at
+            .cmp(&a.published_at)
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+    });
+    let genres = match role {
+        RoleParam::Narrator => genre_rows(&others),
+        RoleParam::Author => Vec::new(),
+    };
+    let store = store_text(&state, &library, page.store, sees_prices).await;
+    Ok(Json(PersonPageJson {
+        id: page.person.id,
+        name: page.person.name,
+        role,
+        store,
+        held,
+        series,
+        others,
+        collaborators,
+        genres,
+    }))
+}
+
+/// The top genres of `cards`, each with its cards' works in order.
+fn genre_rows(cards: &[Recommendation]) -> Vec<GenreRowJson> {
+    let mut rows: Vec<(String, String, Vec<String>)> = Vec::new();
+    for card in cards {
+        let Some(work) = card.work_id.clone() else {
+            continue;
+        };
+        let mut seen = BTreeSet::new();
+        for label in card
+            .genres
+            .as_deref()
+            .map(bookclerk_library::genre_labels)
+            .into_iter()
+            .flatten()
+        {
+            let key = bookclerk_library::facet_key(label);
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            match rows.iter_mut().find(|(k, _, _)| *k == key) {
+                Some((_, _, works)) => works.push(work.clone()),
+                None => rows.push((key, label.to_string(), vec![work.clone()])),
+            }
+        }
+    }
+    // Most works first; a stable sort keeps first-seen order among ties.
+    rows.sort_by_key(|r| std::cmp::Reverse(r.2.len()));
+    rows.into_iter()
+        .filter(|(_, _, works)| works.len() > 1)
+        .take(MAX_GENRE_ROWS)
+        .map(|(_, name, work_ids)| GenreRowJson { name, work_ids })
+        .collect()
+}
+
+/// One page of a Library browse list for `kind`.
+async fn browse(
+    state: &AppState,
+    headers: &HeaderMap,
+    kind: BrowseKind,
+    query: BrowseQuery,
+    route: &str,
+) -> Result<Json<EntityBrowseJson>, WorksError> {
+    let after = match query.cursor.as_deref().filter(|c| !c.is_empty()) {
+        Some(token) => Some(EntityBrowseCursor::decode(token).map_err(|_| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorMessage::new("invalid page cursor")),
+            )
+        })?),
+        None => None,
+    };
+    let limit = query
+        .limit
+        .unwrap_or(DEFAULT_BROWSE_LIMIT)
+        .clamp(1, MAX_BROWSE_LIMIT);
+    let library = state.library_snapshot().await;
+    let scope = caller_scope(state, &library, headers, route).await?;
+    let page = library
+        .library_entities_page(kind, after.as_ref(), limit, scope.as_ref())
+        .await
+        .map_err(|e| read_failed(route, &e))?;
+    let cover_works: Vec<String> = page
+        .rows
+        .iter()
+        .filter_map(|r| r.cover_work_id.clone())
+        .collect();
+    let rows = library
+        .held_works_among(&cover_works, scope.as_ref())
+        .await
+        .map_err(|e| read_failed(route, &e))?;
+    let covers: BTreeMap<String, Option<String>> = summaries(state, &library, rows, route)
+        .await?
+        .into_iter()
+        .map(|s| (s.id.clone(), s.cover_path().map(str::to_string)))
+        .collect();
+    let facet = match kind {
+        BrowseKind::Series => WorkFacet::Series,
+        BrowseKind::Person(PersonRole::Author) => WorkFacet::Author,
+        BrowseKind::Person(PersonRole::Narrator) => WorkFacet::Narrator,
+    };
+    let items = page
+        .rows
+        .into_iter()
+        .filter(|r| r.works > 0)
+        .filter(|r| {
+            scope
+                .as_ref()
+                .is_none_or(|s| !s.hides_name(facet, &r.entity.name))
+        })
+        .map(|r| EntityTileJson {
+            cover_path: r
+                .cover_work_id
+                .as_ref()
+                .and_then(|w| covers.get(w).cloned().flatten()),
+            id: r.entity.id,
+            name: r.entity.name,
+            works: r.works,
+        })
+        .collect();
+    Ok(Json(EntityBrowseJson {
+        items,
+        next_cursor: page.next.map(|c| c.encode()),
+    }))
+}
+
+/// Lists the series of the works the library holds, by name, with how many
+/// of them the caller may see.
+#[utoipa::path(
+    get,
+    path = "/api/library/series",
+    params(BrowseQuery),
+    responses(
+        (status = 200, description = "One page of series.", body = EntityBrowseJson),
+        (status = 400, description = "The cursor is not one this list handed out.", body = ErrorMessage, example = json!({"error": "invalid page cursor"})),
+        (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
+        (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
+    ),
+)]
+pub(crate) async fn browse_library_series(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<BrowseQuery>,
+) -> Result<Json<EntityBrowseJson>, WorksError> {
+    browse(
+        &state,
+        &headers,
+        BrowseKind::Series,
+        query,
+        "GET /api/library/series",
+    )
+    .await
+}
+
+/// Lists the authors of the works the library holds, by name.
+#[utoipa::path(
+    get,
+    path = "/api/library/authors",
+    params(BrowseQuery),
+    responses(
+        (status = 200, description = "One page of authors.", body = EntityBrowseJson),
+        (status = 400, description = "The cursor is not one this list handed out.", body = ErrorMessage, example = json!({"error": "invalid page cursor"})),
+        (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
+        (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
+    ),
+)]
+pub(crate) async fn browse_library_authors(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<BrowseQuery>,
+) -> Result<Json<EntityBrowseJson>, WorksError> {
+    browse(
+        &state,
+        &headers,
+        BrowseKind::Person(PersonRole::Author),
+        query,
+        "GET /api/library/authors",
+    )
+    .await
+}
+
+/// Lists the narrators of the works the library holds, by name.
+#[utoipa::path(
+    get,
+    path = "/api/library/narrators",
+    params(BrowseQuery),
+    responses(
+        (status = 200, description = "One page of narrators.", body = EntityBrowseJson),
+        (status = 400, description = "The cursor is not one this list handed out.", body = ErrorMessage, example = json!({"error": "invalid page cursor"})),
+        (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
+        (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
+    ),
+)]
+pub(crate) async fn browse_library_narrators(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<BrowseQuery>,
+) -> Result<Json<EntityBrowseJson>, WorksError> {
+    browse(
+        &state,
+        &headers,
+        BrowseKind::Person(PersonRole::Narrator),
+        query,
+        "GET /api/library/narrators",
+    )
+    .await
+}
+
+/// Reads the series, authors and narrators of one work, so a card or a
+/// title can link its names to their pages.
+///
+/// Names the caller's scope hides are left out; a work with none reads as
+/// three empty lists.
+#[utoipa::path(
+    get,
+    path = "/api/works/{work_id}/entities",
+    params(("work_id" = String, Path, description = "The work's id, as a card or a Library row gives it.")),
+    responses(
+        (status = 200, description = "The work's series and people.", body = WorkEntitiesJson),
+        (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
+        (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
+    ),
+)]
+pub(crate) async fn get_work_entities(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(work_id): AxumPath<String>,
+) -> Result<Json<WorkEntitiesJson>, WorksError> {
+    const ROUTE: &str = "GET /api/works/{work_id}/entities";
+    let library = state.library_snapshot().await;
+    let scope = caller_scope(&state, &library, &headers, ROUTE).await?;
+    let one = [work_id];
+    let keep = |facet: WorkFacet, e: &EntityRef| {
+        scope.as_ref().is_none_or(|s| !s.hides_name(facet, &e.name))
+    };
+    let series = library
+        .series_of_works(&one)
+        .await
+        .map_err(|e| read_failed(ROUTE, &e))?
+        .into_iter()
+        .map(|g| g.entity)
+        .filter(|e| keep(WorkFacet::Series, e))
+        .map(EntityLinkJson::from)
+        .collect();
+    let mut people = Vec::with_capacity(2);
+    for (role, facet) in [
+        (PersonRole::Author, WorkFacet::Author),
+        (PersonRole::Narrator, WorkFacet::Narrator),
+    ] {
+        people.push(
+            library
+                .people_of_works(&one, role)
+                .await
+                .map_err(|e| read_failed(ROUTE, &e))?
+                .into_iter()
+                .map(|g| g.entity)
+                .filter(|e| keep(facet, e))
+                .map(EntityLinkJson::from)
+                .collect::<Vec<_>>(),
+        );
+    }
+    let narrators = people.pop().unwrap_or_default();
+    let authors = people.pop().unwrap_or_default();
+    Ok(Json(WorkEntitiesJson {
+        series,
+        authors,
+        narrators,
+    }))
+}
+
+#[cfg(test)]
+#[path = "entity_pages_tests.rs"]
+mod tests;

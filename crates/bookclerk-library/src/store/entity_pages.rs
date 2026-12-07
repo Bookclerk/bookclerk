@@ -118,13 +118,63 @@ pub struct PersonPageRows {
     pub store: EntityStoreText,
 }
 
+/// Longest browse cursor token accepted, in bytes.
+pub const MAX_BROWSE_CURSOR_BYTES: usize = 2048;
+
+/// Longest field of a browse cursor accepted, in bytes.
+pub const MAX_BROWSE_CURSOR_FIELD_BYTES: usize = 1024;
+
 /// Where a browse list's next page starts: the last row's name key and id.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EntityBrowseCursor {
     /// `name_key` of the last row read.
     pub name_key: String,
     /// Its id.
     pub id: String,
+}
+
+impl EntityBrowseCursor {
+    /// The opaque token a browse page carries as `next_cursor`.
+    #[must_use]
+    pub fn encode(&self) -> String {
+        use base64::Engine as _;
+        // Serializing a struct of strings cannot fail.
+        let json = serde_json::to_vec(self).unwrap_or_default();
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json)
+    }
+
+    /// Reads a token made by [`Self::encode`], as the `cursor` query
+    /// parameter of a Library browse list sends it back.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Invalid`] when the token is not one: longer than
+    /// [`MAX_BROWSE_CURSOR_BYTES`], not unpadded base64url, not a JSON
+    /// object with exactly `name_key` and `id`, or a field longer than
+    /// [`MAX_BROWSE_CURSOR_FIELD_BYTES`] or holding U+0000.
+    pub fn decode(token: &str) -> Result<Self> {
+        use base64::Engine as _;
+        let invalid = || LibraryError::Invalid("invalid page cursor".into());
+        if token.len() > MAX_BROWSE_CURSOR_BYTES {
+            return Err(invalid());
+        }
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(token.as_bytes())
+            .map_err(|_| invalid())?;
+        // A struct also reads from a JSON array; a cursor is only ever the
+        // object `encode` writes.
+        if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+            return Err(invalid());
+        }
+        let cursor: Self = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        // SQL-v1 refuses U+0000 in a bound text value.
+        let bad = |f: &str| f.len() > MAX_BROWSE_CURSOR_FIELD_BYTES || f.contains('\0');
+        if bad(&cursor.name_key) || bad(&cursor.id) {
+            return Err(invalid());
+        }
+        Ok(cursor)
+    }
 }
 
 /// One tile of a Library browse list.

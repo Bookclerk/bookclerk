@@ -20,6 +20,7 @@ mod candidates;
 mod catalog_fill;
 mod catalog_search;
 mod embed;
+mod entity_pages;
 /// Discover crate error types for shelves, embeddings, and catalog search.
 mod error;
 mod genre_concepts;
@@ -73,6 +74,7 @@ pub use embed::{
     EMBED_TEXT_FORMAT, LOCAL_HASH_DIMENSIONS, MODEL_LOCAL_HASH_V1, OLD_SPACE_MAX_AGE,
     TEXT_VECTOR_MAX_AGE,
 };
+pub use entity_pages::{missing_price, work_cards, MissingPrice};
 pub use error::DiscoverError;
 pub use genre_concepts::{genre_concepts_json, genre_concepts_of_text, GenreConcept, GenreFacet};
 pub use identity::{

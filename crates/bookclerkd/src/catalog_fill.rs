@@ -143,6 +143,56 @@ pub(crate) async fn want_works(
     queue_fills(state, &schemes, trigger, delay).await
 }
 
+/// How long a series or person page's store text stays current: opening
+/// a page whose text is older (or missing) lists it again.
+pub(crate) const PAGE_STALE: chrono::Duration = chrono::Duration::days(7);
+
+/// Wants the store ids of a series or person page listed when their text
+/// is missing or older than [`PAGE_STALE`], and queues a fill at once for
+/// each store with one due. Best effort: a failure is logged and the page
+/// answers with what is stored.
+///
+/// # Arguments
+///
+/// * `state` - Daemon state.
+/// * `library` - The library the page read.
+/// * `keys` - The page's store ids.
+///
+/// # Returns
+///
+/// True when a fill was queued (or one was already waiting), so the page
+/// says it is filling.
+pub(crate) async fn want_page_entities(
+    state: &AppState,
+    library: &LibraryStore,
+    keys: &[bookclerk_library::StoreEntityKey],
+) -> bool {
+    if keys.is_empty() || state.config.read().await.discovery.catalog_fill_daily_calls == 0 {
+        return false;
+    }
+    let now = Utc::now();
+    let schemes = match library
+        .refresh_store_entities(keys, now, now - PAGE_STALE)
+        .await
+    {
+        Ok(schemes) => schemes,
+        Err(err) => {
+            tracing::warn!(error = %err, "a page's store ids could not be wanted");
+            return false;
+        }
+    };
+    if schemes.is_empty() {
+        return false;
+    }
+    match queue_fills(state, &schemes, JobTrigger::Api, Duration::ZERO).await {
+        Ok(queued) => queued > 0,
+        Err(err) => {
+            tracing::warn!(error = %err, "a page's catalog fill could not be queued");
+            false
+        }
+    }
+}
+
 /// Queues a fill for each local listing storefront whose plugin key is in
 /// `schemes`.
 ///
