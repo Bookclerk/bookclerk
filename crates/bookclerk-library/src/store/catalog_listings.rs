@@ -1432,7 +1432,7 @@ impl LibraryStore {
     /// Reads stored listings by id, with their work, identifiers and offers.
     ///
     /// Rows are read in chunks sized to the backend's binds and statement
-    /// size ([`super::library_model::find_chunked`]); a chunk whose result
+    /// size (`find_chunked`); a chunk whose result
     /// would pass the database plugin's `maxResultBytes` (long synopses) is
     /// split and read again.
     ///

@@ -83,7 +83,7 @@ impl LibraryStore {
     ///
     /// # Errors
     ///
-    /// Returns [`LibraryError::Orm`] when a read fails.
+    /// Returns [`LibraryError::Orm`](crate::error::LibraryError::Orm) when a read fails.
     pub async fn match_listening_items(
         &self,
         items: &[ListeningIdentifiers],
@@ -163,7 +163,7 @@ impl LibraryStore {
     ///
     /// # Errors
     ///
-    /// Returns [`LibraryError::Orm`] when a read fails.
+    /// Returns [`LibraryError::Orm`](crate::error::LibraryError::Orm) when a read fails.
     async fn editions_by_identifier(
         &self,
         scheme: IdentifierScheme,
@@ -206,7 +206,7 @@ impl LibraryStore {
     ///
     /// # Errors
     ///
-    /// Returns [`LibraryError::Orm`] when a read fails.
+    /// Returns [`LibraryError::Orm`](crate::error::LibraryError::Orm) when a read fails.
     pub async fn portal_identity_ids(
         &self,
         provider: &str,
@@ -309,7 +309,7 @@ impl LibraryStore {
     ///
     /// # Errors
     ///
-    /// Returns [`LibraryError::Orm`] when a read fails.
+    /// Returns [`LibraryError::Orm`](crate::error::LibraryError::Orm) when a read fails.
     async fn stored_listening_rows(
         &self,
         keys: &[ListeningKey],

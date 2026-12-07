@@ -25,7 +25,7 @@ use crate::entities::{editions, expressions, store_listings, works};
 use crate::error::{LibraryError, Result};
 
 /// Most expressions one split moves: the batch's widest statement binds
-/// each id twice plus [`SPLIT_FIXED_BINDS`], which stays inside the
+/// each id twice plus a few fixed binds, which stays inside the
 /// BookclerkSQL minimum of 999 binds, and 256 ids of at most
 /// [`MAX_SPLIT_EXPRESSION_ID_BYTES`] keep that statement far under the
 /// minimum payload.

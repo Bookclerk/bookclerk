@@ -1100,7 +1100,7 @@ pub async fn finish_batch(
 }
 
 /// Records outcomes the job decided, as many per host batch as the
-/// database plugin admits ([`write_member_rows`]), while the batch is
+/// database plugin admits (see `write_member_rows`), while the batch is
 /// running.
 ///
 /// # Errors
