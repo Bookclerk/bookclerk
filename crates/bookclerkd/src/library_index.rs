@@ -24,6 +24,7 @@
 //! right row. See `docs/internals/jobs.md` (*Library index*).
 
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use bookclerk_library::{
     DomainEventRecord, EnqueueJobSpec, EventCatalogSubscription, EventDeliveryRecord, JobKind,
@@ -299,10 +300,14 @@ pub(crate) async fn handle_library_index_batch(
         match parse_change(event) {
             Ok(change) => readable.push((event, delivery, change)),
             Err(reason) => {
-                warn!(event_id = %event.id, %reason, "library index consumer refused an event");
-                let _ = library
-                    .dead_letter_event_delivery(&delivery.fence(), &reason)
-                    .await;
+                async {
+                    warn!(event_id = %event.id, %reason, "library index consumer refused an event");
+                    let _ = library
+                        .dead_letter_event_delivery(&delivery.fence(), &reason)
+                        .await;
+                }
+                .instrument(crate::event_worker::delivery_span(delivery))
+                .await;
             }
         }
     }
@@ -328,6 +333,7 @@ pub(crate) async fn handle_library_index_batch(
         library.refresh_library_works(&works).await
     };
     for (event, delivery, change, lookup) in &looked_up {
+        async {
         let fence = delivery.fence();
         // A delivery that found no work has nothing the refresh could
         // fail for it.
@@ -348,6 +354,9 @@ pub(crate) async fn handle_library_index_batch(
         if let Err(err) = result {
             warn!(delivery_id = %delivery.id, error = %err, "library index delivery update failed");
         }
+        }
+        .instrument(crate::event_worker::delivery_span(delivery))
+        .await;
     }
 }
 
