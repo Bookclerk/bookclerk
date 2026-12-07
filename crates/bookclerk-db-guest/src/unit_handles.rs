@@ -26,7 +26,7 @@ use tokio::sync::Mutex;
 use crate::session::{
     guest_begin_library_read_view, guest_begin_on_isolated, guest_execute_atomic_on_txn_envelope,
     guest_export_identity_on, guest_export_identity_on_txn, guest_import_identity_on,
-    guest_rollback, ConnectionLanes,
+    ConnectionLanes,
 };
 
 /// Result of a unit-handle call, with a typed plugin error.
@@ -291,7 +291,7 @@ pub async fn guest_close_handle(id: &str) -> Result<()> {
     let state = HANDLES.lock().await.remove(id);
     match state {
         None => Ok(()),
-        Some(HandleState::ReadView { txn_id, .. }) => guest_rollback(txn_id)
+        Some(HandleState::ReadView { txn_id, .. }) => crate::session::guest_release_view(txn_id)
             .await
             .map_err(plugin_error_from_engine),
         Some(HandleState::Staged(unit)) => unit.discard().await,

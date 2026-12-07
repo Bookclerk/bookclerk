@@ -2454,7 +2454,7 @@ fn postgres_empty_result_probe_sql(sql: &str) -> String {
     let inner = sql.trim().trim_end_matches(';');
     format!(
         "SELECT _bc_probe.* FROM (SELECT 1) AS _bc_one LEFT JOIN \
-         (SELECT * FROM ({inner}) AS _bc_described LIMIT 0) AS _bc_probe ON TRUE"
+         (SELECT * FROM ({inner}\n) AS _bc_described LIMIT 0) AS _bc_probe ON TRUE"
     )
 }
 
@@ -3980,7 +3980,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_empty_postgres_select_is_described_by_a_probe_on_its_own_connection() {
-        let (db, log) = crate::test_proxy::scripted(
+        let (db, log, values) = crate::test_proxy::scripted_with_values(
             sea_orm::DatabaseBackend::Postgres,
             Some(&[
                 ("label", sea_orm::Value::String(None)),
@@ -3997,6 +3997,11 @@ mod tests {
             [postgres_empty_result_probe_sql(sql)],
             "one probe on the connection given, nothing else"
         );
+        assert_eq!(
+            *values.lock().unwrap(),
+            [vec![sea_orm::Value::BigInt(Some(1))]],
+            "the probe binds the statement's own values"
+        );
         let names: Vec<String> = take_positional_result_columns()
             .expect("columns recorded")
             .into_iter()
@@ -4006,7 +4011,16 @@ mod tests {
         assert_eq!(
             postgres_empty_result_probe_sql(sql),
             "SELECT _bc_probe.* FROM (SELECT 1) AS _bc_one LEFT JOIN (SELECT * FROM \
-             (SELECT label, n FROM t WHERE n > $1) AS _bc_described LIMIT 0) AS _bc_probe ON TRUE"
+             (SELECT label, n FROM t WHERE n > $1\n) AS _bc_described LIMIT 0) AS _bc_probe ON TRUE"
+        );
+    }
+
+    #[test]
+    fn a_trailing_line_comment_cannot_swallow_the_probe() {
+        let probe = postgres_empty_result_probe_sql("SELECT 1 AS n -- tail");
+        assert!(
+            probe.contains("-- tail\n) AS _bc_described"),
+            "the comment ends before the wrapper closes: {probe}"
         );
     }
 

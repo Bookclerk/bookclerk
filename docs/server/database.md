@@ -1007,8 +1007,11 @@ objects/ab/cdef…   # SHA-256 of uncompressed canonical JSON
 consistent read view the adapter holds (a SQLite read transaction on a
 WAL read connection, a PostgreSQL `REPEATABLE READ READ ONLY` transaction),
 fixed when the view opens and closed by the adapter after 15 minutes,
-even in the middle of a read. Closing it frees its connection lane whether
-or not the host has closed the handle. The host never holds
+even in the middle of a read: the engine stops a statement still running
+then (PostgreSQL through `statement_timeout`, SQLite through its progress
+check). Closing it frees its connection lane whether or not the host has
+closed the handle, and closing a handle whose view already ended succeeds.
+The host never holds
 a transaction open across calls; it holds the view's handle. Row order is the primary key, else a unique key, else
 a full-row sort of declared columns. It is never physical, heap or
 `rowid` order.

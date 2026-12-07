@@ -342,6 +342,9 @@ pub(crate) async fn guest_begin_library_read_view() -> std::result::Result<Strin
             "database begin failed: injected begin failure",
         ));
     }
+    // One wait covers both the lane and the begin (a SQLite read connection,
+    // or a PostgreSQL pool checkout).
+    let deadline = tokio::time::Instant::now() + VIEW_LANE_WAIT;
     let permit = library_view_permit(VIEW_LANE_WAIT).await?;
     let conn = connection().await.map_err(PluginError::internal)?;
     let begin = guest_begin_conn(
@@ -350,9 +353,9 @@ pub(crate) async fn guest_begin_library_read_view() -> std::result::Result<Strin
         IsolationReq::ConsistentSnapshot,
     );
     // A SQLite view waits for a read connection inside its begin; bound
-    // that wait as a lane wait is bounded. A begin that finishes after the
-    // wait gave up finds nobody to hand its id to and rolls back.
-    match tokio::time::timeout(VIEW_LANE_WAIT, begin).await {
+    // that wait as a lane wait is bounded. A worker whose caller gave up
+    // stops waiting and never begins.
+    match tokio::time::timeout_at(deadline, begin).await {
         Ok(begun) => {
             begun.map_err(bookclerk_plugin_sdk::database_adapter::plugin_error_from_engine)
         }
@@ -579,10 +582,8 @@ pub async fn guest_begin_isolated(
             reply,
         })
         .await
-        .map_err(|_| "transaction worker closed".to_string())?;
-        let nested_id = rx
-            .await
-            .map_err(|_| "transaction worker closed".to_string())??;
+        .map_err(|_| WORKER_CLOSED.to_string())?;
+        let nested_id = rx.await.map_err(|_| WORKER_CLOSED.to_string())??;
         SESSION.lock().await.routes.insert(nested_id.clone(), tx);
         return Ok(nested_id);
     }
@@ -682,9 +683,7 @@ async fn spawn_txn_worker(
     } else {
         tokio::spawn(worker);
     }
-    let root_id = ready_rx
-        .await
-        .map_err(|_| "transaction worker closed".to_string())??;
+    let root_id = ready_rx.await.map_err(|_| WORKER_CLOSED.to_string())??;
     SESSION.lock().await.routes.insert(root_id.clone(), op_tx);
     Ok(root_id)
 }
@@ -723,9 +722,8 @@ async fn send_txn_op<T>(
     let (reply, rx) = oneshot::channel();
     tx.send(make(txn_id, reply))
         .await
-        .map_err(|_| "transaction worker closed".to_string())?;
-    rx.await
-        .map_err(|_| "transaction worker closed".to_string())?
+        .map_err(|_| WORKER_CLOSED.to_string())?;
+    rx.await.map_err(|_| WORKER_CLOSED.to_string())?
 }
 
 /// Identity high-water on the process-wide connection.
@@ -1312,12 +1310,9 @@ pub async fn guest_execute_atomic_on_txn_envelope(
         reply,
     })
     .await
-    .map_err(|_| {
-        bookclerk_plugin_abi::PluginError::internal("transaction worker closed".to_string())
-    })?;
-    rx.await.map_err(|_| {
-        bookclerk_plugin_abi::PluginError::internal("transaction worker closed".to_string())
-    })?
+    .map_err(|_| bookclerk_plugin_abi::PluginError::internal(WORKER_CLOSED.to_string()))?;
+    rx.await
+        .map_err(|_| bookclerk_plugin_abi::PluginError::internal(WORKER_CLOSED.to_string()))?
 }
 
 /// Runs a read-only SQL query through the guest database bridge.
@@ -1339,10 +1334,8 @@ pub async fn guest_query(dto: GuestStatement) -> Result<GuestQueryResult> {
         let (reply, rx) = oneshot::channel();
         tx.send(TxnOp::Query { txn_id, dto, reply })
             .await
-            .map_err(|_| "transaction worker closed".to_string())?;
-        return rx
-            .await
-            .map_err(|_| "transaction worker closed".to_string())?;
+            .map_err(|_| WORKER_CLOSED.to_string())?;
+        return rx.await.map_err(|_| WORKER_CLOSED.to_string())?;
     }
     let _permit = library_permit_str(None).await?;
     let conn = connection().await?;
@@ -1385,10 +1378,8 @@ pub async fn guest_query_page(dto: GuestStatement, cursor: &str, limit: u32) -> 
             reply,
         })
         .await
-        .map_err(|_| "transaction worker closed".to_string())?;
-        return rx
-            .await
-            .map_err(|_| "transaction worker closed".to_string())?;
+        .map_err(|_| WORKER_CLOSED.to_string())?;
+        return rx.await.map_err(|_| WORKER_CLOSED.to_string())?;
     }
     let _permit = library_permit_str(None).await?;
     let conn = connection().await?;
@@ -1421,10 +1412,8 @@ pub async fn guest_execute(dto: GuestStatement) -> Result<GuestExecResult> {
         let (reply, rx) = oneshot::channel();
         tx.send(TxnOp::Execute { txn_id, dto, reply })
             .await
-            .map_err(|_| "transaction worker closed".to_string())?;
-        return rx
-            .await
-            .map_err(|_| "transaction worker closed".to_string())?;
+            .map_err(|_| WORKER_CLOSED.to_string())?;
+        return rx.await.map_err(|_| WORKER_CLOSED.to_string())?;
     }
     let _permit = library_permit_str(None).await?;
     let conn = connection().await?;
@@ -1441,7 +1430,7 @@ async fn finish_txn(txn_id: String, commit: bool) -> Result<()> {
             reply,
         })
         .await
-        .map_err(|_| "transaction worker closed".to_string())?;
+        .map_err(|_| WORKER_CLOSED.to_string())?;
         let _ = rx.await;
         SESSION.lock().await.routes.remove(&txn_id);
         return Err("database commit failed: injected commit failure".into());
@@ -1458,14 +1447,33 @@ async fn finish_txn(txn_id: String, commit: bool) -> Result<()> {
             reply,
         }
     };
-    tx.send(op)
-        .await
-        .map_err(|_| "transaction worker closed".to_string())?;
-    rx.await
-        .map_err(|_| "transaction worker closed".to_string())??;
+    tx.send(op).await.map_err(|_| WORKER_CLOSED.to_string())?;
+    rx.await.map_err(|_| WORKER_CLOSED.to_string())??;
     SESSION.lock().await.routes.remove(&txn_id);
     Ok(())
 }
+
+/// Ends a read view's transaction. A view that already expired (its worker
+/// gone) is released without error.
+///
+/// # Errors
+///
+/// The engine's error when a live view cannot roll back.
+pub(crate) async fn guest_release_view(txn_id: String) -> Result<()> {
+    if route(&txn_id).await.is_err() {
+        return Ok(());
+    }
+    match finish_txn(txn_id.clone(), false).await {
+        Err(err) if err == WORKER_CLOSED => {
+            SESSION.lock().await.routes.remove(&txn_id);
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+/// The error a call gets when the transaction's worker has ended.
+const WORKER_CLOSED: &str = "transaction worker closed";
 
 /// Looks up the worker channel for a live txn id.
 async fn route(txn_id: &str) -> Result<mpsc::Sender<TxnOp>> {
@@ -1503,32 +1511,27 @@ async fn txn_worker(
     conn: DatabaseConnection,
     _permit: TxnPermit,
     mut ops: mpsc::Receiver<TxnOp>,
-    ready: oneshot::Sender<Result<String>>,
+    mut ready: oneshot::Sender<Result<String>>,
     isolation: IsolationReq,
     lifetime: Option<std::time::Duration>,
 ) {
-    let txn = match conn.begin().await {
+    // A caller that stops waiting for the view (its open timed out) is
+    // noticed during the begin too, so an abandoned open never holds a read
+    // connection or starts a snapshot nobody will use.
+    let begun = tokio::select! {
+        begun = begin_with_isolation(&conn, isolation) => begun,
+        () = ready.closed() => return,
+    };
+    let txn = match begun {
         Ok(txn) => txn,
         Err(err) => {
-            let _ = ready.send(Err(err.to_string()));
+            let _ = ready.send(Err(err));
             return;
         }
     };
-    if let Err(err) = bookclerk_db_exec::apply_begin_isolation(&txn, isolation).await {
-        let _ = txn.rollback().await;
-        let _ = ready.send(Err(err.to_string()));
-        return;
-    }
-    if bookclerk_db_exec::is_txn_broken() {
-        let fault =
-            bookclerk_db_exec::take_txn_fault().unwrap_or_else(|| "database begin failed".into());
-        let _ = txn.rollback().await;
-        let _ = ready.send(Err(fault));
-        return;
-    }
     let root_id = uuid::Uuid::new_v4().to_string();
     let mut stack = vec![(root_id.clone(), txn)];
-    if ready.send(Ok(root_id)).is_err() {
+    if ready.send(Ok(root_id.clone())).is_err() {
         let _ = rollback_stack(&mut stack).await;
         return;
     }
@@ -1536,26 +1539,89 @@ async fn txn_worker(
     // transaction pins a connection, and on SQLite it also keeps WAL
     // checkpoints from reaching past its snapshot.
     let expires = lifetime.map(|lifetime| tokio::time::Instant::now() + lifetime);
-    // The same end as a request deadline, so the engine's own budget stops a
-    // statement still running at expiry (dropping the future alone does not
-    // stop SQLite work on a blocking thread).
+    // The same end as a request deadline, so the engine stops a statement
+    // still running at expiry (dropping the future alone does not stop
+    // SQLite work on a blocking thread, nor a PostgreSQL statement on the
+    // server).
     let view_end_unix_ms = lifetime.map(|lifetime| {
         now_unix_ms().saturating_add(u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX))
     });
+    let expired = || expires.is_some_and(|at| tokio::time::Instant::now() >= at);
     // The lifetime bounds the operations as well as the waits between them:
     // a capture runs without a request deadline, and a query still running
     // at expiry is dropped and its transaction abandoned.
-    while let Some(op) = until(expires, ops.recv()).await.unwrap_or_default() {
+    loop {
+        let Some(next) = until(expires, ops.recv()).await else {
+            break;
+        };
+        let Some(op) = next else {
+            // Every sender is gone: the route was retired.
+            let _ = rollback_stack(&mut stack).await;
+            return;
+        };
+        // An operation queued before expiry but received after it never
+        // starts.
+        if expired() {
+            break;
+        }
         match until(expires, run_txn_op(&mut stack, op, view_end_unix_ms)).await {
             Some(Flow::Continue) => {}
             Some(Flow::Finished) => return,
-            None => {
-                abandon_stack(&mut stack).await;
-                return;
-            }
+            None => break,
         }
     }
-    let _ = rollback_stack(&mut stack).await;
+    // Expired: retire the route so later calls find no worker, then end the
+    // transaction within a bounded wait.
+    SESSION.lock().await.routes.remove(&root_id);
+    abandon_stack(&mut stack).await;
+}
+
+/// Begins a transaction on `conn` and applies `isolation` to it.
+///
+/// # Errors
+///
+/// The engine's error when the transaction cannot begin or take the
+/// isolation.
+async fn begin_with_isolation(
+    conn: &DatabaseConnection,
+    isolation: IsolationReq,
+) -> Result<DatabaseTransaction> {
+    let txn = conn.begin().await.map_err(|err| err.to_string())?;
+    if let Err(err) = bookclerk_db_exec::apply_begin_isolation(&txn, isolation).await {
+        let _ = txn.rollback().await;
+        return Err(err.to_string());
+    }
+    if bookclerk_db_exec::is_txn_broken() {
+        let fault =
+            bookclerk_db_exec::take_txn_fault().unwrap_or_else(|| "database begin failed".into());
+        let _ = txn.rollback().await;
+        return Err(fault);
+    }
+    Ok(txn)
+}
+
+/// On a PostgreSQL view, tells the server to cancel any statement still
+/// running at the view's end, so an expired view's connection frees up
+/// instead of finishing the read for nobody.
+///
+/// # Errors
+///
+/// The engine's error when the setting is refused.
+async fn bound_view_statements(
+    txn: &DatabaseTransaction,
+    view_end_unix_ms: Option<u64>,
+) -> std::result::Result<(), sea_orm::DbErr> {
+    let backend = ConnectionTrait::get_database_backend(txn);
+    let Some(end) = view_end_unix_ms.filter(|_| backend == DbBackend::Postgres) else {
+        return Ok(());
+    };
+    let ms = end.saturating_sub(now_unix_ms()).max(1);
+    txn.execute_raw(sea_orm::Statement::from_string(
+        backend,
+        format!("SET LOCAL statement_timeout = '{ms}ms'"),
+    ))
+    .await
+    .map(|_| ())
 }
 
 /// Whether a transaction worker keeps serving after an operation.
@@ -1683,6 +1749,10 @@ async fn run_txn_op(
                             .then_some(envelope.request.deadline_unix_ms),
                         view_end_unix_ms,
                     );
+                    if let Err(err) = bound_view_statements(txn, view_end_unix_ms).await {
+                        let _ = reply.send(Err(plugin_error_from_db_err(&err)));
+                        return Flow::Continue;
+                    }
                     bookclerk_db_exec::execute_typed_on_txn_envelope(
                         bookclerk_db_exec::PhysicalEngine::from_adapter_backend(
                             ConnectionTrait::get_database_backend(txn),
@@ -2833,10 +2903,17 @@ mod tests {
             .await
             .expect("an expired view must free its lane")
             .expect("lane");
-        let err = guest_export_identity_on_txn(txn_id)
+        let err = guest_export_identity_on_txn(txn_id.clone())
             .await
             .expect_err("an expired view runs nothing");
-        assert!(err.contains("closed"), "{err}");
+        assert!(err.contains("closed") || err.contains("unknown"), "{err}");
+        assert!(
+            !SESSION.lock().await.routes.contains_key(&txn_id),
+            "an expired view retires its route"
+        );
+        guest_release_view(txn_id)
+            .await
+            .expect("closing an expired view succeeds");
     }
 
     #[test]
