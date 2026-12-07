@@ -851,14 +851,17 @@ async function consent(
   // The approval is written before the library issues anything, and only
   // while the session that sent this form is still live; "Sign out
   // everywhere" deletes sessions and raises the epoch in one batch, so a
-  // consent that loses that race inserts nothing. The library revokes this
-  // client's earlier grants for the member; their approvals end here too.
+  // consent that loses that race inserts nothing, and revokes nothing
+  // either, so it can't end a connection made after the sign-out. The
+  // library revokes this client's earlier grants for the member; their
+  // approvals end here too.
   const [, inserted] = await db.batch([
     db
       .prepare(
-        "UPDATE mcp_approvals SET revoked_at = ? WHERE user_id = ? AND client_id = ? AND revoked_at IS NULL",
+        `UPDATE mcp_approvals SET revoked_at = ? WHERE user_id = ? AND client_id = ? AND revoked_at IS NULL
+         AND EXISTS (SELECT 1 FROM sessions WHERE id_hash = ? AND expires_at > ?)`,
       )
-      .bind(now, member.userId, approved.request.clientId),
+      .bind(now, member.userId, approved.request.clientId, session, now),
     db
       .prepare(
         `INSERT INTO mcp_approvals (approval_id, user_id, login, client_id, scope, epoch, created_at, expires_at)

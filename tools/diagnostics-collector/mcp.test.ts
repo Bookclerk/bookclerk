@@ -967,6 +967,7 @@ describe("MCP server", () => {
     it(`yields no working grant when Sign out everywhere lands ${pause}`, async () => {
       const held = gate();
       const issuing = pause === "while the grant is issued";
+      let holding = true;
       const kv = testEnv.TEST_OAUTH_KV;
       const gated = {
         get: kv.get.bind(kv),
@@ -974,7 +975,10 @@ describe("MCP server", () => {
         list: kv.list.bind(kv),
         delete: kv.delete.bind(kv),
         put: async (key: string, value: string, options?: KVNamespacePutOptions): Promise<void> => {
-          if (issuing && key.startsWith("grant:7:")) await held.wait();
+          if (issuing && holding && key.startsWith("grant:7:")) {
+            holding = false;
+            await held.wait();
+          }
           await kv.put(key, value, options);
         },
       } as unknown as KVNamespace;
@@ -991,29 +995,31 @@ describe("MCP server", () => {
       await held.reached;
       world.hold = async () => {};
       assert.equal((await signOutEverywhere(env)).status, 303);
+      // The member signs in again and connects the same client before the
+      // held consent resumes; the old consent must not disconnect it.
+      const fresh = String((await connect(env)).access_token);
       held.open();
       const res = await pending;
       assert.equal(res.status, 403, await res.clone().text());
       assert.equal(res.headers.get("location"), null);
       assert.doesNotMatch(await res.text(), /code=/);
-      const rows = await all(env.DASHBOARD_DB, "SELECT revoked_at FROM mcp_approvals");
-      if (issuing) {
-        assert.equal(rows.length, 1);
-        assert.notEqual(rows[0]?.revoked_at, null);
-      } else {
-        assert.equal(rows.length, 0);
-      }
-      // The grant the library stored while held is removed, and the old
-      // session no longer reaches the consent page.
-      assert.equal((await kv.list({ prefix: "grant:7:" })).keys.length, 0);
+      const rows = await all<{ revoked_at: number | null }>(
+        env.DASHBOARD_DB,
+        "SELECT revoked_at FROM mcp_approvals ORDER BY created_at, revoked_at IS NULL",
+      );
+      // The fresh approval is live; the held one, if written, is revoked.
+      assert.equal(rows.filter((r) => r.revoked_at === null).length, 1);
+      assert.equal(rows.length, issuing ? 2 : 1);
+      // Only the fresh grant remains, and its token still works.
+      assert.equal((await kv.list({ prefix: "grant:7:" })).keys.length, 1);
+      assert.equal((await mcp(env, fresh, "tools/list")).status, 200);
+      assert.equal((await tool(env, fresh, "list_sealed", {})).isError, false);
+      // The old session no longer reaches the consent page.
       const again = await call(env, "/oauth/authorize?response_type=code", {
         headers: { cookie: start.sessionPair },
         redirect: "manual",
       });
       assert.notEqual(again.status, 200);
-      // Signing in again connects as usual.
-      const fresh = String((await connect(env)).access_token);
-      assert.equal((await mcp(env, fresh, "tools/list")).status, 200);
     });
   }
 
