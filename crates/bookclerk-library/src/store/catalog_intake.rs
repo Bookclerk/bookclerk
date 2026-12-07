@@ -461,8 +461,8 @@ impl LibraryStore {
 
     /// Folds the wish `row` into `survivor` in one atomic batch: the wish
     /// is cancelled while it still names what `row` read and the survivor
-    /// is still open, and the survivor takes `refine_to` while it still
-    /// names the edition it was read with. When the survivor's guard
+    /// is still open on the work and edition it was read with, and the
+    /// survivor takes `refine_to` under the same guard. When the survivor's guard
     /// misses, the batch opens the wish again, so a fold either happens
     /// whole or leaves both wishes as they were.
     ///
@@ -502,11 +502,22 @@ impl LibraryStore {
         };
         cancel_args.push(batch::int(survivor.id));
         cancel_args.push(batch::text(open));
+        cancel_args.push(batch::text(&survivor.work_id));
+        let survivor_read = match survivor.edition_id.as_deref() {
+            Some(old) => {
+                cancel_args.push(batch::text(old));
+                "s.edition_id = ?"
+            }
+            None => "s.edition_id IS NULL",
+        };
+        // The survivor must still be open and name the work and edition it
+        // was read with, or the fold would join (or retrack) another wish.
         let mut statements = vec![batch::exec(
             &format!(
                 "UPDATE title_requests SET status = ?, updated_at = ? \
                  WHERE uuid = ? AND status = ? AND work_id = ? AND {read_edition} \
-                 AND EXISTS (SELECT 1 FROM title_requests AS s WHERE s.id = ? AND s.status = ?)"
+                 AND EXISTS (SELECT 1 FROM title_requests AS s WHERE s.id = ? \
+                 AND s.status = ? AND s.work_id = ? AND {survivor_read})"
             ),
             cancel_args,
         )];
@@ -516,6 +527,7 @@ impl LibraryStore {
                 batch::text(&now),
                 batch::int(survivor.id),
                 batch::text(open),
+                batch::text(&survivor.work_id),
             ];
             let survivor_edition = match survivor.edition_id.as_deref() {
                 Some(old) => {
@@ -532,7 +544,7 @@ impl LibraryStore {
             statements.push(batch::exec(
                 &format!(
                     "UPDATE title_requests SET edition_id = ?, updated_at = ? \
-                     WHERE id = ? AND status = ? AND {survivor_edition} \
+                     WHERE id = ? AND status = ? AND work_id = ? AND {survivor_edition} \
                      AND EXISTS (SELECT 1 FROM title_requests AS w \
                      WHERE w.uuid = ? AND w.status = ? AND w.updated_at = ?)"
                 ),
