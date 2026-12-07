@@ -5234,7 +5234,7 @@ export type DiscoverFeedState = "ready" | "refreshing" | "preparing";
 
 /**
  * One kind of recording of a work: its expression kind, whether it is
- * abridged and its language. See {@link recordingKey}.
+ * abridged and its language. Its key is `recordingKey` in `recording.ts`.
  */
 export interface RecordingTrack {
   /** How the recording realises the work. */
