@@ -498,8 +498,8 @@ this library's database**. Everyone else sees only the branch page.
 
 The second choice is shown but disabled, with the reason, when:
 
-- the library's database is the default SQLite file (only PostgreSQL or
-  Cloudflare D1 can be opened by more than one server);
+- the library's database is the default SQLite file (only PostgreSQL can
+  be opened by more than one server);
 - the joining server didn't offer it (it isn't empty, see below);
 - the Owner has neither an authenticator app nor a passkey.
 
@@ -507,9 +507,8 @@ The second choice is shown but disabled, with the reason, when:
 
 The Join wizard shows **Offer to join as a shared branch** only on an empty
 install. That means no users, store accounts, books or joined libraries of
-its own, and no `BOOKCLERK_DATABASE_*` or `BOOKCLERK_D1_*` environment
-override of the database settings. (`BOOKCLERK_D1_API_TOKEN` isn't one:
-when set, it overrides the token the library sends.)
+its own, and no `BOOKCLERK_DATABASE_*` environment override of the
+database settings.
 
 Ticking it asks you to confirm that the server's own database settings and
 keys are replaced. The daemon checks again when the sign-in starts and
@@ -517,7 +516,7 @@ when it comes back.
 
 > [!NOTE]
 > For any branch on the library's database, install the library's database
-> plugin (`postgres` or `d1`) first.
+> plugin (`postgres`) first.
 
 ### Approving
 
@@ -530,8 +529,8 @@ with both ends on one machine), as for a branch.
 ### What is handed over
 
 In its redeem answer the library sends the `[database]` connection, the
-database plugin's own credential (the PostgreSQL URL, or the D1 API token
-the library uses) and the data-encryption key,
+database plugin's own credential (the PostgreSQL URL the library uses)
+and the data-encryption key,
 sealed to the joining daemon's own X25519 node key.
 It never sends the passphrase-wrapped `master.key` file. The browser never
 sees either, and neither is logged.
@@ -546,7 +545,7 @@ The joining daemon writes them as its own bootstrap:
   server keeps its key in the OS keychain or `systemd-creds`
   (`[auth].key_store`, or the desktop window's default), the key goes
   into a new item there and `master.key` only names it.
-- The database plugin's credential (the PostgreSQL URL, or the D1 token),
+- The database plugin's credential (the PostgreSQL URL),
   sealed with the key and kept in the same store: in `database.credential`,
   or in an item in the OS keychain or `systemd-creds` that it names. It is
   tagged with its plugin, so no other database plugin is ever handed it.
@@ -565,7 +564,7 @@ The originals of those files are kept, as `<name>.pre-shared-branch` with a
 database.
 
 If it can't (for example the PostgreSQL address only works on the
-library's own machine, or the D1 token has no access to the database), the
+library's own machine), the
 start tries a few more times. Then it puts this server's own settings,
 node identity and key back and stops. To recover:
 

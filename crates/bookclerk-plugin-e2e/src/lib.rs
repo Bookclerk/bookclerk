@@ -35,7 +35,6 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "s3",
     "r2",
     "b2",
-    "d1",
     "postgres",
     "metadata_files",
     "media_download",

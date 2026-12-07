@@ -74,7 +74,7 @@ Usage:
   bookclerk-plugin sync-embed [dir]
   bookclerk-plugin package --out <dir> [plugin-dir]
   bookclerk-plugin smoke [dir]
-  bookclerk-plugin test [dir] [--profile <first-party|d1|minimum>]... [-- <runner args>]
+  bookclerk-plugin test [dir] [--profile <first-party|minimum>]... [-- <runner args>]
 "
     );
 }

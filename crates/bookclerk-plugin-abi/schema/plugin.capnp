@@ -5693,7 +5693,7 @@ struct DbCapabilities {
   pluginDatabases @15 :Bool;
   # Maximum arguments in one physical function call after adapter hiding
   # (nested min / max / coalesce). Portable json_object is already ≤ 32
-  # arguments (16 pairs), matching D1. `0` is unspecified.
+  # arguments (16 pairs). `0` is unspecified.
   maxFunctionArgs @16 :UInt32;
   # Maximum columns in one CREATE TABLE / result row. `0` is unspecified.
   maxSchemaColumns @17 :UInt32;
@@ -5702,12 +5702,9 @@ struct DbCapabilities {
   # conservative value that still fits the physical pattern cap. `0` is
   # unspecified.
   maxPatternBytes @18 :UInt32;
-  # Maximum UTF-8 bytes of sqlite-family lowered SQL the adapter can realize
-  # for one statement (INTEGER overflow wraps, LIKE→GLOB, NULLIF, INSERT OR
-  # IGNORE, query LIMIT wrap, bytes-placeholder expansion). `0` is
-  # unspecified: the host does not enforce a lowered-size ceiling. First-party
-  # D1 advertises 100000. Hosts compare a standardized Bookclerk lowering
-  # upper bound against this number and must not branch on engine identity.
+  # Retired in BookclerkSQL v2: hosts no longer read it, and adapters send
+  # `0`. It bounded the lowered SQL of an engine with a physical
+  # statement-length cap. The ordinal stays reserved.
   maxLoweredStatementBytes @19 :UInt32;
   # Adapter can expose one stable logical database state while the host
   # reads schema, rows, and identity.
@@ -5759,7 +5756,7 @@ interface Database {
   openSession @0 () -> (result :AdapterSessionReply);
   # Physically drop one provisioned binding unit (`unitRef` is adapter-owned).
   dropUnit @1 (
-      unitRef :Text  # Adapter-native unit (sqlite path, postgres database, D1 name).
+      unitRef :Text  # Adapter-native unit (sqlite path or postgres database).
   ) -> (result :EmptyReply);
 }
 

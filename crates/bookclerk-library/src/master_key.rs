@@ -1211,8 +1211,9 @@ pub fn move_master_key(
     // A stored database credential follows the key into its new store.
     if let Err(err) = crate::database_credential::rehome_database_credential(files_dir, &key) {
         tracing::warn!(
-            "the master key moved, but the database credential could not follow it ({err}); \
-             run `bookclerk config database setup d1` again"
+            "the master key moved, but the stored database credential could not follow it \
+             ({err}); set [database.postgres].url_file (or BOOKCLERK_DATABASE_POSTGRES_URL_FILE) \
+             to the library's PostgreSQL URL instead"
         );
     }
     Ok(format)

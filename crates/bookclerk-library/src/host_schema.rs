@@ -1385,7 +1385,6 @@ mod tests {
     fn require_schema_migrations_reads_flags_not_identity() {
         require_schema_migrations(&DbCapabilities::advertised_sqlite()).unwrap();
         require_schema_migrations(&DbCapabilities::advertised_postgres()).unwrap();
-        require_schema_migrations(&DbCapabilities::advertised_d1()).unwrap();
 
         let mut none = DbCapabilities::advertised_sqlite();
         none.schema_migrations = false;

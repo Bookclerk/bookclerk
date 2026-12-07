@@ -2916,105 +2916,10 @@ fn plan_lease_next_event_delivery(
 
 #[cfg(test)]
 #[derive(Debug, Clone)]
-/// Rows returned by one statement in a D1 HTTP batch response.
+/// Rows returned by one statement of an atomic batch reply.
 struct BatchStmtResult {
     /// Result rows for this statement; empty when the statement did not return rows.
     rows: Vec<JsonValue>,
-}
-
-#[cfg(test)]
-/// Builds a [`DbErr`] whose message marks the batch as possibly already committed.
-fn ambiguous_d1(msg: impl std::fmt::Display) -> DbErr {
-    DbErr::Custom(format!("D1 ambiguous response: {msg}"))
-}
-
-#[cfg(test)]
-/// True when a D1 HTTP/parse failure may have already committed the batch.
-fn is_ambiguous_d1(err: &DbErr) -> bool {
-    err.to_string().contains("D1 ambiguous")
-}
-
-#[cfg(test)]
-/// Parses a D1 batch response and checks receipt rows match `operation_id` and statement count.
-fn parse_and_validate_batch(
-    plan: &AtomicPlan,
-    value: &JsonValue,
-    operation_id: &str,
-) -> std::result::Result<Vec<BatchStmtResult>, DbErr> {
-    let results = parse_batch_results(value)?;
-    if results.len() != plan.statements.len() {
-        return Err(ambiguous_d1(format!(
-            "expected {} statement results, got {}",
-            plan.statements.len(),
-            results.len()
-        )));
-    }
-    if let Some(idx) = plan.prior_receipt_index {
-        if let Some(row) = results.get(idx).and_then(|r| r.rows.first()) {
-            validate_receipt_row(row, operation_id)?;
-        }
-    }
-    if let Some(idx) = plan.receipt_select_index {
-        let Some(row) = results.get(idx).and_then(|r| r.rows.first()) else {
-            return Err(ambiguous_d1("missing final receipt row"));
-        };
-        validate_receipt_row(row, operation_id)?;
-    }
-    Ok(results)
-}
-
-#[cfg(test)]
-/// Reads a required non-empty string field from a receipt row, or marks the response ambiguous.
-fn required_receipt_string<'a>(
-    row: &'a JsonValue,
-    field: &str,
-) -> std::result::Result<&'a str, DbErr> {
-    row.get(field)
-        .and_then(JsonValue::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ambiguous_d1(format!("malformed receipt row: missing {field}")))
-}
-
-#[cfg(test)]
-/// Requires `operation_id`, `request_hash`, `status`, and `created_at`, and checks the id matches.
-fn validate_receipt_row(
-    row: &JsonValue,
-    expected_operation_id: &str,
-) -> std::result::Result<(), DbErr> {
-    let op_id = required_receipt_string(row, "operation_id")?;
-    let _hash = required_receipt_string(row, "request_hash")?;
-    let _status = required_receipt_string(row, "status")?;
-    let _created = required_receipt_string(row, "created_at")?;
-    if op_id != expected_operation_id {
-        return Err(ambiguous_d1(format!(
-            "receipt operation_id {op_id} != {expected_operation_id}"
-        )));
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-/// Parses the D1 `result` array; a `success: false` entry is a hard statement failure.
-fn parse_batch_results(value: &JsonValue) -> std::result::Result<Vec<BatchStmtResult>, DbErr> {
-    let Some(arr) = value.get("result").and_then(JsonValue::as_array) else {
-        return Err(ambiguous_d1("batch response missing result array"));
-    };
-    let mut out = Vec::with_capacity(arr.len());
-    for (i, entry) in arr.iter().enumerate() {
-        if entry.get("success").and_then(JsonValue::as_bool) == Some(false) {
-            return Err(DbErr::Custom(format!(
-                "D1 batch statement {i} failed: {entry}"
-            )));
-        }
-        let rows = entry
-            .get("results")
-            .and_then(JsonValue::as_array)
-            .cloned()
-            .unwrap_or_default();
-        out.push(BatchStmtResult { rows });
-    }
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -4066,42 +3971,18 @@ mod tests {
         assert_eq!(lost.status, atomic_status::IDEMPOTENCY_CONFLICT);
     }
 
-    fn envelope_for_plan(plan: &AtomicPlan, final_row: JsonValue) -> JsonValue {
-        let results: Vec<JsonValue> = plan
-            .statements
-            .iter()
-            .enumerate()
-            .map(|(i, _)| {
-                if Some(i) == plan.receipt_select_index {
-                    json!({ "success": true, "results": [final_row.clone()] })
+    /// Statement results for `plan` whose final receipt select returns
+    /// `final_row`.
+    fn results_for_plan(plan: &AtomicPlan, final_row: JsonValue) -> Vec<BatchStmtResult> {
+        (0..plan.statements.len())
+            .map(|i| BatchStmtResult {
+                rows: if Some(i) == plan.receipt_select_index {
+                    vec![final_row.clone()]
                 } else {
-                    json!({ "success": true, "results": [] })
-                }
+                    Vec::new()
+                },
             })
-            .collect();
-        json!({ "success": true, "result": results })
-    }
-
-    #[test]
-    fn malformed_final_receipt_row_with_correct_count_is_ambiguous() {
-        let req = test_req(
-            DbAtomicParams::TakeOidcRpState {
-                state_hash: "abc".into(),
-            },
-            "op-malformed",
-        );
-        let plan = plan_req(&req, "2024-06-01T00:00:00Z").unwrap();
-        let value = envelope_for_plan(
-            &plan,
-            json!({
-                "operation_id": "op-malformed",
-                "status": "ok",
-                "created_at": "2024-06-01T00:00:00Z"
-            }),
-        );
-        let err = parse_and_validate_batch(&plan, &value, &req.operation_id).unwrap_err();
-        assert!(is_ambiguous_d1(&err), "{err}");
-        assert!(err.to_string().contains("request_hash"), "{err}");
+            .collect()
     }
 
     #[test]
@@ -4113,7 +3994,7 @@ mod tests {
             "op-conflict",
         );
         let plan = plan_req(&req, "2024-06-01T00:00:00Z").unwrap();
-        let value = envelope_for_plan(
+        let parsed = results_for_plan(
             &plan,
             json!({
                 "operation_id": "op-conflict",
@@ -4122,7 +4003,6 @@ mod tests {
                 "created_at": "2024-06-01T00:00:00Z"
             }),
         );
-        let parsed = parse_and_validate_batch(&plan, &value, &req.operation_id).unwrap();
         let result = interpret_atomic(&plan, &parsed);
         assert_eq!(result.status, atomic_status::IDEMPOTENCY_CONFLICT);
     }

@@ -11,16 +11,23 @@ Bookclerk stores library state (accounts, books, portal, discovery) in a
 **database plugin**.
 
 - Exactly one backend is active, unlike destinations, which may fan out.
-- Supported backends are **SQL-like only**: SQLite, PostgreSQL and
-  Cloudflare D1. Document and key-value stores are out of scope and must
-  fail capability negotiation (see
+- Supported backends are **SQL-like only**: SQLite and PostgreSQL 16 or
+  later. Document and key-value stores are out of scope and must fail
+  capability negotiation (see
   [ADR: SQL database contract](../adr/sql-database-contract.md)).
 
 | Backend | When to use it |
 | --- | --- |
 | SQLite (`sqlite`, the default) | One server. A local file, `$BOOKCLERK_FILES_DIR/library.db` |
 | PostgreSQL (`postgres`) | A shared database, for example for [shared branches](branches.md#shared-branches) |
-| Cloudflare D1 (`d1`) | Being retired; see [Cloudflare D1](#cloudflare-d1) |
+
+> [!IMPORTANT]
+> Cloudflare D1 is no longer a library database
+> ([ADR: BookclerkSQL v2](../adr/bookclerk-sql-v2.md)). A configuration
+> that still names `d1` is refused when it loads, with a pointer here.
+> No release ever shipped the D1 adapter, so there is no migration path.
+> Workers that bind D1 directly, such as the diagnostics collector, are
+> unaffected.
 
 Which backend to open is **bootstrap** configuration: `[database]` and the
 database environment variables. Once the connection is up, library
@@ -34,19 +41,12 @@ in this database. See [ADR: Control plane](../adr/control-plane.md).
 
 ```toml
 [database]
-# Active plugin: "sqlite" (default) | "d1" | "postgres"
+# Active plugin: "sqlite" (default) | "postgres"
 plugin = "sqlite"
 
 [database.sqlite]
 # Relative to BOOKCLERK_FILES_DIR, or absolute. Default: library.db
 # path = "library.db"
-
-[database.d1]
-account_id = "your-cloudflare-account-id"
-database_id = "your-d1-database-uuid"
-# The token comes from `bookclerk config database setup d1` (sealed beside
-# master.key) or from BOOKCLERK_D1_API_TOKEN / CLOUDFLARE_API_TOKEN.
-# api_base = "https://api.cloudflare.com/client/v4"
 
 [database.postgres]
 # Standard postgres:// connection URL. The URL contains credentials —
@@ -56,58 +56,6 @@ database_id = "your-d1-database-uuid"
 # stored_credential = true   # the URL is sealed in database.credential (set by a shared branch join)
 ```
 
-The Cloudflare API token comes from `BOOKCLERK_D1_API_TOKEN` (falling
-back to `CLOUDFLARE_API_TOKEN`) when either is set, and otherwise from the
-credential the guided setup stored.
-
-### Set up D1 with a pasted token
-
-For a new D1 installation, choose a fresh Bookclerk files directory
-(`$new_files`) and a distinct D1 database name. If you already run a
-library, keep its configuration, master key and database credential in
-their original locations. Install the [D1 guest](#the-database-plugins)
-in the new files directory before setup.
-
-D1 setup writes account and database IDs to the selected configuration
-and stores a credential for that installation.
-
-1. Create an API token in the Cloudflare dashboard with **Account > D1 >
-   Edit** and **Account > Account API Tokens > Edit**.
-2. Run setup for the new installation, replacing `NEW_DATABASE_NAME`
-   with its intended D1 database name. Paste the token at the stdin prompt.
-
-   ```sh
-   bookclerk --bookclerk-files "$new_files" --config "$new_files/config.toml" \
-     config database setup d1 --database-name NEW_DATABASE_NAME
-   ```
-
-   Pass `--account-id` when the token can see more than one account, and
-   `--jurisdiction eu` or `--jurisdiction fedramp` to keep a new database's
-   data there.
-3. Check the new configuration's `[database.d1].account_id` and
-   `database_id` against the intended Cloudflare database.
-4. Set `[database].plugin = "d1"` in that configuration before starting
-   the new installation.
-
-Setup finds or creates the named database and mints a D1-only token on
-first use. For an existing library, see the adapter requirements in
-[Switch backends](#switch-backends) before changing its configuration.
-
-The token you pasted is used for this run only. The minted token is
-sealed with the library's data-encryption key and kept in the same store
-as the master key: in `database.credential` beside `master.key` on a file
-install, or in the OS keychain or a `systemd-creds` credential (the TPM)
-on a keychain or `systemd-creds` install, with `database.credential` then
-holding only a pointer. `bookclerk config master-key move` takes the
-credential along with the key.
-
-Running the setup again keeps the token the previous run minted, because
-shared branches of the library hold a copy of it. It only updates the
-database ids. To replace the token, pass `--rotate-token`: the setup mints
-a new one and deletes the old one. Each shared branch then needs to join
-again. Choosing a different account always mints a new token. The setup
-never deletes the database.
-
 ### Database credentials on a shared branch
 
 The database plugin's credential is the one secret that can't live in the
@@ -116,24 +64,22 @@ Storage plugins' keys and store logins are sealed in the database itself,
 so a shared branch has them as soon as it opens it.
 
 A shared branch that joins a library gets the database credential along
-with the library's key: the PostgreSQL URL, or the D1 token the library
-uses. It keeps that credential in `database.credential`, sealed with the
-key and in the same store as `master.key`, tagged with the plugin it
-belongs to. A PostgreSQL branch's `config.toml` then says
-`stored_credential = true` instead of naming a URL or a file, and a D1
-branch's token comes from there. Either way, nothing needs setting by
-hand (see [Shared branches](branches.md)).
+with the library's key: the PostgreSQL URL the library uses. It keeps
+that credential in `database.credential`, sealed with the key and in the
+same store as `master.key` (beside `master.key` on a file install, or in
+the OS keychain or a `systemd-creds` credential, with `database.credential`
+then holding only a pointer), tagged with the plugin it belongs to. The
+branch's `config.toml` then says `stored_credential = true` instead of
+naming a URL or a file, so nothing needs setting by hand (see
+[Shared branches](branches.md)). `bookclerk config master-key move` takes
+the credential along with the key.
 
 These environment variables override the file:
 
 | Variable | Role |
 | --- | --- |
-| `BOOKCLERK_DATABASE_PLUGIN` | `sqlite`, `d1` or `postgres` |
+| `BOOKCLERK_DATABASE_PLUGIN` | `sqlite` or `postgres` |
 | `BOOKCLERK_DATABASE_SQLITE_PATH` | SQLite path override |
-| `BOOKCLERK_D1_ACCOUNT_ID` | Cloudflare account id |
-| `BOOKCLERK_D1_DATABASE_ID` | D1 database UUID |
-| `BOOKCLERK_D1_API_TOKEN` / `CLOUDFLARE_API_TOKEN` | D1 API token |
-| `BOOKCLERK_D1_API_BASE` | API base URL override |
 | `BOOKCLERK_DATABASE_POSTGRES_URL` | Postgres connection URL (registered as a secret) |
 | `BOOKCLERK_DATABASE_POSTGRES_URL_FILE` | Path to a file containing the Postgres URL |
 
@@ -142,8 +88,7 @@ These environment variables override the file:
 The first-party guests are:
 
 - `bookclerk-plugin-database-sqlite` (platform);
-- `bookclerk-plugin-database-d1` and `bookclerk-plugin-database-postgres`
-  (optional).
+- `bookclerk-plugin-database-postgres` (optional).
 
 Each is a full Workers-RPC guest with its own binary and `plugin.toml`.
 
@@ -203,14 +148,15 @@ defaults to `[database].plugin = "sqlite"` until stamped to a PluginKey.
   there stops the daemon first, not them.
 - The guest runs with `[sandbox].network = none`.
 
-### D1 and PostgreSQL
+### PostgreSQL and other adapters
 
-External `databaseAdapter` guests also load for **D1** and **Postgres**
-when they are discovered and `[database].plugin` matches the plugin id.
+External `databaseAdapter` guests also load for **Postgres** and
+third-party adapters when they are discovered and `[database].plugin`
+matches the plugin id.
 
 - SeaORM proxy calls (`db.query` and `db.execute`) forward through the
   guest. `master.key` never leaves the host.
-- First-party ids (`sqlite`, `d1`, `postgres`) receive host-private
+- First-party ids (`sqlite`, `postgres`) receive host-private
   connect parameters, with paths and secrets injected by the host.
 - Any other database plugin id receives the public
   `DatabaseAdapterConfig` payload: `pluginDataDir` plus its granted
@@ -280,29 +226,6 @@ The guest is native-behind-workerd.
   so when `BOOKCLERK_SOCKET_PROXY` is set on Windows the guest fails closed
   rather than dialing ambient TCP (sqlx has no Unix-socket rewrite there).
 
-## Cloudflare D1
-
-> [!WARNING]
-> D1 is being retired as a library database (see
-> [BookclerkSQL v2](../adr/bookclerk-sql-v2.md)): its request quota is
-> below what an idle library sends, and it can't hold a transaction. A
-> later release removes the `d1` plugin, once moving a library off D1
-> with a [recovery point](backups.md) has been checked end to end.
-
-D1 is SQLite-compatible but reached over HTTP, so latency is higher than
-a local `library.db`. Each HTTP request is its own connection.
-
-> [!NOTE]
-> Cloudflare Time Travel isn't used. It is a **database-wide restore**,
-> not a per-request rollback: it can't exclude other writers, and a crash
-> before restore leaves partial writes committed. Bookclerk
-> [recovery points](backups.md) on D1 use other means instead: a backup
-> reads a D1 export of the database, and a restore stages into a new D1
-> database that the library is then pointed at.
-
-How atomic operations work on D1 is described in
-[Atomic operations](#atomic-operations) below.
-
 ## Switch backends
 
 A backend cutover needs exclusive access from the last source write through
@@ -343,8 +266,8 @@ bookclerk config database migrate --from sqlite --to postgres --dry-run
 ```
 
 An offline recovery-point cutover requires `consistentBackupRead` on the
-source and `atomicUnitRestore` on the destination. The bundled SQLite,
-PostgreSQL and D1 adapters advertise both capabilities.
+source and `atomicUnitRestore` on the destination. The bundled SQLite and
+PostgreSQL adapters advertise both capabilities.
 
 Proceed only after the source CLI creates and verifies the archive. If
 capture, verification or a later step fails, stop the cutover and keep
@@ -429,8 +352,8 @@ Plugins that declare `[[databases]]` bindings (`binding = "DB"` and so on)
 get Workers-style **named database bindings**: one isolated database per
 binding.
 
-- The active adapter provisions each one: a SQLite file, a PostgreSQL
-  **database**, or a Cloudflare D1 database by name. It is recorded in the
+- The active adapter provisions each one: a SQLite file or a PostgreSQL
+  **database**. It is recorded in the
   host's `plugin_databases` registry.
 - These SQL bindings don't replace `[[kv_namespaces]]`.
 - Bindings are consented per name (`database:<NAME>` grant entries).
@@ -443,8 +366,8 @@ bookclerk plugins db list
 bookclerk plugins db drop <plugin> [binding]
 ```
 
-`drop` deletes the database itself (the SQLite file, `DROP DATABASE`, or
-the D1 delete), then the registry row. Unknown adapters fail closed.
+`drop` deletes the database itself (the SQLite file or `DROP DATABASE`),
+then the registry row. Unknown adapters fail closed.
 
 For plugin authors, see
 [ABI → Isolated plugin database bindings](../plugins/abi.md#isolated-plugin-database-bindings).
@@ -588,9 +511,8 @@ can't be stored in it:
   `[auth].password`, which wraps the key at rest (the environment is
   preferred), and `[auth].key_store`, which says
   where new keys go;
-- `BOOKCLERK_DATABASE_POSTGRES_URL` and the D1 API token (from the
-  environment, or `database.credential` and the key store it points into),
-  the database connection;
+- `BOOKCLERK_DATABASE_POSTGRES_URL` (or `database.credential` and the key
+  store it points into, on a shared branch), the database connection;
 - `BOOKCLERK_OPERATOR_TOKEN`, an optional override for the durable
   operator API token (otherwise it is sealed in `encrypted_secrets`; see
   `bookclerk daemon token`);
@@ -605,7 +527,7 @@ The rest of this page is for people changing Bookclerk's database code.
 | Crate | Owns |
 | --- | --- |
 | [`bookclerk-library`](../../crates/bookclerk-library) | Greenfield DDL ([`migrations`](../../crates/bookclerk-library/src/migrations.rs)), SeaORM entities, domain invariants, host-owned atomic SQL plans, schema application after connect, [`LibraryStore`](../../crates/bookclerk-library) CRUD (`from_connection` only) |
-| `bookclerk-plugin-database-{sqlite,d1,postgres}` | Connection and transport, capability advertisement, bind encoding, generic query, execute and atomic batch, error and timing normalization. **Not** Bookclerk table names, schema version selection, or named domain operations |
+| `bookclerk-plugin-database-{sqlite,postgres}` | Connection and transport, capability advertisement, bind encoding, generic query, execute and atomic batch, error and timing normalization. **Not** Bookclerk table names, schema version selection, or named domain operations |
 | Host (`bookclerk-plugin-host`) | Spawns the guest, mediates secrets into tagged `DbConnectParams`, negotiates capabilities, applies remaining DDL, compiles plans, validates result envelopes, interprets statement results, forwards SeaORM through the RPC proxy |
 
 Core stays database-agnostic. It sees a migrated `DatabaseConnection`, and
@@ -641,6 +563,10 @@ SeaORM 2 was chosen because:
 - the schema stays SQL-first (one greenfield version-1 pack) while queries
   use typed entities.
 
+D1 has since been retired as a library database
+([ADR: BookclerkSQL v2](../adr/bookclerk-sql-v2.md)); the comparison is
+kept as the record of why SeaORM's proxy backend was chosen.
+
 **Why not Diesel?** Diesel's compile-time guarantees are excellent, and
 the old `LibraryStore` was sync-friendly. D1 is the deal-breaker for an
 in-process daemon and CLI:
@@ -668,8 +594,8 @@ link two `links = "sqlite3"` crates in one binary, so Bookclerk:
   `BOOKCLERK_PATCH.md` there). The plugin uses audible-rs as a library
   (`default-features = false`). Its optional `cli` feature still pins
   `rusqlite` 0.39, so a CLI rebuild would share the same SQLite link.
-- Uses SeaORM's **`proxy`** backend for both local SQLite (a rusqlite
-  wrapper) and D1 (HTTP).
+- Uses SeaORM's **`proxy`** backend for local SQLite (a rusqlite
+  wrapper).
 
 `sqlx-postgres` and `runtime-tokio` are enabled on the `sea-orm`
 workspace dependency. Postgres TLS comes from sqlx's `tls-rustls-aws-lc-rs`
@@ -704,15 +630,14 @@ CRUD runs on typed **SeaORM entities** (see
 
 The SQLite proxy in the database plugin returns **typed** SQL `NULL`s, so
 SeaORM `Option<T>` decoding works. It reads each column's declared type
-(rusqlite `decl_type`) and emits the matching `Value::*(None)`. D1 (JSON,
-with no type metadata) falls back to a guess from the column name.
+(rusqlite `decl_type`) and emits the matching `Value::*(None)`.
 
 ### Insert ids
 
-The typed execute ABI has no last-insert-id, because D1 and Postgres can't
-report a portable one. The proxy's SQLite backend also doesn't use SeaORM
+The typed execute ABI has no last-insert-id, because engines can't report
+a portable one. The proxy's SQLite backend also doesn't use SeaORM
 `RETURNING`: `ActiveModel::update` would then emit an unbounded
-`UPDATE … RETURNING`, which D1 refuses.
+`UPDATE … RETURNING`, which the host can't bound.
 
 Instead, `db.execute` sends a single-tuple `INSERT … VALUES (…)` into a
 table with an `INTEGER PRIMARY KEY AUTOINCREMENT` column as
@@ -723,12 +648,8 @@ including `ON CONFLICT` upserts, report `last_insert_id = 0`.
 
 ### Atomic operations
 
-D1's HTTP API can't keep a classic interactive `BEGIN` open across RPCs.
-So the D1 guest leaves the host-private interactive-transaction interface
-unsupported: `begin` fails, and there is no `commit` or `rollback`.
-Ordinary autocommit statements use the documented REST body
-`{ "sql", "params" }`.
-
+Host code never opens an interactive transaction on the store connection
+([`begin()` is refused](../plugins/sql-contract/v2.md#choosing-between-a-batch-and-a-transaction)).
 Atomic library operations use the typed atomic `execute` on every bundled
 backend. They include claim redeem, last-owner demote, disable and delete,
 password rotation, TOTP enroll and disable, consume-once OIDC RP state and
@@ -737,9 +658,8 @@ claim.
 
 1. The **host** compiles a bounded generic SQL plan: statements, binds,
    outcome selectors and receipt wrapping.
-2. The D1 plugin runs that plan as **one** `{ "batch": [...] }` REST
-   request (a real SQL transaction). SQLite and PostgreSQL guests run the
-   same plan in a native local transaction.
+2. The SQLite and PostgreSQL guests run that plan in one native local
+   transaction.
 3. Every guest returns the same generic batch result: per-statement
    `rows` and `rowsAffected`.
 4. The host interprets receipts and application status (`ok`, `empty`,
@@ -771,8 +691,9 @@ After `openSession` the host calls the typed
 
 - Host schema markers use `schemaMigrations` (required). `timing` isn't
   host policy.
-- D1 reports `maxBinds: 100` and advertises `consistentBackupRead` and
-  `atomicUnitRestore`.
+- Every numeric cap must be at least the
+  [BookclerkSQL v2 minimum](../plugins/sql-contract/v2.md#minimums); a
+  guest below one isn't loaded.
 - The host rejects plans that exceed `maxStatements`, per-statement
   `maxBinds` or `maxPayloadBytes`, or that have out-of-range selectors.
 - A statement that yields more than `maxResultRows` **fails the plan**.
@@ -787,18 +708,13 @@ After `openSession` the host calls the typed
   batch, such as a catalog page or a Discover feed, through
   `executeStreamed` when the guest streams, so a page of enriched rows
   arrives whole instead of being re-read in smaller pieces. First-party
-  sqlite and Postgres stream up to 64 MiB and 250 000 rows; D1 up to
-  8 MiB and 50 000 rows. A result past the streamed budget still fails
+  sqlite and Postgres stream up to 64 MiB and 250 000 rows. A result past the streamed budget still fails
   closed with `limit_exceeded`. Against a guest that doesn't stream, those
   reads fall back to pieces, halving a piece whose inline result would
   exceed `maxResultBytes` or whose rows would exceed the guest's
   `maxResultRows`.
 - Guests that omit `returning`, or advertise `0` row, payload or atomic
   caps, aren't loaded.
-
-D1 refuses `RETURNING` unless host-IR `maxRows` is `1`, and rejects
-multi-tuple `VALUES` and semicolon-joined SQL, before HTTP. An overflow or
-an oversized body after the HTTP commit is `unavailable`.
 
 ### Errors, cancellation and deadlines
 
@@ -816,26 +732,18 @@ Cancel and deadlines stay at the RPC and session level.
 `deadlineUnixMs` on the atomic request is transport metadata and isn't
 hashed.
 
-- A cancel or deadline seen before `BEGIN` or HTTP, or between
-  statements, is `cancelled` or `deadline_exceeded`.
-- One seen around `COMMIT` or the HTTP return is `unavailable`, because
+- A cancel or deadline seen before `BEGIN`, or between statements, is `cancelled` or `deadline_exceeded`.
+- One seen around `COMMIT` is `unavailable`, because
   the outcome is ambiguous. Ambiguity wins over a cap: a reply that may
   have committed stays `unavailable` even when it reports a
   `limit exceeded: …` failure, and the canonical limit text stays in the
   message for the host to read back.
-- On D1, a batch that only reads (on a binding, a guest batch whose own
-  statements are all reads) has committed nothing it asked for, so a
-  result past a cap there is `limit_exceeded`. D1 finalizes the host's
-  receipt as a read-only one first; if it cannot, the answer stays
-  `unavailable`.
 
 ### Schema versions
 
 Schema state is **host-owned**. Guests connect and ping only. After
 `db.connect` and capability negotiation the host reads the schema state
-and sends the remaining DDL as generic execute. On D1, the unreleased
-apply and each future frozen step is one host-compiled
-`{ "batch": [...] }`.
+and sends the remaining DDL as generic execute.
 
 There is no production freeze yet:
 
@@ -897,8 +805,8 @@ wait, renewal and per-batch check.
 ### Recovery point format
 
 A Bookclerk **recovery point** is one complete logical database state.
-Portable backups are canonical Bookclerk recovery points, not D1 REST
-export, VACUUM or `pg_dump`. For the commands, see
+Portable backups are canonical Bookclerk recovery points, not VACUUM or
+`pg_dump`. For the commands, see
 [Backups](backups.md).
 
 The backup **repository** may reuse immutable canonical objects from
@@ -922,8 +830,7 @@ objects/ab/cdef…   # SHA-256 of uncompressed canonical JSON
 
 **Capture** streams `ORDER BY` pages (`LIMIT`/`OFFSET`) through one
 consistent read view the adapter holds (a SQLite read transaction, a
-PostgreSQL `REPEATABLE READ READ ONLY` transaction, or a D1 export loaded
-into a local SQLite file). The host never holds
+PostgreSQL `REPEATABLE READ READ ONLY` transaction). The host never holds
 a transaction open across calls; it holds the view's handle. Row order is the primary key, else a unique key, else
 a full-row sort of declared columns. It is never physical, heap or
 `rowid` order.
@@ -939,31 +846,17 @@ any step discards the staging unit and leaves the live unit as it was.
 | --- | --- | --- |
 | SQLite | A new file in the guest's temporary directory. | SQLite's online backup copies it over `library.db` in one journaled write. |
 | PostgreSQL | A `bookclerk_restore_*` schema in the same database. | One transaction renames the live schema away, renames the staging schema into its place and drops the old one. |
-| D1 | A new D1 database in the live database's jurisdiction. Each batch written to it defers its foreign-key checks, so a row may name a parent a later batch restores; the whole-unit constraint check catches what is left. | The host points the library (`[database.d1].database_id` in `config.toml`) or the binding (its `plugin_databases` row) at the new database. |
 
 > [!NOTE]
 > A PostgreSQL restore needs a role with `CREATE` on the database that
 > owns the live schema. Restore fails before it changes anything when the
 > role lacks either.
 
-> [!NOTE]
-> A D1 library restore leaves the previous D1 database in place and says
-> which one it was. Delete it in the Cloudflare dashboard once you no
-> longer need it. For a plugin binding, the host tries to delete the
-> previous D1 database once the registry names the restored one, but only
-> when this install's registry named it before the restore: a database
-> named by the backup or by default may belong to another install on the
-> same account, so it is kept. A kept or undeletable database stays in
-> place, and the host logs a warning that names it.
-
-Only D1 restores into a new unit that the host repoints. A third-party
-adapter whose staging unit is a new unit is refused before the restore
-writes anything, because its opens cannot name the new unit.
+A third-party adapter whose staging unit is a new unit is refused before
+the restore writes anything, because its opens cannot name the new unit.
 
 A recovery point captured through one supported SQL adapter restores
-through another compatible adapter. Native snapshots, PITR, Time Travel
-and D1 export don't define the portable format; D1's export is only how
-its adapter takes a consistent read (see the
+through another compatible adapter. Native snapshots and PITR don't define the portable format (see the
 [SQL database contract ADR](../adr/sql-database-contract.md#backup-and-restore-through-unit-handles)).
 
 ### Inside a plugin database
@@ -982,7 +875,7 @@ Plugin databases are enumerated from the `plugin_databases` registry when
 captured, or the backup fails.
 
 - Bindings are opened through the **active adapter session**, not a
-  sqlite, postgres or d1 switch.
+  sqlite or postgres switch.
 - Logical identity is `(plugin_id, binding)`. A source `unit_ref` is
   never the portable restore target.
 - A library-only restore **preserves** the target registry and leaves
@@ -1371,7 +1264,7 @@ Event wake-ups work like this:
   `wake_grants_json`) is cleared when a matching event is accepted, so a
   retry isn't woken again.
 - The wake page size is derived from the guest's negotiated `maxBinds`
-  (100 on D1), minus the fenced UPDATE's fixed binds.
+  (at least 999), minus the fenced UPDATE's fixed binds.
 - Claim uses this node's catalog (type, schema and filter) in **host**
   code. The atomic mutation is a compare-and-set on a concrete delivery
   id. Library dispatch still unions live nodes.

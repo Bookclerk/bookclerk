@@ -118,21 +118,21 @@ console.log("ok typed migration ops");
 // Each migration's apply batch (operations + 3 host statements) fits the
 // adapter's maxStatements: the host minimum by default.
 {
-  assert.equal(HOST_MIN_STATEMENTS, 40);
+  assert.equal(HOST_MIN_STATEMENTS, 100);
   assert.equal(PLUGIN_MIGRATION_APPLY_OVERHEAD, 3);
-  requirePluginMigrationApplyFits([mig("fits", "x", 37)]);
-  requirePluginMigrationApplyFits([mig("first-party", "x", 97)], 100);
+  requirePluginMigrationApplyFits([mig("fits", "x", 97)]);
+  requirePluginMigrationApplyFits([mig("small", "x", 37)], 40);
   requirePluginMigrationApplyFits([mig("uncapped", "x", 1000)], 0);
   let thrown;
   try {
-    requirePluginMigrationApplyFits([mig("fits", "x", 1), mig("wide", "x", 38)]);
+    requirePluginMigrationApplyFits([mig("fits", "x", 1), mig("wide", "x", 98)]);
   } catch (err) {
     thrown = err;
   }
-  assert.ok(thrown, "a 41-statement batch is refused");
+  assert.ok(thrown, "a 101-statement batch is refused");
   assert.equal(thrown.wireCode, "limit_exceeded");
-  assert.deepEqual(thrown.limit, { limit: "maxStatements", cap: 40, used: 41 });
+  assert.deepEqual(thrown.limit, { limit: "maxStatements", cap: 100, used: 101 });
   assert.match(thrown.message, /`wide`/);
-  assert.match(thrown.message, /at most 37 operations/);
+  assert.match(thrown.message, /at most 97 operations/);
 }
 console.log("ok migration apply batch fits maxStatements");

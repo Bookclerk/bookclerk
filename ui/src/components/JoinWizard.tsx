@@ -259,8 +259,8 @@ export function JoinWizard({ defaultBranchName, onJoined, onCancel }: JoinWizard
                       <span className="block text-ink/70">
                         This server would share the library's database and keys instead of keeping
                         its own. Only an Owner of the library can choose it, and only when the
-                        library uses PostgreSQL or Cloudflare D1. Otherwise this server joins as a
-                        branch with its own database.
+                        library uses PostgreSQL. Otherwise this server joins as a branch with its
+                        own database.
                       </span>
                     </span>
                   </label>

@@ -153,7 +153,7 @@ operator, a household user, or a portal identity) has a **subject key**
    for the person's current seeds (their own, or the household's), and none
    when `discovery.storefront_candidates` is off. A feed wider than one
    cell or statement of the database plugin (the stored feed may reach
-   512 KiB, and D1 statements are much smaller) is stored in
+   512 KiB, and an adapter's cells may be as small as 64 KiB) is stored in
    `discover_feed_parts` pieces that the feed row names by version.
 
    The fetch reads the library once: the taste and the set of titles the
@@ -184,7 +184,7 @@ operator, a household user, or a portal identity) has a **subject key**
    their ASINs, ISBNs and product ids only. Like a stored feed, the row is
    one cell, written as one bind of one statement: a taste whose JSON would
    pass 128 KiB, or what the database's statements carry less 1 KiB for
-   the rest of the generation's row (about 2.6 KiB on D1), keeps only its heaviest
+   the rest of the generation's row, keeps only its heaviest
    entries, which move a score the most, and its first wish titles. The
    profile is never cut. A ranking with no stored taste, one built
    before an [input revision](#input-revisions) moved, or one whose
@@ -1188,7 +1188,7 @@ Each store of a taste writes a whole new, immutable *generation*, and
 | --- | --- |
 | `discover_tastes` | The pointer: the active generation's id and a `revision` that grows by one with each activation |
 | `discover_taste_generations` | One row per write: the taste cell, the profile when it fits one piece, its piece count otherwise, the builder's input digest, the generation it was staged to replace, when it started and when it was retired |
-| `discover_taste_parts` | The pieces of a profile too wide for one statement or cell (D1, small adapters), under their generation |
+| `discover_taste_parts` | The pieces of a profile too wide for one statement or cell (small adapters), under their generation |
 
 A store goes through
 `LibraryStore::publish_discover_taste` in four steps:

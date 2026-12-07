@@ -6,7 +6,7 @@
  * examples/plugins-echo-workerd-ts` in the workspace), which runs this suite
  * once per profile and names the kit binary and the profile in the
  * environment. Every assertion is sized from the profile's own limits, so
- * the same tests prove the code on the shipped adapters, on D1 and on the
+ * the same tests prove the code on the shipped adapters and on the
  * smallest advertisement a host accepts.
  */
 
@@ -55,8 +55,8 @@ async function allNotes(): Promise<Note[]> {
 
 /**
  * The most bytes one note may hold under the profile: a statement's SQL and
- * binds share `maxPayloadBytes` (3,667 bytes on D1), and a reply cell is
- * held to `maxCellBytes`.
+ * binds share `maxPayloadBytes`, and a reply cell is held to
+ * `maxCellBytes`.
  *
  * @returns The byte budget for one note body.
  */

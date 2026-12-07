@@ -24,9 +24,8 @@
 //!
 //! ## Bootstrap secrets (NOT stored here)
 //!
-//! `BOOKCLERK_AUTH_PASSWORD`, `BOOKCLERK_DATABASE_POSTGRES_URL`, and
-//! `BOOKCLERK_D1_API_TOKEN` / `CLOUDFLARE_API_TOKEN` are **env-only bootstrap**
-//! credentials. They are needed to open the DB or bootstrap the master key and
+//! `BOOKCLERK_AUTH_PASSWORD` and `BOOKCLERK_DATABASE_POSTGRES_URL` are
+//! **env-only bootstrap** credentials. They are needed to open the DB or bootstrap the master key and
 //! cannot be stored here. `config.toml` also stays on disk.
 //!
 //! `BOOKCLERK_OPERATOR_TOKEN` is an optional **env override** for the durable
@@ -56,8 +55,8 @@ use crate::master_key::{require_master_key, seal_with_dek, unseal_with_dek};
 /// Well-known `kind` values for the `encrypted_secrets` table.
 ///
 /// Runtime credentials live here. Bootstrap credentials
-/// (`BOOKCLERK_AUTH_PASSWORD`, `BOOKCLERK_D1_API_TOKEN`,
-/// `BOOKCLERK_DATABASE_POSTGRES_URL`) are env-only and never stored in this
+/// (`BOOKCLERK_AUTH_PASSWORD`, `BOOKCLERK_DATABASE_POSTGRES_URL`) are
+/// env-only and never stored in this
 /// table. `BOOKCLERK_OPERATOR_TOKEN` may override the durable
 /// [`OPERATOR_TOKEN`](secret_kind::OPERATOR_TOKEN) row without writing it.
 pub mod secret_kind {
@@ -521,7 +520,7 @@ fn read_auth_password_for_legacy(name: &str) -> Result<String> {
         })
 }
 
-/// Seal arbitrary bytes as base64 string — used by D1 transport layer.
+/// Encode arbitrary bytes as a `b64:`-prefixed string.
 #[must_use]
 pub fn bytes_to_b64_string(bytes: &[u8]) -> String {
     format!("b64:{}", BASE64.encode(bytes))

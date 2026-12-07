@@ -17,7 +17,7 @@ use bookclerk_plugin_sdk::{Result, SdkError};
 ///
 /// The kit binary owns the definitions (`bookclerk_db_testkit::Profile`); it
 /// refuses a name outside this list, so the two stay aligned by its test.
-pub const TEST_DATABASE_PROFILES: [&str; 3] = ["first-party", "d1", "minimum"];
+pub const TEST_DATABASE_PROFILES: [&str; 2] = ["first-party", "minimum"];
 
 /// Environment variable the SDK wrappers read for the kit binary's path.
 pub const KIT_BINARY_ENV: &str = "BOOKCLERK_DB_TESTKIT";

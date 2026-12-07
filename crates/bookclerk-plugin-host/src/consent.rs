@@ -615,7 +615,7 @@ pub struct PluginGrant {
     /// Operator-denied TCP grants (even if the current manifest still lists them).
     ///
     /// Same PluginKey upgrades must not silently restore a TCP host the operator
-    /// removed. Host spawn overlays (postgres URL, D1, ABS, S3) may still add
+    /// removed. Host spawn overlays (postgres URL, ABS, S3) may still add
     /// destinations from operator config after this set is applied.
     #[serde(default)]
     pub operator_denied_tcp: BTreeSet<TcpGrant>,
@@ -3176,7 +3176,6 @@ pub fn inject_workerd_grant_env(cmd: &mut Command, grant: &PluginGrant) {
 /// native guest can `connect()` it. Covers:
 ///
 /// - active Postgres `[database.postgres].url`
-/// - active D1 `[database.d1].api_base`
 ///
 /// Occupancy is uniquified with [`crate::resolve_plugin_slot`]: a bare alias
 /// overlays only the unique occupant, and a PluginKey never overlays a twin.
@@ -3199,12 +3198,11 @@ pub fn overlay_host_implied_network(
         return;
     }
     overlay_postgres_url(grant, plugin, config, discovered);
-    overlay_d1_api_base(grant, plugin, config, discovered);
 }
 
 /// SHA-256 of host config that participates in implied network overlays.
 ///
-/// Changing a Postgres URL or D1 API origin must mint a new executor
+/// Changing a Postgres URL must mint a new executor
 /// `configuration_revision` and fence live sessions. Plugin endpoints are
 /// network settings the operator approves, not host overlays.
 #[must_use]
@@ -3228,12 +3226,6 @@ pub fn host_overlay_config_digest(config: &Config) -> String {
     if config.database.postgres.stored_credential {
         hasher.update(b"\nstored_credential");
     }
-    hasher.update(b"\nd1\n");
-    hasher.update(config.database.d1.api_base.as_bytes());
-    hasher.update(b"\n");
-    hasher.update(config.database.d1.account_id.as_bytes());
-    hasher.update(b"\n");
-    hasher.update(config.database.d1.database_id.as_bytes());
     hex::encode(hasher.finalize())
 }
 
@@ -3343,23 +3335,10 @@ fn overlay_postgres_url(
     overlay_tcp_host(grant, &host, port);
 }
 
-/// Overlay TCP for `[database.d1].api_base` when this guest is the active D1 plugin.
-fn overlay_d1_api_base(
-    grant: &mut PluginGrant,
-    plugin: &crate::discover::DiscoveredPlugin,
-    config: &Config,
-    discovered: &[crate::discover::DiscoveredPlugin],
-) {
-    if !overlay_database_slot_matches(plugin, config, DatabasePluginKind::D1, discovered) {
-        return;
-    }
-    overlay_http_url(grant, &config.database.d1.api_base, 443);
-}
-
 /// True when `plugin` is the selected `[database].plugin` occupant of `kind`.
 ///
 /// A provenance-qualified PluginKey matches only that key. Kind tokens
-/// (`postgres`, `pg`, `d1`) resolve through [`crate::resolve_plugin_slot`] so
+/// (`postgres`, `pg`) resolve through [`crate::resolve_plugin_slot`] so
 /// corrupt duplicate aliases fail closed instead of inheriting the operator URL.
 fn overlay_database_slot_matches(
     plugin: &crate::discover::DiscoveredPlugin,
@@ -3381,34 +3360,12 @@ fn overlay_database_slot_matches(
     overlay_unique_occupant(plugin, kind_id.unwrap_or(spec), discovered)
 }
 
-/// Parses an HTTP(S) URL or bare host and grants TCP + implied CIDRs.
-fn overlay_http_url(grant: &mut PluginGrant, raw: &str, default_port: u16) {
-    let Some((host, port)) = tcp_target_from_http_url(raw, default_port) else {
-        return;
-    };
-    overlay_tcp_host(grant, &host, port);
-}
-
 /// Grants TCP for `host:port` plus loopback/private CIDRs when `host` is not public.
 fn overlay_tcp_host(grant: &mut PluginGrant, host: &str, port: u16) {
     add_tcp_grant(grant, host, port);
     for cidr in implied_cidrs_for_host(host) {
         grant.address_cidrs.insert(cidr);
     }
-}
-
-/// Host + port for an HTTP(S) URL or a scheme-less host[:port].
-fn tcp_target_from_http_url(raw: &str, default_port: u16) -> Option<(String, u16)> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let parsed = url::Url::parse(trimmed)
-        .ok()
-        .or_else(|| url::Url::parse(&format!("https://{trimmed}")).ok())?;
-    let host = parsed.host_str()?.to_string();
-    let port = parsed.port_or_known_default().unwrap_or(default_port);
-    Some((host, port))
 }
 
 /// Inserts `host:port` into the effective TCP grant set (merging ports).
@@ -4254,34 +4211,6 @@ mode = "outbound"
     }
 
     #[test]
-    fn overlay_d1_api_base_implies_tcp() {
-        let dir = tempfile::tempdir().unwrap();
-        let plugin = first_party_database(
-            dir.path(),
-            "bookclerk-plugin-database-d1",
-            "d1",
-            r#"
-api_version = 3
-id = "d1"
-runtime = "native"
-command = "./guest"
-entrypoints = ["databaseAdapter"]
-
-[capabilities.network]
-mode = "outbound"
-
-[vars]
-"#,
-        );
-        let mut config = Config::default();
-        config.database.plugin = "d1".into();
-        config.database.d1.api_base = "https://api.cloudflare.com/client/v4".into();
-        let mut grant = consent_request(&plugin.manifest, plugin.plugin_key());
-        overlay_host_implied_network(&mut grant, &plugin, &config, std::slice::from_ref(&plugin));
-        assert!(grant.egress_policy().allows_tcp("api.cloudflare.com", 443));
-    }
-
-    #[test]
     fn overlay_third_party_postgres_alias_does_not_get_host_url() {
         let dir = tempfile::tempdir().unwrap();
         let plugin = discovered(
@@ -4309,36 +4238,6 @@ mode = "outbound"
         assert!(
             grant.tcp.is_empty() && grant.address_cidrs.is_empty(),
             "third-party postgres alias must not inherit host URL overlay: {grant:?}"
-        );
-    }
-
-    #[test]
-    fn overlay_third_party_d1_alias_does_not_get_api_base() {
-        let dir = tempfile::tempdir().unwrap();
-        let plugin = discovered(
-            dir.path(),
-            r#"
-api_version = 3
-id = "d1"
-runtime = "native"
-command = "./guest"
-entrypoints = ["databaseAdapter"]
-
-[capabilities.network]
-mode = "outbound"
-
-[vars]
-"#,
-        );
-        assert!(crate::first_party_database_kind(&plugin).is_none());
-        let mut config = Config::default();
-        config.database.plugin = "d1".into();
-        config.database.d1.api_base = "https://api.cloudflare.com/client/v4".into();
-        let mut grant = consent_request(&plugin.manifest, plugin.plugin_key());
-        overlay_host_implied_network(&mut grant, &plugin, &config, std::slice::from_ref(&plugin));
-        assert!(
-            grant.tcp.is_empty(),
-            "third-party d1 alias must not inherit host D1 API overlay"
         );
     }
 

@@ -2466,7 +2466,7 @@ mod tests {
     /// writes go to the plugin as atomic batches instead.
     #[tokio::test]
     async fn candidates_replace_without_an_interactive_transaction() {
-        let (store, sizes) = batch_store(DbCapabilities::advertised_d1()).await;
+        let (store, sizes) = batch_store(DbCapabilities::advertised_sqlite()).await;
         let alice = DiscoverSubject::User(1);
         let pool = refs(&store, &["a", "b", "c"]).await;
         store
@@ -2517,7 +2517,7 @@ mod tests {
     /// and the replace still keeps only the new rows of that store.
     #[tokio::test]
     async fn candidates_replace_in_batches_past_the_statement_cap() {
-        let mut caps = DbCapabilities::advertised_d1();
+        let mut caps = DbCapabilities::advertised_sqlite();
         caps.max_statements = bookclerk_plugin_abi::HOST_MIN_STATEMENTS;
         let (store, sizes) = batch_store(caps).await;
         let alice = DiscoverSubject::User(1);
@@ -2539,7 +2539,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let names: Vec<String> = (0..60).map(|i| format!("n{i:02}")).collect();
+        let names: Vec<String> = (0..160).map(|i| format!("n{i:03}")).collect();
         let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut fresh = refs(&store, &["kept"]).await;
         fresh.extend(refs(&store, &name_refs).await);
@@ -2554,11 +2554,11 @@ mod tests {
             .await
             .unwrap();
 
-        // 61 upsert pairs and the delete: 123 statements in batches of at most 40.
+        // 161 upsert pairs and the delete: 323 statements in batches of at most 100.
         let sent = sizes.lock().unwrap().clone();
-        assert_eq!(sent.iter().sum::<usize>(), 123);
+        assert_eq!(sent.iter().sum::<usize>(), 323);
         assert!(sent.len() >= 4, "{sent:?}");
-        assert!(sent.iter().all(|n| *n <= 40), "{sent:?}");
+        assert!(sent.iter().all(|n| *n <= 100), "{sent:?}");
         let listed = store.list_discover_candidates(&alice).await.unwrap();
         let mut libro: Vec<&str> = listed
             .iter()
@@ -2566,7 +2566,7 @@ mod tests {
             .map(|c| c.listing.product_id.as_str())
             .collect();
         libro.sort_unstable();
-        assert_eq!(libro.len(), 61);
+        assert_eq!(libro.len(), 161);
         assert!(!libro.contains(&"old"));
         assert!(libro.contains(&"kept"));
         assert!(listed
@@ -2709,7 +2709,7 @@ mod tests {
         let store = sqlite::memory(Profile::Minimum).await.into_store();
         let alice = DiscoverSubject::User(1);
         store
-            .put_discover_feed(&alice, &"x".repeat(20_000), SeedScope::Own, None)
+            .put_discover_feed(&alice, &"x".repeat(200_000), SeedScope::Own, None)
             .await
             .unwrap();
         discover_feed_parts::Entity::delete_many()

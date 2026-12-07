@@ -17,7 +17,6 @@
 
 /// Bounded scalar reads, ranges, and digest helpers.
 mod bounded;
-pub mod cloudflare_api;
 /// Error types returned by destination storage backends.
 mod error;
 mod fanout;

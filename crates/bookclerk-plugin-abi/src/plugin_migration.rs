@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn an_apply_batch_over_max_statements_is_refused_with_advice_to_split() {
-        // 37 operations + 3 host statements is exactly the host minimum.
+        // 37 operations + 3 host statements fill a cap of 40 exactly.
         require_plugin_migration_apply_fits("m1", 37, 40).unwrap();
         require_plugin_migration_apply_fits("m1", 10_000, 0).unwrap();
         let err = require_plugin_migration_apply_fits("big", 38, 40).unwrap_err();

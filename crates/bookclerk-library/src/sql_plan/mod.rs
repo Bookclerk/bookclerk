@@ -691,8 +691,8 @@ mod limits_tests {
     }
 
     #[test]
-    fn advertised_d1_rejects_more_than_max_binds() {
-        let caps = DbCapabilities::advertised_d1();
+    fn host_minimum_rejects_more_than_max_binds() {
+        let caps = DbCapabilities::host_minimum();
         let binds = vec![DbValue::Int64(1); (caps.max_binds as usize) + 1];
         let plan = compiled(vec![stmt("SELECT 1", binds)], 0);
         let err = validate_plan(&plan, &caps).unwrap_err();
@@ -701,7 +701,7 @@ mod limits_tests {
 
     #[test]
     fn validate_execute_request_n_plus_one_pattern_columns_function_args() {
-        let mut caps = DbCapabilities::advertised_d1();
+        let mut caps = DbCapabilities::host_minimum();
         let n = caps.max_pattern_bytes as usize;
         let ok = ExecuteRequest {
             operation_id: "op".into(),
@@ -774,7 +774,6 @@ mod limits_tests {
         for mut advertised in [
             DbCapabilities::advertised_sqlite(),
             DbCapabilities::advertised_postgres(),
-            DbCapabilities::advertised_d1(),
         ] {
             advertised.max_binds = advertised.max_binds.min(8);
             advertised.max_statements = advertised.max_statements.min(4);
@@ -1287,88 +1286,6 @@ mod limits_tests {
         ] {
             assert_eq!(rewrite(unchanged), None, "{unchanged}");
         }
-    }
-
-    fn integer_column_add_sql(adds: usize) -> String {
-        let mut sql = String::from("SELECT n");
-        for _ in 0..adds {
-            sql.push_str("+n");
-        }
-        sql.push_str(" FROM t");
-        sql
-    }
-
-    fn integer_column_request(sql: &str) -> bookclerk_plugin_abi::ExecuteRequest {
-        use bookclerk_plugin_abi::{
-            DbPlanStatementKind, DbResultSelection, DbValue, ExecuteRequest, TypedDbStatement,
-        };
-        ExecuteRequest {
-            operation_id: "col".into(),
-            request_hash: String::new(),
-            statements: vec![TypedDbStatement {
-                sql: sql.to_string(),
-                parameters: Vec::<DbValue>::new(),
-                kind: DbPlanStatementKind::Select,
-                max_rows: 0,
-                result_selection: DbResultSelection::Rows,
-            }],
-            deadline_unix_ms: 0,
-        }
-    }
-
-    #[test]
-    fn proven_execute_rejects_integer_column_overflow_without_engine_identity() {
-        use bookclerk_plugin_abi::{typecheck_execute_request_proofs, SqlType, SqlTypeEnv};
-        let mut caps = DbCapabilities::advertised_sqlite();
-        caps.max_lowered_statement_bytes = 100_000;
-        let mut env = SqlTypeEnv::new();
-        env.insert_table("t", vec![("n".into(), SqlType::Integer)]);
-        let proven_ok = |adds: usize| {
-            let sql = integer_column_add_sql(adds);
-            let req = integer_column_request(&sql);
-            if super::validate_execute_request(&req, &caps).is_err() {
-                return false;
-            }
-            let Ok(proofs) = typecheck_execute_request_proofs(&req, &env) else {
-                return false;
-            };
-            super::validate_proven_execute_request(&req, &proofs, &caps).is_ok()
-        };
-        let mut lo = 0usize;
-        let mut hi = 1usize;
-        while hi < 800 && proven_ok(hi) {
-            lo = hi;
-            hi = (hi.saturating_mul(2)).min(800);
-        }
-        while lo + 1 < hi {
-            let mid = lo + (hi - lo) / 2;
-            if proven_ok(mid) {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        assert!(lo >= 1, "expected an admitted INTEGER column chain");
-
-        let sql_ok = integer_column_add_sql(lo);
-        let req_ok = integer_column_request(&sql_ok);
-        super::validate_execute_request(&req_ok, &caps).expect("canonical N");
-        let proofs_ok = typecheck_execute_request_proofs(&req_ok, &env).expect("typecheck N");
-        assert!(!proofs_ok[0].integer_arith_sites.is_empty());
-        super::validate_proven_execute_request(&req_ok, &proofs_ok, &caps)
-            .expect("host proven path must accept N");
-
-        let sql_over = integer_column_add_sql(lo + 1);
-        let req_over = integer_column_request(&sql_over);
-        super::validate_execute_request(&req_over, &caps)
-            .expect("canonical N+1 must still admit against an empty catalog");
-        let proofs_over = typecheck_execute_request_proofs(&req_over, &env).expect("typecheck N+1");
-        let err = super::validate_proven_execute_request(&req_over, &proofs_over, &caps)
-            .expect_err("host proven path must reject N+1");
-        assert!(
-            err.to_string().contains("maxLoweredStatementBytes"),
-            "host proven path must reject without consulting an engine: {err}"
-        );
     }
 }
 

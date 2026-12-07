@@ -104,7 +104,7 @@ class DefaultProfileTests(unittest.TestCase):
             self.assertEqual(default_profile(None), "minimum")
             os.environ["BOOKCLERK_DB_TESTKIT_PROFILE"] = "first-party"
             self.assertEqual(default_profile(None), "first-party")
-            self.assertEqual(default_profile("d1"), "d1")
+            self.assertEqual(default_profile("minimum"), "minimum")
             os.environ["BOOKCLERK_DB_TESTKIT_PROFILE"] = "huge"
             with self.assertRaisesRegex(ValueError, "unknown test database profile 'huge'"):
                 asyncio.run(create_test_database())
@@ -219,9 +219,9 @@ class CloseTests(unittest.TestCase):
 
     def test_a_lingering_process_is_killed(self) -> None:
         """A kit that ignores the closed stdin is killed after the stop timeout."""
-        serving = testkit._Serving(url="http://127.0.0.1:1", token="t", profile="d1")
+        serving = testkit._Serving(url="http://127.0.0.1:1", token="t", profile="minimum")
         process = _FakeProcess(exits=False)
-        db = testkit.TestDatabase("d1", process, serving)
+        db = testkit.TestDatabase("minimum", process, serving)
         with mock.patch.object(testkit, "_STOP_TIMEOUT_SECONDS", 0.05):
             _run(db.close())
         self.assertTrue(process.killed)
@@ -247,14 +247,16 @@ class TestDatabaseTests(unittest.TestCase):
         """With ``BOOKCLERK_DB_TESTKIT_PROFILE`` set, a no-argument open serves that profile."""
 
         async def scenario() -> None:
-            async with await create_test_database(profile="d1", migrations=MIGRATIONS) as explicit:
-                d1_limits = await explicit.limits()
+            async with await create_test_database(
+                profile="first-party", migrations=MIGRATIONS
+            ) as explicit:
+                explicit_limits = await explicit.limits()
             async with await create_test_database(migrations=MIGRATIONS) as db:
-                self.assertEqual(db.profile, "d1")
-                self.assertEqual(await db.limits(), d1_limits)
+                self.assertEqual(db.profile, "first-party")
+                self.assertEqual(await db.limits(), explicit_limits)
 
         saved = os.environ.pop("BOOKCLERK_DB_TESTKIT_PROFILE", None)
-        os.environ["BOOKCLERK_DB_TESTKIT_PROFILE"] = "d1"
+        os.environ["BOOKCLERK_DB_TESTKIT_PROFILE"] = "first-party"
         try:
             _run(scenario())
         finally:

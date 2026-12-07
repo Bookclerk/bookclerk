@@ -1472,8 +1472,8 @@ pub fn cast_is_legal(from: SqlType, to: SqlType) -> bool {
 
 /// Portable SQL-v1 `json_object` maximum argument count (16 key/value pairs).
 ///
-/// Matches Cloudflare D1's physical function-argument limit
-/// ([`crate::D1_MAX_FUNCTION_ARGS`]). Larger objects are not admitted; adapters
+/// It stays 16 pairs in BookclerkSQL v2 even though the `maxFunctionArgs`
+/// minimum is higher. Larger objects are not admitted; adapters
 /// must not emulate them with `json_patch` (JSON Merge Patch deletes nulls).
 pub const SQL_V1_JSON_OBJECT_MAX_ARGS: usize = 32;
 
@@ -5198,7 +5198,7 @@ mod tests {
         assert!(!sql_v1_helper_arity_ok("json_object", 65));
         assert_eq!(
             sql_v1_helper_arity("json_object"),
-            Some((2, crate::D1_MAX_FUNCTION_ARGS as usize))
+            Some((2, crate::SQL_V1_JSON_OBJECT_MAX_ARGS))
         );
         assert!(sql_v1_helper_arity_ok("coalesce", 2));
         for sql in [

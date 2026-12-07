@@ -874,17 +874,6 @@ impl Config {
                 self.database.sqlite.path = Some(PathBuf::from(v));
             }
         }
-        if let Ok(v) = std::env::var("BOOKCLERK_D1_ACCOUNT_ID") {
-            self.database.d1.account_id = v;
-        }
-        if let Ok(v) = std::env::var("BOOKCLERK_D1_DATABASE_ID") {
-            self.database.d1.database_id = v;
-        }
-        if let Ok(v) = std::env::var("BOOKCLERK_D1_API_BASE") {
-            if !v.trim().is_empty() {
-                self.database.d1.api_base = v;
-            }
-        }
         if let Ok(v) = std::env::var("BOOKCLERK_DATABASE_POSTGRES_URL") {
             if !v.trim().is_empty() {
                 self.database.postgres.url = Some(v.trim().to_string());
@@ -1240,12 +1229,13 @@ impl Config {
                 }
             }
         }
-        for env_key in ["BOOKCLERK_D1_API_TOKEN", "CLOUDFLARE_API_TOKEN"] {
-            if let Ok(v) = std::env::var(env_key) {
-                let trimmed = v.trim();
-                if !trimmed.is_empty() {
-                    crate::redact::register_secret(trimmed);
-                }
+        // Operators commonly keep a Cloudflare token in the environment for
+        // other tools; keep it out of logs even though no first-party
+        // database reads it any more.
+        if let Ok(v) = std::env::var("CLOUDFLARE_API_TOKEN") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                crate::redact::register_secret(trimmed);
             }
         }
         // Postgres URL contains credentials — register as a secret for redaction.

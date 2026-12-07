@@ -8,16 +8,15 @@
  * adapter's advertised caps, and a result past a cap is a typed
  * `limit_exceeded` error. {@link createTestDatabase} gives a Vitest or
  * `node:test` suite that same binding, backed by the `bookclerk-db-testkit`
- * binary from the Bookclerk workspace under one of three capability
+ * binary from the Bookclerk workspace under one of two capability
  * profiles:
  *
  * - `first-party`: the shipped sqlite and Postgres adapters (256 KiB
  *   results, streamed reads).
- * - `d1`: the D1 adapter (smaller payload and statement limits).
- * - `minimum`: the smallest advertisement a host connects to (4,096-byte
- *   results, 1,024-byte cells, one row per statement, no streamed reads).
+ * - `minimum`: the smallest advertisement a host connects to (128 KiB
+ *   results, 64 KiB cells, 1,000 rows per statement, no streamed reads).
  *
- * Run plugin database code under all three ({@link TEST_DATABASE_PROFILES}):
+ * Run plugin database code under both ({@link TEST_DATABASE_PROFILES}):
  * what works on the shipped adapters has to work when an adapter
  * advertises only the minimums.
  *
@@ -87,7 +86,7 @@ export {
 } from "./testkit-tcp.js";
 
 /** The capability profiles the kit enforces, in the order conformance runs report them. */
-export const TEST_DATABASE_PROFILES = ["first-party", "d1", "minimum"] as const;
+export const TEST_DATABASE_PROFILES = ["first-party", "minimum"] as const;
 
 /** One of {@link TEST_DATABASE_PROFILES}. */
 export type TestDatabaseProfile = (typeof TEST_DATABASE_PROFILES)[number];

@@ -2113,9 +2113,12 @@ mod tests {
         let err = guest_query_page(stmt("SELECT id, v FROM query_page_huge"), "", 5)
             .await
             .unwrap_err();
+        // The cell cap sits below the scalar cap, so either refusal is right.
         assert!(
-            err.contains(&MAX_SCALAR_BYTES.to_string()) || err.contains("exceeds"),
-            "expected scalar-cap error while reading the oversized row, got {err}"
+            err.contains(&MAX_SCALAR_BYTES.to_string())
+                || err.contains("exceeds")
+                || err.contains("maxCellBytes"),
+            "expected a cell- or scalar-cap error while reading the oversized row, got {err}"
         );
     }
 

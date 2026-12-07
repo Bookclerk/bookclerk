@@ -416,7 +416,7 @@ pub enum PluginDbCommand {
     /// Drop provisioned binding units and their registry rows.
     ///
     /// Physically deletes the SQLite file (and journal sidecars), drops the
-    /// PostgreSQL database, or deletes the Cloudflare D1 database, then
+    /// PostgreSQL database, then
     /// removes the registry row. Physical delete must succeed first; unknown
     /// adapters fail closed and keep the row.
     Drop {
@@ -1209,9 +1209,9 @@ struct PluginDbListItem {
     binding: String,
     /// Adapter PluginKey that provisioned the unit.
     adapter_plugin_key: String,
-    /// Diagnostic adapter family (`sqlite`, `postgres`, `d1`).
+    /// Diagnostic adapter family (`sqlite`, `postgres`, or a third-party adapter's).
     backend_kind: String,
-    /// Backend-native unit: file path, Postgres database name, or D1 database name.
+    /// Backend-native unit: file path or Postgres database name.
     unit_ref: String,
     /// RFC 3339 provisioning time.
     created_at: String,

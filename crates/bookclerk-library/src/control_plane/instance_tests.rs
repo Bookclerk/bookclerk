@@ -1327,18 +1327,27 @@ async fn concurrent_pins_never_leave_an_older_version_on_top() {
         pin_plugin_schema(&store, &older),
     );
     let (a, b) = (a.unwrap(), b.unwrap());
-    assert_eq!(
-        a.change,
-        SchemaPinChange::Upgraded {
-            previous_version: "0.1.0".into()
+    // 0.3.0 upgrades from whatever landed before it: 0.1.0, or 0.2.0 when
+    // the older pin won the race and itself upgraded from 0.1.0.
+    match &a.change {
+        SchemaPinChange::Upgraded { previous_version } if previous_version == "0.1.0" => {
+            let older_outcome_ok = match &b.change {
+                SchemaPinChange::Stale { .. } => true,
+                SchemaPinChange::Upgraded { previous_version } => previous_version == "0.1.0",
+                _ => false,
+            };
+            assert!(older_outcome_ok, "{:?}", b.change);
         }
-    );
-    let older_outcome_ok = match &b.change {
-        SchemaPinChange::Stale { .. } => true,
-        SchemaPinChange::Upgraded { previous_version } => previous_version == "0.1.0",
-        _ => false,
-    };
-    assert!(older_outcome_ok, "{:?}", b.change);
+        SchemaPinChange::Upgraded { previous_version } if previous_version == "0.2.0" => {
+            assert_eq!(
+                b.change,
+                SchemaPinChange::Upgraded {
+                    previous_version: "0.1.0".into()
+                }
+            );
+        }
+        other => panic!("0.3.0 must upgrade from 0.1.0 or 0.2.0: {other:?}"),
+    }
     let pinned = load_plugin_schema(&store, KEY).await.unwrap().unwrap();
     assert_eq!(pinned.package_version, "0.3.0");
     assert_eq!(pinned.recorded_by_node, "node-a");

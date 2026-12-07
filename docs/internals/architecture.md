@@ -54,7 +54,7 @@ Bookclerk uses four first-class plugin roles (in-process and/or external):
 | --- | --- | --- |
 | **Source** | `ContentSource` | `audible`, `libro`, `chirp`, `graphicaudio` |
 | **Output / destination** | storage backends under `[output.*]` | `local`, `s3`, `r2`, `b2` |
-| **Database** | SeaORM connection under `[database]` | `sqlite` (default), `d1` |
+| **Database** | SeaORM connection under `[database]` | `sqlite` (default), `postgres` |
 | **Integration** | `Integration` | `audiobookshelf`, SPA portal claim helpers |
 
 Third-party plugins are separate executables discovered via `plugin.toml` and
@@ -71,7 +71,7 @@ Database backends are selected via `[database].plugin` (see [database.md](../ser
 external `databaseAdapter` guests are **required** (no in-process fallback).
 Guests speak BookclerkSQL only. The host owns schema, admission, typing,
 authorization, and proofs; adapters lower the proven request to SQLite,
-PostgreSQL 16+, or Cloudflare D1
+or PostgreSQL 16+
 ([ADR: SQL database contract](../adr/sql-database-contract.md)).
 
 ## Workspace crates (by concern)

@@ -37,7 +37,7 @@ use crate::library_link::{
 };
 use crate::models::WorkRecord;
 
-/// Most ids bound in one `IN (...)` lookup, under D1's bind cap.
+/// Most ids bound in one `IN (...)` lookup by a reader that does not probe its statements.
 const LOOKUP_CHUNK: usize = 90;
 
 /// Binds a lookup keeps free for its predicates besides the `IN (...)`
@@ -62,13 +62,9 @@ const WIDE_LOOKUP_CHUNK: usize = 900;
 
 /// Ids bound per `IN (...)` lookup by a reader that sizes each statement
 /// to the backend: as many as `max_binds` allows after
-/// [`LOOKUP_RESERVED_BINDS`], up to [`WIDE_LOOKUP_CHUNK`]. A backend with
-/// no more binds than D1 reads what [`lookup_chunk`] gives it; one with
-/// room reads a large library in a tenth of the round trips.
+/// [`LOOKUP_RESERVED_BINDS`], up to [`WIDE_LOOKUP_CHUNK`], so a large
+/// library reads in a tenth of the round trips [`lookup_chunk`] needs.
 fn wide_lookup_chunk(max_binds: u32) -> usize {
-    if max_binds <= bookclerk_plugin_abi::D1_MAX_BINDS {
-        return lookup_chunk(max_binds);
-    }
     usize::try_from(max_binds)
         .unwrap_or(LOOKUP_CHUNK)
         .saturating_sub(LOOKUP_RESERVED_BINDS)
@@ -4562,9 +4558,13 @@ mod store_tests {
         assert_eq!(lookup_chunk(32), 24);
         assert_eq!(lookup_chunk(1), 1);
         assert_eq!(lookup_chunk(u32::MAX), LOOKUP_CHUNK);
-        // A reader that probes its statements follows the backend: D1's
-        // cap reads as before, a roomier backend reads ten times as many.
-        assert_eq!(wide_lookup_chunk(100), LOOKUP_CHUNK);
+        // A reader that probes its statements follows the backend, up to
+        // ten times as many ids as a fixed lookup.
+        assert_eq!(wide_lookup_chunk(100), 92);
+        assert_eq!(
+            wide_lookup_chunk(bookclerk_plugin_abi::HOST_MIN_BINDS),
+            WIDE_LOOKUP_CHUNK
+        );
         assert_eq!(wide_lookup_chunk(32), 24);
         assert_eq!(wide_lookup_chunk(1), 1);
         assert_eq!(
@@ -5316,8 +5316,8 @@ mod store_tests {
     }
 
     /// A chunked lookup of long ids sends only statements the backend
-    /// admits: on D1 a full-width lookup of UUIDs is past `maxPayloadBytes`,
-    /// so the chunks narrow, and every id is still read.
+    /// admits, narrowing a chunk that would pass `maxPayloadBytes`, and
+    /// every id is still read.
     #[tokio::test]
     async fn a_chunked_lookup_of_uuids_fits_the_payload_cap_under_every_profile() {
         use crate::entities::store_listings;
@@ -5335,10 +5335,6 @@ mod store_tests {
             let admits = |part: &[String]| {
                 store.admits_read(&crate::control_plane::sea_exec(&query(part)).unwrap())
             };
-            let full = store.lookup_chunk();
-            if profile == Profile::D1 {
-                assert!(!admits(&ids[..full]), "a full-width UUID lookup fits D1");
-            }
             // Every call starting at the same id is a probe until the last,
             // which is the statement sent.
             let calls = Mutex::new(Vec::<(String, usize)>::new());
@@ -5365,8 +5361,8 @@ mod store_tests {
     }
 
     /// A page of long product ids (UUIDs, as some storefronts use) fits the
-    /// payload cap of every profile: a D1 statement carries about 3.6 KB, so
-    /// a lookup sized from the bind cap alone would be refused.
+    /// payload cap of every profile, so a lookup sized from the bind cap
+    /// alone is never refused.
     #[tokio::test]
     async fn a_page_of_uuid_product_ids_records_under_every_profile() {
         use crate::entities::store_listings;

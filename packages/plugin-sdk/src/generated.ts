@@ -5907,7 +5907,7 @@ export interface DbCapabilities {
   /**
    * Maximum arguments in one physical function call after adapter hiding
    * (nested min / max / coalesce). Portable json_object is already ≤ 32
-   * arguments (16 pairs), matching D1. `0` is unspecified.
+   * arguments (16 pairs). `0` is unspecified.
    */
   maxFunctionArgs: number;
   /** Maximum columns in one CREATE TABLE / result row. `0` is unspecified. */
@@ -5920,12 +5920,9 @@ export interface DbCapabilities {
    */
   maxPatternBytes: number;
   /**
-   * Maximum UTF-8 bytes of sqlite-family lowered SQL the adapter can realize
-   * for one statement (INTEGER overflow wraps, LIKE→GLOB, NULLIF, INSERT OR
-   * IGNORE, query LIMIT wrap, bytes-placeholder expansion). `0` is
-   * unspecified: the host does not enforce a lowered-size ceiling. First-party
-   * D1 advertises 100000. Hosts compare a standardized Bookclerk lowering
-   * upper bound against this number and must not branch on engine identity.
+   * Retired in BookclerkSQL v2: hosts no longer read it, and adapters send
+   * `0`. It bounded the lowered SQL of an engine with a physical
+   * statement-length cap. The ordinal stays reserved.
    */
   maxLoweredStatementBytes: number;
   /**
@@ -5983,7 +5980,7 @@ export interface Database {
   /**
    * Physically drop one provisioned binding unit (`unitRef` is adapter-owned).
    *
-   * @param unitRef - Adapter-native unit (sqlite path, postgres database, D1 name).
+   * @param unitRef - Adapter-native unit (sqlite path or postgres database).
    * @returns {@link EmptyReply}
    */
   dropUnit(unitRef: string): Promise<EmptyReply>;
