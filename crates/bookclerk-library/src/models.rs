@@ -1022,9 +1022,16 @@ pub struct TitleRequestRecord {
     #[serde(default)]
     #[schema(example = "isbn:9780441478125")]
     pub work_key: String,
-    /// The work the wish is for; wishes for one work are one queue entry.
+    /// The work the wish is for; wishes for one work in one kind of
+    /// recording are one queue entry.
     #[schema(example = "7c1e9a2b-3d4f-4e5a-9b6c-8d7e0f1a2b3c")]
     pub work_id: String,
+    /// The kind of recording the wish is for: the track of the edition it
+    /// names. Only a holding of that track satisfies it (owning the
+    /// narrated book leaves a wish for the dramatised one open). Absent
+    /// when the wish names no edition, so any recording satisfies it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording: Option<crate::RecordingTrack>,
     /// The edition the wish named, when the library knows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "0b8e3f2a-5c1d-5e7f-9a2b-4c6d8e0f1a3b")]
@@ -1202,8 +1209,15 @@ pub struct GlobalQueueEntry {
     /// Bibliographic card key of the newest wish (see
     /// [`TitleRequestRecord::work_key`]); clients match cards on it.
     pub work_key: String,
-    /// The work every wish of this entry is for: the queue groups by it.
+    /// The work every wish of this entry is for: the queue groups by it
+    /// and by [`GlobalQueueEntry::recording`].
     pub work_id: String,
+    /// The kind of recording every wish of this entry names (the track of
+    /// the edition each was made on); absent for wishes naming no edition,
+    /// which any recording of the work satisfies. Wishes for one work in
+    /// two tracks (narrated and dramatised) are two entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording: Option<crate::RecordingTrack>,
     /// The edition the newest wish naming one is for (`editions.id`); the
     /// entry's title, identifiers and cover describe that edition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1320,7 +1334,25 @@ pub fn push_queue_wisher(wishers: &mut Vec<QueueWisher>, wisher: QueueWisher) {
     }
 }
 
+/// The key of the queue entry wishes for `work_id` in `recording` fall
+/// in: the work id alone for wishes naming no track, else the work id and
+/// the track's key (`work#narration:full:en`). Keys are compared, never
+/// parsed.
+#[must_use]
+pub fn queue_entry_key(work_id: &str, recording: Option<&crate::RecordingTrack>) -> String {
+    match recording {
+        None => work_id.to_string(),
+        Some(track) => format!("{work_id}#{}", track.key()),
+    }
+}
+
 impl GlobalQueueEntry {
+    /// The key that identifies this entry (see [`queue_entry_key`]).
+    #[must_use]
+    pub fn entry_key(&self) -> String {
+        queue_entry_key(&self.work_id, self.recording.as_ref())
+    }
+
     /// Adds `wisher` when they are not already present (capped at 16).
     ///
     /// Duplicate people keep the richer picture and name fields.

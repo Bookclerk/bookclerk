@@ -972,13 +972,15 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         fetched_at TEXT NOT NULL
     )",
     ),
-    // Stored taste ranking of the shared request queue: one row per wished-for
-    // work, refreshed by the `discover_request_queue` job (which deletes rows
-    // for works no longer wished for, so no foreign key is needed). Entry metadata
-    // and wish counts stay on `title_requests` and are joined at read time.
+    // Stored taste ranking of the shared request queue: one row per queue
+    // entry (a wished-for work in one kind of recording, keyed as
+    // `queue_entry_key` builds it), refreshed by the `discover_request_queue`
+    // job (which deletes rows for entries no longer wished for, so no foreign
+    // key is needed). Entry metadata and wish counts stay on `title_requests`
+    // and are joined at read time.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS discover_request_queue (
-        work_id TEXT PRIMARY KEY NOT NULL,
+        entry_key TEXT PRIMARY KEY NOT NULL,
         owned INTEGER NOT NULL DEFAULT 0,
         taste_score REAL NOT NULL DEFAULT 0,
         reasons_json TEXT NOT NULL DEFAULT '[]',

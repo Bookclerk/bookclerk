@@ -32,6 +32,7 @@ import { cn, pageWidthClass } from "@/lib/utils";
 import { formatDuration } from "@/lib/libraryFilters";
 import { queueDiscoverSearch } from "@/lib/routes";
 import { myWishFor } from "@/lib/myWish";
+import { notableRecording } from "@/lib/recording";
 
 /**
  * Wishlist view — personal wishes and the global request queue.
@@ -250,6 +251,9 @@ export function WishlistPage({
                         <p className="text-xs text-ink/70">
                           {[
                             title.authors ?? "Unknown author",
+                            notableRecording(
+                              mine.find((r) => r.uuid === title.wishlist_uuid)?.recording,
+                            ),
                             title.narrators ? `narr. ${title.narrators}` : null,
                             formatSeriesLabel(title.series, title.series_index),
                             title.length_minutes ? formatDuration(title.length_minutes) : null,
@@ -291,7 +295,8 @@ export function WishlistPage({
               <h2 className="text-base font-semibold text-ink">Global queue</h2>
               <p className="text-xs text-ink/70">
                 Shared household ranking: overall Discover taste, heavily boosted by how many people
-                wishlisted each title. Titles already in the library are omitted.
+                wishlisted each title. Titles already in the library, in the kind of recording
+                wished for, are omitted.
               </p>
             </div>
             {queueTitles.length === 0 ? (
@@ -301,7 +306,7 @@ export function WishlistPage({
                 {queueTitles.map((title, i) => {
                   const entry = queue[i];
                   return (
-                    <li key={title.work_key}>
+                    <li key={entry?.entry_key ?? title.work_key}>
                       <button
                         type="button"
                         className="flex w-full gap-2.5 text-left text-sm"
@@ -331,6 +336,7 @@ export function WishlistPage({
                           <p className="text-xs text-ink/70">
                             {[
                               title.authors ?? "Unknown author",
+                              notableRecording(entry?.recording),
                               formatSeriesLabel(title.series, title.series_index),
                               title.length_minutes ? formatDuration(title.length_minutes) : null,
                               entry && myWishFor(mine, entry) ? "on your list" : null,

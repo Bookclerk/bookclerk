@@ -12,10 +12,14 @@ use sea_orm::entity::prelude::*;
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
 #[sea_orm(table_name = "discover_request_queue")]
 pub struct Model {
-    /// The work (`works.id`) the entry's wishes are for; one row per work.
+    /// The entry's key: the work (`works.id`) its wishes are for, and the
+    /// kind of recording they name when they name one
+    /// (`crate::queue_entry_key`); one row per entry.
     #[sea_orm(primary_key, auto_increment = false)]
-    pub work_id: String,
-    /// 1 when the library already holds the entry's work, so the queue hides it.
+    pub entry_key: String,
+    /// 1 when the library already holds the entry's work in the kind of
+    /// recording it names (any recording, for an entry naming none), so
+    /// the queue hides it.
     pub owned: i64,
     /// Household taste score of the entry before the wish-count boost
     /// (finite; 0 when nothing in the library matches it).

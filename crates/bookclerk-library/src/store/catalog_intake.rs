@@ -251,8 +251,9 @@ impl LibraryStore {
     /// Points an open wish at the work (and edition) the stores placed it
     /// on, once its store lookups are done.
     ///
-    /// When the wisher already has an open wish for that work, this wish
-    /// is cancelled instead, since wishing twice for one work is one wish.
+    /// When the wisher already has an open wish for that work in the same
+    /// kind of recording, this wish is cancelled instead, since wishing
+    /// twice for one work in one recording is one wish.
     /// A change publishes `wishlist_changed` for the wish.
     ///
     /// # Errors
@@ -275,12 +276,13 @@ impl LibraryStore {
         {
             return Ok(Repointed::Unchanged);
         }
+        let edition_id = work.edition_id.clone().or(row.edition_id.clone());
         if row.work_id != work.work_id {
             // The wish itself is never folded into: a drain that read it
             // before another moved it would otherwise cancel it in favor
             // of itself.
             if let Some(existing) = self
-                .find_open_wishlist(row.identity_id, &work.work_id)
+                .find_open_wishlist(row.identity_id, &work.work_id, edition_id.as_deref())
                 .await?
                 .filter(|existing| existing.uuid != uuid)
             {
@@ -290,7 +292,6 @@ impl LibraryStore {
             }
         }
         let now = Utc::now().to_rfc3339();
-        let edition_id = work.edition_id.clone().or(row.edition_id.clone());
         title_requests::Entity::update_many()
             .col_expr(
                 title_requests::Column::WorkId,

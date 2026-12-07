@@ -821,13 +821,17 @@ impl LibraryStore {
         Ok(named_groups(works_of, &names))
     }
 
-    /// Which of `work_ids` an open wish of one wisher names.
+    /// Which of `work_ids` an open wish of one wisher names, in one kind of
+    /// recording.
     ///
     /// # Arguments
     ///
     /// * `work_ids` - The works to look for.
     /// * `identity_id` - The wisher, as the wishlist routes key them: a
     ///   patron's identity, or `None` for the operator's own wishes.
+    /// * `track` - Count only wishes this recording satisfies: a wish for
+    ///   the same kind of recording, or one naming no edition (any
+    ///   recording). `None` counts every wish.
     ///
     /// # Errors
     ///
@@ -836,22 +840,35 @@ impl LibraryStore {
         &self,
         work_ids: &[String],
         identity_id: Option<i64>,
+        track: Option<&crate::RecordingTrack>,
     ) -> Result<BTreeSet<String>> {
-        Ok(
-            find_chunked_paged(self, work_ids, &[title_requests::Column::Id], |chunk| {
-                let select = title_requests::Entity::find()
-                    .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()))
-                    .filter(title_requests::Column::WorkId.is_in(chunk.iter().cloned()));
-                match identity_id {
-                    Some(id) => select.filter(title_requests::Column::IdentityId.eq(id)),
-                    None => select.filter(title_requests::Column::IdentityId.is_null()),
+        let wishes = find_chunked_paged(self, work_ids, &[title_requests::Column::Id], |chunk| {
+            let select = title_requests::Entity::find()
+                .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()))
+                .filter(title_requests::Column::WorkId.is_in(chunk.iter().cloned()));
+            match identity_id {
+                Some(id) => select.filter(title_requests::Column::IdentityId.eq(id)),
+                None => select.filter(title_requests::Column::IdentityId.is_null()),
+            }
+        })
+        .await?;
+        let Some(track) = track else {
+            return Ok(wishes.into_iter().map(|r| r.work_id).collect());
+        };
+        let editions: Vec<String> = wishes.iter().filter_map(|r| r.edition_id.clone()).collect();
+        let tracks = self.edition_tracks(&editions).await?;
+        Ok(wishes
+            .into_iter()
+            .filter(|r| {
+                match r.edition_id.as_ref().map(|edition| tracks.get(edition)) {
+                    // No edition, or one whose kind this version does not
+                    // know: any recording answers it.
+                    None | Some(None) => true,
+                    Some(Some(wanted)) => wanted.accepts(track),
                 }
             })
-            .await?
-            .into_iter()
             .map(|r| r.work_id)
-            .collect(),
-        )
+            .collect())
     }
 
     /// The name key of the series or person `id`, for a browse cursor that

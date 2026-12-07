@@ -165,7 +165,11 @@ async fn a_series_page_reads_its_books_in_order_and_follows_a_merge() {
             .await
             .unwrap();
         assert_eq!(narrators.len(), 2, "{profile:?}");
-        assert!(store.wished_among(&works, None).await.unwrap().is_empty());
+        assert!(store
+            .wished_among(&works, None, None)
+            .await
+            .unwrap()
+            .is_empty());
 
         // The author's page lists both works; a narrator's lists theirs.
         let author = store

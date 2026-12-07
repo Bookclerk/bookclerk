@@ -277,11 +277,22 @@ pub struct RankedQueueEntry {
     /// Stable map key for this work (`isbn:…`, `asin:…`, or soft title+author).
     #[schema(example = "isbn:9780441478125")]
     pub work_key: String,
-    /// The work every wish of this entry is for. Wishes for one work are
-    /// one entry even when their `work_key`s differ, so a client matches
-    /// its own wishes on this id first and on `work_key` otherwise.
+    /// The work every wish of this entry is for. Wishes for one work in one
+    /// kind of recording are one entry even when their `work_key`s differ,
+    /// so a client matches its own wishes on this id and `recording` first
+    /// and on `work_key` otherwise.
     #[schema(example = "0b7e2c1d-5f3a-4e6b-9c8d-1a2b3c4d5e6f")]
     pub work_id: String,
+    /// The kind of recording the entry's wishes name; absent when they name
+    /// no edition (any recording satisfies them). One work wished in two
+    /// recordings is two entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording: Option<bookclerk_library::RecordingTrack>,
+    /// Identifies the entry: its work and, when its wishes name one, their
+    /// kind of recording (`work#narration:full:en`). Compare it; never
+    /// parse it.
+    #[schema(example = "0b7e2c1d-5f3a-4e6b-9c8d-1a2b3c4d5e6f#dramatisation:full:en")]
+    pub entry_key: String,
     /// Display title as shown on the storefront or library card.
     #[schema(example = "The Left Hand of Darkness")]
     pub title: String,
@@ -347,6 +358,8 @@ impl RankedQueueEntry {
         let score = combine_wishlist_score(taste_score, entry.wish_count);
         Self {
             cover_path: None,
+            entry_key: entry.entry_key(),
+            recording: entry.recording,
             work_key: entry.work_key,
             work_id: entry.work_id,
             title: entry.title,
@@ -540,10 +553,10 @@ pub async fn rank_request_queue_taste(
     let works: Vec<String> = queue.iter().map(|entry| entry.work_id.clone()).collect();
     let similarity = TasteSimilarity::load(library, &profile, &opts, &texts, &works).await?;
 
-    let held = held_wished_works(library, &queue).await?;
+    let held = satisfied_queue_entries(library, &queue).await?;
     let mut ranks = Vec::with_capacity(queue.len());
     for (entry, text) in queue.into_iter().zip(&texts) {
-        let owned = held.contains(&entry.work_id);
+        let owned = held.contains(&entry.entry_key());
         let (taste_score, reasons, _) = if owned {
             (0.0, Vec::new(), Vec::new())
         } else {
@@ -558,7 +571,7 @@ pub async fn rank_request_queue_taste(
             )
         };
         ranks.push(bookclerk_library::QueueRank {
-            work_id: entry.work_id,
+            entry_key: entry.entry_key(),
             owned,
             taste_score,
             reasons,
@@ -786,9 +799,9 @@ pub(crate) async fn rank_candidates(
     }
 
     // Global wishlist works: recommend taste + heavy multi-user wish boost.
-    let held_wishes = held_wished_works(library, &queue).await?;
+    let held_wishes = satisfied_queue_entries(library, &queue).await?;
     for (entry, text) in queue.into_iter().zip(&queue_texts) {
-        if held_wishes.contains(&entry.work_id) {
+        if held_wishes.contains(&entry.entry_key()) {
             continue;
         }
         let similar = similarity.boost_of(text, Some(&entry.work_id));
@@ -1569,20 +1582,34 @@ async fn attach_purchase_hints(
     }
 }
 
-/// The works of `queue`'s wishlist entries that the household library
-/// holds: a library title's listing reaches that work. Every wish names
-/// its work, so no title or identifier is compared here, and the whole
-/// queue is asked about in one chunked read rather than one per wish.
+/// The keys of `queue`'s entries the household library satisfies: it holds
+/// the entry's work in the kind of recording the entry's wishes name
+/// ([`bookclerk_library::wish_satisfied`]), or in any recording for an
+/// entry naming none. Every wish names its work, so no title or identifier
+/// is compared here, and the whole queue is asked about in one chunked
+/// read rather than one per wish.
+///
+/// # Returns
+///
+/// The satisfied entries' keys ([`GlobalQueueEntry::entry_key`]).
 ///
 /// # Errors
 ///
 /// Returns the library read error.
-async fn held_wished_works(
+pub(crate) async fn satisfied_queue_entries(
     library: &LibraryStore,
     queue: &[GlobalQueueEntry],
 ) -> Result<std::collections::BTreeSet<String>> {
     let works: Vec<String> = queue.iter().map(|entry| entry.work_id.clone()).collect();
-    Ok(library.held_works(&works).await?)
+    let held = library.held_tracks(&works).await?;
+    Ok(queue
+        .iter()
+        .filter(|entry| {
+            held.get(&entry.work_id)
+                .is_some_and(|tracks| tracks.satisfy(entry.recording.as_ref()))
+        })
+        .map(GlobalQueueEntry::entry_key)
+        .collect())
 }
 
 /// Drops storefront candidates for a work the household library holds.
@@ -2779,6 +2806,7 @@ mod tests {
             expression_id: None,
             work_key: "asin:B002V1OF70".into(),
             work_id: "work-dune".into(),
+            recording: None,
             title: "Dune".into(),
             authors: None,
             asin: None,
@@ -3133,6 +3161,7 @@ mod tests {
             expression_id: None,
             work_key: String::new(),
             work_id,
+            recording: None,
             title: title.into(),
             authors: Some("Frank Herbert".into()),
             asin: None,
@@ -3165,8 +3194,8 @@ mod tests {
         // The whole queue is asked about at once; only the held work
         // comes back.
         let queue = [dune.clone(), messiah, children];
-        let held = held_wished_works(&store, &queue).await.unwrap();
-        assert_eq!(held, std::collections::BTreeSet::from([dune.work_id]));
+        let held = satisfied_queue_entries(&store, &queue).await.unwrap();
+        assert_eq!(held, std::collections::BTreeSet::from([dune.entry_key()]));
     }
 
     #[tokio::test]

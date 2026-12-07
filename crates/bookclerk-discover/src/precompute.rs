@@ -30,9 +30,9 @@ use std::time::Duration;
 
 use crate::listening::ListeningSignal;
 use bookclerk_library::{
-    CandidateRef, CandidateStore, DiscoverSubject, LibraryStore, ListingOffer, OfferAudience,
-    RequestStatus, SeedScope, StoreCallHit, TasteBase, TasteInputDigest, TasteInputFence,
-    TastePublication, TastePublished, TasteRevision, TasteTitle,
+    CandidateRef, CandidateStore, DiscoverSubject, GlobalQueueEntry, LibraryStore, ListingOffer,
+    OfferAudience, RequestStatus, SeedScope, StoreCallHit, TasteBase, TasteInputDigest,
+    TasteInputFence, TastePublication, TastePublished, TasteRevision, TasteTitle,
 };
 use bookclerk_source::{
     CatalogHit, CatalogSearchField, CatalogSearchOpts, CatalogSearchSort, ContentSource,
@@ -2392,8 +2392,16 @@ async fn ranked_from_current_inputs(
     // cards are checked against the library, as a ranking would.
     let (mut asins, mut isbns, mut products) = (Vec::new(), Vec::new(), Vec::new());
     let mut works = std::collections::BTreeSet::new();
+    let mut wished_works = std::collections::BTreeSet::new();
     for card in stored.feed.shelves.iter().flat_map(|s| &s.items) {
-        works.extend(card.work_id.clone());
+        // A wish's card stays while the library lacks the recording it
+        // names, even when another recording of its work is held; the
+        // queue check below judges those.
+        if card.from_request {
+            wished_works.extend(card.work_id.clone());
+        } else {
+            works.extend(card.work_id.clone());
+        }
         asins.extend(card.asin.clone());
         if let Some(isbn) = card.isbn.as_deref() {
             isbns.push(isbn.to_string());
@@ -2413,7 +2421,18 @@ async fn ranked_from_current_inputs(
         return Ok(false);
     }
     // Another recording of a shown work moves no card identifier either:
-    // a ranking drops every card whose work the library now holds.
+    // a ranking drops every store card whose work the library now holds,
+    // and every wish card the library now satisfies.
+    let shown_wishes: Vec<GlobalQueueEntry> = queue
+        .into_iter()
+        .filter(|entry| wished_works.contains(&entry.work_id))
+        .collect();
+    if !crate::recommend::satisfied_queue_entries(library, &shown_wishes)
+        .await?
+        .is_empty()
+    {
+        return Ok(false);
+    }
     let works: Vec<String> = works.into_iter().collect();
     Ok(library.held_works(&works).await?.is_empty())
 }
@@ -7592,8 +7611,10 @@ mod tests {
     /// none of the three reads them again.
     const TASTE_BUDGET: (u64, u64, u64) = (32, 50, 16 * 1024);
 
-    /// The same for its ranking.
-    const RANKING_BUDGET: (u64, u64, u64) = (36, 50, 64 * 1024);
+    /// The same for its ranking. Judging wishes by their recording track
+    /// reads each wished work's recordings and holdings, a few round trips
+    /// a pass whatever the number of wishes.
+    const RANKING_BUDGET: (u64, u64, u64) = (40, 50, 64 * 1024);
 
     /// The same for its wishlist ranking.
     const WISHLIST_BUDGET: (u64, u64, u64) = (26, 50, 16 * 1024);

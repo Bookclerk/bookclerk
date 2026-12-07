@@ -266,3 +266,98 @@ async fn pages_show_held_books_then_store_cards_and_respect_a_scope() {
     assert_eq!(names(&names_of["authors"]), ["Susanna Clarke"]);
     assert_eq!(names(&names_of["narrators"]), ["Scott Brick"]);
 }
+
+#[tokio::test]
+async fn a_series_page_splits_its_recordings_into_tracks() {
+    let (_state, app, library) = crate::auth::tests::phase2_harness("op-token-pages").await;
+    library
+        .upsert_account("audible", "acct", "us", None, true, "audible")
+        .await
+        .expect("account");
+    let ids = vec![
+        scan(&library, "B001", "Dune", "Frank Herbert", Some("1")).await,
+        scan(&library, "B002", "Dune Messiah", "Frank Herbert", Some("2")).await,
+    ];
+    library.refresh_library_works(&ids).await.expect("refresh");
+    pool_book(&library).await;
+    // A full-cast dramatisation of book 1, sold in the same series.
+    let draft = resolve::ListingDraft {
+        plugin_key: "audible".into(),
+        marketplace: Some("us".into()),
+        product_id: "B0D1".into(),
+        work_kind: Some(resolve::WorkKind::Book),
+        expression_kind: Some(resolve::ExpressionKind::Dramatisation),
+        media_kind: Some(resolve::MediaKind::Audio),
+        language: Some("en".into()),
+        title: "Dune (Dramatized Adaptation)".into(),
+        credits: vec![("Frank Herbert".into(), resolve::CreditRole::Author, None)],
+        series: vec![("Dune".into(), Some("1".into()))],
+        store_ids: vec![resolve::DraftStoreId {
+            kind: Some(resolve::StoreEntityKind::Series),
+            name: "Dune".into(),
+            value: "SDUNE".into(),
+        }],
+        ..resolve::ListingDraft::default()
+    };
+    library
+        .record_catalog_listings(&[CatalogListing {
+            draft,
+            detail: ListingDetail {
+                authors: Some("Frank Herbert".into()),
+                series: Some("Dune".into()),
+                series_index: Some("1".into()),
+                ..ListingDetail::default()
+            },
+            offers: Vec::new(),
+        }])
+        .await
+        .expect("dramatisation listing");
+
+    let (_, list) = get_json(&app, None, "/api/library/series").await;
+    let series_id = list["items"][0]["id"].as_str().expect("id").to_string();
+
+    // By default the page shows the track the library holds most of.
+    let (status, page) = get_json(&app, None, &format!("/api/series/{series_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["track"], "narration:full:en", "{page}");
+    let tracks = page["tracks"].as_array().expect("tracks");
+    let keys: Vec<_> = tracks.iter().map(|t| t["key"].clone()).collect();
+    assert_eq!(
+        keys,
+        ["dramatisation:full:en", "narration:full:en"],
+        "{page}"
+    );
+    assert_eq!(tracks[0]["entries"], 1);
+    assert_eq!(tracks[0]["held"], 0);
+    assert_eq!(tracks[0]["recording"]["kind"], "dramatisation");
+    assert_eq!(tracks[1]["entries"], 3);
+    assert_eq!(tracks[1]["held"], 2);
+    assert_eq!(page["held"], 2);
+    let titles: Vec<_> = page["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .map(|e| e["position"].clone())
+        .collect();
+    assert_eq!(titles, ["1", "2", "3"], "{page}");
+
+    // The dramatised track: book 1 is not held there, so it is a card.
+    let (status, page) = get_json(
+        &app,
+        None,
+        &format!("/api/series/{series_id}?track=dramatisation:full:en"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["track"], "dramatisation:full:en");
+    assert_eq!(page["held"], 0, "{page}");
+    let entries = page["entries"].as_array().expect("entries");
+    assert_eq!(entries.len(), 1, "{page}");
+    assert!(entries[0]["held"].is_null(), "{page}");
+    assert_eq!(entries[0]["card"]["title"], "Dune (Dramatized Adaptation)");
+
+    // An unknown track falls back to the default one.
+    let (status, page) = get_json(&app, None, &format!("/api/series/{series_id}?track=nope")).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["track"], "narration:full:en");
+}

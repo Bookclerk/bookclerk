@@ -28,6 +28,7 @@ import {
 import { catalogTitleFromRec, storeLabel, type CatalogTitle } from "@/lib/catalogTitle";
 import { useOpenEntity } from "@/lib/entityNav";
 import { useLiveRefresh } from "@/lib/live";
+import { recordingLabel } from "@/lib/recording";
 import { pathForEntity, type EntityRoute } from "@/lib/routes";
 import type { TitleDetail } from "@/lib/titleDetail";
 import { cn, pageWidthClass } from "@/lib/utils";
@@ -216,6 +217,8 @@ export function EntityPage({
   const [cardWished, setCardWished] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  // The series track the patron picked; undefined lets the server choose.
+  const [track, setTrack] = useState<string | undefined>(undefined);
 
   // Each load takes a number; only the newest may write, so a slow read
   // started before a refresh cannot overwrite the refresh's answer.
@@ -225,7 +228,7 @@ export function EntityPage({
     try {
       const next: Loaded =
         route.kind === "series"
-          ? { kind: "series", page: await fetchSeriesPage(route.id) }
+          ? { kind: "series", page: await fetchSeriesPage(route.id, track) }
           : {
               kind: route.kind,
               page: await fetchPersonPage(
@@ -240,11 +243,11 @@ export function EntityPage({
       if (mine !== generation.current) return;
       setState(err instanceof ApiError && err.status === 404 ? "missing" : "failed");
     }
-  }, [route.kind, route.id]);
+  }, [route.kind, route.id, track]);
 
+  // The app mounts a new page for each route, so a load here is either the
+  // first or a change of track; the shown page stays until the new one reads.
   useEffect(() => {
-    setLoaded(null);
-    setState("loading");
     void load();
   }, [load]);
 
@@ -347,12 +350,22 @@ export function EntityPage({
     );
   } else if (loaded.kind === "series") {
     const page = loaded.page;
-    const total = Math.max(page.store.book_count ?? 0, page.entries.length);
+    const shown = page.tracks.find((t) => t.key === page.track);
+    // The store's count is for the series as a whole, so it only stands in
+    // for the total when the series has a single recording.
+    const total =
+      page.tracks.length > 1
+        ? (shown?.entries ?? page.entries.length)
+        : Math.max(page.store.book_count ?? 0, page.entries.length);
+    const trackLabel = page.tracks.length > 1 && shown ? recordingLabel(shown.recording) : null;
     body = (
       <div className="flex flex-col gap-6 px-4 py-6">
         <div className="flex flex-col gap-2">
           <p className="text-xs font-semibold uppercase tracking-wider text-ink/70">Series</p>
-          <h1 className="font-display text-3xl font-bold tracking-tight text-ink">{page.name}</h1>
+          <h1 className="font-display text-3xl font-bold tracking-tight text-ink">
+            {page.name}
+            {trackLabel ? <span className="font-normal text-ink/70"> ({trackLabel})</span> : null}
+          </h1>
           {page.authors.length > 0 ? (
             <p className="text-sm text-ink/80">
               By{" "}
@@ -372,6 +385,33 @@ export function EntityPage({
           {page.missing ? <p className="text-sm text-ink/80">{missingLine(page.missing)}</p> : null}
         </div>
         <StoreIntro store={page.store} />
+        {page.tracks.length > 1 ? (
+          <div role="tablist" aria-label="Recordings" className="flex flex-wrap gap-2">
+            {page.tracks.map((t) => {
+              const selected = t.key === page.track;
+              return (
+                <button
+                  key={t.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setTrack(t.key)}
+                  className={cn(
+                    "rounded-full border px-3 py-1 text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/50",
+                    selected
+                      ? "border-teal bg-teal text-paper"
+                      : "border-ink/20 text-ink hover:border-ink/40",
+                  )}
+                >
+                  {recordingLabel(t.recording)}
+                  <span className={cn("ml-1.5 tabular-nums", selected ? "" : "text-ink/70")}>
+                    {t.held}/{t.entries}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
         <Shelf heading="Reading order">
           {page.entries.map((entry) => {
             const position = entry.position ? `#${entry.position}` : null;
