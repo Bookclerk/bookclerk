@@ -284,22 +284,28 @@ impl LibraryStore {
         // the lookup: a drain that read it before another moved it would
         // otherwise cancel it in favor of itself, and it must not hide a
         // sibling that matches.
-        if let Some(existing) = self
-            .find_open_wishlist_except(
-                row.identity_id,
-                &work.work_id,
-                edition_id.as_deref(),
-                Some(uuid),
-            )
-            .await?
-        {
+        // A survivor another request refined first is read again: if it now
+        // names this wish's track this wish still folds into it, and if it
+        // names another track this wish keeps its own.
+        for _ in 0..3 {
+            let Some(existing) = self
+                .find_open_wishlist_except(
+                    row.identity_id,
+                    &work.work_id,
+                    edition_id.as_deref(),
+                    Some(uuid),
+                )
+                .await?
+            else {
+                break;
+            };
             // A surviving wish for any recording takes the track this one
             // resolved to, so the fold keeps what the person asked for.
             let survivor = match self
                 .refine_title_request(&existing, edition_id.as_deref())
                 .await?
             {
-                crate::store::Refined::Kept(kept) => Some(kept),
+                crate::store::Refined::Kept(kept) => kept,
                 crate::store::Refined::Changed(changed) => {
                     self.publish_wishlist_changed(
                         &changed.uuid,
@@ -307,16 +313,13 @@ impl LibraryStore {
                         RequestStatus::Open.as_str(),
                     )
                     .await;
-                    Some(changed)
+                    changed
                 }
-                // The survivor changed first: move this wish instead.
-                crate::store::Refined::Lost => None,
+                crate::store::Refined::Lost => continue,
             };
-            if let Some(survivor) = survivor {
-                self.update_title_request_status(uuid, RequestStatus::Cancelled, None)
-                    .await?;
-                return Ok(Repointed::Folded(survivor.uuid));
-            }
+            self.update_title_request_status(uuid, RequestStatus::Cancelled, None)
+                .await?;
+            return Ok(Repointed::Folded(survivor.uuid));
         }
         let now = Utc::now().to_rfc3339();
         title_requests::Entity::update_many()

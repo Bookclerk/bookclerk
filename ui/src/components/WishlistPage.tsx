@@ -93,7 +93,7 @@ export function WishlistPage({
       const [w, q] = await Promise.all([fetchWishlist(), fetchRequestQueue()]);
       setMine(w);
       setQueue(q);
-      const baseMine = w.map((r) => attachWishersFromQueue(catalogTitleFromRequest(r), q));
+      const baseMine = w.map((r) => attachWishersFromQueue(catalogTitleFromRequest(r), q, r));
       const baseQueue = q.map((entry) =>
         catalogTitleFromQueueEntry(entry, myWishFor(w, entry)?.uuid ?? null),
       );
@@ -108,12 +108,14 @@ export function WishlistPage({
       setQueueTitles(enrichedQueue);
       setSelected((prev) => {
         if (!prev) return prev;
-        const match =
-          enrichedMine.find(
-            (r) =>
-              r.wishlist_uuid === prev.wishlist_uuid ||
-              (r.work_key && r.work_key === prev.work_key),
-          ) ?? enrichedQueue.find((r) => r.work_key && r.work_key === prev.work_key);
+        // The wish the dialog shows, by its uuid: two recordings of one work
+        // can share a key, so a key names a title only when no wish does.
+        const uuid = prev.wishlist_uuid;
+        const byKey = (r: CatalogTitle) => !!r.work_key && r.work_key === prev.work_key;
+        const match = uuid
+          ? (enrichedMine.find((r) => r.wishlist_uuid === uuid) ??
+            enrichedQueue.find((r) => r.wishlist_uuid === uuid))
+          : (enrichedMine.find(byKey) ?? enrichedQueue.find(byKey));
         return match ?? { ...prev, wishlist_uuid: null, wish_work_id: null };
       });
     } catch (err) {
@@ -370,7 +372,9 @@ export function WishlistPage({
       {selected ? (
         <CatalogTitleDetailModal
           title={selected}
-          wishlist={mine}
+          // Only the wish already matched to this title: a title match could
+          // otherwise attach a wish for another recording of the work.
+          wishlist={mine.filter((r) => r.uuid === selected.wishlist_uuid)}
           busy={busy}
           onClose={() => setSelected(null)}
           onWishlist={(t) => void onWishlistFromDetail(t)}

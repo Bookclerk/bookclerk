@@ -2320,7 +2320,9 @@ async fn rank_feed_once(
 /// beside a shown dramatisation wish is already settled and must not make
 /// every check fail. A stored card keeps no recording, so it names its
 /// entry by the wish it was built from (`request_uuid`, one of the entry's
-/// `sample_uuids`); a card without one names every entry of its work.
+/// `sample_uuids`), and also names the wishes for other recordings folded
+/// into it (`folded_request_uuids`); a card without a wish names every
+/// entry of its work.
 ///
 /// # Arguments
 ///
@@ -2337,6 +2339,8 @@ fn shown_queue_entries<'a>(
     let mut works = std::collections::BTreeSet::new();
     let mut uuids = std::collections::BTreeSet::new();
     for card in cards.into_iter().filter(|c| c.from_request) {
+        // Wishes for other recordings folded into the card count too.
+        uuids.extend(card.folded_request_uuids.iter().map(String::as_str));
         match (&card.request_uuid, &card.work_id) {
             (Some(uuid), _) => {
                 uuids.insert(uuid.as_str());
@@ -3400,7 +3404,7 @@ mod tests {
         // An older card without its wish names every entry of its work.
         let older = crate::recommend::Recommendation {
             request_uuid: None,
-            ..stored
+            ..stored.clone()
         };
         assert_eq!(shown_queue_entries([&older], queue.clone()).len(), 2);
         // A store card names none.
@@ -3408,7 +3412,16 @@ mod tests {
             work_id: Some("w".into()),
             ..crate::recommend::Recommendation::default()
         };
-        assert!(shown_queue_entries([&store_card], queue).is_empty());
+        assert!(shown_queue_entries([&store_card], queue.clone()).is_empty());
+        // A card that took in the other recording's wish names both
+        // entries, so that wish's acquisition makes the feed stale too.
+        let folded = crate::recommend::Recommendation {
+            folded_request_uuids: vec!["wish-n".into()],
+            ..stored.clone()
+        };
+        let folded: crate::recommend::Recommendation =
+            serde_json::from_str(&serde_json::to_string(&folded).unwrap()).unwrap();
+        assert_eq!(shown_queue_entries([&folded], queue).len(), 2);
     }
 
     #[test]

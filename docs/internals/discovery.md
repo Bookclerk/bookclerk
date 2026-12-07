@@ -2246,7 +2246,10 @@ never parsed (`bookclerk_library::RecordingTrack`). A stored language of
   its own wishes never infers membership from the entries it was sent.
   Discover's wish cards carry the entry's `recording` and
   `own_track_only` the same way; a store card matches only a wish for
-  its own edition or for any recording of its work.
+  its own edition or for any recording of its work. When two wishes for
+  one work in different recordings make one card, the card keeps the
+  other wish's uuid (`folded_request_uuids`), so the stored feed is
+  ranked again once either wish's recording is in the library.
   A person keeps one open wish per work and track. A wish with no track
   and that person's wish for one track are the same wish: wishing for a
   track when a wish for any recording is open points that wish at the

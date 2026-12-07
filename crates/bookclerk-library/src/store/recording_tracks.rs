@@ -789,7 +789,7 @@ mod tests {
                     &request("All Systems Red"),
                     Some(&crate::WishWork {
                         work_id: work.clone(),
-                        edition_id: Some(dramatised_edition),
+                        edition_id: Some(dramatised_edition.clone()),
                     }),
                 )
                 .await
@@ -861,7 +861,7 @@ mod tests {
                     },
                     Some(&crate::WishWork {
                         work_id: work.clone(),
-                        edition_id: Some(narrated_edition),
+                        edition_id: Some(narrated_edition.clone()),
                     }),
                 )
                 .await
@@ -897,6 +897,40 @@ mod tests {
                     (Some(RecordingKind::Dramatisation), true),
                 ]),
                 "{profile:?}: {queue:?}"
+            );
+
+            // The same person's wish for the dramatisation is a wish of its
+            // own beside the narration; when the stores then place the
+            // narration wish on the dramatised edition of the same work, it
+            // folds into that wish instead of counting the person twice.
+            let bob_dramatised = store
+                .create_title_request_for(
+                    &crate::NewTitleRequest {
+                        identity_id: Some(bob.id),
+                        ..request("All Systems Red")
+                    },
+                    Some(&crate::WishWork {
+                        work_id: work.clone(),
+                        edition_id: Some(dramatised_edition.clone()),
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_ne!(bob_dramatised.uuid, narration.uuid, "{profile:?}");
+            let moved = store
+                .repoint_title_request(
+                    &narration.uuid,
+                    &crate::WishWork {
+                        work_id: work.clone(),
+                        edition_id: Some(dramatised_edition.clone()),
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                moved,
+                crate::Repointed::Folded(bob_dramatised.uuid.clone()),
+                "{profile:?}"
             );
         }
     }

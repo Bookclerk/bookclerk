@@ -412,7 +412,11 @@ export function EntityPage({
             className="flex flex-wrap gap-2"
             onKeyDown={(e) => {
               const keys = page.tracks.map((t) => t.key);
-              const at = keys.indexOf(page.track ?? "");
+              // Move from the focused tab, not the loaded track: a second
+              // key press can come before the first track's page arrives.
+              const focused = (e.target as HTMLElement).closest('[role="tab"]')?.id;
+              const fromFocus = keys.findIndex((_, i) => trackTabId(i) === focused);
+              const at = fromFocus >= 0 ? fromFocus : keys.indexOf(page.track ?? "");
               const next =
                 e.key === "ArrowRight" || e.key === "ArrowDown"
                   ? (at + 1) % keys.length
@@ -444,7 +448,7 @@ export function EntityPage({
                   className={cn(
                     "rounded-full border px-3 py-1 text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/50",
                     selected
-                      ? "border-teal bg-teal text-paper"
+                      ? "border-ink bg-ink text-paper"
                       : "border-ink/20 text-ink hover:border-ink/40",
                   )}
                 >

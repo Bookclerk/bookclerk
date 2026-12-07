@@ -79979,6 +79979,13 @@
             "type": "boolean",
             "description": "For a card that came from a request-queue entry, true when only\nwishes naming [`Self::recording`] belong to it (see\n[`RankedQueueEntry::own_track_only`])."
           },
+          "folded_request_uuids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Wishes for other recordings of the card's work whose cards were\nfolded into this one (their `request_uuid`s): their wishers and\nreasons count toward the card, so the stored feed is stale once one\nof them is satisfied."
+          },
           "candidate_source": {
             "type": "string",
             "description": "Storefront that proposed this title (`audible`, `libro`, …).",
@@ -81641,6 +81648,13 @@
               "own_track_only": {
                 "type": "boolean",
                 "description": "For a card that came from a request-queue entry, true when only\nwishes naming [`Self::recording`] belong to it (see\n[`RankedQueueEntry::own_track_only`])."
+              },
+              "folded_request_uuids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Wishes for other recordings of the card's work whose cards were\nfolded into this one (their `request_uuid`s): their wishers and\nreasons count toward the card, so the stored feed is stale once one\nof them is satisfied."
               },
               "candidate_source": {
                 "type": "string",

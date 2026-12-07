@@ -12,6 +12,7 @@ import type {
   TitleMeta,
   TitleRequest,
 } from "@/lib/api";
+import { myWishFor } from "@/lib/myWish";
 
 /**
  * Unified title shape for Discover / Wishlist detail dialogs and result rows.
@@ -739,13 +740,19 @@ export function catalogTitleFromRequest(req: TitleRequest): CatalogTitle {
  *
  * @param title - Catalog title, typically from {@link catalogTitleFromRequest}.
  * @param queue - Global request-queue entries.
+ * @param wish - The wish the title is for, when known: the entry is then the
+ *   one that wish is behind ({@link myWishFor}), never an entry for another
+ *   recording of its work.
  * @returns Title with wishers, identifiers, and store editions from the queue.
  */
 export function attachWishersFromQueue(
   title: CatalogTitle,
   queue: readonly GlobalQueueEntry[],
+  wish?: TitleRequest,
 ): CatalogTitle {
-  const entry = findQueueWisherEntry(title, queue);
+  const entry = wish
+    ? queue.find((e) => myWishFor([wish], e) !== undefined)
+    : findQueueWisherEntry(title, queue);
   if (!entry) {
     return {
       ...title,

@@ -162,6 +162,12 @@ pub struct Recommendation {
     /// [`RankedQueueEntry::own_track_only`]).
     #[serde(default)]
     pub own_track_only: bool,
+    /// Wishes for other recordings of the card's work whose cards were
+    /// folded into this one (their `request_uuid`s): their wishers and
+    /// reasons count toward the card, so the stored feed is stale once one
+    /// of them is satisfied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded_request_uuids: Vec<String>,
     /// Storefront that proposed this title (`audible`, `libro`, …).
     #[schema(example = "libro")]
     pub candidate_source: Option<String>,
@@ -1891,8 +1897,18 @@ fn fold_recording_into_wish(wish: &mut Recommendation, listing: Recommendation) 
 fn fold_other_recording(owner: &mut Recommendation, other: Recommendation) {
     if other.from_request {
         owner.from_request = true;
-        if owner.request_uuid.is_none() {
-            owner.request_uuid = other.request_uuid;
+        let folded = other
+            .request_uuid
+            .into_iter()
+            .chain(other.folded_request_uuids);
+        for uuid in folded {
+            if owner.request_uuid.is_none() {
+                owner.request_uuid = Some(uuid);
+            } else if owner.request_uuid.as_deref() != Some(uuid.as_str())
+                && !owner.folded_request_uuids.contains(&uuid)
+            {
+                owner.folded_request_uuids.push(uuid);
+            }
         }
     }
     for wisher in other.wishers {
@@ -2754,6 +2770,32 @@ mod tests {
         // The other listing's taste signals still count for the work.
         assert!(card.categories.iter().any(|c| c == "author"));
         assert!(card.reasons.iter().any(|r| r == "chirp author"));
+    }
+
+    /// Two wishes for one work in different recordings are one card: the
+    /// higher-scoring wish keeps it, and the other wish's uuid stays on it
+    /// so the stored feed knows that wish counts toward the card.
+    #[test]
+    fn a_wish_card_remembers_the_other_recordings_wish() {
+        let mut map = HashMap::new();
+        let dramatised = Recommendation {
+            request_uuid: Some("wish-d".into()),
+            ..sunlit_wish()
+        };
+        let narrated = Recommendation {
+            request_uuid: Some("wish-n".into()),
+            expression_id: Some("x-narrated".into()),
+            asin: Some("B0NARRATED".into()),
+            isbn: None,
+            work_key: "asin:B0NARRATED".into(),
+            score: 10.0,
+            ..sunlit_wish()
+        };
+        upsert_recommendation(&mut map, narrated);
+        upsert_recommendation(&mut map, dramatised);
+        let card = only_card(map);
+        assert_eq!(card.request_uuid.as_deref(), Some("wish-d"));
+        assert_eq!(card.folded_request_uuids, vec![String::from("wish-n")]);
     }
 
     /// Another store's listing of the wished recording adds its price and
