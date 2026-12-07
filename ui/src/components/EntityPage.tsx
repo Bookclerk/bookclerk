@@ -242,7 +242,13 @@ export function EntityPage({
 
   // While a catalog fill for this page runs, read again when jobs change.
   const filling = loaded?.page.store.filling ?? false;
-  useLiveRefresh(["jobs"], load, { pollMs: filling ? 30_000 : 0, enabled: filling });
+  // Only staff see the jobs topic, so the page also polls while the live
+  // socket is up: a patron's page still learns when the fill ends.
+  useLiveRefresh(["jobs"], load, {
+    pollMs: filling ? 30_000 : 0,
+    openPollMs: filling ? 30_000 : undefined,
+    enabled: filling,
+  });
 
   async function onWishlist(detail: TitleDetail) {
     if (detail.wishlist_uuid) return;

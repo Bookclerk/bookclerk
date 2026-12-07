@@ -2174,9 +2174,11 @@ stored.
   none is listed, or the newest is more than seven days old, opening the
   page marks those ids as never listed and queues the store's
   [catalog fill](#catalog-fill) at once; the answer says `filling`, and
-  the page reads again when the caller's jobs change. A store without
-  listing support, or a fill turned off
-  (`discovery.catalog_fill_daily_calls = 0`), queues nothing.
+  the page reads again when the caller's jobs change (and every 30
+  seconds, since only staff see the jobs topic). A store without listing
+  support, a fill turned off (`discovery.catalog_fill_daily_calls = 0`),
+  or a store whose day's calls are too few to list one id whole queues
+  nothing, and the page doesn't say `filling`.
 - **Scopes and prices.** A patron whose scope hides the series' or
   person's name gets a 404, as for a missing page, and so does one whose
   scope hides every book on it. Held works outside the scope are left out
