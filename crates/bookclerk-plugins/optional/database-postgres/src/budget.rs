@@ -484,7 +484,12 @@ impl BindingPool {
                     .await
                     .map_err(timeout)?;
             if write.is_none() {
-                *write = Some(self.open_pool(deadline).await?);
+                // Connecting, pinging and the readiness checks count against
+                // the same deadline as the waits before them.
+                let pool = tokio::time::timeout_at(deadline, self.open_pool(deadline))
+                    .await
+                    .map_err(timeout)??;
+                *write = Some(pool);
             }
             write.downgrade()
         };
@@ -858,6 +863,32 @@ mod tests {
         let reader = Arc::clone(&pool.slot.open).read_owned().await;
         let lease = pool.lease(b.deadline(0)).await.expect("shared read");
         drop((reader, lease));
+    }
+
+    #[tokio::test]
+    async fn opening_a_pool_on_a_silent_server_stops_at_the_lease_deadline() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = silent.local_addr().expect("addr").port();
+        let b = budget(PostgresConnectionBudget::default());
+        let pool = b.binding(format!("postgres://bc@127.0.0.1:{port}/none"));
+        let started = Instant::now();
+        let Err(err) = pool
+            .lease(Instant::now() + Duration::from_millis(200))
+            .await
+        else {
+            panic!("a silent server never opens");
+        };
+        assert!(matches!(
+            err,
+            DbErr::ConnectionAcquire(ConnAcquireErr::Timeout)
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "not the 30 s timeout"
+        );
+        assert!(pool.slot.open.try_write().is_ok(), "the slot is free again");
+        assert_eq!(b.shared.available_permits(), 8, "the room came back");
+        drop(silent);
     }
 
     #[tokio::test]
