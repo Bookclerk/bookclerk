@@ -1052,7 +1052,7 @@ piling up work.
 
 **Dispatch.**
 
-- The dispatcher `INSERT OR IGNORE`s deliveries for pending events, one D1
+- The dispatcher `INSERT OR IGNORE`s deliveries for pending events, one
   atomic operation per `(event_id, plugin_id)`, with receipt
   `dispatch-{event_id}-{plugin_id}`.
 - It **also** late-joins already-`dispatched` events through a
@@ -1083,7 +1083,7 @@ piling up work.
 - Publish commits `wake_pending` and returns. The dispatcher claims
   bounded wake slices, so producer latency doesn't track the number of
   sleepers.
-- The wake page size follows the negotiated `maxBinds` (100 on D1), so
+- The wake page size follows the negotiated `maxBinds` (at least 999), so
   `IN (…)` and the fenced sleeper UPDATE stay under the bind cap. The
   UPDATE includes `EXISTS (wake_pending ∧ lease owner)`.
 
@@ -2421,6 +2421,7 @@ instead.
 | Feature | Method | What the guest does |
 | --- | --- | --- |
 | `storage.move` | `move(from, to, options)` | Moves one object. |
+| `storage.conditionedMove` | `move` with `ifSourceMatch` | Enforces the source identity itself: moves only the listed object and fails with `conflict`, keeping the source, when it changed. Where it cannot rename atomically it may copy the listed bytes to the target and still answer `conflict` with the source kept, so a caller must expect a published target after a conflict. Without it a host that must bind a move to the listed object copies it and then calls `deleteIfMatch`. |
 | `storage.moveMany` | `moveMany(request)` | Moves explicit pairs, or one page of every object under a prefix. |
 | `storage.deleteIfMatch` | `deleteIfMatch(key, etag)` | Removes only the specified identity using a provider condition or immutable version ID. Return `conflict` and retain the source if deleting it could expose an older object under the same key. An already removed version may succeed. An empty identity is invalid. |
 | `storage.deleteMany` | `deleteMany(keys)` | Removes up to `maxBatchKeys` (256) objects. |
@@ -2466,7 +2467,14 @@ renames, and on a local disk `noOverwrite`
 and `ifNoneMatch` publish through a hard link that fails when the target
 exists. `ifMatch`, and every condition on a network or FUSE mount, is
 checked just before the rename and reported as not atomic (see
-[Local filesystem](../server/output.md#local-filesystem)). Its `changes`
+[Local filesystem](../server/output.md#local-filesystem)). On a local
+disk, `storage.conditionedMove` and `storage.deleteIfMatch` claim the
+listed file and its metadata under a private name in one rename each,
+verify it there, and only then rename or unlink it. On a network or FUSE
+mount, or a disk without exclusive rename, a move copies the file to the
+target and then fails with `conflict`, keeping the source; a delete checks
+the open file against its name right before the unlink, which narrows the
+race with a replacement rather than closing it. Its `changes`
 feed comes from a file-system watcher when the instance's `watch` setting
 is on and the root is on a local disk; otherwise every page has `complete`
 false (see [Watching the folder](../server/output.md#watching-the-folder)).
@@ -2643,8 +2651,8 @@ Workers RPC, plus a generic atomic-plan executor.
 - Guests speak only canonical BookclerkSQL. Adapters lower it at execute
   (`bookclerk-db-exec`).
 - Engine connect, migrate and proxy code lives in the guest
-  (`bookclerk-plugin-database-sqlite`, and the optional d1 and postgres
-  guests). The host doesn't link SQL engines.
+  (`bookclerk-plugin-database-sqlite`, and the optional postgres
+  guest). The host doesn't link SQL engines.
 - The host owns the schema, domain SQL, proofs and Bookclerk invariants
   (see [ADR: SQL database contract](../adr/sql-database-contract.md)).
   Guests must not import Bookclerk entities or embed application table
@@ -2666,8 +2674,8 @@ which every first-party adapter passes.
 
 | Method | Notes |
 | --- | --- |
-| `Database.openSession` | Opens the adapter session. The guest connects its engine from `DatabaseContext.config` (verified first-party guests receive host-injected connect params; SQLite: path grant; D1/Postgres: host-injected credentials) |
-| `Database.dropUnit` | Physically deletes one provisioned binding unit (`unitRef` is adapter-owned: a sqlite path, a postgres database, a D1 name). Missing units are success. Adapters that can't prove deletion fail closed |
+| `Database.openSession` | Opens the adapter session. The guest connects its engine from `DatabaseContext.config` (verified first-party guests receive host-injected connect params; SQLite: path grant; Postgres: host-injected credentials) |
+| `Database.dropUnit` | Physically deletes one provisioned binding unit (`unitRef` is adapter-owned: a sqlite path, a postgres database). Missing units are success. Adapters that can't prove deletion fail closed |
 | `AdapterDatabaseSession.capabilities` | A typed control-plane call after `openSession`. Advertises the SQL contract version, execution semantics, `schemaMigrations`, backup flags and all limits. Host policy requires `schemaMigrations`. Diagnostic engine identity isn't a capability. The host must not invent these from the plugin id |
 | `AdapterDatabaseSession.bootstrap` | The diagnostic engine name only (`engine`). Not part of `DbCapabilities`, and never used to admit a guest or generate SQL. Any string is valid |
 | `AdapterDatabaseSession.execute` | The one typed atomic operation (`AdapterExecuteRequest` → `ExecuteReply`). The request is already-desugared canonical Bookclerk SQL (`?` placeholders) plus 1:1 hash-bound proofs. Adapters lower at execute. Guests don't interpret Bookclerk operation names. `job(job)` does **not** receive the host library on `env`: plugins that need durable SQL declare `[[databases]]` bindings, and receive physically separate units on `env.<BINDING>` |
@@ -2693,11 +2701,33 @@ in first-party guests built with the abi `host` feature.
 - `AdapterDatabaseSession.execute` and `HostAdapterDatabaseSession.execute`
   carry the same `AdapterExecuteRequest` (canonical SQL, structured
   proofs, an optional receipt-persist hint).
-- D1 keeps `begin` unsupported, and routes host `execute` through its
-  native batch proxy.
-
-The built-in ids are `sqlite`, `d1` and `postgres` (matching
+The built-in ids are `sqlite` and `postgres` (matching
 `[database].plugin`).
+
+#### Calls arrive side by side
+
+The host sends independent calls on one adapter session concurrently, so
+an adapter must not assume one call ends before the next begins.
+
+- `execute`, `executeStreamed`, the host-private envelope `execute`,
+  `openReadView` and `executeOnHandle` may all be in flight at once, on the
+  library session and on each binding session.
+- Each caller still sends its next call only after the last one answered,
+  so the calls of one caller (and the batches on one handle) stay in
+  order.
+- Calls on an open `AdapterTransaction`, and its `begin`, `commit` and
+  `rollback`, stay one at a time.
+- The host keeps up to 32 calls in flight per guest and queues up to 1,024
+  more. `executeOnHandle` has 8 lanes of its own and `openReadView` 4
+  more, so neither writes nor opens waiting on a view keep that view's
+  reads from the guest. A queued call whose `deadlineUnixMs` passes fails with
+  `deadline_exceeded` before the guest sees it, and one past a full queue
+  fails at once with `unavailable`.
+- The adapter bounds its own work: run what the engine can run in
+  parallel, queue the rest, and count the queue wait against the
+  request's deadline. The first-party PostgreSQL guest runs up to half
+  as many library batches at once as its pool has connections; the SQLite guest
+  runs one write at a time and plain reads beside it.
 
 ### Isolated plugin database bindings
 
@@ -2719,7 +2749,7 @@ queue, library catalog and secrets stay in the host library database, and
 
 The active adapter provisions bindings, physically separate from the
 Bookclerk library and from every other plugin (close to a Cloudflare
-Workers D1 binding):
+Workers database binding):
 
 - **SQLite:** one file per binding, under
   `$BOOKCLERK_FILES_DIR/plugin-databases/<plugin-key-fs-id>/<BINDING>.db`
@@ -2732,15 +2762,11 @@ Workers D1 binding):
   `(plugin, binding)` digest; 35 ≤ 63 characters), created on first use
   (`CREATEDB` required). This is a separate database, not a schema on the
   library database, so plugin SQL can't see host tables.
-- **Cloudflare D1:** one D1 database per binding (`bookclerk-pb-` plus the
-  same 32 hex), found or created by name through the REST API. Provisioning
-  fails closed with an operator-facing error when the API token can't
-  create databases.
 - **Third-party adapters:** advertise `DbCapabilities.pluginDatabases` and
   the backup flags they can actually provide (`consistentBackupRead`,
   `atomicUnitRestore`). The host opens plugin bindings through the active
   adapter session (`DatabaseAdapterConfig` + `provision`), and doesn't
-  switch on sqlite, postgres or d1 crates. Adapters that don't advertise
+  switch on sqlite or postgres crates. Adapters that don't advertise
   support fail the job, rather than sharing a database.
 
 **Consent.** Each binding appears as a `database:<NAME>` grant entry, and
@@ -2786,7 +2812,7 @@ statements (two for the slot lock, one for the journal), so it is held to
 the adapter's advertised `maxStatements`. A migration with more than
 `maxStatements - 3` operations is refused with a typed `limit_exceeded`
 before any of it runs, and the error names the migration to split. Keep
-each migration within 37 operations (the host minimum of 40, less three)
+each migration within 97 operations (the host minimum of 100, less three)
 and it applies on every adapter.
 
 Ordinary binding `execute` is query and DML only. Durable `CREATE` and
@@ -2828,12 +2854,11 @@ SQL v1, not a wider SQLite dialect:
 - Functions are the portable helpers, and `hex` is denied.
 - Column types are `INTEGER`, `REAL`, `TEXT`, `BLOB` and `BOOLEAN`.
 - `INSERT OR IGNORE` is for unique or primary-key conflicts only, and is
-  lowered to `ON CONFLICT DO NOTHING` on every backend, including SQLite
-  and D1. `SELECT` and `WITH` sources are wrapped as
+  lowered to `ON CONFLICT DO NOTHING` on every backend, including SQLite. `SELECT` and `WITH` sources are wrapped as
   `SELECT * FROM (<source>) AS bookclerk_src WHERE true`.
 - Helper arity and wire types are enforced, so callers needn't `CAST` for
   `round`, `sum`, `avg` or `count`.
-- Canonical `LIKE` is case-sensitive (`GLOB` lowering on SQLite and D1,
+- Canonical `LIKE` is case-sensitive (`GLOB` lowering on SQLite,
   `COLLATE "C"` on Postgres).
 
 Schema metadata is durable in the adapter-private

@@ -1151,7 +1151,8 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         updated_at TEXT NOT NULL,
         started_at TEXT,
         finished_at TEXT,
-        lease_generation INTEGER NOT NULL DEFAULT 0
+        lease_generation INTEGER NOT NULL DEFAULT 0,
+        trace_parent TEXT NOT NULL DEFAULT ''
     )",
     ),
     MigrationOp::Schema(
@@ -1217,6 +1218,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         queue_name TEXT NOT NULL DEFAULT 'core.events',
         content_type TEXT NOT NULL DEFAULT 'json',
         deliver_after TEXT NOT NULL DEFAULT '',
+        trace_parent TEXT NOT NULL DEFAULT '',
         UNIQUE(queue_name, account_id, source, event_type, dedup_key)
     )",
     ),
@@ -1263,6 +1265,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         wake_filter_json TEXT NOT NULL DEFAULT '',
         wake_grants_json TEXT NOT NULL DEFAULT '',
         queue_name TEXT NOT NULL DEFAULT 'core.events',
+        trace_parent TEXT NOT NULL DEFAULT '',
         UNIQUE(event_id, plugin_id),
         FOREIGN KEY(event_id) REFERENCES domain_events(id) ON DELETE CASCADE
     )",
@@ -2998,6 +3001,8 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // delivery is visible only once its body is complete. `visible_at_ms`
     // is when the next pull may lease the row (0 when never leased);
     // `lease_id` names the current lease, empty before the first pull.
+    // `trace_parent` is the receiving request's W3C `traceparent`, so the
+    // pull that hands the request to the guest names that trace.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS plugin_webhook_deliveries (
         delivery_id TEXT PRIMARY KEY NOT NULL,
@@ -3010,7 +3015,8 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         lease_id TEXT NOT NULL DEFAULT '',
         headers_bytes INTEGER NOT NULL,
         body_bytes INTEGER NOT NULL,
-        chunk_bytes INTEGER NOT NULL
+        chunk_bytes INTEGER NOT NULL,
+        trace_parent TEXT NOT NULL DEFAULT ''
     )",
     ),
     MigrationOp::Schema(

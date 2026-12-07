@@ -236,9 +236,6 @@ mod tests {
         }
         let err = selected_profile_in(Some("huge".into())).expect_err("unknown");
         assert_eq!(err, UnknownProfile("huge".into()));
-        assert!(
-            err.to_string().contains("first-party, d1, minimum"),
-            "{err}"
-        );
+        assert!(err.to_string().contains("first-party, minimum"), "{err}");
     }
 }

@@ -385,7 +385,7 @@ See `docs/plugins/README.md` and `crates/bookclerk-dev/README.md`.
 
 `cargo dev` defaults `BOOKCLERK_FILES_DIR` to `<workspace>/BookclerkFiles`
 (override with the env var). On first use the app creates `library.db` (SQLite
-by default via the `[database]` plugin — see `docs/server/database.md`; Cloudflare D1
+by default via the `[database]` plugin — see `docs/server/database.md`; PostgreSQL
 optional), plus `cache/`, `logs/` (reserved; Bookclerk does not rotate log
 files), `search_index/`, and `plugins/` under it. Third-party plugins are discovered from `plugin.toml` under
 `plugins/` (and `BOOKCLERK_PLUGIN_DIRS`); enablement and settings live in

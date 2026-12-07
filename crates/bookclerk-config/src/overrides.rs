@@ -293,15 +293,6 @@ fn apply_dotted_override(config: &mut Config, key: &str, value: &str) {
                 Some(PathBuf::from(trimmed))
             };
         }
-        "database.d1.account_id" => {
-            config.database.d1.account_id = v.trim().to_string();
-        }
-        "database.d1.database_id" => {
-            config.database.d1.database_id = v.trim().to_string();
-        }
-        "database.d1.api_base" => {
-            config.database.d1.api_base = v.trim().to_string();
-        }
         "database.postgres.url" => {
             let trimmed = v.trim();
             config.database.postgres.url = if trimmed.is_empty() {
@@ -578,9 +569,6 @@ mod tests {
         ("output.chapter_layout", "layout-77"),
         ("database.plugin", "postgres"),
         ("database.sqlite.path", "/db/library.db"),
-        ("database.d1.account_id", "account-77"),
-        ("database.d1.database_id", "database-77"),
-        ("database.d1.api_base", "https://d1.example"),
         ("database.postgres.url", "postgres://db.example/library"),
         ("database.postgres.url_file", "/run/postgres-url"),
         ("daemon.listen", "127.0.0.1:7777"),
@@ -917,8 +905,6 @@ mod tests {
             &mut cfg,
             &[
                 ("database.sqlite.path", "custom.db"),
-                ("database.d1.account_id", "acc"),
-                ("database.d1.database_id", "dbid"),
                 ("database.postgres.url", "postgres://localhost/bookclerk"),
                 ("database.plugin", ""),
             ],
@@ -927,8 +913,6 @@ mod tests {
             cfg.database.sqlite.path.as_deref(),
             Some(std::path::Path::new("custom.db"))
         );
-        assert_eq!(cfg.database.d1.account_id, "acc");
-        assert_eq!(cfg.database.d1.database_id, "dbid");
         assert_eq!(
             cfg.database.postgres.url.as_deref(),
             Some("postgres://localhost/bookclerk")

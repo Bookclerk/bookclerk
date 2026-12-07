@@ -27,18 +27,12 @@ dead_letter_retention_days = 30
 concurrency = 1
 
 # Library database plugin — exactly one backend (default: local SQLite).
-# See docs/server/database.md (SeaORM; Cloudflare D1 and PostgreSQL supported).
+# See docs/server/database.md (SQLite and PostgreSQL supported).
 [database]
-plugin = "sqlite"   # sqlite | d1 | postgres
+plugin = "sqlite"   # sqlite | postgres
 
 [database.sqlite]
 # path = "library.db"   # relative to BOOKCLERK_FILES_DIR, or absolute
-
-# [database.d1]
-# account_id = "your-cloudflare-account-id"
-# database_id = "your-d1-database-uuid"
-# API token via env only: BOOKCLERK_D1_API_TOKEN or CLOUDFLARE_API_TOKEN.
-# api_base = "https://api.cloudflare.com/client/v4"
 
 # [database.postgres]
 # PostgreSQL connection URL (contains credentials — prefer url_file in production).

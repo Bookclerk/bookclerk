@@ -178,7 +178,7 @@ pub struct ExternalDatabase {
     /// Canonical PluginKey of this adapter guest (durable drop/restore owner).
     adapter_plugin_key: String,
     /// Verified first-party adapter kind, if this guest is a host-controlled
-    /// sqlite / postgres / d1 artifact. Alias text never sets this.
+    /// sqlite / postgres artifact. Alias text never sets this.
     first_party_kind: Option<DatabasePluginKind>,
     /// The URL used by this PostgreSQL session and all of its database bindings.
     postgres_url: Option<Arc<std::sync::OnceLock<bookclerk_config::ConnectedPostgresUrl>>>,
@@ -262,7 +262,7 @@ impl ExternalDatabase {
         let config_json = crate::spawn_config_for_grant(&grant, transitional);
         let plugin_data_dir = plugin_data_dir(config, plugin)?;
         let extra_env = match crate::first_party_database_kind(plugin) {
-            Some(DatabasePluginKind::D1) | Some(DatabasePluginKind::Postgres) => Vec::new(),
+            Some(DatabasePluginKind::Postgres) => Vec::new(),
             Some(DatabasePluginKind::Sqlite) => {
                 // Host-selected first-party sqlite adapter: tell the guest
                 // (and the nested native jail) where `library.db` lives.
@@ -848,7 +848,7 @@ fn capped_binding_deadline(guest_unix_ms: u64, host_unix_ms: u64) -> u64 {
 
 /// One provisioned named plugin database binding served by the active adapter.
 ///
-/// The adapter holds an isolated session (own file / database / D1 database);
+/// The adapter holds an isolated session (own file / database);
 /// guest SQL is authorized with [`bookclerk_library::GuestSqlPolicy::binding_owned`]
 /// and receipt-wrapped against the binding's own `bookclerk_receipts` table.
 /// Execute uses the host-private envelope path so receipts finalize, and
@@ -1019,14 +1019,6 @@ fn postgres_binding_database_name(owner_plugin_id: &str, binding: &str) -> Strin
     )
 }
 
-/// Cloudflare D1 database name (`bookclerk-pb-` + 32 hex).
-fn d1_binding_database_name(owner_plugin_id: &str, binding: &str) -> String {
-    format!(
-        "bookclerk-pb-{}",
-        &binding_instance_id(owner_plugin_id, binding)[..32]
-    )
-}
-
 /// Backend-native unit ref for one `(plugin, binding)` on the active adapter.
 pub(crate) fn plugin_binding_unit_ref(
     config: &Config,
@@ -1046,7 +1038,6 @@ pub(crate) fn plugin_binding_unit_ref(
         Some(DatabasePluginKind::Postgres) => {
             postgres_binding_database_name(owner_plugin_id, binding)
         }
-        Some(DatabasePluginKind::D1) => d1_binding_database_name(owner_plugin_id, binding),
         None => binding_instance_id(owner_plugin_id, binding),
     }
 }
@@ -1057,7 +1048,6 @@ pub fn backup_adapter_id(plugin_id: &str) -> String {
     match DatabasePluginKind::parse(plugin_id) {
         Some(DatabasePluginKind::Sqlite) => "sqlite".into(),
         Some(DatabasePluginKind::Postgres) => "postgres".into(),
-        Some(DatabasePluginKind::D1) => "d1".into(),
         None => plugin_id.to_string(),
     }
 }
@@ -1547,8 +1537,8 @@ impl ExternalDatabase {
     ///
     /// Backend-native units: SQLite gets a file per binding under
     /// `<files_dir>/plugin-databases/<plugin-key-fs-id>/<BINDING>.db`, PostgreSQL a
-    /// dedicated database (`pb_` + 32 hex of the `(plugin, binding)` digest),
-    /// and D1 its own database (`bookclerk-pb-` + the same 32 hex). Third-party
+    /// dedicated database (`pb_` + 32 hex of the `(plugin, binding)` digest).
+    /// Third-party
     /// adapters advertising `pluginDatabases` receive `binding` plus a
     /// collision-resistant `instanceId` on the public
     /// [`bookclerk_plugin_abi::DatabaseAdapterConfig`]. Each provisioned unit
@@ -1588,7 +1578,6 @@ impl ExternalDatabase {
         let backend_kind = match kind {
             Some(DatabasePluginKind::Sqlite) => "sqlite",
             Some(DatabasePluginKind::Postgres) => "postgres",
-            Some(DatabasePluginKind::D1) => "d1",
             None => self.plugin_id.as_str(),
         };
         let mut out = Vec::with_capacity(bindings.len());
@@ -1670,7 +1659,7 @@ impl ExternalDatabase {
     /// Opens one plugin binding as a SeaORM connection through the guest session.
     ///
     /// Physical provisioning is adapter-owned (`provision`). Logical identity is
-    /// `(plugin_id, binding)`. Does not switch on sqlite/postgres/d1 beyond
+    /// `(plugin_id, binding)`. Does not switch on sqlite/postgres beyond
     /// building the adapter's own connect context.
     ///
     /// # Errors
@@ -1872,16 +1861,6 @@ impl ExternalDatabase {
                 database: Some(unit_ref.to_string()),
                 provision,
             },
-            Some(DatabasePluginKind::D1) => DbConnectParams::D1 {
-                plugin_data_dir: data_dir,
-                account_id: config.database.d1.account_id.clone(),
-                database_id: String::new(),
-                api_base: config.database.d1.api_base.clone(),
-                api_token: d1_api_token(config).map_err(PluginError::message)?,
-                binding: Some(binding.to_string()),
-                database_name: Some(unit_ref.to_string()),
-                provision,
-            },
             None => {
                 let adapter_config = bookclerk_plugin_abi::DatabaseAdapterConfig {
                     plugin_data_dir: data_dir,
@@ -1904,7 +1883,7 @@ impl ExternalDatabase {
     ///
     /// Spawns the **original** adapter PluginKey and calls `Database.dropUnit`.
     /// SQLite unlinks the file and journal sidecars. PostgreSQL issues
-    /// `DROP DATABASE`. D1 deletes the Cloudflare database by name. Adapters
+    /// `DROP DATABASE`. Adapters
     /// that do not implement `dropUnit` fail closed so a registry row cannot
     /// outlive a unit the host cannot prove is gone.
     ///
@@ -2609,7 +2588,7 @@ impl ProxyDatabaseTrait for RpcDatabaseProxy {
     /// non-`RETURNING` insert (`ActiveModel::insert` then does
     /// `find_by_id(last_insert_id)`). A single-row `INSERT` into a table with
     /// an identity column is therefore sent as `… RETURNING <identity>`
-    /// (host-proven `maxRows = 1`, so D1 accepts it too) and the returned key
+    /// (host-proven `maxRows = 1`) and the returned key
     /// is reported. Other writes report `last_insert_id = 0`; SeaORM only
     /// reads it for identity inserts.
     async fn execute(&self, statement: Statement) -> std::result::Result<ProxyExecResult, DbErr> {
@@ -3568,25 +3547,12 @@ pub fn database_connect_bindings(
     .map_err(|err| PluginError::message(err.to_string()))
 }
 
-/// The D1 API token: from the environment, or the credential
-/// `bookclerk config database setup d1` sealed beside `master.key`.
-///
-/// # Errors
-///
-/// A message saying how to configure one, or why the stored one could not
-/// be read.
-fn d1_api_token(config: &Config) -> Result<String, String> {
-    bookclerk_library::database_credential::resolve_d1_api_token(&config.paths().files_dir)
-        .map(|token| token.as_str().to_string())
-        .map_err(|err| err.to_string())
-}
-
 /// Builds the database adapter's `PluginWorker.open` binding values from host
 /// config.
 ///
 /// Verified first-party adapters receive host-private connect params (library
-/// path, postgres URL, D1 token). Any other install — including a third-party
-/// tree whose alias is `sqlite` / `postgres` / `d1` — receives the public
+/// path, postgres URL). Any other install — including a third-party
+/// tree whose alias is `sqlite` / `postgres` — receives the public
 /// [`bookclerk_plugin_abi::DatabaseAdapterConfig`] payload carrying its granted
 /// `[database.<id>]` settings.
 fn connect_bindings(
@@ -3599,21 +3565,6 @@ fn connect_bindings(
     let data_dir = plugin_data_dir.display().to_string();
     let params = match first_party_kind {
         Some(DatabasePluginKind::Sqlite) => sqlite_connect_params(config, plugin_data_dir),
-        Some(DatabasePluginKind::D1) => {
-            session
-                .require_binding("secrets")
-                .map_err(|err| DbErr::Custom(err.to_string()))?;
-            DbConnectParams::D1 {
-                plugin_data_dir: data_dir,
-                account_id: config.database.d1.account_id.clone(),
-                database_id: config.database.d1.database_id.clone(),
-                api_base: config.database.d1.api_base.clone(),
-                api_token: d1_api_token(config).map_err(DbErr::Custom)?,
-                binding: None,
-                database_name: None,
-                provision: true,
-            }
-        }
         Some(DatabasePluginKind::Postgres) => {
             session
                 .require_binding("secrets")
@@ -3682,7 +3633,6 @@ fn apply_bootstrap_metadata(bootstrap: &mut DbBootstrap, plugin_id: &str) {
     }
     bootstrap.engine = match DatabasePluginKind::parse(plugin_id) {
         Some(DatabasePluginKind::Postgres) => "postgres".into(),
-        Some(DatabasePluginKind::D1) => "d1".into(),
         Some(DatabasePluginKind::Sqlite) => "sqlite".into(),
         None => plugin_id.to_string(),
     };
@@ -4027,7 +3977,11 @@ mode = "deny"
     fn backup_adapter_id_keeps_third_party_plugin_id() {
         assert_eq!(backup_adapter_id("sqlite"), "sqlite");
         assert_eq!(backup_adapter_id("postgres"), "postgres");
-        assert_eq!(backup_adapter_id("d1"), "d1");
+        assert_eq!(
+            backup_adapter_id("d1"),
+            "d1",
+            "a retired id is just a label"
+        );
         assert_eq!(backup_adapter_id("sql-conformance"), "sql-conformance");
         assert_eq!(
             backup_adapter_id("cargo:https://evil.example#something#postgres"),
@@ -4039,8 +3993,8 @@ mode = "deny"
     #[test]
     fn apply_bootstrap_metadata_from_plugin_id() {
         let mut bootstrap = DbBootstrap::default();
-        apply_bootstrap_metadata(&mut bootstrap, "d1");
-        assert_eq!(bootstrap.engine, "d1");
+        apply_bootstrap_metadata(&mut bootstrap, "sqlite");
+        assert_eq!(bootstrap.engine, "sqlite");
 
         let mut pg = DbBootstrap::default();
         apply_bootstrap_metadata(&mut pg, "postgres");
@@ -4135,15 +4089,10 @@ mode = "deny"
         assert!(a.starts_with("pb_"), "{a}");
         assert!(a.len() <= 63, "{a}");
         assert!(b.len() <= 63, "{b}");
-        let d1_a = d1_binding_database_name("ab_c", "D");
-        let d1_b = d1_binding_database_name("ab", "C_D");
-        assert_ne!(d1_a, d1_b);
         let long_owner = "p".repeat(256);
         let long_binding = "b".repeat(256);
         let pg_long = postgres_binding_database_name(&long_owner, &long_binding);
-        let d1_long = d1_binding_database_name(&long_owner, &long_binding);
         assert!(pg_long.len() <= 63, "{pg_long}");
-        assert!(d1_long.len() <= 64, "{d1_long}");
         assert_eq!(binding_instance_id(&long_owner, &long_binding).len(), 64);
     }
 
@@ -4202,7 +4151,7 @@ mode = "deny"
 
     #[test]
     fn ambiguous_plugin_errors_map_to_unavailable() {
-        let err = crate::PluginError::unavailable("D1 HTTP 502");
+        let err = crate::PluginError::unavailable("adapter HTTP 502");
         assert!(err.is_ambiguous_transport());
         assert!(matches!(
             map_plugin_err(err),
@@ -4214,7 +4163,7 @@ mode = "deny"
             map_plugin_err(other),
             bookclerk_library::LibraryError::Other(_)
         ));
-        let permanent = crate::PluginError::message("D1 HTTP 400: SQL error");
+        let permanent = crate::PluginError::message("adapter HTTP 400: SQL error");
         assert!(!permanent.is_ambiguous_transport());
     }
 

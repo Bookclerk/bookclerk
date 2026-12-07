@@ -21437,6 +21437,11 @@
       "file": "plugin.capnp",
       "value": "storage.conditionalWrite"
     },
+    "featureStorageConditionedMove": {
+      "name": "featureStorageConditionedMove",
+      "file": "plugin.capnp",
+      "value": "storage.conditionedMove"
+    },
     "featureStorageCopy": {
       "name": "featureStorageCopy",
       "file": "plugin.capnp",

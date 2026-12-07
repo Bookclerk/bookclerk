@@ -568,9 +568,9 @@ fn test_runs_the_suite_once_per_profile() {
     let plugin = recording_cargo_plugin();
     let (out, recorded) = run_plugin_test(&plugin, &[], None);
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(recorded, ["first-party", "d1", "minimum"]);
+    assert_eq!(recorded, ["first-party", "minimum"]);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    for profile in ["first-party", "d1", "minimum"] {
+    for profile in ["first-party", "minimum"] {
         assert!(
             stdout.contains(&format!("profile {profile}: ok")),
             "{stdout}"
@@ -579,7 +579,7 @@ fn test_runs_the_suite_once_per_profile() {
 
     let (out, recorded) = run_plugin_test(&plugin, &["--profile", "minimum"], None);
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(recorded, ["first-party", "d1", "minimum", "minimum"]);
+    assert_eq!(recorded, ["first-party", "minimum", "minimum"]);
 }
 
 #[test]
@@ -587,10 +587,9 @@ fn test_runs_the_later_profiles_after_the_first_one_fails() {
     let plugin = recording_cargo_plugin();
     let (out, recorded) = run_plugin_test(&plugin, &["--", "record_profile"], Some("first-party"));
     assert!(!out.status.success(), "{out:?}");
-    assert_eq!(recorded, ["first-party", "d1", "minimum"]);
+    assert_eq!(recorded, ["first-party", "minimum"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("profile first-party: failed"), "{stderr}");
-    assert!(stderr.contains("profile d1: ok"), "{stderr}");
     assert!(stderr.contains("profile minimum: ok"), "{stderr}");
     assert!(
         stderr.contains("tests failed under profile(s) first-party"),

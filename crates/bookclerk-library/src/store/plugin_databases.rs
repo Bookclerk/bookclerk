@@ -18,9 +18,9 @@ pub struct PluginDatabaseRecord {
     pub binding: String,
     /// Adapter PluginKey that provisioned the physical unit.
     pub adapter_plugin_key: String,
-    /// Diagnostic adapter family (`sqlite`, `postgres`, `d1`, or custom).
+    /// Diagnostic adapter family (`sqlite`, `postgres`, or custom).
     pub backend_kind: String,
-    /// Backend-native unit: file path, schema name, or D1 database name.
+    /// Backend-native unit: file path or database name.
     pub unit_ref: String,
     /// RFC 3339 provisioning time.
     pub created_at: String,
@@ -46,7 +46,7 @@ impl LibraryStore {
         if let Some(existing) = self.get_plugin_database(plugin_id, binding).await? {
             return Ok(existing);
         }
-        // Valid on SQLite (3.24+), PostgreSQL, and D1 alike.
+        // Valid on SQLite (3.24+) and PostgreSQL alike.
         let conflict = "ON CONFLICT (plugin_id, binding) DO NOTHING";
         bookclerk_db_exec::execute_canonical(
             self.db(),

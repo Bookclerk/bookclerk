@@ -11,9 +11,10 @@ use bookclerk_plugin_sdk::{
     ChangesPage, ChangesRequest, KeyOutcome, ListOptions, ListPage, MoveManyPage, MoveManyRequest,
     MoveManyTarget, ObjectChange as AbiObjectChange, ObjectInfo as AbiObjectInfo, ObjectMetadata,
     PluginError, WriteOptions, FEATURE_STORAGE_CHANGES, FEATURE_STORAGE_CHECKED_WRITE,
-    FEATURE_STORAGE_CONDITIONAL_WRITE, FEATURE_STORAGE_DELETE_IF_MATCH,
-    FEATURE_STORAGE_DELETE_MANY, FEATURE_STORAGE_HEAD_MANY, FEATURE_STORAGE_MOVE,
-    FEATURE_STORAGE_MOVE_MANY, FEATURE_STORAGE_TRANSLATE_KEYS, MAX_BATCH_KEYS,
+    FEATURE_STORAGE_CONDITIONAL_WRITE, FEATURE_STORAGE_CONDITIONED_MOVE,
+    FEATURE_STORAGE_DELETE_IF_MATCH, FEATURE_STORAGE_DELETE_MANY, FEATURE_STORAGE_HEAD_MANY,
+    FEATURE_STORAGE_MOVE, FEATURE_STORAGE_MOVE_MANY, FEATURE_STORAGE_TRANSLATE_KEYS,
+    MAX_BATCH_KEYS,
 };
 
 use crate::error::StorageError;
@@ -53,6 +54,7 @@ pub fn storage_features(capabilities: StorageCapabilities) -> Vec<String> {
     let StorageCapabilities {
         move_object,
         move_many,
+        conditioned_move,
         delete_if_match,
         delete_many,
         head_many,
@@ -64,6 +66,7 @@ pub fn storage_features(capabilities: StorageCapabilities) -> Vec<String> {
     [
         (move_object, FEATURE_STORAGE_MOVE),
         (move_many, FEATURE_STORAGE_MOVE_MANY),
+        (conditioned_move, FEATURE_STORAGE_CONDITIONED_MOVE),
         (delete_if_match, FEATURE_STORAGE_DELETE_IF_MATCH),
         (delete_many, FEATURE_STORAGE_DELETE_MANY),
         (head_many, FEATURE_STORAGE_HEAD_MANY),
@@ -434,6 +437,8 @@ mod tests {
             [
                 FEATURE_STORAGE_MOVE,
                 FEATURE_STORAGE_MOVE_MANY,
+                FEATURE_STORAGE_CONDITIONED_MOVE,
+                FEATURE_STORAGE_DELETE_IF_MATCH,
                 FEATURE_STORAGE_DELETE_MANY,
                 FEATURE_STORAGE_HEAD_MANY,
                 FEATURE_STORAGE_CONDITIONAL_WRITE,

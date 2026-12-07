@@ -256,6 +256,13 @@ impl Destination for LocalDestination {
         guest::move_object(&self.backend, from, to, options).await
     }
 
+    async fn delete_if_match(&self, key: &str, etag: &str) -> Result<()> {
+        self.backend
+            .delete_if_match(key, etag)
+            .await
+            .map_err(map_storage)
+    }
+
     async fn move_many(&self, request: MoveManyRequest) -> Result<MoveManyPage> {
         guest::move_many(&self.backend, request).await
     }
@@ -368,6 +375,25 @@ mod tests {
             text.contains("not commit") || text.contains("not_found") || text.contains("NotFound"),
             "{text}"
         );
+        std::env::remove_var("BOOKCLERK_OUTPUT_LOCAL_ROOT");
+    }
+
+    #[tokio::test]
+    async fn a_conditioned_delete_keeps_a_changed_file_and_removes_the_listed_one() {
+        let _guard = ENV_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = open_at(dir.path());
+        let key = "Title/book.m4b";
+        stage(&dest, key, b"audio", "audio-tok").await;
+        dest.commit(key, "audio-tok").await.unwrap();
+        let listed = dest.backend.probe(key).await.unwrap().etag.unwrap();
+        assert!(dest
+            .delete_if_match(key, &format!("{listed}-stale"))
+            .await
+            .is_err());
+        assert!(dir.path().join(key).exists());
+        dest.delete_if_match(key, &listed).await.unwrap();
+        assert!(!dir.path().join(key).exists());
         std::env::remove_var("BOOKCLERK_OUTPUT_LOCAL_ROOT");
     }
 

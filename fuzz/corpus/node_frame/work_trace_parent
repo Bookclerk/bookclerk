@@ -1,0 +1,1 @@
+{"v":1,"id":"c4","type":"work","item":"job","job":{"id":"scan-3","kind":"scan","payload":{"account":"me@example.com"},"attempt":1,"trace_parent":"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"},"fence":6,"lease_secs":120,"plugin_keys":["bookclerk:source-audible"],"source_plugin_key":"bookclerk:source-audible"}

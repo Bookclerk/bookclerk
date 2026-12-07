@@ -65,14 +65,26 @@ For a local drop folder on one filesystem, Bookclerk claims the selected file
 and its metadata in a private directory beside the source. It then renames
 each claimed file into the archive. Cleanup preserves uploads arriving under
 the original names. Local drop-folder moves also preserve existing archive
-files.
+files. A local `delete`, and pruning of old `_imported/` days, claim the
+listed file and its metadata the same way and unlink them only after
+checking they are still the listed file, so a newer upload under the same
+name is never deleted.
+
+On a network or FUSE mount a rename cannot prove which file it claimed, so
+a local `delete` or prune there checks the open file against its name right
+before unlinking it instead. That still keeps a file that was replaced
+before the check, but a replacement in the instant between the check and
+the unlink can be deleted.
 
 If the archive is on another mount, the filesystem is remote, or the
 filesystem lacks the required rename operation, Bookclerk copies the opened
 file and metadata to vacant archive names. It verifies the copied size,
-checksum, and published file identities. Bookclerk reports a cleanup
-conflict and keeps the source. Check both locations before removing a
-retained file, including when a conflict leaves only part of an archive.
+checksum, and published file identities. When the archive copy holds
+exactly the listed bytes, Bookclerk then removes the source the way a local
+`delete` does on that filesystem, which completes the move. Otherwise it
+reports a cleanup conflict and keeps the source. Check both locations before
+removing a retained file, including when a conflict leaves only part of an
+archive.
 
 If the process stops during a same-filesystem move, look beside the source
 for `.bookclerk-move-*/<original-filename>` and its

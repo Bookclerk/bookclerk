@@ -1346,9 +1346,9 @@ mod tests {
             explicit: ExplicitContent::Allow,
         };
         assert!(longest.validate().is_err(), "the most values of 256 bytes");
-        assert_eq!(
-            Some(MAX_SCOPE_JSON_BYTES),
-            usize::try_from(bookclerk_plugin_abi::db_execute::HOST_MIN_CELL_BYTES).ok(),
+        assert!(
+            usize::try_from(bookclerk_plugin_abi::db_execute::HOST_MIN_CELL_BYTES)
+                .is_ok_and(|cell| MAX_SCOPE_JSON_BYTES <= cell),
             "a stored scope fits the smallest cell a database plugin may return"
         );
     }
@@ -1525,7 +1525,7 @@ mod tests {
                 .map(|(_, revision)| revision.0)
                 .unwrap()
         };
-        let kit = sqlite::memory(Profile::D1).await;
+        let kit = sqlite::memory(Profile::FirstParty).await;
         let store = kit.store();
         let sam = store
             .create_user(UserRole::Member, Some("Sam"), None)

@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::edition_files::TitleHolding;
 use super::result_cap::is_result_too_large;
-use super::{now_str, parse_dt, parse_dt_opt, LibraryStore};
+use super::{current_trace_parent, now_str, parse_dt, parse_dt_opt, LibraryStore};
 use crate::column_read::SelectColumnExt;
 use crate::control_plane::{bump_if_stamped, bump_on, exec_bumped_via, sea_probe, Bump, LiveTopic};
 use crate::entities::{
@@ -706,8 +706,7 @@ impl LibraryStore {
 
     async fn wake_one_claimed_page(&self, row: &domain_events::Model, owner: &str) -> Result<u32> {
         let page = self.wake_page();
-        let max_binds =
-            usize::try_from(self.max_binds).unwrap_or(bookclerk_plugin_abi::D1_MAX_BINDS as usize);
+        let max_binds = usize::try_from(self.max_binds).unwrap_or(usize::MAX);
         if self.atomic.is_some() {
             return wake_one_page_on(
                 &self.db,
@@ -3341,6 +3340,7 @@ pub(crate) async fn publish_domain_event_on<C: ConnectionTrait>(
         queue_name: Set(spec.queue_name),
         content_type: Set(spec.content_type),
         deliver_after: Set(deliver_after),
+        trace_parent: Set(current_trace_parent()),
     };
     match model.insert(db).await {
         Ok(_) => Ok(PublishDomainEventOutcome::Created { id }),
@@ -3596,6 +3596,7 @@ where
             wake_filter_json: Set(String::new()),
             wake_grants_json: Set(String::new()),
             queue_name: Set(event.queue_name.clone()),
+            trace_parent: Set(event.trace_parent.clone()),
         };
         match model.insert(db).await {
             Ok(_) => created += 1,
@@ -4003,6 +4004,7 @@ fn map_delivery(m: event_deliveries::Model) -> Result<EventDeliveryRecord> {
         wake_filter_json: m.wake_filter_json,
         wake_grants_json: m.wake_grants_json,
         queue_name: queue_name_or_bus(&m.queue_name).to_string(),
+        trace_parent: bookclerk_config::trace_context::TraceParent::from_stored(&m.trace_parent),
     })
 }
 
@@ -4243,10 +4245,10 @@ mod placeholder_tests {
     }
 
     #[test]
-    fn wake_fenced_update_full_page_stays_under_d1_bind_limit() {
-        let cap = usize::try_from(bookclerk_plugin_abi::D1_MAX_BINDS).unwrap_or(0);
+    fn wake_fenced_update_full_page_stays_under_the_minimum_bind_limit() {
+        let cap = usize::try_from(bookclerk_plugin_abi::HOST_MIN_BINDS).unwrap_or(0);
         let page = usize::try_from(crate::wake_page_for_max_binds(
-            bookclerk_plugin_abi::D1_MAX_BINDS,
+            bookclerk_plugin_abi::HOST_MIN_BINDS,
         ))
         .unwrap_or(0);
         let sql = wake_fenced_update_sql(page);
@@ -4254,11 +4256,11 @@ mod placeholder_tests {
         assert_eq!(binds, wake_delivery_update_bind_count(page));
         assert!(
             binds <= cap,
-            "full-page wake UPDATE bind count {binds} exceeds D1's {cap}"
+            "full-page wake UPDATE bind count {binds} exceeds the minimum {cap}"
         );
         assert!(
             page <= cap,
-            "wake page {page} exceeds D1's {cap} for parent SELECT IN"
+            "wake page {page} exceeds the minimum {cap} for parent SELECT IN"
         );
         assert!(wake_in_chunk_size(cap) + WAKE_UPDATE_FIXED_BINDS <= cap);
     }

@@ -31,6 +31,13 @@ pub struct StorageCapabilities {
     /// Batch and prefix moves ([`StorageBackend::move_many`],
     /// [`StorageBackend::move_prefix`]).
     pub move_many: bool,
+    /// [`StorageBackend::move_object`] itself honors
+    /// [`MoveOptions::if_source_match`]: it moves only the listed object
+    /// and refuses with a conflict when the source changed, so a caller
+    /// need not build the move from a copy and
+    /// [`StorageBackend::delete_if_match`].
+    #[serde(default)]
+    pub conditioned_move: bool,
     /// A provider-enforced deletion of one listed identity.
     #[serde(default)]
     pub delete_if_match: bool,
@@ -780,12 +787,12 @@ mod tests {
             if_source_match: Some(expected.clone()),
             no_overwrite: true,
         };
+        // On a share a local delete still refuses a stale identity.
+        let share = local.clone().with_fs_kind(crate::fs_kind::FsKind::Remote);
         assert!(matches!(
-            local.delete_if_match("drop", &expected).await,
-            Err(StorageError::Conflict(_))
-        ));
-        assert!(matches!(
-            fallback_move(&local, "drop", "out", &options).await,
+            share
+                .delete_if_match("drop", &format!("{expected}-stale"))
+                .await,
             Err(StorageError::Conflict(_))
         ));
         let versioned = RewritesSourceDuringCopy {

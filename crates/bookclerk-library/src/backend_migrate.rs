@@ -1,4 +1,4 @@
-//! Copy a library between database backends (sqlite ↔ d1 ↔ postgres).
+//! Copy a library between database backends (sqlite ↔ postgres).
 //!
 //! Used when an operator switches `[database].plugin` and wants to move existing
 //! library state to the new backend. This is always opt-in — config reload and

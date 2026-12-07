@@ -1,4 +1,4 @@
-//! Database backend plugins (`[database]`, `[database.sqlite]`, `[database.d1]`, `[database.postgres]`).
+//! Database backend plugins (`[database]`, `[database.sqlite]`, `[database.postgres]`).
 //!
 //! Exactly one backend is active (`plugin`). Default is local SQLite.
 
@@ -18,11 +18,6 @@ fn default_true() -> bool {
     true
 }
 
-/// Default Cloudflare API origin for D1 HTTP (`https://api.cloudflare.com/client/v4`).
-fn default_d1_api_base() -> String {
-    String::from("https://api.cloudflare.com/client/v4")
-}
-
 /// Which first-party database plugin is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -30,24 +25,21 @@ pub enum DatabasePluginKind {
     /// Local SQLite file under the files directory (default).
     #[default]
     Sqlite,
-    /// Cloudflare D1 via the HTTP API.
-    D1,
     /// PostgreSQL via a connection URL.
     Postgres,
 }
 
 impl DatabasePluginKind {
-    /// Stable TOML / CLI id (`sqlite`, `d1`, `postgres`).
+    /// Stable TOML / CLI id (`sqlite`, `postgres`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Sqlite => "sqlite",
-            Self::D1 => "d1",
             Self::Postgres => "postgres",
         }
     }
 
-    /// Parse a first-party backend id or kind token (`sqlite`, `postgres`, `pg`, `d1`).
+    /// Parse a first-party backend id or kind token (`sqlite`, `postgres`, `pg`).
     ///
     /// Does **not** inspect PluginKey text. A provenance-qualified occupancy
     /// string such as `cargo:https://evil.example#postgres` is not a kind.
@@ -60,24 +52,26 @@ impl DatabasePluginKind {
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "sqlite" | "local" => Some(Self::Sqlite),
-            "d1" | "cloudflare-d1" | "cloudflare_d1" => Some(Self::D1),
             "postgres" | "postgresql" | "pg" => Some(Self::Postgres),
             _ => None,
         }
     }
 }
 
+/// Database plugin ids that are no longer supported as the library
+/// database. `validate` refuses them with a pointer to the recovery-point
+/// path instead of looking for a third-party adapter of that name.
+const RETIRED_PLUGIN_IDS: &[&str] = &["d1", "cloudflare-d1", "cloudflare_d1"];
+
 /// Top-level `[database]` — selects the active backend plugin.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct DatabaseConfig {
-    /// Active plugin id (first-party `sqlite` / `d1` / `postgres`, or any
+    /// Active plugin id (first-party `sqlite` / `postgres`, or any
     /// third-party database adapter plugin id).
     pub plugin: String,
     /// Local SQLite knobs (`[database.sqlite]`).
     pub sqlite: DatabaseSqliteConfig,
-    /// Cloudflare D1 knobs (`[database.d1]`).
-    pub d1: DatabaseD1Config,
     /// PostgreSQL knobs (`[database.postgres]`).
     pub postgres: DatabasePostgresConfig,
     /// Opaque `[database.<id>]` tables for third-party database adapters.
@@ -93,7 +87,6 @@ impl Default for DatabaseConfig {
         Self {
             plugin: default_plugin(),
             sqlite: DatabaseSqliteConfig::default(),
-            d1: DatabaseD1Config::default(),
             postgres: DatabasePostgresConfig::default(),
             plugins: toml::Table::new(),
         }
@@ -148,6 +141,14 @@ impl DatabaseConfig {
         if self.plugin.trim().is_empty() {
             return Ok(());
         }
+        if RETIRED_PLUGIN_IDS.contains(&self.plugin.trim().to_ascii_lowercase().as_str()) {
+            return Err(ConfigError::Invalid(format!(
+                "[database].plugin `{}`: Cloudflare D1 is no longer a supported library \
+                 database; restore a recovery point onto sqlite or postgres \
+                 (see docs/server/backups.md)",
+                self.plugin.trim()
+            )));
+        }
         // Third-party adapter ids validate their own knobs from the granted
         // `[database.<id>]` table; the host has nothing to check here.
         let Ok(active) = self.active_plugin() else {
@@ -155,19 +156,6 @@ impl DatabaseConfig {
         };
         match active {
             DatabasePluginKind::Sqlite => Ok(()),
-            DatabasePluginKind::D1 => {
-                if self.d1.account_id.trim().is_empty() {
-                    return Err(ConfigError::Invalid(
-                        "[database.d1].account_id is required when plugin = \"d1\"".into(),
-                    ));
-                }
-                if self.d1.database_id.trim().is_empty() {
-                    return Err(ConfigError::Invalid(
-                        "[database.d1].database_id is required when plugin = \"d1\"".into(),
-                    ));
-                }
-                Ok(())
-            }
             DatabasePluginKind::Postgres => {
                 let url_empty = self
                     .postgres
@@ -206,36 +194,6 @@ impl Default for DatabaseSqliteConfig {
         Self {
             enabled: true,
             path: None,
-        }
-    }
-}
-
-/// Cloudflare D1 backend (`[database.d1]`).
-///
-/// The API token is supplied via the `BOOKCLERK_D1_API_TOKEN` or
-/// `CLOUDFLARE_API_TOKEN` environment variable (no credentials file).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct DatabaseD1Config {
-    /// Kept for symmetry with other plugins; ignored when another plugin is active.
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    /// Cloudflare account id that owns the D1 database.
-    pub account_id: String,
-    /// D1 database UUID from the Cloudflare dashboard / API.
-    pub database_id: String,
-    /// Cloudflare API base (default `https://api.cloudflare.com/client/v4`).
-    #[serde(default = "default_d1_api_base")]
-    pub api_base: String,
-}
-
-impl Default for DatabaseD1Config {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            account_id: String::new(),
-            database_id: String::new(),
-            api_base: default_d1_api_base(),
         }
     }
 }
@@ -302,33 +260,6 @@ impl std::fmt::Debug for ConnectedPostgresUrl {
     }
 }
 
-/// Resolve the D1 API token from the environment (host-mediated secret).
-///
-/// Uses `BOOKCLERK_D1_API_TOKEN`, falling back to `CLOUDFLARE_API_TOKEN`.
-///
-/// # Errors
-///
-/// Returns an error when the operation fails.
-pub fn resolve_d1_api_token() -> Result<String> {
-    if let Ok(v) = std::env::var("BOOKCLERK_D1_API_TOKEN") {
-        let t = v.trim();
-        if !t.is_empty() {
-            return Ok(t.to_string());
-        }
-    }
-    if let Ok(v) = std::env::var("CLOUDFLARE_API_TOKEN") {
-        let t = v.trim();
-        if !t.is_empty() {
-            return Ok(t.to_string());
-        }
-    }
-    Err(ConfigError::Invalid(
-        "D1 API token not configured — set BOOKCLERK_D1_API_TOKEN or CLOUDFLARE_API_TOKEN \
-         (see docs/server/database.md)"
-            .into(),
-    ))
-}
-
 /// Resolve the Postgres connection URL from config (env already applied).
 ///
 /// A running verified adapter uses its pinned connection URL. For freshly
@@ -387,15 +318,16 @@ mod tests {
     }
 
     #[test]
-    fn d1_requires_ids() {
-        let mut db = DatabaseConfig {
+    fn retired_d1_id_is_refused_with_a_way_off() {
+        let db = DatabaseConfig {
             plugin: "d1".into(),
             ..Default::default()
         };
-        assert!(db.validate().is_err());
-        db.d1.account_id = "acct".into();
-        db.d1.database_id = "db".into();
-        assert!(db.validate().is_ok());
+        let err = db.validate().unwrap_err().to_string();
+        assert!(
+            err.contains("no longer a supported library database"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -421,7 +353,7 @@ mod tests {
             "PluginKey fragments must not select a first-party kind"
         );
         assert!(DatabasePluginKind::parse("platform:bookclerk/postgres#postgres").is_none());
-        assert!(DatabasePluginKind::parse("platform:bookclerk/d1#d1").is_none());
+        assert!(DatabasePluginKind::parse("d1").is_none());
         assert!(
             DatabasePluginKind::parse("cargo:https://evil.example#something#postgres").is_none()
         );

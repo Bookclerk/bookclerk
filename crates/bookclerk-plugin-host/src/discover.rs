@@ -216,7 +216,7 @@ impl DiscoveredPlugin {
 /// First-party database adapter kind when provenance + PluginKey match.
 ///
 /// `PlatformBundled` (platform sqlite) and `VerifiedStaged` (crates.io /
-/// platform postgres and D1) both qualify. `LocalDevelopment` and `Modified`
+/// platform postgres) both qualify. `LocalDevelopment` and `Modified`
 /// never do. Alias text (`id = "sqlite"`) is not consulted.
 #[must_use]
 pub fn first_party_database_kind(plugin: &DiscoveredPlugin) -> Option<DatabasePluginKind> {
@@ -877,12 +877,11 @@ pub fn settings_table_for(
 /// Serializes `[database.<id>]` for the matching database plugin id.
 ///
 /// First-party verified adapters use their typed config sections; third-party
-/// adapters (including trees that reuse the `sqlite` / `postgres` / `d1`
+/// adapters (including trees that reuse the `sqlite` / `postgres`
 /// alias) get the opaque `[database.<id>]` table.
 fn database_settings_table(config: &Config, plugin: &DiscoveredPlugin) -> toml::Table {
     let value = match first_party_database_kind(plugin) {
         Some(DatabasePluginKind::Sqlite) => toml::Value::try_from(&config.database.sqlite),
-        Some(DatabasePluginKind::D1) => toml::Value::try_from(&config.database.d1),
         Some(DatabasePluginKind::Postgres) => toml::Value::try_from(&config.database.postgres),
         None => {
             return config
@@ -1304,7 +1303,6 @@ binding = "DB"
         let plugins = tmp.path().join("plugins");
         write_plugin(&plugins.join("sqlite"), "sqlite", "databaseAdapter");
         write_plugin(&plugins.join("postgres"), "postgres", "databaseAdapter");
-        write_plugin(&plugins.join("d1"), "d1", "databaseAdapter");
         write_plugin(&plugins.join("local"), "local", "storage");
         let mut cfg = Config {
             paths: Some(bookclerk_config::Paths::from_files_dir(
@@ -1314,9 +1312,8 @@ binding = "DB"
         };
         cfg.database.sqlite.path = Some(std::path::PathBuf::from("secret-library.db"));
         cfg.database.postgres.url = Some("postgres://secret@db/library".into());
-        cfg.database.d1.account_id = "acct_secret".into();
         let found = discover_plugins(&cfg).unwrap();
-        for id in ["sqlite", "postgres", "d1", "local"] {
+        for id in ["sqlite", "postgres", "local"] {
             let plugin = found.iter().find(|p| p.alias() == id).expect(id);
             assert!(
                 first_party_database_kind(plugin).is_none(),
@@ -1329,7 +1326,7 @@ binding = "DB"
             let table = settings_table(&cfg, plugin);
             let dump = toml::to_string(&toml::Value::Table(table)).unwrap();
             assert!(
-                !dump.contains("secret") && !dump.contains("acct_secret"),
+                !dump.contains("secret"),
                 "{id} received first-party settings: {dump}"
             );
         }

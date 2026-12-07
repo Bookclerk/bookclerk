@@ -64,7 +64,7 @@ const MIGRATIONS = [
   },
 ];
 
-assert.deepEqual(TEST_DATABASE_PROFILES, ["first-party", "d1", "minimum"]);
+assert.deepEqual(TEST_DATABASE_PROFILES, ["first-party", "minimum"]);
 
 // Typed binding values, as a plugin passes them.
 const i64 = (n) => ({ kind: "int64", value: BigInt(n) });
@@ -231,7 +231,7 @@ for (const profile of TEST_DATABASE_PROFILES) {
   assert.equal(defaultProfile(undefined), "minimum");
   process.env.BOOKCLERK_DB_TESTKIT_PROFILE = "first-party";
   assert.equal(defaultProfile(undefined), "first-party");
-  assert.equal(defaultProfile("d1"), "d1");
+  assert.equal(defaultProfile("minimum"), "minimum");
   // `bookclerk-plugin test` names the profile; the wrapper runs under it.
   const fromEnv = await createTestDatabase();
   try {

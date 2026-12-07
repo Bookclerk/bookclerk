@@ -69,8 +69,8 @@ pub use cache_settings::{
 };
 pub use cookie_flags::{cookie_secure_suffix, oidc_transaction_cookie_flags, session_cookie_flags};
 pub use database::{
-    resolve_d1_api_token, resolve_postgres_url, ConnectedPostgresUrl, DatabaseConfig,
-    DatabaseD1Config, DatabasePluginKind, DatabasePostgresConfig, DatabaseSqliteConfig,
+    resolve_postgres_url, ConnectedPostgresUrl, DatabaseConfig, DatabasePluginKind,
+    DatabasePostgresConfig, DatabaseSqliteConfig,
 };
 pub use desktop::graphical_session_available;
 pub use diagnostics::{

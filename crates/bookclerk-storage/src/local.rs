@@ -62,7 +62,8 @@ impl LocalFsBackend {
     pub const CAPABILITIES: StorageCapabilities = StorageCapabilities {
         move_object: true,
         move_many: true,
-        delete_if_match: false,
+        conditioned_move: true,
+        delete_if_match: true,
         delete_many: true,
         head_many: true,
         conditional_write: true,
@@ -973,6 +974,19 @@ impl StorageBackend for LocalFsBackend {
             let _ = self.delete(&meta_key).await;
         }
         Ok(())
+    }
+
+    /// Deletes the object and its metadata only while the object is still
+    /// the file listed as `etag`: both are claimed under a private name,
+    /// verified, then unlinked (see `conditioned_move::delete`). Runs on
+    /// the blocking pool.
+    async fn delete_if_match(&self, key: &str, etag: &str) -> Result<()> {
+        let (backend, key, etag) = (self.clone(), key.to_owned(), etag.to_owned());
+        bookclerk_config::task::spawn_blocking(move || {
+            conditioned_move::delete(&backend, &key, &etag)
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
 
     async fn touch_file(

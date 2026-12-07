@@ -419,6 +419,17 @@ export const FEATURE_STORAGE_CHANGES = "storage.changes" as const;
 export const FEATURE_STORAGE_TRANSLATE_KEYS = "storage.translateKeys" as const;
 
 /**
+ * Guest enforces `MoveOptions.ifSourceMatch` on `Destination.move` itself:
+ * it moves only the listed object and refuses a changed source with
+ * `conflict` (`storage.conditionedMove`). Where it cannot rename atomically
+ * it may copy the listed bytes to the target, keep the source and still
+ * answer `conflict`, so a caller must expect a published target after a
+ * conflict. Without it a host that needs the guarantee copies and then
+ * calls `deleteIfMatch`.
+ */
+export const FEATURE_STORAGE_CONDITIONED_MOVE = "storage.conditionedMove" as const;
+
+/**
  * What happened to an object in a change feed. Unknown codes are kept and
  * treated as `changed`.
  *

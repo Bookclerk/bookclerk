@@ -11441,7 +11441,7 @@
                   "$ref": "#/components/schemas/ErrorMessage"
                 },
                 "example": {
-                  "error": "unavailable: D1 ambiguous commit"
+                  "error": "unavailable: database ambiguous commit"
                 }
               }
             }
@@ -13463,20 +13463,13 @@
             }
           },
           "409": {
-            "description": "This install holds data of its own for a shared branch join (`not_empty`), the library's database plugin is not installed here (`database_guest_missing`), the library sent no D1 token and none is set here (`d1_token_missing`), or joining would make a loop (`join_cycle`, `ancestry_too_deep`).",
+            "description": "This install holds data of its own for a shared branch join (`not_empty`), the library's database plugin is not installed here (`database_guest_missing`), or joining would make a loop (`join_cycle`, `ancestry_too_deep`).",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorDetail"
                 },
                 "examples": {
-                  "d1_token_missing": {
-                    "summary": "The library's database is D1, it sent no token, and this server has none.",
-                    "value": {
-                      "detail": "the library's database is Cloudflare D1 and it sent no API token: set BOOKCLERK_D1_API_TOKEN for this server and restart it, then try again within 10 minutes (the library holds this server as node 7d2b9e4c-1f3a-4b8d-9c6e-2a5f8b1d4e7c)",
-                      "error": "d1_token_missing"
-                    }
-                  },
                   "database_guest_missing": {
                     "summary": "The library's database plugin is not installed on this server.",
                     "value": {
@@ -80699,7 +80692,7 @@
           },
           "database": {
             "type": "string",
-            "description": "The database plugin this install now runs (`postgres` or `d1`).",
+            "description": "The database plugin this install now runs (`postgres`).",
             "example": "postgres"
           },
           "master_key_wrapped": {

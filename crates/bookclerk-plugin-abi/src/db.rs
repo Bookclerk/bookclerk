@@ -1,6 +1,6 @@
 //! Database-adapter binding payloads (host connect params + public adapter config).
 //!
-//! Guests such as `sqlite` / `d1` / `postgres` implement the SeaORM proxy
+//! Guests such as `sqlite` / `postgres` implement the SeaORM proxy
 //! boundary. The host never links SQL engines; it opens the library through
 //! `PluginWorker.open` bindings + typed adapter sessions after Cap'n Proto
 //! spawn.
@@ -10,7 +10,7 @@
 //!
 //! - `DbConnectParams` (feature `host`) — host-private serde type for
 //!   first-party connect-param building; not public JSON RPC. Wire fields use
-//!   camelCase; its `backend` tag is lowercase (`sqlite`, `d1`, `postgres`).
+//!   camelCase; its `backend` tag is lowercase (`sqlite`, `postgres`).
 //! - [`crate::DatabaseAdapterConfig`] (public) — generic bootstrap for
 //!   third-party adapters: the operator's granted `[database.<id>]` table plus
 //!   the scoped data dir. Travels typed in [`crate::BindingValues::adapter`];
@@ -56,7 +56,7 @@ pub const SQLITE_PREVIEW_PATH_ENV: &str = "BOOKCLERK_SQLITE_PREVIEW_PATH";
 /// host ([`binding_values_from_params`]); not part of the public plugin
 /// author ABI. Discriminant is wire field `backend` with lowercase tags.
 /// SQLite guests open `library.db` at [`Self::Sqlite::sqlite_path`] (also
-/// injected as `BOOKCLERK_SQLITE_PATH`); D1 / Postgres receive host-injected
+/// injected as `BOOKCLERK_SQLITE_PATH`); Postgres receives host-injected
 /// credentials in the params. Third-party adapters receive the public
 /// [`crate::DatabaseAdapterConfig`] payload instead.
 #[cfg(feature = "host")]
@@ -79,30 +79,6 @@ pub enum DbConnectParams {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         binding: Option<String>,
         /// When false, open an existing file and do not create a missing one.
-        #[serde(default = "default_true", skip_serializing_if = "skip_if_true")]
-        provision: bool,
-    },
-    /// Cloudflare D1 HTTP API backend (`backend: "d1"`).
-    #[serde(rename_all = "camelCase")]
-    D1 {
-        /// Scoped writable directory for this plugin (wire `pluginDataDir`).
-        plugin_data_dir: String,
-        /// Cloudflare account id for the D1 API (wire `accountId`).
-        account_id: String,
-        /// D1 database UUID (wire `databaseId`). Empty for binding opens: the
-        /// adapter resolves (and creates) the database by `databaseName`.
-        database_id: String,
-        /// API base URL (for example `https://api.cloudflare.com/client/v4`).
-        api_base: String,
-        /// Bearer / API token the host injects; guests must not read env for this.
-        api_token: String,
-        /// Named plugin database binding this open serves, if any.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        binding: Option<String>,
-        /// D1 database name to resolve/provision for a binding open.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        database_name: Option<String>,
-        /// When false, look up an existing D1 database and do not create it.
         #[serde(default = "default_true", skip_serializing_if = "skip_if_true")]
         provision: bool,
     },

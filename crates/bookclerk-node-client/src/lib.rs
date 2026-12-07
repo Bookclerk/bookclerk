@@ -88,9 +88,8 @@ pub use jobs::{
     HostUpload, OfferCommit, OwnerCallError, WriteBackError, UNSUPPORTED,
 };
 pub use shared_branch::{
-    apply_shared_branch_bootstrap, bootstrap_database_kind, checked_d1_api_base,
-    database_guest_installed, install_problem, interrupted_shared_branch_join,
-    pending_shared_branch_join, redeem_shared_branch_code, AppliedSharedBranch,
-    PendingSharedBranchJoin, RevertFailed, SharedBranchJoined, DATABASE_ENV_OVERRIDES,
-    SHARED_BRANCH_POSTGRES_URL_FILE,
+    apply_shared_branch_bootstrap, bootstrap_database_kind, database_guest_installed,
+    install_problem, interrupted_shared_branch_join, pending_shared_branch_join,
+    redeem_shared_branch_code, AppliedSharedBranch, PendingSharedBranchJoin, RevertFailed,
+    SharedBranchJoined, DATABASE_ENV_OVERRIDES, SHARED_BRANCH_POSTGRES_URL_FILE,
 };

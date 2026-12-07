@@ -124,6 +124,74 @@ impl TraceParent {
     pub fn sampled(&self) -> bool {
         self.sampled
     }
+
+    /// Reads a value stored with a job, event or delivery row.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - The stored text; empty when the row was written outside
+    ///   any trace.
+    ///
+    /// # Returns
+    ///
+    /// The trace parent, or `None` for an empty or malformed value, so a
+    /// bad row starts a fresh trace rather than failing the work.
+    #[must_use]
+    pub fn from_stored(value: &str) -> Option<Self> {
+        Self::parse(value.as_bytes())
+    }
+
+    /// The text to store for an optional trace parent: the header value, or
+    /// empty for `None`.
+    ///
+    /// # Arguments
+    ///
+    /// * `parent` - The trace parent to store, if any.
+    ///
+    /// # Returns
+    ///
+    /// The value [`TraceParent::from_stored`] reads back.
+    #[must_use]
+    pub fn to_stored(parent: Option<&Self>) -> String {
+        parent.map(ToString::to_string).unwrap_or_default()
+    }
+}
+
+/// Serde for an optional [`TraceParent`] carried as its header text.
+///
+/// A missing, empty or malformed value reads as `None` rather than failing
+/// the whole record, and `None` is written as nothing (pair it with
+/// `#[serde(default, skip_serializing_if = "Option::is_none")]`).
+pub mod serde_opt {
+    use super::TraceParent;
+    use serde::{Deserialize as _, Deserializer, Serializer};
+
+    /// Writes `value` as its header text.
+    ///
+    /// # Errors
+    ///
+    /// Whatever `serializer` returns.
+    pub fn serialize<S: Serializer>(
+        value: &Option<TraceParent>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(parent) => serializer.collect_str(parent),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    /// Reads a header text, keeping only a valid one.
+    ///
+    /// # Errors
+    ///
+    /// When the value is neither a string nor null.
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<TraceParent>, D::Error> {
+        let text = Option::<String>::deserialize(deserializer)?;
+        Ok(text.as_deref().and_then(TraceParent::from_stored))
+    }
 }
 
 impl fmt::Display for TraceParent {
@@ -355,6 +423,17 @@ pub fn traceparent_of(span: &tracing::Span) -> Option<TraceParent> {
     })
 }
 
+/// The `traceparent` of the span the caller is in, to store with work it
+/// queues (a job, an event) so the work continues the caller's trace.
+///
+/// # Returns
+///
+/// The trace parent, or `None` outside any traced span.
+#[must_use]
+pub fn current_traceparent() -> Option<TraceParent> {
+    traceparent_of(&tracing::Span::current())
+}
+
 /// How [`WithTraceIds`] adds the ids to a formatted line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineShape {
@@ -565,6 +644,77 @@ mod tests {
             let outgoing = traceparent_of(&child).expect("traced");
             assert_eq!(outgoing.trace_id_hex(), parent.trace_id_hex());
             assert_ne!(outgoing.parent_id_hex(), parent.parent_id_hex());
+        });
+    }
+
+    /// A stored value reads back as the trace parent that wrote it; an
+    /// empty or malformed one reads as none.
+    #[test]
+    fn stored_values_round_trip_and_bad_ones_read_as_none() {
+        let parent = TraceParent::parse(EXAMPLE.as_bytes()).expect("valid");
+        let stored = TraceParent::to_stored(Some(&parent));
+        assert_eq!(stored, EXAMPLE);
+        assert_eq!(TraceParent::from_stored(&stored), Some(parent));
+        assert_eq!(TraceParent::to_stored(None), "");
+        assert_eq!(TraceParent::from_stored(""), None);
+        assert_eq!(TraceParent::from_stored("00-zz"), None);
+    }
+
+    /// The serde helper writes the header text, skips `None`, and reads a
+    /// malformed or null value as `None` instead of failing the record.
+    #[test]
+    fn serde_opt_keeps_only_valid_values() {
+        #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+        struct Row {
+            #[serde(default, with = "serde_opt", skip_serializing_if = "Option::is_none")]
+            trace_parent: Option<TraceParent>,
+        }
+        let parent = TraceParent::parse(EXAMPLE.as_bytes()).expect("valid");
+        let text = serde_json::to_string(&Row {
+            trace_parent: Some(parent),
+        })
+        .expect("serialize");
+        assert_eq!(text, format!(r#"{{"trace_parent":"{EXAMPLE}"}}"#));
+        let back: Row = serde_json::from_str(&text).expect("parse");
+        assert_eq!(back.trace_parent, Some(parent));
+        assert_eq!(
+            serde_json::to_string(&Row { trace_parent: None }).expect("serialize"),
+            "{}"
+        );
+        for input in [
+            "{}",
+            r#"{"trace_parent":null}"#,
+            r#"{"trace_parent":"nope"}"#,
+        ] {
+            let row: Row = serde_json::from_str(input).expect("lenient");
+            assert_eq!(row.trace_parent, None, "{input}");
+        }
+        assert!(serde_json::from_str::<Row>(r#"{"trace_parent":7}"#).is_err());
+    }
+
+    /// Work queued inside a span stores that span's trace, and a span that
+    /// continues it shares the trace id.
+    #[test]
+    fn queued_work_continues_the_callers_trace() {
+        let subscriber = tracing_subscriber::registry()
+            .with(otel_layer())
+            .with(trace_id_layer());
+        tracing::subscriber::with_default(subscriber, || {
+            assert_eq!(current_traceparent(), None);
+            let request = tracing::info_span!(target: "bookclerk::test", "request");
+            let stored =
+                request.in_scope(|| TraceParent::to_stored(current_traceparent().as_ref()));
+            let queued = TraceParent::from_stored(&stored).expect("traced");
+            assert_eq!(
+                queued.trace_id_hex(),
+                traceparent_of(&request).expect("traced").trace_id_hex()
+            );
+            let job = tracing::info_span!(target: "bookclerk::test", parent: None, "job");
+            set_remote_parent(&job, &queued);
+            assert_eq!(
+                traceparent_of(&job).expect("traced").trace_id_hex(),
+                queued.trace_id_hex()
+            );
         });
     }
 

@@ -73,7 +73,6 @@ JSON_EACH_RE = re.compile(r"\bjson_each\b", re.IGNORECASE)
 LIBRARY_ISOLATION_PACKAGES = (
     "bookclerk-plugin-database-sqlite",
     "bookclerk-plugin-database-postgres",
-    "bookclerk-plugin-database-d1",
 )
 
 FORBIDDEN_PRODUCTION_DEPS = (

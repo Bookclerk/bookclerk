@@ -262,7 +262,7 @@ way.
 pytest suite the same binding a host grants, served by the
 `bookclerk-db-testkit` executable under one capability profile with the
 plugin's `database_migrations` applied. `bookclerk-plugin test .` runs the
-suite once per profile (`first-party`, `d1` and `minimum`):
+suite once per profile (`first-party` and `minimum`):
 
 ```python
 from bookclerk_plugin_sdk.testkit import create_test_database

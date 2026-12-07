@@ -57,24 +57,6 @@ released v1 schema yet either.
   different database adapter too.
 - `migrate --to <older>` can only step down through reversible frozen
   steps, and none exist yet. To go back in time, restore instead.
-- On Cloudflare D1, a backup reads a D1 export of the database. D1 blocks
-  other queries on the database while the export runs, so take backups
-  when the library is quiet. The guest downloads the export from the
-  Cloudflare-owned R2 bucket D1 links to. Cloudflare doesn't publish which
-  host serves it, so the plugin's network grant names the whole R2 domain
-  (`*.r2.cloudflarestorage.com`), and the guest follows only an `https`
-  link on it that D1's export reply returned. The guest loads the export
-  in memory, so it refuses one over 192 MiB rather than run out of its
-  memory budget.
-- On Cloudflare D1, a restore writes a new D1 database and points the
-  library at it: `config.toml` gets the new `[database.d1].database_id`.
-  The previous database is kept, and the restore names it so you can
-  delete it once you no longer need it. The restore refuses to start while
-  `BOOKCLERK_D1_DATABASE_ID` is set, because that variable would override
-  the new id on the next start: unset it and keep the id in `config.toml`.
-  If `[database].plugin` or `[database.d1].account_id` in `config.toml`
-  changed while the restore ran, the restore leaves the file alone and
-  names the new database id for you to record by hand.
 
 ### Plugin databases
 

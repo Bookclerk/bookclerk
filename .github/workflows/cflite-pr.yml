@@ -39,8 +39,6 @@ on:
       - "crates/bookclerk-library/**"
       - "crates/bookclerk-plugins/platform/database-sqlite/**"
       - "crates/bookclerk-window-policy/**"
-      - "crates/bookclerk-storage/**"
-      - "crates/bookclerk-plugins/optional/database-d1/**"
       - "crates/bookclerk-discover/**"
       - "crates/bookclerk-model-pack/**"
       - "crates/bookclerk-plugin-catalog/**"

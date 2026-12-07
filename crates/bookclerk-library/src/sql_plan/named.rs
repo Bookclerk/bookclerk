@@ -1194,7 +1194,8 @@ fn event_delivery_json_object_tail() -> &'static str {
         'wake_event_type', COALESCE(wake_event_type, ''), \
         'wake_filter_json', COALESCE(wake_filter_json, ''), \
         'wake_grants_json', COALESCE(wake_grants_json, ''), \
-        'queue_name', COALESCE(queue_name, 'core.events')\
+        'queue_name', COALESCE(queue_name, 'core.events'), \
+        'trace_parent', COALESCE(trace_parent, '')\
      )"
 }
 
@@ -2178,9 +2179,10 @@ fn plan_enqueue_job(
                     id, kind, state, priority, resource_class, payload, progress, \
                     attempt_count, max_attempts, run_after, lease_owner, lease_expires_at, \
                     dedup_key, error_kind, error_message, cancel_requested, \
-                    created_at, updated_at, started_at, finished_at, lease_generation\
+                    created_at, updated_at, started_at, finished_at, lease_generation, \
+                    trace_parent\
                  ) SELECT ?, ?, 'pending', ?, 'network', ?, \
-                    NULL, 0, ?, ?, NULL, NULL, ?, NULL, NULL, 0, ?, ?, NULL, NULL, 0 \
+                    NULL, 0, ?, ?, NULL, NULL, ?, NULL, NULL, 0, ?, ?, NULL, NULL, 0, ? \
                  WHERE NOT EXISTS (\
                     SELECT 1 FROM jobs WHERE dedup_key = ? AND {existing}\
                  ) AND (SELECT COUNT(*) FROM jobs WHERE state IN ('pending', 'running')) < ?"
@@ -2195,6 +2197,7 @@ fn plan_enqueue_job(
             j_str(&dedup),
             j_str(now),
             j_str(now),
+            j_str(&crate::store::current_trace_parent()),
             j_str(&dedup),
             j_i64(max_pending.max(0)),
         ],
@@ -2337,6 +2340,7 @@ fn plan_publish_domain_event(row: &PublishRow<'_>, now: &str) -> AtomicPlan {
         j_str(row.queue_name),
         j_str(row.content_type),
         j_str(row.deliver_after),
+        j_str(&crate::store::current_trace_parent()),
     ];
     insert_binds.extend(dedup_binds());
     let mut status_binds = vec![j_str(row.id)];
@@ -2348,8 +2352,8 @@ fn plan_publish_domain_event(row: &PublishRow<'_>, now: &str) -> AtomicPlan {
                     id, event_type, schema_version, occurred_at, account_id, source, \
                     correlation_id, causation_id, dedup_key, payload, ordering_key, \
                     dispatch_state, created_at, wake_pending, queue_name, content_type, \
-                    deliver_after\
-                 ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1, ?, ?, ? \
+                    deliver_after, trace_parent\
+                 ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1, ?, ?, ?, ? \
                  WHERE NOT EXISTS (\
                     SELECT 1 FROM domain_events \
                     WHERE queue_name = ? AND account_id = ? AND source = ? \
@@ -2478,6 +2482,7 @@ fn plan_set_acquire_status(
         j_str(ordering_key),
         j_str(now),
         j_str(deliver_after),
+        j_str(&crate::store::current_trace_parent()),
         j_str(event_type),
         j_str(event_account_id),
         j_str(source),
@@ -2579,8 +2584,8 @@ fn plan_set_acquire_status(
                 "INSERT INTO domain_events (\
                         id, event_type, schema_version, occurred_at, account_id, source, \
                         correlation_id, causation_id, dedup_key, payload, ordering_key, \
-                        dispatch_state, created_at, wake_pending, deliver_after\
-                     ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, {key_sql}, ?, ?, 'pending', ?, 1, ? \
+                        dispatch_state, created_at, wake_pending, deliver_after, trace_parent\
+                     ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, {key_sql}, ?, ?, 'pending', ?, 1, ?, ? \
                      WHERE ? != '' AND NOT EXISTS (\
                         SELECT 1 FROM domain_events \
                         WHERE queue_name = 'core.events' AND account_id = ? AND source = ? \
@@ -2652,13 +2657,14 @@ fn plan_dispatch_event_deliveries(
                 lease_owner, lease_expires_at, lease_generation, run_after, invocation_sequence, \
                 resume_pending, checkpoint_json, checkpoint_schema_version, ordering_key, \
                 outcome, error_message, created_at, updated_at, cancel_requested, resource_class, \
-                wake_event_type, wake_filter_json, wake_grants_json, queue_name\
+                wake_event_type, wake_filter_json, wake_grants_json, queue_name, trace_parent\
              ) SELECT ?, ?, ?, ?, 'pending', 0, ?, NULL, NULL, 0, \
                 MAX(?, COALESCE((SELECT deliver_after FROM domain_events WHERE id = ?), '')), \
                 0, 0, NULL, 0, \
                 COALESCE((SELECT ordering_key FROM domain_events WHERE id = ?), ''), \
                 NULL, NULL, ?, ?, 0, 'network', '', '', '', \
-                COALESCE((SELECT queue_name FROM domain_events WHERE id = ?), 'core.events') \
+                COALESCE((SELECT queue_name FROM domain_events WHERE id = ?), 'core.events'), \
+                COALESCE((SELECT trace_parent FROM domain_events WHERE id = ?), '') \
              WHERE EXISTS (SELECT 1 FROM domain_events WHERE id = ?) \
              RETURNING id",
             vec![
@@ -2672,6 +2678,7 @@ fn plan_dispatch_event_deliveries(
                 j_str(event_id),
                 j_str(now),
                 j_str(now),
+                j_str(event_id),
                 j_str(event_id),
                 j_str(event_id),
             ],
@@ -2916,105 +2923,10 @@ fn plan_lease_next_event_delivery(
 
 #[cfg(test)]
 #[derive(Debug, Clone)]
-/// Rows returned by one statement in a D1 HTTP batch response.
+/// Rows returned by one statement of an atomic batch reply.
 struct BatchStmtResult {
     /// Result rows for this statement; empty when the statement did not return rows.
     rows: Vec<JsonValue>,
-}
-
-#[cfg(test)]
-/// Builds a [`DbErr`] whose message marks the batch as possibly already committed.
-fn ambiguous_d1(msg: impl std::fmt::Display) -> DbErr {
-    DbErr::Custom(format!("D1 ambiguous response: {msg}"))
-}
-
-#[cfg(test)]
-/// True when a D1 HTTP/parse failure may have already committed the batch.
-fn is_ambiguous_d1(err: &DbErr) -> bool {
-    err.to_string().contains("D1 ambiguous")
-}
-
-#[cfg(test)]
-/// Parses a D1 batch response and checks receipt rows match `operation_id` and statement count.
-fn parse_and_validate_batch(
-    plan: &AtomicPlan,
-    value: &JsonValue,
-    operation_id: &str,
-) -> std::result::Result<Vec<BatchStmtResult>, DbErr> {
-    let results = parse_batch_results(value)?;
-    if results.len() != plan.statements.len() {
-        return Err(ambiguous_d1(format!(
-            "expected {} statement results, got {}",
-            plan.statements.len(),
-            results.len()
-        )));
-    }
-    if let Some(idx) = plan.prior_receipt_index {
-        if let Some(row) = results.get(idx).and_then(|r| r.rows.first()) {
-            validate_receipt_row(row, operation_id)?;
-        }
-    }
-    if let Some(idx) = plan.receipt_select_index {
-        let Some(row) = results.get(idx).and_then(|r| r.rows.first()) else {
-            return Err(ambiguous_d1("missing final receipt row"));
-        };
-        validate_receipt_row(row, operation_id)?;
-    }
-    Ok(results)
-}
-
-#[cfg(test)]
-/// Reads a required non-empty string field from a receipt row, or marks the response ambiguous.
-fn required_receipt_string<'a>(
-    row: &'a JsonValue,
-    field: &str,
-) -> std::result::Result<&'a str, DbErr> {
-    row.get(field)
-        .and_then(JsonValue::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ambiguous_d1(format!("malformed receipt row: missing {field}")))
-}
-
-#[cfg(test)]
-/// Requires `operation_id`, `request_hash`, `status`, and `created_at`, and checks the id matches.
-fn validate_receipt_row(
-    row: &JsonValue,
-    expected_operation_id: &str,
-) -> std::result::Result<(), DbErr> {
-    let op_id = required_receipt_string(row, "operation_id")?;
-    let _hash = required_receipt_string(row, "request_hash")?;
-    let _status = required_receipt_string(row, "status")?;
-    let _created = required_receipt_string(row, "created_at")?;
-    if op_id != expected_operation_id {
-        return Err(ambiguous_d1(format!(
-            "receipt operation_id {op_id} != {expected_operation_id}"
-        )));
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-/// Parses the D1 `result` array; a `success: false` entry is a hard statement failure.
-fn parse_batch_results(value: &JsonValue) -> std::result::Result<Vec<BatchStmtResult>, DbErr> {
-    let Some(arr) = value.get("result").and_then(JsonValue::as_array) else {
-        return Err(ambiguous_d1("batch response missing result array"));
-    };
-    let mut out = Vec::with_capacity(arr.len());
-    for (i, entry) in arr.iter().enumerate() {
-        if entry.get("success").and_then(JsonValue::as_bool) == Some(false) {
-            return Err(DbErr::Custom(format!(
-                "D1 batch statement {i} failed: {entry}"
-            )));
-        }
-        let rows = entry
-            .get("results")
-            .and_then(JsonValue::as_array)
-            .cloned()
-            .unwrap_or_default();
-        out.push(BatchStmtResult { rows });
-    }
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -4066,42 +3978,18 @@ mod tests {
         assert_eq!(lost.status, atomic_status::IDEMPOTENCY_CONFLICT);
     }
 
-    fn envelope_for_plan(plan: &AtomicPlan, final_row: JsonValue) -> JsonValue {
-        let results: Vec<JsonValue> = plan
-            .statements
-            .iter()
-            .enumerate()
-            .map(|(i, _)| {
-                if Some(i) == plan.receipt_select_index {
-                    json!({ "success": true, "results": [final_row.clone()] })
+    /// Statement results for `plan` whose final receipt select returns
+    /// `final_row`.
+    fn results_for_plan(plan: &AtomicPlan, final_row: JsonValue) -> Vec<BatchStmtResult> {
+        (0..plan.statements.len())
+            .map(|i| BatchStmtResult {
+                rows: if Some(i) == plan.receipt_select_index {
+                    vec![final_row.clone()]
                 } else {
-                    json!({ "success": true, "results": [] })
-                }
+                    Vec::new()
+                },
             })
-            .collect();
-        json!({ "success": true, "result": results })
-    }
-
-    #[test]
-    fn malformed_final_receipt_row_with_correct_count_is_ambiguous() {
-        let req = test_req(
-            DbAtomicParams::TakeOidcRpState {
-                state_hash: "abc".into(),
-            },
-            "op-malformed",
-        );
-        let plan = plan_req(&req, "2024-06-01T00:00:00Z").unwrap();
-        let value = envelope_for_plan(
-            &plan,
-            json!({
-                "operation_id": "op-malformed",
-                "status": "ok",
-                "created_at": "2024-06-01T00:00:00Z"
-            }),
-        );
-        let err = parse_and_validate_batch(&plan, &value, &req.operation_id).unwrap_err();
-        assert!(is_ambiguous_d1(&err), "{err}");
-        assert!(err.to_string().contains("request_hash"), "{err}");
+            .collect()
     }
 
     #[test]
@@ -4113,7 +4001,7 @@ mod tests {
             "op-conflict",
         );
         let plan = plan_req(&req, "2024-06-01T00:00:00Z").unwrap();
-        let value = envelope_for_plan(
+        let parsed = results_for_plan(
             &plan,
             json!({
                 "operation_id": "op-conflict",
@@ -4122,7 +4010,6 @@ mod tests {
                 "created_at": "2024-06-01T00:00:00Z"
             }),
         );
-        let parsed = parse_and_validate_batch(&plan, &value, &req.operation_id).unwrap();
         let result = interpret_atomic(&plan, &parsed);
         assert_eq!(result.status, atomic_status::IDEMPOTENCY_CONFLICT);
     }

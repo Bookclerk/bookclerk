@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
+use tracing::Instrument as _;
 
 use anyhow::Context;
 use bookclerk_library::{
@@ -300,7 +301,10 @@ pub async fn run_search_deliveries(
             )
             .await;
         let delivery = match claimed {
-            Ok(Some(delivery)) => delivery,
+            Ok(Some(delivery)) => {
+                crate::event_worker::note_batched_delivery(&delivery);
+                delivery
+            }
             Ok(None) => break,
             Err(err) => {
                 debug!(error = %err, "search index consumer stopped claiming more deliveries");
@@ -316,7 +320,9 @@ pub async fn run_search_deliveries(
             }
             Err(err) => {
                 // Let the lease lapse; the delivery comes back.
-                warn!(delivery_id = %delivery.id, error = %err, "could not read a delivery's event");
+                crate::event_worker::delivery_span(&delivery).in_scope(|| {
+                    warn!(delivery_id = %delivery.id, error = %err, "could not read a delivery's event");
+                });
                 break;
             }
         }
@@ -342,10 +348,14 @@ pub(crate) async fn run_search_batch(
         match parse_change(event) {
             Ok(change) => readable.push((event, delivery, change)),
             Err(reason) => {
-                warn!(event_id = %event.id, %reason, "search index consumer refused an event");
-                let _ = library
-                    .dead_letter_event_delivery(&delivery.fence(), &reason)
-                    .await;
+                async {
+                    warn!(event_id = %event.id, %reason, "search index consumer refused an event");
+                    let _ = library
+                        .dead_letter_event_delivery(&delivery.fence(), &reason)
+                        .await;
+                }
+                .instrument(crate::event_worker::delivery_span(delivery))
+                .await;
             }
         }
     }
@@ -363,6 +373,7 @@ pub(crate) async fn run_search_batch(
         },
     };
     for (i, (event, delivery, change)) in readable.iter().enumerate() {
+        async {
         let fence = delivery.fence();
         // No lookup ran when the index could not be opened for writing:
         // the refresh outcome decides every delivery.
@@ -400,6 +411,9 @@ pub(crate) async fn run_search_batch(
         if let Err(err) = result {
             warn!(delivery_id = %delivery.id, error = %err, "search index delivery update failed");
         }
+        }
+        .instrument(crate::event_worker::delivery_span(delivery))
+        .await;
     }
 }
 

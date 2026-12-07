@@ -245,12 +245,8 @@ async fn an_owner_with_a_fresh_second_factor_lets_a_shared_branch_join_with_a_se
     // Only the node's box key opens the bootstrap: the database and the DEK.
     let opened =
         open_shared_branch_bootstrap(&NODE_BOX_SECRET, &library_id, &node_id, &sealed).unwrap();
-    match &opened.database {
-        SharedBranchDatabase::Postgres { url } => {
-            assert_eq!(url.expose(), b"postgres://lib:pg-secret@db.example/library");
-        }
-        other => panic!("unexpected database {other:?}"),
-    }
+    let SharedBranchDatabase::Postgres { url } = &opened.database;
+    assert_eq!(url.expose(), b"postgres://lib:pg-secret@db.example/library");
     let dek = bookclerk_library::require_master_key(Some(files.path())).unwrap();
     assert_eq!(opened.dek.expose(), dek.as_bytes());
     assert!(open_shared_branch_bootstrap(&[12u8; 32], &library_id, &node_id, &sealed).is_err());
@@ -567,59 +563,13 @@ async fn shared_branch_is_refused_to_non_owners_without_a_shareable_database_or_
     assert!(refused.get("bootstrap").is_none());
 }
 
-/// A D1 library is offered to shared branches only on Cloudflare's own API origin:
-/// a shared branch sends its D1 token nowhere else, so it would refuse anything
-/// else after the library had already recorded its node.
+/// Only PostgreSQL is offered to shared branches; a SQLite library is told
+/// why it can't be shared.
 #[test]
-fn a_d1_library_off_cloudflare_is_not_offered_to_shared_branches() {
-    let d1 = |api_base: &str| {
-        bookclerk_config::Config::from_toml_str(
-            &format!(
-                "[database]\nplugin = \"d1\"\n\n[database.d1]\naccount_id = \"acct\"\ndatabase_id = \"db\"\napi_base = \"{api_base}\"\n"
-            ),
-            "test",
-        )
-        .unwrap()
-    };
-    assert!(matches!(
-        super::shared_database(&d1("https://api.cloudflare.com/client/v4")),
-        Ok(SharedBranchDatabase::D1 { .. })
-    ));
-    assert!(super::shared_database(&d1("https://d1-proxy.example/client/v4")).is_err());
-}
-
-/// A D1 library sends a joining shared branch the token it uses as the
-/// database credential, so the shared branch needs nothing set by hand; a
-/// PostgreSQL URL carries its own, so it gets none.
-#[test]
-fn a_d1_shared_branch_gets_the_library_token() {
-    let dir = tempfile::tempdir().unwrap();
-    let dek = bookclerk_library::master_key::resolve_master_key_with(dir.path(), None).unwrap();
-    let d1 = SharedBranchDatabase::D1 {
-        account_id: "acct".into(),
-        database_id: "db".into(),
-        api_base: "https://api.cloudflare.com/client/v4".into(),
-    };
-    let env_token = bookclerk_config::resolve_d1_api_token().ok();
-    let before = super::shared_database_credential(&d1, dir.path(), &dek);
-    assert_eq!(before.is_some(), env_token.is_some());
-
-    let stored = bookclerk_library::database_credential::DatabaseCredential::new(
-        bookclerk_config::DatabasePluginKind::D1,
-        "library-token",
-        Some("tok_9"),
-    )
-    .unwrap();
-    bookclerk_library::database_credential::store_database_credential(dir.path(), &dek, &stored)
-        .unwrap();
-    let after = super::shared_database_credential(&d1, dir.path(), &dek).expect("a token");
-    if env_token.is_none() {
-        assert_eq!(after.secret.expose(), b"library-token");
-        assert_eq!(after.secret_id.as_deref(), Some("tok_9"));
-    }
-
-    let postgres = SharedBranchDatabase::Postgres {
-        url: bookclerk_node_proto::SecretValue::new(b"postgres://u:p@db/lib".to_vec()),
-    };
-    assert!(super::shared_database_credential(&postgres, dir.path(), &dek).is_none());
+fn only_a_postgres_library_is_offered_to_shared_branches() {
+    let sqlite =
+        bookclerk_config::Config::from_toml_str("[database]\nplugin = \"sqlite\"\n", "test")
+            .unwrap();
+    let refused = super::shared_database(&sqlite).unwrap_err();
+    assert!(refused.contains("PostgreSQL"), "{refused}");
 }

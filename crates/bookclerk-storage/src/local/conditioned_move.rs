@@ -215,6 +215,217 @@ pub(super) fn run(
     archive_and_retain(&selection, &src, &dest, &dst_meta, kind)
 }
 
+/// Deletes `key` only while it is still the object listed as `expected`.
+///
+/// The body and its metadata sidecar are claimed under a private name in
+/// one rename each, verified there, and only then unlinked, so a file that
+/// replaced the listed one is never removed. A missing object is already
+/// deleted. Runs on the blocking pool.
+///
+/// # Arguments
+///
+/// * `backend` - the local backend that owns `key`.
+/// * `key` - the object to delete.
+/// * `expected` - the listing signature of the object the caller selected.
+///
+/// # Errors
+///
+/// Returns a conflict when the object or its metadata changed since it
+/// was listed, or when a claimed name could not be put back; filesystem
+/// errors otherwise. Where a name cannot be claimed in one exclusive
+/// rename (a network or userspace file system), the pinned file is checked
+/// against its name right before the unlink instead (see
+/// [`verified_unlink`]).
+pub(super) fn delete(backend: &LocalFsBackend, key: &str, expected: &str) -> Result<()> {
+    delete_racing(backend, key, expected, || {})
+}
+
+/// Runs [`delete`], calling `race` once the listed files are open and
+/// before anything is checked against their names, so tests can stand in
+/// for a writer that replaces a file mid-delete.
+///
+/// # Arguments
+///
+/// * `backend`, `key`, `expected` - as for [`delete`].
+/// * `race` - runs after the body and sidecar are opened.
+///
+/// # Errors
+///
+/// As for [`delete`].
+fn delete_racing(
+    backend: &LocalFsBackend,
+    key: &str,
+    expected: &str,
+    race: impl FnOnce(),
+) -> Result<()> {
+    if expected.is_empty() {
+        return Err(StorageError::InvalidKey(format!(
+            "{key}: a conditioned delete needs a listed identity"
+        )));
+    }
+    let src = backend.resolve(key)?;
+    let body = match PinnedFile::open(&src) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        result => result.map_err(io_for(key))?,
+    };
+    let kind = backend
+        .fs_kind_override
+        .unwrap_or_else(|| fs_kind::classify(&src));
+    if !body.metadata.is_file() || body.signature(&body.metadata, kind).as_deref() != Some(expected)
+    {
+        return Err(StorageError::Conflict(format!(
+            "{key} changed since it was listed"
+        )));
+    }
+    let src_meta = backend.resolve(&bookclerk_meta_sidecar_key(key))?;
+    let sidecar = match PinnedFile::open(&src_meta) {
+        Ok(file) => Some(file),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err.into()),
+    };
+    race();
+    body.verify_name(&src)?;
+    if !kind.is_local() {
+        // A rename on a network share is not proven exclusive, so a claim
+        // could not tell a replacement from the listed file there.
+        return verified_unlink(body, sidecar, &src, &src_meta);
+    }
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(crate::list_index::MOVE_SCRATCH_PREFIX);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let recovery = builder.tempdir_in(src.parent().unwrap_or(&src))?.keep();
+    let mut body_claim = Claim::new(&src, &body, &recovery)?;
+    let mut meta_claim = sidecar
+        .as_ref()
+        .map(|file| Claim::new(&src_meta, file, &recovery))
+        .transpose()?;
+    let claimed = (|| -> Result<()> {
+        // Claim the sidecar first: when it fails, the body keeps its name
+        // and its listed signature (a rename there and back changes ctime).
+        if let Some(claim) = &mut meta_claim {
+            claim.take(kind)?;
+        }
+        body_claim.take(kind)?;
+        if meta_claim.is_none() && src_meta.try_exists()? {
+            return Err(StorageError::Conflict(format!(
+                "{key} gained metadata since it was listed"
+            )));
+        }
+        Ok(())
+    })();
+    if let Err(cause) = claimed {
+        let body_result = body_claim.restore();
+        let meta_result = meta_claim.as_ref().map(Claim::restore).transpose();
+        if body_result.is_err() || meta_result.is_err() {
+            return Err(StorageError::Conflict(format!(
+                "delete failed ({cause}). Inspect {} before retrying: body {body_result:?}, metadata {meta_result:?}",
+                recovery.display()
+            )));
+        }
+        let _ = fs::remove_dir(&recovery);
+        return match cause {
+            StorageError::Io(err) if rename_unavailable(&err) && !body_claim.claimed => {
+                // No exclusive rename here, and nothing moved: fall back to
+                // checking the pinned file against its name right before
+                // the unlink.
+                drop(body_claim);
+                drop(meta_claim);
+                verified_unlink(body, sidecar, &src, &src_meta)
+            }
+            cause => Err(cause),
+        };
+    }
+    // Both names now hold exactly the selected files and nothing public
+    // points at them, so unlinking them cannot remove anyone else's write.
+    let body_saved = body_claim.saved.clone();
+    let meta_saved = meta_claim.as_ref().map(|claim| claim.saved.clone());
+    drop(body_claim);
+    drop(meta_claim);
+    // Close the pinned handles first: a file system without POSIX delete
+    // semantics keeps an open file's directory entry until it is closed.
+    drop(body);
+    drop(sidecar);
+    if let Err(err) = fs::remove_file(&body_saved) {
+        // Nothing was removed: put both claimed names back.
+        let body_result = rename_noreplace(&body_saved, &src);
+        let meta_result = meta_saved
+            .as_ref()
+            .map(|saved| rename_noreplace(saved, &src_meta))
+            .transpose();
+        if body_result.is_err() || meta_result.is_err() {
+            return Err(StorageError::Conflict(format!(
+                "delete failed ({err}). Inspect {} before retrying: body {body_result:?}, metadata {meta_result:?}",
+                recovery.display()
+            )));
+        }
+        let _ = fs::remove_dir(&recovery);
+        return Err(StorageError::Io(err));
+    }
+    // The body is gone, so the delete happened. A leftover sidecar sits in
+    // the scratch folder, which listings skip.
+    if let Some(saved) = meta_saved {
+        if let Err(err) = fs::remove_file(&saved) {
+            tracing::warn!(path = %saved.display(), error = %err, "could not remove a deleted object's metadata");
+        }
+    }
+    let _ = fs::remove_dir(&recovery);
+    sync_directory(src.parent());
+    Ok(())
+}
+
+/// Deletes a pinned body and sidecar after checking each against its name.
+///
+/// Used where a name cannot be claimed in one exclusive rename (a network
+/// or userspace file system, or a local one without `RENAME_NOREPLACE`).
+/// A replacement that lands between the check and the unlink can still be
+/// removed, so this narrows the race rather than closing it.
+///
+/// # Arguments
+///
+/// * `body` - the listed object, opened before the check.
+/// * `sidecar` - its metadata companion, when one existed at open.
+/// * `src` - the body's name.
+/// * `src_meta` - the sidecar's name.
+///
+/// # Errors
+///
+/// Returns a conflict when either name no longer holds the pinned file;
+/// filesystem errors otherwise.
+fn verified_unlink(
+    body: PinnedFile,
+    sidecar: Option<PinnedFile>,
+    src: &Path,
+    src_meta: &Path,
+) -> Result<()> {
+    if let Some(file) = &sidecar {
+        file.verify_name(src_meta)?;
+    } else if src_meta.try_exists()? {
+        return Err(StorageError::Conflict(format!(
+            "{} gained metadata since it was listed",
+            src.display()
+        )));
+    }
+    body.verify_name(src)?;
+    let has_sidecar = sidecar.is_some();
+    drop(body);
+    drop(sidecar);
+    fs::remove_file(src)?;
+    if has_sidecar {
+        match fs::remove_file(src_meta) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                tracing::warn!(path = %src_meta.display(), error = %err, "could not remove a deleted object's metadata");
+            }
+            _ => {}
+        }
+    }
+    sync_directory(src.parent());
+    Ok(())
+}
+
 /// A private name holds exactly what the filesystem moved out of a public name.
 struct Claim<'a> {
     /// Original source name. Recovery never overwrites it.

@@ -1565,6 +1565,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "utoipa",
  "uuid",
  "zeroize",
@@ -1813,34 +1814,6 @@ dependencies = [
  "walkdir",
  "windows-sys 0.61.2",
  "zip",
-]
-
-[[package]]
-name = "bookclerk-plugin-database-d1"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "base64 0.23.1",
- "bookclerk-db-exec",
- "bookclerk-db-guest",
- "bookclerk-db-testkit",
- "bookclerk-library",
- "bookclerk-plugin-abi",
- "bookclerk-plugin-database-sqlite",
- "bookclerk-plugin-sdk",
- "bookclerk-storage",
- "chrono",
- "hex",
- "rusqlite",
- "sea-orm",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "url",
- "uuid",
- "wiremock",
 ]
 
 [[package]]
@@ -2205,7 +2178,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "url",
  "uuid",
  "windows-sys 0.61.2",
 ]

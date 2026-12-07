@@ -73,7 +73,7 @@ pub enum DatabaseCommand {
     ///
     /// Copy and cutover require an adapter that can exclude every writer.
     Migrate {
-        /// Source plugin id (`sqlite`, `d1`, `postgres`). Default: current `[database].plugin`.
+        /// Source plugin id (`sqlite`, `postgres`). Default: current `[database].plugin`.
         #[arg(long)]
         from: Option<String>,
         /// Destination plugin id.
@@ -88,33 +88,6 @@ pub enum DatabaseCommand {
         /// Request a backend switch after copying. Requires exclusive access and has no effect in a dry-run.
         #[arg(long)]
         apply: bool,
-    },
-    /// Guided setup for a hosted database: reads a Cloudflare API token
-    /// from stdin (never argv), finds or creates the D1 database, mints a
-    /// token limited to D1, seals it with the library's key in the master
-    /// key's store (the file, the OS keychain or systemd-creds), and writes
-    /// `[database.d1]` to config.toml.
-    ///
-    /// The pasted token is not stored. `[database].plugin` is not changed:
-    /// new installations can select D1 before starting the daemon.
-    Setup {
-        /// The hosted database to set up.
-        #[arg(value_enum)]
-        backend: crate::commands::database_setup::SetupBackend,
-        /// Cloudflare account id; found from the token when it sees only one.
-        #[arg(long)]
-        account_id: Option<String>,
-        /// D1 database name (default `bookclerk`); created when missing.
-        #[arg(long)]
-        database_name: Option<String>,
-        /// Where a new database keeps its data: `default`, `eu` or `fedramp`.
-        #[arg(long)]
-        jurisdiction: Option<String>,
-        /// Mint a new D1 token and delete the one an earlier setup created
-        /// (a re-run keeps it by default). Shared branches hold a copy of
-        /// the earlier token, so each needs to join again.
-        #[arg(long)]
-        rotate_token: bool,
     },
 }
 
@@ -736,28 +709,6 @@ async fn run_database(
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     match command {
-        DatabaseCommand::Setup {
-            backend,
-            account_id,
-            database_name,
-            jurisdiction,
-            rotate_token,
-        } => {
-            let token = crate::secret_input::read_secret_stdin("Cloudflare API token: ")?;
-            crate::commands::database_setup::run(
-                config,
-                format,
-                backend,
-                &token,
-                crate::commands::database_setup::SetupChoices {
-                    account_id,
-                    database_name,
-                    jurisdiction,
-                    rotate_token,
-                },
-            )
-            .await
-        }
         DatabaseCommand::Migrate {
             from,
             to,

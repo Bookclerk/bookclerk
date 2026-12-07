@@ -10,7 +10,8 @@ mod sql;
 mod unit_handles;
 
 pub use host_session::{
-    host_session, host_session_on, BoundGuestHostAdapterSession, GuestHostAdapterSession,
+    host_session, host_session_in_lanes, host_session_on, BoundGuestHostAdapterSession,
+    GuestHostAdapterSession,
 };
 pub use session::{
     bootstrap_for, capabilities_for, guest_assert_restore_constraints,
@@ -25,11 +26,12 @@ pub use session::{
     guest_import_identity_on, guest_import_identity_on_txn, guest_list_user_relations,
     guest_list_user_relations_on, guest_list_user_relations_on_txn, guest_ping,
     guest_prepare_unit_restore, guest_prepare_unit_restore_on, guest_prepare_unit_restore_on_txn,
-    guest_query, guest_query_page, guest_rollback, row_to_dto, set_connection,
+    guest_query, guest_query_page, guest_rollback, row_to_dto, set_connection, ConnectionLanes,
+    LanePermit, VIEW_LANE_WAIT,
 };
 pub use sql::{guest_sql, GuestStatement};
 pub use unit_handles::{
     guest_assert_handle_constraints, guest_close_handle, guest_commit_staged_unit,
     guest_execute_on_handle, guest_export_handle_identity, guest_import_handle_identity,
-    guest_open_read_view, guest_register_staged_unit, StagedUnit,
+    guest_open_read_view, guest_open_read_view_in_lanes, guest_register_staged_unit, StagedUnit,
 };

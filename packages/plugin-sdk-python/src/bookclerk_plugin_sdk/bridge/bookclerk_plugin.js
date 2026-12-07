@@ -557,6 +557,7 @@ var FEATURE_STORAGE_HEAD_MANY = "storage.headMany";
 var FEATURE_STORAGE_CONDITIONAL_WRITE = "storage.conditionalWrite";
 var FEATURE_STORAGE_CHECKED_WRITE = "storage.checkedWrite";
 var FEATURE_STORAGE_CHANGES = "storage.changes";
+var FEATURE_STORAGE_CONDITIONED_MOVE = "storage.conditionedMove";
 var OBJECT_CHANGE_KINDS = ["changed", "upserted", "removed"];
 var PLUGIN_ERROR_CODES = ["invalid_params", "unauthorized", "forbidden", "not_found", "unavailable", "unsupported", "internal", "payload_too_large", "deadline_exceeded", "invalid_cursor", "cancelled", "conflict", "limit_exceeded", "rate_limited", "network_not_granted"];
 var CLI_ARG_KINDS = ["string", "bool", "int", "path"];
@@ -14421,7 +14422,7 @@ function requirePluginMigrationRegistration(migrations) {
   return migrations;
 }
 var PLUGIN_MIGRATION_APPLY_OVERHEAD = 3;
-var HOST_MIN_STATEMENTS = 40;
+var HOST_MIN_STATEMENTS = 100;
 function requirePluginMigrationApplyFits(migrations, maxStatements = HOST_MIN_STATEMENTS) {
   if (!Array.isArray(migrations) || maxStatements === 0) {
     return Array.isArray(migrations) ? migrations : [];
@@ -21241,6 +21242,7 @@ export {
   FEATURE_STORAGE_CHANGES,
   FEATURE_STORAGE_CHECKED_WRITE,
   FEATURE_STORAGE_CONDITIONAL_WRITE,
+  FEATURE_STORAGE_CONDITIONED_MOVE,
   FEATURE_STORAGE_COPY,
   FEATURE_STORAGE_DELETE_IF_MATCH,
   FEATURE_STORAGE_DELETE_MANY,

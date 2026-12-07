@@ -1192,7 +1192,36 @@ async fn relocate(
         };
         let from = format!("{prefix}{}", member.key);
         let to = format!("{prefix}{target}/{item_key}{rest}");
-        let moved = if backend.capabilities().delete_if_match {
+        let capabilities = backend.capabilities();
+        // Only the copy-then-delete path can lose the reply to a removal
+        // that happened; every other failure left the source in place.
+        let mut via_delete = !(capabilities.conditioned_move && options.if_source_match.is_some())
+            && capabilities.delete_if_match;
+        let moved = if capabilities.conditioned_move && options.if_source_match.is_some() {
+            // The backend binds its own move to the listed version (a local
+            // claim and rename), which keeps a same-device move a rename.
+            match backend.move_object(&from, &to, &options).await {
+                // Where the backend cannot rename exclusively (a local move
+                // across devices or onto a network share) it copies, keeps
+                // the source and reports a conflict: finish that move
+                // through the listed identity when the copy holds exactly
+                // the listed bytes.
+                Err(StorageError::Conflict(conflict)) if capabilities.delete_if_match => {
+                    // The copy may have stopped after the body and before
+                    // its metadata: only a matching archive sidecar lets
+                    // the source (and its sidecar) go.
+                    if same_metadata(backend, &from, &to).await {
+                        via_delete = true;
+                        finish_copied_move(backend, &from, &to, options.if_source_match.as_deref())
+                            .await
+                            .map_err(|removal| removal.unwrap_or(StorageError::Conflict(conflict)))
+                    } else {
+                        Err(StorageError::Conflict(conflict))
+                    }
+                }
+                other => other.map(|_| ()),
+            }
+        } else if capabilities.delete_if_match {
             // Read the listed version and remove it through the provider's
             // precondition. A native move need not offer this guarantee.
             if options.if_source_match.is_none() {
@@ -1217,7 +1246,14 @@ async fn relocate(
             backend.move_object(&from, &to, &options).await.map(|_| ())
         };
         if let Err(err) = moved {
-            if backend.capabilities().delete_if_match && !matches!(err, StorageError::Conflict(_)) {
+            // A failure other than a conflict may have lost the reply to a
+            // move or removal that happened. The delete path cannot tell;
+            // a native move can, by whether the listed source is still there.
+            let uncertain = !matches!(err, StorageError::Conflict(_))
+                && (via_delete
+                    || !source_still_listed(backend, &from, options.if_source_match.as_deref())
+                        .await);
+            if uncertain {
                 return Cleanup::unconfirmed(
                     format!("moving {} to {target}/ failed: {err}", member.key),
                     &item.members[index..],
@@ -1284,6 +1320,57 @@ async fn finish_copied_move(
         to, "finished a drop folder move whose copy had already landed"
     );
     Ok(())
+}
+
+/// Whether `from` still holds the listed object.
+///
+/// With a listed ETag the source must still carry it; without one it only
+/// has to exist. A probe that fails for another reason than a missing
+/// object counts as not listed, so the caller treats the move as uncertain.
+///
+/// # Arguments
+///
+/// * `backend` - The drop folder's storage.
+/// * `from` - The source key, under the prefix.
+/// * `listed` - The source's listed ETag, when the listing had one.
+async fn source_still_listed(
+    backend: &dyn StorageBackend,
+    from: &str,
+    listed: Option<&str>,
+) -> bool {
+    match backend.probe(from).await {
+        Ok(probe) => listed.is_none_or(|etag| probe.etag.as_deref() == Some(etag)),
+        Err(_) => false,
+    }
+}
+
+/// Whether `from` and `to` carry the same object metadata.
+///
+/// A local archive copy publishes the body and then its metadata sidecar,
+/// so a copy that stopped between the two holds the bytes but not the
+/// metadata. The digest and length the archive adds are left out. A probe
+/// that fails counts as different.
+///
+/// # Arguments
+///
+/// * `backend` - The drop folder's storage.
+/// * `from` - The source key, under the prefix.
+/// * `to` - The archive key, under the prefix.
+async fn same_metadata(backend: &dyn StorageBackend, from: &str, to: &str) -> bool {
+    let (Ok(source), Ok(target)) = (backend.probe(from).await, backend.probe(to).await) else {
+        return false;
+    };
+    // The archive records the digest and length of the bytes it copied;
+    // the bodies are compared byte for byte separately.
+    let comparable = |mut meta: bookclerk_storage::ObjectMeta| {
+        meta.sha256_hex = None;
+        meta.content_length = None;
+        serde_json::to_value(meta)
+    };
+    match (comparable(source.meta), comparable(target.meta)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// Whether two readers yield the same bytes to their ends.
@@ -1857,6 +1944,155 @@ mod tests {
         }
     }
 
+    /// A local disk whose native move of a `lost-native` file completes and
+    /// then loses its reply.
+    #[derive(Clone)]
+    struct LostNativeMoveReply(LocalFsBackend);
+
+    #[async_trait]
+    impl StorageBackend for LostNativeMoveReply {
+        fn name(&self) -> &'static str {
+            "lost-native-move-reply"
+        }
+
+        fn clone_box(&self) -> Box<dyn StorageBackend> {
+            Box::new(self.clone())
+        }
+
+        fn capabilities(&self) -> StorageCapabilities {
+            self.0.capabilities()
+        }
+
+        async fn list_hinted(&self, request: &ListRequest) -> StorageResult<HintedListPage> {
+            self.0.list_hinted(request).await
+        }
+
+        async fn delete_if_match(&self, key: &str, expected: &str) -> StorageResult<()> {
+            self.0.delete_if_match(key, expected).await
+        }
+
+        async fn delete(&self, key: &str) -> StorageResult<()> {
+            self.0.delete(key).await
+        }
+
+        async fn move_object(
+            &self,
+            from: &str,
+            to: &str,
+            options: &MoveOptions,
+        ) -> StorageResult<MoveResult> {
+            let moved = self.0.move_object(from, to, options).await?;
+            if from.contains("lost-native") {
+                return Err(StorageError::Remote("no move response".into()));
+            }
+            Ok(moved)
+        }
+
+        async fn put(&self, key: &str, data: Bytes, meta: ObjectMeta) -> StorageResult<()> {
+            self.0.put(key, data, meta).await
+        }
+
+        async fn get(&self, key: &str) -> StorageResult<Bytes> {
+            self.0.get(key).await
+        }
+
+        async fn exists(&self, key: &str) -> StorageResult<bool> {
+            self.0.exists(key).await
+        }
+
+        async fn probe(&self, key: &str) -> StorageResult<ObjectProbe> {
+            self.0.probe(key).await
+        }
+
+        async fn copy(&self, from: &str, to: &str) -> StorageResult<()> {
+            self.0.copy(from, to).await
+        }
+
+        async fn list_page(
+            &self,
+            prefix: &str,
+            cursor: Option<&str>,
+            limit: u32,
+        ) -> StorageResult<ListPage> {
+            self.0.list_page(prefix, cursor, limit).await
+        }
+
+        async fn get_stream(
+            &self,
+            key: &str,
+            range: Option<ByteRange>,
+        ) -> StorageResult<(ObjectProbe, Pin<Box<dyn AsyncRead + Send>>)> {
+            self.0.get_stream(key, range).await
+        }
+
+        async fn put_stream(
+            &self,
+            key: &str,
+            body: Pin<Box<dyn AsyncRead + Send>>,
+            meta: ObjectMeta,
+        ) -> StorageResult<PutStreamResult> {
+            self.0.put_stream(key, body, meta).await
+        }
+
+        async fn put_stream_conditional(
+            &self,
+            key: &str,
+            body: Pin<Box<dyn AsyncRead + Send>>,
+            meta: ObjectMeta,
+            condition: &WriteCondition,
+        ) -> StorageResult<ConditionalPutResult> {
+            self.0
+                .put_stream_conditional(key, body, meta, condition)
+                .await
+        }
+    }
+
+    /// A native move that completed but lost its reply leaves the rest of
+    /// the item unconfirmed, so a later pass does not offer it again; a
+    /// native move that failed with the source in place is a plain stop.
+    #[tokio::test]
+    async fn a_lost_native_move_reply_stays_unconfirmed() {
+        let prefix = "drop/";
+        for (first, moved) in [("01-lost-native.mp3", true), ("01-plain.mp3", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            write(dir.path(), &format!("drop/Book/{first}"), b"first");
+            write(dir.path(), "drop/Book/02.mp3", b"second");
+            if !moved {
+                // An occupied archive name refuses the move with the source kept.
+                write(
+                    dir.path(),
+                    &format!("drop/_imported/2026-11-20/Book/{first}"),
+                    b"other",
+                );
+            }
+            let backend = LostNativeMoveReply(
+                LocalFsBackend::new(dir.path().to_owned())
+                    .unwrap()
+                    .with_fs_kind(bookclerk_storage::fs_kind::FsKind::Local),
+            );
+            let settings = IntakeSettings::for_patron(1);
+            let listing = observe(&backend, prefix, &settings).await.unwrap();
+            let item = listing.item("Book").unwrap();
+            let result = relocate(
+                &backend,
+                prefix,
+                &listing,
+                Some(item),
+                "Book",
+                "_imported/2026-11-20",
+            )
+            .await;
+            if moved {
+                assert!(matches!(result, Cleanup::Unconfirmed { .. }), "{result:?}");
+                assert!(!dir.path().join(format!("drop/Book/{first}")).exists());
+            } else {
+                assert!(matches!(result, Cleanup::Stopped { .. }), "{result:?}");
+                assert!(dir.path().join(format!("drop/Book/{first}")).exists());
+            }
+            assert!(dir.path().join("drop/Book/02.mp3").exists());
+        }
+    }
+
     /// Three objects in one prefix: stable, replaced after listing, and
     /// lacking a provider identity despite having a content signature.
     fn versioned_bucket(dir: &std::path::Path, prefix: &str) -> VersionedBucket {
@@ -2234,6 +2470,94 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(after.items, 0);
+    }
+
+    #[tokio::test]
+    async fn a_settled_item_on_a_network_share_is_moved_through_its_copy() {
+        let (store, id) = store_and_folder().await;
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "Book A/01.mp3", b"one");
+        let backend = LocalFsBackend::new(dir.path().to_path_buf())
+            .unwrap()
+            .with_fs_kind(bookclerk_storage::fs_kind::FsKind::Remote);
+        let settings = IntakeSettings::for_patron(5);
+        let recorder = Recorder::default();
+        for now in [0, 60_000] {
+            run_pass(
+                folder(&store, &id, &backend, &settings),
+                &|| now,
+                Some(&recorder),
+            )
+            .await
+            .unwrap();
+        }
+        finish_item(
+            folder(&store, &id, &backend, &settings),
+            "Book A",
+            &recorder.batch_of("Book A"),
+            &IngestOutcome::Added,
+            "2026-11-20",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("_imported/2026-11-20/Book A/01.mp3")).unwrap(),
+            b"one"
+        );
+        assert!(!dir.path().join("Book A/01.mp3").exists());
+        assert!(load_intake_items(&store, &id).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_share_move_keeps_the_source_when_the_archive_lacks_its_metadata() {
+        use bookclerk_storage::StorageBackend as _;
+        let (store, id) = store_and_folder().await;
+        let dir = tempfile::tempdir().unwrap();
+        let backend = LocalFsBackend::new(dir.path().to_path_buf())
+            .unwrap()
+            .with_fs_kind(bookclerk_storage::fs_kind::FsKind::Remote);
+        backend
+            .put(
+                "Book A/01.mp3",
+                bytes::Bytes::from_static(b"one"),
+                bookclerk_storage::ObjectMeta {
+                    title: Some("Book A".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        // An earlier copy landed the body but not its metadata.
+        write(dir.path(), "_imported/2026-11-20/Book A/01.mp3", b"one");
+        let settings = IntakeSettings::for_patron(5);
+        let recorder = Recorder::default();
+        for now in [0, 60_000] {
+            run_pass(
+                folder(&store, &id, &backend, &settings),
+                &|| now,
+                Some(&recorder),
+            )
+            .await
+            .unwrap();
+        }
+        let _ = finish_item(
+            folder(&store, &id, &backend, &settings),
+            "Book A",
+            &recorder.batch_of("Book A"),
+            &IngestOutcome::Added,
+            "2026-11-20",
+        )
+        .await;
+        assert_eq!(
+            backend
+                .probe("Book A/01.mp3")
+                .await
+                .unwrap()
+                .meta
+                .title
+                .as_deref(),
+            Some("Book A")
+        );
     }
 
     #[tokio::test]

@@ -74,7 +74,7 @@ after every page, so a large library never has to arrive in one piece.
   plugin's consent lists with its other permissions. Until you approve it,
   these stores pass on the whole library on every scan, as before.
 - Each page is saved in a few database writes sized to what your database
-  accepts, so the same scan fits Cloudflare D1's smaller limits. Books the
+  accepts, so the same scan fits the smallest limits an adapter may have. Books the
   library already has, as the store still describes them, are checked
   together for the whole page instead of one at a time.
 - A book that leaves an account (a returned loan, a refund) stops counting

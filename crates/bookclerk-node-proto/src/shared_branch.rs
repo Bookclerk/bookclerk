@@ -13,9 +13,8 @@
 //! joining node's X25519 box key with the H-4 sealed box
 //! ([`crate::seal`]: X25519, HKDF-SHA256, XChaCha20-Poly1305), bound to the
 //! library and node ids ([`shared_branch_bootstrap_aad`]). It holds the library's
-//! `[database]` connection, the database plugin's own credential when the
-//! connection settings don't carry it ([`SharedBranchCredential`]: D1's API
-//! token), and the DEK itself, never the passphrase-wrapped `master.key` file. Only the
+//! `[database]` connection (a Postgres URL, which carries its credential)
+//! and the DEK itself, never the passphrase-wrapped `master.key` file. Only the
 //! daemon that generated the box key can open it; the browser never sees
 //! it. [`parse_shared_branch_bootstrap`] reads the opened plaintext, sans
 //! IO, and is what the `shared_branch_bootstrap` fuzz target drives.
@@ -48,13 +47,9 @@ pub const DEK_LEN: usize = 32;
 /// The longest opened bootstrap accepted, in bytes.
 pub const MAX_SHARED_BRANCH_BOOTSTRAP_BYTES: usize = 64 * 1024;
 
-/// The longest database credential (a Postgres URL, a D1 API token) a
-/// bootstrap may carry, in bytes.
-pub const MAX_BOOTSTRAP_CREDENTIAL_BYTES: usize = 4096;
-
-/// The longest provider id for a database credential a bootstrap may carry,
+/// The longest database credential (a Postgres URL) a bootstrap may carry,
 /// in bytes.
-pub const MAX_BOOTSTRAP_CREDENTIAL_ID_BYTES: usize = 128;
+pub const MAX_BOOTSTRAP_CREDENTIAL_BYTES: usize = 4096;
 
 /// How a joining install connects to a library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, utoipa::ToSchema)]
@@ -113,25 +108,14 @@ pub enum SharedBranchDatabase {
         /// `postgres://user:password@host/db`.
         url: SecretValue,
     },
-    /// Cloudflare D1: the database's ids. Its API token travels as the
-    /// bootstrap's [`SharedBranchCredential`].
-    D1 {
-        /// Cloudflare account id.
-        account_id: String,
-        /// D1 database UUID.
-        database_id: String,
-        /// Cloudflare API base.
-        api_base: String,
-    },
 }
 
 impl SharedBranchDatabase {
-    /// The `[database].plugin` id (`postgres`, `d1`).
+    /// The `[database].plugin` id (`postgres`).
     #[must_use]
     pub fn plugin(&self) -> &'static str {
         match self {
             Self::Postgres { .. } => "postgres",
-            Self::D1 { .. } => "d1",
         }
     }
 }
@@ -143,45 +127,7 @@ impl std::fmt::Debug for SharedBranchDatabase {
                 .debug_struct("Postgres")
                 .field("url", &"<redacted>")
                 .finish(),
-            Self::D1 {
-                account_id,
-                database_id,
-                api_base,
-            } => f
-                .debug_struct("D1")
-                .field("account_id", account_id)
-                .field("database_id", database_id)
-                .field("api_base", api_base)
-                .finish(),
         }
-    }
-}
-
-/// The database plugin's own credential, for a plugin whose connection
-/// settings don't carry it (D1's API token; a Postgres URL carries its
-/// own). Whatever the plugin, the shared branch keeps it sealed with the DEK
-/// in its master key store (file, OS keychain or `systemd-creds`), tagged
-/// with the plugin it belongs to. `Debug` prints no secret.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SharedBranchCredential {
-    /// The secret: 1 to [`MAX_BOOTSTRAP_CREDENTIAL_BYTES`] bytes of UTF-8
-    /// with no whitespace or control character.
-    pub secret: SecretValue,
-    /// The provider's id for the secret, when the guided setup minted it
-    /// (so a later setup on the shared branch can replace it): 1 to
-    /// [`MAX_BOOTSTRAP_CREDENTIAL_ID_BYTES`] ASCII letters, digits, `-` and
-    /// `_`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub secret_id: Option<String>,
-}
-
-impl std::fmt::Debug for SharedBranchCredential {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SharedBranchCredential")
-            .field("secret", &"<redacted>")
-            .field("secret_id", &self.secret_id)
-            .finish()
     }
 }
 
@@ -199,12 +145,6 @@ pub struct SharedBranchBootstrap {
     pub node_id: String,
     /// How to reach the library's database.
     pub database: SharedBranchDatabase,
-    /// The database plugin's own credential, when `database` doesn't carry
-    /// it. Never sent with a Postgres `database`, whose URL is its
-    /// credential; left out when the library has none to give (a D1
-    /// library whose token is configured only where it runs).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub database_credential: Option<SharedBranchCredential>,
     /// The library's 32-byte data-encryption key.
     pub dek: SecretValue,
 }
@@ -216,7 +156,6 @@ impl std::fmt::Debug for SharedBranchBootstrap {
             .field("library_id", &self.library_id)
             .field("node_id", &self.node_id)
             .field("database", &self.database)
-            .field("database_credential", &self.database_credential)
             .finish_non_exhaustive()
     }
 }
@@ -295,13 +234,11 @@ pub fn open_shared_branch_bootstrap(
 /// # Errors
 ///
 /// [`SealError::Bundle`] for bytes over [`MAX_SHARED_BRANCH_BOOTSTRAP_BYTES`],
-/// bytes that are not a bootstrap, another version, a DEK that is not 32
-/// bytes, other ids, a Postgres URL or credential secret that is empty,
+/// bytes that are not a bootstrap (including any database other than
+/// Postgres, and any field this version does not know), another version, a
+/// DEK that is not 32 bytes, other ids, or a Postgres URL that is empty,
 /// longer than [`MAX_BOOTSTRAP_CREDENTIAL_BYTES`] or holds anything but
-/// UTF-8 without whitespace or control characters, a credential id longer than
-/// [`MAX_BOOTSTRAP_CREDENTIAL_ID_BYTES`] or holding anything but ASCII
-/// letters, digits, `-` and `_`, or a credential sent with a Postgres
-/// database.
+/// UTF-8 without whitespace or control characters.
 pub fn parse_shared_branch_bootstrap(
     plaintext: &[u8],
     library_id: &str,
@@ -321,19 +258,9 @@ pub fn parse_shared_branch_bootstrap(
     }
     match &bootstrap.database {
         SharedBranchDatabase::Postgres { url } => {
-            if bootstrap.database_credential.is_some() || !valid_credential_secret(url.expose()) {
+            if !valid_credential_secret(url.expose()) {
                 return Err(SealError::Bundle);
             }
-        }
-        SharedBranchDatabase::D1 { .. } => {}
-    }
-    if let Some(credential) = &bootstrap.database_credential {
-        let id_ok = credential
-            .secret_id
-            .as_deref()
-            .is_none_or(valid_credential_id);
-        if !valid_credential_secret(credential.secret.expose()) || !id_ok {
-            return Err(SealError::Bundle);
         }
     }
     Ok(bootstrap)
@@ -351,16 +278,6 @@ fn valid_credential_secret(secret: &[u8]) -> bool {
         && !text.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// True for a credential id of 1 to [`MAX_BOOTSTRAP_CREDENTIAL_ID_BYTES`]
-/// ASCII letters, digits, `-` and `_`.
-fn valid_credential_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= MAX_BOOTSTRAP_CREDENTIAL_ID_BYTES
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,7 +291,6 @@ mod tests {
             database: SharedBranchDatabase::Postgres {
                 url: SecretValue::new(b"postgres://u:hunter2@db/lib".to_vec()),
             },
-            database_credential: None,
             dek: SecretValue::new(vec![7u8; DEK_LEN]),
         }
     }
@@ -426,48 +342,30 @@ mod tests {
         );
     }
 
-    /// A D1 bootstrap carries the library's token as the database
-    /// credential; a bad secret or id, or a credential beside a Postgres
-    /// URL, is refused.
+    /// A bootstrap names a Postgres database with a usable URL; the retired
+    /// D1 database, a separate credential or a bad URL is refused.
     #[test]
-    fn a_bootstrap_carries_a_checked_database_credential() {
-        let d1 = |secret: Option<&[u8]>, id: Option<&str>| SharedBranchBootstrap {
-            database: SharedBranchDatabase::D1 {
-                account_id: "acct".into(),
-                database_id: "db".into(),
-                api_base: "https://api.cloudflare.com/client/v4".into(),
-            },
-            database_credential: secret.map(|s| SharedBranchCredential {
-                secret: SecretValue::new(s.to_vec()),
-                secret_id: id.map(str::to_string),
-            }),
-            ..bootstrap()
-        };
-        let parse = |b: &SharedBranchBootstrap| {
-            parse_shared_branch_bootstrap(&serde_json::to_vec(b).unwrap(), "library-1", "node-1")
-        };
-        let good = d1(Some(b"d1-token"), Some("tok_1"));
-        assert_eq!(parse(&good).unwrap(), good);
-        let printed = format!("{good:?}");
-        assert!(!printed.contains("d1-token"), "{printed}");
-        // A library with no token to give sends none.
-        assert!(parse(&d1(None, None)).is_ok());
-        assert!(parse(&bootstrap()).is_ok());
-        let mut postgres_with_credential = bootstrap();
-        postgres_with_credential.database_credential = good.database_credential.clone();
-        let mut postgres_bad_url = bootstrap();
-        postgres_bad_url.database = SharedBranchDatabase::Postgres {
+    fn a_bootstrap_carries_a_checked_postgres_url() {
+        let parse = |json: &[u8]| parse_shared_branch_bootstrap(json, "library-1", "node-1");
+        let good = bootstrap();
+        assert_eq!(parse(&serde_json::to_vec(&good).unwrap()).unwrap(), good);
+        let mut value = serde_json::to_value(&good).unwrap();
+        value["database_credential"] = serde_json::json!({ "secret": "dG9r" });
+        let with_credential = serde_json::to_vec(&value).unwrap();
+        let d1 = br#"{"v":1,"library_id":"library-1","node_id":"node-1","database":{"plugin":"d1","account_id":"acct","database_id":"db","api_base":"https://api.cloudflare.com/client/v4"},"dek":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"}"#;
+        let mut bad_url = bootstrap();
+        bad_url.database = SharedBranchDatabase::Postgres {
             url: SecretValue::new(b"postgres://u:p@db/lib two".to_vec()),
         };
+        let mut long_url = bootstrap();
+        long_url.database = SharedBranchDatabase::Postgres {
+            url: SecretValue::new(vec![b'x'; MAX_BOOTSTRAP_CREDENTIAL_BYTES + 1]),
+        };
         for bad in [
-            d1(Some(b""), None),
-            d1(Some(b"has space"), None),
-            d1(Some(&[0xff, 0xfe]), None),
-            d1(Some(&[b'x'; MAX_BOOTSTRAP_CREDENTIAL_BYTES + 1]), None),
-            d1(Some(b"tok"), Some("bad id")),
-            d1(Some(b"tok"), Some("")),
-            postgres_with_credential,
-            postgres_bad_url,
+            with_credential,
+            d1.to_vec(),
+            serde_json::to_vec(&bad_url).unwrap(),
+            serde_json::to_vec(&long_url).unwrap(),
         ] {
             assert_eq!(parse(&bad), Err(SealError::Bundle), "{bad:?}");
         }
