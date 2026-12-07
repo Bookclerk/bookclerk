@@ -1207,10 +1207,17 @@ async fn relocate(
                 // through the listed identity when the copy holds exactly
                 // the listed bytes.
                 Err(StorageError::Conflict(conflict)) if capabilities.delete_if_match => {
-                    via_delete = true;
-                    finish_copied_move(backend, &from, &to, options.if_source_match.as_deref())
-                        .await
-                        .map_err(|removal| removal.unwrap_or(StorageError::Conflict(conflict)))
+                    // The copy may have stopped after the body and before
+                    // its metadata: only a matching archive sidecar lets
+                    // the source (and its sidecar) go.
+                    if same_metadata(backend, &from, &to).await {
+                        via_delete = true;
+                        finish_copied_move(backend, &from, &to, options.if_source_match.as_deref())
+                            .await
+                            .map_err(|removal| removal.unwrap_or(StorageError::Conflict(conflict)))
+                    } else {
+                        Err(StorageError::Conflict(conflict))
+                    }
                 }
                 other => other.map(|_| ()),
             }
@@ -1239,7 +1246,14 @@ async fn relocate(
             backend.move_object(&from, &to, &options).await.map(|_| ())
         };
         if let Err(err) = moved {
-            if via_delete && !matches!(err, StorageError::Conflict(_)) {
+            // A failure other than a conflict may have lost the reply to a
+            // move or removal that happened. The delete path cannot tell;
+            // a native move can, by whether the listed source is still there.
+            let uncertain = !matches!(err, StorageError::Conflict(_))
+                && (via_delete
+                    || !source_still_listed(backend, &from, options.if_source_match.as_deref())
+                        .await);
+            if uncertain {
                 return Cleanup::unconfirmed(
                     format!("moving {} to {target}/ failed: {err}", member.key),
                     &item.members[index..],
@@ -1306,6 +1320,57 @@ async fn finish_copied_move(
         to, "finished a drop folder move whose copy had already landed"
     );
     Ok(())
+}
+
+/// Whether `from` still holds the listed object.
+///
+/// With a listed ETag the source must still carry it; without one it only
+/// has to exist. A probe that fails for another reason than a missing
+/// object counts as not listed, so the caller treats the move as uncertain.
+///
+/// # Arguments
+///
+/// * `backend` - The drop folder's storage.
+/// * `from` - The source key, under the prefix.
+/// * `listed` - The source's listed ETag, when the listing had one.
+async fn source_still_listed(
+    backend: &dyn StorageBackend,
+    from: &str,
+    listed: Option<&str>,
+) -> bool {
+    match backend.probe(from).await {
+        Ok(probe) => listed.is_none_or(|etag| probe.etag.as_deref() == Some(etag)),
+        Err(_) => false,
+    }
+}
+
+/// Whether `from` and `to` carry the same object metadata.
+///
+/// A local archive copy publishes the body and then its metadata sidecar,
+/// so a copy that stopped between the two holds the bytes but not the
+/// metadata. The digest and length the archive adds are left out. A probe
+/// that fails counts as different.
+///
+/// # Arguments
+///
+/// * `backend` - The drop folder's storage.
+/// * `from` - The source key, under the prefix.
+/// * `to` - The archive key, under the prefix.
+async fn same_metadata(backend: &dyn StorageBackend, from: &str, to: &str) -> bool {
+    let (Ok(source), Ok(target)) = (backend.probe(from).await, backend.probe(to).await) else {
+        return false;
+    };
+    // The archive records the digest and length of the bytes it copied;
+    // the bodies are compared byte for byte separately.
+    let comparable = |mut meta: bookclerk_storage::ObjectMeta| {
+        meta.sha256_hex = None;
+        meta.content_length = None;
+        serde_json::to_value(meta)
+    };
+    match (comparable(source.meta), comparable(target.meta)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// Whether two readers yield the same bytes to their ends.
@@ -2292,6 +2357,58 @@ mod tests {
         );
         assert!(!dir.path().join("Book A/01.mp3").exists());
         assert!(load_intake_items(&store, &id).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_share_move_keeps_the_source_when_the_archive_lacks_its_metadata() {
+        use bookclerk_storage::StorageBackend as _;
+        let (store, id) = store_and_folder().await;
+        let dir = tempfile::tempdir().unwrap();
+        let backend = LocalFsBackend::new(dir.path().to_path_buf())
+            .unwrap()
+            .with_fs_kind(bookclerk_storage::fs_kind::FsKind::Remote);
+        backend
+            .put(
+                "Book A/01.mp3",
+                bytes::Bytes::from_static(b"one"),
+                bookclerk_storage::ObjectMeta {
+                    title: Some("Book A".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        // An earlier copy landed the body but not its metadata.
+        write(dir.path(), "_imported/2026-11-20/Book A/01.mp3", b"one");
+        let settings = IntakeSettings::for_patron(5);
+        let recorder = Recorder::default();
+        for now in [0, 60_000] {
+            run_pass(
+                folder(&store, &id, &backend, &settings),
+                &|| now,
+                Some(&recorder),
+            )
+            .await
+            .unwrap();
+        }
+        let _ = finish_item(
+            folder(&store, &id, &backend, &settings),
+            "Book A",
+            &recorder.batch_of("Book A"),
+            &IngestOutcome::Added,
+            "2026-11-20",
+        )
+        .await;
+        assert_eq!(
+            backend
+                .probe("Book A/01.mp3")
+                .await
+                .unwrap()
+                .meta
+                .title
+                .as_deref(),
+            Some("Book A")
+        );
     }
 
     #[tokio::test]

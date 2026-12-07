@@ -292,10 +292,13 @@ const featureStorageCheckedWrite :Text = "storage.checkedWrite";
 const featureStorageChanges :Text = "storage.changes";
 # Guest implements `Destination.translateKeys` (`storage.translateKeys`).
 const featureStorageTranslateKeys :Text = "storage.translateKeys";
-# Guest enforces `MoveOptions.ifSourceMatch` on `Destination.move` itself,
-# atomically: it moves only the listed object and refuses a changed source
-# with `conflict` (`storage.conditionedMove`). Without it a host that needs
-# that guarantee copies and then calls `deleteIfMatch`.
+# Guest enforces `MoveOptions.ifSourceMatch` on `Destination.move` itself:
+# it moves only the listed object and refuses a changed source with
+# `conflict` (`storage.conditionedMove`). Where it cannot rename atomically
+# it may copy the listed bytes to the target, keep the source and still
+# answer `conflict`, so a caller must expect a published target after a
+# conflict. Without it a host that needs the guarantee copies and then
+# calls `deleteIfMatch`.
 const featureStorageConditionedMove :Text = "storage.conditionedMove";
 
 # Guest-advertised caps for `rpc.scalarLimits`; never above the file constants.

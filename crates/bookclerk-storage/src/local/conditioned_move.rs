@@ -350,13 +350,20 @@ fn delete_racing(
     drop(body);
     drop(sidecar);
     if let Err(err) = fs::remove_file(&body_saved) {
-        return Err(match rename_noreplace(&body_saved, &src) {
-            Ok(()) => StorageError::Io(err),
-            Err(restore) => StorageError::Conflict(format!(
-                "delete failed ({err}) and {key} is retained at {} ({restore})",
-                body_saved.display()
-            )),
-        });
+        // Nothing was removed: put both claimed names back.
+        let body_result = rename_noreplace(&body_saved, &src);
+        let meta_result = meta_saved
+            .as_ref()
+            .map(|saved| rename_noreplace(saved, &src_meta))
+            .transpose();
+        if body_result.is_err() || meta_result.is_err() {
+            return Err(StorageError::Conflict(format!(
+                "delete failed ({err}). Inspect {} before retrying: body {body_result:?}, metadata {meta_result:?}",
+                recovery.display()
+            )));
+        }
+        let _ = fs::remove_dir(&recovery);
+        return Err(StorageError::Io(err));
     }
     // The body is gone, so the delete happened. A leftover sidecar sits in
     // the scratch folder, which listings skip.

@@ -2421,7 +2421,7 @@ instead.
 | Feature | Method | What the guest does |
 | --- | --- | --- |
 | `storage.move` | `move(from, to, options)` | Moves one object. |
-| `storage.conditionedMove` | `move` with `ifSourceMatch` | Enforces the source identity itself, atomically: moves only the listed object and fails with `conflict`, keeping the source, when it changed. Without it a host that must bind a move to the listed object copies it and then calls `deleteIfMatch`. |
+| `storage.conditionedMove` | `move` with `ifSourceMatch` | Enforces the source identity itself: moves only the listed object and fails with `conflict`, keeping the source, when it changed. Where it cannot rename atomically it may copy the listed bytes to the target and still answer `conflict` with the source kept, so a caller must expect a published target after a conflict. Without it a host that must bind a move to the listed object copies it and then calls `deleteIfMatch`. |
 | `storage.moveMany` | `moveMany(request)` | Moves explicit pairs, or one page of every object under a prefix. |
 | `storage.deleteIfMatch` | `deleteIfMatch(key, etag)` | Removes only the specified identity using a provider condition or immutable version ID. Return `conflict` and retain the source if deleting it could expose an older object under the same key. An already removed version may succeed. An empty identity is invalid. |
 | `storage.deleteMany` | `deleteMany(keys)` | Removes up to `maxBatchKeys` (256) objects. |
