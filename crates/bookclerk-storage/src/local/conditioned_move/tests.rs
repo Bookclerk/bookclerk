@@ -281,21 +281,29 @@ async fn a_conditioned_delete_keeps_a_file_that_replaced_the_listed_one() {
 }
 
 #[tokio::test]
-async fn a_conditioned_delete_refuses_an_empty_identity_and_a_network_share() {
+async fn a_conditioned_delete_on_a_network_share_checks_the_pinned_file() {
     let dir = tempfile::tempdir().unwrap();
     let backend = local_backend(&dir);
-    let listed = put_tagged(&backend, "a", b"listed", "listed")
-        .await
-        .if_source_match
-        .unwrap();
+    put_tagged(&backend, "a", b"listed", "listed").await;
     assert!(backend.delete_if_match("a", "").await.is_err());
 
     let share = LocalFsBackend::new(dir.path().into())
         .unwrap()
         .with_fs_kind(crate::fs_kind::FsKind::Remote);
-    let err = share.delete_if_match("a", &listed).await.unwrap_err();
+    let listed = share.probe("a").await.unwrap().etag.unwrap();
+    let err = share
+        .delete_if_match("a", &format!("{listed}-stale"))
+        .await
+        .unwrap_err();
     assert!(matches!(err, crate::StorageError::Conflict(_)), "{err}");
     assert_tagged(&backend, "a", b"listed", "listed").await;
+
+    share.delete_if_match("a", &listed).await.unwrap();
+    assert!(!backend.exists("a").await.unwrap());
+    assert!(!dir
+        .path()
+        .join(crate::bookclerk_meta_sidecar_key("a"))
+        .exists());
 }
 
 #[tokio::test]

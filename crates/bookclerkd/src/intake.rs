@@ -1193,6 +1193,10 @@ async fn relocate(
         let from = format!("{prefix}{}", member.key);
         let to = format!("{prefix}{target}/{item_key}{rest}");
         let capabilities = backend.capabilities();
+        // Only the copy-then-delete path can lose the reply to a removal
+        // that happened; every other failure left the source in place.
+        let via_delete = !(capabilities.conditioned_move && options.if_source_match.is_some())
+            && capabilities.delete_if_match;
         let moved = if capabilities.conditioned_move && options.if_source_match.is_some() {
             // The backend binds its own move to the listed version (a local
             // claim and rename), which keeps a same-device move a rename.
@@ -1222,7 +1226,7 @@ async fn relocate(
             backend.move_object(&from, &to, &options).await.map(|_| ())
         };
         if let Err(err) = moved {
-            if backend.capabilities().delete_if_match && !matches!(err, StorageError::Conflict(_)) {
+            if via_delete && !matches!(err, StorageError::Conflict(_)) {
                 return Cleanup::unconfirmed(
                     format!("moving {} to {target}/ failed: {err}", member.key),
                     &item.members[index..],

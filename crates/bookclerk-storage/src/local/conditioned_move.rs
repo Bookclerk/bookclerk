@@ -230,10 +230,12 @@ pub(super) fn run(
 ///
 /// # Errors
 ///
-/// Returns a conflict when the object changed since it was listed, when
-/// its file system cannot claim a name in one rename (a network share),
-/// or when a claimed name could not be put back; filesystem errors
-/// otherwise.
+/// Returns a conflict when the object or its metadata changed since it
+/// was listed, or when a claimed name could not be put back; filesystem
+/// errors otherwise. Where a name cannot be claimed in one exclusive
+/// rename (a network or userspace file system), the pinned file is checked
+/// against its name right before the unlink instead (see
+/// [`verified_unlink`]).
 pub(super) fn delete(backend: &LocalFsBackend, key: &str, expected: &str) -> Result<()> {
     if expected.is_empty() {
         return Err(StorageError::InvalidKey(format!(
@@ -254,13 +256,6 @@ pub(super) fn delete(backend: &LocalFsBackend, key: &str, expected: &str) -> Res
             "{key} changed since it was listed"
         )));
     }
-    if !kind.is_local() {
-        // A rename on a network share is not proven exclusive, so the
-        // claim below could not tell a replacement from the listed file.
-        return Err(StorageError::Conflict(format!(
-            "{key} is on a network or userspace file system, where a delete cannot be bound to the listed file"
-        )));
-    }
     let src_meta = backend.resolve(&bookclerk_meta_sidecar_key(key))?;
     let sidecar = match PinnedFile::open(&src_meta) {
         Ok(file) => Some(file),
@@ -268,6 +263,11 @@ pub(super) fn delete(backend: &LocalFsBackend, key: &str, expected: &str) -> Res
         Err(err) => return Err(err.into()),
     };
     body.verify_name(&src)?;
+    if !kind.is_local() {
+        // A rename on a network share is not proven exclusive, so a claim
+        // could not tell a replacement from the listed file there.
+        return verified_unlink(body, sidecar, &src, &src_meta);
+    }
     let mut builder = tempfile::Builder::new();
     builder.prefix(crate::list_index::MOVE_SCRATCH_PREFIX);
     #[cfg(unix)]
@@ -282,9 +282,16 @@ pub(super) fn delete(backend: &LocalFsBackend, key: &str, expected: &str) -> Res
         .map(|file| Claim::new(&src_meta, file, &recovery))
         .transpose()?;
     let claimed = (|| -> Result<()> {
-        body_claim.take(kind)?;
+        // Claim the sidecar first: when it fails, the body keeps its name
+        // and its listed signature (a rename there and back changes ctime).
         if let Some(claim) = &mut meta_claim {
             claim.take(kind)?;
+        }
+        body_claim.take(kind)?;
+        if meta_claim.is_none() && src_meta.try_exists()? {
+            return Err(StorageError::Conflict(format!(
+                "{key} gained metadata since it was listed"
+            )));
         }
         Ok(())
     })();
@@ -298,15 +305,94 @@ pub(super) fn delete(backend: &LocalFsBackend, key: &str, expected: &str) -> Res
             )));
         }
         let _ = fs::remove_dir(&recovery);
-        return Err(cause);
+        return match cause {
+            StorageError::Io(err) if rename_unavailable(&err) && !body_claim.claimed => {
+                // No exclusive rename here, and nothing moved: fall back to
+                // checking the pinned file against its name right before
+                // the unlink.
+                drop(body_claim);
+                drop(meta_claim);
+                verified_unlink(body, sidecar, &src, &src_meta)
+            }
+            cause => Err(cause),
+        };
     }
     // Both names now hold exactly the selected files and nothing public
     // points at them, so unlinking them cannot remove anyone else's write.
-    fs::remove_file(&body_claim.saved)?;
-    if let Some(claim) = &meta_claim {
-        fs::remove_file(&claim.saved)?;
+    let body_saved = body_claim.saved.clone();
+    let meta_saved = meta_claim.as_ref().map(|claim| claim.saved.clone());
+    drop(body_claim);
+    drop(meta_claim);
+    // Close the pinned handles first: a file system without POSIX delete
+    // semantics keeps an open file's directory entry until it is closed.
+    drop(body);
+    drop(sidecar);
+    if let Err(err) = fs::remove_file(&body_saved) {
+        return Err(match rename_noreplace(&body_saved, &src) {
+            Ok(()) => StorageError::Io(err),
+            Err(restore) => StorageError::Conflict(format!(
+                "delete failed ({err}) and {key} is retained at {} ({restore})",
+                body_saved.display()
+            )),
+        });
     }
-    fs::remove_dir(&recovery)?;
+    // The body is gone, so the delete happened. A leftover sidecar sits in
+    // the scratch folder, which listings skip.
+    if let Some(saved) = meta_saved {
+        if let Err(err) = fs::remove_file(&saved) {
+            tracing::warn!(path = %saved.display(), error = %err, "could not remove a deleted object's metadata");
+        }
+    }
+    let _ = fs::remove_dir(&recovery);
+    sync_directory(src.parent());
+    Ok(())
+}
+
+/// Deletes a pinned body and sidecar after checking each against its name.
+///
+/// Used where a name cannot be claimed in one exclusive rename (a network
+/// or userspace file system, or a local one without `RENAME_NOREPLACE`).
+/// A replacement that lands between the check and the unlink can still be
+/// removed, so this narrows the race rather than closing it.
+///
+/// # Arguments
+///
+/// * `body` - the listed object, opened before the check.
+/// * `sidecar` - its metadata companion, when one existed at open.
+/// * `src` - the body's name.
+/// * `src_meta` - the sidecar's name.
+///
+/// # Errors
+///
+/// Returns a conflict when either name no longer holds the pinned file;
+/// filesystem errors otherwise.
+fn verified_unlink(
+    body: PinnedFile,
+    sidecar: Option<PinnedFile>,
+    src: &Path,
+    src_meta: &Path,
+) -> Result<()> {
+    if let Some(file) = &sidecar {
+        file.verify_name(src_meta)?;
+    } else if src_meta.try_exists()? {
+        return Err(StorageError::Conflict(format!(
+            "{} gained metadata since it was listed",
+            src.display()
+        )));
+    }
+    body.verify_name(src)?;
+    let has_sidecar = sidecar.is_some();
+    drop(body);
+    drop(sidecar);
+    fs::remove_file(src)?;
+    if has_sidecar {
+        match fs::remove_file(src_meta) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                tracing::warn!(path = %src_meta.display(), error = %err, "could not remove a deleted object's metadata");
+            }
+            _ => {}
+        }
+    }
     sync_directory(src.parent());
     Ok(())
 }

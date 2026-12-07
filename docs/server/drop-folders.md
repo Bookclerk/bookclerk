@@ -70,8 +70,11 @@ listed file and its metadata the same way and unlink them only after
 checking they are still the listed file, so a newer upload under the same
 name is never deleted.
 
-On a remote filesystem a local `delete` keeps the file and reports a cleanup
-conflict, because a rename there cannot prove which file it claimed.
+On a network or FUSE mount a rename cannot prove which file it claimed, so
+a local `delete` or prune there checks the open file against its name right
+before unlinking it instead. That still keeps a file that was replaced
+before the check, but a replacement in the instant between the check and
+the unlink can be deleted.
 
 If the archive is on another mount, the filesystem is remote, or the
 filesystem lacks the required rename operation, Bookclerk copies the opened

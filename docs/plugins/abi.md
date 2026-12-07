@@ -2470,8 +2470,11 @@ checked just before the rename and reported as not atomic (see
 [Local filesystem](../server/output.md#local-filesystem)). On a local
 disk, `storage.conditionedMove` and `storage.deleteIfMatch` claim the
 listed file and its metadata under a private name in one rename each,
-verify it there, and only then rename or unlink it; on a network or FUSE
-mount both fail with `conflict` and keep the file. Its `changes`
+verify it there, and only then rename or unlink it. On a network or FUSE
+mount, or a disk without exclusive rename, a move copies the file to the
+target and then fails with `conflict`, keeping the source; a delete checks
+the open file against its name right before the unlink, which narrows the
+race with a replacement rather than closing it. Its `changes`
 feed comes from a file-system watcher when the instance's `watch` setting
 is on and the root is on a local disk; otherwise every page has `complete`
 false (see [Watching the folder](../server/output.md#watching-the-folder)).

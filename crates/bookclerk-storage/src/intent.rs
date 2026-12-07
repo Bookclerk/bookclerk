@@ -787,10 +787,12 @@ mod tests {
             if_source_match: Some(expected.clone()),
             no_overwrite: true,
         };
-        // On a share a local delete cannot be bound to the listed file.
+        // On a share a local delete still refuses a stale identity.
         let share = local.clone().with_fs_kind(crate::fs_kind::FsKind::Remote);
         assert!(matches!(
-            share.delete_if_match("drop", &expected).await,
+            share
+                .delete_if_match("drop", &format!("{expected}-stale"))
+                .await,
             Err(StorageError::Conflict(_))
         ));
         let versioned = RewritesSourceDuringCopy {
