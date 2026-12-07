@@ -203,15 +203,99 @@ Reload refuses a changed or unreadable URL, even when `url_file` still
 names the same file. Restart the daemon to use a rotated credential. To
 move the library to another database, follow [Switch backends](#switch-backends).
 
+### Connection budget
+
+Each host that opens a PostgreSQL library runs its own Postgres guest, and
+every server connection that guest opens comes out of one budget, set in
+`[database.postgres.connections]`:
+
+```toml
+[database.postgres.connections]
+max = 20                  # every pool and reserve of this host together
+library = 10              # the library pool
+per_binding = 2           # most connections one plugin database binding holds
+maintenance = 2           # set aside to create and drop binding databases and stage restores
+listener = 1              # set aside for a long-lived notification listener
+idle_timeout_secs = 300   # close a connection idle this long (0 keeps them)
+acquire_timeout_secs = 30 # wait this long for a connection, then fail with `unavailable`
+```
+
+The values shown are the defaults.
+
+- The library pool holds up to `library` connections. Library batches run
+  on them side by side (see
+  [How the Postgres guest runs library work](#how-the-postgres-guest-runs-library-work)).
+- `maintenance` and `listener` connections are set aside. When every
+  maintenance connection is busy, maintenance borrows unused binding room.
+- Plugin database bindings share what's left
+  (`max - library - maintenance - listener`, 7 by default). A binding's
+  pool opens on first use with up to `per_binding` connections, or fewer
+  when the room is short.
+- When a binding needs room and none is free, the guest closes the least
+  recently used binding pool that nothing is using: no batch running, no
+  transaction, backup read view or staged restore open. That pool opens
+  again on its next use, so a library can have more bindings than the
+  budget has room for.
+- A caller that finds no room within `acquire_timeout_secs`, or before its
+  request's deadline when that's sooner, fails with `unavailable` and can
+  retry.
+- Connections report `application_name = bookclerk` unless the URL sets
+  one, so `pg_stat_activity` shows which connections are Bookclerk's.
+- The budget is read when the guest starts. Restart the host to change it.
+- At startup the guest logs a warning when `max` is larger than the
+  server's `max_connections` leaves for ordinary roles, or than the role's
+  `CONNECTION LIMIT` leaves free.
+
+> [!IMPORTANT]
+> The budget is per host. Every shared branch has its own, and so does the
+> CLI while it runs beside the daemon. Size the server for their sum.
+
+#### Sizing for a small managed PostgreSQL
+
+Small managed plans allow 20 to 25 connections and keep a few for the
+provider. To serve one library from two hosts on a plan with 25
+connections:
+
+1. Find what the role can use. Subtract the provider's reserved
+   connections from the plan's limit: for example 25 - 3 = 22.
+2. Leave room for the CLI and for your own `psql` session: 22 - 4 = 18.
+3. Split the rest between the hosts: 9 each.
+4. Give each host this budget:
+
+   ```toml
+   [database.postgres.connections]
+   max = 9
+   library = 5
+   per_binding = 1
+   maintenance = 1
+   listener = 1
+   idle_timeout_secs = 60
+   ```
+
+   Each host keeps 5 library connections, sets 2 aside and shares 2 among
+   its plugin databases. A shorter idle timeout gives connections back to
+   the server sooner.
+
+5. Restart both hosts, then check the total with
+   `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'bookclerk';`.
+
+The smallest budget that still serves plugin databases is
+`max = 2, library = 1, maintenance = 0, listener = 0`: one library
+connection and one binding connection, which creating a plugin database
+borrows while the binding is idle. Staging a restore of a plugin database
+needs `maintenance = 1` as well. With `max = 1` the library works, but
+plugin databases and restores fail with an error that names
+`[database.postgres.connections]`.
+
 ### How the Postgres guest runs library work
 
 Library batches run side by side, each on its own pooled connection.
 
 - The guest runs library batches, streamed reads, transactions and backup
-  read views side by side, up to half as many as its connection pool has
-  connections (5 of the default 10). A batch may need a second connection
-  to describe an empty result, so each one has room for two. Past that
-  they wait their turn.
+  read views side by side, up to half as many as its library pool has
+  connections (5 of the default 10, see [Connection budget](#connection-budget)).
+  A batch may need a second connection to describe an empty result, so
+  each one has room for two. Past that they wait their turn.
 - A batch with a deadline that passes while it waits fails with
   `deadline_exceeded` and never reaches the server.
 - A backup read view takes one connection for as long as it is open and
@@ -223,8 +307,9 @@ Library batches run side by side, each on its own pooled connection.
   PostgreSQL library at once, so guarded statements, slot rows and
   receipts in the database keep it consistent.
 - A plugin's database binding gets lanes of its own the same way, sized to
-  the binding's pool: its batches, streamed reads, envelopes and backup
-  read views share them. Its transactions take no lane.
+  the binding's pool (at most `per_binding` connections): its batches,
+  streamed reads, envelopes and backup read views share them. Its
+  transactions take no lane.
 - The daemon keeps up to 32 database calls in flight to the guest and
   queues the rest (see
   [Calls arrive side by side](../plugins/abi.md#calls-arrive-side-by-side)).

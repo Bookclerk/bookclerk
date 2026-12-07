@@ -1860,6 +1860,7 @@ impl ExternalDatabase {
                 binding: Some(binding.to_string()),
                 database: Some(unit_ref.to_string()),
                 provision,
+                connections: postgres_connection_budget(config),
             },
             None => {
                 let adapter_config = bookclerk_plugin_abi::DatabaseAdapterConfig {
@@ -3577,11 +3578,27 @@ fn connect_bindings(
                 binding: None,
                 database: None,
                 provision: true,
+                connections: postgres_connection_budget(config),
             }
         }
         None => return adapter_config_bindings(&data_dir, settings_json),
     };
     binding_values_from_params(&params).map_err(|err| DbErr::Custom(err.to_string()))
+}
+
+/// The first-party Postgres guest's connection budget, from
+/// `[database.postgres.connections]`.
+fn postgres_connection_budget(config: &Config) -> bookclerk_plugin_abi::PostgresConnectionBudget {
+    let c = config.database.postgres.connections;
+    bookclerk_plugin_abi::PostgresConnectionBudget {
+        max: c.max,
+        library: c.library,
+        per_binding: c.per_binding,
+        maintenance: c.maintenance,
+        listener: c.listener,
+        idle_timeout_secs: c.idle_timeout_secs,
+        acquire_timeout_secs: c.acquire_timeout_secs,
+    }
 }
 
 /// Public third-party adapter binding values (granted settings + data dir).
@@ -3747,6 +3764,12 @@ mod tests {
             url
         };
         assert!(binding_url() == original);
+        let DbConnectParams::Postgres { connections, .. } =
+            bookclerk_plugin_abi::connect_params_from_bindings(&binding().unwrap()).unwrap()
+        else {
+            panic!("expected PostgreSQL binding");
+        };
+        assert_eq!(connections, postgres_connection_budget(&cfg));
         let mut live = cfg.clone();
         assert!(active.accepts_runtime_config(&mut live));
         assert!(live.connected_postgres_url.is_some());

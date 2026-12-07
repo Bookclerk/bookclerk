@@ -39,6 +39,7 @@ async fn postgres_shipped_guest_conforms_over_rpc() {
         binding: Some("conformance".into()),
         database: Some(database.clone()),
         provision: true,
+        connections: Default::default(),
     })
     .expect("binding values");
     let local = tokio::task::LocalSet::new();

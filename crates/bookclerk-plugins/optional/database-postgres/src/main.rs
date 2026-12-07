@@ -11,10 +11,15 @@ use bookclerk_db_guest::{
     guest_export_identity, guest_export_identity_on, guest_import_identity,
     guest_import_identity_on, guest_list_user_relations, guest_list_user_relations_on,
     guest_prepare_unit_restore, guest_prepare_unit_restore_on, host_session, host_session_in_lanes,
-    set_connection, ConnectionLanes, StagedUnit,
+    set_connection, StagedUnit,
 };
-use bookclerk_plugin_abi::db::{connect_params_from_bindings, DbConnectParams};
-use bookclerk_plugin_abi::HostAdapterDatabaseSession;
+use bookclerk_plugin_abi::db::{
+    connect_params_from_bindings, DbConnectParams, PostgresConnectionBudget,
+};
+use bookclerk_plugin_abi::{AdapterTransaction, HostAdapterDatabaseSession, IsolationReq};
+use bookclerk_plugin_database_postgres::{
+    BindingLease, BindingPool, ConnectionBudget, MaintenanceConnection, DEFAULT_APPLICATION_NAME,
+};
 use bookclerk_plugin_sdk::database_adapter::plugin_error_from_engine;
 use bookclerk_plugin_sdk::manifest_capabilities;
 use bookclerk_plugin_sdk::{
@@ -25,60 +30,114 @@ use bookclerk_plugin_sdk::{
     AdapterExecuteRequest, DbBootstrap, DbCapabilities, DbIdentityHighWater, DbUnitHandle,
     ExecuteReply, ExecuteStream, PluginError, StagedUnitCommit,
 };
+use sea_orm::DbErr;
+use std::sync::{Arc, OnceLock};
 
-async fn connect_from_bindings(values: &BindingValues) -> Result<(), PluginError> {
-    let params = connect_params_from_bindings(values)?;
-    let DbConnectParams::Postgres { url, .. } = params else {
-        return Err(PluginError::invalid_params(
-            "postgres guest received non-postgres database bindings",
-        ));
-    };
-    let db = bookclerk_plugin_database_postgres::open(&url)
-        .await
-        .map_err(|e| PluginError::internal(e.to_string()))?;
-    set_connection(db).await;
-    Ok(())
+/// The process's connection budget, built from the first open's settings.
+static BUDGET: OnceLock<Arc<ConnectionBudget>> = OnceLock::new();
+
+/// The process's connection budget, built from `settings` on first use.
+///
+/// Every pool the guest opens shares one budget, so settings are fixed for
+/// the process's life; a later open that carries different settings is
+/// logged and served from the first budget (restart the host to change it).
+///
+/// # Errors
+///
+/// `invalid_params` when the first settings fail validation.
+fn budget_for(settings: PostgresConnectionBudget) -> Result<Arc<ConnectionBudget>, PluginError> {
+    if let Some(budget) = BUDGET.get() {
+        if *budget.settings() != settings {
+            tracing::warn!(
+                plugin = "postgres",
+                "connection budget settings changed; restart the host to apply them"
+            );
+        }
+        return Ok(Arc::clone(budget));
+    }
+    let budget = ConnectionBudget::new(settings, DEFAULT_APPLICATION_NAME)
+        .map_err(|err| PluginError::invalid_params(err.to_string()))?;
+    Ok(Arc::clone(BUDGET.get_or_init(|| budget)))
 }
 
-fn postgres_url_from_values(values: &BindingValues) -> Result<String, PluginError> {
-    let params = connect_params_from_bindings(values)?;
-    let DbConnectParams::Postgres { url, .. } = params else {
-        return Err(PluginError::invalid_params(
-            "postgres guest received non-postgres database bindings",
-        ));
-    };
-    Ok(url)
+/// Maps an engine error to a plugin error: running out of connections or
+/// budget room is `unavailable` (retry later), anything else `internal`.
+fn engine_error(context: &str, err: DbErr) -> PluginError {
+    match err {
+        DbErr::ConnectionAcquire(_) => PluginError::unavailable(format!(
+            "{context}: no PostgreSQL connection became free in time ({err}); \
+             see [database.postgres.connections]"
+        )),
+        other => PluginError::internal(format!("{context}: {other}")),
+    }
 }
 
-/// Opens a dedicated per-binding connection when the bindings target a named
-/// plugin database binding; answers it with the URL that reaches the binding
-/// database.
-async fn binding_from_values(
-    values: &BindingValues,
-) -> Result<Option<(sea_orm::DatabaseConnection, String)>, PluginError> {
-    let Ok(DbConnectParams::Postgres {
+/// The Postgres connect params of a `databaseAdapter` open.
+fn postgres_params(values: &BindingValues) -> Result<PostgresParams, PluginError> {
+    let DbConnectParams::Postgres {
         url,
-        binding: Some(binding),
+        binding,
         database,
         provision,
+        connections,
         ..
-    }) = connect_params_from_bindings(values)
+    } = connect_params_from_bindings(values)?
     else {
+        return Err(PluginError::invalid_params(
+            "postgres guest received non-postgres database bindings",
+        ));
+    };
+    Ok(PostgresParams {
+        url,
+        binding,
+        database,
+        provision,
+        budget: budget_for(connections)?,
+    })
+}
+
+/// Decoded Postgres connect params.
+struct PostgresParams {
+    /// Server URL (library database).
+    url: String,
+    /// Named plugin database binding this open serves, if any.
+    binding: Option<String>,
+    /// The binding's database name.
+    database: Option<String>,
+    /// Whether a missing binding database is created.
+    provision: bool,
+    /// The process's connection budget.
+    budget: Arc<ConnectionBudget>,
+}
+
+/// Opens the binding's pool when the params target a named plugin database
+/// binding; answers it with the URL that reaches the binding database.
+async fn binding_from_params(
+    params: &PostgresParams,
+) -> Result<Option<(BindingPool, String)>, PluginError> {
+    let Some(binding) = &params.binding else {
         return Ok(None);
     };
-    let database = database.ok_or_else(|| {
+    let database = params.database.as_deref().ok_or_else(|| {
         PluginError::invalid_params(format!(
             "database binding `{binding}` open is missing its database name"
         ))
     })?;
-    let db = if provision {
-        bookclerk_plugin_database_postgres::open_binding(&url, &database).await
+    let pool = if params.provision {
+        bookclerk_plugin_database_postgres::open_binding(&params.budget, &params.url, database)
+            .await
     } else {
-        bookclerk_plugin_database_postgres::open_binding_existing(&url, &database).await
+        bookclerk_plugin_database_postgres::open_binding_existing(
+            &params.budget,
+            &params.url,
+            database,
+        )
+        .await
     }
-    .map_err(|e| PluginError::internal(format!("database binding `{binding}`: {e}")))?;
-    let unit_url = bookclerk_plugin_database_postgres::postgres_url_with_database(&url, &database);
-    Ok(Some((db, unit_url)))
+    .map_err(|e| engine_error(&format!("database binding `{binding}`"), e))?;
+    let unit_url =
+        bookclerk_plugin_database_postgres::postgres_url_with_database(&params.url, database);
+    Ok(Some((pool, unit_url)))
 }
 
 /// Database guest that opens a Postgres URL and serves typed adapter RPC.
@@ -105,20 +164,25 @@ impl PluginWorker for PostgresRoot {
         bindings: Bindings,
     ) -> Result<Entrypoints, PluginError> {
         let values = bindings.values();
-        let admin_url = postgres_url_from_values(&values)?;
+        let params = postgres_params(&values)?;
+        let budget = Arc::clone(&params.budget);
+        let admin_url = params.url.clone();
         let database: Box<dyn Database> =
-            if let Some((conn, unit_url)) = binding_from_values(&values).await? {
+            if let Some((pool, unit_url)) = binding_from_params(&params).await? {
                 Box::new(PostgresDatabase {
-                    lanes: ConnectionLanes::for_connection(&conn),
-                    dedicated: Some(conn),
+                    dedicated: Some(pool),
+                    budget,
                     admin_url,
                     unit_url,
                 })
             } else {
-                connect_from_bindings(&values).await?;
+                let db = bookclerk_plugin_database_postgres::open(&budget, &params.url)
+                    .await
+                    .map_err(|e| engine_error("library database", e))?;
+                set_connection(db).await;
                 Box::new(PostgresDatabase {
-                    lanes: ConnectionLanes::default(),
                     dedicated: None,
+                    budget,
                     unit_url: admin_url.clone(),
                     admin_url,
                 })
@@ -130,13 +194,13 @@ impl PluginWorker for PostgresRoot {
     }
 }
 
-/// Postgres database factory: shared library pool, or a dedicated database
-/// connection for named plugin database bindings.
+/// Postgres database factory: shared library pool, or a budgeted pool of
+/// its own for a named plugin database binding.
 struct PostgresDatabase {
-    dedicated: Option<sea_orm::DatabaseConnection>,
-    /// Lanes of the dedicated connection, shared by every session on it
-    /// (empty for the library, whose lanes live in the guest session).
-    lanes: ConnectionLanes,
+    /// The binding's pool (`None` for the library).
+    dedicated: Option<BindingPool>,
+    /// The process's connection budget.
+    budget: Arc<ConnectionBudget>,
     admin_url: String,
     /// URL that reaches this unit's database (library or binding).
     unit_url: String,
@@ -147,46 +211,91 @@ impl Database for PostgresDatabase {
     async fn open_session(&self) -> Result<Box<dyn AdapterDatabaseSession>, PluginError> {
         Ok(Box::new(PostgresSession {
             dedicated: self.dedicated.clone(),
-            lanes: self.lanes.clone(),
+            budget: Arc::clone(&self.budget),
             unit_url: self.unit_url.clone(),
         }))
     }
 
     async fn drop_unit(&self, unit_ref: &str) -> Result<(), PluginError> {
-        bookclerk_plugin_database_postgres::drop_binding(&self.admin_url, unit_ref)
+        bookclerk_plugin_database_postgres::drop_binding(&self.budget, &self.admin_url, unit_ref)
             .await
-            .map_err(|e| PluginError::internal(e.to_string()))
+            .map_err(|e| engine_error("drop plugin database", e))
     }
 
     fn host_session(&self) -> Option<Box<dyn HostAdapterDatabaseSession>> {
-        if let Some(conn) = &self.dedicated {
-            return Some(Box::new(host_session_in_lanes(
-                conn.clone(),
-                self.lanes.clone(),
-            )));
+        if let Some(pool) = &self.dedicated {
+            return Some(Box::new(BindingHostSession {
+                pool: pool.clone(),
+                budget: Arc::clone(&self.budget),
+            }));
         }
         Some(Box::new(host_session()))
     }
 }
 
+/// Host envelope session of a binding: leases the binding's pool per call so
+/// the pool can close while idle.
+struct BindingHostSession {
+    /// The binding's pool.
+    pool: BindingPool,
+    /// The process's connection budget.
+    budget: Arc<ConnectionBudget>,
+}
+
+#[async_trait(?Send)]
+impl HostAdapterDatabaseSession for BindingHostSession {
+    async fn begin(
+        &self,
+        isolation: IsolationReq,
+    ) -> Result<Box<dyn AdapterTransaction>, PluginError> {
+        // The open transaction keeps a connection checked out, which keeps
+        // the pool open after this lease ends.
+        let lease = lease(&self.pool, &self.budget, 0).await?;
+        host_session_in_lanes(lease.connection().clone(), lease.lanes().clone())
+            .begin(isolation)
+            .await
+    }
+
+    async fn execute(&self, request: AdapterExecuteRequest) -> Result<ExecuteReply, PluginError> {
+        let lease = lease(&self.pool, &self.budget, request.request.deadline_unix_ms).await?;
+        host_session_in_lanes(lease.connection().clone(), lease.lanes().clone())
+            .execute(request)
+            .await
+    }
+}
+
+/// Leases `pool`, waiting no later than `deadline_unix_ms` (`0` for none)
+/// or the budget's acquire timeout.
+///
+/// # Errors
+///
+/// `unavailable` when the pool cannot open in time; `internal` when it
+/// fails to connect.
+async fn lease(
+    pool: &BindingPool,
+    budget: &ConnectionBudget,
+    deadline_unix_ms: u64,
+) -> Result<BindingLease, PluginError> {
+    pool.lease(budget.deadline(deadline_unix_ms))
+        .await
+        .map_err(|e| engine_error("plugin database binding", e))
+}
+
 struct PostgresSession {
-    dedicated: Option<sea_orm::DatabaseConnection>,
-    /// Lanes of the dedicated connection, shared with the database's other
-    /// sessions on it.
-    lanes: ConnectionLanes,
+    /// The binding's pool (`None` for the library).
+    dedicated: Option<BindingPool>,
+    /// The process's connection budget.
+    budget: Arc<ConnectionBudget>,
     /// URL that reaches this unit's database (library or binding).
     unit_url: String,
 }
 
 impl PostgresSession {
-    /// The live connection of this unit: the binding's own, or the shared
-    /// library connection.
-    async fn live(&self) -> Result<sea_orm::DatabaseConnection, PluginError> {
+    /// A lease on the binding's pool, or `None` for the library.
+    async fn binding(&self, deadline_unix_ms: u64) -> Result<Option<BindingLease>, PluginError> {
         match &self.dedicated {
-            Some(conn) => Ok(conn.clone()),
-            None => bookclerk_db_guest::guest_connection()
-                .await
-                .map_err(PluginError::internal),
+            Some(pool) => Ok(Some(lease(pool, &self.budget, deadline_unix_ms).await?)),
+            None => Ok(None),
         }
     }
 }
@@ -196,8 +305,11 @@ impl PostgresSession {
 struct PostgresStagedUnit {
     /// Live connection of the unit (runs the swap and the cleanup).
     live: sea_orm::DatabaseConnection,
-    /// Connection whose search path is the staging schema only.
-    conn: sea_orm::DatabaseConnection,
+    /// Keeps a binding's pool open while the restore is staged (`None` for
+    /// the library).
+    _lease: Option<BindingLease>,
+    /// Maintenance connection whose search path is the staging schema only.
+    conn: MaintenanceConnection,
     /// Staging schema name.
     schema: String,
     /// Whether the unit is the host library.
@@ -207,7 +319,7 @@ struct PostgresStagedUnit {
 #[async_trait]
 impl StagedUnit for PostgresStagedUnit {
     fn connection(&self) -> &sea_orm::DatabaseConnection {
-        &self.conn
+        self.conn.connection()
     }
 
     fn is_library(&self) -> bool {
@@ -222,9 +334,13 @@ impl StagedUnit for PostgresStagedUnit {
 
     async fn commit(self: Box<Self>) -> Result<StagedUnitCommit, PluginError> {
         let Self {
-            live, conn, schema, ..
+            live,
+            conn,
+            schema,
+            _lease,
+            ..
         } = *self;
-        let _ = conn.close().await;
+        conn.close().await;
         if let Err(err) =
             bookclerk_plugin_database_postgres::swap_in_staged_schema(&live, &schema).await
         {
@@ -236,9 +352,13 @@ impl StagedUnit for PostgresStagedUnit {
 
     async fn discard(self: Box<Self>) -> Result<(), PluginError> {
         let Self {
-            live, conn, schema, ..
+            live,
+            conn,
+            schema,
+            _lease,
+            ..
         } = *self;
-        let _ = conn.close().await;
+        conn.close().await;
         bookclerk_plugin_database_postgres::drop_staged_schema(&live, &schema)
             .await
             .map_err(|err| plugin_error_from_engine(err.to_string()))
@@ -248,24 +368,25 @@ impl StagedUnit for PostgresStagedUnit {
 #[async_trait(?Send)]
 impl AdapterDatabaseSession for PostgresSession {
     async fn capabilities(&self) -> Result<DbCapabilities, PluginError> {
-        match &self.dedicated {
-            Some(conn) => Ok(capabilities_for(conn)),
+        match self.binding(0).await? {
+            Some(lease) => Ok(capabilities_for(lease.connection())),
             None => guest_capabilities().await,
         }
     }
 
     async fn bootstrap(&self) -> Result<DbBootstrap, PluginError> {
-        match &self.dedicated {
-            Some(conn) => Ok(bootstrap_for(conn)),
+        match self.binding(0).await? {
+            Some(lease) => Ok(bootstrap_for(lease.connection())),
             None => guest_bootstrap().await,
         }
     }
 
     async fn execute(&self, request: AdapterExecuteRequest) -> Result<ExecuteReply, PluginError> {
-        match &self.dedicated {
-            Some(conn) => {
-                let _lane = self.lanes.enter(request.request.deadline_unix_ms).await?;
-                guest_execute_request_on(conn, request).await
+        let deadline = request.request.deadline_unix_ms;
+        match self.binding(deadline).await? {
+            Some(lease) => {
+                let _lane = lease.lanes().enter(deadline).await?;
+                guest_execute_request_on(lease.connection(), request).await
             }
             None => guest_execute_request(request).await,
         }
@@ -275,18 +396,19 @@ impl AdapterDatabaseSession for PostgresSession {
         &self,
         request: AdapterExecuteRequest,
     ) -> Result<ExecuteStream, PluginError> {
-        match &self.dedicated {
-            Some(conn) => {
-                let _lane = self.lanes.enter(request.request.deadline_unix_ms).await?;
-                guest_execute_streamed_request_on(conn, request).await
+        let deadline = request.request.deadline_unix_ms;
+        match self.binding(deadline).await? {
+            Some(lease) => {
+                let _lane = lease.lanes().enter(deadline).await?;
+                guest_execute_streamed_request_on(lease.connection(), request).await
             }
             None => guest_execute_streamed_request(request).await,
         }
     }
 
     async fn export_identity(&self) -> Result<Vec<DbIdentityHighWater>, PluginError> {
-        match &self.dedicated {
-            Some(conn) => guest_export_identity_on(conn)
+        match self.binding(0).await? {
+            Some(lease) => guest_export_identity_on(lease.connection())
                 .await
                 .map_err(plugin_error_from_engine),
             None => guest_export_identity()
@@ -296,8 +418,8 @@ impl AdapterDatabaseSession for PostgresSession {
     }
 
     async fn import_identity(&self, rows: &[DbIdentityHighWater]) -> Result<(), PluginError> {
-        match &self.dedicated {
-            Some(conn) => guest_import_identity_on(conn, rows)
+        match self.binding(0).await? {
+            Some(lease) => guest_import_identity_on(lease.connection(), rows)
                 .await
                 .map_err(plugin_error_from_engine),
             None => guest_import_identity(rows)
@@ -307,8 +429,8 @@ impl AdapterDatabaseSession for PostgresSession {
     }
 
     async fn list_user_relations(&self) -> Result<Vec<String>, PluginError> {
-        match &self.dedicated {
-            Some(conn) => guest_list_user_relations_on(conn)
+        match self.binding(0).await? {
+            Some(lease) => guest_list_user_relations_on(lease.connection())
                 .await
                 .map_err(plugin_error_from_engine),
             None => guest_list_user_relations()
@@ -318,8 +440,8 @@ impl AdapterDatabaseSession for PostgresSession {
     }
 
     async fn prepare_unit_restore(&self) -> Result<(), PluginError> {
-        match &self.dedicated {
-            Some(conn) => guest_prepare_unit_restore_on(conn)
+        match self.binding(0).await? {
+            Some(lease) => guest_prepare_unit_restore_on(lease.connection())
                 .await
                 .map_err(plugin_error_from_engine),
             None => guest_prepare_unit_restore()
@@ -329,8 +451,8 @@ impl AdapterDatabaseSession for PostgresSession {
     }
 
     async fn drop_user_relations(&self, names: &[String]) -> Result<(), PluginError> {
-        match &self.dedicated {
-            Some(conn) => guest_drop_user_relations_on(conn, names)
+        match self.binding(0).await? {
+            Some(lease) => guest_drop_user_relations_on(lease.connection(), names)
                 .await
                 .map_err(plugin_error_from_engine),
             None => guest_drop_user_relations(names)
@@ -340,8 +462,8 @@ impl AdapterDatabaseSession for PostgresSession {
     }
 
     async fn assert_restore_constraints(&self) -> Result<(), PluginError> {
-        match &self.dedicated {
-            Some(conn) => guest_assert_restore_constraints_on(conn)
+        match self.binding(0).await? {
+            Some(lease) => guest_assert_restore_constraints_on(lease.connection())
                 .await
                 .map_err(plugin_error_from_engine),
             None => guest_assert_restore_constraints()
@@ -351,25 +473,44 @@ impl AdapterDatabaseSession for PostgresSession {
     }
 
     async fn open_read_view(&self) -> Result<DbUnitHandle, PluginError> {
-        match &self.dedicated {
-            Some(conn) => {
-                bookclerk_db_guest::guest_open_read_view_in_lanes(conn.clone(), &self.lanes).await
+        match self.binding(0).await? {
+            // The view's transaction keeps a connection checked out, which
+            // keeps the pool open after this lease ends.
+            Some(lease) => {
+                bookclerk_db_guest::guest_open_read_view_in_lanes(
+                    lease.connection().clone(),
+                    lease.lanes(),
+                )
+                .await
             }
             None => bookclerk_db_guest::guest_open_read_view(None).await,
         }
     }
 
     async fn open_staged_unit(&self) -> Result<DbUnitHandle, PluginError> {
-        let live = self.live().await?;
-        let (schema, conn) =
-            bookclerk_plugin_database_postgres::open_staged_schema(&live, &self.unit_url)
+        let lease = self.binding(0).await?;
+        let live = match &lease {
+            Some(lease) => lease.connection().clone(),
+            None => bookclerk_db_guest::guest_connection()
                 .await
-                .map_err(|err| plugin_error_from_engine(err.to_string()))?;
+                .map_err(PluginError::internal)?,
+        };
+        let (schema, conn) = bookclerk_plugin_database_postgres::open_staged_schema(
+            &self.budget,
+            &live,
+            &self.unit_url,
+        )
+        .await
+        .map_err(|err| match err {
+            DbErr::ConnectionAcquire(_) => engine_error("staged restore", err),
+            other => plugin_error_from_engine(other.to_string()),
+        })?;
         let unit = PostgresStagedUnit {
             live,
+            library: lease.is_none(),
+            _lease: lease,
             conn,
             schema,
-            library: self.dedicated.is_none(),
         };
         Ok(bookclerk_db_guest::guest_register_staged_unit(Box::new(unit), true).await)
     }

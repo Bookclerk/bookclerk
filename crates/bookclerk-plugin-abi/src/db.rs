@@ -98,7 +98,104 @@ pub enum DbConnectParams {
         /// When false, connect to an existing database and do not `CREATE DATABASE`.
         #[serde(default = "default_true", skip_serializing_if = "skip_if_true")]
         provision: bool,
+        /// Connection budget of this node's guest (wire `connections`). The
+        /// guest sizes every pool it opens from the first budget it receives.
+        #[serde(default)]
+        connections: PostgresConnectionBudget,
     },
+}
+
+/// How many PostgreSQL connections one node's Postgres guest may open, and
+/// how long it keeps and waits for them (`[database.postgres.connections]`).
+///
+/// Every connection the guest opens comes out of [`Self::max`]: the library
+/// pool takes [`Self::library`], [`Self::maintenance`] and [`Self::listener`]
+/// are set aside, and plugin database bindings share what is left, each pool
+/// holding at most [`Self::per_binding`]. The budget is per node: a library
+/// served by several hosts (shared branches, the CLI beside the daemon) can
+/// open up to the sum of their budgets.
+#[cfg(feature = "host")]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PostgresConnectionBudget {
+    /// Most server connections the guest holds at once, every pool and
+    /// reserve included. At least `library + maintenance + listener`.
+    pub max: u32,
+    /// Size of the library pool (at least 1). Library batches run on up to
+    /// this many connections side by side.
+    pub library: u32,
+    /// Most connections one plugin database binding's pool holds (at least
+    /// 1). A binding gets fewer when the shared remainder is short.
+    pub per_binding: u32,
+    /// Connections set aside for maintenance: creating and dropping binding
+    /// databases and staging restores. Maintenance may also borrow unused
+    /// binding room.
+    pub maintenance: u32,
+    /// Connections set aside for long-lived notification listeners.
+    pub listener: u32,
+    /// Seconds an idle connection is kept before it is closed; `0` keeps
+    /// idle connections open.
+    pub idle_timeout_secs: u64,
+    /// Seconds a caller waits for a connection or for room in the budget
+    /// before it fails with `unavailable` (at least 1).
+    pub acquire_timeout_secs: u64,
+}
+
+#[cfg(feature = "host")]
+impl Default for PostgresConnectionBudget {
+    fn default() -> Self {
+        Self {
+            max: 20,
+            library: 10,
+            per_binding: 2,
+            maintenance: 2,
+            listener: 1,
+            idle_timeout_secs: 300,
+            acquire_timeout_secs: 30,
+        }
+    }
+}
+
+#[cfg(feature = "host")]
+impl PostgresConnectionBudget {
+    /// Connections left for plugin database binding pools once the library
+    /// pool and both reserves are taken out of [`Self::max`].
+    #[must_use]
+    pub fn binding_room(&self) -> u32 {
+        self.max
+            .saturating_sub(self.library)
+            .saturating_sub(self.maintenance)
+            .saturating_sub(self.listener)
+    }
+
+    /// Checks that the budget can be honoured.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the first setting that is out of range:
+    /// `library`, `per_binding` or `acquire_timeout_secs` below 1, or
+    /// `library + maintenance + listener` above `max`.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.library == 0 {
+            return Err("connections.library must be at least 1".into());
+        }
+        if self.per_binding == 0 {
+            return Err("connections.per_binding must be at least 1".into());
+        }
+        if self.acquire_timeout_secs == 0 {
+            return Err("connections.acquire_timeout_secs must be at least 1".into());
+        }
+        let fixed =
+            u64::from(self.library) + u64::from(self.maintenance) + u64::from(self.listener);
+        if fixed > u64::from(self.max) {
+            return Err(format!(
+                "connections.library + maintenance + listener ({fixed}) exceeds \
+                 connections.max ({})",
+                self.max
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Serde default for omitted `provision` (create the binding unit).
@@ -232,6 +329,10 @@ mod host_tests {
             binding: None,
             database: None,
             provision: true,
+            connections: PostgresConnectionBudget {
+                max: 8,
+                ..PostgresConnectionBudget::default()
+            },
         };
         let ctx = binding_values_from_params(&params).unwrap();
         assert_eq!(ctx.config.media_type, DATABASE_CONTEXT_MEDIA_TYPE);

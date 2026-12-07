@@ -1,7 +1,10 @@
 //! PostgreSQL engine for the database plugin (SeaORM sqlx-postgres).
 
-use sea_orm::{ConnectionTrait, Database, DatabaseConnection, DbErr, RuntimeErr, Statement};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbErr, RuntimeErr, Statement};
 use std::ops::Deref;
+use std::sync::Arc;
+
+use crate::budget::{BindingPool, ConnectionBudget, MaintenanceConnection};
 
 /// Minimum PostgreSQL major BookclerkSQL adapters accept.
 pub const MIN_POSTGRES_MAJOR: u32 = 16;
@@ -9,24 +12,69 @@ pub const MIN_POSTGRES_MAJOR: u32 = 16;
 /// `server_version_num` floor (`160000` for PostgreSQL 16).
 pub const MIN_POSTGRES_VERSION_NUM: u32 = MIN_POSTGRES_MAJOR * 10_000;
 
-/// Open Postgres with a host-mediated connection URL (ping only; host applies schema).
+/// Opens the library pool (`library` connections of `budget`) at a
+/// host-mediated connection URL (ping only; the host applies the schema).
 ///
 /// # Errors
 ///
 /// Returns an error when the operation fails, the server is older than
 /// [`MIN_POSTGRES_MAJOR`], or the session encoding is not UTF8.
-pub async fn open(url: &str) -> std::result::Result<DatabaseConnection, DbErr> {
-    let db = connect_engine(url).await?;
+pub async fn open(
+    budget: &ConnectionBudget,
+    url: &str,
+) -> std::result::Result<DatabaseConnection, DbErr> {
+    let db = budget.connect_library(url).await?;
     db.ping().await?;
     require_postgres_readiness(&db).await?;
-    tracing::debug!(plugin = "postgres", "opened library database");
+    warn_if_server_is_smaller_than_budget(&db, budget).await;
+    tracing::debug!(
+        plugin = "postgres",
+        library = budget.settings().library,
+        max = budget.settings().max,
+        "opened library database"
+    );
     Ok(db)
 }
 
-/// SeaORM connect, rewritten through the workerd socket proxy when nested.
-async fn connect_engine(url: &str) -> std::result::Result<DatabaseConnection, DbErr> {
-    let url = crate::socket_mediate::mediated_connect_url(url).await?;
-    Database::connect(url).await
+/// Logs a warning when the server, or the role's connection limit, leaves
+/// fewer free connections than this node's budget may open. Best effort: a
+/// failed probe logs nothing.
+async fn warn_if_server_is_smaller_than_budget(db: &DatabaseConnection, budget: &ConnectionBudget) {
+    let sql = "SELECT \
+                 current_setting('max_connections')::int \
+                   - current_setting('superuser_reserved_connections')::int AS server_room, \
+                 (SELECT rolconnlimit FROM pg_roles WHERE rolname = current_user) AS role_limit, \
+                 (SELECT count(*)::int FROM pg_stat_activity \
+                    WHERE usename = current_user) AS role_open";
+    let Ok(Some(row)) = db
+        .query_one_raw(Statement::from_string(db.get_database_backend(), sql))
+        .await
+    else {
+        return;
+    };
+    let server_room: i32 = row.try_get("", "server_room").unwrap_or(i32::MAX);
+    let role_limit: i32 = row.try_get("", "role_limit").unwrap_or(-1);
+    let role_open: i32 = row.try_get("", "role_open").unwrap_or(0);
+    let max = i64::from(budget.settings().max);
+    if max > i64::from(server_room) {
+        tracing::warn!(
+            plugin = "postgres",
+            budget = max,
+            server_room,
+            "[database.postgres.connections].max is larger than the server's max_connections \
+             leaves for ordinary roles; batches may fail to connect under load"
+        );
+    }
+    if role_limit >= 0 && max > i64::from(role_limit) - i64::from(role_open) + 1 {
+        tracing::warn!(
+            plugin = "postgres",
+            budget = max,
+            role_limit,
+            role_open,
+            "[database.postgres.connections].max is larger than the role's free connections \
+             (CONNECTION LIMIT); batches may fail to connect under load"
+        );
+    }
 }
 
 /// TCP host/port a Postgres URL would dial (`None` for Unix-socket URLs).
@@ -60,7 +108,9 @@ pub fn postgres_tcp_target(url: &str) -> Option<(String, u16)> {
 }
 
 /// Reject servers older than [`MIN_POSTGRES_MAJOR`] or without UTF8 encoding.
-async fn require_postgres_readiness(db: &DatabaseConnection) -> std::result::Result<(), DbErr> {
+pub(crate) async fn require_postgres_readiness(
+    db: &DatabaseConnection,
+) -> std::result::Result<(), DbErr> {
     let ver = scalar_text(db, "SHOW server_version_num").await?;
     let num: u32 = ver.trim().parse().map_err(|_| {
         DbErr::Custom(format!(
@@ -236,18 +286,20 @@ fn quoted_schema(name: &str) -> std::result::Result<String, DbErr> {
 /// Creates an empty staging schema beside the live one and connects to it.
 ///
 /// `live` is a connection to the unit's database; `url` reaches the same
-/// database. The returned connection resolves every unqualified name in the
-/// staging schema only, so a restore written through it never touches the
-/// live tables.
+/// database. The returned connection, a maintenance connection of `budget`,
+/// resolves every unqualified name in the staging schema only, so a restore
+/// written through it never touches the live tables.
 ///
 /// # Errors
 ///
 /// Returns when the role may not create schemas in the database (it needs
-/// `CREATE` on it) or the staging connection fails.
+/// `CREATE` on it), the budget has no maintenance room in time, or the
+/// staging connection fails.
 pub async fn open_staged_schema(
+    budget: &Arc<ConnectionBudget>,
     live: &DatabaseConnection,
     url: &str,
-) -> std::result::Result<(String, DatabaseConnection), DbErr> {
+) -> std::result::Result<(String, MaintenanceConnection), DbErr> {
     let schema = format!("{STAGED_SCHEMA_PREFIX}{}", uuid::Uuid::new_v4().simple());
     live.execute_raw(Statement::from_string(
         live.get_database_backend(),
@@ -260,10 +312,7 @@ pub async fn open_staged_schema(
              on the database): {err}"
         ))
     })?;
-    let mediated = crate::socket_mediate::mediated_connect_url(url).await?;
-    let mut options = sea_orm::ConnectOptions::new(mediated);
-    options.set_schema_search_path(schema.clone());
-    match Database::connect(options).await {
+    match budget.maintenance(url, Some(schema.clone())).await {
         Ok(db) => Ok((schema, db)),
         Err(err) => {
             let _ = drop_staged_schema(live, &schema).await;
@@ -341,26 +390,31 @@ pub async fn drop_staged_schema(
 
 /// Open a dedicated per-binding **database** (not a schema on the library DB).
 ///
-/// Creates the database when missing, then connects to it. Plugin SQL cannot
-/// see host library tables in another database, even via `CREATE TABLE AS`
-/// or `REFERENCES public.books`.
+/// Creates the database when missing (on a maintenance connection of
+/// `budget`), then opens its pool once to check it. The pool's room comes
+/// from `budget`; it may be closed while idle and reopens on its next
+/// lease. Plugin SQL cannot see host library tables in another database,
+/// even via `CREATE TABLE AS` or `REFERENCES public.books`.
 ///
 /// # Errors
 ///
 /// Returns an error when the name is unsafe, `CREATE DATABASE` fails (the
-/// role needs `CREATEDB`), the binding connection cannot ping, or the
-/// binding session is older than [`MIN_POSTGRES_MAJOR`] or not UTF8.
+/// role needs `CREATEDB`), the budget has no room in time, the binding
+/// connection cannot ping, or the binding session is older than
+/// [`MIN_POSTGRES_MAJOR`] or not UTF8.
 pub async fn open_binding(
+    budget: &Arc<ConnectionBudget>,
     url: &str,
     database: &str,
-) -> std::result::Result<DatabaseConnection, DbErr> {
+) -> std::result::Result<BindingPool, DbErr> {
     if !binding_database_name_ok(database) {
         return Err(DbErr::Custom(format!(
             "invalid binding database name `{database}`"
         )));
     }
-    let admin = connect_engine(url).await?;
-    if !binding_database_exists(&admin, database).await? {
+    let maintenance = budget.maintenance(url, None).await?;
+    let admin = maintenance.connection();
+    if !binding_database_exists(admin, database).await? {
         if let Err(err) = admin
             .execute_raw(Statement::from_string(
                 admin.get_database_backend(),
@@ -371,7 +425,7 @@ pub async fn open_binding(
             // 42P04 is the documented race; some libraries surface 23505 on
             // `pg_database_datname_index` instead. If the name exists now,
             // the other opener won — connect.
-            if !is_duplicate_database(&err) && !binding_database_exists(&admin, database).await? {
+            if !is_duplicate_database(&err) && !binding_database_exists(admin, database).await? {
                 return Err(DbErr::Custom(format!(
                     "could not create isolated plugin database `{database}` \
                      (the Postgres role needs CREATEDB): {err}"
@@ -379,58 +433,77 @@ pub async fn open_binding(
             }
         }
     }
-    drop(admin);
-    let db = connect_engine(&postgres_url_with_database(url, database)).await?;
-    db.ping().await?;
-    require_postgres_readiness(&db).await?;
+    maintenance.close().await;
+    let pool = checked_binding_pool(budget, url, database).await?;
     tracing::debug!(plugin = "postgres", database, "opened binding database");
-    Ok(db)
+    Ok(pool)
 }
 
-/// Connects to an existing isolated binding database without creating it.
+/// A binding pool for `database`, opened once (and then released) so a
+/// bad server or encoding fails the open rather than the first batch.
+async fn checked_binding_pool(
+    budget: &Arc<ConnectionBudget>,
+    url: &str,
+    database: &str,
+) -> std::result::Result<BindingPool, DbErr> {
+    let pool = budget.binding(postgres_url_with_database(url, database));
+    let lease = pool.lease(budget.deadline(0)).await?;
+    drop(lease);
+    Ok(pool)
+}
+
+/// Connects to an existing isolated binding database without creating it
+/// (see [`open_binding`] for how its pool uses `budget`).
 ///
 /// # Errors
 ///
-/// Returns when the name is unsafe, the database is missing, ping fails, or
-/// the binding session is older than [`MIN_POSTGRES_MAJOR`] or not UTF8.
+/// Returns when the name is unsafe, the database is missing, the budget has
+/// no room in time, ping fails, or the binding session is older than
+/// [`MIN_POSTGRES_MAJOR`] or not UTF8.
 pub async fn open_binding_existing(
+    budget: &Arc<ConnectionBudget>,
     url: &str,
     database: &str,
-) -> std::result::Result<DatabaseConnection, DbErr> {
+) -> std::result::Result<BindingPool, DbErr> {
     if !binding_database_name_ok(database) {
         return Err(DbErr::Custom(format!(
             "invalid binding database name `{database}`"
         )));
     }
-    let admin = connect_engine(url).await?;
-    if !binding_database_exists(&admin, database).await? {
+    let maintenance = budget.maintenance(url, None).await?;
+    let exists = binding_database_exists(maintenance.connection(), database).await;
+    maintenance.close().await;
+    if !exists? {
         return Err(DbErr::Custom(format!(
             "plugin database `{database}` does not exist (lookup-only; will not provision)"
         )));
     }
-    drop(admin);
-    let db = connect_engine(&postgres_url_with_database(url, database)).await?;
-    db.ping().await?;
-    require_postgres_readiness(&db).await?;
-    Ok(db)
+    checked_binding_pool(budget, url, database).await
 }
 
 /// Drops an isolated per-binding PostgreSQL database.
 ///
-/// Connects to the admin URL (not `database`) so `DROP DATABASE` is legal.
-/// Other backends attached to the target are terminated first. Missing
-/// databases are success (`IF EXISTS`) so the registry row can be removed.
+/// Connects to the admin URL (not `database`) on a maintenance connection of
+/// `budget`, so `DROP DATABASE` is legal. Other backends attached to the
+/// target are terminated first. Missing databases are success (`IF EXISTS`)
+/// so the registry row can be removed.
 ///
 /// # Errors
 ///
-/// Returns when the name is unsafe or `DROP DATABASE` fails.
-pub async fn drop_binding(url: &str, database: &str) -> std::result::Result<(), DbErr> {
+/// Returns when the name is unsafe, the budget has no maintenance room in
+/// time, or `DROP DATABASE` fails.
+pub async fn drop_binding(
+    budget: &Arc<ConnectionBudget>,
+    url: &str,
+    database: &str,
+) -> std::result::Result<(), DbErr> {
     if !binding_database_name_ok(database) {
         return Err(DbErr::Custom(format!(
             "invalid binding database name `{database}`"
         )));
     }
-    let admin = connect_engine(url).await?;
+    let maintenance = budget.maintenance(url, None).await?;
+    let admin = maintenance.connection();
     let backend = admin.get_database_backend();
     let terminate = format!(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
@@ -470,6 +543,15 @@ fn is_database_in_use(err: &DbErr) -> bool {
 #[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::*;
+    use sea_orm::Database;
+
+    fn budget() -> Arc<ConnectionBudget> {
+        ConnectionBudget::new(
+            bookclerk_plugin_abi::PostgresConnectionBudget::default(),
+            crate::budget::DEFAULT_APPLICATION_NAME,
+        )
+        .expect("default budget")
+    }
 
     fn postgres_test_url() -> String {
         let url = std::env::var("BOOKCLERK_TEST_POSTGRES_URL").unwrap_or_else(|_| {
@@ -493,7 +575,7 @@ mod tests {
             .expect("runtime");
         for bad in ["", "Public", "a.b", "a\"b", "a b", "a;b"] {
             let err = rt
-                .block_on(open_binding("postgres://invalid", bad))
+                .block_on(open_binding(&budget(), "postgres://invalid", bad))
                 .expect_err("unsafe database name must fail before connecting");
             assert!(err.to_string().contains("database name"), "{bad}: {err}");
         }
@@ -507,7 +589,7 @@ mod tests {
             .expect("runtime");
         for bad in ["", "Public", "a.b", "a\"b", "a b", "a;b"] {
             let err = rt
-                .block_on(drop_binding("postgres://invalid", bad))
+                .block_on(drop_binding(&budget(), "postgres://invalid", bad))
                 .expect_err("unsafe database name must fail before connecting");
             assert!(err.to_string().contains("database name"), "{bad}: {err}");
         }
@@ -558,9 +640,13 @@ mod tests {
         // Truncate to Postgres NAMEDATALEN (63) if the nanos suffix is long.
         let db_a = db_a.chars().take(63).collect::<String>();
         let db_b = db_b.chars().take(63).collect::<String>();
-        let a = open_binding(&url, &db_a).await.expect("binding A");
-        let b = open_binding(&url, &db_b).await.expect("binding B");
-        for (db, marker) in [(&a, "alpha"), (&b, "beta")] {
+        let budget = budget();
+        let a = open_binding(&budget, &url, &db_a).await.expect("binding A");
+        let b = open_binding(&budget, &url, &db_b).await.expect("binding B");
+        let a = a.lease(budget.deadline(0)).await.expect("lease A");
+        let b = b.lease(budget.deadline(0)).await.expect("lease B");
+        let (a, b) = (a.connection(), b.connection());
+        for (db, marker) in [(a, "alpha"), (b, "beta")] {
             db.execute_raw(Statement::from_string(
                 db.get_database_backend(),
                 "CREATE TABLE notes (id BIGSERIAL PRIMARY KEY, body TEXT NOT NULL)".to_string(),
@@ -574,7 +660,7 @@ mod tests {
             .await
             .expect("insert per-binding row");
         }
-        for (db, marker) in [(&a, "alpha"), (&b, "beta")] {
+        for (db, marker) in [(a, "alpha"), (b, "beta")] {
             let rows = db
                 .query_all_raw(Statement::from_string(
                     db.get_database_backend(),
@@ -598,16 +684,8 @@ mod tests {
                 "binding database must not contain the host library catalog"
             );
         }
-        drop(a);
-        drop(b);
-        let admin = Database::connect(url.as_str()).await.expect("admin");
-        let backend = admin.get_database_backend();
         for name in [&db_a, &db_b] {
-            admin
-                .execute_raw(Statement::from_string(
-                    backend,
-                    format!("DROP DATABASE IF EXISTS {name}"),
-                ))
+            drop_binding(&budget, &url, name)
                 .await
                 .expect("drop test database");
         }
@@ -640,7 +718,11 @@ mod tests {
         let url_b = url.clone();
         let name_a = name.clone();
         let name_b = name.clone();
-        let (a, b) = tokio::join!(open_binding(&url_a, &name_a), open_binding(&url_b, &name_b));
+        let budget = budget();
+        let (a, b) = tokio::join!(
+            open_binding(&budget, &url_a, &name_a),
+            open_binding(&budget, &url_b, &name_b)
+        );
         a.expect("first concurrent open");
         b.expect("second concurrent open treats 42P04 as success");
         let admin = Database::connect(url.as_str()).await.expect("admin");
@@ -664,16 +746,26 @@ mod tests {
             .as_nanos();
         let name = format!("pb_drop_{suffix}");
         let name = name.chars().take(63).collect::<String>();
-        let db = open_binding(&url, &name).await.expect("open");
+        let budget = budget();
+        let pool = open_binding(&budget, &url, &name).await.expect("open");
+        let lease = pool.lease(budget.deadline(0)).await.expect("lease");
+        let db = lease.connection();
         db.execute_raw(Statement::from_string(
             db.get_database_backend(),
             "CREATE TABLE notes (id BIGSERIAL PRIMARY KEY, body TEXT NOT NULL)".to_string(),
         ))
         .await
         .expect("create");
-        drop(db);
-        drop_binding(&url, &name).await.expect("physical drop");
-        let reopened = open_binding(&url, &name).await.expect("reopen after drop");
+        drop(lease);
+        drop(pool);
+        drop_binding(&budget, &url, &name)
+            .await
+            .expect("physical drop");
+        let pool = open_binding(&budget, &url, &name)
+            .await
+            .expect("reopen after drop");
+        let lease = pool.lease(budget.deadline(0)).await.expect("lease");
+        let reopened = lease.connection();
         let rows = reopened
             .query_all_raw(Statement::from_string(
                 reopened.get_database_backend(),
@@ -683,8 +775,9 @@ mod tests {
             .expect("probe");
         let present: bool = rows[0].try_get("", "present").unwrap_or(true);
         assert!(!present, "reopened binding must not keep the dropped table");
-        drop(reopened);
-        drop_binding(&url, &name).await.expect("cleanup");
+        drop(lease);
+        drop(pool);
+        drop_binding(&budget, &url, &name).await.expect("cleanup");
     }
 
     #[tokio::test]
@@ -710,21 +803,26 @@ mod tests {
             .await
             .expect("create latin1 binding database");
         drop(admin);
-        let existing = open_binding_existing(&url, &name)
+        let budget = budget();
+        let existing = open_binding_existing(&budget, &url, &name)
             .await
+            .map(|_| ())
             .expect_err("latin1 binding must fail TEXT readiness");
         assert!(
             existing.to_string().contains("UTF8") || existing.to_string().contains("encoding"),
             "open_binding_existing: {existing}"
         );
-        let created = open_binding(&url, &name)
+        let created = open_binding(&budget, &url, &name)
             .await
+            .map(|_| ())
             .expect_err("existing latin1 binding must fail TEXT readiness");
         assert!(
             created.to_string().contains("UTF8") || created.to_string().contains("encoding"),
             "open_binding: {created}"
         );
-        drop_binding(&url, &name).await.expect("cleanup latin1");
+        drop_binding(&budget, &url, &name)
+            .await
+            .expect("cleanup latin1");
     }
 
     #[tokio::test]
@@ -737,17 +835,25 @@ mod tests {
             .as_nanos();
         let name = format!("pb_utf8_{suffix}");
         let name = name.chars().take(63).collect::<String>();
-        let db = open_binding(&url, &name).await.expect("utf8 binding");
-        let server = scalar_text(&db, "SHOW server_encoding")
+        let budget = budget();
+        let pool = open_binding(&budget, &url, &name)
+            .await
+            .expect("utf8 binding");
+        let lease = pool.lease(budget.deadline(0)).await.expect("lease");
+        let db = lease.connection();
+        let server = scalar_text(db, "SHOW server_encoding")
             .await
             .expect("server_encoding");
-        let client = scalar_text(&db, "SHOW client_encoding")
+        let client = scalar_text(db, "SHOW client_encoding")
             .await
             .expect("client_encoding");
         assert!(is_utf8_encoding(&server), "server_encoding={server}");
         assert!(is_utf8_encoding(&client), "client_encoding={client}");
-        drop(db);
-        drop_binding(&url, &name).await.expect("cleanup utf8");
+        drop(lease);
+        drop(pool);
+        drop_binding(&budget, &url, &name)
+            .await
+            .expect("cleanup utf8");
     }
 
     #[tokio::test]
@@ -761,41 +867,48 @@ mod tests {
             .expect("clock")
             .as_nanos();
         let name: String = format!("pb_stage_{suffix}").chars().take(63).collect();
-        let live = open_binding(&url, &name).await.expect("binding");
+        let budget = budget();
+        let pool = open_binding(&budget, &url, &name).await.expect("binding");
+        let lease = pool.lease(budget.deadline(0)).await.expect("lease");
+        let live = lease.connection();
         let unit_url = postgres_url_with_database(&url, &name);
         live.execute_unprepared("CREATE TABLE old_only (id INT); INSERT INTO old_only VALUES (1)")
             .await
             .expect("seed live");
 
         // A discarded staging schema leaves the live one untouched.
-        let (discarded, conn) = open_staged_schema(&live, &unit_url).await.expect("stage");
-        conn.execute_unprepared("CREATE TABLE ignored (id INT)")
+        let (discarded, conn) = open_staged_schema(&budget, live, &unit_url)
+            .await
+            .expect("stage");
+        conn.connection()
+            .execute_unprepared("CREATE TABLE ignored (id INT)")
             .await
             .expect("staged ddl");
-        drop(conn);
-        drop_staged_schema(&live, &discarded)
-            .await
-            .expect("discard");
+        conn.close().await;
+        drop_staged_schema(live, &discarded).await.expect("discard");
         assert_eq!(
-            scalar_text(&live, "SELECT count(*)::text FROM old_only")
+            scalar_text(live, "SELECT count(*)::text FROM old_only")
                 .await
                 .expect("live"),
             "1"
         );
 
-        let (staged, conn) = open_staged_schema(&live, &unit_url).await.expect("stage");
-        conn.execute_unprepared(
-            "CREATE TABLE fresh (id BIGSERIAL PRIMARY KEY, v TEXT); \
+        let (staged, conn) = open_staged_schema(&budget, live, &unit_url)
+            .await
+            .expect("stage");
+        conn.connection()
+            .execute_unprepared(
+                "CREATE TABLE fresh (id BIGSERIAL PRIMARY KEY, v TEXT); \
              INSERT INTO fresh (v) VALUES ('a'), ('b')",
-        )
-        .await
-        .expect("staged rows");
-        drop(conn);
-        let live_schema = current_schema(&live).await.expect("schema");
-        swap_in_staged_schema(&live, &staged).await.expect("swap");
-        assert_eq!(current_schema(&live).await.expect("schema"), live_schema);
+            )
+            .await
+            .expect("staged rows");
+        conn.close().await;
+        let live_schema = current_schema(live).await.expect("schema");
+        swap_in_staged_schema(live, &staged).await.expect("swap");
+        assert_eq!(current_schema(live).await.expect("schema"), live_schema);
         assert_eq!(
-            scalar_text(&live, "SELECT count(*)::text FROM fresh")
+            scalar_text(live, "SELECT count(*)::text FROM fresh")
                 .await
                 .expect("restored"),
             "2"
@@ -804,9 +917,10 @@ mod tests {
             .execute_unprepared("SELECT 1 FROM old_only")
             .await
             .is_err());
-        assert!(drop_staged_schema(&live, "public").await.is_err());
-        drop(live);
-        drop_binding(&url, &name).await.expect("cleanup");
+        assert!(drop_staged_schema(live, "public").await.is_err());
+        drop(lease);
+        drop(pool);
+        drop_binding(&budget, &url, &name).await.expect("cleanup");
     }
 
     #[test]
