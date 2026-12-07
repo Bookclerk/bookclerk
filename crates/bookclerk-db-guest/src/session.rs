@@ -1460,11 +1460,11 @@ async fn finish_txn(txn_id: String, commit: bool) -> Result<()> {
 ///
 /// The engine's error when a live view cannot roll back.
 pub(crate) async fn guest_release_view(txn_id: String) -> Result<()> {
-    if route(&txn_id).await.is_err() {
-        return Ok(());
-    }
+    // One lookup, inside the rollback: a view that expires at any point
+    // before it (route already retired) or during it (worker gone) is
+    // already released.
     match finish_txn(txn_id.clone(), false).await {
-        Err(err) if err == WORKER_CLOSED => {
+        Err(err) if err == WORKER_CLOSED || err == unknown_txn(&txn_id) => {
             SESSION.lock().await.routes.remove(&txn_id);
             Ok(())
         }
@@ -1483,7 +1483,12 @@ async fn route(txn_id: &str) -> Result<mpsc::Sender<TxnOp>> {
         .routes
         .get(txn_id)
         .cloned()
-        .ok_or_else(|| format!("unknown txn {txn_id}"))
+        .ok_or_else(|| unknown_txn(txn_id))
+}
+
+/// The error a call on a transaction id with no live worker route gets.
+fn unknown_txn(txn_id: &str) -> String {
+    format!("unknown txn {txn_id}")
 }
 
 /// The shared library connection [`set_connection`] installed, for adapter
@@ -2930,6 +2935,9 @@ mod tests {
         guest_release_view(txn_id)
             .await
             .expect("closing an expired view succeeds");
+        guest_release_view("never-opened".into())
+            .await
+            .expect("a view with no route is already released");
     }
 
     #[test]
