@@ -2263,7 +2263,10 @@ never parsed (`bookclerk_library::RecordingTrack`). A stored language of
   becomes a wish of its own. When a wish's store lookups move it to
   another work or edition and the person already wishes for that work in
   the track (or for any recording), it folds into that wish, which takes
-  its track. An entry names the edition of its newest wish that names
+  its track. A new wish that names an ASIN or ISBN the library cannot
+  place yet has no known track, so it joins only a wish with no track;
+  intake later places it and folds it only into a wish for the same
+  track. An entry names the edition of its newest wish that names
   its track.
 - **Discover.** Discover still never suggests another recording of a
   work the library holds; tracks change only what grants a wish. Catalog

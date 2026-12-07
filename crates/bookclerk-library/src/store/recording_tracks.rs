@@ -1265,6 +1265,61 @@ mod tests {
                 Some(dramatised.as_str()),
                 "{profile:?}"
             );
+
+            // A wish naming an edition the pool cannot place yet does not
+            // join the person's wish for a named recording: intake later
+            // places it on the narration and the dramatised wish stays.
+            let carol = store
+                .upsert_portal_identity("audiobookshelf", "u3", Some("carol"))
+                .await
+                .unwrap();
+            let carols = |title: &str| crate::NewTitleRequest {
+                identity_id: Some(carol.id),
+                ..request(title)
+            };
+            let carol_dramatised = store
+                .create_title_request_for(
+                    &carols("All Systems Red"),
+                    Some(&crate::WishWork {
+                        work_id: work.clone(),
+                        edition_id: Some(dramatised.clone()),
+                    }),
+                )
+                .await
+                .unwrap();
+            let carol_unplaced = store
+                .create_title_request_for(
+                    &crate::NewTitleRequest {
+                        isbn: Some("9781250214720".into()),
+                        ..carols("All Systems Red")
+                    },
+                    Some(&crate::WishWork {
+                        work_id: work.clone(),
+                        edition_id: None,
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_ne!(carol_unplaced.uuid, carol_dramatised.uuid, "{profile:?}");
+            let moved = store
+                .repoint_title_request(
+                    &carol_unplaced.uuid,
+                    &crate::WishWork {
+                        work_id: work.clone(),
+                        edition_id: Some(narrated.clone()),
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(moved, crate::Repointed::Moved, "{profile:?}");
+            assert_eq!(
+                read(carol_dramatised.uuid.clone())
+                    .await
+                    .edition_id
+                    .as_deref(),
+                Some(dramatised.as_str()),
+                "{profile:?}"
+            );
         }
     }
 }

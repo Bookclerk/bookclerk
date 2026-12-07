@@ -5560,11 +5560,22 @@ impl LibraryStore {
         };
         // A refinement another request won is looked up again: the wish
         // may now name another track, and this one needs a wish of its own.
+        // A wish that names an edition (an ASIN or ISBN) the library cannot
+        // place yet is not a wish for any recording: its track is unknown
+        // until intake pools the edition, so it joins only a wish that
+        // names no track either, never one for a named recording.
+        let provisional = edition_id.is_none()
+            && (req.asin.as_deref().is_some_and(|a| !a.trim().is_empty())
+                || req.isbn.as_deref().is_some_and(|i| !i.trim().is_empty()));
         for _ in 0..3 {
-            let Some(existing) = self
-                .find_open_wishlist(req.identity_id, &work_id, edition_id.as_deref())
-                .await?
-            else {
+            let found = if provisional {
+                self.find_open_trackless_wish(req.identity_id, &work_id)
+                    .await?
+            } else {
+                self.find_open_wishlist(req.identity_id, &work_id, edition_id.as_deref())
+                    .await?
+            };
+            let Some(existing) = found else {
                 break;
             };
             let existing = match self
@@ -6114,6 +6125,39 @@ impl LibraryStore {
     ) -> Result<Option<TitleRequestRecord>> {
         self.find_open_wishlist_except(identity_id, work_id, edition_id, None)
             .await
+    }
+
+    /// The wisher's newest open wish for `work_id` that names no kind of
+    /// recording, for a new wish whose own track is not known yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    async fn find_open_trackless_wish(
+        &self,
+        identity_id: Option<i64>,
+        work_id: &str,
+    ) -> Result<Option<TitleRequestRecord>> {
+        let mut query = title_requests::Entity::find()
+            .filter(title_requests::Column::WorkId.eq(work_id))
+            .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()))
+            .order_by_desc(title_requests::Column::CreatedAt)
+            .order_by_desc(title_requests::Column::Id);
+        query = match identity_id {
+            Some(id) => query.filter(title_requests::Column::IdentityId.eq(id)),
+            None => query.filter(title_requests::Column::IdentityId.is_null()),
+        };
+        let mut rows = query.all(&self.db).await.map_err(LibraryError::Orm)?;
+        let editions: Vec<String> = rows.iter().filter_map(|r| r.edition_id.clone()).collect();
+        let tracks = self.wish_tracks(&editions).await?;
+        let Some(position) = rows
+            .iter()
+            .position(|r| r.edition_id.as_ref().and_then(|e| tracks.get(e)).is_none())
+        else {
+            return Ok(None);
+        };
+        let model = rows.swap_remove(position);
+        Ok(self.hydrate_requests(vec![model]).await?.pop())
     }
 
     /// [`find_open_wishlist`](Self::find_open_wishlist), passing over the
