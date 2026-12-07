@@ -2520,9 +2520,9 @@ dependencies = [
 
 [[package]]
 name = "capnp"
-version = "0.28.2"
+version = "0.28.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "98d71e4c5b1c0a00179bb0b4bdf78a087fc3686414a49776069da5050d636ba2"
+checksum = "0afdbf49974e88c2f8f07c9f5e45117f79771bc9e7870c9963b22ec7ad709262"
 dependencies = [
  "embedded-io",
 ]
@@ -2540,9 +2540,9 @@ dependencies = [
 
 [[package]]
 name = "capnp-rpc"
-version = "0.28.0"
+version = "0.28.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83579b084dae4c44230ddc6e62f10348db705cb042b24605cd2e58f7c1704e3e"
+checksum = "d982c7a0859ba1a19537983815c096f0d3a1f0214fb3b4aaa70fc8a403f5b393"
 dependencies = [
  "capnp",
  "capnp-futures",
@@ -2551,9 +2551,9 @@ dependencies = [
 
 [[package]]
 name = "capnpc"
-version = "0.28.1"
+version = "0.28.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46e419b5984a8843f3192d7ffa6d51745a872081bbcca7a476e1da4aede7044e"
+checksum = "b0793ed0d261b5dfe4e7cf0a36a32f6123858bcf09dc57c22b8cc001253d2745"
 dependencies = [
  "capnp",
 ]
