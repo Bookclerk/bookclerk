@@ -195,7 +195,7 @@ clap = { version = "4", features = ["derive", "env", "string"] }
 axum = "0.8"
 # Route matcher axum uses; bookclerkd matches request paths before routing
 # to tell signed-in routes from public ones.
-matchit = "0.8"
+matchit = "0.9"
 tower-http = { version = "0.7", features = ["trace", "fs", "normalize-path"] }
 tower-service = "0.3"
 # OpenAPI for bookclerkd's HTTP API (GET /api/openapi.json): handlers carry
