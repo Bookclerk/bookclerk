@@ -2717,12 +2717,27 @@ an adapter must not assume one call ends before the next begins.
   order.
 - Calls on an open `AdapterTransaction`, and its `begin`, `commit` and
   `rollback`, stay one at a time.
-- The host keeps up to 32 calls in flight per guest and queues up to 1,024
-  more. `executeOnHandle` has 8 lanes of its own and `openReadView` 4
-  more, so neither writes nor opens waiting on a view keep that view's
-  reads from the guest. A queued call whose `deadlineUnixMs` passes fails with
-  `deadline_exceeded` before the guest sees it, and one past a full queue
-  fails at once with `unavailable`.
+- The host admits each call before it queues it, so what waits for, or
+  runs on, one guest is always bounded:
+  - Up to 32 autocommit calls (`execute`, `executeStreamed`, the envelope
+    `execute`) are in flight per guest, and up to 1,024 more wait. One
+    binding, the library included, may hold at most three quarters of
+    the lanes, the waiting places and the request bytes (64 MiB of SQL
+    and parameters in flight per guest), so no binding can take them all.
+    At most 16 streamed calls run at once.
+  - `executeOnHandle` has 8 lanes of its own and `openReadView` 4 more, so
+    neither writes nor opens waiting on a view keep that view's reads from
+    the guest.
+  - `commit`, `rollback`, statements on an open transaction and handle
+    upkeep (`closeHandle`, `commitStagedUnit` and the like) use reserved
+    slots, so a guest whose lanes are full can still finish what it began.
+  - The wait for a lane counts against `deadlineUnixMs`: a call whose
+    deadline passes, or that is cancelled, fenced or abandoned by its
+    caller before it runs fails without the guest seeing it. A call past a
+    full waiting room fails at once with `unavailable`.
+  - Stopping the guest doesn't queue behind its calls: calls still waiting
+    are answered `unavailable`, and calls already running get a short
+    while to answer.
 - The adapter bounds its own work: run what the engine can run in
   parallel, queue the rest, and count the queue wait against the
   request's deadline. The first-party PostgreSQL guest runs up to half

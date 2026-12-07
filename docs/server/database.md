@@ -226,7 +226,9 @@ Library batches run side by side, each on its own pooled connection.
   the binding's pool: its batches, streamed reads, envelopes and backup
   read views share them. Its transactions take no lane.
 - The daemon keeps up to 32 database calls in flight to the guest and
-  queues the rest (see
+  lets up to 1,024 more wait, with no binding holding more than three
+  quarters of either. Past that a call fails at once with `unavailable`
+  (see
   [Calls arrive side by side](../plugins/abi.md#calls-arrive-side-by-side)).
 
 ### How the Postgres guest reaches the server

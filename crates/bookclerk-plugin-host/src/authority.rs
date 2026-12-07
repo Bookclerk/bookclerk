@@ -22,7 +22,7 @@
 //!
 //! 1. In-process grant mutation ([`crate::PluginGrantStore::upsert`]) immediately
 //!    marks matching sessions cancelled and runs their shutdown hooks
-//!    (`Work::Shutdown` → vat exit → `kill_on_drop` child, which tears down
+//!    (the vat's stop signal → vat exit → `kill_on_drop` child, which tears down
 //!    workerd, the native guest, the socket proxy, EVENTS, and granted DB
 //!    channels).
 //! 2. [`spawn_grant_watcher`] observes `$BOOKCLERK_FILES_DIR/plugin-grants.json`
@@ -129,7 +129,7 @@ pub fn register_session(plugin_key: &str, revision: &str) -> Arc<AtomicBool> {
 /// Registers a live session whose shutdown hook runs the instant it is fenced.
 ///
 /// Call this **after** the vat work channel exists so `shutdown` can send
-/// `Work::Shutdown` without racing spawn.
+/// the vat's stop signal without racing spawn.
 #[must_use]
 pub fn register_session_with_shutdown(
     plugin_key: &str,
@@ -230,7 +230,7 @@ pub(crate) fn fence_session(flag: &Arc<AtomicBool>) {
 ///
 /// Pass an empty `current_revision` to fence every session for the key.
 /// Each fenced session is cancelled **and** its shutdown hook is invoked
-/// immediately (vat `Work::Shutdown`, which kills the child and mediated
+/// immediately (the vat's stop signal, which kills the child and mediated
 /// sockets). Hooks run after the live-table lock is released.
 pub fn fence_stale_sessions(plugin_key: &str, current_revision: &str) {
     if plugin_key.is_empty() {

@@ -22,6 +22,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use bookclerk_config::task::JoinSetExt;
 use bookclerk_config::{Config, Isolation, Paths};
 use bookclerk_plugin_catalog::{PluginKey, PluginProvenance};
 use bookclerk_plugin_host::{
@@ -288,4 +289,132 @@ async fn independent_calls_overlap_through_postgres_guest() {
         .await
         .expect("the locked read finishes once the lock goes")
         .expect("locked read");
+}
+
+/// Calls the library may have admitted (running or waiting) on one vat:
+/// its share of the lanes plus its share of the waiting room
+/// (`vat_admission`: three quarters of 32 lanes and of 1024 places).
+const LIBRARY_ADMITTED_MAX: usize = 24 + 768;
+
+/// Fewest calls the library holds admitted once saturated: its share of the
+/// waiting room plus the streamed-call cap (16), the smaller of the two
+/// in-flight bounds.
+const LIBRARY_ADMITTED_MIN: usize = 16 + 768;
+
+/// Whether `err` is the vat's refusal of a call past its waiting room.
+fn is_admission_refusal(err: &sea_orm::DbErr) -> bool {
+    err.to_string()
+        .contains("too many database calls are waiting")
+}
+
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and bookclerk-plugin-database-postgres"]
+async fn host_admission_stays_bounded_when_the_guest_is_saturated() {
+    if !postgres_plugin_tests_enabled() {
+        return;
+    }
+    let staged = stage_postgres_guest().unwrap_or_else(|| {
+        panic!("postgres plugin binary missing; cargo build -p bookclerk-plugin-database-postgres")
+    });
+    let url = create_disposable_postgres_url().await;
+    let config = guest_config(staged.files.path(), url.clone());
+    approve_guest(&config, &staged.plugin);
+    let ext = ExternalDatabase::spawn(&staged.plugin, &config)
+        .await
+        .unwrap_or_else(|err| panic!("spawn postgres: {err}"));
+    let (db, _caps) = ext
+        .connect(&config)
+        .await
+        .unwrap_or_else(|err| panic!("connect postgres: {err}"));
+
+    // Every read of `accounts` waits inside PostgreSQL while another client
+    // holds it, so calls pile up behind the host's admission.
+    let outsider = sea_orm::Database::connect(url.as_str())
+        .await
+        .expect("outside connection");
+    let held = outsider.begin().await.expect("outside begin");
+    held.execute_raw(Statement::from_string(
+        DbBackend::Postgres,
+        "LOCK TABLE accounts IN ACCESS EXCLUSIVE MODE".to_string(),
+    ))
+    .await
+    .expect("lock accounts");
+
+    let locked_read = |db: sea_orm::DatabaseConnection| async move {
+        db.query_all_raw(bookclerk_db_exec::canonical_statement(
+            "SELECT account_id FROM accounts",
+            [],
+        ))
+        .await
+        .map(|rows| rows.len())
+    };
+    let offered = LIBRARY_ADMITTED_MAX + 32;
+    let mut calls = tokio::task::JoinSet::new();
+    for _ in 0..offered {
+        let db = db.clone();
+        calls.spawn_traced(locked_read(db));
+    }
+    // Calls past the waiting room are refused at once, not queued.
+    let mut refused = 0usize;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while refused < offered - LIBRARY_ADMITTED_MAX {
+        let next = tokio::time::timeout_at(deadline, calls.join_next())
+            .await
+            .expect("refusals arrive while the guest is saturated")
+            .expect("calls remain")
+            .expect("task");
+        match next {
+            Err(err) if is_admission_refusal(&err) => refused += 1,
+            other => panic!("only refusals end while the table is locked: {other:?}"),
+        }
+    }
+    // Nothing else ends: the rest are admitted and waiting.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    while let Some(next) = calls.try_join_next() {
+        match next.expect("task") {
+            Err(err) if is_admission_refusal(&err) => refused += 1,
+            other => panic!("only refusals end while the table is locked: {other:?}"),
+        }
+    }
+    let admitted = offered - refused;
+    assert!(
+        (LIBRARY_ADMITTED_MIN..=LIBRARY_ADMITTED_MAX).contains(&admitted),
+        "admitted {admitted} of {offered}"
+    );
+
+    // Callers that give up leave nothing behind: their places free at once
+    // and new calls are admitted (they wait on the lock, not refused).
+    calls.abort_all();
+    while calls.join_next().await.is_some() {}
+    let mut again = tokio::task::JoinSet::new();
+    for _ in 0..64 {
+        again.spawn_traced(locked_read(db.clone()));
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        again.try_join_next().is_none(),
+        "abandoned calls freed their places"
+    );
+
+    held.rollback().await.expect("release the lock");
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while let Some(next) = again.join_next().await {
+            next.expect("task")
+                .expect("a read admitted after the abandoned ones");
+        }
+    })
+    .await
+    .expect("admitted reads finish once the lock goes");
+    // Every slot came back: a full round of reads runs.
+    let mut round = tokio::task::JoinSet::new();
+    for _ in 0..LIBRARY_ADMITTED_MIN {
+        round.spawn_traced(locked_read(db.clone()));
+    }
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while let Some(next) = round.join_next().await {
+            next.expect("task").expect("read");
+        }
+    })
+    .await
+    .expect("a full round of reads finishes");
 }
