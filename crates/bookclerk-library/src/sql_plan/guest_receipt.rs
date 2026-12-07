@@ -294,15 +294,20 @@ fn unwrap_read_only_reply(
             reply.statements.len()
         )));
     }
-    if let Some(prior_hash) = reply
-        .statements
-        .get(GUEST_RECEIPT_PRIOR_INDEX)
-        .and_then(receipt_hash_from)
-    {
-        if prior_hash != guest_hash {
-            return Err(PluginError::conflict(
-                "executeAtomic operationId was already committed with a different requestHash",
-            ));
+    if let Some(prior) = reply.statements.get(GUEST_RECEIPT_PRIOR_INDEX) {
+        if !prior.rows.is_empty() {
+            // A receipt row without a text hash is a malformed reply, never
+            // "no receipt": refuse it rather than serve the reads.
+            let Some(prior_hash) = receipt_hash_from(prior) else {
+                return Err(PluginError::internal(
+                    "guest read-only receipt wrap returned a prior receipt without request_hash",
+                ));
+            };
+            if prior_hash != guest_hash {
+                return Err(PluginError::conflict(
+                    "executeAtomic operationId was already committed with a different requestHash",
+                ));
+            }
         }
     }
     reply.statements.drain(..WRAP_PREFIX);
@@ -529,6 +534,32 @@ mod replay_finalize {
             .expect("a read under an unused id runs");
     }
 
+    /// A prior-receipt row that carries no text `request_hash` is a
+    /// malformed adapter reply, refused rather than read as "no receipt".
+    #[test]
+    fn a_read_only_reply_with_a_malformed_prior_receipt_is_refused() {
+        use bookclerk_plugin_abi::{DbColumn, DbRow, DbType, StatementResult};
+        let stmt = |rows: Vec<DbRow>| StatementResult {
+            columns: vec![DbColumn {
+                name: "id".into(),
+                db_type: DbType::Int64,
+            }],
+            rows,
+            rows_affected: 0,
+        };
+        let reply = |prior: Vec<DbRow>| ExecuteReply {
+            operation_id: "op".into(),
+            statements: vec![stmt(prior), stmt(vec![])],
+            timing: Default::default(),
+        };
+        let malformed = vec![DbRow {
+            values: vec![DbValue::Int64(1)],
+        }];
+        let err = unwrap_read_only_reply(reply(malformed), 1, "h").unwrap_err();
+        assert!(err.to_string().contains("request_hash"), "{err}");
+        let ok = unwrap_read_only_reply(reply(vec![]), 1, "h").expect("no prior receipt");
+        assert_eq!(ok.statements.len(), 1);
+    }
     /// A read-only batch under an `operationId` a committed write already
     /// holds is a conflict, as a write's retry with another hash is, and
     /// the read writes nothing.
