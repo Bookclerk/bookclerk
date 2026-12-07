@@ -2127,6 +2127,52 @@ fn query_result_text(row: &QueryResult, column: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Applies a statement's schema action to a possibly shared environment,
+/// copying it only when the action changes it.
+///
+/// A remembered snapshot shares its `Arc` with the process memo, so asking for
+/// mutable access unconditionally would deep-copy the whole catalog for every
+/// plain `SELECT`. This mirrors [`apply_schema_action_to_env`]'s no-op cases.
+///
+/// # Arguments
+///
+/// * `env` - The batch's environment, possibly shared with the memo.
+/// * `action` - The statement's resolved schema action.
+fn apply_schema_action_to_shared_env(env: &mut Arc<SqlTypeEnv>, action: &SchemaAction) {
+    let changes = match action {
+        SchemaAction::Create { schema, noop, .. } => !*noop && !env.has_table(&schema.table),
+        SchemaAction::Drop { .. } => true,
+        SchemaAction::None => false,
+    };
+    if changes {
+        apply_schema_action_to_env(Arc::make_mut(env), action);
+    }
+}
+
+/// Reports whether a canonical statement could change the type environment.
+///
+/// Only `CREATE`, `DROP` and `ALTER` statements reach the environment through
+/// [`apply_schema_sql_to_env`]; anything else leaves it alone, so a shared
+/// snapshot need not be copied for it.
+///
+/// # Arguments
+///
+/// * `sql` - The canonical statement text.
+///
+/// # Returns
+///
+/// `true` when the statement starts with one of those keywords.
+fn may_change_schema(sql: &str) -> bool {
+    let word = sql
+        .trim_start()
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .next()
+        .unwrap_or("");
+    ["CREATE", "DROP", "ALTER"]
+        .iter()
+        .any(|kw| word.eq_ignore_ascii_case(kw))
+}
+
 /// Reads a boolean cell by column name; a missing, `NULL` or non-boolean
 /// cell reads as false.
 fn query_result_bool(row: &QueryResult, column: &str) -> bool {
@@ -3427,7 +3473,7 @@ where
             apply_companions,
         )
         .await?;
-        apply_schema_action_to_env(Arc::make_mut(&mut env), &proof.schema_action);
+        apply_schema_action_to_shared_env(&mut env, &proof.schema_action);
         statements.push(stmt_result);
         if skip_guest_on_prior
             && crate::guest_receipt::should_skip_remaining_guest_work(
@@ -3788,8 +3834,8 @@ where
             return Err(err);
         }
         if let Some(proof) = proof {
-            apply_schema_action_to_env(Arc::make_mut(&mut env), &proof.schema_action);
-        } else {
+            apply_schema_action_to_shared_env(&mut env, &proof.schema_action);
+        } else if may_change_schema(&canonical) {
             apply_schema_sql_to_env(Arc::make_mut(&mut env), &canonical);
         }
         statements.push(stmt_result);
@@ -3990,6 +4036,44 @@ mod tests {
             key("c:l", Some("p"), RevisionState::Idle),
             "an event trigger out of force keys nothing"
         );
+    }
+
+    #[test]
+    fn a_shared_snapshot_is_copied_only_when_a_statement_changes_it() {
+        let mut fresh = SqlTypeEnv::new();
+        apply_schema_sql_to_env(&mut fresh, "CREATE TABLE books (id INTEGER NOT NULL)");
+        assert!(fresh.has_table("books"));
+        let remembered = Arc::new(fresh);
+        let mut env = Arc::clone(&remembered);
+
+        apply_schema_action_to_shared_env(&mut env, &SchemaAction::None);
+        assert!(
+            Arc::ptr_eq(&env, &remembered),
+            "a plain statement copies nothing"
+        );
+
+        apply_schema_action_to_shared_env(
+            &mut env,
+            &SchemaAction::Drop {
+                table: "books".to_owned(),
+            },
+        );
+        assert!(
+            !Arc::ptr_eq(&env, &remembered),
+            "a drop copies the snapshot"
+        );
+        assert!(!env.has_table("books"));
+        assert!(
+            remembered.has_table("books"),
+            "the remembered snapshot is untouched"
+        );
+
+        assert!(may_change_schema("  create table t (id INTEGER)"));
+        assert!(may_change_schema("DROP TABLE t"));
+        assert!(may_change_schema("ALTER TABLE t RENAME TO u"));
+        assert!(!may_change_schema("SELECT 1"));
+        assert!(!may_change_schema("CREATED"));
+        assert!(!may_change_schema(""));
     }
 
     #[test]
