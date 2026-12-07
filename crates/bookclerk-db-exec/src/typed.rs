@@ -669,6 +669,51 @@ const SQLITE_SNAPSHOT_KEY_SQL: &str = "SELECT \
         length(ifnull(identity_column, '')) || ':' || ifnull(identity_column, ''), '') \
         FROM bookclerk_sql_schema) AS ledger_rows";
 
+/// What one part of a snapshot (the binding catalog or the live tables)
+/// was loaded from, compared whole against what the memo holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PartKey {
+    /// The Postgres schema revision's token, which changes with every
+    /// committed change the part could see and never comes back.
+    Revision(String),
+    /// What the rows the part is built from hold now: on Postgres their
+    /// digests, on SQLite the whole [`SQLITE_SNAPSHOT_KEY_SQL`] key.
+    Content(String),
+}
+
+impl PartKey {
+    /// Whether this key is the schema revision's token.
+    fn is_revision(&self) -> bool {
+        matches!(self, Self::Revision(_))
+    }
+}
+
+impl std::fmt::Display for PartKey {
+    /// `rev:<token>` for a revision, the content key as it is otherwise.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Revision(token) => write!(f, "rev:{token}"),
+            Self::Content(key) => f.write_str(key),
+        }
+    }
+}
+
+/// Where the Postgres schema revision stands in one database, as a key
+/// read found it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RevisionState {
+    /// No `bookclerk_schema_revision` event trigger exists (always the
+    /// case on SQLite).
+    Absent,
+    /// The event trigger exists but is not in force for this read: it was
+    /// disabled or altered by someone, or this transaction changed the
+    /// schema itself. It is left as it is.
+    Idle,
+    /// The event trigger is installed as this adapter installs it and its
+    /// token keys the snapshot.
+    InForce,
+}
+
 /// The keys a remembered snapshot of one database is checked against, as
 /// [`snapshot_key`] reads them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -676,18 +721,18 @@ struct SnapshotKey {
     /// The database the snapshot belongs to: a SQLite file path, or the
     /// `postgres:` unit [`POSTGRES_SNAPSHOT_KEY_SQL`] names.
     unit: String,
-    /// What the binding catalog was loaded from: on Postgres the catalog
-    /// and ledger digests, on SQLite the whole [`SQLITE_SNAPSHOT_KEY_SQL`]
-    /// key.
-    catalog: String,
+    /// What the binding catalog was loaded from: the revision when it is in
+    /// force and both catalog tables are watched, else the catalog and
+    /// ledger digests (on SQLite, its whole key).
+    catalog: PartKey,
     /// What the live physical tables were loaded from, when the caller
-    /// needs them: on Postgres the column digest, on SQLite the same key as
-    /// `catalog` (its `schema_version` covers both). `None` when they were
-    /// not asked for, so their key was not read.
-    physical: Option<String>,
-    /// Whether the Postgres schema revision is installed and in force for
-    /// this read (always false on SQLite).
-    revision: bool,
+    /// needs them: the revision when it is in force, else the column digest
+    /// (on SQLite, the same key as `catalog`: its `schema_version` covers
+    /// both). `None` when they were not asked for, so their key was not
+    /// read.
+    physical: Option<PartKey>,
+    /// Where the Postgres schema revision stands.
+    revision: RevisionState,
 }
 
 /// The database a snapshot belongs to and the keys it is remembered under,
@@ -697,12 +742,12 @@ struct SnapshotKey {
 /// on Postgres. `None` loads the snapshot without the memo.
 async fn snapshot_key(conn: &impl ConnectionTrait, physical: bool) -> Option<SnapshotKey> {
     if let Some((unit, key)) = sqlite_snapshot_key(conn).await {
-        let tables = physical.then(|| key.clone());
+        let tables = physical.then(|| PartKey::Content(key.clone()));
         return Some(SnapshotKey {
             unit,
-            catalog: key,
+            catalog: PartKey::Content(key),
             physical: tables,
-            revision: false,
+            revision: RevisionState::Absent,
         });
     }
     postgres_key(conn, physical).await
@@ -715,6 +760,9 @@ async fn snapshot_key(conn: &impl ConnectionTrait, physical: bool) -> Option<Sna
 /// fails on a library with no catalog yet, so the read runs under a
 /// savepoint that is rolled back when it fails. When the savepoint cannot
 /// be set (no transaction is open), a failed read leaves nothing to undo.
+/// In a transaction that has changed the schema itself (the revision's
+/// triggers say so), the key statement skips its digests and answers no
+/// key, as a remembered snapshot would miss anyway.
 async fn transaction_snapshot_key(
     conn: &impl ConnectionTrait,
     physical: bool,
@@ -799,6 +847,13 @@ macro_rules! postgres_key_sql {
             AND current_setting('bookclerk.schema_changed', true) IS DISTINCT FROM 'on') \
             AS revision"
     };
+    (installed) => {
+        "EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger \
+            WHERE evtname = 'bookclerk_schema_revision') AS installed"
+    };
+    (changed) => {
+        "coalesce(current_setting('bookclerk.schema_changed', true) = 'on', false) AS changed"
+    };
     (watched) => {
         "(SELECT count(*) FROM pg_catalog.pg_trigger g \
             WHERE g.tgname = 'bookclerk_schema_revision' AND g.tgenabled = 'A' \
@@ -809,20 +864,20 @@ macro_rules! postgres_key_sql {
                 to_regclass('bookclerk_sql_schema'))) = 2 AS watched"
     };
     (catalog) => {
-        "CASE WHEN r.revision IS NULL OR NOT r.watched THEN \
+        "CASE WHEN NOT r.changed AND (r.revision IS NULL OR NOT r.watched) THEN \
             (SELECT encode(sha256(convert_to(coalesce(string_agg( \
             table_name || chr(31) || column_name || chr(31) || ordinal::text || chr(31) || \
             sql_type, chr(30) ORDER BY table_name COLLATE \"C\", ordinal, \
             column_name COLLATE \"C\"), ''), 'UTF8')), 'hex') \
             FROM bookclerk_sql_catalog) END AS catalog_digest, \
-        CASE WHEN r.revision IS NULL OR NOT r.watched THEN \
+        CASE WHEN NOT r.changed AND (r.revision IS NULL OR NOT r.watched) THEN \
             (SELECT encode(sha256(convert_to(coalesce(string_agg( \
             table_name || chr(31) || fingerprint || chr(31) || coalesce(identity_column, ''), \
             chr(30) ORDER BY table_name COLLATE \"C\"), ''), 'UTF8')), 'hex') \
             FROM bookclerk_sql_schema) END AS ledger_digest"
     };
     (physical) => {
-        "CASE WHEN r.revision IS NULL THEN \
+        "CASE WHEN NOT r.changed AND r.revision IS NULL THEN \
             (SELECT encode(sha256(convert_to(coalesce(string_agg( \
             c.oid::text || chr(31) || c.relname::text || chr(31) || a.attnum::text || chr(31) || \
             a.attname::text || chr(31) || t.typname::text, chr(30) ORDER BY c.oid, a.attnum), ''), \
@@ -875,7 +930,7 @@ macro_rules! postgres_key_sql {
 const POSTGRES_SNAPSHOT_KEY_SQL: &str = concat!(
     "SELECT ",
     postgres_key_sql!(unit),
-    ", r.revision, r.watched, ",
+    ", r.revision, r.watched, r.installed, r.changed, ",
     postgres_key_sql!(physical),
     ", ",
     postgres_key_sql!(catalog),
@@ -883,6 +938,10 @@ const POSTGRES_SNAPSHOT_KEY_SQL: &str = concat!(
     postgres_key_sql!(revision),
     ", ",
     postgres_key_sql!(watched),
+    ", ",
+    postgres_key_sql!(installed),
+    ", ",
+    postgres_key_sql!(changed),
     ") r"
 );
 
@@ -892,12 +951,16 @@ const POSTGRES_SNAPSHOT_KEY_SQL: &str = concat!(
 const POSTGRES_CATALOG_KEY_SQL: &str = concat!(
     "SELECT ",
     postgres_key_sql!(unit),
-    ", r.revision, r.watched, ",
+    ", r.revision, r.watched, r.installed, r.changed, ",
     postgres_key_sql!(catalog),
     postgres_key_sql!(from),
     postgres_key_sql!(revision),
     ", ",
     postgres_key_sql!(watched),
+    ", ",
+    postgres_key_sql!(installed),
+    ", ",
+    postgres_key_sql!(changed),
     ") r"
 );
 
@@ -932,9 +995,18 @@ const POSTGRES_CATALOG_KEY_SQL: &str = concat!(
 /// differs. Event triggers never fire for commands on event triggers
 /// themselves, so the comment the commit trigger writes cannot recurse.
 ///
+/// The script creates the triggers and enables them for every session
+/// only when they do not exist yet: a trigger an operator has disabled or
+/// changed is left as it is (the key statements then read the digests).
+/// It refuses a `bookclerk_schema_revision` schema or `pending` table that
+/// a role other than a superuser owns, since the functions write to it as
+/// their superuser owner. It ends by writing a first token.
+///
 /// Only a superuser may create an event trigger, so this runs only when
-/// the adapter's role is one; the functions are `SECURITY DEFINER` with a
-/// fixed `search_path`, and only `on_write()` is executable by other roles,
+/// the adapter's role is one; the functions are `SECURITY DEFINER` with
+/// `search_path` fixed to `pg_catalog, pg_temp` (so a temporary table
+/// cannot stand in for a catalog) and every name qualified, and only
+/// `on_write()` is executable by other roles,
 /// so a library role that is not a superuser can watch its own catalog
 /// tables once an operator has installed this. The statements run in one
 /// transaction under a transaction-scoped advisory lock, so two adapters
@@ -943,32 +1015,44 @@ pub const SCHEMA_REVISION_INSTALL_SQL: &[&str] = &[
     r#"SELECT pg_advisory_xact_lock(hashtext('bookclerk_schema_revision'))"#,
     r#"CREATE SCHEMA IF NOT EXISTS bookclerk_schema_revision"#,
     r#"CREATE TABLE IF NOT EXISTS bookclerk_schema_revision.pending (txid xid8 PRIMARY KEY)"#,
-    r#"CREATE OR REPLACE FUNCTION bookclerk_schema_revision.mark() RETURNS void
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $mark$
+    r#"DO $owner$
 BEGIN
-    PERFORM set_config('bookclerk.schema_changed', 'on', true);
-    IF current_setting('transaction_read_only') = 'off' THEN
+    IF NOT (SELECT r.rolsuper FROM pg_catalog.pg_namespace n
+            JOIN pg_catalog.pg_roles r ON r.oid = n.nspowner
+            WHERE n.nspname = 'bookclerk_schema_revision')
+        OR NOT (SELECT r.rolsuper FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_roles r ON r.oid = c.relowner
+            WHERE c.oid = 'bookclerk_schema_revision.pending'::pg_catalog.regclass) THEN
+        RAISE EXCEPTION 'bookclerk_schema_revision is owned by a role that is not a superuser';
+    END IF;
+END $owner$"#,
+    r#"CREATE OR REPLACE FUNCTION bookclerk_schema_revision.mark() RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $mark$
+BEGIN
+    PERFORM pg_catalog.set_config('bookclerk.schema_changed', 'on', true);
+    IF pg_catalog.current_setting('transaction_read_only') = 'off' THEN
         INSERT INTO bookclerk_schema_revision.pending (txid)
-            VALUES (pg_current_xact_id()) ON CONFLICT DO NOTHING;
+            VALUES (pg_catalog.pg_current_xact_id()) ON CONFLICT DO NOTHING;
     END IF;
 END $mark$"#,
     r#"CREATE OR REPLACE FUNCTION bookclerk_schema_revision.on_ddl() RETURNS event_trigger
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $ddl$
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $ddl$
 BEGIN
     PERFORM bookclerk_schema_revision.mark();
 END $ddl$"#,
     r#"CREATE OR REPLACE FUNCTION bookclerk_schema_revision.on_write() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $write$
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $write$
 BEGIN
     PERFORM bookclerk_schema_revision.mark();
     RETURN NULL;
 END $write$"#,
     r#"CREATE OR REPLACE FUNCTION bookclerk_schema_revision.on_commit() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $commit$
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $commit$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_event_trigger WHERE evtname = 'bookclerk_schema_revision') THEN
-        EXECUTE format('COMMENT ON EVENT TRIGGER bookclerk_schema_revision IS %L',
-            gen_random_uuid()::text);
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger
+            WHERE evtname = 'bookclerk_schema_revision') THEN
+        EXECUTE pg_catalog.format('COMMENT ON EVENT TRIGGER bookclerk_schema_revision IS %L',
+            pg_catalog.gen_random_uuid()::text);
     END IF;
     DELETE FROM bookclerk_schema_revision.pending WHERE txid = NEW.txid;
     RETURN NULL;
@@ -981,21 +1065,25 @@ END $commit$"#,
     r#"GRANT EXECUTE ON FUNCTION bookclerk_schema_revision.on_write() TO PUBLIC"#,
     r#"DO $install$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_trigger
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
             WHERE tgname = 'bookclerk_schema_revision'
-            AND tgrelid = 'bookclerk_schema_revision.pending'::regclass) THEN
+            AND tgrelid = 'bookclerk_schema_revision.pending'::pg_catalog.regclass) THEN
         CREATE CONSTRAINT TRIGGER bookclerk_schema_revision
             AFTER INSERT ON bookclerk_schema_revision.pending
             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
             EXECUTE FUNCTION bookclerk_schema_revision.on_commit();
+        ALTER TABLE bookclerk_schema_revision.pending
+            ENABLE ALWAYS TRIGGER bookclerk_schema_revision;
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_event_trigger WHERE evtname = 'bookclerk_schema_revision') THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger
+            WHERE evtname = 'bookclerk_schema_revision') THEN
         CREATE EVENT TRIGGER bookclerk_schema_revision ON ddl_command_end
             EXECUTE FUNCTION bookclerk_schema_revision.on_ddl();
+        ALTER EVENT TRIGGER bookclerk_schema_revision ENABLE ALWAYS;
     END IF;
+    EXECUTE pg_catalog.format('COMMENT ON EVENT TRIGGER bookclerk_schema_revision IS %L',
+        pg_catalog.gen_random_uuid()::text);
 END $install$"#,
-    r#"ALTER TABLE bookclerk_schema_revision.pending ENABLE ALWAYS TRIGGER bookclerk_schema_revision"#,
-    r#"ALTER EVENT TRIGGER bookclerk_schema_revision ENABLE ALWAYS"#,
 ];
 
 /// Puts the statement trigger that bumps the schema revision on both
@@ -1036,8 +1124,8 @@ pub async fn postgres_snapshot_key(conn: &impl ConnectionTrait) -> Option<(Strin
 
 /// The [`SnapshotKey`] of a Postgres snapshot, read with
 /// [`POSTGRES_SNAPSHOT_KEY_SQL`] when `physical`, else with
-/// [`POSTGRES_CATALOG_KEY_SQL`]; `None` when `conn` is not Postgres or a
-/// cell is missing.
+/// [`POSTGRES_CATALOG_KEY_SQL`]; `None` when `conn` is not Postgres, a
+/// cell is missing, or the transaction has changed the schema itself.
 async fn postgres_key(conn: &impl ConnectionTrait, physical: bool) -> Option<SnapshotKey> {
     let postgres = sea_orm::DatabaseBackend::Postgres;
     let sql = if physical {
@@ -1046,49 +1134,70 @@ async fn postgres_key(conn: &impl ConnectionTrait, physical: bool) -> Option<Sna
         POSTGRES_CATALOG_KEY_SQL
     };
     let row = snapshot_key_row(conn, postgres, sql).await?;
-    let watched = query_result_bool(&row, "watched");
-    postgres_key_from_cells(|name| query_result_text(&row, name), watched, physical)
+    let flags = KeyFlags {
+        watched: query_result_bool(&row, "watched"),
+        installed: query_result_bool(&row, "installed"),
+        changed: query_result_bool(&row, "changed"),
+    };
+    postgres_key_from_cells(|name| query_result_text(&row, name), flags, physical)
+}
+
+/// The boolean cells of a Postgres key row.
+#[derive(Debug, Clone, Copy, Default)]
+struct KeyFlags {
+    /// Both binding catalog tables carry the revision's statement trigger.
+    watched: bool,
+    /// The revision's event trigger exists, in force or not.
+    installed: bool,
+    /// The current transaction has changed the schema itself.
+    changed: bool,
 }
 
 /// The [`SnapshotKey`] [`postgres_key`] builds from the cells of its row,
 /// which `cell` reads by column name.
 ///
-/// With a `revision`, the physical key is `rev:<token>`, and so is the
-/// catalog key when `watched`; otherwise the catalog key is the catalog
-/// and ledger digests joined and the physical key the column digest. The
-/// `rev:` prefix keeps the two kinds of key apart.
+/// With a `revision` token, the physical key is [`PartKey::Revision`], and
+/// so is the catalog key when the catalog tables are watched; otherwise
+/// the catalog key is the catalog and ledger digests joined and the
+/// physical key the column digest.
 ///
 /// # Returns
 ///
-/// `None` when any cell the key needs is empty (a missing or `NULL` cell
-/// reads as empty), so a row the server could not fully answer never keys
-/// the memo.
+/// `None` when the transaction has changed the schema itself (the
+/// statement skipped its digests), or when any cell the key needs is empty
+/// (a missing or `NULL` cell reads as empty), so a row the server could
+/// not fully answer never keys the memo.
 fn postgres_key_from_cells(
     cell: impl Fn(&str) -> String,
-    watched: bool,
+    flags: KeyFlags,
     physical: bool,
 ) -> Option<SnapshotKey> {
     let unit = cell("db_unit");
-    if unit.is_empty() {
+    if unit.is_empty() || flags.changed {
         return None;
     }
-    let revision = Some(cell("revision"))
-        .filter(|token| !token.is_empty())
-        .map(|token| format!("rev:{token}"));
-    let catalog = match &revision {
-        Some(revision) if watched => revision.clone(),
+    let token = Some(cell("revision")).filter(|token| !token.is_empty());
+    let revision = match (&token, flags.installed) {
+        (Some(_), _) => RevisionState::InForce,
+        (None, true) => RevisionState::Idle,
+        (None, false) => RevisionState::Absent,
+    };
+    let catalog = match &token {
+        Some(token) if flags.watched => PartKey::Revision(token.clone()),
         _ => {
             let digests = ["catalog_digest", "ledger_digest"].map(&cell);
             if digests.iter().any(String::is_empty) {
                 return None;
             }
-            digests.join(":")
+            PartKey::Content(digests.join(":"))
         }
     };
-    let tables = match (physical, revision) {
+    let tables = match (physical, token) {
         (false, _) => None,
-        (true, Some(revision)) => Some(revision),
-        (true, None) => Some(cell("physical_digest")).filter(|digest| !digest.is_empty()),
+        (true, Some(token)) => Some(PartKey::Revision(token)),
+        (true, None) => Some(cell("physical_digest"))
+            .filter(|digest| !digest.is_empty())
+            .map(PartKey::Content),
     };
     if physical && tables.is_none() {
         return None;
@@ -1097,7 +1206,7 @@ fn postgres_key_from_cells(
         unit,
         catalog,
         physical: tables,
-        revision: !cell("revision").is_empty(),
+        revision,
     })
 }
 
@@ -1114,23 +1223,30 @@ const SCHEMA_REVISION_RETRY: std::time::Duration = std::time::Duration::from_sec
 
 /// Installs what the Postgres schema revision still lacks for `key.unit`,
 /// at most once a minute per database: the event trigger
-/// ([`SCHEMA_REVISION_INSTALL_SQL`]) when the role is a superuser, then the
-/// catalog tables' statement triggers ([`SCHEMA_REVISION_WATCH_SQL`]).
+/// ([`SCHEMA_REVISION_INSTALL_SQL`]) when none exists and the role is a
+/// superuser, then the catalog tables' statement triggers
+/// ([`SCHEMA_REVISION_WATCH_SQL`]). An event trigger that exists but is
+/// not in force (disabled or altered by an operator) is left alone.
 ///
 /// Runs in autocommit on `conn`, each list of statements in a transaction
-/// of its own.
-/// A failure leaves the database as it was, and the key statements read
-/// the digests until the next try: the revision is an optimization, never
-/// a requirement.
+/// of its own whose lock and statement waits are bounded
+/// ([`run_script_in_transaction`]), so a batch never waits long behind a
+/// transaction that holds a catalog table. A failure leaves the database
+/// as it was, and the key statements read the digests until the next try:
+/// the revision is an optimization, never a requirement.
 ///
 /// # Arguments
 ///
 /// * `conn` - the autocommit connection the batch runs on.
-/// * `key` - the key [`postgres_key`] just read, which says whether the
-///   revision is installed (`rev:` keys) and the catalog watched.
+/// * `key` - the key [`postgres_key`] just read, which says where the
+///   revision stands and whether the catalog is watched.
 async fn ensure_schema_revision(conn: &DatabaseConnection, key: &SnapshotKey) {
-    let watched = key.catalog.starts_with("rev:");
-    if watched || conn.get_database_backend() != sea_orm::DatabaseBackend::Postgres {
+    let needed = match key.revision {
+        RevisionState::InForce => !key.catalog.is_revision(),
+        RevisionState::Absent => true,
+        RevisionState::Idle => false,
+    };
+    if !needed || conn.get_database_backend() != sea_orm::DatabaseBackend::Postgres {
         return;
     }
     {
@@ -1149,13 +1265,21 @@ async fn ensure_schema_revision(conn: &DatabaseConnection, key: &SnapshotKey) {
         }
         tried.insert(key.unit.clone(), Instant::now());
     }
-    // A failure (no right to create triggers, a race with another
-    // installer) leaves the digests in charge until the next try.
+    // A failure (no right to create triggers, a lock it could not get in
+    // time, a race with another installer) leaves the digests in charge
+    // until the next try.
     let _ = install_schema_revision(conn, key.revision).await;
 }
 
+/// Whether the `bookclerk_schema_revision` event trigger exists, read on
+/// its own (it names no library table, so it answers before the catalog
+/// tables exist).
+const SCHEMA_REVISION_STATE_SQL: &str = concat!("SELECT ", postgres_key_sql!(installed));
+
 /// Installs the Postgres schema revision on the database `conn` reaches,
-/// as [`ensure_schema_revision`] does but now and whatever it tried before.
+/// as [`ensure_schema_revision`] does but now and whatever it tried before:
+/// the event trigger when none exists, then the watch on the catalog
+/// tables.
 ///
 /// # Errors
 ///
@@ -1163,27 +1287,44 @@ async fn ensure_schema_revision(conn: &DatabaseConnection, key: &SnapshotKey) {
 /// a superuser, or when a statement fails.
 #[doc(hidden)]
 pub async fn postgres_install_schema_revision(conn: &DatabaseConnection) -> Result<(), DbErr> {
-    let installed = postgres_key(conn, false)
-        .await
-        .is_some_and(|key| key.revision);
-    install_schema_revision(conn, installed).await
+    let statement = Statement::from_string(
+        sea_orm::DatabaseBackend::Postgres,
+        SCHEMA_REVISION_STATE_SQL,
+    );
+    let installed = conn
+        .query_one_raw(statement)
+        .await?
+        .is_some_and(|row| query_result_bool(&row, "installed"));
+    let state = if installed {
+        RevisionState::Idle
+    } else {
+        RevisionState::Absent
+    };
+    install_schema_revision(conn, state).await
 }
 
-/// Runs [`SCHEMA_REVISION_INSTALL_SQL`] unless `installed`, then
-/// [`SCHEMA_REVISION_WATCH_SQL`], each in a transaction of its own.
+/// Runs [`SCHEMA_REVISION_INSTALL_SQL`] when the event trigger is
+/// [`RevisionState::Absent`], then [`SCHEMA_REVISION_WATCH_SQL`], each in a
+/// transaction of its own.
 ///
 /// # Errors
 ///
 /// Returns [`DbErr`] when the event trigger has to be installed and the
 /// role is not a superuser, or when a statement fails.
-async fn install_schema_revision(conn: &DatabaseConnection, installed: bool) -> Result<(), DbErr> {
-    if !installed {
-        if !postgres_role_is_superuser(conn).await {
-            return Err(DbErr::Custom(
-                "unavailable: only a superuser can install the schema revision".into(),
-            ));
+async fn install_schema_revision(
+    conn: &DatabaseConnection,
+    state: RevisionState,
+) -> Result<(), DbErr> {
+    match state {
+        RevisionState::Absent => {
+            if !postgres_role_is_superuser(conn).await {
+                return Err(DbErr::Custom(
+                    "unavailable: only a superuser can install the schema revision".into(),
+                ));
+            }
+            run_script_in_transaction(conn, SCHEMA_REVISION_INSTALL_SQL).await?;
         }
-        run_script_in_transaction(conn, SCHEMA_REVISION_INSTALL_SQL).await?;
+        RevisionState::Idle | RevisionState::InForce => {}
     }
     run_script_in_transaction(conn, SCHEMA_REVISION_WATCH_SQL).await
 }
@@ -1204,6 +1345,10 @@ async fn postgres_role_is_superuser(conn: &DatabaseConnection) -> bool {
 /// Runs the statements of `script` in order, in one transaction on `conn`,
 /// rolling it back on the first failure.
 ///
+/// The transaction gives up on a lock after 2 s and on a statement after
+/// 10 s, so an install that runs before a batch never stalls it (or the
+/// writers queued behind its lock request) for long.
+///
 /// # Errors
 ///
 /// Returns [`DbErr`] when a statement fails or the transaction cannot
@@ -1214,7 +1359,11 @@ async fn run_script_in_transaction(
 ) -> Result<(), DbErr> {
     let backend = conn.get_database_backend();
     let txn = conn.begin().await?;
-    for statement in script {
+    let bounds = [
+        "SET LOCAL lock_timeout = '2s'",
+        "SET LOCAL statement_timeout = '10s'",
+    ];
+    for statement in bounds.iter().chain(script) {
         if let Err(err) = txn
             .execute_raw(Statement::from_string(backend, *statement))
             .await
@@ -1250,10 +1399,10 @@ pub async fn sqlite_snapshot_key(conn: &impl ConnectionTrait) -> Option<(String,
 #[derive(Default)]
 struct SnapshotMemo {
     /// The binding catalog, under [`SnapshotKey::catalog`].
-    catalog: Option<(String, Arc<SqlTypeEnv>)>,
+    catalog: Option<(PartKey, Arc<SqlTypeEnv>)>,
     /// The live physical tables, under [`SnapshotKey::physical`], once a
     /// host batch has loaded them.
-    physical: Option<(String, Arc<SqlTypeEnv>)>,
+    physical: Option<(PartKey, Arc<SqlTypeEnv>)>,
 }
 
 /// Most databases [`SNAPSHOT_MEMO`] remembers (the library and the
@@ -3791,59 +3940,86 @@ mod tests {
         }
     }
 
-    /// A [`SnapshotKey`] for the `postgres:local:/db/public` unit.
-    fn key(catalog: &str, physical: Option<&str>, revision: bool) -> Option<SnapshotKey> {
+    /// A [`SnapshotKey`] for the `postgres:local:/db/public` unit; a key
+    /// written `rev:<token>` is a [`PartKey::Revision`].
+    fn key(catalog: &str, physical: Option<&str>, revision: RevisionState) -> Option<SnapshotKey> {
+        let part = |key: &str| match key.strip_prefix("rev:") {
+            Some(token) => PartKey::Revision(token.to_string()),
+            None => PartKey::Content(key.to_string()),
+        };
         Some(SnapshotKey {
             unit: "postgres:local:/db/public".into(),
-            catalog: catalog.into(),
-            physical: physical.map(str::to_string),
+            catalog: part(catalog),
+            physical: physical.map(part),
             revision,
         })
+    }
+
+    /// Key row flags: catalog `watched`, event trigger `installed`.
+    fn flags(watched: bool, installed: bool) -> KeyFlags {
+        KeyFlags {
+            watched,
+            installed,
+            changed: false,
+        }
     }
 
     #[test]
     fn a_postgres_digest_key_needs_every_cell() {
         let unit = "postgres:local:/db/public";
+        let absent = RevisionState::Absent;
         assert_eq!(
-            postgres_key_from_cells(key_row(unit, "", "p"), false, true),
-            key("c:l", Some("p"), false)
+            postgres_key_from_cells(key_row(unit, "", "p"), flags(false, false), true),
+            key("c:l", Some("p"), absent)
         );
         assert_eq!(
-            postgres_key_from_cells(key_row(unit, "", ""), false, false),
-            key("c:l", None, false),
+            postgres_key_from_cells(key_row(unit, "", ""), flags(false, false), false),
+            key("c:l", None, absent),
             "a catalog key does not need the column digest"
         );
         assert_eq!(
-            postgres_key_from_cells(key_row("", "", "p"), false, true),
+            postgres_key_from_cells(key_row("", "", "p"), flags(false, false), true),
             None
         );
         assert_eq!(
-            postgres_key_from_cells(key_row(unit, "", ""), false, true),
+            postgres_key_from_cells(key_row(unit, "", ""), flags(false, false), true),
             None
         );
         assert_eq!(
-            postgres_key_from_cells(key_row(unit, "", "p"), true, true),
-            key("c:l", Some("p"), false),
-            "watched catalog tables mean nothing without the revision"
+            postgres_key_from_cells(key_row(unit, "", "p"), flags(true, true), true),
+            key("c:l", Some("p"), RevisionState::Idle),
+            "an event trigger out of force keys nothing"
         );
     }
 
     #[test]
     fn a_postgres_revision_keys_what_it_covers() {
         let unit = "postgres:local:/db/public";
+        let in_force = RevisionState::InForce;
         assert_eq!(
-            postgres_key_from_cells(key_row(unit, "t1", ""), true, true),
-            key("rev:t1", Some("rev:t1"), true)
+            postgres_key_from_cells(key_row(unit, "t1", ""), flags(true, true), true),
+            key("rev:t1", Some("rev:t1"), in_force)
         );
         assert_eq!(
-            postgres_key_from_cells(key_row(unit, "t1", ""), false, true),
-            key("c:l", Some("rev:t1"), true),
+            postgres_key_from_cells(key_row(unit, "t1", ""), flags(false, true), true),
+            key("c:l", Some("rev:t1"), in_force),
             "unwatched catalog tables keep their digests"
         );
         assert_eq!(
-            postgres_key_from_cells(key_row(unit, "t1", ""), true, false),
-            key("rev:t1", None, true)
+            postgres_key_from_cells(key_row(unit, "t1", ""), flags(true, true), false),
+            key("rev:t1", None, in_force)
         );
+        let changed = KeyFlags {
+            changed: true,
+            ..flags(true, true)
+        };
+        assert_eq!(
+            postgres_key_from_cells(key_row(unit, "", ""), changed, true),
+            None,
+            "a transaction that changed the schema reads no key"
+        );
+        assert_eq!(PartKey::Revision("t1".into()).to_string(), "rev:t1");
+        assert_eq!(PartKey::Content("c:l".into()).to_string(), "c:l");
     }
 
     #[test]

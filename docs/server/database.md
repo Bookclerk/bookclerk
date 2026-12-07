@@ -270,32 +270,44 @@ BEGIN;
 SELECT pg_advisory_xact_lock(hashtext('bookclerk_schema_revision'));
 CREATE SCHEMA IF NOT EXISTS bookclerk_schema_revision;
 CREATE TABLE IF NOT EXISTS bookclerk_schema_revision.pending (txid xid8 PRIMARY KEY);
-CREATE OR REPLACE FUNCTION bookclerk_schema_revision.mark() RETURNS void
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $mark$
+DO $owner$
 BEGIN
-    PERFORM set_config('bookclerk.schema_changed', 'on', true);
-    IF current_setting('transaction_read_only') = 'off' THEN
+    IF NOT (SELECT r.rolsuper FROM pg_catalog.pg_namespace n
+            JOIN pg_catalog.pg_roles r ON r.oid = n.nspowner
+            WHERE n.nspname = 'bookclerk_schema_revision')
+        OR NOT (SELECT r.rolsuper FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_roles r ON r.oid = c.relowner
+            WHERE c.oid = 'bookclerk_schema_revision.pending'::pg_catalog.regclass) THEN
+        RAISE EXCEPTION 'bookclerk_schema_revision is owned by a role that is not a superuser';
+    END IF;
+END $owner$;
+CREATE OR REPLACE FUNCTION bookclerk_schema_revision.mark() RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $mark$
+BEGIN
+    PERFORM pg_catalog.set_config('bookclerk.schema_changed', 'on', true);
+    IF pg_catalog.current_setting('transaction_read_only') = 'off' THEN
         INSERT INTO bookclerk_schema_revision.pending (txid)
-            VALUES (pg_current_xact_id()) ON CONFLICT DO NOTHING;
+            VALUES (pg_catalog.pg_current_xact_id()) ON CONFLICT DO NOTHING;
     END IF;
 END $mark$;
 CREATE OR REPLACE FUNCTION bookclerk_schema_revision.on_ddl() RETURNS event_trigger
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $ddl$
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $ddl$
 BEGIN
     PERFORM bookclerk_schema_revision.mark();
 END $ddl$;
 CREATE OR REPLACE FUNCTION bookclerk_schema_revision.on_write() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $write$
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $write$
 BEGIN
     PERFORM bookclerk_schema_revision.mark();
     RETURN NULL;
 END $write$;
 CREATE OR REPLACE FUNCTION bookclerk_schema_revision.on_commit() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $commit$
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $commit$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_event_trigger WHERE evtname = 'bookclerk_schema_revision') THEN
-        EXECUTE format('COMMENT ON EVENT TRIGGER bookclerk_schema_revision IS %L',
-            gen_random_uuid()::text);
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger
+            WHERE evtname = 'bookclerk_schema_revision') THEN
+        EXECUTE pg_catalog.format('COMMENT ON EVENT TRIGGER bookclerk_schema_revision IS %L',
+            pg_catalog.gen_random_uuid()::text);
     END IF;
     DELETE FROM bookclerk_schema_revision.pending WHERE txid = NEW.txid;
     RETURN NULL;
@@ -308,36 +320,47 @@ GRANT USAGE ON SCHEMA bookclerk_schema_revision TO PUBLIC;
 GRANT EXECUTE ON FUNCTION bookclerk_schema_revision.on_write() TO PUBLIC;
 DO $install$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_trigger
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
             WHERE tgname = 'bookclerk_schema_revision'
-            AND tgrelid = 'bookclerk_schema_revision.pending'::regclass) THEN
+            AND tgrelid = 'bookclerk_schema_revision.pending'::pg_catalog.regclass) THEN
         CREATE CONSTRAINT TRIGGER bookclerk_schema_revision
             AFTER INSERT ON bookclerk_schema_revision.pending
             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
             EXECUTE FUNCTION bookclerk_schema_revision.on_commit();
+        ALTER TABLE bookclerk_schema_revision.pending
+            ENABLE ALWAYS TRIGGER bookclerk_schema_revision;
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_event_trigger WHERE evtname = 'bookclerk_schema_revision') THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger
+            WHERE evtname = 'bookclerk_schema_revision') THEN
         CREATE EVENT TRIGGER bookclerk_schema_revision ON ddl_command_end
             EXECUTE FUNCTION bookclerk_schema_revision.on_ddl();
+        ALTER EVENT TRIGGER bookclerk_schema_revision ENABLE ALWAYS;
     END IF;
+    EXECUTE pg_catalog.format('COMMENT ON EVENT TRIGGER bookclerk_schema_revision IS %L',
+        pg_catalog.gen_random_uuid()::text);
 END $install$;
-ALTER TABLE bookclerk_schema_revision.pending ENABLE ALWAYS TRIGGER bookclerk_schema_revision;
-ALTER EVENT TRIGGER bookclerk_schema_revision ENABLE ALWAYS;
 COMMIT;
 ```
 
 To remove it, run `DROP EVENT TRIGGER bookclerk_schema_revision;` and
 `DROP SCHEMA bookclerk_schema_revision CASCADE;` as a superuser. A guest
-whose role is a superuser installs it again on its next batch, so run the
-library with a role that isn't one.
+whose role is a superuser installs it again on its next batch, so either
+run the library with a role that isn't one, or disable the trigger instead
+with `ALTER EVENT TRIGGER bookclerk_schema_revision DISABLE;`.
 
 > [!NOTE]
 > The guest checks that both triggers are enabled for every session, with
 > nothing narrowing what they fire on. When anything differs (a disabled
 > trigger, a catalog table restored without its trigger) it reads the
 > digests instead, so a missing or altered trigger costs speed, never
-> correctness. A superuser who turns event triggers off on purpose is
-> outside what it can detect.
+> correctness. It never re-enables or replaces an event trigger that
+> exists: to pause the revision, disable the trigger. A superuser who turns
+> event triggers off for a session on purpose is outside what it can
+> detect.
+
+The script refuses to run when a role that isn't a superuser already owns
+a `bookclerk_schema_revision` schema or `pending` table, because the
+functions write to that table with superuser rights.
 
 ### How the Postgres guest reaches the server
 

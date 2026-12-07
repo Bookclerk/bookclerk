@@ -285,6 +285,15 @@ async fn postgres_the_revision_key_changes_with_every_schema_change_and_never_re
     let (_, now) = postgres_key(&db).await;
     assert_ne!(now, last, "a replica-mode session still moves it");
     last = now;
+    postgres_exec(
+        &other,
+        "DO $$ BEGIN CREATE TEMP TABLE pg_event_trigger (evtname name); \
+         CREATE TABLE memo_shadow (id TEXT); END $$",
+    )
+    .await;
+    let (_, now) = postgres_key(&db).await;
+    assert_ne!(now, last, "a temporary table cannot stand in for a catalog");
+    last = now;
 
     // Undoing a change moves the token again rather than restoring it.
     let ledger = |fingerprint: &str| {
@@ -318,9 +327,8 @@ async fn postgres_the_revision_key_changes_with_every_schema_change_and_never_re
 }
 
 /// Inside a transaction that has changed the schema itself, the revision
-/// (which only moves when that transaction commits) is not used: the key
-/// read there falls back to the digests, which describe what the
-/// transaction sees.
+/// (which only moves when that transaction commits) is not used and no
+/// key is read, so the transaction loads the snapshot it sees afresh.
 #[tokio::test]
 #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL"]
 async fn postgres_a_transaction_that_changed_the_schema_reads_no_revision() {
@@ -345,11 +353,11 @@ async fn postgres_a_transaction_that_changed_the_schema_reads_no_revision() {
     ))
     .await
     .unwrap();
-    let inside = bookclerk_db_exec::postgres_snapshot_key(&txn)
-        .await
-        .unwrap()
-        .1;
-    assert!(!inside.contains("rev:"), "{inside}");
+    assert_eq!(
+        bookclerk_db_exec::postgres_snapshot_key(&txn).await,
+        None,
+        "no key, so the transaction loads what it sees afresh"
+    );
     txn.rollback().await.unwrap();
     assert_eq!(
         postgres_key(&db).await.1,
@@ -441,6 +449,21 @@ async fn postgres_a_role_that_is_not_a_superuser_keeps_the_digests() {
     assert!(bookclerk_db_exec::postgres_install_schema_revision(&db)
         .await
         .is_err());
+
+    // A schema of that name the role made first is refused, since the
+    // functions would write to it with superuser rights.
+    let database = postgres_database_name(&admin).await;
+    postgres_exec(
+        &admin,
+        &format!("GRANT CREATE ON DATABASE {database} TO {role}"),
+    )
+    .await;
+    postgres_exec(&db, "CREATE SCHEMA bookclerk_schema_revision").await;
+    let refused = bookclerk_db_exec::postgres_install_schema_revision(&admin)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("not a superuser"), "{refused}");
+    postgres_exec(&db, "DROP SCHEMA bookclerk_schema_revision").await;
 
     bookclerk_db_exec::postgres_install_schema_revision(&admin)
         .await

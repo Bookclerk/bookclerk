@@ -50,9 +50,15 @@ enforces.
    installs the event trigger once; the adapter then adds the catalog
    triggers itself, as the tables' owner.
 4. Inside a transaction that has changed the schema itself, the token still
-   names the state before that change, so the key read there uses the
-   digests.
-5. Independently of the revision, the binding catalog and the live tables
+   names the state before that change, so no key is read there and the
+   transaction loads the snapshot it sees afresh. In other transactions a
+   remembered snapshot is reused when its key matches, but never stored.
+5. The adapter installs the event trigger only when none exists, and never
+   re-enables or replaces one: an operator pauses the revision by disabling
+   it. The functions run with `search_path = pg_catalog, pg_temp` and
+   qualified names, and the install refuses a schema or table of theirs
+   owned by a role that isn't a superuser.
+6. Independently of the revision, the binding catalog and the live tables
    are remembered under keys of their own, and a plugin binding's batch,
    which never reads the live tables, never reads their key.
 
