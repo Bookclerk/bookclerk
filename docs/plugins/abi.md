@@ -2735,12 +2735,15 @@ an adapter must not assume one call ends before the next begins.
   - `commit`, `rollback`, statements on an open transaction and handle
     upkeep (`closeHandle`, `commitStagedUnit` and the like) use reserved
     slots, so a guest whose lanes are full can still finish what it began.
-  - A call whose deadline (`deadlineUnixMs`) passes, or that is cancelled,
-    fenced or abandoned by its caller before it runs, fails without the
-    guest seeing it. For autocommit calls and handle batches the wait for
-    a lane counts against the deadline. Statements on an open transaction
-    are checked when they reach the front of the guest's queue. A call
-    past a full waiting room fails at once with `unavailable`.
+  - An autocommit call, handle batch or statement on an open transaction
+    whose deadline (`deadlineUnixMs`) passes, or that is cancelled, fenced
+    or abandoned by its caller before it runs, fails without the guest
+    seeing it. For autocommit calls and handle batches the wait for a lane
+    counts against the deadline; statements on an open transaction are
+    checked when they reach the front of the guest's queue. `commit`,
+    `rollback` and handle upkeep end work already started, so they run
+    even when their caller has left. A call past a full waiting room fails
+    at once with `unavailable`.
   - Stopping the guest doesn't queue behind its calls: calls still waiting
     for a slot or queued are answered `unavailable` at once, and calls
     already running get a short while to answer.
