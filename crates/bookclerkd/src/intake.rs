@@ -1944,6 +1944,155 @@ mod tests {
         }
     }
 
+    /// A local disk whose native move of a `lost-native` file completes and
+    /// then loses its reply.
+    #[derive(Clone)]
+    struct LostNativeMoveReply(LocalFsBackend);
+
+    #[async_trait]
+    impl StorageBackend for LostNativeMoveReply {
+        fn name(&self) -> &'static str {
+            "lost-native-move-reply"
+        }
+
+        fn clone_box(&self) -> Box<dyn StorageBackend> {
+            Box::new(self.clone())
+        }
+
+        fn capabilities(&self) -> StorageCapabilities {
+            self.0.capabilities()
+        }
+
+        async fn list_hinted(&self, request: &ListRequest) -> StorageResult<HintedListPage> {
+            self.0.list_hinted(request).await
+        }
+
+        async fn delete_if_match(&self, key: &str, expected: &str) -> StorageResult<()> {
+            self.0.delete_if_match(key, expected).await
+        }
+
+        async fn delete(&self, key: &str) -> StorageResult<()> {
+            self.0.delete(key).await
+        }
+
+        async fn move_object(
+            &self,
+            from: &str,
+            to: &str,
+            options: &MoveOptions,
+        ) -> StorageResult<MoveResult> {
+            let moved = self.0.move_object(from, to, options).await?;
+            if from.contains("lost-native") {
+                return Err(StorageError::Remote("no move response".into()));
+            }
+            Ok(moved)
+        }
+
+        async fn put(&self, key: &str, data: Bytes, meta: ObjectMeta) -> StorageResult<()> {
+            self.0.put(key, data, meta).await
+        }
+
+        async fn get(&self, key: &str) -> StorageResult<Bytes> {
+            self.0.get(key).await
+        }
+
+        async fn exists(&self, key: &str) -> StorageResult<bool> {
+            self.0.exists(key).await
+        }
+
+        async fn probe(&self, key: &str) -> StorageResult<ObjectProbe> {
+            self.0.probe(key).await
+        }
+
+        async fn copy(&self, from: &str, to: &str) -> StorageResult<()> {
+            self.0.copy(from, to).await
+        }
+
+        async fn list_page(
+            &self,
+            prefix: &str,
+            cursor: Option<&str>,
+            limit: u32,
+        ) -> StorageResult<ListPage> {
+            self.0.list_page(prefix, cursor, limit).await
+        }
+
+        async fn get_stream(
+            &self,
+            key: &str,
+            range: Option<ByteRange>,
+        ) -> StorageResult<(ObjectProbe, Pin<Box<dyn AsyncRead + Send>>)> {
+            self.0.get_stream(key, range).await
+        }
+
+        async fn put_stream(
+            &self,
+            key: &str,
+            body: Pin<Box<dyn AsyncRead + Send>>,
+            meta: ObjectMeta,
+        ) -> StorageResult<PutStreamResult> {
+            self.0.put_stream(key, body, meta).await
+        }
+
+        async fn put_stream_conditional(
+            &self,
+            key: &str,
+            body: Pin<Box<dyn AsyncRead + Send>>,
+            meta: ObjectMeta,
+            condition: &WriteCondition,
+        ) -> StorageResult<ConditionalPutResult> {
+            self.0
+                .put_stream_conditional(key, body, meta, condition)
+                .await
+        }
+    }
+
+    /// A native move that completed but lost its reply leaves the rest of
+    /// the item unconfirmed, so a later pass does not offer it again; a
+    /// native move that failed with the source in place is a plain stop.
+    #[tokio::test]
+    async fn a_lost_native_move_reply_stays_unconfirmed() {
+        let prefix = "drop/";
+        for (first, moved) in [("01-lost-native.mp3", true), ("01-plain.mp3", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            write(dir.path(), &format!("drop/Book/{first}"), b"first");
+            write(dir.path(), "drop/Book/02.mp3", b"second");
+            if !moved {
+                // An occupied archive name refuses the move with the source kept.
+                write(
+                    dir.path(),
+                    &format!("drop/_imported/2026-11-20/Book/{first}"),
+                    b"other",
+                );
+            }
+            let backend = LostNativeMoveReply(
+                LocalFsBackend::new(dir.path().to_owned())
+                    .unwrap()
+                    .with_fs_kind(bookclerk_storage::fs_kind::FsKind::Local),
+            );
+            let settings = IntakeSettings::for_patron(1);
+            let listing = observe(&backend, prefix, &settings).await.unwrap();
+            let item = listing.item("Book").unwrap();
+            let result = relocate(
+                &backend,
+                prefix,
+                &listing,
+                Some(item),
+                "Book",
+                "_imported/2026-11-20",
+            )
+            .await;
+            if moved {
+                assert!(matches!(result, Cleanup::Unconfirmed { .. }), "{result:?}");
+                assert!(!dir.path().join(format!("drop/Book/{first}")).exists());
+            } else {
+                assert!(matches!(result, Cleanup::Stopped { .. }), "{result:?}");
+                assert!(dir.path().join(format!("drop/Book/{first}")).exists());
+            }
+            assert!(dir.path().join("drop/Book/02.mp3").exists());
+        }
+    }
+
     /// Three objects in one prefix: stable, replaced after listing, and
     /// lacking a provider identity despite having a content signature.
     fn versioned_bucket(dir: &std::path::Path, prefix: &str) -> VersionedBucket {
