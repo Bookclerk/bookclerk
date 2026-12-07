@@ -1303,9 +1303,10 @@ async fn concurrent_pins_never_leave_an_older_version_on_top() {
     .await
     .unwrap();
     assert_eq!(first.change, SchemaPinChange::Pinned);
-    // Two nodes race from the same 0.1.0 read: whichever order the writes
-    // land in, 0.3.0 ends on top and 0.2.0 reports itself stale or upgraded
-    // from 0.1.0 (never over 0.3.0).
+    // Two nodes race from 0.1.0: whichever order the reads and writes land
+    // in, 0.3.0 ends on top and 0.2.0 reports itself stale or upgraded from
+    // 0.1.0 (never over 0.3.0). 0.3.0 upgrades from 0.1.0, or from 0.2.0
+    // when that write landed before 0.3.0 read the pin.
     let newer = SchemaPin {
         plugin_key: KEY,
         manifest_id: "fxrace",
@@ -1327,18 +1328,24 @@ async fn concurrent_pins_never_leave_an_older_version_on_top() {
         pin_plugin_schema(&store, &older),
     );
     let (a, b) = (a.unwrap(), b.unwrap());
-    assert_eq!(
-        a.change,
-        SchemaPinChange::Upgraded {
-            previous_version: "0.1.0".into()
-        }
-    );
-    let older_outcome_ok = match &b.change {
-        SchemaPinChange::Stale { .. } => true,
-        SchemaPinChange::Upgraded { previous_version } => previous_version == "0.1.0",
+    let older_outcome_ok = match (&a.change, &b.change) {
+        (
+            SchemaPinChange::Upgraded {
+                previous_version: newer_from,
+            },
+            SchemaPinChange::Stale { .. },
+        ) => newer_from == "0.1.0",
+        (
+            SchemaPinChange::Upgraded {
+                previous_version: newer_from,
+            },
+            SchemaPinChange::Upgraded {
+                previous_version: older_from,
+            },
+        ) => older_from == "0.1.0" && (newer_from == "0.1.0" || newer_from == "0.2.0"),
         _ => false,
     };
-    assert!(older_outcome_ok, "{:?}", b.change);
+    assert!(older_outcome_ok, "{:?} / {:?}", a.change, b.change);
     let pinned = load_plugin_schema(&store, KEY).await.unwrap().unwrap();
     assert_eq!(pinned.package_version, "0.3.0");
     assert_eq!(pinned.recorded_by_node, "node-a");
