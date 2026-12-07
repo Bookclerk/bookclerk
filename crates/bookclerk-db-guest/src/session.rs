@@ -1943,7 +1943,27 @@ async fn pop_finish(
         }
         Ok(())
     } else {
+        #[cfg(test)]
+        pause_rollback_for_test(txn_id).await;
         txn.rollback().await.map_err(|e| e.to_string())
+    }
+}
+
+/// Transactions whose rollback a test holds back, with how long, so a
+/// rollback can be made to cross a view's expiry.
+#[cfg(test)]
+static PAUSED_ROLLBACKS: LazyLock<std::sync::Mutex<HashMap<String, std::time::Duration>>> =
+    LazyLock::new(Default::default);
+
+/// Waits out the pause a test set for `txn_id`'s rollback, if any.
+#[cfg(test)]
+async fn pause_rollback_for_test(txn_id: &str) {
+    let pause = PAUSED_ROLLBACKS
+        .lock()
+        .ok()
+        .and_then(|mut paused| paused.remove(txn_id));
+    if let Some(pause) = pause {
+        tokio::time::sleep(pause).await;
     }
 }
 
