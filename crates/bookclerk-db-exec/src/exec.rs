@@ -119,6 +119,11 @@ pub struct AtomicSession {
     /// Extra catalog snapshot merged before typing host-authored SQL
     /// (canonical host schema). Empty for plugin-binding execute.
     pub type_env: SqlTypeEnv,
+    /// On PostgreSQL inside an open transaction, set `statement_timeout`
+    /// to the time left before [`Self::deadline_unix_ms`] ahead of every
+    /// statement, so the server cancels any one of them at the deadline
+    /// (a read view's end).
+    pub bound_each_statement: bool,
 }
 
 impl AtomicSession {
@@ -129,7 +134,17 @@ impl AtomicSession {
             cancel: None,
             deadline_unix_ms,
             type_env: SqlTypeEnv::new(),
+            bound_each_statement: false,
         }
+    }
+
+    /// Bounds every PostgreSQL statement of a batch in an open transaction
+    /// by the time left before the deadline (see
+    /// [`Self::bound_each_statement`]).
+    #[must_use]
+    pub fn bounding_each_statement(mut self) -> Self {
+        self.bound_each_statement = true;
+        self
     }
 
     /// Attaches a host cancel flag (job fence) to this session.

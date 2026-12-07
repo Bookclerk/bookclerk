@@ -840,6 +840,40 @@ fn run_query(
     Ok(Some(out))
 }
 
+/// True when `sql` is one savepoint statement (`SAVEPOINT name`,
+/// `RELEASE [SAVEPOINT] name` or `ROLLBACK [TRANSACTION] TO [SAVEPOINT]
+/// name`) and nothing else.
+fn is_savepoint_control(sql: &str) -> bool {
+    let words: Vec<String> = sql
+        .trim()
+        .trim_end_matches(';')
+        .split_whitespace()
+        .map(str::to_ascii_uppercase)
+        .collect();
+    let name_ok = |rest: &[String]| matches!(rest, [name] if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+    match words.as_slice() {
+        [first, rest @ ..] if first == "SAVEPOINT" => name_ok(rest),
+        [first, rest @ ..] if first == "RELEASE" => match rest {
+            [kw, tail @ ..] if kw == "SAVEPOINT" => name_ok(tail),
+            _ => name_ok(rest),
+        },
+        [first, rest @ ..] if first == "ROLLBACK" => {
+            let rest = match rest {
+                [kw, tail @ ..] if kw == "TRANSACTION" => tail,
+                _ => rest,
+            };
+            match rest {
+                [to, tail @ ..] if to == "TO" => match tail {
+                    [kw, name @ ..] if kw == "SAVEPOINT" => name_ok(name),
+                    _ => name_ok(tail),
+                },
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 /// The error for a write inside a read-only batch's read transaction.
 fn snapshot_write_err() -> DbErr {
     DbErr::Custom(
@@ -1665,6 +1699,16 @@ impl ProxyDatabaseTrait for SqliteProxy {
             return Err(txn_broken_err());
         }
         if self.read_batch().is_some() {
+            // A savepoint inside a read transaction marks nothing to undo:
+            // the reader cannot write, so `SAVEPOINT`, `RELEASE` and
+            // `ROLLBACK TO` change nothing and are answered here (a read
+            // view's statements run inside a nested savepoint).
+            if statement.values.is_none() && is_savepoint_control(&statement.sql) {
+                return Ok(ProxyExecResult {
+                    last_insert_id: 0,
+                    rows_affected: 0,
+                });
+            }
             return Err(snapshot_write_err());
         }
         let permit = self.acquire_for_statement().await;
@@ -2209,6 +2253,31 @@ fn rusqlite_to_sea(v: rusqlite::types::Value, decl_type: Option<&str>, column: &
 #[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::summarize_sql;
+
+    #[test]
+    fn savepoint_control_is_recognised_and_nothing_else() {
+        for sql in [
+            "SAVEPOINT bookclerk_nested_atomic",
+            "release savepoint sp_1;",
+            "RELEASE sp",
+            "ROLLBACK TO SAVEPOINT sp",
+            "ROLLBACK TRANSACTION TO sp",
+        ] {
+            assert!(super::is_savepoint_control(sql), "{sql}");
+        }
+        for sql in [
+            "ROLLBACK",
+            "SAVEPOINT",
+            "SAVEPOINT a; DELETE FROM t",
+            "SAVEPOINT a b",
+            "RELEASE SAVEPOINT",
+            "ROLLBACK TO",
+            "INSERT INTO t VALUES (1)",
+            "SAVEPOINT \"quoted\"",
+        ] {
+            assert!(!super::is_savepoint_control(sql), "{sql}");
+        }
+    }
 
     #[tokio::test]
     async fn preview_refuses_writes_and_cannot_recreate_a_vanished_source() {

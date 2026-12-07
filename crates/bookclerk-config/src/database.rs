@@ -256,9 +256,9 @@ pub struct PostgresConnectionsConfig {
     /// Most server connections the guest holds at once, every pool and
     /// reserve included (default 20).
     pub max: u32,
-    /// Size of the library pool, at least 2 (default 10).
+    /// Size of the library pool, at least 1 (default 10).
     pub library: u32,
-    /// Most connections one plugin database binding's pool holds, at least 2
+    /// Most connections one plugin database binding's pool holds, at least 1
     /// (default 2).
     pub per_binding: u32,
     /// Connections set aside for creating and dropping binding databases and
@@ -301,7 +301,7 @@ impl PostgresConnectionsConfig {
     /// # Errors
     ///
     /// Returns [`ConfigError::Invalid`] when `library` or `per_binding` is
-    /// below 2 (a batch can need two connections), `acquire_timeout_secs` is
+    /// 0 (every pool needs a connection to run batches on), `acquire_timeout_secs` is
     /// 0, or `library + maintenance + listener` exceeds `max`.
     pub fn validate(&self) -> Result<()> {
         let invalid = |what: String| {
@@ -309,11 +309,11 @@ impl PostgresConnectionsConfig {
                 "[database.postgres.connections] {what}"
             )))
         };
-        if self.library < 2 {
-            return invalid("library must be at least 2".into());
+        if self.library < 1 {
+            return invalid("library must be at least 1".into());
         }
-        if self.per_binding < 2 {
-            return invalid("per_binding must be at least 2".into());
+        if self.per_binding < 1 {
+            return invalid("per_binding must be at least 1".into());
         }
         if self.acquire_timeout_secs == 0 {
             return invalid("acquire_timeout_secs must be at least 1".into());
@@ -501,12 +501,12 @@ mod tests {
         let base = PostgresConnectionsConfig::default();
         for (bad, needle) in [
             (
-                PostgresConnectionsConfig { library: 1, ..base },
+                PostgresConnectionsConfig { library: 0, ..base },
                 "library must",
             ),
             (
                 PostgresConnectionsConfig {
-                    per_binding: 1,
+                    per_binding: 0,
                     ..base
                 },
                 "per_binding",

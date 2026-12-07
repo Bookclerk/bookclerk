@@ -144,11 +144,10 @@ pub struct PostgresConnectionBudget {
 
 /// Fewest connections any pool that runs batches may hold.
 ///
-/// A batch whose `SELECT` returns no rows describes it on a second pooled
-/// connection while its transaction holds the first, so a one-connection
-/// pool would stall that batch until the acquire timeout.
+/// A batch needs only the connection it runs on, even to describe a
+/// `SELECT` that returns no rows, so one connection is enough.
 #[cfg(feature = "host")]
-pub const MIN_POOL_CONNECTIONS: u32 = 2;
+pub const MIN_POOL_CONNECTIONS: u32 = 1;
 
 #[cfg(feature = "host")]
 impl Default for PostgresConnectionBudget {
@@ -423,12 +422,12 @@ mod tests {
         assert_eq!(base.binding_room(), 8);
         for (budget, needle) in [
             (
-                PostgresConnectionBudget { library: 1, ..base },
+                PostgresConnectionBudget { library: 0, ..base },
                 "connections.library",
             ),
             (
                 PostgresConnectionBudget {
-                    per_binding: 1,
+                    per_binding: 0,
                     ..base
                 },
                 "connections.per_binding",

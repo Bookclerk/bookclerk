@@ -615,7 +615,7 @@ mod tests {
     fn the_first_budget_serves_the_process_and_later_settings_are_ignored() {
         let cell = OnceLock::new();
         let invalid = PostgresConnectionBudget {
-            library: 1,
+            library: 0,
             ..PostgresConnectionBudget::default()
         };
         let err = budget_in(&cell, invalid).unwrap_err();
