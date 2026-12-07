@@ -858,7 +858,8 @@ SHA-256, with the member, their role and the session's times.
 
 - Sessions end 8 hours after sign-in, so a member removed from the
   organization loses access within 8 hours.
-- Sign-out deletes the row, and owners can sign everyone out.
+- Sign-out deletes the row, and owners can sign everyone out, which also
+  revokes every [connected agent](#mcp-server-for-agents).
 - State-changing requests are POSTs that also need a same-origin `Origin`
   header. The dashboard sends `Referrer-Policy: no-referrer`, under which
   browsers send `Origin: null` on its own forms (such as **Sign out**), so
@@ -919,7 +920,7 @@ acknowledgement and expiry limits. Recalculate the table when changing them.
 The remainder covers the sweep's bucket-name checkpoint (at most 48 scheduled
 updates a day), monthly install salts, sender deletions, expired check-ins and
 access codes, and other dashboard activity including sign-ins, access logs,
-mutes, triage and sync. A catch-up after a missed maintenance run and manual
+mutes, triage and sync, and connected agents (a grant row, its last use at most every 5 minutes, a daily read counter per member, and each report's injection screen verdict once). A catch-up after a missed maintenance run and manual
 administrative activity can use more of that headroom. Check-ins live for 35
 days; the cron also drops prior months' salts.
 
@@ -1248,6 +1249,66 @@ it on the overview.
 - **Limits.** 32 MiB per report and 50 reports a day across kinds.
 - **Off.** Without `SEALED_REPORTS_KEY` or `DASHBOARD_DB` the CI routes
   answer 503, and the workflow step that sends a report fails.
+
+### MCP server for agents
+
+Members can connect a coding agent to the collector, so it reads reports
+and their issue links itself, and maintainers can let it read sealed CI
+reports too ([ADR](../adr/diagnostics-mcp.md)). The server is read only.
+
+To connect an agent:
+
+1. Add `https://diagnostics.<DOMAIN>/mcp` to the agent as a remote MCP
+   server (HTTP transport). The agent must support OAuth sign-in with a
+   Client ID Metadata Document; the collector offers no other
+   registration.
+2. The agent opens the browser at the collector. Sign in with GitHub if
+   you aren't already.
+3. The consent page names the agent's domain and the host the browser
+   returns to. Maintainers also see a box for sealed CI reports. Press
+   **Allow**.
+
+Access tokens last an hour and the agent refreshes them; the connection
+ends after 7 days, when you revoke it on **Connected agents** (`/agents`),
+when an owner signs everyone out, or within 5 minutes of leaving the
+organization.
+
+| Tool | Scope | Reads |
+| --- | --- | --- |
+| `list_reports` | `reports:read` | Reports newest first, with the Reports page's filters |
+| `get_report` | `reports:read` | One report's index facts, issue links and a page of its events |
+| `get_report_links` | `reports:read` | A report's issues and pull requests, and reports with the same signature |
+| `list_issue_reports` | `reports:read` | The reports an issue tracks |
+| `list_sealed` | `sealed:read` | Unexpired sealed CI reports |
+| `list_sealed_files` | `sealed:read` | The files in one sealed archive, each with an index |
+| `get_sealed_file` | `sealed:read` | One file, as text in 256 KiB windows or base64 in 64 KiB windows |
+
+Every answer has two parts. `collector` holds what the Worker produced
+itself. `submitted` holds text copied from reports, GitHub or CI output,
+with a `provenance` line saying so; control and invisible characters are
+removed from it and links outside this site and the repository are
+defanged (`hxxps://`). `collector.injection_check` on a report says
+whether a small Workers AI model found text aimed at an AI agent
+(`suspected`), found none (`clear`), or wasn't asked (`unchecked`, when
+the triage budget is spent). It is checked the first time an agent reads
+the report, and it never hides one.
+
+> [!WARNING]
+> Report text is written by anyone who can reach `/submit`. Connect only
+> agents you trust to treat it as data, and read sealed reports in a
+> session that can't push. Whatever the agent reads goes to its model
+> provider.
+
+- **Limits.** 60 calls a minute per member (`MCP_LIMIT`) and
+  `MCP_DAILY_READS` report and archive reads a day (2,000 by default).
+- **Audit.** Approvals, revocations, report reads and sealed file reads
+  are written to the access log with the agent's domain.
+- **Storage.** Grants and hashed tokens live in the `OAUTH_KV` namespace,
+  which the deploy creates; the cron purges expired ones. The
+  `global_fetch_strictly_public` compatibility flag keeps client metadata
+  fetches to public hosts.
+- **Off.** Without `OAUTH_KV`, the dashboard's GitHub App secrets or
+  `DASHBOARD_DB`, the MCP paths answer 404.
 
 ### Live updates
 

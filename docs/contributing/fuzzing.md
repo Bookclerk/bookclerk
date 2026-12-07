@@ -2229,6 +2229,60 @@ body split and percent-decoded by hand:
   `corpus/close_form/`. Oracle: an issue number, and a release version
   when closing as fixed.
 
+### Diagnostics MCP server
+
+The [MCP server](../adr/diagnostics-mcp.md) on the diagnostics collector
+lets an agent a member approved read reports. Its readers of untrusted
+input live in `tools/diagnostics-collector/`; the token, client metadata
+and redirect URI checks belong to `@cloudflare/workers-oauth-provider`.
+
+- **MCP request** (`parseMcpRequest` in `mcp-protocol.ts`). It decides
+  what an agent's `POST /mcp` runs: the HTTP checks, then one JSON-RPC
+  message in either the 2026-07-28 or the handshake-era protocol.
+  - Test and corpus: `mcp-protocol.fuzz.test.ts`, `corpus/mcp_request/`
+    (each seed holds the method, headers and body).
+  - Oracle: the transport rules written out again as a sequence of
+    checks, compared on kind, HTTP status, JSON-RPC code and id; every
+    error message comes from a fixed list, so request text is never
+    echoed.
+- **Tool arguments** (`parseToolArgs` in `mcp-tools.ts`). It decides the
+  arguments a tool runs with.
+  - Test and corpus: `mcp-protocol.fuzz.test.ts`, `corpus/tool_args/`.
+  - Oracle: a small JSON Schema validator over each tool's published
+    `inputSchema`: arguments are accepted exactly when the schema allows
+    them, and a refusal never repeats an argument.
+- **Reply sanitizer** (`sanitizeText` and `sanitizeValue` in
+  `mcp-reply.ts`). It cleans every submitted string an agent reads.
+  - Test and corpus: `mcp-reply.fuzz.test.ts`, `corpus/mcp_reply/`.
+  - Oracle: properties checked with Unicode property escapes and the URL
+    parser instead of the module's expressions. The output holds no
+    control or format character, variation selector, tag character, lone
+    surrogate or CR; every `://` left in it is a defanged `hxxp(s)` link or
+    one the URL parser sends to the project's site or repository; values
+    stay within the size and depth caps; and no key reaches a prototype.
+- **Consent and revoke forms** (`parseConsentForm`, `parseRevokeForm` and
+  `formActionSources` in `mcp-oauth.ts`). They decide whether a member
+  approves an agent, with or without sealed report access, which grant
+  Connected agents revokes, and the consent page's CSP `form-action`.
+  - Test and corpora: `mcp-forms.fuzz.test.ts`, `corpus/consent_form/`,
+    `corpus/revoke_form/`, `corpus/redirect_uri/`.
+  - Oracle: forms decoded by the test's own reader, each key allowed once;
+    a 43-character base64url handle, `approve` or `deny`, and `sealed` only
+    as `on`; a 16-character base64url grant id. A `form-action` source is
+    `'self'` and at most one scheme-host-port origin or scheme with no
+    character that could start another directive, and never `javascript:`,
+    `data:`, `vbscript:`, `blob:` or `file:`.
+- **Sealed archive reader** (`TarScanner` in `tar-reader.ts`). It lists a
+  decrypted sealed CI archive and reads one member's window from it,
+  streaming, within member, header and size caps.
+  - Test and corpus: `tar-reader.fuzz.test.ts` (Node project),
+    `corpus/sealed_tar/`.
+  - Oracle: Python's `tarfile`
+    (`scripts/tests/tar_listing_oracle.py`). Whenever the reader accepts an
+    archive, `tarfile` accepts it too and lists the same names, types,
+    sizes and link targets; chunk boundaries never change the answer, and
+    windows match the bytes written.
+
 ### Website Worker
 
 `tools/site/fuzz.test.ts` replays each corpus and runs seeded mutation

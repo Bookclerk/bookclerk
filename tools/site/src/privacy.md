@@ -1,6 +1,6 @@
 # Privacy
 
-Last changed 19 November 2026
+Last changed 7 December 2026
 
 Bookclerk is free software you run on your own computer. This page explains what information reaches the Bookclerk project when you visit this website{{#demo}}, try the live demo{{/demo}} or choose to share problem reports or usage check-ins from the app, what we do with it, and how long we keep it. We do not sell or share it for advertising, and nothing here tracks you from one site to another.
 
@@ -30,6 +30,7 @@ Consent banners are for cookies that track or profile you. Cookies that a servic
 | `bookclerk_portal_session` | Live demo | Keeps you signed in to your copy, the same way the app does on your own computer. | Until your demo ends. A copy left behind no longer works and expires within 12 hours |
 {{/demo}}| `__Host-bc_oauth` | Diagnostics dashboard | Protects the GitHub sign-in step from forgery. | 10 minutes |
 | `__Host-bc_session` | Diagnostics dashboard | Keeps a project member signed in. | 8 hours, or until sign-out |
+| `__Host-oauth-consent` | Diagnostics dashboard | Ties a member's answer on the page that connects an AI agent to the request it answers. | 10 minutes |
 
 None of them is used for analytics or advertising, and none is readable by other sites. This website itself sets none. Because every cookie is strictly needed for the service you chose to use, we do not show a consent banner.
 
@@ -60,7 +61,7 @@ With reports turned on, when Bookclerk crashes, a command or job fails, or many 
 
 Before a report leaves your computer, Bookclerk removes passwords, sign-in tokens and keys it knows about, and anything that looks like one. It also hides book titles, folder paths and account IDs, and partly masks email addresses. The collector refuses reports that still look like they contain a secret, and it does not store the IP address a report came from.
 
-Reports are stored with [Backblaze B2](https://www.backblaze.com/company/policy/privacy), a storage service, and read by project members to find and fix bugs. Once a day a job on GitHub Actions collects new reports and asks an AI model on Cloudflare (Workers AI) to group them by problem. For each problem we open an issue on our public GitHub tracker. The issue describes the problem and may quote short parts of the log, with links and anything that looks like a secret removed, and it lists the reports' IDs. The full reports are never published.
+Reports are stored with [Backblaze B2](https://www.backblaze.com/company/policy/privacy), a storage service, and read by project members to find and fix bugs, sometimes through an AI agent a member connects (see the dashboard section below). Once a day a job on GitHub Actions collects new reports and asks an AI model on Cloudflare (Workers AI) to group them by problem. For each problem we open an issue on our public GitHub tracker. The issue describes the problem and may quote short parts of the log, with links and anything that looks like a secret removed, and it lists the reports' IDs. The full reports are never published.
 
 Reports are deleted automatically 6 months after they arrive, or sooner when you ask. A one-line summary of each (the version, system and type of error, without the log) stays in the dashboard's counts.
 
@@ -87,6 +88,8 @@ You can turn check-ins off at any time, and `bookclerk diagnostics reset-id` giv
 ## The diagnostics dashboard
 
 The diagnostics dashboard is only for members of the Bookclerk organization on GitHub. Signing in with GitHub tells us your GitHub user name and ID and whether you are a member. We keep that with your session for 8 hours, and keep a log of sign-ins, of which reports were opened and of the triage changes members made for 90 days. We do not keep your GitHub token.
+
+Members can also connect an AI agent of their choosing to the dashboard, so it reads problem reports, the issues they joined and, for maintainers, private test output for them. Agents can only read, and only after the member allows it. What an agent reads, including the text of problem reports, goes to the company that runs the agent's AI model, under that company's terms. We keep which agents each member connected, when they last used it, and the same log of which reports were opened.
 
 ## Who else handles your information
 
