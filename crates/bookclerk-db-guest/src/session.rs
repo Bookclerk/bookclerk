@@ -470,13 +470,26 @@ fn until_unix_ms(deadline_unix_ms: u64) -> Option<std::time::Duration> {
     if deadline_unix_ms == 0 {
         return None;
     }
-    let now = std::time::SystemTime::now()
+    Some(std::time::Duration::from_millis(
+        deadline_unix_ms.saturating_sub(now_unix_ms()),
+    ))
+}
+
+/// The current time in Unix milliseconds.
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0);
-    Some(std::time::Duration::from_millis(
-        deadline_unix_ms.saturating_sub(now),
-    ))
+        .unwrap_or(0)
+}
+
+/// The earlier of a request deadline and a view's end, both in Unix
+/// milliseconds (`None` = none).
+fn earliest_deadline(request: Option<u64>, view_end: Option<u64>) -> Option<u64> {
+    match (request, view_end) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (one, None) | (None, one) => one,
+    }
 }
 
 /// [`library_permit`] for the string-error paths.
@@ -1523,11 +1536,17 @@ async fn txn_worker(
     // transaction pins a connection, and on SQLite it also keeps WAL
     // checkpoints from reaching past its snapshot.
     let expires = lifetime.map(|lifetime| tokio::time::Instant::now() + lifetime);
+    // The same end as a request deadline, so the engine's own budget stops a
+    // statement still running at expiry (dropping the future alone does not
+    // stop SQLite work on a blocking thread).
+    let view_end_unix_ms = lifetime.map(|lifetime| {
+        now_unix_ms().saturating_add(u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX))
+    });
     // The lifetime bounds the operations as well as the waits between them:
     // a capture runs without a request deadline, and a query still running
     // at expiry is dropped and its transaction abandoned.
     while let Some(op) = until(expires, ops.recv()).await.unwrap_or_default() {
-        match until(expires, run_txn_op(&mut stack, op)).await {
+        match until(expires, run_txn_op(&mut stack, op, view_end_unix_ms)).await {
             Some(Flow::Continue) => {}
             Some(Flow::Finished) => return,
             None => {
@@ -1578,7 +1597,13 @@ async fn abandon_stack(stack: &mut Vec<(String, DatabaseTransaction)>) {
 }
 
 /// Runs one operation of a transaction worker on its stack.
-async fn run_txn_op(stack: &mut Vec<(String, DatabaseTransaction)>, op: TxnOp) -> Flow {
+///
+/// `view_end_unix_ms` caps the deadline of each atomic batch (a view's end).
+async fn run_txn_op(
+    stack: &mut Vec<(String, DatabaseTransaction)>,
+    op: TxnOp,
+    view_end_unix_ms: Option<u64>,
+) -> Flow {
     match op {
         TxnOp::Query { txn_id, dto, reply } => {
             let result = match stack_txn(stack, &txn_id) {
@@ -1653,8 +1678,11 @@ async fn run_txn_op(stack: &mut Vec<(String, DatabaseTransaction)>, op: TxnOp) -
                             panic!("BookclerkSQL does not support SeaORM backend {other:?}")
                         }
                     };
-                    let deadline = (envelope.request.deadline_unix_ms > 0)
-                        .then_some(envelope.request.deadline_unix_ms);
+                    let deadline = earliest_deadline(
+                        (envelope.request.deadline_unix_ms > 0)
+                            .then_some(envelope.request.deadline_unix_ms),
+                        view_end_unix_ms,
+                    );
                     bookclerk_db_exec::execute_typed_on_txn_envelope(
                         bookclerk_db_exec::PhysicalEngine::from_adapter_backend(
                             ConnectionTrait::get_database_backend(txn),
@@ -2809,6 +2837,56 @@ mod tests {
             .await
             .expect_err("an expired view runs nothing");
         assert!(err.contains("closed"), "{err}");
+    }
+
+    #[test]
+    fn a_view_end_caps_the_request_deadline() {
+        assert_eq!(earliest_deadline(Some(5), Some(9)), Some(5));
+        assert_eq!(earliest_deadline(Some(9), Some(5)), Some(5));
+        assert_eq!(earliest_deadline(None, Some(5)), Some(5));
+        assert_eq!(earliest_deadline(Some(5), None), Some(5));
+        assert_eq!(earliest_deadline(None, None), None);
+    }
+
+    #[tokio::test]
+    async fn a_view_end_stops_a_deadline_free_batch_in_the_engine() {
+        let (dir, conn) = wal_library().await;
+        let txn_id = spawn_txn_worker(
+            conn,
+            TxnPermit::Own,
+            IsolationReq::ConsistentSnapshot,
+            Some(std::time::Duration::from_millis(300)),
+        )
+        .await
+        .expect("view");
+        // Never ends on its own: only the engine budget, set from the view's
+        // end, can stop it.
+        let mut request = stamp_req(typed_select(
+            "endless",
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) \
+             SELECT count(*) AS c FROM n",
+        ))
+        .expect("stamp");
+        request.isolation = IsolationReq::NestedSavepoint;
+        let started = std::time::Instant::now();
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            guest_execute_atomic_on_txn_envelope(txn_id, request),
+        )
+        .await
+        .expect("the view's end must stop the statement");
+        let err = outcome.expect_err("stopped");
+        // The engine interrupts the statement once the budget runs out.
+        assert!(
+            matches!(
+                err.code,
+                bookclerk_plugin_abi::PluginErrorCode::Cancelled
+                    | bookclerk_plugin_abi::PluginErrorCode::DeadlineExceeded
+            ),
+            "{err:?}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(15));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
