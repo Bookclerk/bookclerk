@@ -62,6 +62,8 @@ export type CatalogTitle = {
   in_library?: LibraryCopy | null;
   /** The library work a held search hit is a copy of (search hits only). */
   library_work_id?: string | null;
+  /** The catalog work a Discover card names, held or not (name links only). */
+  catalog_work_id?: string | null;
 };
 
 /**
@@ -688,6 +690,7 @@ export function catalogTitleFromRec(
     wishers: rec.wishers,
     wish_count: rec.wish_count,
     available_through: rec.available_through,
+    catalog_work_id: rec.work_id ?? null,
   });
 }
 

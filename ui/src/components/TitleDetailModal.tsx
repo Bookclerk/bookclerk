@@ -774,7 +774,7 @@ export function TitleDetailModal({
   }, [onClose]);
 
   // The work's series and people, so their names open their pages.
-  const namesWork = (detail.work_id ?? detail.held_work_id ?? "").trim();
+  const namesWork = (detail.work_id ?? detail.held_work_id ?? detail.catalog_work_id ?? "").trim();
   const [names, setNames] = useState<{ work: string; names: WorkEntities } | null>(null);
   useEffect(() => {
     if (!namesWork) return;

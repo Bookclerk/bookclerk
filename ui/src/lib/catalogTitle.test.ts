@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Recommendation } from "./api";
 import { catalogTitleFromRec } from "./catalogTitle";
+import { titleDetailFromCatalog } from "./titleDetail";
 
 const rec = {
   title: "Dune",
@@ -15,5 +16,14 @@ describe("catalogTitleFromRec", () => {
     expect(catalogTitleFromRec(rec).wishlist_uuid).toBe("old-wish");
     expect(catalogTitleFromRec(rec, "new-wish").wishlist_uuid).toBe("new-wish");
     expect(catalogTitleFromRec(rec, null).wishlist_uuid).toBeNull();
+  });
+
+  it("carries the card's catalog work so the dialog can link its names", () => {
+    const card = { ...rec, work_id: "work-dune" } as Recommendation;
+    const detail = titleDetailFromCatalog(catalogTitleFromRec(card));
+    expect(detail.catalog_work_id).toBe("work-dune");
+    // A store card is not the library's record of the work.
+    expect(detail.work_id).toBeUndefined();
+    expect(detail.held_work_id).toBeNull();
   });
 });

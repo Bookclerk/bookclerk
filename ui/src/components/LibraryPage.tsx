@@ -648,6 +648,8 @@ export function LibraryPage({
     pageOrder,
     otherLibraries.view?.books.length,
     otherLibraries.refreshGeneration,
+    // The title list's sentinel is mounted only in the Titles view.
+    browse,
   ]);
 
   useEffect(() => {
@@ -690,7 +692,8 @@ export function LibraryPage({
       changes.disconnect();
       observer.disconnect();
     };
-  }, [role]);
+    // The rows container is mounted only in the Titles view.
+  }, [role, browse]);
 
   // The open work's detail, read when a row is opened; a detail read for
   // another work is never shown.
@@ -1093,7 +1096,7 @@ export function LibraryPage({
         <main className={cn("w-full", pageWidthClass)}>
           {browse !== "titles" ? (
             <div className="bg-card shadow-[inset_0_1px_0_rgba(11,53,83,0.06)]">
-              <EntityBrowseGrid kind={browse} />
+              <EntityBrowseGrid key={browse} kind={browse} />
             </div>
           ) : null}
           {browse !== "titles" ? null : (
