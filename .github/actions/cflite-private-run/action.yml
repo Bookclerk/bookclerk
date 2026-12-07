@@ -37,7 +37,7 @@ outputs:
     description: Number of crash files kept in out/artifacts.
 runs:
   using: docker
-  image: docker://gcr.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers@sha256:163155a2e32aa262507fa1c2c88d8d0be41fef3cad8b0d2bebffa31237e39a88
+  image: docker://gcr.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers@sha256:729cd282b38b0d4256f123996dad248fd99b26f1d7ca25482c34908e608b2ea1
   entrypoint: python3
   args:
     - /github/workspace/scripts/fuzz-crash-triage.py

@@ -159,7 +159,7 @@ jobs:
         env:
           # Same image (and so the same sanitizer runtime and symbolizer) the
           # fuzzers ran in; keep in sync with .github/actions/cflite-private-run.
-          RUNNER_IMAGE: gcr.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers@sha256:163155a2e32aa262507fa1c2c88d8d0be41fef3cad8b0d2bebffa31237e39a88
+          RUNNER_IMAGE: gcr.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers@sha256:729cd282b38b0d4256f123996dad248fd99b26f1d7ca25482c34908e608b2ea1
         run: |
           set -euo pipefail
           crashes="$RUNNER_TEMP/fuzz-crashes"
