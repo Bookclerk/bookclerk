@@ -2421,6 +2421,7 @@ instead.
 | Feature | Method | What the guest does |
 | --- | --- | --- |
 | `storage.move` | `move(from, to, options)` | Moves one object. |
+| `storage.conditionedMove` | `move` with `ifSourceMatch` | Enforces the source identity itself: moves only the listed object and fails with `conflict`, keeping the source, when it changed. Where it cannot rename atomically it may copy the listed bytes to the target and still answer `conflict` with the source kept, so a caller must expect a published target after a conflict. Without it a host that must bind a move to the listed object copies it and then calls `deleteIfMatch`. |
 | `storage.moveMany` | `moveMany(request)` | Moves explicit pairs, or one page of every object under a prefix. |
 | `storage.deleteIfMatch` | `deleteIfMatch(key, etag)` | Removes only the specified identity using a provider condition or immutable version ID. Return `conflict` and retain the source if deleting it could expose an older object under the same key. An already removed version may succeed. An empty identity is invalid. |
 | `storage.deleteMany` | `deleteMany(keys)` | Removes up to `maxBatchKeys` (256) objects. |
@@ -2466,7 +2467,14 @@ renames, and on a local disk `noOverwrite`
 and `ifNoneMatch` publish through a hard link that fails when the target
 exists. `ifMatch`, and every condition on a network or FUSE mount, is
 checked just before the rename and reported as not atomic (see
-[Local filesystem](../server/output.md#local-filesystem)). Its `changes`
+[Local filesystem](../server/output.md#local-filesystem)). On a local
+disk, `storage.conditionedMove` and `storage.deleteIfMatch` claim the
+listed file and its metadata under a private name in one rename each,
+verify it there, and only then rename or unlink it. On a network or FUSE
+mount, or a disk without exclusive rename, a move copies the file to the
+target and then fails with `conflict`, keeping the source; a delete checks
+the open file against its name right before the unlink, which narrows the
+race with a replacement rather than closing it. Its `changes`
 feed comes from a file-system watcher when the instance's `watch` setting
 is on and the root is on a local disk; otherwise every page has `complete`
 false (see [Watching the folder](../server/output.md#watching-the-folder)).

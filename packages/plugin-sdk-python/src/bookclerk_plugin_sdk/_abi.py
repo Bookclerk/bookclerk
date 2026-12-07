@@ -387,6 +387,16 @@ FEATURE_STORAGE_CHANGES: str = "storage.changes"
 FEATURE_STORAGE_TRANSLATE_KEYS: str = "storage.translateKeys"
 """Guest implements `Destination.translateKeys` (`storage.translateKeys`)."""
 
+FEATURE_STORAGE_CONDITIONED_MOVE: str = "storage.conditionedMove"
+"""Guest enforces `MoveOptions.ifSourceMatch` on `Destination.move` itself:
+it moves only the listed object and refuses a changed source with
+`conflict` (`storage.conditionedMove`). Where it cannot rename atomically
+it may copy the listed bytes to the target, keep the source and still
+answer `conflict`, so a caller must expect a published target after a
+conflict. Without it a host that needs the guarantee copies and then
+calls `deleteIfMatch`.
+"""
+
 OBJECT_CHANGE_KINDS: tuple[str, ...] = ("changed", "upserted", "removed")
 """What happened to an object in a change feed. Unknown codes are kept and
 treated as `changed`.
@@ -752,6 +762,7 @@ __all__ = [
     "FEATURE_STORAGE_CHECKED_WRITE",
     "FEATURE_STORAGE_CHANGES",
     "FEATURE_STORAGE_TRANSLATE_KEYS",
+    "FEATURE_STORAGE_CONDITIONED_MOVE",
     "OBJECT_CHANGE_KINDS",
     "SETTING_NETWORK_KINDS",
     "SETTING_GRANT_STATES",

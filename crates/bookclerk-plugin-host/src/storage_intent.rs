@@ -104,6 +104,7 @@ pub(crate) fn capabilities_from_features(has: impl Fn(&str) -> bool) -> StorageC
     StorageCapabilities {
         move_object: has(bookclerk_plugin_sdk::FEATURE_STORAGE_MOVE),
         move_many: has(bookclerk_plugin_sdk::FEATURE_STORAGE_MOVE_MANY),
+        conditioned_move: has(bookclerk_plugin_sdk::FEATURE_STORAGE_CONDITIONED_MOVE),
         delete_if_match: has(bookclerk_plugin_sdk::FEATURE_STORAGE_DELETE_IF_MATCH),
         delete_many: has(bookclerk_plugin_sdk::FEATURE_STORAGE_DELETE_MANY),
         head_many: has(bookclerk_plugin_sdk::FEATURE_STORAGE_HEAD_MANY),
@@ -540,6 +541,13 @@ mod tests {
         assert!(caps.move_object);
         assert!(!caps.delete_many);
         assert!(!caps.delete_if_match);
+        assert!(!caps.conditioned_move);
+        assert!(
+            capabilities_from_features(
+                |f| f == bookclerk_plugin_sdk::FEATURE_STORAGE_CONDITIONED_MOVE
+            )
+            .conditioned_move
+        );
         assert!(
             capabilities_from_features(
                 |f| f == bookclerk_plugin_sdk::FEATURE_STORAGE_DELETE_IF_MATCH
