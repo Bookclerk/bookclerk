@@ -1,0 +1,7 @@
+{
+ "name": "get_sealed_file",
+ "arguments": {
+  "id": "d2b80f13-0000-4000-8000-000000000002",
+  "path": "../etc/passwd"
+ }
+}

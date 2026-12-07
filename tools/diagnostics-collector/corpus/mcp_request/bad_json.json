@@ -1,0 +1,10 @@
+{
+ "method": "POST",
+ "origin": null,
+ "contentType": "application/json",
+ "accept": "application/json, text/event-stream",
+ "protocolVersion": null,
+ "mcpMethod": null,
+ "mcpName": null,
+ "body": "{\"jsonrpc\":\"2.0\",\"id\":10,"
+}

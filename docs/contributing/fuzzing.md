@@ -2000,8 +2000,9 @@ The tests and corpora live in `tools/diagnostics-collector/`.
     the same repository at a `refs/heads/` ref equal to `ref`, any
     `job_workflow_ref` (a reusable workflow) equal to it, a commit
     `sha`, and decimal run numbers.
-  - The report body itself is never parsed: it is encrypted and stored as
-    opaque bytes, up to 32 MiB.
+  - The report body, up to 32 MiB, is encrypted and stored as it came. It
+    is also unpacked once to index it for agents, by the sealed archive
+    reader and index under [Diagnostics MCP server](#diagnostics-mcp-server).
 - **Usage check-in body** (`parseCheckin` in `checkin.ts`). It is the body
   anyone can send to `POST /checkin`, and decides what a check-in row
   stores and which install ID is hashed into the install key.
@@ -2201,6 +2202,81 @@ body split and percent-decoded by hand:
   closes on GitHub and the fixed-in label it gets. Corpus
   `corpus/close_form/`. Oracle: an issue number, and a release version
   when closing as fixed.
+
+### Diagnostics MCP server
+
+The [MCP server](../adr/diagnostics-mcp.md) on the diagnostics collector
+lets an agent a member approved read reports. Its readers of untrusted
+input live in `tools/diagnostics-collector/`; the token, client metadata
+and redirect URI checks belong to `@cloudflare/workers-oauth-provider`.
+
+- **MCP request** (`parseMcpRequest` in `mcp-protocol.ts`). It decides
+  what an agent's `POST /mcp` runs: the HTTP checks, then one JSON-RPC
+  message in either the 2026-07-28 or the handshake-era protocol.
+  - Test and corpus: `mcp-protocol.fuzz.test.ts`, `corpus/mcp_request/`
+    (each seed holds the method, headers and body).
+  - Oracle: the transport rules written out again as a sequence of
+    checks, compared on kind, HTTP status, JSON-RPC code and id; every
+    error message comes from a fixed list, so request text is never
+    echoed.
+- **Tool arguments** (`parseToolArgs` in `mcp-tools.ts`). It decides the
+  arguments a tool runs with.
+  - Test and corpus: `mcp-protocol.fuzz.test.ts`, `corpus/tool_args/`.
+  - Oracle: a small JSON Schema validator over each tool's published
+    `inputSchema`: arguments are accepted exactly when the schema allows
+    them, and a refusal never repeats an argument.
+- **Reply sanitizer** (`sanitizeText` and `sanitizeValue` in
+  `mcp-reply.ts`). It cleans every submitted string an agent reads.
+  - Test and corpus: `mcp-reply.fuzz.test.ts`, `corpus/mcp_reply/`.
+  - Oracle: properties checked with Unicode property escapes and the URL
+    parser instead of the module's expressions. The output holds no
+    control or format character, variation selector, tag character, lone
+    surrogate or CR; every `://` left in it is a defanged `hxxp(s)` link or
+    one the URL parser sends to the project's site or repository; values
+    stay within the size and depth caps; and no key reaches a prototype.
+- **Consent and revoke forms** (`parseConsentForm`, `parseRevokeForm` and
+  `formActionSources` in `mcp-oauth.ts`). They decide whether a member
+  approves an agent, with or without sealed report access, which approval
+  Connected agents revokes, and the consent page's CSP `form-action`.
+  - Test and corpora: `mcp-forms.fuzz.test.ts`, `corpus/consent_form/`,
+    `corpus/revoke_form/`, `corpus/redirect_uri/`.
+  - Oracle: forms decoded by the test's own reader, each key allowed once;
+    a 43-character base64url handle, `approve` or `deny`, and `sealed` only
+    as `on`; a 32-character lowercase hex approval id. A `form-action` source is
+    `'self'` and at most one scheme-host-port origin or scheme with no
+    character that could start another directive, and never `javascript:`,
+    `data:`, `vbscript:`, `blob:` or `file:`.
+- **Injection screen** (`parseScreenAnswer` and `screenText` in
+  `mcp-screen.ts`). They choose the report text the Workers AI screen
+  reads and read its answer, which that text can steer, to decide whether
+  agents see `collector.injection_warning`.
+  - Test and corpora: `mcp-screen.fuzz.test.ts`, `corpus/screen_answer/`,
+    `corpus/screen_text/`.
+  - Oracle: the answer's shape walked by hand and its first characters
+    compared without the module's expression (YES warns, NO doesn't,
+    anything else is unchecked); the screened text is a prefix of every
+    message and field value joined in full, cut at the limit, and the
+    total counts all of it.
+- **Sealed archive reader** (`TarScanner` in `tar-reader.ts`). It lists a
+  decrypted sealed CI archive at upload, streaming, within member, header
+  and size caps, and hands each member's data to the index.
+  - Test and corpus: `tar-reader.fuzz.test.ts` (Node project),
+    `corpus/sealed_tar/`.
+  - Oracle: Python's `tarfile`
+    (`scripts/tests/tar_listing_oracle.py`). Whenever the reader accepts an
+    archive, `tarfile` accepts it too and lists the same names, types,
+    sizes, link targets and data offsets; chunk boundaries never change the
+    answer, and windows and the data handed on match the bytes written.
+- **Sealed archive index** (`buildIndex` and `readUnpacked` in
+  `sealed-index.ts`). It turns an uploaded `.tar.gz` into encrypted chunks
+  and a member list, and serves every `get_sealed_file` window from them.
+  - Test: `sealed-index.fuzz.test.ts`, over archives the test writes by
+    hand from random files, and mutated gzip streams.
+  - Oracle: the files themselves. Each member's offset, size and SHA-256
+    match where the hand-written archive put the file, and every random
+    window, across chunk edges, equals the file's bytes. Mutated streams
+    are indexed or refused, never thrown on; tampered chunks, another
+    report's chunks and short reads don't decrypt.
 
 ### Website Worker
 

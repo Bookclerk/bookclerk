@@ -22,7 +22,7 @@ const COMPATIBILITY_DATE = /^compatibility_date = "([0-9-]+)"$/m.exec(
 if (COMPATIBILITY_DATE === undefined) throw new Error("wrangler.toml has no compatibility_date");
 
 /** Tests that run outside the Workers runtime. */
-const NODE_TESTS = ["summary.fuzz.test.ts", "triage-now.fuzz.test.ts"];
+const NODE_TESTS = ["summary.fuzz.test.ts", "tar-reader.fuzz.test.ts", "triage-now.fuzz.test.ts"];
 
 /**
  * Tests that read the Worker's source text. The nightly mutation run sets
@@ -38,6 +38,18 @@ export default defineConfig({
     // node:test had no per-test timeout; the fuzz tests and coverage runs
     // take longer than Vitest's 5 s default.
     testTimeout: 120_000,
+    // The Workers runtime's DecompressionStream also reports a corrupt gzip
+    // stream as an unhandled rejection of its own, even when the reader's
+    // rejection is caught (sealed-index.ts catches it and calls the archive
+    // unreadable). sealed-index.fuzz.test.ts feeds corrupt streams on purpose,
+    // so exactly those two runtime messages are not failures; anything else is.
+    onUnhandledError(error) {
+      const text = `${error.name}: ${error.message}`;
+      return !(
+        text === "TypeError: Decompression failed." ||
+        text === "TypeError: Called close() on a decompression stream with incomplete data"
+      );
+    },
     // `npm run coverage`: V8 coverage from both projects, merged.
     coverage: {
       provider: "v8",
@@ -52,8 +64,12 @@ export default defineConfig({
             miniflare: {
               compatibilityDate: COMPATIBILITY_DATE,
               // Test files use node:assert and node:crypto; the Worker itself does not.
-              compatibilityFlags: ["nodejs_compat"],
+              // global_fetch_strictly_public is wrangler.toml's; the OAuth
+              // library refuses client metadata documents without it.
+              compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"],
               d1Databases: Array.from({ length: TEST_DB_POOL_SIZE }, (_, i) => `TEST_DB_${i}`),
+              // The MCP tests' OAuth store (mcp.test.ts).
+              kvNamespaces: ["TEST_OAUTH_KV"],
               bindings: {
                 TEST_MIGRATIONS: await readD1Migrations(
                   fileURLToPath(new URL("migrations", import.meta.url)),

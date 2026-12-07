@@ -1,0 +1,6 @@
+{
+ "name": "list_reports",
+ "arguments": {
+  "cursor": "100001"
+ }
+}

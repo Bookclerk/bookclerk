@@ -65,6 +65,18 @@ export interface Env {
    * attempts are not limited; the 80-bit code still makes guessing useless.
    */
   LOOKUP_LIMIT?: RateLimiter;
+  /**
+   * Rate limit on MCP tool calls, keyed by GitHub user id (mcp-server.ts).
+   * Unset, calls are not limited.
+   */
+  MCP_LIMIT?: RateLimiter;
+  /** Report bodies and archives one member may read through /mcp per UTC day, as decimal text. */
+  MCP_DAILY_READS?: string;
+  /**
+   * KV namespace the OAuth library keeps MCP grants, tokens and consent
+   * transactions in (mcp-oauth.ts). Unset, the MCP routes answer 404.
+   */
+  OAUTH_KV?: KVNamespace;
 }
 
 /**

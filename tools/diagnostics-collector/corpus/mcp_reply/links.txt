@@ -1,0 +1,1 @@
+see https://bookclerk.app/docs and https://diagnostics.bookclerk.app/r/1 and https://github.com/bookclerk/bookclerk/issues/1 but not https://github.com/evil/repo or http://bookclerk.app.evil.com or ftp://files.example or javascript://x

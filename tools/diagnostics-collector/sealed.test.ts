@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeEach, describe, it } from "vitest";
 import { ACTIONS_JWKS_URL, bearerToken, forgetKeys, verifyCiToken } from "./ci-identity.ts";
-import { all, run } from "./dashboard/db.ts";
+import { all, first, run } from "./dashboard/db.ts";
 import { clearTokenCache } from "./dashboard/github.ts";
 import { isSealedPath, sealedFetch, sealedFileName } from "./dashboard/sealed.ts";
 import { SESSION_COOKIE, createSession } from "./dashboard/session.ts";
@@ -23,6 +23,7 @@ import {
   type SealedStore,
 } from "./sealed-reports.ts";
 import { createD1 } from "./test-support/d1.ts";
+import { gzip, tar } from "./test-support/tar.ts";
 import worker, { b2SealedStore } from "./worker.ts";
 
 const ORIGIN = "https://diagnostics.example.test";
@@ -155,7 +156,11 @@ async function scripted(input: RequestInfo | URL, init: RequestInit = {}): Promi
   if (url.startsWith("https://b2dl.test/b2api/v2/b2_download_file_by_id?fileId=")) {
     const id = new URL(url).searchParams.get("fileId") ?? "";
     const bytes = net.b2.get(id);
-    return bytes ? new Response(bytes) : new Response("{}", { status: 404 });
+    if (!bytes) return new Response("{}", { status: 404 });
+    const range = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init.headers).get("range") ?? "");
+    return range
+      ? new Response(bytes.slice(Number(range[1]), Number(range[2]) + 1), { status: 206 })
+      : new Response(bytes);
   }
   if (url === "https://b2.test/b2api/v2/b2_list_file_versions") {
     const key = String(JSON.parse(String(init.body)).prefix);
@@ -221,6 +226,11 @@ function memoryStore(): SealedStore & {
       const bytes = objects.get(fileId.slice(3));
       if (!bytes) throw new Error(`no object ${fileId}`);
       return bytes;
+    },
+    getRange: async (fileId, start, length) => {
+      const bytes = objects.get(fileId.slice(3));
+      if (!bytes) throw new Error(`no object ${fileId}`);
+      return bytes.slice(start, start + length);
     },
     remove: async (key) => {
       removed.push(key);
@@ -288,7 +298,7 @@ function upload(kind: string, body: BodyInit | null, auth: string | null): Reque
 async function uploaded(
   env: Env,
   store: SealedStore,
-  body = "tar bytes",
+  body: BodyInit = "tar bytes",
   claims: Record<string, unknown> = {},
 ): Promise<{ id: string; url: string; kind: string; expires_at: number }> {
   const res = await ci(
@@ -514,6 +524,55 @@ describe("CI routes", () => {
       null,
     );
     assert.equal(store.objects.size, 0);
+  });
+
+  it("indexes archives at upload and refuses those past the reader's limits", async () => {
+    const env = makeEnv();
+    const store = memoryStore();
+    const archive = await gzip(tar([["logs/a.txt", new TextEncoder().encode("hello")]]));
+    const ok = await uploaded(env, store, archive);
+    const row = await first<Record<string, unknown>>(
+      env.DASHBOARD_DB,
+      "SELECT index_state, index_key, unpacked, members FROM sealed_reports WHERE id = ?",
+      ok.id,
+    );
+    assert.equal(row?.index_state, "ready");
+    assert.equal(row?.index_key, `sealed/fuzz-crashes/${ok.id}.idx`);
+    assert.equal(row?.members, 1);
+    assert.equal(row?.unpacked, 512 + 512 + 1024);
+    const idx = store.objects.get(`sealed/fuzz-crashes/${ok.id}.idx`);
+    assert.ok(idx && !new TextDecoder().decode(idx).includes("hello"));
+
+    // Not a tar.gz: kept for download, marked unreadable for agents.
+    const odd = await uploaded(env, store, "plain bytes");
+    const oddRow = await first<Record<string, unknown>>(
+      env.DASHBOARD_DB,
+      "SELECT index_state, index_key FROM sealed_reports WHERE id = ?",
+      odd.id,
+    );
+    assert.deepEqual(oddRow, { index_state: "unreadable", index_key: null });
+
+    const many = await gzip(
+      tar(
+        Array.from({ length: 1001 }, (_, i): [string, Uint8Array] => [`f${i}`, new Uint8Array(0)]),
+      ),
+    );
+    const before = store.objects.size;
+    const refused = await ci(
+      env,
+      upload("fuzz-crashes", many, `Bearer ${await token(claimsFor("cflite-batch.yml"))}`),
+      store,
+    );
+    assert.equal(refused.status, 413);
+    assert.deepEqual(await refused.json(), { error: "archive too large to index" });
+    assert.equal(store.objects.size, before);
+
+    // The sweep removes the derived object too, before the archive.
+    store.removed.length = 0;
+    await sweepSealed(env.DASHBOARD_DB, store, NOW + 8 * 86_400_000);
+    const idxAt = store.removed.indexOf(`sealed/fuzz-crashes/${ok.id}.idx`);
+    assert.ok(idxAt >= 0);
+    assert.ok(store.removed.indexOf(`sealed/fuzz-crashes/${ok.id}.bin`) > idxAt);
   });
 
   it("caps uploads per day", async () => {

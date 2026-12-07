@@ -22,7 +22,8 @@
  * GitHub sign-in page and `/dash`, `/reports`, `/reports/<id>` and `/issues`
  * serve organization members, and `/sealed` lists sealed CI reports for
  * repository maintainers (dashboard/sealed.ts); without it `/` answers like
- * `/health`.
+ * `/health`. With the dashboard and OAUTH_KV, `/mcp` is a read-only MCP
+ * server for members' agents (mcp-oauth.ts, mcp-server.ts).
  *
  * Object layout: diagnostics/<version>/<report_id>.json
  *
@@ -50,7 +51,9 @@
  *   TRIAGE_DAILY_NEURONS    — optional; /triage neuron cap per UTC day
  *
  * Bindings: AI (Workers AI), TRIAGE_BUDGET (KV, the daily neuron ledger),
- * DASHBOARD_DB (D1, the dashboard's report index and sessions), ASSETS
+ * DASHBOARD_DB (D1, the dashboard's report index and sessions), OAUTH_KV
+ * (KV, MCP grants and tokens; see mcp-oauth.ts), MCP_LIMIT (rate limit on
+ * MCP tool calls), ASSETS
  * (dashboard styles, script and fonts under /static/), LIVE (the LiveHub
  * Durable Object that pushes "changed" to open dashboard pages; see
  * dashboard/live.ts).
@@ -93,6 +96,7 @@ import {
 } from "./checkin.ts";
 import { sweepDemoRuns } from "./demo-runs.ts";
 import { lookupFetch } from "./lookup.ts";
+import { authorizationServer, cleanupRevoked, mcpOAuthFetch } from "./mcp-oauth.ts";
 import { sealedFetch } from "./dashboard/sealed.ts";
 import { parseSealKey, sealedCiFetch, sweepSealed, type SealedStore } from "./sealed-reports.ts";
 import { newAccessCode, pruneAccess, storeAccess } from "./report-access.ts";
@@ -105,7 +109,7 @@ import {
   repairPage,
 } from "./ingest-queue.ts";
 import { MAX_CURSOR_CHARS, commitCursor, parseCursor, readCursor } from "./ingest-cursor.ts";
-import { handleTriage, readCapped } from "./triage.ts";
+import { handleTriage, readBytesCapped, readCapped } from "./triage.ts";
 import { looksLikeSecretLeak, MAX_SUBMIT_BYTES, parseSubmit } from "./submit.ts";
 import { extractVersionFromKey, normalizeVersion, versionAcceptable } from "./version-filter.ts";
 import {
@@ -427,6 +431,24 @@ export default {
           }),
         );
       }
+      if (env.OAUTH_KV) {
+        // Expired MCP grants and tokens. Purging reads keys, never the
+        // issuer, so any valid origin builds the server.
+        ctx.waitUntil(
+          authorizationServer("https://diagnostics.invalid")
+            .purgeExpiredData(env)
+            .catch((err: unknown) => {
+              console.error(`MCP token purge failed: ${errorText(err)}`);
+            }),
+        );
+        // Grants of approvals revoked in D1 whose removal from KV failed
+        // or has not run yet (calls already stop at the D1 check).
+        ctx.waitUntil(
+          cleanupRevoked(env, db, "https://diagnostics.invalid", now).catch((err: unknown) => {
+            console.error(`MCP grant cleanup failed: ${errorText(err)}`);
+          }),
+        );
+      }
       ctx.waitUntil(
         sweepDemoRuns(db, Math.floor(now / 1000))
           .then(async (closed) => {
@@ -465,6 +487,13 @@ async function respond(request: Request, env: Env, ctx: Background): Promise<Res
   }
 
   try {
+    const mcp = await mcpOAuthFetch(request, env, ctx, path, {
+      b2: b2Access(env),
+      sealed: b2SealedStore(env),
+      now: Date.now(),
+    });
+    if (mcp) return mcp;
+
     const page = await dashboardFetch(request, env, ctx, path, b2Access(env));
     if (page) return page;
 
@@ -605,6 +634,8 @@ export function b2SealedStore(env: Env): SealedStore {
       return (await b2Upload(upload, key, bytes, {}, "application/octet-stream")).fileId;
     },
     get: async (fileId) => b2DownloadBytesById(await authorized(), fileId),
+    getRange: async (fileId, start, length) =>
+      b2DownloadRange(await authorized(), fileId, start, length),
     remove: async (key) => b2DeleteObject(await authorized(), env.B2_BUCKET_ID ?? "", key),
   };
 }
@@ -1539,19 +1570,65 @@ async function b2DownloadBytesById(auth: B2Auth, fileId: string): Promise<Uint8A
 }
 
 /**
+ * Downloads a byte range of one object.
+ *
+ * @param auth - Authorization.
+ * @param fileId - B2 file ID.
+ * @param start - First byte.
+ * @param length - Bytes wanted (at least 1).
+ * @returns At most `length` bytes from `start`.
+ * @throws {UpstreamError} When B2 refuses.
+ */
+async function b2DownloadRange(
+  auth: B2Auth,
+  fileId: string,
+  start: number,
+  length: number,
+): Promise<Uint8Array> {
+  const res = await b2Download(auth, fileId, `bytes=${start}-${start + length - 1}`);
+  return rangeBody(res, length);
+}
+
+/**
+ * Reads a ranged download's body without ever holding more than the range.
+ * A server that ignores `Range` answers 200 with the whole object: that is
+ * refused with its body cancelled unread, as is a 206 longer than asked.
+ * Which bytes came back is checked by the sealed index's AES-GCM, so a
+ * misplaced range fails to decrypt.
+ *
+ * @param res - B2's successful answer, body unread.
+ * @param length - Bytes asked for.
+ * @returns At most `length` bytes.
+ * @throws {UpstreamError} For any status but 206, or a longer body.
+ */
+export async function rangeBody(res: Response, length: number): Promise<Uint8Array> {
+  if (res.status !== 206) {
+    await res.body?.cancel();
+    throw new UpstreamError("b2 ranged download", res.status, "range_ignored");
+  }
+  const bytes = await readBytesCapped(res, length);
+  if (bytes === null) throw new UpstreamError("b2 ranged download", res.status, "range_too_long");
+  return bytes;
+}
+
+/**
  * Starts one object's download.
  *
  * @param auth - Authorization.
  * @param fileId - B2 file ID.
+ * @param range - A `Range` header value, or undefined for the whole object.
  * @returns B2's successful answer, body unread.
  * @throws {UpstreamError} When B2 refuses.
  */
-async function b2Download(auth: B2Auth, fileId: string): Promise<Response> {
+async function b2Download(auth: B2Auth, fileId: string, range?: string): Promise<Response> {
   const res = await upstreamFetch(
     "b2 download",
     `${auth.downloadUrl}/b2api/v2/b2_download_file_by_id?fileId=${encodeURIComponent(fileId)}`,
     {
-      headers: { Authorization: auth.authorizationToken },
+      headers: {
+        Authorization: auth.authorizationToken,
+        ...(range === undefined ? {} : { Range: range }),
+      },
     },
   );
   if (!res.ok) throw await b2Error("b2 download", res);

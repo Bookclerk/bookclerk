@@ -1,0 +1,10 @@
+{
+ "method": "POST",
+ "origin": null,
+ "contentType": "application/json",
+ "accept": "application/json, text/event-stream",
+ "protocolVersion": "2026-07-28",
+ "mcpMethod": "tools/call",
+ "mcpName": "get_report",
+ "body": "{\"jsonrpc\": \"2.0\", \"id\": 3, \"method\": \"tools/call\", \"params\": {\"_meta\": {\"io.modelcontextprotocol/protocolVersion\": \"2026-07-28\", \"io.modelcontextprotocol/clientCapabilities\": {}}, \"name\": \"list_reports\"}}"
+}

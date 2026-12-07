@@ -1,0 +1,10 @@
+{
+ "method": "POST",
+ "origin": "https://evil.example",
+ "contentType": "application/json",
+ "accept": "application/json, text/event-stream",
+ "protocolVersion": null,
+ "mcpMethod": null,
+ "mcpName": null,
+ "body": "{\"jsonrpc\": \"2.0\", \"id\": 11, \"method\": \"ping\"}"
+}

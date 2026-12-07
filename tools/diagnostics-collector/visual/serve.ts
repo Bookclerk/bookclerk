@@ -31,6 +31,7 @@ import {
   sealedReportsPage,
   signInPage,
 } from "../dashboard/pages.ts";
+import { agentsPage, consentPage } from "../dashboard/mcp-pages.ts";
 import type { Member } from "../dashboard/session.ts";
 import { VISUAL_PAGES } from "./pages.ts";
 
@@ -451,6 +452,37 @@ function renderers(): Record<string, () => SafeHtml> {
           },
         ],
       }),
+    "/oauth/authorize": () =>
+      consentPage({
+        member: MEMBER,
+        handle: "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcde",
+        clientName: "Example Agent",
+        clientDomain: "agent.example.com",
+        redirectHost: "127.0.0.1",
+        redirectIsLoopback: true,
+        maintainer: true,
+        sealedRequested: true,
+        repository: `${CFG.owner}/${CFG.repo}`,
+      }),
+    "/agents": () =>
+      agentsPage(MEMBER, [
+        {
+          approvalId: "0123456789abcdef0123456789abcdef",
+          clientDomain: "agent.example.com",
+          scope: ["reports:read", "sealed:read"],
+          createdAt: NOW - 2 * DAY_MS,
+          expiresAt: NOW + 5 * DAY_MS,
+          lastUsedAt: NOW - 600_000,
+        },
+        {
+          approvalId: "fedcba9876543210fedcba9876543210",
+          clientDomain: "editor.example.org",
+          scope: ["reports:read"],
+          createdAt: NOW - 6 * DAY_MS,
+          expiresAt: NOW + DAY_MS,
+          lastUsedAt: null,
+        },
+      ]),
   };
 }
 

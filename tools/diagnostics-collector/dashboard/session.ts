@@ -162,6 +162,18 @@ export async function currentMember(
 }
 
 /**
+ * The stored hash (`sessions.id_hash`) of the session a request names, so
+ * a later write can require that session to still be live.
+ *
+ * @param request - Incoming request.
+ * @returns The hash, or null without a well-formed session cookie.
+ */
+export async function sessionHash(request: Request): Promise<string | null> {
+  const token = sessionToken(request.headers.get("cookie") || "");
+  return token ? sha256Hex(token) : null;
+}
+
+/**
  * The session token a `Cookie` header carries, if well formed (sans-IO, so
  * the fuzz tests drive the same code as requests).
  *
@@ -208,15 +220,6 @@ export async function endSession(db: D1Database, request: Request): Promise<stri
     await run(db, "DELETE FROM sessions WHERE id_hash = ?", await sha256Hex(token));
   }
   return hostCookie(SESSION_COOKIE, "", { maxAge: 0, sameSite: "Strict" });
-}
-
-/**
- * Deletes every session (owner action).
- *
- * @param db - Database.
- */
-export async function endAllSessions(db: D1Database): Promise<void> {
-  await run(db, "DELETE FROM sessions");
 }
 
 /**

@@ -227,6 +227,23 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaises(sr.ReportError):
                 sr.pack(big)
 
+    def test_matches_the_collector_index_limits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            many = Path(tmp, "many")
+            many.mkdir()
+            for i in range(sr.MAX_MEMBERS):
+                (many / f"f{i}").write_bytes(b"")
+            sr.pack(many)  # Exactly the limit.
+            (many / "one-more").write_bytes(b"")
+            with self.assertRaisesRegex(sr.ReportError, "1001 files"):
+                sr.pack(many)
+            wide = Path(tmp, "wide")
+            wide.mkdir()
+            # Zeros compress far under MAX_REPORT_BYTES but unpack past the limit.
+            (wide / "zeros").write_bytes(bytes(sr.MAX_UNPACKED_BYTES))
+            with self.assertRaisesRegex(sr.ReportError, "unpacks to"):
+                sr.pack(wide)
+
 
 class _Stand(BaseHTTPRequestHandler):
     """GitHub's token endpoint and the collector, in one local server."""

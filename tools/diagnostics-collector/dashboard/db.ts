@@ -93,6 +93,12 @@ export type ReportRow = {
   triaged_by: string | null;
   /** Whether a mute on the report's signature is in force. */
   muted: number;
+  /** The MCP prompt-injection screen's answer ("suspected", "not_flagged"), or null before it ran. */
+  injection_check?: string | null;
+  /** Characters of the report's text the screen read, or null before it ran. */
+  injection_screened?: number | null;
+  /** Characters of screenable text the report holds, or null before the screen ran. */
+  injection_total?: number | null;
 };
 
 /** A report with its tracking issue, as `REPORT_COLUMNS` selects it. */
@@ -618,6 +624,7 @@ const TRACKER = `(SELECT ri.issue_number FROM report_issue ri LEFT JOIN issues t
 const REPORT_COLUMNS = `r.report_id, r.object_key, r.received_at, r.version, r.os, r.arch, r.distro,
   r.trigger, r.events, r.errors, r.warnings, r.signature, r.signature_label,
   r.route, r.peak_latency_ms, r.deployment, r.rustc, r.build_commit, r.triage_state, r.triaged_by, r.deleted_at,
+  r.injection_check, r.injection_screened, r.injection_total,
   (SELECT COUNT(*) FROM signature_mutes m WHERE m.signature = r.signature
     AND (m.until IS NULL OR m.until > CAST(strftime('%s', 'now') AS INTEGER) * 1000)) AS muted,
   i.number AS issue_number, i.state AS issue_state,
@@ -1332,6 +1339,7 @@ export async function recentAccess(db: D1Database, limit: number): Promise<Acces
  * @param action - What they did.
  * @param reportId - Report viewed, when any.
  * @param now - Unix time in milliseconds.
+ * @param client - The MCP client's domain, for rows an agent caused.
  */
 export async function logAccess(
   db: D1Database,
@@ -1353,18 +1361,24 @@ export async function logAccess(
     | "close-issue"
     | "ai-triage"
     | "file-issue"
-    | "open-sealed",
+    | "open-sealed"
+    | "mcp:approve"
+    | "mcp:revoke"
+    | "mcp:view-report"
+    | "mcp:open-sealed",
   reportId: string | null,
   now: number,
+  client: string | null = null,
 ): Promise<void> {
   await run(
     db,
-    "INSERT INTO access_log (at, user_id, login, action, report_id) VALUES (?, ?, ?, ?, ?)",
+    "INSERT INTO access_log (at, user_id, login, action, report_id, client) VALUES (?, ?, ?, ?, ?, ?)",
     now,
     who.userId,
     who.login,
     action,
     reportId,
+    client,
   );
 }
 
@@ -2180,4 +2194,7 @@ export async function getStates(db: D1Database, keys: string[]): Promise<Map<str
 export async function sweep(db: D1Database, now: number): Promise<void> {
   await run(db, "DELETE FROM sessions WHERE expires_at <= ?", now);
   await run(db, "DELETE FROM access_log WHERE at < ?", now - 90 * DAY_MS);
+  await run(db, "DELETE FROM mcp_reads WHERE day < ?", utcDayOf(now - 7 * DAY_MS));
+  // Their grants and tokens have expired in KV too by then.
+  await run(db, "DELETE FROM mcp_approvals WHERE expires_at < ?", now - 30 * DAY_MS);
 }

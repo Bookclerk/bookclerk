@@ -19,6 +19,7 @@ import { bearerToken, verifyCiToken, type CiIdentity } from "./ci-identity.ts";
 import { CACHE_CONTROL } from "./cache-control.ts";
 import type { Env } from "./env.ts";
 import { all, first, run } from "./dashboard/db.ts";
+import { buildIndex } from "./sealed-index.ts";
 
 /** One kind of sealed report: which workflow may send it and how long it is kept. */
 export type SealedKind = {
@@ -92,6 +93,15 @@ export type SealedStore = {
    */
   get(fileId: string): Promise<Uint8Array>;
   /**
+   * Reads a byte range of one object.
+   *
+   * @param fileId - From `put`.
+   * @param start - First byte.
+   * @param length - Bytes wanted (at least 1).
+   * @returns The bytes (fewer only when the object is shorter).
+   */
+  getRange(fileId: string, start: number, length: number): Promise<Uint8Array>;
+  /**
    * Deletes every version of one object; an object already gone is not an error.
    *
    * @param key - Object key.
@@ -125,6 +135,20 @@ export type SealedRow = {
   created_at: number;
   /** When the sweep deletes it, Unix ms. */
   expires_at: number;
+  /** 'ready', 'unreadable', or null for a report uploaded before indexing (sealed-index.ts). */
+  index_state: string | null;
+  /** B2 key of the derived object, when ready. */
+  index_key: string | null;
+  /** Its B2 file ID. */
+  index_file_id: string | null;
+  /** Where the encrypted member list starts in it. */
+  index_offset: number | null;
+  /** The list's length. */
+  index_length: number | null;
+  /** Bytes in the unpacked tar stream. */
+  unpacked: number | null;
+  /** Members listed. */
+  members: number | null;
 };
 
 /**
@@ -344,7 +368,9 @@ export async function sealedCiFetch(
  * @param now - Unix ms.
  * @returns 201 with the report's ID and dashboard URL; 403 when the job's
  *   workflow may not send this kind; 404 for an unknown kind; 413 for a body
- *   over `MAX_SEALED_BYTES`; 429 past `SEALED_DAILY_UPLOADS`.
+ *   over `MAX_SEALED_BYTES` or an archive past the index limits
+ *   (`MAX_INDEXED_BYTES` unpacked, `MAX_TAR_MEMBERS` members); 429 past
+ *   `SEALED_DAILY_UPLOADS`.
  */
 async function accept(
   request: Request,
@@ -368,13 +394,25 @@ async function accept(
   if (plain === null) return json({ error: "too large" }, 413);
   if (plain.length === 0) return json({ error: "empty" }, 400);
   const id = crypto.randomUUID();
+  // The index first: an archive past the limits the MCP reader keeps is
+  // refused outright, so every stored report can be read the same way.
+  const built = await buildIndex(cfg.key, id, plain);
+  if (built === "too_large") return json({ error: "archive too large to index" }, 413);
   const objectKey = `sealed/${kindName}/${id}.bin`;
-  const fileId = await store.put(objectKey, await sealBytes(cfg.key, id, plain));
+  const indexKey = built === "unreadable" ? null : `sealed/${kindName}/${id}.idx`;
+  const stored: string[] = [];
   const expiresAt = now + kind.days * 86_400_000;
   try {
+    const indexFileId =
+      built === "unreadable" || indexKey === null ? null : await store.put(indexKey, built.object);
+    if (indexKey !== null) stored.push(indexKey);
+    const fileId = await store.put(objectKey, await sealBytes(cfg.key, id, plain));
+    stored.push(objectKey);
     await run(
       cfg.db,
-      "INSERT INTO sealed_reports (id, kind, workflow, ref, sha, run_id, run_attempt, object_key, file_id, size, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      `INSERT INTO sealed_reports (id, kind, workflow, ref, sha, run_id, run_attempt, object_key, file_id, size, created_at, expires_at,
+         index_state, index_key, index_file_id, index_offset, index_length, unpacked, members)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       kindName,
       who.workflow,
@@ -387,10 +425,17 @@ async function accept(
       plain.length,
       now,
       expiresAt,
+      built === "unreadable" ? "unreadable" : "ready",
+      indexKey,
+      indexFileId,
+      built === "unreadable" ? null : built.indexOffset,
+      built === "unreadable" ? null : built.indexLength,
+      built === "unreadable" ? null : built.index.unpacked,
+      built === "unreadable" ? null : built.index.entries.length,
     );
   } catch (err) {
     // Nothing would ever find or expire an unindexed object.
-    await store.remove(objectKey).catch(() => undefined);
+    for (const key of stored) await store.remove(key).catch(() => undefined);
     throw err;
   }
   const origin = new URL(request.url).origin;
@@ -492,9 +537,9 @@ export async function sweepSealed(
   store: SealedStore,
   now: number,
 ): Promise<number> {
-  const rows = await all<{ id: string; object_key: string }>(
+  const rows = await all<{ id: string; object_key: string; index_key: string | null }>(
     db,
-    "SELECT id, object_key FROM sealed_reports WHERE expires_at <= ? ORDER BY expires_at LIMIT ?",
+    "SELECT id, object_key, index_key FROM sealed_reports WHERE expires_at <= ? ORDER BY expires_at LIMIT ?",
     now,
     SWEEP_BATCH,
   );
@@ -502,6 +547,7 @@ export async function sweepSealed(
   for (const row of rows) {
     // The object goes first: a row left behind is retried next time, an
     // object left behind would be found by nothing.
+    if (row.index_key !== null) await store.remove(row.index_key);
     await store.remove(row.object_key);
     await run(db, "DELETE FROM sealed_reports WHERE id = ?", row.id);
     deleted++;

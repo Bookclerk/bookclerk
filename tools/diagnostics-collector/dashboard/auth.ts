@@ -89,11 +89,15 @@ export const MAX_CODE_CHARS = 128;
 export const DEFAULT_NEXT = "/dash";
 
 /** Longest return page accepted (path and query), in characters. */
-export const MAX_NEXT_CHARS = 512;
+export const MAX_NEXT_CHARS = 2048;
 
-/** Dashboard pages a sign-in may return to (GET pages only). */
+/**
+ * Dashboard pages a sign-in may return to (GET pages only), plus the MCP
+ * consent page (`/oauth/authorize`, whose query carries the agent's request)
+ * and Connected agents.
+ */
 const NEXT_PAGE =
-  /^\/(?:dash|reports|issues|sealed|issues\/[1-9][0-9]{0,8}|(?:reports|sealed)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+  /^\/(?:dash|reports|issues|sealed|agents|oauth\/authorize|issues\/[1-9][0-9]{0,8}|(?:reports|sealed)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 
 /** A query string kept with the return page: URL-encoded filter text only. */
 const NEXT_QUERY = /^\?[A-Za-z0-9._~%&=+/:@-]+$/;
@@ -103,7 +107,8 @@ const NEXT_QUERY = /^\?[A-Za-z0-9._~%&=+/:@-]+$/;
  * a query parameter or the sign-in cookie, both untrusted).
  *
  * Accepts only a dashboard page path (`/dash`, `/reports`, `/issues`,
- * `/sealed`, `/issues/<number>`, `/reports/<uuid>`, `/sealed/<uuid>`), so the result can never name another origin (no
+ * `/sealed`, `/agents`, `/oauth/authorize`, `/issues/<number>`,
+ * `/reports/<uuid>`, `/sealed/<uuid>`), so the result can never name another origin (no
  * scheme, no `//`, no backslash) or a sign-in, admin or WebSocket path. A
  * query of URL-encoded filter characters is kept; any other query is
  * dropped.

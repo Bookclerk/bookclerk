@@ -228,6 +228,10 @@ desktop/app--wishlist--dark.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
 
 desktop/app--wishlist--light.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
 
+desktop/collector--agent-consent--dark.png 62d51a7988be167b8776c56fb11becb0850d8b3c
+
+desktop/collector--agent-consent--light.png 62d51a7988be167b8776c56fb11becb0850d8b3c
+
 desktop/collector--component--banner--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/collector--component--banner--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
@@ -295,6 +299,10 @@ desktop/collector--component--stat-card--light.png 8d05420908dfd07e138cb0fc8cc82
 desktop/collector--component--toolbar--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/collector--component--toolbar--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+
+desktop/collector--connected-agents--dark.png 62d51a7988be167b8776c56fb11becb0850d8b3c
+
+desktop/collector--connected-agents--light.png 62d51a7988be167b8776c56fb11becb0850d8b3c
 
 desktop/collector--demo--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
@@ -976,6 +984,10 @@ phone/app--wishlist--dark.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
 
 phone/app--wishlist--light.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
 
+phone/collector--agent-consent--dark.png 62d51a7988be167b8776c56fb11becb0850d8b3c
+
+phone/collector--agent-consent--light.png 62d51a7988be167b8776c56fb11becb0850d8b3c
+
 phone/collector--component--banner--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 phone/collector--component--banner--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
@@ -1043,6 +1055,10 @@ phone/collector--component--stat-card--light.png 8d05420908dfd07e138cb0fc8cc825b
 phone/collector--component--toolbar--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 phone/collector--component--toolbar--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+
+phone/collector--connected-agents--dark.png 62d51a7988be167b8776c56fb11becb0850d8b3c
+
+phone/collector--connected-agents--light.png 62d51a7988be167b8776c56fb11becb0850d8b3c
 
 phone/collector--demo--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
