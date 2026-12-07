@@ -31,6 +31,17 @@
 //! to it, and every worker on this node wakes as it does for a local
 //! write. Nothing here depends on where the news came from.
 //!
+//! # Other processes on this node
+//!
+//! A `bookclerk` CLI command writes the same database from its own
+//! process, so its commits signal only its own (empty) watches. Every
+//! local commit, from [`signal_committed`] or [`PendingCommit::committed`],
+//! is also recorded for [`take_local_commits`]. The CLI drains that after
+//! a write and sends the topics to the node's `bookclerkd` over the
+//! operator-authenticated loopback wake route, whose handler hands them to
+//! [`signal`] like any other commit news. The daemon never forwards what
+//! it receives, so news cannot loop.
+//!
 //! # Guarantees
 //!
 //! A signal is a hint, never a message: a worker that wakes re-reads the
@@ -39,6 +50,7 @@
 //! process (tests, a library and a joined branch) wake each other's
 //! workers; that costs only a pass.
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::LazyLock;
 
 use bookclerk_plugin_abi::{DbPlanStatementKind, ExecuteReply, ExecuteRequest, TypedDbStatement};
@@ -101,6 +113,26 @@ impl CommitTopic {
             "library_links" | "remote_plugin_consents" => Some(Self::Links),
             _ => None,
         }
+    }
+
+    /// The topic's name on the wire (the daemon's local wake route):
+    /// `jobs`, `events`, `deliveries`, `control` or `links`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Jobs => "jobs",
+            Self::Events => "events",
+            Self::Deliveries => "deliveries",
+            Self::Control => "control",
+            Self::Links => "links",
+        }
+    }
+
+    /// The topic [`Self::as_str`] names, or `None` for any other text
+    /// (matched exactly).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|topic| topic.as_str() == name)
     }
 
     /// The topic's slot in [`SIGNALS`].
@@ -168,6 +200,12 @@ impl CommitTopics {
 /// watch last looked.
 static SIGNALS: LazyLock<[watch::Sender<u64>; 5]> =
     LazyLock::new(|| std::array::from_fn(|_| watch::Sender::new(0)));
+
+/// The topics this process's own commits signalled since
+/// [`take_local_commits`] last drained them, as [`CommitTopics`] bits.
+/// Outside news ([`signal_tables`], [`signal_topic`]) is not recorded, so
+/// a process that forwards these topics never forwards what it was told.
+static LOCAL_COMMITS: AtomicU8 = AtomicU8::new(0);
 
 /// A worker's view of one topic's signals.
 #[derive(Debug, Clone)]
@@ -386,7 +424,27 @@ pub fn request_topics(request: &ExecuteRequest, reply: &ExecuteReply) -> CommitT
 /// Signals the topics of a request that committed on its own (not inside
 /// an open transaction). Call it only once the database answered success.
 pub fn signal_committed(request: &ExecuteRequest, reply: &ExecuteReply) {
-    signal(request_topics(request, reply));
+    signal_local(request_topics(request, reply));
+}
+
+/// Signals topics a commit made by this process wrote, and records them
+/// for [`take_local_commits`].
+fn signal_local(topics: CommitTopics) {
+    if topics.is_empty() {
+        return;
+    }
+    LOCAL_COMMITS.fetch_or(topics.0, Ordering::AcqRel);
+    signal(topics);
+}
+
+/// The topics this process's own commits signalled since the last call,
+/// and forgets them. A short-lived writer (the `bookclerk` CLI) sends them
+/// to the node's daemon so its workers wake for the CLI's writes; see the
+/// module docs. Outside news handed to [`signal`], [`signal_topic`] or
+/// [`signal_tables`] is never included.
+#[must_use]
+pub fn take_local_commits() -> CommitTopics {
+    CommitTopics(LOCAL_COMMITS.swap(0, Ordering::AcqRel))
 }
 
 /// The topics an open transaction has written so far, signalled when it
@@ -409,7 +467,7 @@ impl PendingCommit {
     /// The transaction committed: signals what it wrote and starts over.
     pub fn committed(&self) {
         let topics = std::mem::take(&mut *self.lock());
-        signal(topics);
+        signal_local(topics);
     }
 
     /// The transaction rolled back (or never committed): forgets what it
@@ -577,6 +635,35 @@ mod tests {
         assert_eq!(CommitTopic::for_table("node_status"), None);
         assert_eq!(CommitTopic::for_table("event_subscriber_nodes"), None);
         assert_eq!(CommitTopic::for_table("live_topic_revisions"), None);
+    }
+
+    #[test]
+    fn topic_names_round_trip() {
+        for topic in CommitTopic::ALL {
+            assert_eq!(CommitTopic::from_name(topic.as_str()), Some(topic));
+        }
+        assert_eq!(CommitTopic::from_name("Jobs"), None);
+        assert_eq!(CommitTopic::from_name(""), None);
+    }
+
+    #[test]
+    fn local_commits_are_recorded_for_forwarding() {
+        let request = ExecuteRequest {
+            statements: vec![statement(
+                DbPlanStatementKind::Execute,
+                "UPDATE library_links SET x = 1",
+            )],
+            ..ExecuteRequest::default()
+        };
+        let reply = ExecuteReply {
+            operation_id: String::new(),
+            statements: vec![affected(1)],
+            timing: bookclerk_plugin_abi::DbTiming::default(),
+        };
+        signal_committed(&request, &reply);
+        // Other tests in this process may commit too, so only what this
+        // test wrote is certain.
+        assert!(take_local_commits().contains(CommitTopic::Links));
     }
 
     #[test]

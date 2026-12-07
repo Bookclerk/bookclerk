@@ -288,6 +288,7 @@ const TAGS: &[(&str, &str, &str)] = &[
     ("Wishlist", "/api/branch-requests", "Titles users have asked for."),
     ("Wishlist", "/api/download-requests", "Titles users have asked for."),
     ("Jobs", "/api/jobs", "Queued and running control-plane jobs."),
+    ("Jobs", "/api/local", "Queued and running control-plane jobs."),
     (
         "Notifications",
         "/api/notifications",

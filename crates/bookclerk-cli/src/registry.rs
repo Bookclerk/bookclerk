@@ -51,6 +51,7 @@ pub async fn open_library(config: &Config) -> anyhow::Result<LibraryStore> {
     {
         return Err(err.into());
     }
+    crate::daemon_wake::remember(config, &store).await;
     Ok(store)
 }
 

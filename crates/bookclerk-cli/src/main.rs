@@ -13,6 +13,7 @@ mod cli_reference;
 mod cli_trace;
 /// Subcommand implementations (`library`, `discover`, `daemon`, …).
 mod commands;
+mod daemon_wake;
 mod format_out;
 /// CLI helpers that open the library store and source/integration registries.
 mod registry;
@@ -330,7 +331,10 @@ async fn cli_main() -> ExitCode {
             }
         };
 
-        match run(cli, config).await {
+        let outcome = run(cli, config).await;
+        // A command that failed part-way may still have committed rows.
+        daemon_wake::flush().await;
+        match outcome {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 tracing::error!("{err:#}");
