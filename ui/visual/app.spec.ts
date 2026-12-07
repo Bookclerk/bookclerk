@@ -567,6 +567,37 @@ test("attachment-only filters show local matches past the linked page boundary",
   expect(requests).not.toContain(null);
 });
 
+test("recording tabs move twice on two key presses before the first page arrives", async ({
+  page,
+}) => {
+  await serveSamples(page, "owner");
+  const path = "/api/series/ser-sherlock-holmes";
+  const sample = answer("owner", "GET", path, null)!.json as { track: string };
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let opened = false;
+  await page.route(`**${path}**`, async (route) => {
+    const track = new URL(route.request().url()).searchParams.get("track");
+    // The first load answers at once; switching tracks waits until both
+    // key presses are in.
+    if (opened) await held;
+    opened = true;
+    await route.fulfill({ json: { ...sample, track: track ?? sample.track } });
+  });
+
+  await page.goto(APP_ORIGIN + "/series/ser-sherlock-holmes?from=library");
+  const narration = page.locator("#series-track-tab-1");
+  await expect(narration).toHaveAttribute("aria-selected", "true");
+  await narration.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator("#series-track-tab-0")).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(narration).toBeFocused();
+  release();
+  await expect(narration).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "series-track-tab-1");
+});
+
 /** Deterministic local rows for exercising the sentinel beyond a full first page. */
 function localPageRows(count: number) {
   const sample = answer("owner", "GET", "/api/library/works")!.json as { works: object[] };
