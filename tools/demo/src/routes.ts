@@ -233,6 +233,12 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/discover/refresh", "allow"],
   ["GET", "/api/discover/search", "allow"],
   ["GET", "/api/discover/shelves/{shelf_id}", "allow"],
+  // Series, author and narrator pages and a work's names: reads of the
+  // visitor's own library and the store pool (a stale page queues the
+  // store's daily-capped catalog fill, as Discover refreshes do).
+  ["GET", "/api/series/{id}", "allow"],
+  ["GET", "/api/contributors/{id}", "allow"],
+  ["GET", "/api/works/{work_id}/entities", "allow"],
   ["GET", "/api/discover/status", "allow"],
   ["POST", "/api/discover/sync-listening", "allow"],
   // My Taste: the visitor's own taste and their corrections to it, in
@@ -274,6 +280,9 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/library/acquire", "deny"],
   ["POST", "/api/library/convert", "deny"],
   ["GET", "/api/library/works", "allow"],
+  ["GET", "/api/library/series", "allow"],
+  ["GET", "/api/library/authors", "allow"],
+  ["GET", "/api/library/narrators", "allow"],
   // Search by meaning and "more like this": reads over the sample
   // library's baked vectors, in the visitor's own container.
   ["GET", "/api/library/works/meaning", "allow"],
