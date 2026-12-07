@@ -606,12 +606,36 @@ pub async fn guest_begin_on_isolated(
     guest_begin_conn(conn, TxnPermit::Own, isolation).await
 }
 
+/// Opens a consistent snapshot on a binding's `conn` whose worker holds
+/// `lane` for the view's life.
+///
+/// # Errors
+///
+/// Returns the engine's error when the snapshot cannot begin.
+pub(crate) async fn guest_begin_snapshot_in_lane(
+    conn: DatabaseConnection,
+    lane: LanePermit,
+) -> Result<String> {
+    if bookclerk_db_exec::consume_begin_injection() {
+        return Err("database begin failed: injected begin failure".into());
+    }
+    guest_begin_conn(
+        conn,
+        TxnPermit::Lane(lane),
+        IsolationReq::ConsistentSnapshot,
+    )
+    .await
+}
+
 /// What a transaction worker holds until its root transaction ends.
 enum TxnPermit {
     /// The shared library connection's permit.
     Library(LibraryPermit),
     /// Nothing: an explicit connection (a binding) is its own.
     Own,
+    /// A lane of a binding's connection, held by a read view so the lane
+    /// frees when the view ends, whether it is closed or expires.
+    Lane(LanePermit),
 }
 
 /// Spawn a transaction worker on `conn`, holding `permit`.
@@ -620,10 +644,24 @@ async fn guest_begin_conn(
     permit: TxnPermit,
     isolation: IsolationReq,
 ) -> Result<String> {
+    let lifetime = match isolation {
+        IsolationReq::ConsistentSnapshot => Some(VIEW_MAX_LIFETIME),
+        IsolationReq::AtomicBatch | IsolationReq::NestedSavepoint => None,
+    };
+    spawn_txn_worker(conn, permit, isolation, lifetime).await
+}
+
+/// [`guest_begin_conn`] with the root transaction ended after `lifetime`.
+async fn spawn_txn_worker(
+    conn: DatabaseConnection,
+    permit: TxnPermit,
+    isolation: IsolationReq,
+    lifetime: Option<std::time::Duration>,
+) -> Result<String> {
     let (op_tx, op_rx) = mpsc::channel(32);
     let (ready_tx, ready_rx) = oneshot::channel();
     let on_reader = matches!(permit, TxnPermit::Library(LibraryPermit::ReadSnapshot));
-    let worker = txn_worker(conn, permit, op_rx, ready_tx, isolation);
+    let worker = txn_worker(conn, permit, op_rx, ready_tx, isolation, lifetime);
     if on_reader {
         // Every statement of the view, its `BEGIN` included, runs on one
         // pooled read connection for the view's whole life.
@@ -1454,6 +1492,7 @@ async fn txn_worker(
     mut ops: mpsc::Receiver<TxnOp>,
     ready: oneshot::Sender<Result<String>>,
     isolation: IsolationReq,
+    lifetime: Option<std::time::Duration>,
 ) {
     let txn = match conn.begin().await {
         Ok(txn) => txn,
@@ -1483,180 +1522,220 @@ async fn txn_worker(
     // A snapshot view lives no longer than `VIEW_MAX_LIFETIME`: an open read
     // transaction pins a connection, and on SQLite it also keeps WAL
     // checkpoints from reaching past its snapshot.
-    let expires = match isolation {
-        IsolationReq::ConsistentSnapshot => Some(tokio::time::Instant::now() + VIEW_MAX_LIFETIME),
-        IsolationReq::AtomicBatch | IsolationReq::NestedSavepoint => None,
-    };
-    loop {
-        let next = match expires {
-            Some(at) => match tokio::time::timeout_at(at, ops.recv()).await {
-                Ok(next) => next,
-                Err(_) => {
-                    let _ = rollback_stack(&mut stack).await;
-                    return;
-                }
-            },
-            None => ops.recv().await,
-        };
-        let Some(op) = next else { break };
-        match op {
-            TxnOp::Query { txn_id, dto, reply } => {
-                let result = match stack_txn(&stack, &txn_id) {
-                    Ok(txn) => query_on(txn, dto).await,
-                    Err(err) => Err(err),
-                };
-                let _ = reply.send(result);
-            }
-            TxnOp::QueryPage {
-                txn_id,
-                dto,
-                cursor,
-                limit,
-                reply,
-            } => {
-                let result = match stack_txn(&stack, &txn_id) {
-                    Ok(txn) => {
-                        query_page_on(txn, dto, &cursor, limit, PostgresPageIsolation::Pinned).await
-                    }
-                    Err(err) => Err(err),
-                };
-                let _ = reply.send(result);
-            }
-            TxnOp::Execute { txn_id, dto, reply } => {
-                let result = match stack_txn(&stack, &txn_id) {
-                    Ok(txn) => execute_on(txn, dto).await,
-                    Err(err) => Err(err),
-                };
-                let _ = reply.send(result);
-            }
-            TxnOp::BeginNested {
-                parent_txn_id,
-                reply,
-            } => {
-                let result = begin_nested(&mut stack, &parent_txn_id).await;
-                let _ = reply.send(result);
-            }
-            TxnOp::Commit { txn_id, reply } => {
-                let result = pop_finish(&mut stack, &txn_id, true).await;
-                let empty = stack.is_empty();
-                let _ = reply.send(result);
-                if empty {
-                    return;
-                }
-            }
-            TxnOp::Rollback { txn_id, reply } => {
-                let result = pop_finish(&mut stack, &txn_id, false).await;
-                let empty = stack.is_empty();
-                let _ = reply.send(result);
-                if empty {
-                    return;
-                }
-            }
-            TxnOp::ExecuteAtomic {
-                txn_id,
-                envelope,
-                reply,
-            } => {
-                let result = match stack_txn(&stack, &txn_id) {
-                    Ok(txn) => {
-                        let caps = match ConnectionTrait::get_database_backend(txn) {
-                            DbBackend::Postgres => DbCapabilities::advertised_postgres(),
-                            DbBackend::Sqlite => DbCapabilities::advertised_sqlite(),
-                            other => {
-                                panic!("BookclerkSQL does not support SeaORM backend {other:?}")
-                            }
-                        };
-                        let timing_source = match ConnectionTrait::get_database_backend(txn) {
-                            DbBackend::Postgres => "postgres_txn",
-                            DbBackend::Sqlite => "sqlite_txn",
-                            other => {
-                                panic!("BookclerkSQL does not support SeaORM backend {other:?}")
-                            }
-                        };
-                        let deadline = (envelope.request.deadline_unix_ms > 0)
-                            .then_some(envelope.request.deadline_unix_ms);
-                        bookclerk_db_exec::execute_typed_on_txn_envelope(
-                            bookclerk_db_exec::PhysicalEngine::from_adapter_backend(
-                                ConnectionTrait::get_database_backend(txn),
-                            ),
-                            txn,
-                            &envelope,
-                            timing_source,
-                            bookclerk_db_exec::ExecCaps::from_capabilities(&caps),
-                            library_typed_session(deadline),
-                        )
-                        .await
-                        .map_err(|e| plugin_error_from_db_err(&e))
-                    }
-                    Err(err) => Err(bookclerk_plugin_abi::PluginError::internal(err)),
-                };
-                let _ = reply.send(result);
-            }
-            TxnOp::ExportIdentity { txn_id, reply } => {
-                let result = match stack_txn(&stack, &txn_id) {
-                    Ok(txn) => bookclerk_db_exec::export_identity(txn)
-                        .await
-                        .map_err(|e| e.to_string()),
-                    Err(err) => Err(err),
-                };
-                let _ = reply.send(result);
-            }
-            TxnOp::ImportIdentity {
-                txn_id,
-                rows,
-                reply,
-            } => {
-                let result = match stack_txn(&stack, &txn_id) {
-                    Ok(txn) => bookclerk_db_exec::import_identity(txn, &rows)
-                        .await
-                        .map_err(|e| e.to_string()),
-                    Err(err) => Err(err),
-                };
-                let _ = reply.send(result);
-            }
-            TxnOp::ListUserRelations { txn_id, reply } => {
-                let result = match stack_txn(&stack, &txn_id) {
-                    Ok(txn) => bookclerk_db_exec::list_user_relations(txn)
-                        .await
-                        .map_err(|e| e.to_string()),
-                    Err(err) => Err(err),
-                };
-                let _ = reply.send(result);
-            }
-            TxnOp::PrepareUnitRestore { txn_id, reply } => {
-                let result = match stack_txn(&stack, &txn_id) {
-                    Ok(txn) => bookclerk_db_exec::prepare_unit_restore(txn)
-                        .await
-                        .map_err(|e| e.to_string()),
-                    Err(err) => Err(err),
-                };
-                let _ = reply.send(result);
-            }
-            TxnOp::DropUserRelations {
-                txn_id,
-                names,
-                reply,
-            } => {
-                let result = match stack_txn(&stack, &txn_id) {
-                    Ok(txn) => bookclerk_db_exec::drop_user_relations(txn, &names)
-                        .await
-                        .map_err(|e| e.to_string()),
-                    Err(err) => Err(err),
-                };
-                let _ = reply.send(result);
-            }
-            TxnOp::AssertRestoreConstraints { txn_id, reply } => {
-                let result = match stack_txn(&stack, &txn_id) {
-                    Ok(txn) => bookclerk_db_exec::assert_restore_constraints(txn)
-                        .await
-                        .map_err(|e| e.to_string()),
-                    Err(err) => Err(err),
-                };
-                let _ = reply.send(result);
+    let expires = lifetime.map(|lifetime| tokio::time::Instant::now() + lifetime);
+    // The lifetime bounds the operations as well as the waits between them:
+    // a capture runs without a request deadline, and a query still running
+    // at expiry is dropped and its transaction abandoned.
+    while let Some(op) = until(expires, ops.recv()).await.unwrap_or_default() {
+        match until(expires, run_txn_op(&mut stack, op)).await {
+            Some(Flow::Continue) => {}
+            Some(Flow::Finished) => return,
+            None => {
+                abandon_stack(&mut stack).await;
+                return;
             }
         }
     }
     let _ = rollback_stack(&mut stack).await;
+}
+
+/// Whether a transaction worker keeps serving after an operation.
+enum Flow {
+    /// The root transaction is still open.
+    Continue,
+    /// The root transaction committed or rolled back.
+    Finished,
+}
+
+/// Awaits `work`, or gives up at `expires` when one is set.
+///
+/// # Returns
+///
+/// `None` when `expires` passed first (`work` is dropped).
+async fn until<T>(
+    expires: Option<tokio::time::Instant>,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    match expires {
+        Some(at) => tokio::time::timeout_at(at, work).await.ok(),
+        None => Some(work.await),
+    }
+}
+
+/// How long an expired view's rollback may take before its transaction is
+/// dropped instead (the driver then rolls back or closes the connection).
+const ABANDON_ROLLBACK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Rolls back an expired view's stack within [`ABANDON_ROLLBACK_WAIT`], else
+/// drops it.
+async fn abandon_stack(stack: &mut Vec<(String, DatabaseTransaction)>) {
+    if tokio::time::timeout(ABANDON_ROLLBACK_WAIT, rollback_stack(stack))
+        .await
+        .is_err()
+    {
+        stack.clear();
+    }
+}
+
+/// Runs one operation of a transaction worker on its stack.
+async fn run_txn_op(stack: &mut Vec<(String, DatabaseTransaction)>, op: TxnOp) -> Flow {
+    match op {
+        TxnOp::Query { txn_id, dto, reply } => {
+            let result = match stack_txn(stack, &txn_id) {
+                Ok(txn) => query_on(txn, dto).await,
+                Err(err) => Err(err),
+            };
+            let _ = reply.send(result);
+        }
+        TxnOp::QueryPage {
+            txn_id,
+            dto,
+            cursor,
+            limit,
+            reply,
+        } => {
+            let result = match stack_txn(stack, &txn_id) {
+                Ok(txn) => {
+                    query_page_on(txn, dto, &cursor, limit, PostgresPageIsolation::Pinned).await
+                }
+                Err(err) => Err(err),
+            };
+            let _ = reply.send(result);
+        }
+        TxnOp::Execute { txn_id, dto, reply } => {
+            let result = match stack_txn(stack, &txn_id) {
+                Ok(txn) => execute_on(txn, dto).await,
+                Err(err) => Err(err),
+            };
+            let _ = reply.send(result);
+        }
+        TxnOp::BeginNested {
+            parent_txn_id,
+            reply,
+        } => {
+            let result = begin_nested(stack, &parent_txn_id).await;
+            let _ = reply.send(result);
+        }
+        TxnOp::Commit { txn_id, reply } => {
+            let result = pop_finish(stack, &txn_id, true).await;
+            let empty = stack.is_empty();
+            let _ = reply.send(result);
+            if empty {
+                return Flow::Finished;
+            }
+        }
+        TxnOp::Rollback { txn_id, reply } => {
+            let result = pop_finish(stack, &txn_id, false).await;
+            let empty = stack.is_empty();
+            let _ = reply.send(result);
+            if empty {
+                return Flow::Finished;
+            }
+        }
+        TxnOp::ExecuteAtomic {
+            txn_id,
+            envelope,
+            reply,
+        } => {
+            let result = match stack_txn(stack, &txn_id) {
+                Ok(txn) => {
+                    let caps = match ConnectionTrait::get_database_backend(txn) {
+                        DbBackend::Postgres => DbCapabilities::advertised_postgres(),
+                        DbBackend::Sqlite => DbCapabilities::advertised_sqlite(),
+                        other => {
+                            panic!("BookclerkSQL does not support SeaORM backend {other:?}")
+                        }
+                    };
+                    let timing_source = match ConnectionTrait::get_database_backend(txn) {
+                        DbBackend::Postgres => "postgres_txn",
+                        DbBackend::Sqlite => "sqlite_txn",
+                        other => {
+                            panic!("BookclerkSQL does not support SeaORM backend {other:?}")
+                        }
+                    };
+                    let deadline = (envelope.request.deadline_unix_ms > 0)
+                        .then_some(envelope.request.deadline_unix_ms);
+                    bookclerk_db_exec::execute_typed_on_txn_envelope(
+                        bookclerk_db_exec::PhysicalEngine::from_adapter_backend(
+                            ConnectionTrait::get_database_backend(txn),
+                        ),
+                        txn,
+                        &envelope,
+                        timing_source,
+                        bookclerk_db_exec::ExecCaps::from_capabilities(&caps),
+                        library_typed_session(deadline),
+                    )
+                    .await
+                    .map_err(|e| plugin_error_from_db_err(&e))
+                }
+                Err(err) => Err(bookclerk_plugin_abi::PluginError::internal(err)),
+            };
+            let _ = reply.send(result);
+        }
+        TxnOp::ExportIdentity { txn_id, reply } => {
+            let result = match stack_txn(stack, &txn_id) {
+                Ok(txn) => bookclerk_db_exec::export_identity(txn)
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(err) => Err(err),
+            };
+            let _ = reply.send(result);
+        }
+        TxnOp::ImportIdentity {
+            txn_id,
+            rows,
+            reply,
+        } => {
+            let result = match stack_txn(stack, &txn_id) {
+                Ok(txn) => bookclerk_db_exec::import_identity(txn, &rows)
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(err) => Err(err),
+            };
+            let _ = reply.send(result);
+        }
+        TxnOp::ListUserRelations { txn_id, reply } => {
+            let result = match stack_txn(stack, &txn_id) {
+                Ok(txn) => bookclerk_db_exec::list_user_relations(txn)
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(err) => Err(err),
+            };
+            let _ = reply.send(result);
+        }
+        TxnOp::PrepareUnitRestore { txn_id, reply } => {
+            let result = match stack_txn(stack, &txn_id) {
+                Ok(txn) => bookclerk_db_exec::prepare_unit_restore(txn)
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(err) => Err(err),
+            };
+            let _ = reply.send(result);
+        }
+        TxnOp::DropUserRelations {
+            txn_id,
+            names,
+            reply,
+        } => {
+            let result = match stack_txn(stack, &txn_id) {
+                Ok(txn) => bookclerk_db_exec::drop_user_relations(txn, &names)
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(err) => Err(err),
+            };
+            let _ = reply.send(result);
+        }
+        TxnOp::AssertRestoreConstraints { txn_id, reply } => {
+            let result = match stack_txn(stack, &txn_id) {
+                Ok(txn) => bookclerk_db_exec::assert_restore_constraints(txn)
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(err) => Err(err),
+            };
+            let _ = reply.send(result);
+        }
+    }
+    Flow::Continue
 }
 
 /// Returns the savepoint matching `txn_id`, or errors if it is unknown.
@@ -2701,6 +2780,42 @@ mod tests {
         .expect("read after the view");
         assert_eq!(after.statements[0].rows.len(), 2, "{after:?}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn an_expired_view_frees_its_lane_and_refuses_further_work() {
+        let lanes = Arc::new(Semaphore::new(1));
+        let lane = LanePermit {
+            _lane: Some(Arc::clone(&lanes).acquire_owned().await.expect("lane")),
+        };
+        let conn = bookclerk_plugin_database_sqlite::open_memory()
+            .await
+            .expect("sqlite");
+        let txn_id = spawn_txn_worker(
+            conn,
+            TxnPermit::Lane(lane),
+            IsolationReq::ConsistentSnapshot,
+            Some(std::time::Duration::from_millis(50)),
+        )
+        .await
+        .expect("view");
+        assert_eq!(lanes.available_permits(), 0, "the open view holds its lane");
+        // Nobody closes the view: its expiry alone frees the lane.
+        let _freed = tokio::time::timeout(std::time::Duration::from_secs(10), lanes.acquire())
+            .await
+            .expect("an expired view must free its lane")
+            .expect("lane");
+        let err = guest_export_identity_on_txn(txn_id)
+            .await
+            .expect_err("an expired view runs nothing");
+        assert!(err.contains("closed"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_view_lifetime_cuts_off_work_still_running() {
+        let at = tokio::time::Instant::now() + std::time::Duration::from_millis(20);
+        assert_eq!(until(Some(at), std::future::pending::<()>()).await, None);
+        assert_eq!(until(None, async { 7 }).await, Some(7));
     }
 
     #[tokio::test]

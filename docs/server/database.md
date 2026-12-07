@@ -128,8 +128,9 @@ defaults to `[database].plugin = "sqlite"` until stamped to a PluginKey.
 - A backup read view runs on a read connection too, so writes keep
   committing while a backup is captured. Its snapshot is taken when the
   view opens. It waits up to 30 seconds for a free read connection, then
-  fails with `unavailable`, and it is rolled back after 15 minutes so a
-  stuck backup can't keep the WAL from being checkpointed.
+  fails with `unavailable`, and it is rolled back after 15 minutes, even
+  in the middle of a read, so a stuck backup can't keep the WAL from being
+  checkpointed.
 - The guest may write those files but not delete anything in the files
   directory. Its connections go through a file layer that empties a journal
   file instead of deleting it, and they keep `library.db-wal` and
@@ -866,7 +867,9 @@ objects/ab/cdef…   # SHA-256 of uncompressed canonical JSON
 **Capture** streams `ORDER BY` pages (`LIMIT`/`OFFSET`) through one
 consistent read view the adapter holds (a SQLite read transaction on a
 WAL read connection, a PostgreSQL `REPEATABLE READ READ ONLY` transaction),
-fixed when the view opens and closed by the adapter after 15 minutes. The host never holds
+fixed when the view opens and closed by the adapter after 15 minutes,
+even in the middle of a read. Closing it frees its connection lane whether
+or not the host has closed the handle. The host never holds
 a transaction open across calls; it holds the view's handle. Row order is the primary key, else a unique key, else
 a full-row sort of declared columns. It is never physical, heap or
 `rowid` order.
