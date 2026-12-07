@@ -1,9 +1,36 @@
 version: 2
-updates:
-  - package-ecosystem: cargo
-    directory: "/"
+
+# Every Dependabot pull request costs one full merge-queue run, so updates
+# that can land together arrive together (docs/contributing/automation.md#what-dependabot-updates):
+#
+# - Cargo: one pull request for minor and patch releases and one for majors
+#   (0.x minors count as majors), each covering both lockfiles.
+# - Base images: one pull request.
+# - Web UI: one pull request for minor and patch releases and one for majors.
+# - Tooling: one pull request for everything else (the Workers, the workerd
+#   guests' build tooling, the small npm tool directories, the plugin SDKs
+#   and GitHub Actions), every update type included.
+# - The email notifier's bundle: one pull request, since a change there
+#   needs `npm run build` before the modules drift check passes.
+#
+# The rounds run on different days so they don't queue up behind each other.
+multi-ecosystem-groups:
+  tooling:
     schedule:
       interval: weekly
+      day: wednesday
+
+updates:
+  - package-ecosystem: cargo
+    # fuzz/ is its own workspace with its own lockfile. Listing it here moves
+    # both lockfiles in the same pull request; on its own, a major of a crate
+    # both use (rusqlite, capnp, cc) broke the fuzz build.
+    directories:
+      - "/"
+      - "/fuzz"
+    schedule:
+      interval: weekly
+      day: monday
     open-pull-requests-limit: 5
     # Match workerd pin cooldown (supply-chain). Platform default is 3 days.
     cooldown:
@@ -17,19 +44,31 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "notify-rust"
         versions: [">=4.19"]
+    # A dependency goes to the first group it matches.
     groups:
       # capnp / capnpc / capnp-rpc share a version; bumping one alone
-      # dual-compiles the runtime and breaks generated Client bounds.
+      # dual-compiles the runtime and breaks generated Client bounds. Their
+      # patch releases ride in cargo-minor-patch; a new minor line (a major
+      # under 0.x) gets its own pull request, because it means regenerating
+      # and often fixing the ABI code.
       capnp:
         patterns:
           - "capnp"
           - "capnp-rpc"
           - "capnpc"
           - "capnp-futures"
+        update-types:
+          - major
       cargo-minor-patch:
         update-types:
           - minor
           - patch
+      # Majors one pull request a week, not one each: a breaking one gets
+      # fixed on that pull request (or held with the `hold` label) with the
+      # rest still in it.
+      cargo-major:
+        update-types:
+          - major
 
   # Base images, pinned by digest: the production image, the Dev Container
   # (same rust and node images, so the toolchains stay aligned), the
@@ -65,64 +104,42 @@ updates:
           - "*"
 
   # The three Cloudflare Workers: the diagnostics collector, the hosted demo
-  # (Containers library) and the bookclerk.app website. They share their
-  # tooling (wrangler, @cloudflare/vitest-plugin, @cloudflare/workers-types),
-  # which releases together, so one pull request a week moves it in all three
-  # lockfiles; separate per-package PRs conflicted with each other on every
-  # merge (docs/contributing/automation.md#what-dependabot-updates).
+  # (Containers library) and the bookclerk.app website. Their tooling
+  # (wrangler, @cloudflare/vitest-plugin, @cloudflare/workers-types, vitest
+  # and @vitest/coverage-v8, which peers on the exact vitest release) has to
+  # move together in all three lockfiles. A separate vitest group still let
+  # vitest and @vitest/coverage-v8 arrive in two pull requests that each
+  # failed `npm ci` (#1473 and #1476, #1687 and #1694); in the tooling group
+  # every package of a directory is resolved in one pull request.
   - package-ecosystem: npm
     directories:
       - "/tools/diagnostics-collector"
       - "/tools/demo"
       - "/tools/site"
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    cooldown:
-      default-days: 7
-    groups:
-      # @vitest/coverage-v8 requires the exact vitest version it was
-      # released with, so bumping either one alone fails `npm ci`.
-      vitest:
-        patterns:
-          - "vitest"
-          - "@vitest/*"
-      workers-tooling-minor-patch:
-        update-types:
-          - minor
-          - patch
-
-  # Lighthouse and axe-core for the website's CI audit.
-  - package-ecosystem: npm
-    directory: "/tools/site/audit"
-    schedule:
-      interval: weekly
+    multi-ecosystem-group: tooling
+    patterns: ["*"]
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7
 
-  # Prettier and markdownlint for the repository-wide `lint` CI check.
+  # Small tool directories: Lighthouse and axe-core for the website's CI
+  # audit, Prettier and markdownlint for the `lint` check, the Codecov Bundle
+  # Analysis uploader, and the TypeScript plugin SDK (@bookclerk/plugin-sdk),
+  # whose dependencies are all build and test tooling.
   - package-ecosystem: npm
-    directory: "/tools/lint"
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    cooldown:
-      default-days: 7
-
-  # Codecov Bundle Analysis uploader for coverage-upload.yml.
-  - package-ecosystem: npm
-    directory: "/tools/codecov"
-    schedule:
-      interval: weekly
+    directories:
+      - "/tools/site/audit"
+      - "/tools/lint"
+      - "/tools/codecov"
+      - "/packages/plugin-sdk"
+    multi-ecosystem-group: tooling
+    patterns: ["*"]
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7
 
   # Type-check, build and test tooling of the first-party workerd guests.
-  # Their shipped modules/ import nothing from npm at run time; the email
-  # guest's bundle carries React and React Email, so an update to those
-  # needs `npm run build` there before the modules drift check passes.
+  # Their shipped modules/ import nothing from npm at run time.
   - package-ecosystem: npm
     directories:
       - "/crates/bookclerk-plugins/optional/destination-b2"
@@ -137,26 +154,63 @@ updates:
       - "/crates/bookclerk-plugins/optional/metadata-audnexus"
       - "/crates/bookclerk-plugins/optional/metadata-files"
       - "/crates/bookclerk-plugins/optional/metadata-openlibrary"
-      - "/crates/bookclerk-plugins/optional/notifier-email"
       - "/crates/bookclerk-plugins/optional/notifier-webhook"
       - "/crates/bookclerk-plugins/optional/source-chirp"
       - "/crates/bookclerk-plugins/optional/source-graphicaudio"
       - "/crates/bookclerk-plugins/optional/source-libro"
+    multi-ecosystem-group: tooling
+    patterns: ["*"]
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+
+  # The email notifier bundles React and React Email (and builds with
+  # esbuild) into its committed modules/index.js, so most updates here need
+  # `npm run build` in that directory before the modules drift check passes
+  # (#1692). It has a pull request of its own, so that one doesn't hold
+  # back the tooling round.
+  - package-ecosystem: npm
+    directory: "/crates/bookclerk-plugins/optional/notifier-email"
     schedule:
       interval: weekly
+      day: wednesday
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7
     groups:
-      workerd-guests-tooling:
+      notifier-email-bundle:
         patterns:
           - "*"
 
-  # Web UI bundled into ui/dist and served by bookclerkd.
+  # Python plugin SDK, published as bookclerk-plugin-sdk. It has no runtime
+  # dependencies; uv.lock pins its dev and docs extras.
+  - package-ecosystem: uv
+    directory: "/packages/plugin-sdk-python"
+    multi-ecosystem-group: tooling
+    patterns: ["*"]
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+
+  # Action pins. Every update type, digest-only ones included: a re-tagged
+  # release (same version, new commit) is not a minor or patch update, so a
+  # minor/patch group left it in a pull request of its own per action path
+  # (#1696 and #1697 for two actions of one repository).
+  - package-ecosystem: github-actions
+    directory: "/"
+    multi-ecosystem-group: tooling
+    patterns: ["*"]
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+
+  # Web UI bundled into ui/dist and served by bookclerkd. Its own round,
+  # because UI updates can change the visual baselines.
   - package-ecosystem: npm
     directory: "/ui"
     schedule:
       interval: weekly
+      day: thursday
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7
@@ -173,45 +227,6 @@ updates:
         update-types:
           - minor
           - patch
-
-  # TypeScript plugin SDK, published as @bookclerk/plugin-sdk.
-  - package-ecosystem: npm
-    directory: "/packages/plugin-sdk"
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    cooldown:
-      default-days: 7
-    groups:
-      plugin-sdk-minor-patch:
+      ui-major:
         update-types:
-          - minor
-          - patch
-
-  # Python plugin SDK, published as bookclerk-plugin-sdk. It has no runtime
-  # dependencies; uv.lock pins its dev and docs extras.
-  - package-ecosystem: uv
-    directory: "/packages/plugin-sdk-python"
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    cooldown:
-      default-days: 7
-    groups:
-      python-sdk-minor-patch:
-        update-types:
-          - minor
-          - patch
-
-  - package-ecosystem: github-actions
-    directory: "/"
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    cooldown:
-      default-days: 7
-    groups:
-      github-actions-minor-patch:
-        update-types:
-          - minor
-          - patch
+          - major
