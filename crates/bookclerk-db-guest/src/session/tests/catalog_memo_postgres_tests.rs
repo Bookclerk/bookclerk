@@ -193,8 +193,9 @@ async fn postgres_the_snapshot_key_changes_with_the_schema_and_the_ledger() {
         last = now;
     }
 
-    // A change that is undone does not bring the earlier key back: a
-    // snapshot stored under it may hold the change.
+    // A change that is undone brings the earlier key back (the digests
+    // cover content), which is why a miss reads the key and the snapshot in
+    // one transaction before remembering them.
     let ledger = |fingerprint: &str| {
         format!(
             "UPDATE bookclerk_sql_schema SET fingerprint = '{fingerprint}' \
@@ -202,11 +203,13 @@ async fn postgres_the_snapshot_key_changes_with_the_schema_and_the_ledger() {
         )
     };
     postgres_exec(&other, &ledger("changed")).await;
-    let changed = postgres_key(&db).await.1;
+    assert_ne!(postgres_key(&db).await.1, last);
     postgres_exec(&other, &ledger("not-the-ledger")).await;
-    let undone = postgres_key(&db).await.1;
-    assert_ne!(undone, changed);
-    assert_ne!(undone, last, "an undone change gives a new key");
+    assert_eq!(
+        postgres_key(&db).await.1,
+        last,
+        "an undone change restores the key"
+    );
 }
 
 /// Two libraries on one server are remembered apart.

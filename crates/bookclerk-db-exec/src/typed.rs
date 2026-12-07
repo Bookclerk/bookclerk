@@ -24,6 +24,7 @@ use bookclerk_plugin_abi::{
     DbType, DbValue, ExecuteReply, ExecuteRequest, SqlType, SqlTypeEnv, StatementResult,
     TypedDbStatement, FIRST_PARTY_MAX_RESULT_ROWS, SQL_CATALOG_TABLE, SQL_SCHEMA_TABLE,
 };
+use sea_orm::{AccessMode, IsolationLevel};
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbErr, QueryResult, Statement,
     StreamTrait, TransactionTrait, Value as SeaValue,
@@ -455,10 +456,10 @@ async fn load_physical_env(
 /// does not hold a reserved lock across paged catalog/physical loads. Nested
 /// execute on an open transaction still snapshots inside that transaction.
 ///
-/// An autocommit snapshot is remembered per database (a SQLite file, or a
-/// Postgres database and schema) under its [`snapshot_key`] and reused while
-/// the key is unchanged, so a batch costs one small key read instead of a
-/// full reload.
+/// [`catalog_env_remembered`] is the autocommit form that reuses a
+/// remembered snapshot; this one always reads afresh, as a snapshot read
+/// inside an open transaction may hold schema changes that are later
+/// rolled back.
 ///
 /// # Errors
 ///
@@ -466,45 +467,104 @@ async fn load_physical_env(
 async fn catalog_env_for_typed(
     conn: &impl ConnectionTrait,
     session: &AtomicSession,
-    memo: SnapshotMemoUse,
+) -> Result<SqlTypeEnv, DbErr> {
+    let loaded = load_snapshot(conn, !session.type_env.is_empty()).await?;
+    Ok(merge_snapshot(loaded, session))
+}
+
+/// [`catalog_env_for_typed`] read in autocommit, before the batch's
+/// `BEGIN`, reusing a remembered snapshot.
+///
+/// The snapshot is remembered per database (a SQLite file, or a Postgres
+/// database and schema) under its [`snapshot_key`] and reused while the
+/// key is unchanged, so a batch costs one small key read instead of a full
+/// reload.
+///
+/// # Errors
+///
+/// Returns [`DbErr`] when the catalog or physical snapshot cannot be loaded.
+async fn catalog_env_remembered(
+    db: &DatabaseConnection,
+    session: &AtomicSession,
 ) -> Result<SqlTypeEnv, DbErr> {
     let physical = !session.type_env.is_empty();
-    let key = match memo {
-        SnapshotMemoUse::Autocommit => snapshot_key(conn).await,
-        SnapshotMemoUse::InTransaction => None,
-    };
-    let (catalog, physical_env) = match key {
+    let loaded = match snapshot_key(db).await {
         Some((unit, key)) => match memo_lookup(&unit, &key, physical) {
             Some(hit) => hit,
-            None => {
-                let loaded = load_snapshot(conn, physical).await?;
-                memo_store(unit, key, &loaded);
-                loaded
-            }
+            None => load_and_remember(db, physical, unit, key).await?,
         },
-        None => load_snapshot(conn, physical).await?,
+        None => load_snapshot(db, physical).await?,
     };
-    let Some(mut env) = physical_env else {
-        return Ok(catalog);
+    Ok(merge_snapshot(loaded, session))
+}
+
+/// The environment a typed batch checks against: the binding catalog
+/// alone, or, when the physical tables were loaded, those tables with the
+/// catalog and the session's own types merged over them.
+fn merge_snapshot(
+    (catalog, physical): (SqlTypeEnv, Option<SqlTypeEnv>),
+    session: &AtomicSession,
+) -> SqlTypeEnv {
+    let Some(mut env) = physical else {
+        return catalog;
     };
     env.merge(&catalog);
     env.merge(&session.type_env);
-    Ok(env)
+    env
 }
 
-/// Whether [`catalog_env_for_typed`] may reuse a remembered snapshot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SnapshotMemoUse {
-    /// The snapshot is read in autocommit, before the batch's `BEGIN`: what
-    /// it sees is committed, so it may be remembered and reused.
-    Autocommit,
-    /// The snapshot is read inside an open transaction, which may hold
-    /// schema changes that are later rolled back: always read it afresh.
-    InTransaction,
+/// Loads the snapshot after a memo miss and remembers it under a key that
+/// describes the same database state.
+///
+/// SQLite keys on `schema_version`, which only grows, so a key read just
+/// before the load can never come back once a change lands between the
+/// two: the snapshot is stored under the `key` the caller read. Postgres
+/// keys on content digests, which can come back (a table created and then
+/// dropped by another connection restores them), so there the key and the
+/// snapshot are read again inside one read-only `REPEATABLE READ`
+/// transaction, which gives both statements the same snapshot. When that
+/// transaction cannot start, or its key cannot be read, the snapshot is
+/// loaded without being remembered.
+///
+/// # Arguments
+///
+/// * `conn` - the autocommit connection the batch runs on.
+/// * `physical` - whether the live physical tables are loaded too.
+/// * `unit`, `key` - what [`snapshot_key`] read before the miss.
+///
+/// # Errors
+///
+/// Returns [`DbErr`] when the catalog or physical snapshot cannot be loaded.
+async fn load_and_remember(
+    conn: &DatabaseConnection,
+    physical: bool,
+    unit: String,
+    key: String,
+) -> Result<(SqlTypeEnv, Option<SqlTypeEnv>), DbErr> {
+    if conn.get_database_backend() != sea_orm::DatabaseBackend::Postgres {
+        let loaded = load_snapshot(conn, physical).await?;
+        memo_store(unit, key, &loaded);
+        return Ok(loaded);
+    }
+    let (read_view, read_only) = (IsolationLevel::RepeatableRead, AccessMode::ReadOnly);
+    let Ok(txn) = conn
+        .begin_with_config(Some(read_view), Some(read_only))
+        .await
+    else {
+        return load_snapshot(conn, physical).await;
+    };
+    let Some((unit, key)) = postgres_snapshot_key(&txn).await else {
+        let _ = txn.rollback().await;
+        return load_snapshot(conn, physical).await;
+    };
+    let loaded = load_snapshot(&txn, physical).await?;
+    txn.commit().await?;
+    memo_store(unit, key, &loaded);
+    Ok(loaded)
 }
 
 /// The binding catalog and, when `physical`, the live physical tables, as
-/// [`catalog_env_for_typed`] merges them.
+/// [`merge_snapshot`] merges them.
 ///
 /// # Errors
 ///
@@ -590,18 +650,10 @@ async fn snapshot_key_row(
 /// keeps. Any change by any connection to those rows (a table created,
 /// dropped or renamed, a column added, dropped, renamed or retyped, a
 /// catalog or ledger row edited with or without DDL) changes a digest.
-/// Other changes that rewrite one of those rows (a first index sets
-/// `relhasindex` on the table's `pg_class` row; `SET NOT NULL` rewrites a
-/// `pg_attribute` row) change the key too, which costs one reload and
-/// never a stale snapshot.
-///
-/// Each row's `xmin` (the transaction that wrote that row version) is
-/// digested too, so a key never comes back once its rows change: a change
-/// that is later undone writes new row versions and gives a new key. The
-/// key and the snapshot are read in separate autocommit statements, and a
-/// change committed between them is stored under the earlier key; because
-/// that key cannot recur, the next batch misses and reloads instead of
-/// reusing the stored snapshot. SHA-256 rather than MD5, so a server in
+/// Changes outside them, such as an index, view or constraint, leave the
+/// key alone, as they leave the snapshot alone. A digest can come back
+/// when a change is undone, so after a miss [`load_and_remember`] reads
+/// the key and the snapshot in one transaction. SHA-256 rather than MD5, so a server in
 /// FIPS mode still answers. The server computes them over about a thousand rows
 /// and returns one row of four short values, where a full load ships
 /// those rows to the adapter, pages the catalog and builds the environment
@@ -615,9 +667,9 @@ const POSTGRES_SNAPSHOT_KEY_SQL: &str = "SELECT \
         coalesce(inet_server_port()::text, '') || '/' || current_database()::text || '/' || \
         coalesce(current_schema()::text, '') AS db_unit, \
     (SELECT encode(sha256(convert_to(coalesce(string_agg( \
-        c.oid::text || chr(31) || c.xmin::text || chr(31) || c.relname::text || chr(31) || \
-        a.attnum::text || chr(31) || a.xmin::text || chr(31) || a.attname::text || chr(31) || \
-        t.typname::text, chr(30) ORDER BY c.oid, a.attnum), ''), 'UTF8')), 'hex') \
+        c.oid::text || chr(31) || c.relname::text || chr(31) || a.attnum::text || chr(31) || \
+        a.attname::text || chr(31) || t.typname::text, chr(30) ORDER BY c.oid, a.attnum), ''), \
+        'UTF8')), 'hex') \
         FROM pg_catalog.pg_class c \
         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid \
@@ -625,13 +677,12 @@ const POSTGRES_SNAPSHOT_KEY_SQL: &str = "SELECT \
         WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') \
         AND a.attnum > 0 AND NOT a.attisdropped) AS physical_digest, \
     (SELECT encode(sha256(convert_to(coalesce(string_agg( \
-        table_name || chr(31) || column_name || chr(31) || ordinal::text || chr(31) || sql_type || \
-        chr(31) || xmin::text, chr(30) ORDER BY table_name, ordinal, column_name), ''), 'UTF8')), \
-        'hex') \
+        table_name || chr(31) || column_name || chr(31) || ordinal::text || chr(31) || sql_type, \
+        chr(30) ORDER BY table_name, ordinal, column_name), ''), 'UTF8')), 'hex') \
         FROM bookclerk_sql_catalog) AS catalog_digest, \
     (SELECT encode(sha256(convert_to(coalesce(string_agg( \
-        table_name || chr(31) || fingerprint || chr(31) || coalesce(identity_column, '') || \
-        chr(31) || xmin::text, chr(30) ORDER BY table_name), ''), 'UTF8')), 'hex') \
+        table_name || chr(31) || fingerprint || chr(31) || coalesce(identity_column, ''), \
+        chr(30) ORDER BY table_name), ''), 'UTF8')), 'hex') \
         FROM bookclerk_sql_schema) AS ledger_digest";
 
 /// The database and [`POSTGRES_SNAPSHOT_KEY_SQL`] key of the snapshot
@@ -684,7 +735,7 @@ pub async fn sqlite_snapshot_key(conn: &impl ConnectionTrait) -> Option<(String,
     Some((file, format!("{version}:{catalog_rows}:{ledger}")))
 }
 
-/// The last snapshot [`catalog_env_for_typed`] loaded for one database (a
+/// The last snapshot [`catalog_env_remembered`] loaded for one database (a
 /// SQLite file or a Postgres schema), with the key it was loaded under.
 struct SnapshotMemo {
     /// [`snapshot_key`] of the snapshot.
@@ -2614,7 +2665,7 @@ where
     let backend = engine.backend();
     let req = req.clone();
     let sql_started = Instant::now();
-    let mut env = catalog_env_for_typed(txn, &session, SnapshotMemoUse::InTransaction).await?;
+    let mut env = catalog_env_for_typed(txn, &session).await?;
     let proofs = proofs_for_request(&env, &req, stamped, require_stamped)?;
     let mut statements = Vec::with_capacity(req.statements.len());
     let skip_guest_on_prior = !guest_receipt.is_absent();
@@ -2822,7 +2873,7 @@ where
     // The live catalog is loaded first so a later index-only step types its
     // keys from existing tables instead of emitting a different index.
     let wire = req.clone();
-    let mut env = catalog_env_for_typed(db, &session, SnapshotMemoUse::Autocommit).await?;
+    let mut env = catalog_env_remembered(db, &session).await?;
     let (req, schema_groups) =
         crate::schema_postgres::expand_host_schema_execute_request_grouped_with(
             backend,
