@@ -103,25 +103,29 @@ pub async fn get_artifact(
         tracing::warn!(node_id, "artifact request refused: bad signature");
         return not_found();
     }
-    match artifact_served_to_node(&library, node_id, &sha256).await {
-        Ok(true) => {}
-        Ok(false) => return not_found(),
-        Err(err) => {
-            tracing::warn!(node_id, error = %err, "artifact scope check failed");
-            return not_found();
+    let trace = crate::api::single_traceparent(&parts.headers);
+    crate::api::in_callers_trace(trace, async move {
+        match artifact_served_to_node(&library, node_id, &sha256).await {
+            Ok(true) => {}
+            Ok(false) => return not_found(),
+            Err(err) => {
+                tracing::warn!(node_id, error = %err, "artifact scope check failed");
+                return not_found();
+            }
         }
-    }
-    match load_artifact_blob(&library, &sha256).await {
-        Ok(Some(bytes)) => (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, "application/octet-stream")],
-            bytes,
-        )
-            .into_response(),
-        Ok(None) => not_found(),
-        Err(err) => {
-            tracing::warn!(node_id, error = %err, "artifact read failed");
-            not_found()
+        match load_artifact_blob(&library, &sha256).await {
+            Ok(Some(bytes)) => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/octet-stream")],
+                bytes,
+            )
+                .into_response(),
+            Ok(None) => not_found(),
+            Err(err) => {
+                tracing::warn!(node_id, error = %err, "artifact read failed");
+                not_found()
+            }
         }
-    }
+    })
+    .await
 }

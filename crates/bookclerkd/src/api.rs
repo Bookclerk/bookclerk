@@ -41,7 +41,7 @@ use tower_http::classify::ServerErrorsFailureClass;
 use tower_http::normalize_path::NormalizePathLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
-use tracing::Level;
+use tracing::{Instrument as _, Level};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -2022,7 +2022,8 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     // SPA Accounts / claim APIs (Path=/ portal session cookie).
     app = app.nest(
         "/api/portal",
-        bookclerk_integrations::portal_spa_router(portal_state),
+        bookclerk_integrations::portal_spa_router(portal_state)
+            .layer(middleware::from_fn_with_state(state.clone(), portal_trace)),
     );
 
     let invite_index = ui_dist.as_ref().map(|d| d.join("index.html"));
@@ -2351,13 +2352,102 @@ fn trusted_traceparent(headers: &axum::http::HeaderMap) -> Option<TraceParent> {
     if !has_session && !headers.contains_key(axum::http::header::AUTHORIZATION) {
         return None;
     }
+    single_traceparent(headers)
+}
+
+/// The request's one valid `traceparent` header, whoever sent it.
+///
+/// W3C trace context makes more than one `traceparent` invalid, so two or
+/// more read as none, as does a malformed one. The caller decides whether
+/// the sender may continue that trace.
+///
+/// # Arguments
+///
+/// * `headers` - The request's headers.
+///
+/// # Returns
+///
+/// The parsed `traceparent`, or `None`.
+pub(crate) fn single_traceparent(headers: &axum::http::HeaderMap) -> Option<TraceParent> {
     let mut values = headers.get_all(TRACEPARENT).iter();
     let value = values.next()?;
     if values.next().is_some() {
-        // W3C: more than one `traceparent` is invalid; start fresh.
         return None;
     }
     TraceParent::parse(value.as_bytes())
+}
+
+/// Runs the rest of a request in the caller's trace, once the handler has
+/// checked the caller's own credentials.
+///
+/// A route whose handler authenticates the caller itself (a node's signed
+/// artifact request, an upload or copy grant, a portal session) is public
+/// to the auth layers, so its `http.request` span starts a fresh trace
+/// (see [`trusted_traceparent`]). Once the handler has admitted the caller,
+/// it calls this: with a valid `traceparent` the work runs in a root
+/// `http.authenticated` span that continues the caller's trace and names
+/// the request's own trace in `request_trace_id`; the request's span logs
+/// the trace it hands over as `linked_trace_id`. Without one the work runs
+/// as it would have.
+///
+/// # Arguments
+///
+/// * `parent` - The admitted request's [`single_traceparent`], read before
+///   the handler hands its headers on.
+/// * `work` - The rest of the handler.
+///
+/// # Returns
+///
+/// What `work` answers.
+pub(crate) async fn in_callers_trace<F>(parent: Option<TraceParent>, work: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    let Some(parent) = parent else {
+        return work.await;
+    };
+    let request_trace = bookclerk_config::trace_context::traceparent_of(&tracing::Span::current());
+    let span = tracing::span!(
+        parent: None,
+        Level::INFO,
+        "http.authenticated",
+        request_trace_id = tracing::field::Empty,
+    );
+    if let Some(request_trace) = &request_trace {
+        span.record("request_trace_id", request_trace.trace_id_hex());
+    }
+    bookclerk_config::trace_context::set_remote_parent(&span, &parent);
+    tracing::debug!(
+        linked_trace_id = %parent.trace_id_hex(),
+        "continuing the caller's trace after its credentials passed"
+    );
+    work.instrument(span).await
+}
+
+/// Continues the caller's trace on an Accounts (portal) request whose
+/// portal session is valid.
+///
+/// The portal routes are public to the auth layers and their handlers read
+/// the session themselves, so the request's own span starts fresh. When the
+/// request names a trace, this looks the session up first and runs the
+/// request in that trace only when it is live (see [`in_callers_trace`]);
+/// without a `traceparent` it adds no lookup.
+async fn portal_trace(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(parent) = single_traceparent(request.headers()) else {
+        return next.run(request).await;
+    };
+    let library = state.library_snapshot().await;
+    if bookclerk_integrations::portal_identity_from_headers(&library, request.headers())
+        .await
+        .is_none()
+    {
+        return next.run(request).await;
+    }
+    in_callers_trace(Some(parent), next.run(request)).await
 }
 
 /// Header name of the W3C trace context.
@@ -10028,6 +10118,128 @@ default_port = 5432
             super::trusted_traceparent(&headers).is_none(),
             "two headers are refused"
         );
+    }
+
+    /// Records the name of every span opened while it is installed.
+    #[derive(Clone, Default)]
+    struct OpenedSpans(std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for OpenedSpans {
+        fn on_new_span(
+            &self,
+            attrs: &tracing::span::Attributes<'_>,
+            _id: &tracing::span::Id,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            self.0.lock().unwrap().push(attrs.metadata().name());
+        }
+    }
+
+    /// Work admitted by its handler continues the caller's trace and names
+    /// the request's own; without a `traceparent` it stays in the request's.
+    #[tokio::test]
+    async fn admitted_work_continues_the_callers_trace() {
+        use tracing::Instrument as _;
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        const CALLER: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let subscriber = tracing_subscriber::registry()
+            .with(bookclerk_config::trace_context::otel_layer())
+            .with(bookclerk_config::trace_context::trace_id_layer());
+        let _default = tracing::subscriber::set_default(subscriber);
+        let current = || async {
+            bookclerk_config::trace_context::traceparent_of(&tracing::Span::current())
+                .expect("traced")
+        };
+        let request = tracing::info_span!(parent: None, "http.request");
+        let own = bookclerk_config::trace_context::traceparent_of(&request).expect("traced");
+        assert_ne!(own.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
+
+        let caller = bookclerk_config::trace_context::TraceParent::parse(CALLER.as_bytes());
+        let admitted = super::in_callers_trace(caller, current())
+            .instrument(request.clone())
+            .await;
+        assert_eq!(admitted.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_ne!(admitted.parent_id_hex(), "00f067aa0ba902b7");
+
+        let fresh = super::in_callers_trace(None, current())
+            .instrument(request.clone())
+            .await;
+        assert_eq!(fresh.trace_id_hex(), own.trace_id_hex());
+
+        let mut headers = axum::http::HeaderMap::new();
+        assert!(super::single_traceparent(&headers).is_none());
+        headers.append("traceparent", "00-bad".parse().unwrap());
+        assert!(super::single_traceparent(&headers).is_none(), "malformed");
+        let mut headers = axum::http::HeaderMap::new();
+        headers.append("traceparent", CALLER.parse().unwrap());
+        assert!(super::single_traceparent(&headers).is_some());
+        headers.append("traceparent", CALLER.parse().unwrap());
+        assert!(super::single_traceparent(&headers).is_none(), "two");
+    }
+
+    /// An Accounts request continues the caller's trace only with a live
+    /// portal session; a missing or unknown session starts fresh.
+    #[tokio::test]
+    async fn a_portal_request_continues_a_trace_only_with_a_live_session() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        const CALLER: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let (_state, app, library) =
+            crate::auth::tests::phase2_harness("op-token-portal-trace").await;
+        let user = library
+            .create_user(bookclerk_library::UserRole::Member, Some("Pat"), None)
+            .await
+            .unwrap();
+        let identity = library
+            .ensure_local_portal_identity(user.id, None)
+            .await
+            .unwrap();
+        let raw = uuid::Uuid::new_v4().to_string();
+        library
+            .insert_portal_session(
+                &bookclerk_library::hash_token(&raw),
+                identity.id,
+                chrono::Utc::now() + chrono::Duration::hours(1),
+            )
+            .await
+            .unwrap();
+
+        let opened = OpenedSpans::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(bookclerk_config::trace_context::otel_layer())
+            .with(bookclerk_config::trace_context::trace_id_layer())
+            .with(opened.clone());
+        let _default = tracing::subscriber::set_default(subscriber);
+        let continued = |cookie: Option<String>, traceparent: bool| {
+            let app = app.clone();
+            let opened = opened.clone();
+            async move {
+                opened.0.lock().unwrap().clear();
+                let mut request = Request::builder().method("GET").uri("/api/portal/me");
+                if let Some(cookie) = cookie {
+                    request = request.header(axum::http::header::COOKIE, cookie);
+                }
+                if traceparent {
+                    request = request.header("traceparent", CALLER);
+                }
+                let _ = app
+                    .oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                let names = opened.0.lock().unwrap().clone();
+                names.contains(&"http.authenticated")
+            }
+        };
+        let live = format!("{}={raw}", crate::auth::PORTAL_SESSION_COOKIE);
+        assert!(continued(Some(live.clone()), true).await, "live session");
+        assert!(!continued(Some(live), false).await, "no traceparent");
+        let unknown = format!("{}=not-a-session", crate::auth::PORTAL_SESSION_COOKIE);
+        assert!(!continued(Some(unknown), true).await, "unknown session");
+        assert!(!continued(None, true).await, "anonymous");
     }
 
     #[tokio::test]

@@ -94,6 +94,11 @@ In place:
   facility, whatever filter is set, unless the filter names `sql_trace`
   itself. The ring keeps it at DEBUG in every process, so reports carry
   it; the ring holds 1000 events by default.
+- A route whose handler checks the caller's own credentials (a branch's
+  uploads, copy downloads and artifact fetches, the Accounts pages)
+  continues the caller's `traceparent` once the handler has admitted the
+  caller, in an `http.authenticated` span linked to the request's own
+  trace; a branch sends its job's `traceparent` on those requests.
 
 Not yet done:
 

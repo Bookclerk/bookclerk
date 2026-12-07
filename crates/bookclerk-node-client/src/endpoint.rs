@@ -478,8 +478,9 @@ impl OwnerEndpoint {
             let mut io = self.connect().await?;
             let head = format!(
                 "GET {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: {authorization}\r\n\
-                 Accept: application/octet-stream\r\nConnection: close\r\n\r\n",
+                 Accept: application/octet-stream\r\n{}Connection: close\r\n\r\n",
                 self.authority(),
+                trace_header(),
             );
             io.write_all(head.as_bytes()).await?;
             io.flush().await?;
@@ -494,6 +495,22 @@ impl OwnerEndpoint {
         }
         Ok((status, body))
     }
+}
+
+/// The `traceparent` header line for a request made in the current span,
+/// or nothing when the span has no trace.
+///
+/// A request a branch makes with its own credentials (an upload, a copy
+/// download, an artifact fetch, a signed post) names the trace of the work
+/// that made it, so the owner continues it once the credentials pass. The
+/// value is formatted from a parsed [`TraceParent`], so it holds only hex
+/// digits and dashes and cannot break the request head.
+///
+/// [`TraceParent`]: bookclerk_config::trace_context::TraceParent
+fn trace_header() -> String {
+    bookclerk_config::trace_context::traceparent_of(&tracing::Span::current())
+        .map(|parent| format!("traceparent: {parent}\r\n"))
+        .unwrap_or_default()
 }
 
 /// Most times one file sent in parts resumes before
@@ -696,8 +713,9 @@ impl OwnerEndpoint {
         let head = format!(
             "PUT {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: {authorization}\r\n\
              Content-Type: application/octet-stream\r\nAccept: application/json\r\n\
-             {range}Content-Length: {length}\r\nConnection: close\r\n\r\n",
+             {range}{}Content-Length: {length}\r\nConnection: close\r\n\r\n",
             self.authority(),
+            trace_header(),
         );
         let sent = async {
             idle_step(io.write_all(head.as_bytes())).await?;
@@ -762,9 +780,10 @@ impl OwnerEndpoint {
             let mut io = self.connect().await?;
             let head = format!(
                 "POST {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: {authorization}\r\n\
-                 Content-Type: application/json\r\nAccept: application/json\r\n\
+                 Content-Type: application/json\r\nAccept: application/json\r\n{}\
                  Content-Length: {}\r\nConnection: close\r\n\r\n",
                 self.authority(),
+                trace_header(),
                 body.len()
             );
             io.write_all(head.as_bytes()).await?;
@@ -835,9 +854,10 @@ impl OwnerEndpoint {
         };
         let head = format!(
             "GET {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: {authorization}\r\n\
-             Accept: application/octet-stream\r\nAccept-Encoding: identity\r\n{range}\
+             Accept: application/octet-stream\r\nAccept-Encoding: identity\r\n{range}{}\
              Connection: close\r\n\r\n",
             self.authority(),
+            trace_header(),
         );
         let stalled = |err: std::io::Error| {
             if err.kind() == std::io::ErrorKind::TimedOut {
@@ -1509,6 +1529,36 @@ mod tests {
         });
         let endpoint = OwnerEndpoint::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
         (endpoint, served)
+    }
+
+    /// A request made with the branch's credentials names the trace of the
+    /// work that made it; one made outside any trace sends no header.
+    #[tokio::test]
+    async fn an_authorized_request_names_the_callers_trace() {
+        use tracing::Instrument as _;
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let subscriber = tracing_subscriber::registry()
+            .with(bookclerk_config::trace_context::otel_layer())
+            .with(bookclerk_config::trace_context::trace_id_layer());
+        let _default = tracing::subscriber::set_default(subscriber);
+        let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec();
+        let (endpoint, served) = scripted_library(vec![ok.clone(), ok]).await;
+        let work = tracing::info_span!(parent: None, "job");
+        let trace = bookclerk_config::trace_context::traceparent_of(&work).expect("traced");
+        endpoint
+            .get_authorized("/api/node/v1/artifacts/a", "Bookclerk-Node x", 16)
+            .instrument(work)
+            .await
+            .unwrap();
+        endpoint
+            .get_authorized("/api/node/v1/artifacts/a", "Bookclerk-Node x", 16)
+            .await
+            .unwrap();
+        let heads = served.await.unwrap();
+        let sent = format!("traceparent: 00-{}-", trace.trace_id_hex());
+        assert!(heads[0].contains(&sent), "{}", heads[0]);
+        assert!(!heads[1].contains("traceparent"), "{}", heads[1]);
     }
 
     /// A `200` answer carrying `body`.

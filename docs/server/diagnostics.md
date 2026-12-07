@@ -202,6 +202,17 @@ understands it can group the lines without extra setup.
   request starts a fresh one, including every request to a public route
   such as a webhook or sign-in, whatever headers it sends. So an
   anonymous caller can't file requests under someone else's trace.
+- **Routes that check their own credentials.** A branch's uploads, copy
+  downloads and artifact fetches, and the Accounts pages, are public to
+  the sign-in layers because their handlers check the caller themselves
+  (an upload or copy grant, a signed artifact request, a patron's portal
+  session). Their request starts a fresh trace; once the handler has
+  admitted the caller, the rest of the request runs in an
+  `http.authenticated` span that continues the caller's `traceparent`,
+  records the request's own trace as `request_trace_id`, and the request
+  logs the trace it hands over as `linked_trace_id`. A branch sends the
+  `traceparent` of the job it is working on with each of these requests,
+  so its upload of a book shows under the job on both installs.
 - **No exporter.** Nothing is sent anywhere: the ids exist only to
   correlate lines. Each span costs about 2 µs in a release build.
 
