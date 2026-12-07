@@ -350,14 +350,22 @@ STEP_GATED_JOBS = ("check", "release", "site")
 # jobs' ``job_<name>`` plan outputs. The macOS legs of three matrix jobs
 # share one runner so a run asks GitHub for one macOS runner instead of
 # three (docs/contributing/ci.md#macos-job); ``test-os`` runs the ``test``
-# job's whole `rust_test` suite on Windows and macOS
+# job's whole `rust_test` suite on Windows, and on macOS ``test-os-build``
+# compiles it once and ``test-os-shared`` runs its parts from that build
 # (docs/contributing/ci.md#full-suite-on-windows-and-macos). Such a job is
 # expected to run when any of its owning jobs is, outside Linux-only pull
 # request runs.
 OS_LEG_JOBS: dict[str, tuple[str, ...]] = {
     "macos": ("confinement", "native-gateway", "tray"),
     "test-os": ("test",),
+    "test-os-build": ("test",),
+    "test-os-shared": ("test",),
 }
+
+# ``OS_LEG_JOBS`` jobs that run tests only, so a build-only push, which
+# compiles and saves caches, skips them: the parts that run from a shared
+# macOS test build (docs/contributing/ci.md#full-suite-on-windows-and-macos).
+OS_LEG_TEST_ONLY_JOBS = frozenset({"test-os-shared"})
 
 # Jobs that run another job's checks on more OSes and only report: their
 # result never reaches CI Gate and their name says "report only", so a

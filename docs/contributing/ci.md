@@ -151,13 +151,37 @@ they leave out (#1228, #1229). The `test-os` job runs the whole
 `main` push:
 
 - Its legs come from the plan's `os_test_matrix` output (`OS_TEST_PARTS`
-  in `scripts/ci_plan/execute.py`): three parts on `windows-latest` and two
-  on `macos-latest`, split with `--partition` as the Linux
-  [test parts](#test-runner-and-retries) are. Windows takes about twice
-  Linux's time and macOS about 1.3 times, so each part takes about
+  in `scripts/ci_plan/execute.py`): three parts on `windows-latest`, split
+  with `--partition` as the Linux [test parts](#test-runner-and-retries)
+  are. Windows takes about twice Linux's time, so each part takes about
   30 minutes. A Linux-only pull request run has no legs; a build-only
-  `main` push has one per OS, which only compiles and saves the job's own
-  cache (see [Caches](#caches)).
+  `main` push has one, which only compiles and saves the job's own cache
+  (see [Caches](#caches)).
+- **macOS compiles the suite once and shares it.** The standard
+  `macos-latest` runner is a 3-core Apple M1 virtual machine with 7 GB of
+  memory. Compiling every test binary fills its memory and swaps, and the
+  same build took anywhere from 5 to 48 minutes on different runners in
+  December 2026 (#1702). With each part compiling it, a part took 15 to
+  75 minutes and ran into its timeout. Instead, `test-os-build`
+  (`unit + integration tests (macos-latest, shared build)`) compiles the
+  prerequisites and every test binary once and writes a
+  [nextest archive](https://nexte.st/docs/ci-features/archiving/)
+  (`CI_TEST_ARCHIVE=build`). The `ci-os` profile's `archive.include`
+  (`.config/nextest.toml`) adds the top of `target/debug` to it: the
+  helpers and guests the prerequisites build, and the pinned workerd. The
+  job uploads the archive as `test-archive-macos-latest`, then runs what
+  nextest doesn't partition (`CI_TEST_ARCHIVE=extras`: the custom
+  harnesses, feature runs and example builds). Meanwhile the
+  `test-os-shared` legs (`os_archive_matrix`, `OS_ARCHIVE_PARTS`: two
+  parts) download the archive and run their share of the tests from it
+  (`CI_TEST_ARCHIVE=run`), with no cache and no compile. They extract it
+  into the checkout, so every path compiled into a test binary
+  (`CARGO_BIN_EXE_*`, the helpers beside it) is where the build left it.
+  A build-only `main` push runs `test-os-build` the usual way, compiling
+  everything and saving the macOS `debug-tests` cache, and runs no parts.
+  A larger macOS runner (5-core M2 Pro, 14 GB) would avoid the swapping
+  but is billed per minute even for public repositories; that was
+  declined in December 2026.
 - The job sets `CI_OS_SUITE=1`, so its `rust_test` run uses the `ci-os`
   nextest profile (`.config/nextest.toml`) instead of the merge group's
   retry and fail-fast: every test runs, a failing one gets one retry, and a
@@ -167,10 +191,12 @@ they leave out (#1228, #1229). The `test-os` job runs the whole
   feature runs after it still run, and the job fails once all of them
   have reported. Setup and prerequisite failures still stop it. Running
   `rust_test` on Windows or macOS without it keeps the usual behavior.
-- **`CI Gate` needs it.** The job is listed in `OS_LEG_JOBS`
-  (`scripts/ci_plan/plan.py`) with `test` as its owning job, so the gate
-  expects it wherever `test` runs outside a Linux-only pull request run, and
-  a failing leg keeps the group out of `main`. The merge-queue fail-fast
+- **`CI Gate` needs it.** `test-os`, `test-os-build` and `test-os-shared`
+  are listed in `OS_LEG_JOBS` (`scripts/ci_plan/plan.py`) with `test` as
+  their owning job, so the gate expects them wherever `test` runs outside a
+  Linux-only pull request run (`test-os-shared`, in
+  `OS_LEG_TEST_ONLY_JOBS`, not on a build-only push), and a failing leg
+  keeps the group out of `main`. The merge-queue fail-fast
   watcher cancels the run when a leg fails, as it does for any other job.
   It ran report-only (`REPORT_JOBS`, "report only" in its name) from
   20 November 2026 until each OS had three green runs in a row, on
@@ -398,8 +424,9 @@ suite on Windows and macOS. Each is saved by one job on `main` and restored by t
   `confinement`, `tray`, `desktop`, `postgres` and `windows-cluster`.
 - **`release`**: saved by `release` (the job that also runs the
   envelope), once per LTO mode (see [Release build](#release-build)).
-- **`debug-tests`**: saved by the first leg of `test-os` on Windows and on
-  macOS (see [Full suite on Windows and macOS](#full-suite-on-windows-and-macos)).
+- **`debug-tests`**: saved by the first leg of `test-os` on Windows and by
+  `test-os-build` on macOS (see
+  [Full suite on Windows and macOS](#full-suite-on-windows-and-macos)).
   Every test binary of the workspace is far more than the other jobs on
   those systems compile, and saving it into their key would make every one
   of them restore it. It is keyed by `CI_BUILD_PLAN_DEBUG`, since it
@@ -2050,11 +2077,14 @@ documents that they "do not combine `merge_group` builds" and only decide
 how many passing entries land at once. Build concurrency is the only
 setting that caps how many groups test at the same time.
 
-One merge group asks for about 28 jobs: the CI jobs (most of them start
-together right after `plan`), the five
-[`test-os` legs](#full-suite-on-windows-and-macos), plus OSV-Scanner, the
+One merge group asks for about 29 jobs: the CI jobs (most of them start
+together right after `plan`), the six
+[full-suite OS jobs](#full-suite-on-windows-and-macos) (three Windows
+parts, the macOS shared build and its two parts), plus OSV-Scanner, the
 CLA check and the coverage upload. Most finish within 10 minutes. The
-`test-os` legs (about 30 minutes each), the fat-LTO release build (about
+OS suite jobs (about 30 minutes each on Windows; on macOS the shared build
+takes 15 to 45 minutes and each part about 10 to 20 after it), the fat-LTO
+release build (about
 26), the three Linux test parts and `fmt / clippy / docs` (about 15 each),
 the long Windows jobs and `merge-queue fail-fast`, which holds a runner
 until the run ends, keep going. A group takes about 350 runner-minutes;
@@ -2063,14 +2093,15 @@ with its whole fan-out running at once it takes about 35 to 40 minutes.
 | Build concurrency | Merge-group runners (peak, typical) | macOS runners | Left for pull requests |
 | --- | --- | --- | --- |
 | 1 | about 25, then about 10 | 3 | about 35 to 50 |
-| 2 | about 50 when fan-outs overlap, about 20 typical | 6 at overlaps (4 once the macOS job folds into `test-os`) | 36 guaranteed, about 40 typical |
+| 2 | about 50 when fan-outs overlap, about 20 typical | 4 at overlaps, 6 if both groups' macOS parts start while the macOS jobs still run | 36 guaranteed, about 40 typical |
 | 3 or more | the whole pool | 9 or more, over the 5 allowed | 36, the lane floor |
 
 Build concurrency 2 lands about 3 pull requests an hour, against about 1.7
 at 1. It is the highest that fits: the organization may run only 5 macOS jobs
-at once. Each group runs the macOS job and two macOS `test-os` legs, so
-one of six macOS jobs can wait for a runner where two groups overlap. Once `test-os` replaces the macOS job, two groups
-need 4; a third group would always wait.
+at once. Each group starts the macOS job and the macOS shared test build
+together, then the two macOS parts once the build is done, by which time
+the macOS job (about 15 minutes) has usually finished. Two overlapping
+groups so usually hold 4 macOS runners; a third group would always wait.
 
 On GitHub Free (20 runners, until 20 November 2026) these docs advised
 build concurrency 1, though the setting was back at 2 by then. Two groups
