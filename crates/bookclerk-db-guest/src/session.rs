@@ -1782,7 +1782,11 @@ async fn run_txn_op(
                         &envelope,
                         timing_source,
                         bookclerk_db_exec::ExecCaps::from_capabilities(&caps),
-                        library_typed_session(deadline),
+                        if view_end_unix_ms.is_some() {
+                            library_typed_session(deadline).bounding_each_statement()
+                        } else {
+                            library_typed_session(deadline)
+                        },
                     )
                     .await
                     .map_err(|e| plugin_error_from_db_err(&e))

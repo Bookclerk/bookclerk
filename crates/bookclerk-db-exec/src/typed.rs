@@ -2449,6 +2449,32 @@ where
     Ok(())
 }
 
+/// When `session` asks for it on PostgreSQL, sets `statement_timeout` to
+/// the time left before its deadline, so the next statement is cancelled by
+/// the server at the deadline rather than a timeout set earlier.
+///
+/// # Errors
+///
+/// The engine's error when the setting is refused.
+async fn bound_statement_by_deadline<C: ConnectionTrait>(
+    txn: &C,
+    backend: sea_orm::DatabaseBackend,
+    session: &AtomicSession,
+) -> Result<(), DbErr> {
+    if !session.bound_each_statement || backend != sea_orm::DatabaseBackend::Postgres {
+        return Ok(());
+    }
+    let Some(ms) = remaining_deadline_ms(session.deadline_unix_ms) else {
+        return Ok(());
+    };
+    txn.execute_raw(Statement::from_string(
+        backend,
+        format!("SET LOCAL statement_timeout = '{}ms'", ms.max(1)),
+    ))
+    .await
+    .map(|_| ())
+}
+
 /// The one-row probe [`record_postgres_empty_result_columns`] runs for `sql`.
 fn postgres_empty_result_probe_sql(sql: &str) -> String {
     let inner = sql.trim().trim_end_matches(';');
@@ -3405,6 +3431,7 @@ where
     let mut budget = BatchByteBudget::new(caps);
     for (stmt, proof) in req.statements.iter().zip(proofs.iter()) {
         session.check(AtomicInterruptPhase::BetweenStatements)?;
+        bound_statement_by_deadline(txn, backend, &session).await?;
         let stmt_caps = budget.statement_caps();
         let values: Vec<SeaValue> = stmt.parameters.iter().map(db_value_to_sea).collect();
         let row_cap = effective_row_cap(stmt.max_rows, caps.max_result_rows);
@@ -4013,6 +4040,36 @@ mod tests {
             "SELECT _bc_probe.* FROM (SELECT 1) AS _bc_one LEFT JOIN (SELECT * FROM \
              (SELECT label, n FROM t WHERE n > $1\n) AS _bc_described LIMIT 0) AS _bc_probe ON TRUE"
         );
+    }
+
+    #[tokio::test]
+    async fn a_bounded_session_times_each_postgres_statement_to_its_deadline() {
+        let (db, log) = crate::test_proxy::scripted(sea_orm::DatabaseBackend::Postgres, None).await;
+        let deadline = Some(u64::MAX / 2);
+        let plain = AtomicSession::from_deadline(deadline);
+        bound_statement_by_deadline(&db, sea_orm::DatabaseBackend::Postgres, &plain)
+            .await
+            .expect("no-op");
+        assert!(log.lock().unwrap().is_empty(), "only when asked");
+        let bounded = AtomicSession::from_deadline(deadline).bounding_each_statement();
+        bound_statement_by_deadline(&db, sea_orm::DatabaseBackend::Sqlite, &bounded)
+            .await
+            .expect("no-op");
+        assert!(log.lock().unwrap().is_empty(), "PostgreSQL only");
+        bound_statement_by_deadline(&db, sea_orm::DatabaseBackend::Postgres, &bounded)
+            .await
+            .expect("bound");
+        let logged = log.lock().unwrap().clone();
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        assert!(
+            logged[0].starts_with("SET LOCAL statement_timeout = '"),
+            "{logged:?}"
+        );
+        let none = AtomicSession::from_deadline(None).bounding_each_statement();
+        bound_statement_by_deadline(&db, sea_orm::DatabaseBackend::Postgres, &none)
+            .await
+            .expect("no deadline, no bound");
+        assert_eq!(log.lock().unwrap().len(), 1);
     }
 
     #[test]
