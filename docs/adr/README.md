@@ -20,6 +20,9 @@ a later change supersedes one, its **Status** says so.
 - [BookclerkSQL v2](bookclerk-sql-v2.md): D1 retires, v2 adapters must
   provide transactions, snapshots and streaming, and host code reaches
   transactions only through named, deadline-bound store operations.
+- [Postgres schema revision](postgres-schema-revision.md): the Postgres
+  adapter keys its schema check on an event-trigger revision, with digests
+  as the fallback.
 - [Schema versioning](schema-versioning.md): frozen schema numbers,
   checksums and backups.
 - [Control plane](control-plane.md): the bootstrap boundary, host

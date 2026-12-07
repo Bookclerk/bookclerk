@@ -226,8 +226,147 @@ Library batches run side by side, each on its own pooled connection.
   the binding's pool: its batches, streamed reads, envelopes and backup
   read views share them. Its transactions take no lane.
 - The daemon keeps up to 32 database calls in flight to the guest and
-  queues the rest (see
+  lets up to 1,024 more wait, carrying at most 64 MiB of SQL and
+  parameters between them, with no binding holding more than three
+  quarters of any of these. Past that a call fails at once with
+  `unavailable`
+  (see
   [Calls arrive side by side](../plugins/abi.md#calls-arrive-side-by-side)).
+
+### How the Postgres guest checks the schema
+
+Each batch is checked against the library's schema: its tables, columns and
+the binding catalog. The guest remembers the schema between batches and
+reads one small key first to see whether it is still current. Changes made
+outside Bookclerk, from `psql` or another program, are seen by the next
+batch either way.
+
+- **With the schema revision** the key is a single token, and the check
+  costs about as much as `SELECT 1`. An event trigger replaces the token in
+  the same transaction as every `CREATE`, `ALTER`, `DROP` or other DDL
+  command any role runs in the database. A trigger on each binding catalog
+  table does the same when its rows change. A rolled-back change takes its
+  token change with it, and a token never comes back.
+- **Without it** the key digests the schema's columns and catalog rows,
+  which takes a few milliseconds on a library-sized schema. A plugin
+  binding's batch digests only its catalog.
+
+The guest installs the schema revision on its own when its role is a
+superuser, because only a superuser can create an event trigger. It
+creates:
+
+- the `bookclerk_schema_revision` schema, with its functions and a
+  `pending` table;
+- the `bookclerk_schema_revision` event trigger, which keeps the token as
+  its comment;
+- a `bookclerk_schema_revision` trigger on `bookclerk_sql_catalog` and
+  `bookclerk_sql_schema`.
+
+When the role isn't a superuser, an operator can install the revision once:
+
+1. As a superuser, connect to the library's database and run the script
+   below.
+2. Restart the daemon, or wait a minute. The guest then adds the catalog
+   tables' triggers itself, as their owner.
+
+```sql
+BEGIN;
+SELECT pg_advisory_xact_lock(hashtext('bookclerk_schema_revision'));
+CREATE SCHEMA IF NOT EXISTS bookclerk_schema_revision;
+CREATE TABLE IF NOT EXISTS bookclerk_schema_revision.pending (txid xid8 PRIMARY KEY);
+DO $owner$
+BEGIN
+    IF NOT (SELECT r.rolsuper FROM pg_catalog.pg_namespace n
+            JOIN pg_catalog.pg_roles r ON r.oid = n.nspowner
+            WHERE n.nspname = 'bookclerk_schema_revision')
+        OR NOT (SELECT r.rolsuper FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_roles r ON r.oid = c.relowner
+            WHERE c.oid = 'bookclerk_schema_revision.pending'::pg_catalog.regclass) THEN
+        RAISE EXCEPTION 'bookclerk_schema_revision is owned by a role that is not a superuser';
+    END IF;
+END $owner$;
+CREATE OR REPLACE FUNCTION bookclerk_schema_revision.mark() RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $mark$
+BEGIN
+    PERFORM pg_catalog.set_config('bookclerk.schema_changed', 'on', true);
+    IF pg_catalog.current_setting('transaction_read_only') = 'off' THEN
+        INSERT INTO bookclerk_schema_revision.pending (txid)
+            VALUES (pg_catalog.pg_current_xact_id()) ON CONFLICT DO NOTHING;
+    END IF;
+END $mark$;
+CREATE OR REPLACE FUNCTION bookclerk_schema_revision.on_ddl() RETURNS event_trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $ddl$
+BEGIN
+    PERFORM bookclerk_schema_revision.mark();
+END $ddl$;
+CREATE OR REPLACE FUNCTION bookclerk_schema_revision.on_write() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $write$
+BEGIN
+    PERFORM bookclerk_schema_revision.mark();
+    RETURN NULL;
+END $write$;
+CREATE OR REPLACE FUNCTION bookclerk_schema_revision.on_commit() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $commit$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger
+            WHERE evtname = 'bookclerk_schema_revision') THEN
+        EXECUTE pg_catalog.format('COMMENT ON EVENT TRIGGER bookclerk_schema_revision IS %L',
+            pg_catalog.gen_random_uuid()::text);
+    END IF;
+    DELETE FROM bookclerk_schema_revision.pending WHERE txid = NEW.txid;
+    RETURN NULL;
+END $commit$;
+REVOKE ALL ON FUNCTION bookclerk_schema_revision.mark() FROM PUBLIC;
+REVOKE ALL ON FUNCTION bookclerk_schema_revision.on_ddl() FROM PUBLIC;
+REVOKE ALL ON FUNCTION bookclerk_schema_revision.on_commit() FROM PUBLIC;
+REVOKE ALL ON TABLE bookclerk_schema_revision.pending FROM PUBLIC;
+GRANT USAGE ON SCHEMA bookclerk_schema_revision TO PUBLIC;
+GRANT EXECUTE ON FUNCTION bookclerk_schema_revision.on_write() TO PUBLIC;
+DO $install$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
+            WHERE tgname = 'bookclerk_schema_revision'
+            AND tgrelid = 'bookclerk_schema_revision.pending'::pg_catalog.regclass) THEN
+        CREATE CONSTRAINT TRIGGER bookclerk_schema_revision
+            AFTER INSERT ON bookclerk_schema_revision.pending
+            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+            EXECUTE FUNCTION bookclerk_schema_revision.on_commit();
+        ALTER TABLE bookclerk_schema_revision.pending
+            ENABLE ALWAYS TRIGGER bookclerk_schema_revision;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger
+            WHERE evtname = 'bookclerk_schema_revision') THEN
+        CREATE EVENT TRIGGER bookclerk_schema_revision ON ddl_command_end
+            EXECUTE FUNCTION bookclerk_schema_revision.on_ddl();
+        ALTER EVENT TRIGGER bookclerk_schema_revision ENABLE ALWAYS;
+    END IF;
+    EXECUTE pg_catalog.format('COMMENT ON EVENT TRIGGER bookclerk_schema_revision IS %L',
+        pg_catalog.gen_random_uuid()::text);
+END $install$;
+COMMIT;
+```
+
+To remove it, run `DROP EVENT TRIGGER bookclerk_schema_revision;` and
+`DROP SCHEMA bookclerk_schema_revision CASCADE;` as a superuser. A guest
+whose role is a superuser installs it again on its next batch, so either
+run the library with a role that isn't one, or disable the trigger instead
+with `ALTER EVENT TRIGGER bookclerk_schema_revision DISABLE;`.
+
+> [!NOTE]
+> The guest checks that both triggers are enabled for every session, with
+> nothing narrowing what they fire on. When anything differs (a disabled
+> trigger, a catalog table restored without its trigger) it reads the
+> digests instead, so a missing or altered trigger costs speed, never
+> correctness. It never re-enables or replaces an event trigger that
+> exists: to pause the revision, disable the trigger. Turning it back on
+> starts a new revision, so schema changes made while it was off are never
+> missed. A superuser who turns
+> event triggers off for a session on purpose is outside what it can
+> detect.
+
+The script refuses to run when a role that isn't a superuser already owns
+a `bookclerk_schema_revision` schema or `pending` table, because the
+functions write to that table with superuser rights.
 
 ### How the Postgres guest reaches the server
 

@@ -38,6 +38,7 @@ use crate::entities::{encrypted_secrets, users};
 use crate::error::{LibraryError, Result};
 use crate::models::{UserRole, UserStatus};
 use crate::secrets::{build_sealed_record, get_secret, secret_account_type, unseal_secret};
+use crate::store::write_batches::WriteBatches;
 use crate::store::LibraryStore;
 
 /// `account_shares.direction` of an account this library sent to a branch.
@@ -361,32 +362,34 @@ pub async fn record_accounts_sent_to(
     if accounts.is_empty() {
         return Ok(());
     }
-    /// Accounts per batch: three statements each, so a batch stays within
-    /// the 40-statement minimum every database guest must accept
-    /// (`HOST_MIN_STATEMENTS`).
-    const ACCOUNTS_PER_BATCH: usize = 13;
     let now = Utc::now().to_rfc3339();
-    for chunk in accounts.chunks(ACCOUNTS_PER_BATCH) {
-        let mut statements = Vec::new();
-        for account in chunk {
-            statements.extend(share_statements(
-                &account.plugin_key,
-                &account.account_id,
-                peer,
-                SHARE_SENT,
-                &now,
-                None,
-            ));
-            statements.push(batch::exec(
-                "UPDATE account_credential_revisions SET observed = 0 \
-                 WHERE plugin_key = ? AND account_id = ? AND peer = ? AND peer LIKE 'link:%'",
-                vec![
-                    batch::text(&account.plugin_key),
-                    batch::text(&account.account_id),
-                    batch::text(peer),
-                ],
-            ));
-        }
+    // Each account's statements land in one batch; accounts share batches
+    // up to the database plugin's statement and byte limits.
+    let mut batches = WriteBatches::new(store.db_capabilities(), "carried account");
+    let mut cut = Vec::new();
+    for account in accounts {
+        let mut group = share_statements(
+            &account.plugin_key,
+            &account.account_id,
+            peer,
+            SHARE_SENT,
+            &now,
+            None,
+        )
+        .to_vec();
+        group.push(batch::exec(
+            "UPDATE account_credential_revisions SET observed = 0 \
+             WHERE plugin_key = ? AND account_id = ? AND peer = ? AND peer LIKE 'link:%'",
+            vec![
+                batch::text(&account.plugin_key),
+                batch::text(&account.account_id),
+                batch::text(peer),
+            ],
+        ));
+        cut.extend(batches.push_group(group)?);
+    }
+    cut.extend(batches.finish());
+    for statements in cut {
         let operation_id = format!("accounts-sent-{}", uuid::Uuid::new_v4());
         store
             .execute_host_batch(batch::request(&operation_id, statements))

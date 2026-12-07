@@ -30,8 +30,8 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
-from ci_plan.execute import BUILD_ONLY_HOSTED_CHECKS, BUILD_PLAN_ENV, OS_TEST_PARTS  # noqa: E402
-from ci_plan.plan import CHECK_JOB, JOB_CHECKS, OS_LEG_JOBS, REPORT_JOBS, STEP_GATED_JOBS  # noqa: E402
+from ci_plan.execute import BUILD_ONLY_HOSTED_CHECKS, BUILD_PLAN_ENV, NEXTEST_ARCHIVE_FILE, OS_ARCHIVE_PARTS, OS_TEST_PARTS  # noqa: E402
+from ci_plan.plan import CHECK_JOB, JOB_CHECKS, OS_LEG_JOBS, OS_LEG_TEST_ONLY_JOBS, REPORT_JOBS, STEP_GATED_JOBS  # noqa: E402
 
 WORKFLOW = REPO / ".github" / "workflows" / "ci.yml"
 OUTPUT_REF = re.compile(r"needs\.plan\.outputs\.([A-Za-z0-9_]+)")
@@ -96,6 +96,7 @@ def _load() -> dict:
 
 def _emitted_keys() -> set[str]:
     keys = {"mode", "check_needs_cargo", "check_needs_node", "check_needs_uv", "release_mode", "os_matrix", "os_legs", "test_parts", "os_test_matrix"}
+    keys |= {"os_archive_runners", "os_archive_matrix"}
     keys |= {f"job_{j.replace('-', '_')}" for j in JOB_CHECKS}
     keys |= {f"check_{c}" for j in STEP_GATED_JOBS for c in JOB_CHECKS[j]}
     keys |= {f"check_{c}" for c in BUILD_ONLY_HOSTED_CHECKS}
@@ -235,8 +236,12 @@ class WorkflowContractTests(unittest.TestCase):
             download = [i for i in downloads if steps[i]["with"].get("name") == "ci-plan"]
             self.assertEqual(len(download), 1, name)
             self.assertEqual(downloads[0], download[0], f"{name}: the plan comes first")
-            # Only CI Gate downloads more: the coverage reports and the diff.
+            # Only CI Gate downloads more (the coverage reports and the
+            # diff), and the shared OS test parts their build's archive.
             for i in downloads[1:]:
+                if name == "test-os-shared":
+                    self.assertEqual(steps[i]["with"]["name"], "test-archive-${{ matrix.os }}")
+                    continue
                 self.assertEqual(name, "ci-gate")
                 self.assertIn(steps[i]["with"].get("name", steps[i]["with"].get("pattern")), ("ci-patch", "coverage-*"))
             self.assertEqual(steps[download[0]]["with"]["path"], "${{ runner.temp }}/ci-plan", name)
@@ -306,7 +311,9 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(job["strategy"]["matrix"], {"include": "${{ fromJSON(needs.plan.outputs.os_test_matrix) }}"})
         self.assertEqual(job["runs-on"], "${{ matrix.os }}")
         self.assertEqual(job["env"]["CI_OS_SUITE"], "1")
-        self.assertEqual({runner for runner, _ in OS_TEST_PARTS}, {"windows-latest", "macos-latest"})
+        # Windows builds in each part; macOS shares one build (below).
+        self.assertEqual({runner for runner, _ in OS_TEST_PARTS}, {"windows-latest"})
+        self.assertEqual({runner for runner, _ in OS_ARCHIVE_PARTS}, {"macos-latest"})
         runs = [RUN_CHECK.search(s["run"]).group(1) for s in job["steps"] if RUN_CHECK.search(s.get("run", ""))]
         self.assertEqual(runs, ["rust_test"])
         test = next(s for s in job["steps"] if RUN_CHECK.search(s.get("run", "")))
@@ -314,6 +321,53 @@ class WorkflowContractTests(unittest.TestCase):
         # Its own cache, so it never changes what the gating OS jobs restore.
         keys = {s["with"]["shared-key"] for s in job["steps"] if str(s.get("uses", "")).startswith("Swatinem/rust-cache@")}
         self.assertEqual(keys, {"debug-tests"})
+
+    def test_macos_parts_share_one_test_build(self) -> None:
+        """`test-os-build` compiles once and archives; `test-os-shared` runs each part from it; CI Gate needs both."""
+        self.assertEqual(OS_LEG_JOBS["test-os-build"], ("test",))
+        self.assertEqual(OS_LEG_JOBS["test-os-shared"], ("test",))
+        self.assertEqual(OS_LEG_TEST_ONLY_JOBS, frozenset({"test-os-shared"}))
+        build, shared = self.jobs["test-os-build"], self.jobs["test-os-shared"]
+        for name in ("test-os-build", "test-os-shared"):
+            self.assertIn(name, self.jobs["ci-gate"]["needs"])
+            self.assertEqual(self.jobs[name]["env"]["CI_OS_SUITE"], "1")
+            self.assertEqual(self.jobs[name]["runs-on"], "${{ matrix.os }}")
+        self.assertEqual(build["needs"], "plan")
+        self.assertEqual(build["strategy"]["matrix"], {"os": "${{ fromJSON(needs.plan.outputs.os_archive_runners) }}"})
+        self.assertIn("needs.plan.outputs.os_archive_runners != '[]'", build["if"])
+        self.assertEqual(shared["needs"], ["plan", "test-os-build"])
+        # Parts run whenever the archive was shared, even if the extras
+        # after the upload failed, so one run reports every failure.
+        self.assertEqual(
+            shared["if"],
+            "${{ !cancelled() && needs.plan.outputs.os_archive_matrix != '[]' && needs.test-os-build.outputs.archive-id != '' }}",
+        )
+        self.assertEqual(shared["strategy"]["matrix"], {"include": "${{ fromJSON(needs.plan.outputs.os_archive_matrix) }}"})
+
+        # The build: archive (only where parts run from it), upload, then the extras.
+        runs = [s for s in build["steps"] if RUN_CHECK.search(s.get("run", ""))]
+        self.assertEqual([RUN_CHECK.search(s["run"]).group(1) for s in runs], ["rust_test", "rust_test"])
+        self.assertEqual(runs[0]["env"]["CI_TEST_ARCHIVE"], "${{ needs.plan.outputs.os_archive_matrix != '[]' && 'build' || '' }}")
+        self.assertEqual(runs[1]["env"]["CI_TEST_ARCHIVE"], "extras")
+        self.assertEqual(runs[1]["if"], "needs.plan.outputs.os_archive_matrix != '[]'")
+        upload = next(s for s in build["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
+        self.assertEqual(upload["if"], "needs.plan.outputs.os_archive_matrix != '[]'")
+        self.assertEqual(build["outputs"]["archive-id"], "${{ steps.%s.outputs.artifact-id }}" % upload["id"])
+        steps = build["steps"]
+        self.assertLess(steps.index(runs[0]), steps.index(upload))
+        self.assertLess(steps.index(upload), steps.index(runs[1]))
+        self.assertEqual(upload["with"]["name"], "test-archive-${{ matrix.os }}")
+        self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/" + NEXTEST_ARCHIVE_FILE.as_posix())
+        keys = {s["with"]["shared-key"] for s in steps if str(s.get("uses", "")).startswith("Swatinem/rust-cache@")}
+        self.assertEqual(keys, {"debug-tests"})
+
+        # The parts: no cache, no compile, the archive where ci-exec reads it.
+        self.assertFalse([s for s in shared["steps"] if str(s.get("uses", "")).startswith("Swatinem/rust-cache@")])
+        fetch = next(s for s in shared["steps"] if s.get("with", {}).get("name") == "test-archive-${{ matrix.os }}")
+        self.assertEqual(fetch["with"]["path"], "${{ runner.temp }}/" + NEXTEST_ARCHIVE_FILE.parent.as_posix())
+        test = next(s for s in shared["steps"] if RUN_CHECK.search(s.get("run", "")))
+        self.assertEqual(test["env"]["CI_TEST_ARCHIVE"], "run")
+        self.assertEqual(test["env"]["CI_TEST_PART"], "${{ format('{0}/{1}', matrix.part, matrix.parts) }}")
 
     def test_gate_sees_every_job_and_runs_always(self) -> None:
         gate = self.jobs["ci-gate"]
@@ -465,7 +519,8 @@ class WorkflowContractTests(unittest.TestCase):
                     if step["with"]["save-if"] is not False and step["with"]["save-if"] != "false":
                         self.assertIn("refs/heads/main", step["with"]["save-if"])
                         savers.add(name)
-        self.assertEqual(savers, set(BUILD_ONLY_JOBS) | set(OS_LEG_JOBS) | set(REPORT_JOBS))
+        # The shared OS test parts compile nothing, so they have no cache.
+        self.assertEqual(savers, set(BUILD_ONLY_JOBS) | (set(OS_LEG_JOBS) - OS_LEG_TEST_ONLY_JOBS) | set(REPORT_JOBS))
 
     def test_cache_keys_follow_the_cargo_profiles(self) -> None:
         """CI_CARGO_PROFILES is the digest of the workspace Cargo.toml's profile tables.
@@ -1061,7 +1116,16 @@ class DraftDeferredWorkflowTests(unittest.TestCase):
 
 
     # Jobs that never run on a pull request, or hold a runner only briefly.
-    UNSLOTTED_CI_JOBS = {"plan", "macos", "windows-cluster", "test-os", "merge-queue-fail-fast", "ci-gate"}
+    UNSLOTTED_CI_JOBS = {
+        "plan",
+        "macos",
+        "windows-cluster",
+        "test-os",
+        "test-os-build",
+        "test-os-shared",
+        "merge-queue-fail-fast",
+        "ci-gate",
+    }
     # Pull request jobs may always hold at most this many runners at once, so
     # the merge queue keeps the rest of the organization's runners.
     PR_SLOT_BUDGET = 36

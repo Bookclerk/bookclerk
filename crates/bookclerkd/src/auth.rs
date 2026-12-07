@@ -133,7 +133,7 @@ fn ip_in_prefix(ip: IpAddr, base: IpAddr, prefix: u8) -> bool {
 ///
 /// `daemon.trusted_proxies` is ignored: those entries exist for login throttling,
 /// not to bless operator tray handoff.
-fn is_direct_loopback_handoff(addr: SocketAddr, headers: &HeaderMap) -> bool {
+pub(crate) fn is_direct_loopback_handoff(addr: SocketAddr, headers: &HeaderMap) -> bool {
     addr.ip().is_loopback() && !has_forwarded_headers(headers) && host_is_loopback(headers)
 }
 

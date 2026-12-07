@@ -23,7 +23,9 @@ use bookclerk_source::{ContentSource, SourceRegistry};
 /// Returns an error when the database cannot be opened or the control plane
 /// cannot be bootstrapped.
 pub async fn open_host(config: &Config) -> anyhow::Result<HostControlPlane> {
-    Ok(bookclerk_plugin_host::open_host_control_plane(config).await?)
+    let host = bookclerk_plugin_host::open_host_control_plane(config).await?;
+    crate::daemon_wake::remember(config, &host.store).await;
+    Ok(host)
 }
 
 /// Opens the library and aligns the library secret root, without enrolling
@@ -51,6 +53,7 @@ pub async fn open_library(config: &Config) -> anyhow::Result<LibraryStore> {
     {
         return Err(err.into());
     }
+    crate::daemon_wake::remember(config, &store).await;
     Ok(store)
 }
 

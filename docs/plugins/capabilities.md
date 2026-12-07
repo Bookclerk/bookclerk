@@ -580,7 +580,8 @@ it).
 notify it immediately). It **proactively** fences any live session whose
 saved `grant_revision` no longer matches. Fencing a session means:
 
-- the vat receives `Work::Shutdown`;
+- the vat is told to stop, on a signal apart from its work queue, so calls
+  already queued never delay it;
 - the jailed `bookclerk-workerd` child is killed;
 - the native guest and the mediated TCP proxy drop;
 - EVENTS and granted database channels go with the vat.

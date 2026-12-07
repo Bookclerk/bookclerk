@@ -9,7 +9,7 @@
 //! untyped JSON value rather than the typed body: a body is accepted
 //! exactly when it is one JSON object with no repeated keys and exactly the
 //! key `expression_ids`, an array of strings each 1 to 64 bytes long, with
-//! 1 to 12 distinct values (a repeated id counts once). An accepted body
+//! 1 to 256 distinct values (a repeated id counts once). An accepted body
 //! yields those distinct ids in sorted order; a refused one is `Invalid`,
 //! never another error.
 
@@ -19,11 +19,12 @@ use bookclerk_library::{parse_work_split_request, LibraryError};
 use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;
 
-/// Largest input worth checking; a real body is under 1 KiB.
-pub const MAX_INPUT_BYTES: usize = 4096;
+/// Largest input worth checking: room for the most ids at the longest
+/// length, JSON-escaped, with spare for whitespace and refused shapes.
+pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 
 /// Most distinct ids the route documents.
-const DOCUMENTED_MAX_IDS: usize = 12;
+const DOCUMENTED_MAX_IDS: usize = 256;
 
 /// Longest id the route documents, in bytes.
 const DOCUMENTED_MAX_ID_BYTES: usize = 64;
