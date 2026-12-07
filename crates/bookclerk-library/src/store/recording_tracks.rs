@@ -1161,7 +1161,21 @@ mod tests {
                 .await
                 .unwrap();
             let stale = read(typed.uuid.clone()).await;
+            let as_read = crate::WishWork {
+                work_id: stale.work_id.clone(),
+                edition_id: stale.edition_id.clone(),
+            };
             name_narration(typed.uuid.clone()).await;
+            // The production pass compares the wish with its pre-lookup
+            // read before anything else.
+            assert_eq!(
+                store
+                    .repoint_title_request_as_read(&typed.uuid, &as_read, &placed)
+                    .await
+                    .unwrap(),
+                crate::Repointed::Unchanged,
+                "{profile:?}"
+            );
             let moved = store.repoint_read_wish(stale, &placed).await.unwrap();
             assert_eq!(moved, crate::Repointed::Unchanged, "{profile:?}");
             let now = read(typed.uuid.clone()).await;

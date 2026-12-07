@@ -275,6 +275,47 @@ impl LibraryStore {
         self.repoint_read_wish(row, work).await
     }
 
+    /// [`LibraryStore::repoint_title_request`] for a pass that read the
+    /// wish before its store lookups: `read` is the work and edition it
+    /// named then. When the wish names another now, the person changed it
+    /// while the lookups ran, so it is left as they made it.
+    ///
+    /// # Arguments
+    ///
+    /// * `uuid` - The wish.
+    /// * `read` - Its work and edition as the pass read them.
+    /// * `work` - The work (and edition) the stores placed it on.
+    ///
+    /// # Returns
+    ///
+    /// The outcome; [`Repointed::Unchanged`] when the wish changed since
+    /// `read`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn repoint_title_request_as_read(
+        &self,
+        uuid: &str,
+        read: &WishWork,
+        work: &WishWork,
+    ) -> Result<Repointed> {
+        let Some(row) = title_requests::Entity::find()
+            .filter(title_requests::Column::Uuid.eq(uuid))
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::from_db_err)?
+        else {
+            return Ok(Repointed::Closed);
+        };
+        if row.status == RequestStatus::Open.as_str()
+            && (row.work_id != read.work_id || row.edition_id != read.edition_id)
+        {
+            return Ok(Repointed::Unchanged);
+        }
+        self.repoint_read_wish(row, work).await
+    }
+
     /// [`LibraryStore::repoint_title_request`] over the wish as read.
     ///
     /// Both writes (the fold's cancel and the move) are guarded on the work
