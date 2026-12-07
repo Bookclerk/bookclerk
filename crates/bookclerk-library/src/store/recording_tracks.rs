@@ -1336,6 +1336,32 @@ mod tests {
                 Some(dramatised.as_str()),
                 "{profile:?}"
             );
+
+            // Two editions the pool cannot place yet stay two wishes: their
+            // recordings may differ, so neither joins the other.
+            let dave = store
+                .upsert_portal_identity("audiobookshelf", "u4", Some("dave"))
+                .await
+                .unwrap();
+            let unplaced = |isbn: Option<&str>, asin: Option<&str>| crate::NewTitleRequest {
+                identity_id: Some(dave.id),
+                isbn: isbn.map(str::to_string),
+                asin: asin.map(str::to_string),
+                ..request("All Systems Red")
+            };
+            let unknown = crate::WishWork {
+                work_id: work.clone(),
+                edition_id: None,
+            };
+            let first = store
+                .create_title_request_for(&unplaced(Some("9781250214720"), None), Some(&unknown))
+                .await
+                .unwrap();
+            let other = store
+                .create_title_request_for(&unplaced(None, Some("B0UNPLACED1")), Some(&unknown))
+                .await
+                .unwrap();
+            assert_ne!(first.uuid, other.uuid, "{profile:?}");
         }
     }
 }

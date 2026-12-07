@@ -5562,8 +5562,10 @@ impl LibraryStore {
         // may now name another track, and this one needs a wish of its own.
         // A wish that names an edition (an ASIN or ISBN) the library cannot
         // place yet is not a wish for any recording: its track is unknown
-        // until intake pools the edition, so it joins only a wish that
-        // names no track either, never one for a named recording.
+        // until intake pools the edition, so it joins only a wish whose
+        // edition names no track either, never one for a named recording
+        // nor another wish whose edition is not placed yet (its recording
+        // may differ).
         let provisional = edition_id.is_none()
             && (req.asin.as_deref().is_some_and(|a| !a.trim().is_empty())
                 || req.isbn.as_deref().is_some_and(|i| !i.trim().is_empty()));
@@ -6127,8 +6129,12 @@ impl LibraryStore {
             .await
     }
 
-    /// The wisher's newest open wish for `work_id` that names no kind of
-    /// recording, for a new wish whose own track is not known yet.
+    /// The wisher's newest open wish for `work_id` whose edition names no
+    /// kind of recording, for a new wish whose own track is not known yet.
+    ///
+    /// A wish with no edition at all is passed over: it may be another
+    /// wish whose edition the pool cannot place yet, for another
+    /// recording.
     ///
     /// # Errors
     ///
@@ -6150,10 +6156,11 @@ impl LibraryStore {
         let mut rows = query.all(&self.db).await.map_err(LibraryError::Orm)?;
         let editions: Vec<String> = rows.iter().filter_map(|r| r.edition_id.clone()).collect();
         let tracks = self.wish_tracks(&editions).await?;
-        let Some(position) = rows
-            .iter()
-            .position(|r| r.edition_id.as_ref().and_then(|e| tracks.get(e)).is_none())
-        else {
+        let Some(position) = rows.iter().position(|r| {
+            r.edition_id
+                .as_ref()
+                .is_some_and(|e| !tracks.contains_key(e))
+        }) else {
             return Ok(None);
         };
         let model = rows.swap_remove(position);
