@@ -115,16 +115,9 @@ import {
   type ProposalView,
   type ReportFix,
 } from "./pages.ts";
-import {
-  cookieValue,
-  currentMember,
-  endAllSessions,
-  hostCookie,
-  sameOrigin,
-  type Member,
-} from "./session.ts";
+import { cookieValue, currentMember, hostCookie, sameOrigin, type Member } from "./session.ts";
 import { readStoredReport, type B2Access } from "./storage.ts";
-import { cleanupRevoked, endAllApprovals } from "../mcp-oauth.ts";
+import { cleanupRevoked, endAllAccess } from "../mcp-oauth.ts";
 import {
   indexSubmitted,
   reindexSlice,
@@ -594,12 +587,11 @@ export async function dashboardFetch(
     }
     if (path === "/admin/sign-out-all") {
       await logAccess(db, member, "sign-out-all", null, now);
-      // Agents first: one batch raises the approval epoch and marks every
-      // approval revoked, so no token works on its next request even if a
-      // later step fails. Removing the library's grants from KV is cleanup
-      // the cron retries.
-      await endAllApprovals(db, now);
-      await endAllSessions(db);
+      // One batch raises the approval epoch, marks every approval revoked
+      // and deletes every session, so no token works on its next request
+      // and no consent still in flight can add an approval. Removing the
+      // library's grants from KV is cleanup the cron retries.
+      await endAllAccess(db, now);
       await cleanupRevoked(env, db, new URL(request.url).origin, now).catch(() => 0);
       await closeAllLive(env);
       return redirect("/");

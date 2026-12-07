@@ -109,7 +109,7 @@ import {
   repairPage,
 } from "./ingest-queue.ts";
 import { MAX_CURSOR_CHARS, commitCursor, parseCursor, readCursor } from "./ingest-cursor.ts";
-import { handleTriage, readCapped } from "./triage.ts";
+import { handleTriage, readBytesCapped, readCapped } from "./triage.ts";
 import { looksLikeSecretLeak, MAX_SUBMIT_BYTES, parseSubmit } from "./submit.ts";
 import { extractVersionFromKey, normalizeVersion, versionAcceptable } from "./version-filter.ts";
 import {
@@ -1586,9 +1586,29 @@ async function b2DownloadRange(
   length: number,
 ): Promise<Uint8Array> {
   const res = await b2Download(auth, fileId, `bytes=${start}-${start + length - 1}`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  // A server that ignores Range answers 200 with the whole object.
-  return res.status === 206 ? bytes.subarray(0, length) : bytes.subarray(start, start + length);
+  return rangeBody(res, length);
+}
+
+/**
+ * Reads a ranged download's body without ever holding more than the range.
+ * A server that ignores `Range` answers 200 with the whole object: that is
+ * refused with its body cancelled unread, as is a 206 longer than asked.
+ * Which bytes came back is checked by the sealed index's AES-GCM, so a
+ * misplaced range fails to decrypt.
+ *
+ * @param res - B2's successful answer, body unread.
+ * @param length - Bytes asked for.
+ * @returns At most `length` bytes.
+ * @throws {UpstreamError} For any status but 206, or a longer body.
+ */
+export async function rangeBody(res: Response, length: number): Promise<Uint8Array> {
+  if (res.status !== 206) {
+    await res.body?.cancel();
+    throw new UpstreamError("b2 ranged download", res.status, "range_ignored");
+  }
+  const bytes = await readBytesCapped(res, length);
+  if (bytes === null) throw new UpstreamError("b2 ranged download", res.status, "range_too_long");
+  return bytes;
 }
 
 /**

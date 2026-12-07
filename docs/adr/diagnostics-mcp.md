@@ -58,10 +58,15 @@ can only make the boundary clear and leave the agent less to act on.
    row: unrevoked, unexpired, the same grant, and the current epoch. D1
    answers at once, while the library's KV records can take a minute or
    more to show a revocation everywhere, so a revoked token is refused on
-   its next request. **Sign out everywhere** raises the epoch and marks
-   every approval revoked in one batch before it ends dashboard sessions;
-   removing the library's grants from KV is cleanup that the cron retries
-   until it succeeds. Organization membership is checked on every call,
+   its next request. **Sign out everywhere** raises the epoch, marks every
+   approval revoked and deletes every dashboard session in one D1 batch.
+   A consent writes its approval only while the session that sent it is
+   still live, before the library issues anything, and hands the code to
+   the client only if that approval is still live afterwards, so a consent
+   in flight during a sign-out yields no grant. Removing the library's
+   grants from KV is cleanup that the cron retries, following every page
+   of a member's grants, until each is removed or confirmed gone.
+   Organization membership is checked on every call,
    cached for 5 minutes in the isolate; when it lapses, every approval of
    that member is revoked the same way. Connected agents lists each approval
    with a Revoke button.
@@ -76,7 +81,8 @@ can only make the boundary clear and leave the agent less to act on.
    of report-body and archive reads per member (`MCP_DAILY_READS`, 2,000 by
    default). Request bodies are read as a stream and refused past 64 KiB.
    A reply is at most 256 KiB, counted as the UTF-8 bytes of the whole
-   JSON-RPC response, both copies of the result included: tools halve their
+   JSON-RPC response as sent (request ID and `_meta` included), both
+   copies of the result included: tools halve their
    pages to fit, and an event too large on its own is left out with
    `collector.oversized_event` rather than cut silently.
 8. **Reply format.** Every tool returns `structuredContent` that matches a
@@ -113,7 +119,9 @@ can only make the boundary clear and leave the agent less to act on.
     additional data), then the encrypted member list (path, type, size,
     data offset, SHA-256). `list_sealed_files` reads the member list and
     `get_sealed_file` the one or two chunks a window needs, with ranged
-    downloads, so no call fetches or rescans the whole archive. Archives
+    downloads, so no call fetches or rescans the whole archive. A download
+    must answer 206 with no more than the range; anything else is refused
+    with its body cancelled unread. Archives
     that unpack past 32 MiB or list more than 1,000 members are refused at
     upload, and the uploader (`scripts/sealed_report.py`) checks the same
     limits first, so every accepted report can be read through the tools.

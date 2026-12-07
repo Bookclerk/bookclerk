@@ -42,7 +42,7 @@ import {
   homeWith,
   sameSiteReload,
 } from "./dashboard/routes.ts";
-import { currentMember, sameOrigin, type Member } from "./dashboard/session.ts";
+import { currentMember, sameOrigin, sessionHash, type Member } from "./dashboard/session.ts";
 import type { B2Access } from "./dashboard/storage.ts";
 import { linkAllowance } from "./mcp-reply.ts";
 import { mcpFetch, type McpCaller } from "./mcp-server.ts";
@@ -64,8 +64,21 @@ export const MAX_FORM_CHARS = 2048;
 /** The `sync_state` key holding the approval epoch. */
 export const EPOCH_KEY = "mcp_epoch";
 
+/** SQL for the current approval epoch (0 before the first sign-out). */
+const CURRENT_EPOCH = `COALESCE((SELECT CAST(value AS INTEGER) FROM sync_state WHERE key = '${EPOCH_KEY}'), 0)`;
+
 /** Most revoked grants one cleanup call revokes in KV. */
 const CLEANUP_BATCH = 20;
+
+/**
+ * How long after an approval is made its consent request may still be
+ * storing the library's grant; a grant not found before then may yet
+ * appear, so its cleanup is retried rather than confirmed.
+ */
+const ISSUE_WINDOW_MS = 15 * 60 * 1000;
+
+/** Pages of 100 grants read per member before a cleanup gives up for now. */
+const MAX_GRANT_PAGES = 50;
 
 /** What a grant carries (encrypted by the library). */
 export type GrantProps = {
@@ -208,7 +221,7 @@ export async function approvalLive(
   }>(
     db,
     `SELECT a.revoked_at, a.epoch, a.expires_at, a.grant_id,
-       COALESCE((SELECT CAST(value AS INTEGER) FROM sync_state WHERE key = '${EPOCH_KEY}'), 0) AS current
+       ${CURRENT_EPOCH} AS current
      FROM mcp_approvals a WHERE a.approval_id = ? AND a.user_id = ?`,
     props.approval,
     props.userId,
@@ -264,14 +277,16 @@ export async function revokeUserApprovals(
 }
 
 /**
- * Ends every approval ("Sign out everywhere"): raises the epoch, which
- * refuses every earlier approval from the next request on, and marks them
- * revoked so the cleanup finds them. One batch, run before sessions end.
+ * "Sign out everywhere": in one batch, raises the epoch (which refuses every
+ * earlier approval from the next request on), marks every approval revoked
+ * so the cleanup finds them, and deletes every dashboard session. A consent
+ * still in flight then finds its session gone, or its approval revoked
+ * (see {@link consent}).
  *
  * @param db - Database.
  * @param now - Unix ms.
  */
-export async function endAllApprovals(db: D1Database, now: number): Promise<void> {
+export async function endAllAccess(db: D1Database, now: number): Promise<void> {
   await db.batch([
     db
       .prepare(
@@ -280,6 +295,7 @@ export async function endAllApprovals(db: D1Database, now: number): Promise<void
       )
       .bind(),
     db.prepare("UPDATE mcp_approvals SET revoked_at = ? WHERE revoked_at IS NULL").bind(now),
+    db.prepare("DELETE FROM sessions").bind(),
   ]);
 }
 
@@ -287,8 +303,12 @@ export async function endAllApprovals(db: D1Database, now: number): Promise<void
  * Revokes, in the library's KV store, the grants of approvals already
  * revoked in D1. Calls stop at once either way; this removes the tokens
  * themselves. An approval whose grant id was never learned (no token used)
- * is found by the approval id in the grant's metadata. A failure leaves the
- * row for the next run (the cron).
+ * is found by the approval id in the grant's metadata, reading every page
+ * of the member's grants. A row is marked cleaned only once its grant is
+ * revoked, or confirmed absent: every page was read and the consent that
+ * made the approval can no longer be storing one ({@link ISSUE_WINDOW_MS}
+ * after it was made). Anything else leaves the row for the next run (the
+ * cron).
  *
  * @param env - Bindings (with `OAUTH_KV`).
  * @param db - Database.
@@ -303,35 +323,32 @@ export async function cleanupRevoked(
   now: number,
 ): Promise<number> {
   if (!env.OAUTH_KV) return 0;
-  const rows = await all<{ approval_id: string; user_id: number; grant_id: string | null }>(
+  const rows = await all<{
+    approval_id: string;
+    user_id: number;
+    grant_id: string | null;
+    created_at: number;
+  }>(
     db,
-    `SELECT approval_id, user_id, grant_id FROM mcp_approvals
+    `SELECT approval_id, user_id, grant_id, created_at FROM mcp_approvals
      WHERE cleaned_at IS NULL AND revoked_at IS NOT NULL ORDER BY revoked_at LIMIT ?`,
     CLEANUP_BATCH,
   );
   const api = authorizationServer(origin).getOAuthApi(env);
-  const listed = new Map<number, Map<string, string>>();
+  const listed = new Map<number, Map<string, string> | null>();
   let done = 0;
   for (const r of rows) {
     const userId = Number(r.user_id);
     try {
       let grant = r.grant_id;
       if (grant === null) {
-        let byApproval = listed.get(userId);
-        if (!byApproval) {
-          byApproval = new Map();
-          const page = await api.listUserGrants(String(userId), { limit: 100 });
-          for (const g of page.items) {
-            const meta: unknown = g.metadata;
-            const a =
-              typeof meta === "object" && meta !== null
-                ? (meta as Record<string, unknown>).approval
-                : null;
-            if (typeof a === "string") byApproval.set(a, g.id);
-          }
-          listed.set(userId, byApproval);
-        }
+        if (!listed.has(userId)) listed.set(userId, await grantsByApproval(api, userId));
+        const byApproval = listed.get(userId) ?? null;
+        // Every page could not be read: nothing is confirmed.
+        if (byApproval === null) continue;
         grant = byApproval.get(r.approval_id) ?? null;
+        // Not found while its consent may still be storing it: retry later.
+        if (grant === null && Number(r.created_at) > now - ISSUE_WINDOW_MS) continue;
       }
       if (grant !== null) await api.revokeGrant(grant, String(userId));
     } catch {
@@ -346,6 +363,40 @@ export async function cleanupRevoked(
     done++;
   }
   return done;
+}
+
+/**
+ * Maps approval ids to grant ids over every page of a member's grants.
+ *
+ * @param api - The library's API.
+ * @param userId - GitHub user ID.
+ * @returns The map, or null when the pages ran past {@link MAX_GRANT_PAGES}
+ *   (an unread page could hold the grant).
+ * @throws {Error} When the library cannot list (KV down).
+ */
+async function grantsByApproval(
+  api: ReturnType<ReturnType<typeof authorizationServer>["getOAuthApi"]>,
+  userId: number,
+): Promise<Map<string, string> | null> {
+  const byApproval = new Map<string, string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_GRANT_PAGES; page++) {
+    const listed = await api.listUserGrants(
+      String(userId),
+      cursor === undefined ? { limit: 100 } : { limit: 100, cursor },
+    );
+    for (const g of listed.items) {
+      const meta: unknown = g.metadata;
+      const a =
+        typeof meta === "object" && meta !== null
+          ? (meta as Record<string, unknown>).approval
+          : null;
+      if (typeof a === "string") byApproval.set(a, g.id);
+    }
+    if (!listed.cursor) return byApproval;
+    cursor = listed.cursor;
+  }
+  return null;
 }
 
 /** The consent form, parsed. */
@@ -788,15 +839,45 @@ async function consent(
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
   const props: GrantProps = { userId: member.userId, login: member.login, approval };
-  // The library revokes this client's earlier grants for the member; their
-  // approvals end here first, so their tokens stop at once.
-  await run(
-    db,
-    "UPDATE mcp_approvals SET revoked_at = ? WHERE user_id = ? AND client_id = ? AND revoked_at IS NULL",
-    now,
-    member.userId,
-    approved.request.clientId,
-  );
+  const session = (await sessionHash(request)) ?? "";
+  const signedOut = (): Response =>
+    htmlResponse(
+      messagePage(
+        "Signed out",
+        html`<p>Your dashboard session ended before the agent was connected. Sign in and start the connection from the agent again.</p>`,
+      ),
+      403,
+    );
+  // The approval is written before the library issues anything, and only
+  // while the session that sent this form is still live; "Sign out
+  // everywhere" deletes sessions and raises the epoch in one batch, so a
+  // consent that loses that race inserts nothing. The library revokes this
+  // client's earlier grants for the member; their approvals end here too.
+  const [, inserted] = await db.batch([
+    db
+      .prepare(
+        "UPDATE mcp_approvals SET revoked_at = ? WHERE user_id = ? AND client_id = ? AND revoked_at IS NULL",
+      )
+      .bind(now, member.userId, approved.request.clientId),
+    db
+      .prepare(
+        `INSERT INTO mcp_approvals (approval_id, user_id, login, client_id, scope, epoch, created_at, expires_at)
+         SELECT ?, ?, ?, ?, ?, ${CURRENT_EPOCH}, ?, ?
+         WHERE EXISTS (SELECT 1 FROM sessions WHERE id_hash = ? AND expires_at > ?)`,
+      )
+      .bind(
+        approval,
+        member.userId,
+        member.login,
+        approved.request.clientId,
+        scope.join(" "),
+        now,
+        now + REFRESH_TOKEN_SECONDS * 1000,
+        session,
+        now,
+      ),
+  ]);
+  if (inserted?.meta.changes !== 1) return signedOut();
   const { redirectTo } = await api.completeAuthorization({
     request: approved.request,
     userId: String(member.userId),
@@ -805,18 +886,46 @@ async function consent(
     props,
     revokeExistingGrants: true,
   });
-  await run(
+  // A sign-out while the library worked revoked the approval (or removed
+  // the session): then the code is never handed out, and the grant the
+  // library just stored is removed by the cleanup.
+  const live = await first<{ ok: number }>(
     db,
-    `INSERT INTO mcp_approvals (approval_id, user_id, login, client_id, scope, epoch, created_at, expires_at)
-     VALUES (?, ?, ?, ?, ?, COALESCE((SELECT CAST(value AS INTEGER) FROM sync_state WHERE key = '${EPOCH_KEY}'), 0), ?, ?)`,
+    `SELECT 1 AS ok FROM mcp_approvals
+     WHERE approval_id = ? AND revoked_at IS NULL AND epoch = ${CURRENT_EPOCH}
+       AND EXISTS (SELECT 1 FROM sessions WHERE id_hash = ? AND expires_at > ?)`,
     approval,
-    member.userId,
-    member.login,
-    approved.request.clientId,
-    scope.join(" "),
+    session,
     now,
-    now + REFRESH_TOKEN_SECONDS * 1000,
   );
+  if (!live) {
+    // The code names its grant; record it so the cron retries by id, and
+    // reopen the cleanup in case a sign-out's cleanup ran while the grant
+    // was still being stored.
+    const grant = tokenGrantId(new URL(redirectTo).searchParams.get("code") ?? "");
+    await run(
+      db,
+      `UPDATE mcp_approvals SET revoked_at = COALESCE(revoked_at, ?), grant_id = ?, cleaned_at = NULL
+       WHERE approval_id = ?`,
+      now,
+      grant,
+      approval,
+    );
+    if (grant !== null) {
+      try {
+        await api.revokeGrant(grant, String(member.userId));
+        await run(
+          db,
+          "UPDATE mcp_approvals SET cleaned_at = ? WHERE approval_id = ?",
+          now,
+          approval,
+        );
+      } catch {
+        // Left for the cron.
+      }
+    }
+    return signedOut();
+  }
   await logAccess(db, member, "mcp:approve", null, now, domain);
   const headers = new Headers(approved.headers);
   headers.set("Location", redirectTo);
@@ -844,7 +953,7 @@ async function agents(db: D1Database, member: Member, now: number): Promise<Resp
     db,
     `SELECT approval_id, client_id, scope, created_at, expires_at, last_used_at FROM mcp_approvals
      WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?
-       AND epoch = COALESCE((SELECT CAST(value AS INTEGER) FROM sync_state WHERE key = '${EPOCH_KEY}'), 0)
+       AND epoch = ${CURRENT_EPOCH}
      ORDER BY created_at DESC LIMIT 100`,
     member.userId,
     now,

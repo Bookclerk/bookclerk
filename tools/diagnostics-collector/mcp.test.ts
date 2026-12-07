@@ -20,12 +20,12 @@ import {
 } from "./mcp-oauth.ts";
 import { TRUST_META_KEY } from "./mcp-reply.ts";
 import { SCREEN_INPUT_CHARS, parseScreenAnswer, screenText } from "./mcp-screen.ts";
-import { fileKind, windowText } from "./mcp-server.ts";
+import { MAX_REPLY_BYTES, fileKind, windowText } from "./mcp-server.ts";
 import { buildIndex } from "./sealed-index.ts";
 import { parseSealKey, sealBytes } from "./sealed-reports.ts";
 import { createD1 } from "./test-support/d1.ts";
 import { gzip, tar } from "./test-support/tar.ts";
-import worker from "./worker.ts";
+import worker, { rangeBody } from "./worker.ts";
 
 const ORIGIN = "https://diagnostics.example.test";
 const CLIENT_ID = "https://agent.example.test/client.json";
@@ -48,6 +48,12 @@ type World = {
   cimd: number;
   /** B2 downloads, in order: which object and whether a Range was asked. */
   ranges: { fileId: string; ranged: boolean }[];
+  /** Whether B2 ignores Range and answers 200 with the whole object. */
+  ignoreRange: boolean;
+  /** Body bytes B2 handed over for downloads that asked for a Range. */
+  served: number;
+  /** Called before each scripted answer, so a test can hold a request. */
+  hold: (url: string) => Promise<void>;
 };
 
 let world: World;
@@ -62,6 +68,7 @@ const realFetch = globalThis.fetch;
  */
 async function scripted(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const url = input instanceof Request ? input.url : String(input);
+  await world.hold(url);
   if (url === CLIENT_ID) {
     world.cimd++;
     return Response.json({
@@ -113,15 +120,47 @@ async function scripted(input: RequestInfo | URL, init: RequestInit = {}): Promi
     if (!bytes) return new Response("{}", { status: 404 });
     const range = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init.headers).get("range") ?? "");
     world.ranges.push({ fileId: new URL(url).searchParams.get("fileId") ?? "", ranged: !!range });
-    return range
-      ? new Response(bytes.slice(Number(range[1]), Number(range[2]) + 1), { status: 206 })
-      : new Response(bytes);
+    if (!range) return new Response(bytes);
+    const body = world.ignoreRange ? bytes : bytes.slice(Number(range[1]), Number(range[2]) + 1);
+    return new Response(countedStream(body), { status: world.ignoreRange ? 200 : 206 });
   }
   throw new Error(`unscripted fetch ${url}`);
 }
 
+/**
+ * A body served 4 KiB at a time, counting into `world.served` only what
+ * the reader pulls.
+ *
+ * @param bytes - The body.
+ * @returns The stream.
+ */
+function countedStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
+  let at = 0;
+  return new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        if (at >= bytes.length) return controller.close();
+        const chunk = bytes.slice(at, at + 4096);
+        at += chunk.length;
+        world.served += chunk.length;
+        controller.enqueue(chunk);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+}
+
 beforeEach(() => {
-  world = { member: true, role: "maintain", b2: new Map(), cimd: 0, ranges: [] };
+  world = {
+    member: true,
+    role: "maintain",
+    b2: new Map(),
+    cimd: 0,
+    ranges: [],
+    ignoreRange: false,
+    served: 0,
+    hold: async () => {},
+  };
   globalThis.fetch = scripted;
   clearTokenCache();
   clearMembershipCache();
@@ -219,18 +258,18 @@ function cookiesOf(res: Response): string[] {
 const VERIFIER = "v".repeat(48);
 
 /**
- * Runs the whole connection and returns an access token.
+ * Signs member 7 in, opens the consent page and prepares the consent post.
  *
  * @param env - Bindings.
  * @param scope - Requested scopes.
  * @param sealed - Whether the member ticks sealed access.
- * @returns The token answer.
+ * @returns The session cookie pair and a function that posts the form.
  */
-async function connect(
+async function startConsent(
   env: DashboardEnv,
-  scope = "reports:read sealed:read",
-  sealed = true,
-): Promise<Record<string, unknown>> {
+  scope: string,
+  sealed: boolean,
+): Promise<{ sessionPair: string; send(): Promise<Response> }> {
   const session = await createSession(
     env.DASHBOARD_DB,
     { userId: 7, login: "octo", role: "member" },
@@ -265,16 +304,37 @@ async function connect(
     decision: "approve",
     ...(sealed ? { sealed: "on" } : {}),
   });
-  const approved = await call(env, "/oauth/consent", {
-    method: "POST",
-    headers: {
-      origin: ORIGIN,
-      "content-type": "application/x-www-form-urlencoded",
-      cookie: [sessionPair, ...cookiesOf(page)].join("; "),
-    },
-    body: form.toString(),
-    redirect: "manual",
-  });
+  const cookie = [sessionPair, ...cookiesOf(page)].join("; ");
+  return {
+    sessionPair,
+    send: () =>
+      call(env, "/oauth/consent", {
+        method: "POST",
+        headers: {
+          origin: ORIGIN,
+          "content-type": "application/x-www-form-urlencoded",
+          cookie,
+        },
+        body: form.toString(),
+        redirect: "manual",
+      }),
+  };
+}
+
+/**
+ * Runs the whole connection and returns an access token.
+ *
+ * @param env - Bindings.
+ * @param scope - Requested scopes.
+ * @param sealed - Whether the member ticks sealed access.
+ * @returns The token answer.
+ */
+async function connect(
+  env: DashboardEnv,
+  scope = "reports:read sealed:read",
+  sealed = true,
+): Promise<Record<string, unknown>> {
+  const approved = await (await startConsent(env, scope, sealed)).send();
   assert.equal(approved.status, 302, await approved.clone().text());
   const location = new URL(approved.headers.get("location") ?? "");
   assert.equal(`${location.origin}${location.pathname}`, REDIRECT);
@@ -294,6 +354,54 @@ async function connect(
   });
   assert.equal(tokenRes.status, 200, await tokenRes.clone().text());
   return (await tokenRes.json()) as Record<string, unknown>;
+}
+
+/**
+ * A gate a test closes on one request and opens when it chooses.
+ *
+ * @returns The gate: `wait` holds a caller, `reached` resolves when one is
+ *   held, `open` lets it go.
+ */
+function gate(): { wait(): Promise<void>; reached: Promise<void>; open(): void } {
+  let open!: () => void;
+  let arrive!: () => void;
+  const opened = new Promise<void>((r) => (open = r));
+  const reached = new Promise<void>((r) => (arrive = r));
+  return {
+    wait: () => {
+      arrive();
+      return opened;
+    },
+    reached,
+    open,
+  };
+}
+
+/**
+ * Posts "Sign out everywhere" as an admin.
+ *
+ * @param env - Bindings.
+ * @returns The answer.
+ */
+async function signOutEverywhere(env: DashboardEnv): Promise<Response> {
+  const admin =
+    (
+      await createSession(
+        env.DASHBOARD_DB,
+        { userId: 9, login: "owner", role: "admin" },
+        Date.now(),
+      )
+    ).split(";")[0] ?? "";
+  return call(env, "/admin/sign-out-all", {
+    method: "POST",
+    headers: {
+      origin: ORIGIN,
+      cookie: admin,
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: "",
+    redirect: "manual",
+  });
 }
 
 let rpcId = 0;
@@ -653,7 +761,45 @@ describe("MCP server", () => {
       preview.structuredContent.collector.next_offset,
       preview.structuredContent.collector.bytes,
     );
+    // A B2 that ignores Range (200, whole object) is refused, and its body
+    // is cancelled rather than read: at most one 4 KiB piece is pulled.
+    world.ignoreRange = true;
+    world.served = 0;
+    const ignored = await mcp(env, access, "tools/call", {
+      name: "get_sealed_file",
+      arguments: { id: SEALED, index: 1 },
+    });
+    assert.equal(ignored.status, 502);
+    assert.ok(world.served <= 4096, String(world.served));
   });
+
+  for (const who of [
+    "a member who is not a maintainer",
+    "a maintainer who left sealed unticked",
+  ] as const) {
+    it(`reads a report body but no sealed file with one reports-only credential: ${who}`, async () => {
+      const maintainer = who === "a maintainer who left sealed unticked";
+      world.role = maintainer ? "maintain" : null;
+      const env = makeEnv();
+      await seedReport(env, "fixture body line");
+      await storeSealed(env, [["logs/secret.txt", new TextEncoder().encode("sealed fixture")]]);
+      const token = await connect(env, "reports:read sealed:read", maintainer ? false : true);
+      assert.equal(token.scope, "reports:read");
+      const access = String(token.access_token);
+      const report = await tool(env, access, "get_report", { report_id: REPORT });
+      assert.equal(report.isError, false, JSON.stringify(report).slice(0, 300));
+      const events = report.structuredContent.submitted.events as { message: string }[];
+      assert.equal(events[0]?.message, "fixture body line");
+      // The same credential, straight after.
+      world.ranges = [];
+      const file = await tool(env, access, "get_sealed_file", { id: SEALED, index: 0 });
+      assert.equal(file.isError, true);
+      assert.match(String(file.structuredContent.collector.error), /sealed:read/);
+      assert.equal(JSON.stringify(file).includes("sealed fixture"), false);
+      // Refused before storage is touched.
+      assert.deepEqual(world.ranges, []);
+    });
+  }
 
   it("never grants sealed access to a member who is not a maintainer", async () => {
     world.role = null;
@@ -815,6 +961,130 @@ describe("MCP server", () => {
     // A new approval after the sign-out belongs to the new epoch and works.
     const fresh = String((await connect(env)).access_token);
     assert.equal((await mcp(env, fresh, "tools/list")).status, 200);
+  });
+
+  for (const pause of ["before the approval is written", "while the grant is issued"] as const) {
+    it(`yields no working grant when Sign out everywhere lands ${pause}`, async () => {
+      const held = gate();
+      const issuing = pause === "while the grant is issued";
+      const kv = testEnv.TEST_OAUTH_KV;
+      const gated = {
+        get: kv.get.bind(kv),
+        getWithMetadata: kv.getWithMetadata.bind(kv),
+        list: kv.list.bind(kv),
+        delete: kv.delete.bind(kv),
+        put: async (key: string, value: string, options?: KVNamespacePutOptions): Promise<void> => {
+          if (issuing && key.startsWith("grant:7:")) await held.wait();
+          await kv.put(key, value, options);
+        },
+      } as unknown as KVNamespace;
+      const env = { ...makeEnv(), OAUTH_KV: gated };
+      const start = await startConsent(env, "reports:read sealed:read", true);
+      // Before the approval: hold the role check the consent post makes
+      // when sealed access is ticked, which runs before anything is written.
+      if (!issuing) {
+        world.hold = async (url) => {
+          if (url.includes("/collaborators/")) await held.wait();
+        };
+      }
+      const pending = start.send();
+      await held.reached;
+      world.hold = async () => {};
+      assert.equal((await signOutEverywhere(env)).status, 303);
+      held.open();
+      const res = await pending;
+      assert.equal(res.status, 403, await res.clone().text());
+      assert.equal(res.headers.get("location"), null);
+      assert.doesNotMatch(await res.text(), /code=/);
+      const rows = await all(env.DASHBOARD_DB, "SELECT revoked_at FROM mcp_approvals");
+      if (issuing) {
+        assert.equal(rows.length, 1);
+        assert.notEqual(rows[0]?.revoked_at, null);
+      } else {
+        assert.equal(rows.length, 0);
+      }
+      // The grant the library stored while held is removed, and the old
+      // session no longer reaches the consent page.
+      assert.equal((await kv.list({ prefix: "grant:7:" })).keys.length, 0);
+      const again = await call(env, "/oauth/authorize?response_type=code", {
+        headers: { cookie: start.sessionPair },
+        redirect: "manual",
+      });
+      assert.notEqual(again.status, 200);
+      // Signing in again connects as usual.
+      const fresh = String((await connect(env)).access_token);
+      assert.equal((await mcp(env, fresh, "tools/list")).status, 200);
+    });
+  }
+
+  it("finds a grant past the first page and keeps unconfirmed cleanups for the next run", async () => {
+    const kv = testEnv.TEST_OAUTH_KV;
+    let listDown = false;
+    const env = {
+      ...makeEnv(),
+      OAUTH_KV: {
+        get: kv.get.bind(kv),
+        getWithMetadata: kv.getWithMetadata.bind(kv),
+        put: kv.put.bind(kv),
+        delete: kv.delete.bind(kv),
+        list: async (options?: KVNamespaceListOptions) => {
+          if (listDown) throw new Error("KV unavailable");
+          return kv.list(options);
+        },
+      } as unknown as KVNamespace,
+    };
+    await connect(env);
+    const approval = String(
+      (await first(env.DASHBOARD_DB, "SELECT approval_id FROM mcp_approvals"))?.approval_id,
+    );
+    // 150 other grants list ahead of the real one, so it is on page two.
+    for (let n = 0; n < 150; n++) {
+      await kv.put(
+        `grant:7:!other-${String(n).padStart(3, "0")}`,
+        JSON.stringify({ id: `!other-${n}`, metadata: { approval: "f".repeat(32) } }),
+      );
+    }
+    const now = Date.now();
+    await run(env.DASHBOARD_DB, "UPDATE mcp_approvals SET revoked_at = ?", now);
+    // A just-made approval with no grant yet: its consent may still store
+    // one. An old one with no grant is confirmed absent.
+    for (const [id, created] of [
+      ["a".repeat(32), now],
+      ["b".repeat(32), now - 3_600_000],
+    ] as const) {
+      await run(
+        env.DASHBOARD_DB,
+        `INSERT INTO mcp_approvals (approval_id, user_id, login, client_id, scope, epoch, created_at, expires_at, revoked_at)
+         VALUES (?, 7, 'octo', ?, 'reports:read', 0, ?, ?, ?)`,
+        id,
+        CLIENT_ID,
+        created,
+        now + 3_600_000,
+        now,
+      );
+    }
+    const cleaned = async (id: string): Promise<unknown> =>
+      (
+        await first(
+          env.DASHBOARD_DB,
+          "SELECT cleaned_at FROM mcp_approvals WHERE approval_id = ?",
+          id,
+        )
+      )?.cleaned_at ?? null;
+    listDown = true;
+    assert.equal(await cleanupRevoked(env, env.DASHBOARD_DB, ORIGIN, now), 0);
+    assert.equal(await cleaned(approval), null);
+    listDown = false;
+    assert.equal(await cleanupRevoked(env, env.DASHBOARD_DB, ORIGIN, now), 2);
+    assert.notEqual(await cleaned(approval), null);
+    assert.notEqual(await cleaned("b".repeat(32)), null);
+    assert.equal(await cleaned("a".repeat(32)), null);
+    const left = (await kv.list({ prefix: "grant:7:" })).keys.map((k) => k.name);
+    assert.equal(left.length, 150);
+    assert.ok(left.every((k) => k.startsWith("grant:7:!other-")));
+    // Once the consent window has passed, the missing grant is confirmed.
+    assert.equal(await cleanupRevoked(env, env.DASHBOARD_DB, ORIGIN, now + 16 * 60_000), 1);
+    assert.notEqual(await cleaned("a".repeat(32)), null);
   });
 
   it("refuses a consent post from another origin", async () => {
@@ -1011,6 +1281,83 @@ describe("MCP server", () => {
     assert.equal(streamed.status, 413);
   });
 
+  it("measures the reply cap on the bytes sent, whatever the request ID", async () => {
+    const env = makeEnv();
+    const access = String((await connect(env)).access_token);
+    // 256 control characters: the longest ID, six bytes each once escaped.
+    const escapedId = "\u0001".repeat(256);
+    const send = async (
+      id: string | number,
+      pad: number,
+    ): Promise<{ bytes: number; c: Record<string, unknown> }> => {
+      await run(env.DASHBOARD_DB, "DELETE FROM reports WHERE report_id = ?", REPORT);
+      await seedReport(env, "first", [
+        {
+          ts_unix_ms: 3,
+          level: "INFO",
+          target: "x",
+          message: "pad",
+          // Pieces under the per-string cut, so none is shortened.
+          fields: Array.from({ length: Math.ceil(pad / 8000) }, (_, i) => [
+            `p${i}`,
+            "a".repeat(Math.min(8000, pad - i * 8000)),
+          ]),
+        },
+      ]);
+      const res = await call(env, "/mcp", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${access}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-protocol-version": "2026-07-28",
+          "mcp-method": "tools/call",
+          "mcp-name": "get_report",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: {
+            name: "get_report",
+            arguments: { report_id: REPORT, event_offset: 2, event_limit: 1 },
+            _meta: {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {},
+            },
+          },
+        }),
+      });
+      assert.equal(res.status, 200);
+      const wire = new Uint8Array(await res.arrayBuffer());
+      const body = JSON.parse(new TextDecoder().decode(wire)) as {
+        id: unknown;
+        result: { structuredContent: { collector: Record<string, unknown> } };
+      };
+      assert.equal(body.id, id);
+      return { bytes: wire.length, c: body.result.structuredContent.collector };
+    };
+    // The largest padding whose event still comes back with a short ID.
+    let lo = 0;
+    let hi = MAX_REPLY_BYTES;
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2);
+      if ((await send(1, mid)).c.events_returned === 1) lo = mid;
+      else hi = mid;
+    }
+    const near = await send(1, lo);
+    assert.ok(
+      near.bytes <= MAX_REPLY_BYTES && near.bytes > MAX_REPLY_BYTES - 64,
+      String(near.bytes),
+    );
+    // The same page under the escaped ID would pass the limit: the event is
+    // left out instead, and the wire bytes stay within it.
+    const escaped = await send(escapedId, lo);
+    assert.ok(escaped.bytes <= MAX_REPLY_BYTES, String(escaped.bytes));
+    assert.equal(escaped.c.events_returned, 0);
+    assert.equal((escaped.c.oversized_event as Record<string, unknown>).index, 2);
+  });
+
   it("tells a maintainer when GitHub cannot confirm the role", async () => {
     const env = makeEnv();
     const access = String((await connect(env)).access_token);
@@ -1075,6 +1422,24 @@ describe("MCP helpers", () => {
     const long = screenText({ events: [{ message: "x".repeat(7000) }, { message: "yz" }] });
     assert.equal(long.text.length, SCREEN_INPUT_CHARS);
     assert.equal(long.total, 7003);
+  });
+
+  it("takes a ranged download only as a 206 no longer than asked, without reading past it", async () => {
+    const object = new Uint8Array(1 << 20).map((_, i) => i % 251);
+    world.served = 0;
+    await assert.rejects(rangeBody(new Response(countedStream(object)), 10), /range_ignored/);
+    assert.ok(world.served <= 4096, String(world.served));
+    world.served = 0;
+    await assert.rejects(
+      rangeBody(new Response(countedStream(object), { status: 206 }), 10_000),
+      /range_too_long/,
+    );
+    assert.ok(world.served <= 10_000 + 4096, String(world.served));
+    const part = object.slice(100, 5100);
+    assert.deepEqual(
+      await rangeBody(new Response(countedStream(part), { status: 206 }), 5000),
+      part,
+    );
   });
 
   it("decodes text windows and leaves a split character for the next page", () => {

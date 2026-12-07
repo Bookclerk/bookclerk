@@ -1276,7 +1276,8 @@ Access tokens last an hour and the agent refreshes them; the connection
 ends after 7 days, when you revoke it on **Connected agents** (`/agents`),
 when an owner signs everyone out, or within 5 minutes of leaving the
 organization. A revoke or a sign-out stops the agent on its next request,
-even with a token that hasn't expired.
+even with a token that hasn't expired. A connection still being approved
+when an owner signs everyone out is refused rather than completed.
 
 | Tool | Scope | Reads |
 | --- | --- | --- |
@@ -1315,11 +1316,13 @@ the file's bytes; its offsets still count the original bytes.
 
 - **Limits.** 60 calls a minute per member (`MCP_LIMIT`) and
   `MCP_DAILY_READS` report and archive reads a day (2,000 by default).
-  Requests are at most 64 KiB, and replies at most 256 KiB of serialized
-  JSON: `get_report` returns fewer events to fit, and leaves out an event
-  too large on its own (`collector.oversized_event`).
+  Requests are at most 64 KiB, and replies at most 256 KiB, counted on
+  the bytes sent: `get_report` returns fewer events to fit, and leaves out
+  an event too large on its own (`collector.oversized_event`).
 - **Sealed archives.** The collector indexes each sealed upload once, into
-  encrypted chunks it reads a window at a time. It refuses archives that
+  encrypted chunks it reads a window at a time with ranged downloads; a
+  storage answer that ignores the range is refused unread. It refuses
+  archives that
   unpack past 32 MiB or hold more than 1,000 files, and the upload script
   checks the same limits first. An archive it can't parse is kept for
   download from the dashboard only.
@@ -1328,7 +1331,8 @@ the file's bytes; its offsets still count the original bytes.
 - **Storage.** Grants and hashed tokens live in the `OAUTH_KV` namespace,
   which the deploy creates; the cron purges expired ones. Approvals are
   rows in `DASHBOARD_DB`, which every request checks; the cron also
-  removes revoked grants from KV, retrying until it succeeds. The
+  removes revoked grants from KV, retrying until each is removed or
+  confirmed gone. The
   `global_fetch_strictly_public` compatibility flag keeps client metadata
   fetches to public hosts.
 - **Off.** Without `OAUTH_KV`, the dashboard's GitHub App secrets or

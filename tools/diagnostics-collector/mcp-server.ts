@@ -86,8 +86,13 @@ export const DEFAULT_DAILY_READS = 2000;
  */
 export const MAX_REPLY_BYTES = 256 * 1024;
 
-/** Bytes the JSON-RPC envelope and `_meta` add around a tool result, at most. */
-const ENVELOPE_BYTES = 1024;
+/**
+ * Whether a tool answer, wrapped in the JSON-RPC response it will be sent
+ * in (this request's ID, generation and `_meta`), stays within
+ * {@link MAX_REPLY_BYTES}. Tools page with it, and the reply is checked
+ * once more as the exact bytes sent.
+ */
+export type ReplyFits = (answer: ToolAnswer) => boolean;
 
 /** How often `mcp_approvals.last_used_at` is refreshed, at most. */
 const LAST_USED_EVERY_MS = 5 * 60_000;
@@ -229,21 +234,32 @@ export async function mcpFetch(
       );
     }
     case "call": {
-      let answer = await callTool(ctx, caller, decided.name, decided.args);
-      if (jsonBytes(answer) + ENVELOPE_BYTES > MAX_REPLY_BYTES) {
-        // Tools page within the limit; this is the backstop.
-        answer = toolError(
-          "The answer would be larger than the reply limit; ask for a smaller page.",
-        );
-      }
-      return json(
+      const envelope = (answer: ToolAnswer): Record<string, unknown> =>
         rpcResult(
           decided.id,
           decided.generation === "modern"
             ? { resultType: "complete", ...answer, _meta: meta }
             : answer,
-        ),
-      );
+        );
+      const fits: ReplyFits = (answer) => jsonBytes(envelope(answer)) <= MAX_REPLY_BYTES;
+      const answer = await callTool(ctx, caller, decided.name, decided.args, fits);
+      // Tools page within the limit; this is the backstop, measured on the
+      // exact text sent.
+      let text = JSON.stringify(envelope(answer));
+      if (new TextEncoder().encode(text).byteLength > MAX_REPLY_BYTES) {
+        text = JSON.stringify(
+          envelope(
+            toolError("The answer would be larger than the reply limit; ask for a smaller page."),
+          ),
+        );
+      }
+      return new Response(text, {
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": CACHE_CONTROL.noStore,
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
     }
   }
 }
@@ -299,6 +315,7 @@ export function jsonBytes(value: unknown): number {
  * @param caller - The checked caller.
  * @param name - Tool name (in {@link TOOL_NAMES}).
  * @param raw - Arguments (untrusted).
+ * @param fits - Whether an answer fits this request's reply.
  * @returns The tool answer.
  */
 export async function callTool(
@@ -306,6 +323,7 @@ export async function callTool(
   caller: McpCaller,
   name: string,
   raw: Record<string, unknown>,
+  fits: ReplyFits,
 ): Promise<ToolAnswer> {
   const def = toolDefinition(name);
   if (!def) return toolError("Unknown tool.");
@@ -337,7 +355,7 @@ export async function callTool(
     case "list_reports":
       return listReportsTool(ctx, args);
     case "get_report":
-      return getReportTool(ctx, caller, args);
+      return getReportTool(ctx, caller, args, fits);
     case "get_report_links":
       return reportLinksTool(ctx, args);
     case "list_issue_reports":
@@ -345,7 +363,7 @@ export async function callTool(
     case "list_sealed":
       return listSealedTool(ctx, args);
     case "list_sealed_files":
-      return sealedFilesTool(ctx, caller, args);
+      return sealedFilesTool(ctx, caller, args, fits);
     case "get_sealed_file":
       return sealedFileTool(ctx, caller, args);
   }
@@ -498,12 +516,14 @@ async function listReportsTool(
  * @param ctx - Context.
  * @param caller - Caller.
  * @param a - Arguments.
+ * @param fits - Whether an answer fits the reply.
  * @returns The answer.
  */
 async function getReportTool(
   ctx: McpContext,
   caller: McpCaller,
   a: Extract<ToolArgs, { tool: "get_report" }>,
+  fits: ReplyFits,
 ): Promise<ToolAnswer> {
   const found = await getReport(ctx.db, a.reportId);
   if (!found) return toolError("No indexed report has this id.");
@@ -567,7 +587,7 @@ async function getReportTool(
     };
     submitted.truncated = cuts.truncated;
     const answer = toolAnswer(collector(count), submitted);
-    if (jsonBytes(answer) + ENVELOPE_BYTES <= MAX_REPLY_BYTES) return answer;
+    if (fits(answer)) return answer;
     if (count > 1) {
       count = Math.ceil(count / 2);
       continue;
@@ -589,7 +609,7 @@ async function getReportTool(
       report: sanitizeValue(rest, ctx.allow, cuts2),
       events: [],
     });
-    if (count > 0 && jsonBytes(slim) + ENVELOPE_BYTES <= MAX_REPLY_BYTES) return slim;
+    if (count > 0 && fits(slim)) return slim;
     return toolError("This report is larger than the reply limit; download it from the dashboard.");
   }
 }
@@ -822,12 +842,14 @@ const FILES_PAGE = 200;
  * @param ctx - Context.
  * @param caller - Caller.
  * @param a - Arguments.
+ * @param fits - Whether an answer fits the reply.
  * @returns The answer.
  */
 async function sealedFilesTool(
   ctx: McpContext,
   caller: McpCaller,
   a: Extract<ToolArgs, { tool: "list_sealed_files" }>,
+  fits: ReplyFits,
 ): Promise<ToolAnswer> {
   if (!(await spendRead(ctx, caller))) return toolError(BUDGET_SPENT);
   const opened = await sealedIndex(ctx, a.id);
@@ -858,7 +880,7 @@ async function sealedFilesTool(
       },
     );
     // One entry is at most two 1,024-character names: always under the limit.
-    if (size <= 1 || jsonBytes(answer) + ENVELOPE_BYTES <= MAX_REPLY_BYTES) return answer;
+    if (size <= 1 || fits(answer)) return answer;
   }
 }
 

@@ -300,8 +300,25 @@ export async function readCapped(
   request: Request | Response,
   limit: number,
 ): Promise<string | null> {
-  if (!request.body) return "";
-  const reader = request.body.getReader();
+  const bytes = await readBytesCapped(request, limit);
+  return bytes === null ? null : new TextDecoder().decode(bytes);
+}
+
+/**
+ * Reads a request or response body, stopping as soon as it passes a limit:
+ * at most `limit` bytes plus one network chunk are ever held.
+ *
+ * @param message - Request or response whose body to read.
+ * @param limit - Most bytes accepted.
+ * @returns The body, or null when it is longer than `limit` bytes (the rest
+ *   of the stream is cancelled, not read).
+ */
+export async function readBytesCapped(
+  message: Request | Response,
+  limit: number,
+): Promise<Uint8Array | null> {
+  if (!message.body) return new Uint8Array(0);
+  const reader = message.body.getReader();
   const chunks = [];
   let total = 0;
   for (;;) {
@@ -320,7 +337,7 @@ export async function readCapped(
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder().decode(bytes);
+  return bytes;
 }
 
 /** The open issues offered to the model, as prompt text and as numbers. */
