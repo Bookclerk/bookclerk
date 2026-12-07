@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { TitleRequest } from "@/lib/api";
+import type { GlobalQueueEntry, TitleRequest } from "@/lib/api";
 import {
+  attachWishersFromQueue,
   attachWishlistCommerce,
   catalogTitleFromRequest,
   type CatalogTitle,
@@ -72,5 +73,33 @@ describe("a wished title's work", () => {
       work_key: "soft:the eye of the world",
     };
     expect(attachWishlistCommerce(unnamed, [bare]).wish_work_id).toBeNull();
+  });
+});
+
+describe("attachWishersFromQueue", () => {
+  const narrated = { kind: "narration", abridged: false, language: "en" } as const;
+  const dramatised = { kind: "dramatisation", abridged: false, language: "en" } as const;
+  const entry = (recording: typeof narrated | typeof dramatised, count: number) =>
+    ({
+      work_key: wish.asin ? `asin:${wish.asin}` : "",
+      work_id: "work-eye",
+      recording,
+      asin: wish.asin,
+      isbn: null,
+      wish_count: count,
+      wishers: [],
+      store_editions: [],
+      purchase_hints: [],
+      sample_uuids: [],
+    }) as unknown as GlobalQueueEntry;
+
+  it("takes the queue entry for the wish's own recording", () => {
+    const mine = { ...wish, work_id: "work-eye", recording: dramatised };
+    const queue = [entry(narrated, 5), entry(dramatised, 2)];
+    const title = attachWishersFromQueue(catalogTitleFromRequest(mine), queue, mine);
+    expect(title.wish_count).toBe(2);
+    expect(attachWishersFromQueue(catalogTitleFromRequest(mine), [queue[0]], mine).wish_count).toBe(
+      undefined,
+    );
   });
 });

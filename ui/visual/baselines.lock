@@ -132,9 +132,9 @@ desktop/app--second-factor-app--dark.png 8d05420908dfd07e138cb0fc8cc825be243b008
 
 desktop/app--second-factor-app--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-desktop/app--series-page--dark.png 848049e0f6fa4ec963639f501ae41f9472039bc9
+desktop/app--series-page--dark.png bb9fb408ededd9e0772ace9a0306781d29c432a3
 
-desktop/app--series-page--light.png 848049e0f6fa4ec963639f501ae41f9472039bc9
+desktop/app--series-page--light.png bb9fb408ededd9e0772ace9a0306781d29c432a3
 
 desktop/app--settings-account--dark.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
 
@@ -224,9 +224,9 @@ desktop/app--welcome-join--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/app--welcome-join--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-desktop/app--wishlist--dark.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
+desktop/app--wishlist--dark.png bb9fb408ededd9e0772ace9a0306781d29c432a3
 
-desktop/app--wishlist--light.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
+desktop/app--wishlist--light.png bb9fb408ededd9e0772ace9a0306781d29c432a3
 
 desktop/collector--agent-consent--dark.png 62d51a7988be167b8776c56fb11becb0850d8b3c
 
@@ -828,13 +828,13 @@ phone/app--second-factor-app--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
 phone/app--second-factor-app--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
-phone/app--series-page--dark.png 848049e0f6fa4ec963639f501ae41f9472039bc9
+phone/app--series-page--dark.png bb9fb408ededd9e0772ace9a0306781d29c432a3
 
-phone/app--series-page--full--dark.png 848049e0f6fa4ec963639f501ae41f9472039bc9
+phone/app--series-page--full--dark.png bb9fb408ededd9e0772ace9a0306781d29c432a3
 
-phone/app--series-page--full--light.png 848049e0f6fa4ec963639f501ae41f9472039bc9
+phone/app--series-page--full--light.png bb9fb408ededd9e0772ace9a0306781d29c432a3
 
-phone/app--series-page--light.png 848049e0f6fa4ec963639f501ae41f9472039bc9
+phone/app--series-page--light.png bb9fb408ededd9e0772ace9a0306781d29c432a3
 
 phone/app--settings-account--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
@@ -980,9 +980,9 @@ phone/app--welcome-join--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
 phone/app--welcome-join--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
-phone/app--wishlist--dark.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
+phone/app--wishlist--dark.png bb9fb408ededd9e0772ace9a0306781d29c432a3
 
-phone/app--wishlist--light.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
+phone/app--wishlist--light.png bb9fb408ededd9e0772ace9a0306781d29c432a3
 
 phone/collector--agent-consent--dark.png 62d51a7988be167b8776c56fb11becb0850d8b3c
 

@@ -53,6 +53,33 @@ pub async fn work_cards(
     now: DateTime<Utc>,
 ) -> Result<BTreeMap<String, Recommendation>> {
     let by_work = library.pool_listings_of_works(work_ids).await?;
+    listing_cards(library, by_work, storefront_of, now).await
+}
+
+/// The store cards of works from chosen pool listings, one per work.
+///
+/// As [`work_cards`], but the caller picks each work's listings: a series
+/// page showing one kind of recording passes only that recording's
+/// listings ([`bookclerk_library::TrackWork::listing_ids`]), so the card's
+/// prices and editions are that recording's.
+///
+/// # Arguments
+///
+/// * `library` - The library holding the pool.
+/// * `by_work` - Each work's listing ids (`store_listings.id`); a work
+///   whose listings are all gone gets no card.
+/// * `storefront_of` - As for [`work_cards`].
+/// * `now` - As for [`work_cards`].
+///
+/// # Errors
+///
+/// Returns the library read error.
+pub async fn listing_cards(
+    library: &LibraryStore,
+    by_work: BTreeMap<String, Vec<String>>,
+    storefront_of: &HashMap<String, String>,
+    now: DateTime<Utc>,
+) -> Result<BTreeMap<String, Recommendation>> {
     let ids: Vec<String> = by_work.values().flatten().cloned().collect();
     let listings: HashMap<String, CatalogListingRecord> = library
         .catalog_listings(&ids)

@@ -91,6 +91,17 @@ pub struct LibraryStore {
     taste_titles_cache: taste_titles::TasteTitlesCache,
 }
 
+/// What [`LibraryStore::refine_title_request`] did to a wish.
+#[derive(Debug)]
+pub(crate) enum Refined {
+    /// The wish needed no change, as read.
+    Kept(TitleRequestRecord),
+    /// The wish took the new edition's track, as written.
+    Changed(TitleRequestRecord),
+    /// The wish changed or closed before the write; look it up again.
+    Lost,
+}
+
 impl std::fmt::Debug for LibraryStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LibraryStore").finish_non_exhaustive()
@@ -5531,7 +5542,8 @@ impl LibraryStore {
             .uuid
             .clone()
             .unwrap_or_else(|| Uuid::new_v4().to_string());
-        // The wish names its work; wishing twice for one work is one wish.
+        // The wish names its work; wishing twice for one work in one kind
+        // of recording is one wish.
         let (work_id, edition_id) = match work {
             Some(work) => (work.work_id.clone(), work.edition_id.clone()),
             None => {
@@ -5546,7 +5558,57 @@ impl LibraryStore {
                 .await?
             }
         };
-        if let Some(existing) = self.find_open_wishlist(req.identity_id, &work_id).await? {
+        // A refinement another request won is looked up again: the wish
+        // may now name another track, and this one needs a wish of its own.
+        // A wish that names an edition (an ASIN or ISBN) whose track the
+        // library does not know (no edition placed yet, or one naming no
+        // recording) is not a wish for any recording: its track is unknown
+        // until intake pools the edition, so it joins only a wish whose
+        // edition names no track either, never one for a named recording
+        // nor another wish whose edition is not placed yet (its recording
+        // may differ).
+        let names_identifier = req.asin.as_deref().is_some_and(|a| !a.trim().is_empty())
+            || req.isbn.as_deref().is_some_and(|i| !i.trim().is_empty());
+        let provisional = names_identifier
+            && match edition_id.as_deref() {
+                None => true,
+                Some(edition) => !self
+                    .wish_tracks(&[edition.to_string()])
+                    .await?
+                    .contains_key(edition),
+            };
+        for _ in 0..3 {
+            let found = if provisional {
+                self.find_open_trackless_wish(req.identity_id, &work_id)
+                    .await?
+            } else {
+                self.find_open_wishlist(req.identity_id, &work_id, edition_id.as_deref())
+                    .await?
+            };
+            let Some(existing) = found else {
+                break;
+            };
+            // The wish was chosen as it read; another request may have
+            // given it a track since, and then it is no longer trackless.
+            if provisional && !self.title_request_is_as_read(&existing).await? {
+                continue;
+            }
+            let existing = match self
+                .refine_title_request(&existing, edition_id.as_deref())
+                .await?
+            {
+                Refined::Kept(existing) => existing,
+                Refined::Changed(existing) => {
+                    self.publish_wishlist_changed(
+                        &existing.uuid,
+                        existing.identity_id,
+                        RequestStatus::Open.as_str(),
+                    )
+                    .await;
+                    existing
+                }
+                Refined::Lost => continue,
+            };
             return self
                 .backfill_title_request_cover(&existing, req.cover_url.as_deref())
                 .await;
@@ -5823,6 +5885,7 @@ impl LibraryStore {
             .into_iter()
             .collect();
         let edition_codes = self.edition_asin_isbn(&edition_ids).await?;
+        let tracks = self.wish_tracks(&edition_ids).await?;
         let ids: Vec<i64> = models.iter().map(|m| m.id).collect();
         let mut by_id: std::collections::HashMap<i64, Vec<TitleRequestSourceRecord>> =
             std::collections::HashMap::new();
@@ -5856,6 +5919,11 @@ impl LibraryStore {
                     row.authors = (!work.credits.is_empty()).then(|| work.credits.join(", "));
                 }
                 row.sources = by_id.remove(&id).unwrap_or_default();
+                row.recording = row
+                    .edition_id
+                    .as_ref()
+                    .and_then(|edition| tracks.get(edition))
+                    .cloned();
                 apply_merged_sources(&mut row);
                 // The edition the wish named carries the identifiers it was
                 // resolved from, when no store source names them.
@@ -5971,12 +6039,126 @@ impl LibraryStore {
             .ok_or_else(|| LibraryError::not_found(EntityKind::TitleRequest, &existing.uuid))
     }
 
-    /// Open wish of this identity for `work_id`, if any.
+    /// Lets an open wish for any recording take the track of `edition_id`,
+    /// when the edition names one: the person has now said which recording
+    /// they want.
+    ///
+    /// The write applies only while the wish is still open and still names
+    /// the edition `existing` was read with, so two requests naming
+    /// different tracks cannot overwrite each other, and a wish cancelled
+    /// meanwhile is not reopened.
+    ///
+    /// # Returns
+    ///
+    /// [`Refined::Kept`] when nothing needed changing, [`Refined::Changed`]
+    /// with the wish as written, or [`Refined::Lost`] when the wish changed
+    /// first (look it up again).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read or the write fails.
+    pub(crate) async fn refine_title_request(
+        &self,
+        existing: &TitleRequestRecord,
+        edition_id: Option<&str>,
+    ) -> Result<Refined> {
+        let Some(new_edition) = edition_id else {
+            return Ok(Refined::Kept(existing.clone()));
+        };
+        if existing.recording.is_some() || existing.edition_id.as_deref() == Some(new_edition) {
+            return Ok(Refined::Kept(existing.clone()));
+        }
+        if !self
+            .wish_tracks(&[new_edition.to_string()])
+            .await?
+            .contains_key(new_edition)
+        {
+            return Ok(Refined::Kept(existing.clone()));
+        }
+        let mut update = title_requests::Entity::update_many()
+            .col_expr(
+                title_requests::Column::EditionId,
+                sea_orm::sea_query::Expr::value(Some(new_edition.to_string())),
+            )
+            .col_expr(
+                title_requests::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(now_str()),
+            )
+            .filter(title_requests::Column::Id.eq(existing.id))
+            .filter(title_requests::Column::WorkId.eq(existing.work_id.as_str()))
+            .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()));
+        update = match existing.edition_id.as_deref() {
+            Some(old) => update.filter(title_requests::Column::EditionId.eq(old)),
+            None => update.filter(title_requests::Column::EditionId.is_null()),
+        };
+        let written = update
+            .exec(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .rows_affected;
+        if written == 0 {
+            return Ok(Refined::Lost);
+        }
+        let model = title_requests::Entity::find_by_id(existing.id)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .ok_or_else(|| LibraryError::not_found(EntityKind::TitleRequest, &existing.uuid))?;
+        Ok(self
+            .hydrate_requests(vec![model])
+            .await?
+            .pop()
+            .map_or(Refined::Lost, Refined::Changed))
+    }
+
+    /// Whether `existing` is still open and names the work and edition it
+    /// was read with.
+    ///
+    /// The check is a guarded write of the wish's `updated_at`, so it is
+    /// atomic with any other guarded write to the wish.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the write fails.
+    async fn title_request_is_as_read(&self, existing: &TitleRequestRecord) -> Result<bool> {
+        let mut update = title_requests::Entity::update_many()
+            .col_expr(
+                title_requests::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(now_str()),
+            )
+            .filter(title_requests::Column::Id.eq(existing.id))
+            .filter(title_requests::Column::WorkId.eq(existing.work_id.as_str()))
+            .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()));
+        update = match existing.edition_id.as_deref() {
+            Some(edition) => update.filter(title_requests::Column::EditionId.eq(edition)),
+            None => update.filter(title_requests::Column::EditionId.is_null()),
+        };
+        let written = update
+            .exec(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .rows_affected;
+        Ok(written > 0)
+    }
+
+    /// Open wish of this identity for `work_id` in the kind of recording
+    /// `edition_id` is, if any.
+    ///
+    /// Wishes for one work in one kind of recording are one wish; a wish
+    /// for the dramatised recording is not the same wish as one for the
+    /// narrated book. A wish for any recording (no edition, or one naming
+    /// no track; see [`LibraryStore::wish_tracks`]) and the person's wish
+    /// for one track are the same wish too, either way round: a new wish
+    /// for any recording returns the person's newest wish for the work,
+    /// whatever track it names, and a new wish for one track returns their
+    /// wish for any recording when they have no wish for that track.
     ///
     /// # Arguments
     ///
     /// * `identity_id` - The wisher's portal identity; `None` for the operator.
     /// * `work_id` - The work wished for.
+    /// * `edition_id` - The edition the new wish names, whose track the
+    ///   existing wish must share.
     ///
     /// # Errors
     ///
@@ -5985,16 +6167,96 @@ impl LibraryStore {
         &self,
         identity_id: Option<i64>,
         work_id: &str,
+        edition_id: Option<&str>,
+    ) -> Result<Option<TitleRequestRecord>> {
+        self.find_open_wishlist_except(identity_id, work_id, edition_id, None)
+            .await
+    }
+
+    /// The wisher's newest open wish for `work_id` whose edition names no
+    /// kind of recording, for a new wish whose own track is not known yet.
+    ///
+    /// A wish with no edition at all is passed over: it may be another
+    /// wish whose edition the pool cannot place yet, for another
+    /// recording.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    async fn find_open_trackless_wish(
+        &self,
+        identity_id: Option<i64>,
+        work_id: &str,
     ) -> Result<Option<TitleRequestRecord>> {
         let mut query = title_requests::Entity::find()
             .filter(title_requests::Column::WorkId.eq(work_id))
             .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()))
-            .order_by_desc(title_requests::Column::CreatedAt);
+            .order_by_desc(title_requests::Column::CreatedAt)
+            .order_by_desc(title_requests::Column::Id);
         query = match identity_id {
             Some(id) => query.filter(title_requests::Column::IdentityId.eq(id)),
             None => query.filter(title_requests::Column::IdentityId.is_null()),
         };
-        let Some(model) = query.one(&self.db).await.map_err(LibraryError::Orm)? else {
+        let mut rows = query.all(&self.db).await.map_err(LibraryError::Orm)?;
+        let editions: Vec<String> = rows.iter().filter_map(|r| r.edition_id.clone()).collect();
+        let tracks = self.wish_tracks(&editions).await?;
+        let Some(position) = rows.iter().position(|r| {
+            r.edition_id
+                .as_ref()
+                .is_some_and(|e| !tracks.contains_key(e))
+        }) else {
+            return Ok(None);
+        };
+        let model = rows.swap_remove(position);
+        Ok(self.hydrate_requests(vec![model]).await?.pop())
+    }
+
+    /// [`find_open_wishlist`](Self::find_open_wishlist), passing over the
+    /// wish `except` (a wish looking for its own duplicate), so it cannot
+    /// hide another wish that matches.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub(crate) async fn find_open_wishlist_except(
+        &self,
+        identity_id: Option<i64>,
+        work_id: &str,
+        edition_id: Option<&str>,
+        except: Option<&str>,
+    ) -> Result<Option<TitleRequestRecord>> {
+        let mut query = title_requests::Entity::find()
+            .filter(title_requests::Column::WorkId.eq(work_id))
+            .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()))
+            .order_by_desc(title_requests::Column::CreatedAt)
+            .order_by_desc(title_requests::Column::Id);
+        query = match identity_id {
+            Some(id) => query.filter(title_requests::Column::IdentityId.eq(id)),
+            None => query.filter(title_requests::Column::IdentityId.is_null()),
+        };
+        if let Some(uuid) = except {
+            query = query.filter(title_requests::Column::Uuid.ne(uuid));
+        }
+        let mut rows = query.all(&self.db).await.map_err(LibraryError::Orm)?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let editions: Vec<String> = rows
+            .iter()
+            .filter_map(|r| r.edition_id.clone())
+            .chain(edition_id.map(str::to_string))
+            .collect();
+        let tracks = self.wish_tracks(&editions).await?;
+        let wanted = edition_id.and_then(|e| tracks.get(e));
+        let track_of =
+            |r: &title_requests::Model| r.edition_id.as_ref().and_then(|e| tracks.get(e));
+        // The same track first; a wish for any recording (no track) folds
+        // with a wish for one, either way round.
+        let position = rows.iter().position(|r| track_of(r) == wanted).or_else(|| {
+            rows.iter()
+                .position(|r| wanted.is_none() || track_of(r).is_none())
+        });
+        let Some(model) = position.map(|i| rows.swap_remove(i)) else {
             return Ok(None);
         };
         Ok(self.hydrate_requests(vec![model]).await?.pop())
@@ -6017,7 +6279,8 @@ impl LibraryStore {
         self.hydrate_requests(rows).await
     }
 
-    /// Global request queue: open wishes grouped by their work.
+    /// Global request queue: open wishes grouped by their work and the
+    /// kind of recording they name ([`GlobalQueueEntry::recording`]).
     ///
     /// Sorted by wish count as a simple default; Discover re-ranks with local
     /// taste plus a heavy per-wisher boost for the Wishlist sidebar.
@@ -6065,15 +6328,59 @@ impl LibraryStore {
         let identities = self.portal_identities_by_ids(&identity_ids).await?;
         let user_ids: Vec<i64> = identities.values().filter_map(|i| i.user_id).collect();
         let users = self.users_by_ids(&user_ids).await?;
+        // A wish for any recording of a work joins the work's entry when
+        // every other wish for it names one track; with several tracks
+        // wished for, it stays an entry of its own.
+        let mut tracks_of: std::collections::HashMap<&str, BTreeSet<&RecordingTrack>> =
+            std::collections::HashMap::new();
+        for row in &open {
+            if let Some(track) = row.recording.as_ref() {
+                tracks_of
+                    .entry(row.work_id.as_str())
+                    .or_default()
+                    .insert(track);
+            }
+        }
+        let sole_track: std::collections::HashMap<String, RecordingTrack> = tracks_of
+            .into_iter()
+            .filter(|(_, tracks)| tracks.len() == 1)
+            .filter_map(|(work, tracks)| {
+                tracks
+                    .into_iter()
+                    .next()
+                    .map(|t| (work.to_string(), t.clone()))
+            })
+            .collect();
         let mut by_key: std::collections::HashMap<String, GlobalQueueEntry> =
+            std::collections::HashMap::new();
+        // A tracked entry names the edition of its newest wish that names
+        // the track, whatever wish for any recording joined it later.
+        let mut named_edition: std::collections::HashMap<String, (chrono::DateTime<Utc>, String)> =
             std::collections::HashMap::new();
         for row in open {
             let wisher = queue_wisher_for(row.identity_id, &identities, &users);
-            match by_key.entry(row.work_id.clone()) {
+            let recording = row
+                .recording
+                .clone()
+                .or_else(|| sole_track.get(&row.work_id).cloned());
+            let key = crate::models::queue_entry_key(&row.work_id, recording.as_ref());
+            if let (Some(_), Some(edition)) = (row.recording.as_ref(), row.edition_id.as_ref()) {
+                let newer = named_edition
+                    .get(&key)
+                    .is_none_or(|(at, _)| row.created_at > *at);
+                if newer {
+                    named_edition.insert(key.clone(), (row.created_at, edition.clone()));
+                }
+            }
+            match by_key.entry(key) {
                 std::collections::hash_map::Entry::Vacant(e) => {
+                    let own_track_only =
+                        recording.is_some() && !sole_track.contains_key(&row.work_id);
                     let mut entry = GlobalQueueEntry {
                         work_key: row.work_key,
                         work_id: row.work_id,
+                        recording,
+                        own_track_only,
                         edition_id: row.edition_id,
                         expression_id: None,
                         title: row.title,
@@ -6212,6 +6519,11 @@ impl LibraryStore {
                 }
             }
         }
+        for (key, (_, edition)) in named_edition {
+            if let Some(entry) = by_key.get_mut(&key) {
+                entry.edition_id = Some(edition);
+            }
+        }
         let mut out: Vec<_> = by_key.into_values().collect();
         let editions: std::collections::BTreeSet<String> =
             out.iter().filter_map(|e| e.edition_id.clone()).collect();
@@ -6227,6 +6539,7 @@ impl LibraryStore {
             b.wish_count
                 .cmp(&a.wish_count)
                 .then_with(|| b.last_requested_at.cmp(&a.last_requested_at))
+                .then_with(|| a.entry_key().cmp(&b.entry_key()))
         });
         Ok(out)
     }
@@ -7248,6 +7561,7 @@ fn map_request(m: title_requests::Model) -> TitleRequestRecord {
         status: RequestStatus::parse(&m.status).unwrap_or_default(),
         work_key: String::new(),
         work_id: m.work_id,
+        recording: None,
         edition_id: m.edition_id,
         resolved_edition_id: m.resolved_edition_id,
         cover_url: m.cover_url,
@@ -7514,6 +7828,7 @@ pub(crate) mod player_cards;
 pub(crate) mod player_catalog;
 pub(crate) mod plugin_databases;
 pub(crate) mod plugin_kv;
+pub(crate) mod recording_tracks;
 pub(crate) mod recovery_codes;
 pub(crate) mod recovery_requests;
 pub(crate) mod request_queue;
@@ -7560,6 +7875,10 @@ pub use edition_files::{
 pub use event_outbox::{inject_dispatch_page_failures, set_dispatch_chunk_for_test};
 pub use holdings::{HoldingSelection, NodeHoldingSelection, HOLDING_REMOVED};
 pub use notifications::{NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
+pub use recording_tracks::{
+    default_track, group_by_track, wish_satisfied, HeldTracks, RecordingKind, RecordingTrack,
+    TrackGroup, TrackWork, WorkRecording,
+};
 pub use recovery_codes::RecoveryCodeIssue;
 pub use recovery_requests::{
     CompletedRecovery, OwedRecoveryNotice, RecoveryCompletion, RecoveryRefusal,

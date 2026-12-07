@@ -28,10 +28,11 @@ pub const MAX_QUEUE_REASONS: usize = 6;
 /// The taste ranking of one queue entry, as the ranking job computed it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueueRank {
-    /// The work (`works.id`) the entry's wishes are for, which identifies
-    /// the entry.
-    pub work_id: String,
-    /// True when the library already holds the entry's work.
+    /// The entry's key ([`crate::GlobalQueueEntry::entry_key`]): its work
+    /// and, when its wishes name one, their kind of recording.
+    pub entry_key: String,
+    /// True when the library already holds the entry's work in the kind of
+    /// recording its wishes name (any recording, when they name none).
     pub owned: bool,
     /// Household taste score before the wish-count boost. A non-finite
     /// value is stored as 0.
@@ -72,21 +73,21 @@ fn rank_upsert(rank: &QueueRank, ranked_at: &str) -> Result<[TypedDbStatement; 2
         batch::exec(
             "UPDATE discover_request_queue \
              SET owned = ?, taste_score = ?, reasons_json = ?, ranked_at = ? \
-             WHERE work_id = ?",
+             WHERE entry_key = ?",
             vec![
                 owned.clone(),
                 DbValue::Float64(score),
                 batch::text(&reasons_json),
                 batch::text(ranked_at),
-                batch::text(&rank.work_id),
+                batch::text(&rank.entry_key),
             ],
         ),
         batch::exec(
             "INSERT OR IGNORE INTO discover_request_queue \
-             (work_id, owned, taste_score, reasons_json, ranked_at) \
+             (entry_key, owned, taste_score, reasons_json, ranked_at) \
              VALUES (?, ?, ?, ?, ?)",
             vec![
-                batch::text(&rank.work_id),
+                batch::text(&rank.entry_key),
                 owned,
                 DbValue::Float64(score),
                 batch::text(&reasons_json),
@@ -108,7 +109,7 @@ impl LibraryStore {
     ///
     /// # Arguments
     ///
-    /// * `ranks` - One ranking per queue entry; a repeated `work_id` keeps the last.
+    /// * `ranks` - One ranking per queue entry; a repeated `entry_key` keeps the last.
     ///
     /// # Errors
     ///
@@ -118,7 +119,7 @@ impl LibraryStore {
         let now = now_str();
         let mut unique: Vec<&QueueRank> = Vec::with_capacity(ranks.len());
         for rank in ranks {
-            if let Some(pos) = unique.iter().position(|r| r.work_id == rank.work_id) {
+            if let Some(pos) = unique.iter().position(|r| r.entry_key == rank.entry_key) {
                 unique.remove(pos);
             }
             unique.push(rank);
@@ -156,7 +157,7 @@ impl LibraryStore {
 
     /// Lists every stored queue ranking row.
     ///
-    /// Rows are read in work id pages of a bounded size; a page whose result
+    /// Rows are read in entry key pages of a bounded size; a page whose result
     /// would exceed the plugin's `maxResultBytes` is halved and read again.
     /// A row whose reasons do not parse keeps its score with no reasons.
     ///
@@ -170,8 +171,8 @@ impl LibraryStore {
         loop {
             let rows = loop {
                 let read = discover_request_queue::Entity::find()
-                    .filter(discover_request_queue::Column::WorkId.gt(after.as_str()))
-                    .order_by_asc(discover_request_queue::Column::WorkId)
+                    .filter(discover_request_queue::Column::EntryKey.gt(after.as_str()))
+                    .order_by_asc(discover_request_queue::Column::EntryKey)
                     .limit(width)
                     .all(&self.db)
                     .await
@@ -185,13 +186,13 @@ impl LibraryStore {
                 }
             };
             let Some(last) = rows.last() else { break };
-            after.clone_from(&last.work_id);
+            after.clone_from(&last.entry_key);
             let full = u64::try_from(rows.len()).is_ok_and(|n| n >= width);
             out.extend(rows.into_iter().map(|m| StoredQueueRank {
                 ranked_at: parse_dt(&m.ranked_at),
                 rank: QueueRank {
                     reasons: serde_json::from_str(&m.reasons_json).unwrap_or_default(),
-                    work_id: m.work_id,
+                    entry_key: m.entry_key,
                     owned: m.owned != 0,
                     taste_score: m.taste_score,
                 },
@@ -211,7 +212,7 @@ mod tests {
     /// A ranking of `key` with one reason.
     fn rank(key: &str, score: f64) -> QueueRank {
         QueueRank {
-            work_id: key.into(),
+            entry_key: key.into(),
             owned: false,
             taste_score: score,
             reasons: vec![format!("reason for {key}")],
@@ -252,7 +253,7 @@ mod tests {
             .into_iter()
             .map(|r| r.rank)
             .collect();
-        rows.sort_by(|a, b| a.work_id.cmp(&b.work_id));
+        rows.sort_by(|a, b| a.entry_key.cmp(&b.entry_key));
         assert_eq!(rows, vec![owned, rank("work:c", 0.1)]);
     }
 

@@ -63,6 +63,17 @@ pub struct IntakeItem {
     pub payload: String,
 }
 
+/// What an atomic fold of one wish into another did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fold {
+    /// The wish was cancelled and the survivor took its track.
+    Done,
+    /// The survivor changed or closed first; nothing was written.
+    SurvivorChanged,
+    /// The wish changed since it was read; nothing was written.
+    WishChanged,
+}
+
 /// What [`LibraryStore::repoint_title_request`] did with a wish.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Repointed {
@@ -251,9 +262,14 @@ impl LibraryStore {
     /// Points an open wish at the work (and edition) the stores placed it
     /// on, once its store lookups are done.
     ///
-    /// When the wisher already has an open wish for that work, this wish
-    /// is cancelled instead, since wishing twice for one work is one wish.
-    /// A change publishes `wishlist_changed` for the wish.
+    /// When the wisher already has another open wish for that work in the
+    /// same kind of recording, or one for any recording (which then takes
+    /// this wish's track), this wish is cancelled instead, since wishing
+    /// twice for one work in one recording is one wish. That holds when
+    /// only the edition changes, too.
+    /// A change publishes `wishlist_changed` for the wish. When the person
+    /// changed the wish while the lookups ran, their change stands and this
+    /// returns [`Repointed::Unchanged`].
     ///
     /// # Errors
     ///
@@ -267,6 +283,75 @@ impl LibraryStore {
         else {
             return Ok(Repointed::Closed);
         };
+        self.repoint_read_wish(row, work).await
+    }
+
+    /// [`LibraryStore::repoint_title_request`] for a pass that read the
+    /// wish before its store lookups: `read` is the work and edition it
+    /// named then. When the wish names another now, the person changed it
+    /// while the lookups ran, so it is left as they made it.
+    ///
+    /// # Arguments
+    ///
+    /// * `uuid` - The wish.
+    /// * `read` - Its work and edition as the pass read them.
+    /// * `work` - The work (and edition) the stores placed it on.
+    ///
+    /// # Returns
+    ///
+    /// The outcome; [`Repointed::Unchanged`] when the wish changed since
+    /// `read`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn repoint_title_request_as_read(
+        &self,
+        uuid: &str,
+        read: &WishWork,
+        work: &WishWork,
+    ) -> Result<Repointed> {
+        let Some(row) = title_requests::Entity::find()
+            .filter(title_requests::Column::Uuid.eq(uuid))
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::from_db_err)?
+        else {
+            return Ok(Repointed::Closed);
+        };
+        if row.status == RequestStatus::Open.as_str()
+            && (row.work_id != read.work_id || row.edition_id != read.edition_id)
+        {
+            return Ok(Repointed::Unchanged);
+        }
+        self.repoint_read_wish(row, work).await
+    }
+
+    /// [`LibraryStore::repoint_title_request`] over the wish as read.
+    ///
+    /// Both writes (the fold's cancel and the move) are guarded on the work
+    /// and edition in `row`. When the person changed the wish after it was
+    /// read (named a track, say), the guard misses and the wish is left as
+    /// the person made it: their change is newer than this pass's lookup.
+    ///
+    /// # Arguments
+    ///
+    /// * `row` - The wish as read before the lookups.
+    /// * `work` - The work (and edition) the stores placed it on.
+    ///
+    /// # Returns
+    ///
+    /// The outcome; [`Repointed::Unchanged`] when a guard missed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub(crate) async fn repoint_read_wish(
+        &self,
+        row: title_requests::Model,
+        work: &WishWork,
+    ) -> Result<Repointed> {
+        let uuid = row.uuid.as_str();
         if row.status != RequestStatus::Open.as_str() {
             return Ok(Repointed::Closed);
         }
@@ -275,23 +360,61 @@ impl LibraryStore {
         {
             return Ok(Repointed::Unchanged);
         }
-        if row.work_id != work.work_id {
-            // The wish itself is never folded into: a drain that read it
-            // before another moved it would otherwise cancel it in favor
-            // of itself.
-            if let Some(existing) = self
-                .find_open_wishlist(row.identity_id, &work.work_id)
+        let edition_id = work.edition_id.clone().or(row.edition_id.clone());
+        // A new work or a new edition (so perhaps a new track) can meet
+        // another wish of the person's. The wish itself is passed over in
+        // the lookup: a drain that read it before another moved it would
+        // otherwise cancel it in favor of itself, and it must not hide a
+        // sibling that matches.
+        // A survivor another request refined first is read again: if it now
+        // names this wish's track this wish still folds into it, and if it
+        // names another track this wish keeps its own.
+        for _ in 0..3 {
+            let Some(existing) = self
+                .find_open_wishlist_except(
+                    row.identity_id,
+                    &work.work_id,
+                    edition_id.as_deref(),
+                    Some(uuid),
+                )
                 .await?
-                .filter(|existing| existing.uuid != uuid)
+            else {
+                break;
+            };
+            // A surviving wish for any recording takes the track this one
+            // resolved to, so the fold keeps what the person asked for. The
+            // cancel and that refinement are one atomic batch.
+            let refine_to = self
+                .fold_refinement(&existing, edition_id.as_deref())
+                .await?;
+            match self
+                .fold_into_survivor(&row, &existing, refine_to.as_deref())
+                .await?
             {
-                self.update_title_request_status(uuid, RequestStatus::Cancelled, None)
-                    .await?;
-                return Ok(Repointed::Folded(existing.uuid));
+                Fold::Done => {
+                    self.publish_wishlist_changed(
+                        uuid,
+                        row.identity_id,
+                        RequestStatus::Cancelled.as_str(),
+                    )
+                    .await;
+                    if refine_to.is_some() {
+                        self.publish_wishlist_changed(
+                            &existing.uuid,
+                            existing.identity_id,
+                            RequestStatus::Open.as_str(),
+                        )
+                        .await;
+                    }
+                    return Ok(Repointed::Folded(existing.uuid));
+                }
+                // The survivor changed or closed first: look it up again.
+                Fold::SurvivorChanged => continue,
+                Fold::WishChanged => return Ok(Repointed::Unchanged),
             }
         }
         let now = Utc::now().to_rfc3339();
-        let edition_id = work.edition_id.clone().or(row.edition_id.clone());
-        title_requests::Entity::update_many()
+        let update = title_requests::Entity::update_many()
             .col_expr(
                 title_requests::Column::WorkId,
                 sea_orm::sea_query::Expr::value(work.work_id.clone()),
@@ -303,15 +426,205 @@ impl LibraryStore {
             .col_expr(
                 title_requests::Column::UpdatedAt,
                 sea_orm::sea_query::Expr::value(now),
-            )
-            .filter(title_requests::Column::Uuid.eq(uuid))
-            .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()))
-            .exec(&self.db)
-            .await
-            .map_err(LibraryError::from_db_err)?;
+            );
+        if !self.exec_on_read_wish(update, &row).await? {
+            return Ok(Repointed::Unchanged);
+        }
         self.publish_wishlist_changed(uuid, row.identity_id, RequestStatus::Open.as_str())
             .await;
         Ok(Repointed::Moved)
+    }
+
+    /// The edition a surviving wish for any recording takes when `wish`
+    /// folds into it: `edition_id` when it names a track the survivor
+    /// does not have yet, as [`LibraryStore::refine_title_request`] decides.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error of the track lookup.
+    async fn fold_refinement(
+        &self,
+        survivor: &crate::TitleRequestRecord,
+        edition_id: Option<&str>,
+    ) -> Result<Option<String>> {
+        let Some(new_edition) = edition_id else {
+            return Ok(None);
+        };
+        if survivor.recording.is_some() || survivor.edition_id.as_deref() == Some(new_edition) {
+            return Ok(None);
+        }
+        let tracks = self.wish_tracks(&[new_edition.to_string()]).await?;
+        Ok(tracks
+            .contains_key(new_edition)
+            .then(|| new_edition.to_string()))
+    }
+
+    /// Folds the wish `row` into `survivor` in one atomic batch: the wish
+    /// is cancelled while it still names what `row` read and the survivor
+    /// is still open on the work and edition it was read with, and the
+    /// survivor takes `refine_to` under the same guard. When the survivor's guard
+    /// misses, the batch opens the wish again, so a fold either happens
+    /// whole or leaves both wishes as they were.
+    ///
+    /// # Returns
+    ///
+    /// Which of those happened.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error; the batch then wrote nothing.
+    pub(crate) async fn fold_into_survivor(
+        &self,
+        row: &title_requests::Model,
+        survivor: &crate::TitleRequestRecord,
+        refine_to: Option<&str>,
+    ) -> Result<Fold> {
+        use crate::control_plane::batch;
+        let open = RequestStatus::Open.as_str();
+        let cancelled = RequestStatus::Cancelled.as_str();
+        // The cancel's own stamp ties the later statements to it, so a
+        // cancel the person makes meanwhile is never reopened.
+        let stamp = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        let now = Utc::now().to_rfc3339();
+        let mut cancel_args = vec![
+            batch::text(cancelled),
+            batch::text(&stamp),
+            batch::text(&row.uuid),
+            batch::text(open),
+            batch::text(&row.work_id),
+        ];
+        let read_edition = match row.edition_id.as_deref() {
+            Some(read) => {
+                cancel_args.push(batch::text(read));
+                "edition_id = ?"
+            }
+            None => "edition_id IS NULL",
+        };
+        cancel_args.push(batch::int(survivor.id));
+        cancel_args.push(batch::text(open));
+        cancel_args.push(batch::text(&survivor.work_id));
+        let survivor_read = match survivor.edition_id.as_deref() {
+            Some(old) => {
+                cancel_args.push(batch::text(old));
+                "s.edition_id = ?"
+            }
+            None => "s.edition_id IS NULL",
+        };
+        // The survivor must still be open and name the work and edition it
+        // was read with, or the fold would join (or retrack) another wish.
+        let mut statements = vec![batch::exec(
+            &format!(
+                "UPDATE title_requests SET status = ?, updated_at = ? \
+                 WHERE uuid = ? AND status = ? AND work_id = ? AND {read_edition} \
+                 AND EXISTS (SELECT 1 FROM title_requests AS s WHERE s.id = ? \
+                 AND s.status = ? AND s.work_id = ? AND {survivor_read})"
+            ),
+            cancel_args,
+        )];
+        if let Some(refine_to) = refine_to {
+            let mut refine_args = vec![
+                batch::text(refine_to),
+                batch::text(&now),
+                batch::int(survivor.id),
+                batch::text(open),
+                batch::text(&survivor.work_id),
+            ];
+            let survivor_edition = match survivor.edition_id.as_deref() {
+                Some(old) => {
+                    refine_args.push(batch::text(old));
+                    "edition_id = ?"
+                }
+                None => "edition_id IS NULL",
+            };
+            refine_args.extend([
+                batch::text(&row.uuid),
+                batch::text(cancelled),
+                batch::text(&stamp),
+            ]);
+            statements.push(batch::exec(
+                &format!(
+                    "UPDATE title_requests SET edition_id = ?, updated_at = ? \
+                     WHERE id = ? AND status = ? AND work_id = ? AND {survivor_edition} \
+                     AND EXISTS (SELECT 1 FROM title_requests AS w \
+                     WHERE w.uuid = ? AND w.status = ? AND w.updated_at = ?)"
+                ),
+                refine_args,
+            ));
+            statements.push(batch::exec(
+                "UPDATE title_requests SET status = ?, updated_at = ? \
+                 WHERE uuid = ? AND status = ? AND updated_at = ? \
+                 AND NOT EXISTS (SELECT 1 FROM title_requests AS s \
+                 WHERE s.id = ? AND s.status = ? AND s.edition_id = ?)",
+                vec![
+                    batch::text(open),
+                    batch::text(&now),
+                    batch::text(&row.uuid),
+                    batch::text(cancelled),
+                    batch::text(&stamp),
+                    batch::int(survivor.id),
+                    batch::text(open),
+                    batch::text(refine_to),
+                ],
+            ));
+        }
+        let reply = self
+            .execute_host_batch(batch::request(
+                &format!("wish-fold-{}-{}", row.uuid, Uuid::new_v4()),
+                statements,
+            ))
+            .await?;
+        if batch::rows_affected(&reply, 0) == 0 {
+            // Either this wish changed (the person's change stands) or the
+            // survivor closed (look again).
+            let now_row = title_requests::Entity::find()
+                .filter(title_requests::Column::Uuid.eq(row.uuid.clone()))
+                .one(&self.db)
+                .await
+                .map_err(LibraryError::from_db_err)?;
+            let unchanged = now_row.is_some_and(|r| {
+                r.status == open && r.work_id == row.work_id && r.edition_id == row.edition_id
+            });
+            return Ok(if unchanged {
+                Fold::SurvivorChanged
+            } else {
+                Fold::WishChanged
+            });
+        }
+        if refine_to.is_some() && batch::rows_affected(&reply, 2) > 0 {
+            return Ok(Fold::SurvivorChanged);
+        }
+        Ok(Fold::Done)
+    }
+
+    /// Runs `update` on the wish `row` only while it is still open and
+    /// still names the work and edition it had when read.
+    ///
+    /// # Returns
+    ///
+    /// Whether the wish was written; `false` when it closed or changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn exec_on_read_wish(
+        &self,
+        update: sea_orm::UpdateMany<title_requests::Entity>,
+        row: &title_requests::Model,
+    ) -> Result<bool> {
+        let update = update
+            .filter(title_requests::Column::Uuid.eq(row.uuid.clone()))
+            .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()))
+            .filter(title_requests::Column::WorkId.eq(row.work_id.clone()));
+        let update = match row.edition_id.as_deref() {
+            Some(read) => update.filter(title_requests::Column::EditionId.eq(read)),
+            None => update.filter(title_requests::Column::EditionId.is_null()),
+        };
+        Ok(update
+            .exec(&self.db)
+            .await
+            .map_err(LibraryError::from_db_err)?
+            .rows_affected
+            > 0)
     }
 }
 

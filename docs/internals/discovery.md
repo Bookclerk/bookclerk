@@ -1882,7 +1882,9 @@ resolver (`LibraryStore::owned_work_for`), the same way a scanned listing
 finds its work: shared identifiers, then the work's identifiers, then the
 work-level title-and-author match. A wish whose work no library title
 resolves to stays on the queue, so *Dune Messiah* is not hidden by an owned
-*Dune*. Storefront candidates are dropped by owned ASIN, ISBN and product
+*Dune*. A wish that names a [recording track](#recording-tracks) is owned
+only when the library holds that work in that track, so a held narration
+leaves a wish for the dramatisation on the queue. Storefront candidates are dropped by owned ASIN, ISBN and product
 id, and then by work: a candidate read from the shared listing pool uses
 the work its listing resolved into, a live store hit is resolved the same
 way (`LibraryStore::work_for`), and one whose work has a library title is
@@ -1947,12 +1949,14 @@ title is **not** in the household library.
   pool already lists is for the work that listing resolved to; once the
   stores have answered (see [Batched intake](#batched-intake)) it moves to
   the work of the first edition they placed, or is cancelled in favour of
-  the wisher's earlier open wish for that work; otherwise its own title, authors and
+  the wisher's earlier open wish for that work in the same track; otherwise its own title, authors and
   identifiers find the work (`LibraryStore::work_for_wish`, the same
-  resolution a scanned listing gets); wishes with the same work are one queue entry,
-  and Discover treats such an entry as owned when a library title resolves
-  to that work. The entry (`GET /api/request-queue`) carries that `work_id`,
-  and the Wishlist and Discover pages match the viewer's own wish on it
+  resolution a scanned listing gets); wishes with the same work and the
+  same [recording track](#recording-tracks) are one queue entry, and
+  Discover treats such an entry as owned when the library holds that work
+  in that track. The entry (`GET /api/request-queue`) carries that
+  `work_id`, its `recording` and its `entry_key`, and the Wishlist and
+  Discover pages match the viewer's own wish on the work and recording
   before the bibliographic key, since the entry keeps only one wisher's key.
   Wishes the library could not place fall back to canonical ISBN-10↔13 when
   present, else ASIN, else soft title+author; ASIN-keyed and ISBN-keyed rows
@@ -2057,7 +2061,11 @@ run later in one job with every other wish made meanwhile:
    that converge on a work fold into one; the store rows of a cancelled
    wish move to the wish it folded into), and publishes
    `wishlist_changed`, so the wishlist and Discover read the new sources
-   and prices. A wish removed or closed meanwhile is skipped.
+   and prices. A wish removed or closed meanwhile is skipped, and a wish
+   the person changed after the job read it (naming a track, say) is
+   left as they made it. A fold is one atomic batch: the wish is
+   cancelled and a surviving wish for any recording takes its track
+   together, or neither changes.
 
 Every item the job takes is removed, whether its stores answered or not. A
 cancelled job stops before its next item and leaves the rest for the next
@@ -2161,6 +2169,17 @@ stored.
   work, merged into one card as Discover's shelves merge them, priced by
   each listing's current `non_member` offer (one older than a day is left
   off). A work with neither is left out.
+- **Tracks.** A series whose books are sold as more than one kind of
+  recording, such as a narration and a full-cast dramatisation, is split
+  into [recording tracks](#recording-tracks). The page answers every
+  track in `tracks` (its key, recording, entries and held entries) and
+  shows one, named in `track`: the one `?track=` names, else the track
+  the library holds most of, then the one with the most entries, then
+  narration. A work is held on a track only when a holding of that
+  track's recording is; its card lists only that track's listings. A
+  recording with no language joins the tracks of its kind that have
+  one, and a recording neither held nor listed is left out. The web
+  app shows the tracks as tabs when there is more than one.
 - **Rows.** A series page counts its held entries against the store's book
   count, names its authors, and sums what is missing: the currency is the
   one the most entries the library lacks have a price in, then each adds
@@ -2205,6 +2224,58 @@ stored.
   the grid keeps reading. The Library's
   **Series**, **Authors** and **Narrators** views show them as tiles.
 
+### Recording tracks
+
+A work can be recorded more than once: narrated, dramatised by a full
+cast, abridged, or in another language. A **track** is one such kind of
+recording: its expression kind (`narration`, `dramatisation`,
+`original_audio`, `text` or `graphic`), whether it is abridged (unknown
+counts as unabridged) and its language. Its key reads
+`kind:full|abridged:language`, with `*` for no language, and is compared,
+never parsed (`bookclerk_library::RecordingTrack`). A stored language of
+`*` counts as none, so two tracks never share a key.
+
+- **Wishes.** A wish that names a store edition wants that edition's
+  track, and only a holding of that track grants it: owning the narrated
+  book leaves a wish for its dramatisation open. A wanted track with no
+  language accepts any language. A wish with no edition, whose edition
+  has no known kind, or whose edition no store lists (the catalog edition
+  a wish typed in by title writes, assumed narrated) keeps the older
+  rule: any recording of the work grants it.
+- **Queue.** The request queue groups wishes by work and track. An
+  entry's key (`entry_key`, `bookclerk_library::queue_entry_key`) is the
+  work id for a wish with no track, else `{work_id}#{track key}`. A wish
+  with no track joins its work's entry when every other wish for the
+  work names the same track, and is its own entry when they name several.
+  In that case each tracked entry carries `own_track_only`, set before
+  the queue leaves out entries the library holds, so a client matching
+  its own wishes never infers membership from the entries it was sent.
+  Discover's wish cards carry the entry's `recording` and
+  `own_track_only` the same way; a store card matches only a wish for
+  its own edition or for any recording of its work. When two wishes for
+  one work in different recordings make one card, the card keeps the
+  other wish's uuid (`folded_request_uuids`), so the stored feed is
+  ranked again once either wish's recording is in the library.
+  A person keeps one open wish per work and track. A wish with no track
+  and that person's wish for one track are the same wish: wishing for a
+  track when a wish for any recording is open points that wish at the
+  named edition, so it takes the track. That write applies only while
+  the wish is open and still names what it was read with, so two
+  requests naming different tracks don't overwrite each other: the loser
+  becomes a wish of its own. When a wish's store lookups move it to
+  another work or edition and the person already wishes for that work in
+  the track (or for any recording), it folds into that wish, which takes
+  its track. A new wish that names an ASIN or ISBN whose track the
+  library does not know has no known track either. It joins only a wish
+  whose edition names no track, never one for a named recording nor
+  another wish whose edition is not placed yet. Intake later places it
+  like any other wish: it folds into a wish for the same track or for
+  any recording. An entry names the edition of its newest wish that names
+  its track.
+- **Discover.** Discover still never suggests another recording of a
+  work the library holds; tracks change only what grants a wish. Catalog
+  search shows every recording.
+
 ### Request queue
 
 The shared queue is ranked by a job, not inside the page request. Ranking
@@ -2213,9 +2284,10 @@ held the Discover gate and slowed every Wishlist load as libraries grew.
 
 1. A `discover_request_queue` job ranks every open entry against household
    taste. It stores one row per entry in `discover_request_queue`, keyed by
-   the work every wish names: the taste score, up to six taste reasons and
-   whether the library already holds the work (an account or a branch holds
-   a listing of one of its editions). It copies no title, cover or price:
+   the entry's `entry_key` (its work, and its [track](#recording-tracks)
+   when the wishes name one): the taste score, up to six taste reasons and
+   whether the library already holds the work in that track (an account or
+   a branch holds a listing of one of its editions). It copies no title, cover or price:
    those stay with the wishes.
 2. Discover's consumer (see [Taste events](#taste-events)) queues the job
    on every taste event (`wishlist_changed`, `listening_synced`,
@@ -2459,8 +2531,11 @@ for: adding one resolves its ASIN, ISBN, title and authors the way a scan
 resolves a listing. A book the library does not hold gets a catalog work and
 edition (no listing or holding), with ids derived from what it was resolved
 from, so two people wishing for the same ASIN share one work. Wishes for one
-work are one queue entry, and a person's second wish for a work they already
-wish for returns the first. The wish's `work_key` is derived on read from its
+work in one [recording track](#recording-tracks) are one queue entry, and a
+person's second wish for a work in a track they already wish for (or for any
+recording, when they wish for one track) returns the first. Such a catalog
+edition names no track: nobody picked its recording, so its wish wants any
+recording until a store lists the edition. The wish's `work_key` is derived on read from its
 identifiers, for display matching only. The global queue ranks with
 **overall / operator** taste plus `wish_count × 40`. Every viewer sees the same
 queue order; Discover personalizes the feed (including wishlist items).

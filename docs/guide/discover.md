@@ -71,6 +71,11 @@ shows their books in your library, their series, their other books and
 the narrators they work with; a narrator's page groups their other books
 by genre.
 
+When a series is sold as more than one kind of recording, such as a
+narration and a full-cast dramatisation, its page shows one tab for each,
+with how many of that kind you have. It opens on the kind you have most
+of.
+
 Pages show what Bookclerk already knows. When it has not looked up a
 series or person at the stores in the last week, opening the page asks
 the stores in the background, and the page fills in when they answer.
@@ -170,13 +175,20 @@ A branch drops off a book within two days of no longer listing it.
 Add a book to your wishlist from any card or search result. Your wishlist is
 yours, whichever store the book comes from.
 
+A wish is for the kind of recording you picked. If you wish for a
+dramatised edition, owning the narrated one doesn't count: the wish stays
+until the library has a dramatised copy. The wishlist names the kind when
+it isn't an unabridged narration.
+
 ## Global queue
 
 Beside your list, the **Global queue** shows every book that anyone has on
 their wishlist, with the faces of the people who want it.
 
 - Books more people want rise to the top.
-- When a book on the queue joins the library, it leaves the queue.
+- When a book on the queue joins the library in the kind of recording
+  people wished for, it leaves the queue. Wishes for different kinds of
+  the same book are separate entries.
 - There is no approval step. Whoever buys books for the household can
   simply work down the list.
 

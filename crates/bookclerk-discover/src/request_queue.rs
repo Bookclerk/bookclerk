@@ -53,7 +53,7 @@ pub async fn read_request_queue(library: &LibraryStore) -> Result<StoredRequestQ
     let mut stale = stored.iter().any(|row| row.ranked_at < cutoff);
     let ranks: HashMap<String, QueueRank> = stored
         .into_iter()
-        .map(|row| (row.rank.work_id.clone(), row.rank))
+        .map(|row| (row.rank.entry_key.clone(), row.rank))
         .collect();
     Ok(StoredRequestQueue {
         entries: join_ranks(queue, &ranks, &mut stale),
@@ -65,8 +65,8 @@ pub async fn read_request_queue(library: &LibraryStore) -> Result<StoredRequestQ
 ///
 /// # Arguments
 ///
-/// * `queue` - Open queue entries, one per work.
-/// * `ranks` - Stored rankings by work id.
+/// * `queue` - Open queue entries, one per work and kind of recording.
+/// * `ranks` - Stored rankings by entry key.
 /// * `stale` - Set when an entry has no stored ranking.
 fn join_ranks(
     queue: Vec<GlobalQueueEntry>,
@@ -75,7 +75,7 @@ fn join_ranks(
 ) -> Vec<RankedQueueEntry> {
     let mut ranked = Vec::with_capacity(queue.len());
     for entry in queue {
-        match ranks.get(&entry.work_id) {
+        match ranks.get(&entry.entry_key()) {
             Some(rank) if rank.owned => {}
             Some(rank) => ranked.push(RankedQueueEntry::from_global(
                 entry,
@@ -108,7 +108,9 @@ mod tests {
             edition_id: None,
             expression_id: None,
             work_key: format!("soft:{title}"),
+            own_track_only: false,
             work_id: work_id.into(),
+            recording: None,
             title: title.into(),
             authors: None,
             asin: None,
@@ -139,7 +141,7 @@ mod tests {
         (
             key.to_string(),
             QueueRank {
-                work_id: key.into(),
+                entry_key: key.into(),
                 owned,
                 taste_score: score,
                 reasons: vec![reason.into()],

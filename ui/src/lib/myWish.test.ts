@@ -22,6 +22,38 @@ describe("myWishFor", () => {
     expect(myWishFor(mine, entry("asin:B0SEQUEL"))?.uuid).toBe("w2");
   });
 
+  it("keeps wishes for two recordings of one work apart", () => {
+    const narrated = { kind: "narration", abridged: false, language: "en" } as const;
+    const dramatised = { kind: "dramatisation", abridged: false, language: "en" } as const;
+    const mine = [{ ...wish("w4", "", "work-mb"), recording: dramatised }];
+    const narratedEntry = { ...entry("", "work-mb"), recording: narrated };
+    const dramatisedEntry = { ...entry("", "work-mb"), recording: dramatised };
+    expect(myWishFor(mine, narratedEntry)).toBeUndefined();
+    expect(myWishFor(mine, dramatisedEntry)?.uuid).toBe("w4");
+  });
+
+  it("keeps two recordings apart when they share a key", () => {
+    const narrated = { kind: "narration", abridged: false, language: "en" } as const;
+    const dramatised = { kind: "dramatisation", abridged: false, language: "en" } as const;
+    const mine = [{ ...wish("w5", "asin:B0MB", "work-mb"), recording: dramatised }];
+    expect(myWishFor(mine, { ...entry("asin:B0MB", "work-mb"), recording: narrated })).toBe(
+      undefined,
+    );
+    expect(myWishFor(mine, { ...entry("asin:B0MB", null), recording: narrated })).toBe(undefined);
+  });
+
+  it("finds a wish for any recording in the one entry it joined", () => {
+    const dramatised = { kind: "dramatisation", abridged: false, language: "en" } as const;
+    const mine = [wish("w6", "title:mb", "work-mb")];
+    const joined = { ...entry("asin:B0MB", "work-mb"), recording: dramatised };
+    expect(myWishFor(mine, joined)?.uuid).toBe("w6");
+    // With two kinds of recording wished, the server marks each tracked
+    // entry, whatever entries the queue leaves out as already held.
+    const tracked = { ...joined, own_track_only: true };
+    expect(myWishFor(mine, tracked)).toBeUndefined();
+    expect(myWishFor(mine, entry("title:mb", "work-mb"))?.uuid).toBe("w6");
+  });
+
   it("finds nothing for another work or an empty key", () => {
     const mine = [wish("w3", "", "work-a")];
     expect(myWishFor(mine, entry("", "work-b"))).toBeUndefined();

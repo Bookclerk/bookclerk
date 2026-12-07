@@ -28,6 +28,7 @@ import {
 import { catalogTitleFromRec, storeLabel, type CatalogTitle } from "@/lib/catalogTitle";
 import { useOpenEntity } from "@/lib/entityNav";
 import { useLiveRefresh } from "@/lib/live";
+import { recordingLabel } from "@/lib/recording";
 import { pathForEntity, type EntityRoute } from "@/lib/routes";
 import type { TitleDetail } from "@/lib/titleDetail";
 import { cn, pageWidthClass } from "@/lib/utils";
@@ -169,6 +170,19 @@ function StoreIntro({ store }: { store: EntityStoreText }) {
   );
 }
 
+/** The id of the series page's recording tab panel. */
+const TRACK_PANEL_ID = "series-track-panel";
+
+/**
+ * The id of a series page's recording tab.
+ *
+ * @param index - The tab's place among the tracks.
+ * @returns An id such as `series-track-tab-0`.
+ */
+function trackTabId(index: number): string {
+  return `series-track-tab-${index}`;
+}
+
 /** A link to another series or person page, kept inside the app. */
 function EntityLinkButton({ route, children }: { route: EntityRoute; children: ReactNode }) {
   const open = useOpenEntity();
@@ -216,6 +230,8 @@ export function EntityPage({
   const [cardWished, setCardWished] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  // The series track the patron picked; undefined lets the server choose.
+  const [track, setTrack] = useState<string | undefined>(undefined);
 
   // Each load takes a number; only the newest may write, so a slow read
   // started before a refresh cannot overwrite the refresh's answer.
@@ -225,7 +241,7 @@ export function EntityPage({
     try {
       const next: Loaded =
         route.kind === "series"
-          ? { kind: "series", page: await fetchSeriesPage(route.id) }
+          ? { kind: "series", page: await fetchSeriesPage(route.id, track) }
           : {
               kind: route.kind,
               page: await fetchPersonPage(
@@ -240,11 +256,18 @@ export function EntityPage({
       if (mine !== generation.current) return;
       setState(err instanceof ApiError && err.status === 404 ? "missing" : "failed");
     }
-  }, [route.kind, route.id]);
+  }, [route.kind, route.id, track]);
 
+  // The newest `load`, for work that finishes after the patron may have
+  // picked another track (a wish still saving when its dialog closed).
+  const latestLoad = useRef(load);
   useEffect(() => {
-    setLoaded(null);
-    setState("loading");
+    latestLoad.current = load;
+  }, [load]);
+
+  // The app mounts a new page for each route, so a load here is either the
+  // first or a change of track; the shown page stays until the new one reads.
+  useEffect(() => {
     void load();
   }, [load]);
 
@@ -284,7 +307,7 @@ export function EntityPage({
         notes: `Wishlisted from a ${NOUN[route.kind].toLowerCase()} page`,
       });
       setCardOpen(null);
-      await load();
+      await latestLoad.current();
     } catch {
       setNote("Couldn't add that title to your wishlist.");
     } finally {
@@ -347,12 +370,22 @@ export function EntityPage({
     );
   } else if (loaded.kind === "series") {
     const page = loaded.page;
-    const total = Math.max(page.store.book_count ?? 0, page.entries.length);
+    const shown = page.tracks.find((t) => t.key === page.track);
+    // The store's count is for the series as a whole, so it only stands in
+    // for the total when the series has a single recording.
+    const total =
+      page.tracks.length > 1
+        ? (shown?.entries ?? page.entries.length)
+        : Math.max(page.store.book_count ?? 0, page.entries.length);
+    const trackLabel = page.tracks.length > 1 && shown ? recordingLabel(shown.recording) : null;
     body = (
       <div className="flex flex-col gap-6 px-4 py-6">
         <div className="flex flex-col gap-2">
           <p className="text-xs font-semibold uppercase tracking-wider text-ink/70">Series</p>
-          <h1 className="font-display text-3xl font-bold tracking-tight text-ink">{page.name}</h1>
+          <h1 className="font-display text-3xl font-bold tracking-tight text-ink">
+            {page.name}
+            {trackLabel ? <span className="font-normal text-ink/70"> ({trackLabel})</span> : null}
+          </h1>
           {page.authors.length > 0 ? (
             <p className="text-sm text-ink/80">
               By{" "}
@@ -372,19 +405,90 @@ export function EntityPage({
           {page.missing ? <p className="text-sm text-ink/80">{missingLine(page.missing)}</p> : null}
         </div>
         <StoreIntro store={page.store} />
-        <Shelf heading="Reading order">
-          {page.entries.map((entry) => {
-            const position = entry.position ? `#${entry.position}` : null;
-            if (entry.held) return heldTile(entry.held, position);
-            if (!entry.card) return null;
-            const price = priceOf(entry.card);
-            return cardTile(
-              entry.card,
-              [position, price].filter(Boolean).join(" · ") || null,
-              entry.wished,
-            );
-          })}
-        </Shelf>
+        {page.tracks.length > 1 ? (
+          <div
+            role="tablist"
+            aria-label="Recordings"
+            className="flex flex-wrap gap-2"
+            onKeyDown={(e) => {
+              const keys = page.tracks.map((t) => t.key);
+              // Move from the focused tab, not the loaded track: a second
+              // key press can come before the first track's page arrives.
+              const focused = (e.target as HTMLElement).closest('[role="tab"]')?.id;
+              const fromFocus = keys.findIndex((_, i) => trackTabId(i) === focused);
+              const at = fromFocus >= 0 ? fromFocus : keys.indexOf(page.track ?? "");
+              const next =
+                e.key === "ArrowRight" || e.key === "ArrowDown"
+                  ? (at + 1) % keys.length
+                  : e.key === "ArrowLeft" || e.key === "ArrowUp"
+                    ? (at - 1 + keys.length) % keys.length
+                    : e.key === "Home"
+                      ? 0
+                      : e.key === "End"
+                        ? keys.length - 1
+                        : -1;
+              if (next < 0) return;
+              e.preventDefault();
+              setTrack(keys[next]);
+              document.getElementById(trackTabId(next))?.focus();
+            }}
+          >
+            {page.tracks.map((t, i) => {
+              const selected = t.key === page.track;
+              return (
+                <button
+                  key={t.key}
+                  id={trackTabId(i)}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  aria-controls={TRACK_PANEL_ID}
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => setTrack(t.key)}
+                  className={cn(
+                    "rounded-full border px-3 py-1 text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/50",
+                    selected
+                      ? "border-ink bg-ink text-paper"
+                      : "border-ink/20 text-ink hover:border-ink/40",
+                  )}
+                >
+                  {recordingLabel(t.recording)}
+                  <span className={cn("ml-1.5 tabular-nums", selected ? "" : "text-ink/70")}>
+                    {t.held}/{t.entries}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+        <div
+          {...(page.tracks.length > 1
+            ? {
+                role: "tabpanel",
+                id: TRACK_PANEL_ID,
+                "aria-labelledby": trackTabId(
+                  Math.max(
+                    0,
+                    page.tracks.findIndex((t) => t.key === page.track),
+                  ),
+                ),
+              }
+            : {})}
+        >
+          <Shelf heading="Reading order">
+            {page.entries.map((entry) => {
+              const position = entry.position ? `#${entry.position}` : null;
+              if (entry.held) return heldTile(entry.held, position);
+              if (!entry.card) return null;
+              const price = priceOf(entry.card);
+              return cardTile(
+                entry.card,
+                [position, price].filter(Boolean).join(" · ") || null,
+                entry.wished,
+              );
+            })}
+          </Shelf>
+        </div>
       </div>
     );
   } else {

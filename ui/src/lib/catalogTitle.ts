@@ -12,12 +12,19 @@ import type {
   TitleMeta,
   TitleRequest,
 } from "@/lib/api";
+import { myWishFor } from "@/lib/myWish";
+import { queueEntryKey } from "@/lib/recording";
 
 /**
  * Unified title shape for Discover / Wishlist detail dialogs and result rows.
  */
 export type CatalogTitle = {
   work_key: string;
+  /**
+   * The request-queue entry this title shows (its work and recording), when
+   * it came from one; stable across metadata enrichment. Compare, never parse.
+   */
+  entry_key?: string;
   title: string;
   authors: string | null;
   narrators: string | null;
@@ -739,13 +746,19 @@ export function catalogTitleFromRequest(req: TitleRequest): CatalogTitle {
  *
  * @param title - Catalog title, typically from {@link catalogTitleFromRequest}.
  * @param queue - Global request-queue entries.
+ * @param wish - The wish the title is for, when known: the entry is then the
+ *   one that wish is behind (`myWishFor` in `myWish`), never an entry for another
+ *   recording of its work.
  * @returns Title with wishers, identifiers, and store editions from the queue.
  */
 export function attachWishersFromQueue(
   title: CatalogTitle,
   queue: readonly GlobalQueueEntry[],
+  wish?: TitleRequest,
 ): CatalogTitle {
-  const entry = findQueueWisherEntry(title, queue);
+  const entry = wish
+    ? queue.find((e) => myWishFor([wish], e) !== undefined)
+    : findQueueWisherEntry(title, queue);
   if (!entry) {
     return {
       ...title,
@@ -1087,6 +1100,7 @@ export function catalogTitleFromQueueEntry(
   const sources = editions.length > 0 ? [...new Set(editions.map((e) => e.source))] : [];
   return withAudibleEditionFromAsin({
     work_key: entry.work_key,
+    entry_key: queueEntryKey(entry),
     title: entry.title,
     authors: entry.authors,
     narrators: entry.narrators ?? null,

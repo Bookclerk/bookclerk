@@ -3407,8 +3407,10 @@ mod store_tests {
             "clients match on the bibliographic key: {}",
             queue[0].work_key
         );
-        // The operator wished once for the work: the second is the same wish.
-        assert_eq!(queue[0].wish_count, 1);
+        // Each identifier names an edition whose recording is not known
+        // yet, so the two stay two wishes until intake places them; they
+        // still make one entry for the work.
+        assert_eq!(queue[0].wish_count, 2);
     }
 
     #[tokio::test]

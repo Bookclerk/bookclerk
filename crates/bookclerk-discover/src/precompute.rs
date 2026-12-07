@@ -30,9 +30,9 @@ use std::time::Duration;
 
 use crate::listening::ListeningSignal;
 use bookclerk_library::{
-    CandidateRef, CandidateStore, DiscoverSubject, LibraryStore, ListingOffer, OfferAudience,
-    RequestStatus, SeedScope, StoreCallHit, TasteBase, TasteInputDigest, TasteInputFence,
-    TastePublication, TastePublished, TasteRevision, TasteTitle,
+    CandidateRef, CandidateStore, DiscoverSubject, GlobalQueueEntry, LibraryStore, ListingOffer,
+    OfferAudience, RequestStatus, SeedScope, StoreCallHit, TasteBase, TasteInputDigest,
+    TasteInputFence, TastePublication, TastePublished, TasteRevision, TasteTitle,
 };
 use bookclerk_source::{
     CatalogHit, CatalogSearchField, CatalogSearchOpts, CatalogSearchSort, ContentSource,
@@ -2314,6 +2314,77 @@ async fn rank_feed_once(
     })
 }
 
+/// The queue entries a stored feed's wish cards show.
+///
+/// Only those entries are judged against the library: a held narration
+/// beside a shown dramatisation wish is already settled and must not make
+/// every check fail. A stored card keeps no recording, so it names its
+/// entry by the wish it was built from (`request_uuid`, one of the entry's
+/// `sample_uuids`), and also names the wishes for other recordings folded
+/// into it (`folded_request_uuids`); a card without a wish names every
+/// entry of its work.
+///
+/// # Arguments
+///
+/// * `cards` - The stored feed's cards.
+/// * `queue` - The current request queue.
+///
+/// # Returns
+///
+/// The entries the wish cards show.
+fn shown_queue_entries<'a>(
+    cards: impl IntoIterator<Item = &'a crate::recommend::Recommendation>,
+    queue: Vec<GlobalQueueEntry>,
+) -> Vec<GlobalQueueEntry> {
+    let mut works = std::collections::BTreeSet::new();
+    let mut uuids = std::collections::BTreeSet::new();
+    for card in cards.into_iter().filter(|c| c.from_request) {
+        // Wishes for other recordings folded into the card count too.
+        uuids.extend(card.folded_request_uuids.iter().map(String::as_str));
+        match (&card.request_uuid, &card.work_id) {
+            (Some(uuid), _) => {
+                uuids.insert(uuid.as_str());
+            }
+            (None, Some(work)) => {
+                works.insert(work.as_str());
+            }
+            (None, None) => {}
+        }
+    }
+    queue
+        .into_iter()
+        .filter(|entry| {
+            works.contains(entry.work_id.as_str())
+                || entry
+                    .sample_uuids
+                    .iter()
+                    .any(|u| uuids.contains(u.as_str()))
+        })
+        .collect()
+}
+
+/// Whether the library now satisfies a wish a stored feed's cards show:
+/// one of `shown` (from [`shown_queue_entries`]) is among the `satisfied`
+/// entry keys. A satisfied entry no card shows (a sibling the ranking left
+/// out because it was already held) does not count.
+///
+/// # Arguments
+///
+/// * `shown` - The queue entries the stored wish cards show.
+/// * `satisfied` - Entry keys of queue entries the library satisfies.
+///
+/// # Returns
+///
+/// True when the feed is stale because of a wish it shows.
+fn shown_wish_satisfied(
+    shown: &[GlobalQueueEntry],
+    satisfied: &std::collections::BTreeSet<String>,
+) -> bool {
+    shown
+        .iter()
+        .any(|entry| satisfied.contains(&entry.entry_key()))
+}
+
 /// Whether `stored` was ranked from exactly what a ranking would read
 /// now, so ranking again would store the same feed: it names the subject's
 /// taste input revisions as they stand, the active taste (still activated
@@ -2393,7 +2464,12 @@ async fn ranked_from_current_inputs(
     let (mut asins, mut isbns, mut products) = (Vec::new(), Vec::new(), Vec::new());
     let mut works = std::collections::BTreeSet::new();
     for card in stored.feed.shelves.iter().flat_map(|s| &s.items) {
-        works.extend(card.work_id.clone());
+        // A wish's card stays while the library lacks the recording it
+        // names, even when another recording of its work is held; the
+        // queue check below judges those.
+        if !card.from_request {
+            works.extend(card.work_id.clone());
+        }
         asins.extend(card.asin.clone());
         if let Some(isbn) = card.isbn.as_deref() {
             isbns.push(isbn.to_string());
@@ -2413,7 +2489,14 @@ async fn ranked_from_current_inputs(
         return Ok(false);
     }
     // Another recording of a shown work moves no card identifier either:
-    // a ranking drops every card whose work the library now holds.
+    // a ranking drops every store card whose work the library now holds,
+    // and every wish card the library now satisfies.
+    let shown_wishes =
+        shown_queue_entries(stored.feed.shelves.iter().flat_map(|s| &s.items), queue);
+    let satisfied = crate::recommend::satisfied_queue_entries(library, &shown_wishes).await?;
+    if shown_wish_satisfied(&shown_wishes, &satisfied) {
+        return Ok(false);
+    }
     let works: Vec<String> = works.into_iter().collect();
     Ok(library.held_works(&works).await?.is_empty())
 }
@@ -3275,6 +3358,124 @@ fn subject_feed_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A queue entry for one recording of `work`, holding the wish `uuid`.
+    fn track_entry(work: &str, kind: &str, uuid: &str) -> GlobalQueueEntry {
+        GlobalQueueEntry {
+            edition_id: None,
+            expression_id: Some(format!("x-{kind}")),
+            work_key: format!("soft:{work}"),
+            own_track_only: false,
+            work_id: work.into(),
+            recording: bookclerk_library::RecordingTrack::of_expression(
+                kind,
+                "unabridged",
+                Some("en"),
+            ),
+            title: work.into(),
+            authors: None,
+            asin: None,
+            isbn: None,
+            cover_url: None,
+            description: None,
+            subtitle: None,
+            narrators: None,
+            series: None,
+            series_index: None,
+            publisher: None,
+            length_minutes: None,
+            published_at: None,
+            genres: None,
+            language: None,
+            store_editions: Vec::new(),
+            purchase_hints: Vec::new(),
+            wish_count: 1,
+            wishers: Vec::new(),
+            sample_uuids: vec![uuid.into()],
+            first_requested_at: Utc::now(),
+            last_requested_at: Utc::now(),
+        }
+    }
+
+    /// The stored feed's wish check, for a card showing the dramatisation
+    /// with the abridged narration's wish folded in and the unabridged
+    /// narration already held: the held sibling keeps the feed current,
+    /// and holding either the shown or the folded recording makes it stale.
+    #[test]
+    fn a_stored_feed_is_stale_once_a_shown_or_folded_wish_is_held() {
+        let mut abridged = track_entry("w", "narration", "wish-a");
+        abridged.recording =
+            bookclerk_library::RecordingTrack::of_expression("narration", "abridged", Some("en"));
+        let narrated = track_entry("w", "narration", "wish-n");
+        let dramatised = track_entry("w", "dramatisation", "wish-d");
+        let queue = vec![narrated.clone(), dramatised.clone(), abridged.clone()];
+        let card = crate::recommend::Recommendation {
+            work_id: Some("w".into()),
+            from_request: true,
+            request_uuid: Some("wish-d".into()),
+            folded_request_uuids: vec!["wish-a".into()],
+            ..crate::recommend::Recommendation::default()
+        };
+        let card: crate::recommend::Recommendation =
+            serde_json::from_str(&serde_json::to_string(&card).unwrap()).unwrap();
+        let shown = shown_queue_entries([&card], queue);
+        let held = |entries: &[&GlobalQueueEntry]| -> std::collections::BTreeSet<String> {
+            entries.iter().map(|e| e.entry_key()).collect()
+        };
+        assert!(!shown_wish_satisfied(&shown, &held(&[&narrated])));
+        assert!(shown_wish_satisfied(
+            &shown,
+            &held(&[&narrated, &dramatised])
+        ));
+        assert!(shown_wish_satisfied(&shown, &held(&[&narrated, &abridged])));
+    }
+
+    #[test]
+    fn a_stored_wish_card_names_only_its_own_entry() {
+        let queue = vec![
+            track_entry("w", "narration", "wish-n"),
+            track_entry("w", "dramatisation", "wish-d"),
+        ];
+        // The card as a stored feed reads it back: no recording, no
+        // expression, only the wish it came from.
+        let card = crate::recommend::Recommendation {
+            work_id: Some("w".into()),
+            expression_id: Some("x-dramatisation".into()),
+            from_request: true,
+            request_uuid: Some("wish-d".into()),
+            ..crate::recommend::Recommendation::default()
+        };
+        let stored: crate::recommend::Recommendation =
+            serde_json::from_str(&serde_json::to_string(&card).unwrap()).unwrap();
+        assert_eq!(stored.expression_id, None);
+        let shown = shown_queue_entries([&stored], queue.clone());
+        assert_eq!(shown.len(), 1);
+        assert_eq!(
+            shown[0].recording.as_ref().map(|t| t.kind),
+            Some(bookclerk_library::RecordingKind::Dramatisation)
+        );
+        // An older card without its wish names every entry of its work.
+        let older = crate::recommend::Recommendation {
+            request_uuid: None,
+            ..stored.clone()
+        };
+        assert_eq!(shown_queue_entries([&older], queue.clone()).len(), 2);
+        // A store card names none.
+        let store_card = crate::recommend::Recommendation {
+            work_id: Some("w".into()),
+            ..crate::recommend::Recommendation::default()
+        };
+        assert!(shown_queue_entries([&store_card], queue.clone()).is_empty());
+        // A card that took in the other recording's wish names both
+        // entries, so that wish's acquisition makes the feed stale too.
+        let folded = crate::recommend::Recommendation {
+            folded_request_uuids: vec!["wish-n".into()],
+            ..stored.clone()
+        };
+        let folded: crate::recommend::Recommendation =
+            serde_json::from_str(&serde_json::to_string(&folded).unwrap()).unwrap();
+        assert_eq!(shown_queue_entries([&folded], queue).len(), 2);
+    }
 
     #[test]
     fn seeds_alternate_books_and_wishes() {
@@ -7592,8 +7793,11 @@ mod tests {
     /// none of the three reads them again.
     const TASTE_BUDGET: (u64, u64, u64) = (32, 50, 16 * 1024);
 
-    /// The same for its ranking.
-    const RANKING_BUDGET: (u64, u64, u64) = (36, 50, 64 * 1024);
+    /// The same for its ranking. Judging wishes by their recording track
+    /// reads each wished work's recordings and holdings, and whether a
+    /// store lists each wished edition, a few round trips a pass whatever
+    /// the number of wishes.
+    const RANKING_BUDGET: (u64, u64, u64) = (42, 50, 64 * 1024);
 
     /// The same for its wishlist ranking.
     const WISHLIST_BUDGET: (u64, u64, u64) = (26, 50, 16 * 1024);

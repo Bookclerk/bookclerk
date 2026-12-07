@@ -532,7 +532,15 @@ async fn drain_wish(
     let repointed = match pooled.iter().find_map(|p| p.work.clone()) {
         Some(work) => {
             let _one_at_a_time = reconcile.lock().await;
-            library.repoint_title_request(uuid, &work).await?
+            // Guarded on the wish as read before the lookups: a track the
+            // person named meanwhile stands over this pass's result.
+            let read = bookclerk_library::WishWork {
+                work_id: row.work_id.clone(),
+                edition_id: row.edition_id.clone(),
+            };
+            library
+                .repoint_title_request_as_read(uuid, &read, &work)
+                .await?
         }
         None => bookclerk_library::Repointed::Unchanged,
     };

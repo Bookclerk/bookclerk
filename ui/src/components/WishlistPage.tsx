@@ -32,6 +32,7 @@ import { cn, pageWidthClass } from "@/lib/utils";
 import { formatDuration } from "@/lib/libraryFilters";
 import { queueDiscoverSearch } from "@/lib/routes";
 import { myWishFor } from "@/lib/myWish";
+import { languagesDiffer, notableRecording } from "@/lib/recording";
 
 /**
  * Wishlist view — personal wishes and the global request queue.
@@ -92,7 +93,7 @@ export function WishlistPage({
       const [w, q] = await Promise.all([fetchWishlist(), fetchRequestQueue()]);
       setMine(w);
       setQueue(q);
-      const baseMine = w.map((r) => attachWishersFromQueue(catalogTitleFromRequest(r), q));
+      const baseMine = w.map((r) => attachWishersFromQueue(catalogTitleFromRequest(r), q, r));
       const baseQueue = q.map((entry) =>
         catalogTitleFromQueueEntry(entry, myWishFor(w, entry)?.uuid ?? null),
       );
@@ -107,12 +108,19 @@ export function WishlistPage({
       setQueueTitles(enrichedQueue);
       setSelected((prev) => {
         if (!prev) return prev;
+        // The wish the dialog shows, by its uuid; without one, the queue
+        // entry it shows, by its entry key (recordings of one work share a
+        // work key, and enrichment can add an ASIN or ISBN to one title
+        // only). A title with neither keeps showing as it is.
+        const uuid = prev.wishlist_uuid;
+        if (!uuid) {
+          const entry = prev.entry_key;
+          if (!entry) return prev;
+          return enrichedQueue.find((r) => r.entry_key === entry) ?? prev;
+        }
         const match =
-          enrichedMine.find(
-            (r) =>
-              r.wishlist_uuid === prev.wishlist_uuid ||
-              (r.work_key && r.work_key === prev.work_key),
-          ) ?? enrichedQueue.find((r) => r.work_key && r.work_key === prev.work_key);
+          enrichedMine.find((r) => r.wishlist_uuid === uuid) ??
+          enrichedQueue.find((r) => r.wishlist_uuid === uuid);
         return match ?? { ...prev, wishlist_uuid: null, wish_work_id: null };
       });
     } catch (err) {
@@ -250,6 +258,14 @@ export function WishlistPage({
                         <p className="text-xs text-ink/70">
                           {[
                             title.authors ?? "Unknown author",
+                            (() => {
+                              const wish = mine.find((r) => r.uuid === title.wishlist_uuid);
+                              return notableRecording(
+                                wish?.recording,
+                                undefined,
+                                languagesDiffer(mine, wish?.work_id),
+                              );
+                            })(),
                             title.narrators ? `narr. ${title.narrators}` : null,
                             formatSeriesLabel(title.series, title.series_index),
                             title.length_minutes ? formatDuration(title.length_minutes) : null,
@@ -291,7 +307,8 @@ export function WishlistPage({
               <h2 className="text-base font-semibold text-ink">Global queue</h2>
               <p className="text-xs text-ink/70">
                 Shared household ranking: overall Discover taste, heavily boosted by how many people
-                wishlisted each title. Titles already in the library are omitted.
+                wishlisted each title. Titles already in the library, in the kind of recording
+                wished for, are omitted.
               </p>
             </div>
             {queueTitles.length === 0 ? (
@@ -301,7 +318,7 @@ export function WishlistPage({
                 {queueTitles.map((title, i) => {
                   const entry = queue[i];
                   return (
-                    <li key={title.work_key}>
+                    <li key={title.entry_key ?? title.work_key}>
                       <button
                         type="button"
                         className="flex w-full gap-2.5 text-left text-sm"
@@ -331,6 +348,11 @@ export function WishlistPage({
                           <p className="text-xs text-ink/70">
                             {[
                               title.authors ?? "Unknown author",
+                              notableRecording(
+                                entry?.recording,
+                                undefined,
+                                languagesDiffer(queue, entry?.work_id),
+                              ),
                               formatSeriesLabel(title.series, title.series_index),
                               title.length_minutes ? formatDuration(title.length_minutes) : null,
                               entry && myWishFor(mine, entry) ? "on your list" : null,
@@ -355,7 +377,9 @@ export function WishlistPage({
       {selected ? (
         <CatalogTitleDetailModal
           title={selected}
-          wishlist={mine}
+          // Only the wish already matched to this title: a title match could
+          // otherwise attach a wish for another recording of the work.
+          wishlist={mine.filter((r) => r.uuid === selected.wishlist_uuid)}
           busy={busy}
           onClose={() => setSelected(null)}
           onWishlist={(t) => void onWishlistFromDetail(t)}

@@ -567,6 +567,43 @@ test("attachment-only filters show local matches past the linked page boundary",
   expect(requests).not.toContain(null);
 });
 
+test("recording tabs move on every key press before the pages arrive", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const path = "/api/series/ser-sherlock-holmes";
+  const sample = answer("owner", "GET", path, null)!.json as { track: string };
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const asked: (string | null)[] = [];
+  const answered: (string | null)[] = [];
+  await page.route(`**${path}**`, async (route) => {
+    const track = new URL(route.request().url()).searchParams.get("track");
+    // The first load answers at once; every track switch waits until all
+    // the key presses are in.
+    if (asked.push(track) > 1) await held;
+    await route.fulfill({ json: { ...sample, track: track ?? sample.track } });
+    answered.push(track);
+  });
+
+  await page.goto(APP_ORIGIN + "/series/ser-sherlock-holmes?from=library");
+  const tab = (i: number) => page.locator(`#series-track-tab-${i}`);
+  await expect(tab(1)).toHaveAttribute("aria-selected", "true");
+  await tab(1).focus();
+  // Three presses from the narration tab: dramatisation, narration,
+  // dramatisation. Each waits for its request, still unanswered.
+  for (const [n, to] of [0, 1, 0].entries()) {
+    await page.keyboard.press("ArrowRight");
+    await expect(tab(to)).toBeFocused();
+    await expect.poll(() => asked.length).toBe(n + 2);
+  }
+  expect(answered).toHaveLength(1);
+  await expect(tab(1)).toHaveAttribute("aria-selected", "true");
+  release();
+  await expect.poll(() => answered.length).toBe(4);
+  // The last press wins: the dramatisation, which the page did not open on.
+  await expect(tab(0)).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "series-track-tab-0");
+});
+
 /** Deterministic local rows for exercising the sentinel beyond a full first page. */
 function localPageRows(count: number) {
   const sample = answer("owner", "GET", "/api/library/works")!.json as { works: object[] };

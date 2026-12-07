@@ -1097,6 +1097,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     }),
     "GET /api/request-queue": () => ({
       json: SUGGESTIONS.slice(1, 4).map((s, i) => ({
+        entry_key: s.id,
         work_key: s.key,
         work_id: s.id,
         title: s.title,
@@ -1855,6 +1856,21 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
           book_count: 9,
           filling: false,
         },
+        tracks: [
+          {
+            key: "dramatisation:full:en",
+            recording: { kind: "dramatisation", abridged: false, language: "en" },
+            entries: 1,
+            held: 0,
+          },
+          {
+            key: "narration:full:en",
+            recording: { kind: "narration", abridged: false, language: "en" },
+            entries: entries.length,
+            held: held.length,
+          },
+        ],
+        track: "narration:full:en",
         entries,
         held: held.length,
         missing: { total_cents: 1299, currency: "USD", source: "libro", priced: 1, unpriced: 0 },

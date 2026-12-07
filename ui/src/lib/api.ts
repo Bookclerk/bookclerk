@@ -4989,6 +4989,13 @@ export interface Recommendation {
   purchase_hints: PurchaseHint[];
   from_request: boolean;
   request_uuid: string | null;
+  /**
+   * For a card from a request-queue entry, the kind of recording the entry's
+   * wishes name; absent for a store card and for wishes for any recording.
+   */
+  recording?: RecordingTrack | null;
+  /** For a card from a request-queue entry, as on {@link GlobalQueueEntry}. */
+  own_track_only?: boolean;
   candidate_source: string | null;
   candidate_product_id: string | null;
   store_editions?: StoreEdition[];
@@ -5233,6 +5240,19 @@ export interface DiscoverFeed {
 export type DiscoverFeedState = "ready" | "refreshing" | "preparing";
 
 /**
+ * One kind of recording of a work: its expression kind, whether it is
+ * abridged and its language. Its key is `recordingKey` in `recording.ts`.
+ */
+export interface RecordingTrack {
+  /** How the recording realises the work. */
+  kind: "narration" | "dramatisation" | "original_audio" | "text" | "graphic";
+  /** True for an abridged recording. */
+  abridged: boolean;
+  /** Language code (`en`); absent when no store said. */
+  language?: string | null;
+}
+
+/**
  * Wishlist / title-request row from `/api/wishlist`.
  *
  * Represents a user ask for a work (and optional acquire queue linkage via
@@ -5252,6 +5272,11 @@ export interface TitleRequest {
   work_key: string;
   /** Library work the wish is for; every wish names one. */
   work_id: string;
+  /**
+   * The kind of recording the wish is for (the edition it named); only a
+   * holding of that kind satisfies it. Absent when it names no edition.
+   */
+  recording?: RecordingTrack | null;
   /** Edition the wish named, when its identifiers reached exactly one. */
   edition_id?: string | null;
   resolved_edition_id: string | null;
@@ -5306,10 +5331,21 @@ export interface QueueWisher {
 export interface GlobalQueueEntry {
   work_key: string;
   /**
-   * Library work the entry's wishes are for. Wishes for one work share an
-   * entry even when their `work_key`s differ, so match on this first.
+   * Library work the entry's wishes are for. Wishes for one work in one kind
+   * of recording share an entry even when their `work_key`s differ, so match
+   * on this and `recording` first.
    */
   work_id: string;
+  /** The kind of recording the entry's wishes name; absent when none. */
+  recording?: RecordingTrack | null;
+  /**
+   * True when only wishes naming `recording` belong to the entry: the work is
+   * wished in several recordings, so wishes for any recording of it are an
+   * entry of their own. The server sets it before it leaves out entries the
+   * library already holds, so a client never infers it from the rest of the
+   * queue.
+   */
+  own_track_only?: boolean;
   title: string;
   authors: string | null;
   asin: string | null;
@@ -6633,6 +6669,18 @@ export interface MissingPrice {
   unpriced: number;
 }
 
+/** One kind of recording a series exists in (a series page tab). */
+export interface SeriesTrack {
+  /** Pass to {@link fetchSeriesPage} to open the page on this recording. */
+  key: string;
+  /** The kind of recording. */
+  recording: RecordingTrack;
+  /** Entries with a recording of this kind. */
+  entries: number;
+  /** How many of those the library holds in this kind. */
+  held: number;
+}
+
 /** `GET /api/series/{id}`. */
 export interface SeriesPage {
   /** The series' id (the one it merged into, for a retired id). */
@@ -6643,9 +6691,13 @@ export interface SeriesPage {
   authors: EntityLink[];
   /** What a store says about it. */
   store: EntityStoreText;
-  /** The entries the caller may see, in reading order. */
+  /** The kinds of recording the series exists in, one per tab. */
+  tracks: SeriesTrack[];
+  /** The `key` of the track `entries` show; absent when there is none. */
+  track?: string;
+  /** The entries the caller may see in the shown track, in reading order. */
   entries: SeriesEntry[];
-  /** How many entries the library holds. */
+  /** How many of `entries` the library holds (in the shown track). */
   held: number;
   /** What the missing entries cost, when any has a price the caller may see. */
   missing?: MissingPrice;
@@ -6717,10 +6769,13 @@ export interface WorkEntities {
  * Reads a series page.
  *
  * @param id - The series' id.
+ * @param track - The `key` of the track to show; omit for the one the library
+ *   holds most of.
  * @returns The page.
  */
-export async function fetchSeriesPage(id: string): Promise<SeriesPage> {
-  const res = await fetchRetryingBusy(`/api/series/${encodeURIComponent(id)}`, {
+export async function fetchSeriesPage(id: string, track?: string): Promise<SeriesPage> {
+  const query = track ? `?track=${encodeURIComponent(track)}` : "";
+  const res = await fetchRetryingBusy(`/api/series/${encodeURIComponent(id)}${query}`, {
     credentials: "include",
   });
   return parseJson(res);
