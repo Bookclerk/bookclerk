@@ -1144,7 +1144,6 @@ mod tests {
                 edition_id: Some(dramatised.clone()),
             };
 
-            // The move: intake's write misses and the named track stays.
             let any = store
                 .create_title_request_for(
                     &request("All Systems Red"),
@@ -1156,8 +1155,17 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(any.recording, None, "{profile:?}");
+            // The move: another person's wish, so no survivor of theirs can
+            // take it. Intake's write misses and the named track stays.
+            let bob = store
+                .upsert_portal_identity("audiobookshelf", "u2", Some("bob"))
+                .await
+                .unwrap();
             let typed = store
-                .create_title_request(&request("Artificial Condition"))
+                .create_title_request(&crate::NewTitleRequest {
+                    identity_id: Some(bob.id),
+                    ..request("Artificial Condition")
+                })
                 .await
                 .unwrap();
             let stale = read(typed.uuid.clone()).await;

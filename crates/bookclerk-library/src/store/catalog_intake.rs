@@ -388,10 +388,19 @@ impl LibraryStore {
             }
             // A surviving wish for any recording takes the track this one
             // resolved to, so the fold keeps what the person asked for.
-            let survivor = match self
+            let refined = self
                 .refine_title_request(&existing, edition_id.as_deref())
-                .await?
-            {
+                .await;
+            let refined = match refined {
+                Ok(refined) => refined,
+                Err(err) => {
+                    // No fold happened: this wish is open again, so the
+                    // person loses neither wish.
+                    self.reopen_cancelled_wish(uuid).await?;
+                    return Err(err);
+                }
+            };
+            let survivor = match refined {
                 crate::store::Refined::Kept(kept) => kept,
                 crate::store::Refined::Changed(changed) => {
                     self.publish_wishlist_changed(
@@ -405,18 +414,7 @@ impl LibraryStore {
                 crate::store::Refined::Lost => {
                     // The survivor changed first: this wish is open again
                     // and the lookup reads the survivor afresh.
-                    title_requests::Entity::update_many()
-                        .col_expr(
-                            title_requests::Column::Status,
-                            sea_orm::sea_query::Expr::value(RequestStatus::Open.as_str()),
-                        )
-                        .filter(title_requests::Column::Uuid.eq(uuid))
-                        .filter(
-                            title_requests::Column::Status.eq(RequestStatus::Cancelled.as_str()),
-                        )
-                        .exec(&self.db)
-                        .await
-                        .map_err(LibraryError::from_db_err)?;
+                    self.reopen_cancelled_wish(uuid).await?;
                     continue;
                 }
             };
@@ -444,6 +442,26 @@ impl LibraryStore {
         self.publish_wishlist_changed(uuid, row.identity_id, RequestStatus::Open.as_str())
             .await;
         Ok(Repointed::Moved)
+    }
+
+    /// Opens again a wish this pass cancelled for a fold that did not
+    /// happen.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn reopen_cancelled_wish(&self, uuid: &str) -> Result<()> {
+        title_requests::Entity::update_many()
+            .col_expr(
+                title_requests::Column::Status,
+                sea_orm::sea_query::Expr::value(RequestStatus::Open.as_str()),
+            )
+            .filter(title_requests::Column::Uuid.eq(uuid))
+            .filter(title_requests::Column::Status.eq(RequestStatus::Cancelled.as_str()))
+            .exec(&self.db)
+            .await
+            .map_err(LibraryError::from_db_err)?;
+        Ok(())
     }
 
     /// Runs `update` on the wish `row` only while it is still open and
