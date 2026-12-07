@@ -318,9 +318,9 @@ async fn lane_within(
 
 /// Begins the consistent snapshot of a library read view.
 ///
-/// On PostgreSQL the view waits up to [`VIEW_LANE_WAIT`] for a lane (see
-/// [`ConnectionLanes::enter_for_view`]); on SQLite it waits for the writer
-/// gate as before.
+/// The view waits up to [`VIEW_LANE_WAIT`] for its permit: a lane on
+/// PostgreSQL (see [`ConnectionLanes::enter_for_view`]), the writer gate
+/// on SQLite.
 ///
 /// # Errors
 ///
@@ -332,11 +332,7 @@ pub(crate) async fn guest_begin_library_read_view() -> std::result::Result<Strin
             "database begin failed: injected begin failure",
         ));
     }
-    let lanes = SESSION.lock().await.lanes.clone();
-    let permit = match lanes {
-        Some(lanes) => LibraryPermit::Lane(lane_within(&lanes, VIEW_LANE_WAIT).await?),
-        None => LibraryPermit::Writer(txn_gate().lock_owned().await),
-    };
+    let permit = library_view_permit(VIEW_LANE_WAIT).await?;
     let conn = connection().await.map_err(PluginError::internal)?;
     guest_begin_conn(
         conn,
@@ -345,6 +341,33 @@ pub(crate) async fn guest_begin_library_read_view() -> std::result::Result<Strin
     )
     .await
     .map_err(bookclerk_plugin_sdk::database_adapter::plugin_error_from_engine)
+}
+
+/// The library permit a read view holds while open, waiting at most `wait`:
+/// a lane on PostgreSQL, the writer gate on SQLite.
+///
+/// Both waits are bounded: a lane or the gate held by another view is
+/// freed only by that view's close.
+///
+/// # Errors
+///
+/// `unavailable` when no lane (or the gate) frees up within `wait`.
+async fn library_view_permit(
+    wait: std::time::Duration,
+) -> std::result::Result<LibraryPermit, PluginError> {
+    let lanes = SESSION.lock().await.lanes.clone();
+    match lanes {
+        Some(lanes) => Ok(LibraryPermit::Lane(lane_within(&lanes, wait).await?)),
+        None => tokio::time::timeout(wait, txn_gate().lock_owned())
+            .await
+            .map(LibraryPermit::Writer)
+            .map_err(|_| {
+                PluginError::unavailable(
+                    "the library stayed busy with another read view or write; open the \
+                     read view again once it frees up",
+                )
+            }),
+    }
 }
 
 /// Waits for the shared library connection's permit.
@@ -2545,6 +2568,33 @@ mod tests {
         ))
         .await
         .expect("the writer gate is free once the view closes");
+    }
+
+    #[tokio::test]
+    async fn a_sqlite_view_waits_for_the_writer_gate_only_so_long() {
+        use bookclerk_plugin_abi::PluginErrorCode;
+        let _lock = SESSION_LOCK.lock().await;
+        set_connection(
+            bookclerk_plugin_database_sqlite::open_memory()
+                .await
+                .unwrap(),
+        )
+        .await;
+        let view = crate::guest_open_read_view(None)
+            .await
+            .expect("library read view");
+        let err = library_view_permit(std::time::Duration::from_millis(50))
+            .await
+            .map(|_| ())
+            .expect_err("the open view holds the writer gate");
+        assert_eq!(err.code, PluginErrorCode::Unavailable, "{err}");
+        crate::guest_close_handle(&view.id)
+            .await
+            .expect("close view");
+        library_view_permit(std::time::Duration::from_millis(50))
+            .await
+            .map(|_| ())
+            .expect("the gate is free once the view closes");
     }
 
     #[tokio::test]

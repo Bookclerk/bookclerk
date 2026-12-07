@@ -2697,8 +2697,9 @@ an adapter must not assume one call ends before the next begins.
 - Calls on an open `AdapterTransaction`, and its `begin`, `commit` and
   `rollback`, stay one at a time.
 - The host keeps up to 32 calls in flight per guest and queues up to 1,024
-  more. `openReadView` and `executeOnHandle` have 8 lanes of their own, so
-  writes waiting on a view never keep that view's reads from the guest. A queued call whose `deadlineUnixMs` passes fails with
+  more. `executeOnHandle` has 8 lanes of its own and `openReadView` 4
+  more, so neither writes nor opens waiting on a view keep that view's
+  reads from the guest. A queued call whose `deadlineUnixMs` passes fails with
   `deadline_exceeded` before the guest sees it, and one past a full queue
   fails at once with `unavailable`.
 - The adapter bounds its own work: run what the engine can run in

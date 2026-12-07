@@ -2997,14 +2997,20 @@ pub(crate) const DB_CALL_LANES: usize = 32;
 /// ones as `unavailable`.
 pub(crate) const DB_CALL_QUEUE: usize = 1024;
 
-/// How many read-view calls (`openReadView` and `executeOnHandle`) one vat
-/// sends its guest at once, on lanes of their own.
+/// How many `executeOnHandle` calls one vat sends its guest at once, on
+/// lanes of their own.
 ///
 /// They never share the lanes of ordinary calls: on SQLite a write waits
 /// for an open view's writer permit, so writes filling the shared lanes
 /// would otherwise keep the view's next read, and so its close, from ever
 /// running.
 pub(crate) const DB_HANDLE_LANES: usize = 8;
+
+/// How many `openReadView` calls one vat sends its guest at once, on lanes
+/// apart from [`DB_HANDLE_LANES`]: an open waits in the guest for another
+/// view to close, so opens sharing the batch lanes could keep that view's
+/// next read, and so its close, from running.
+pub(crate) const DB_VIEW_OPEN_LANES: usize = 4;
 
 /// A vat's database lanes: a bounded number of calls in flight to the guest
 /// and a bounded queue in front of them.
@@ -4196,6 +4202,7 @@ fn vat_thread(
                 let db_calls = DbCallsInFlight::default();
                 let db_lanes = DbLanes::new(DB_CALL_LANES);
                 let handle_lanes = DbLanes::new(DB_HANDLE_LANES);
+                let view_open_lanes = DbLanes::new(DB_VIEW_OPEN_LANES);
                 // Set when the vat was asked to stop (rather than finding its
                 // guest gone or its session fenced): accepted database calls
                 // then get to answer before the guest is asked to stop.
@@ -5218,7 +5225,12 @@ fn vat_thread(
                             };
                             let deadline = kind.deadline_unix_ms();
                             let never = Arc::new(AtomicBool::new(false));
-                            spawn_db_call(&db_calls, &handle_lanes, deadline, Arc::clone(&session_cancel), never, reply, async move {
+                            let lanes = if matches!(kind, BackupKind::OpenReadView) {
+                                &view_open_lanes
+                            } else {
+                                &handle_lanes
+                            };
+                            spawn_db_call(&db_calls, lanes, deadline, Arc::clone(&session_cancel), never, reply, async move {
                                 match session {
                                     Some(s) => backup_on_session(s.as_ref(), kind).await,
                                     None => Err(PluginError::message(match binding {
@@ -6316,6 +6328,34 @@ mod tests {
         );
         drop(admitted);
         assert!(lanes.admit().is_some(), "dropped calls leave the queue");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn waiting_view_opens_never_hold_up_a_batch_on_an_open_view() {
+        on_vat(async {
+            let calls = super::DbCallsInFlight::default();
+            let opens = super::DbLanes::new(super::DB_VIEW_OPEN_LANES);
+            let handles = super::DbLanes::new(super::DB_HANDLE_LANES);
+            // Every open waits in the guest (behind an open SQLite view).
+            let mut stuck = Vec::new();
+            for _ in 0..super::DB_HANDLE_LANES {
+                let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
+                super::spawn_db_call(&calls, &opens, 0, unset(), unset(), reply, async {
+                    std::future::pending::<super::Result<()>>().await
+                });
+                stuck.push(answer);
+            }
+            let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
+            super::spawn_db_call(&calls, &handles, 0, unset(), unset(), reply, async {
+                Ok(())
+            });
+            tokio::time::timeout(std::time::Duration::from_secs(5), answer)
+                .await
+                .expect("the open view's batch is not queued behind the opens")
+                .expect("answered")
+                .expect("batch");
+        })
+        .await;
     }
 
     #[test]
