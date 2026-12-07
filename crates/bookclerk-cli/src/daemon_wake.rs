@@ -13,13 +13,16 @@
 //! another library, or listening off loopback refuses or misses it, the
 //! command still succeeds, and the daemon finds the work on its next
 //! backstop pass. The token travels only in the `Authorization` header and
-//! is never logged.
+//! is never logged. It goes only to a loopback address the daemon listens
+//! on, straight to the socket: the wake agent ignores proxy settings, and a
+//! daemon that listens only on other addresses gets no wake at all.
 
 use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use bookclerk_config::Config;
+use bookclerk_config::{Config, ListenAddrs};
 use bookclerk_library::commit_signal::{self, CommitTopic, CommitTopics};
 use bookclerk_library::{resolve_operator_token, LibraryStore};
 use bookclerk_tls::ureq;
@@ -59,6 +62,49 @@ fn wake_url(base: &str) -> String {
     format!("{}/api/local/wake", base.trim_end_matches('/'))
 }
 
+/// The loopback address to wake the daemon on, from its `listen` set.
+///
+/// A loopback bind is used as written, with its own port. Failing that, a
+/// wildcard bind (`0.0.0.0` / `::`) is reached on the loopback address of
+/// its family. A daemon that listens only on concrete non-loopback
+/// addresses gets no wake, so the operator token never leaves the machine.
+///
+/// # Returns
+///
+/// The address, or `None` when the daemon has no loopback or wildcard bind
+/// (or the set does not parse).
+fn wake_addr(listen: &ListenAddrs) -> Option<SocketAddr> {
+    let addrs = listen.socket_addrs().ok()?;
+    if let Some(addr) = addrs.iter().find(|a| a.ip().is_loopback()) {
+        return Some(*addr);
+    }
+    addrs.iter().find(|a| a.ip().is_unspecified()).map(|a| {
+        let ip = match a.ip() {
+            IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        };
+        SocketAddr::new(ip, a.port())
+    })
+}
+
+/// The agent wakes go through: the hosts' TLS settings, the wake timeout,
+/// and no proxy, so the Bearer header goes straight to the loopback socket
+/// whatever `HTTP_PROXY` says.
+fn wake_agent() -> ureq::Agent {
+    /// The agent, built on first use.
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT
+        .get_or_init(|| {
+            ureq::Agent::config_builder()
+                .tls_config(bookclerk_tls::ureq_tls_config())
+                .proxy(None)
+                .timeout_global(Some(WAKE_TIMEOUT))
+                .build()
+                .new_agent()
+        })
+        .clone()
+}
+
 /// Records where to wake the daemon, reading the operator token from the
 /// library `store` just opened. Only the first call in a process does
 /// anything.
@@ -68,13 +114,18 @@ fn wake_url(base: &str) -> String {
 ///
 /// # Arguments
 ///
-/// * `config` - The CLI's configuration: the daemon's listen address and
-///   whether operator authentication is on.
+/// * `config` - The CLI's configuration: the daemon's listen addresses
+///   (see [`wake_addr`]) and whether operator authentication is on.
 /// * `store` - The library the command opened, where the token is sealed.
 pub(crate) async fn remember(config: &Config, store: &LibraryStore) {
     if TARGET.get().is_some() {
         return;
     }
+    let Some(addr) = wake_addr(&config.daemon.listen) else {
+        tracing::debug!("the daemon listens on no loopback address; CLI writes will not wake it");
+        let _ = TARGET.set(None);
+        return;
+    };
     let bearer = if config.daemon.auth.enabled {
         match resolve_operator_token(config, store.db(), false).await {
             Ok(Some((token, _))) => Some(Bearer(token)),
@@ -92,9 +143,8 @@ pub(crate) async fn remember(config: &Config, store: &LibraryStore) {
     } else {
         None
     };
-    let base = crate::commands::daemon_cmd::daemon_base_url(config);
     let _ = TARGET.set(Some(WakeTarget {
-        url: wake_url(&base),
+        url: wake_url(&format!("http://{addr}")),
         bearer,
     }));
 }
@@ -132,10 +182,7 @@ fn wake_body(topics: CommitTopics) -> serde_json::Value {
 ///
 /// Returns the transport error or the daemon's refusal (`401`, `403`).
 fn send(target: &WakeTarget, topics: CommitTopics) -> Result<(), ureq::Error> {
-    let mut req = crate::cli_trace::traced(ureq::post(&target.url))
-        .config()
-        .timeout_global(Some(WAKE_TIMEOUT))
-        .build()
+    let mut req = crate::cli_trace::traced(wake_agent().post(&target.url))
         .header("Content-Type", "application/json");
     if let Some(Bearer(token)) = &target.bearer {
         req = req.header("Authorization", format!("Bearer {token}"));
@@ -158,6 +205,28 @@ mod tests {
             wake_url("http://localhost:8787/"),
             "http://localhost:8787/api/local/wake"
         );
+    }
+
+    #[test]
+    fn the_wake_goes_to_a_loopback_bind_with_its_own_port() {
+        let addr = |list: &str| wake_addr(&ListenAddrs::from(list)).map(|a| a.to_string());
+        assert_eq!(
+            addr("192.168.1.5:9000,127.0.0.1:8787").as_deref(),
+            Some("127.0.0.1:8787")
+        );
+        assert_eq!(addr("[::1]:8790").as_deref(), Some("[::1]:8790"));
+        assert_eq!(addr("0.0.0.0:9000").as_deref(), Some("127.0.0.1:9000"));
+        assert_eq!(addr("[::]:9001").as_deref(), Some("[::1]:9001"));
+        assert_eq!(
+            addr("192.168.1.5:9000,[::]:9001").as_deref(),
+            Some("[::1]:9001")
+        );
+    }
+
+    #[test]
+    fn a_daemon_off_loopback_gets_no_wake() {
+        assert_eq!(wake_addr(&ListenAddrs::from("192.168.1.5:9000")), None);
+        assert_eq!(wake_addr(&ListenAddrs::from("[2001:db8::1]:9000")), None);
     }
 
     #[test]
