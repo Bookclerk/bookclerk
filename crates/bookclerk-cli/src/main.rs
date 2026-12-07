@@ -297,7 +297,10 @@ async fn cli_main() -> ExitCode {
             if let Some(paths) = &config.paths {
                 let _ = paths.ensure_dirs();
             }
-            return match commands::plugins::run_plugin_cli(&config, plugin_id, rest, format).await {
+            let outcome = commands::plugins::run_plugin_cli(&config, plugin_id, rest, format).await;
+            // Enrollment on the way in may have committed control-plane rows.
+            daemon_wake::flush().await;
+            return match outcome {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
                     tracing::error!("{err:#}");
