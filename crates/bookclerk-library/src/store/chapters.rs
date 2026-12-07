@@ -1406,8 +1406,8 @@ fn chapters_event(
             "INSERT OR IGNORE INTO domain_events (\
                 id, event_type, schema_version, occurred_at, account_id, source, \
                 correlation_id, causation_id, dedup_key, payload, ordering_key, \
-                dispatch_state, created_at, wake_pending\
-             ) SELECT ?, 'edition_updated', 1, ?, '', 'host', ?, '', ?, ?, ?, 'pending', ?, 1 \
+                dispatch_state, created_at, wake_pending, trace_parent\
+             ) SELECT ?, 'edition_updated', 1, ?, '', 'host', ?, '', ?, ?, ?, 'pending', ?, 1, ? \
              WHERE NOT EXISTS (\
                 SELECT 1 FROM domain_events \
                 WHERE queue_name = 'core.events' AND account_id = '' AND source = 'host' \
@@ -1422,6 +1422,7 @@ fn chapters_event(
             batch::text(&payload),
             batch::text(edition_id),
             batch::text(now),
+            batch::text(&crate::store::current_trace_parent()),
             batch::text(&dedup_key),
             batch::text(edition_id),
             batch::int(revision),

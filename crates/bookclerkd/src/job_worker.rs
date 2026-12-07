@@ -321,15 +321,21 @@ fn spawn_network_worker(state: Arc<AppState>, index: u32) {
     });
 }
 
-/// The root span of one job run: a new trace for everything the job does,
-/// named by the job's id and kind.
+/// The root span of one job run, named by the job's id and kind. It
+/// continues the trace of the code that queued the job (a request, a
+/// scheduler pass, an event delivery) when the row kept one, and starts a
+/// new trace otherwise.
 pub(crate) fn job_span(job: &JobRecord) -> tracing::Span {
-    bookclerk_config::root_span!(
+    let span = bookclerk_config::root_span!(
         "job",
         job_id = %job.id,
         job_kind = job.kind.as_str(),
         attempt = job.attempt_count,
-    )
+    );
+    if let Some(parent) = &job.trace_parent {
+        bookclerk_config::trace_context::set_remote_parent(&span, parent);
+    }
+    span
 }
 
 /// Claims the next network job this node can run, under the library
@@ -686,6 +692,53 @@ pub fn jittered_delay(interval: Duration) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A job run continues the trace the job was queued under, and a job
+    /// queued outside any trace starts a fresh one.
+    #[test]
+    fn a_job_span_continues_the_trace_it_was_queued_under() {
+        use bookclerk_config::trace_context::{
+            otel_layer, trace_id_layer, traceparent_of, TraceParent,
+        };
+        use bookclerk_library::{JobKind, JobPayload, JobResourceClass, JobState};
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let queued = TraceParent::parse(b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+            .expect("valid");
+        let job = |trace_parent| JobRecord {
+            id: "scan-1".into(),
+            kind: JobKind::Scan,
+            state: JobState::Running,
+            priority: 0,
+            resource_class: JobResourceClass::Network,
+            payload: JobPayload::default(),
+            progress: None,
+            attempt_count: 1,
+            max_attempts: 3,
+            run_after: chrono::Utc::now(),
+            lease_owner: None,
+            lease_expires_at: None,
+            lease_generation: 1,
+            trace_parent,
+            dedup_key: String::new(),
+            error_kind: None,
+            error_message: None,
+            cancel_requested: false,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            started_at: None,
+            finished_at: None,
+        };
+        let subscriber = tracing_subscriber::registry()
+            .with(otel_layer())
+            .with(trace_id_layer());
+        tracing::subscriber::with_default(subscriber, || {
+            let traced = traceparent_of(&job_span(&job(Some(queued)))).expect("traced");
+            assert_eq!(traced.trace_id_hex(), queued.trace_id_hex());
+            let fresh = traceparent_of(&job_span(&job(None))).expect("traced");
+            assert_ne!(fresh.trace_id_hex(), queued.trace_id_hex());
+        });
+    }
 
     #[test]
     fn jitter_stays_within_ten_percent() {

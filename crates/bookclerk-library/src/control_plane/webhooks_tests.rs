@@ -230,3 +230,66 @@ async fn deleting_an_instance_removes_its_webhooks() {
         0
     );
 }
+
+/// A stored request keeps the trace of the request that delivered it, and
+/// the pull that hands it to the plugin names that trace in its own line.
+#[tokio::test]
+async fn a_pull_names_the_trace_of_the_request_it_hands_over() {
+    use bookclerk_config::trace_context::{otel_layer, trace_id_layer, traceparent_of};
+    use std::sync::{Arc, Mutex};
+    use tracing::Instrument as _;
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    /// Collects every formatted line.
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Lines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let _dek = master_key_test_read_lock_async().await;
+    ensure_shared_test_dek();
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let _subscriber = tracing::subscriber::set_default(
+        tracing_subscriber::registry()
+            .with(otel_layer())
+            .with(trace_id_layer())
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(move || writer.clone()),
+            ),
+    );
+    let kit = crate::test_support::sqlite::memory(Profile::FirstParty).await;
+    let store = kit.store();
+    let instance = PluginInstanceId::mint();
+    webhook_url_token(store, &instance, "events").await.unwrap();
+    let target = WebhookTarget {
+        instance_id: instance.clone(),
+        name: "events".into(),
+    };
+    let received = tracing::info_span!(target: "bookclerk::test", "http.request");
+    let trace_id = traceparent_of(&received).expect("traced").trace_id_hex();
+    store_webhook_request(store, &target, &request(b"{}".to_vec(), 1_000))
+        .instrument(received)
+        .await
+        .unwrap();
+    let pull = tracing::info_span!(target: "bookclerk::test", parent: None, "plugin.call");
+    let page = pull_webhook_requests(store, &instance, "events", 10, 30_000, 2_000)
+        .instrument(pull)
+        .await
+        .unwrap();
+    assert_eq!(page.deliveries.len(), 1);
+    let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        text.contains(&format!("linked_trace_id={trace_id}")),
+        "{text}"
+    );
+}

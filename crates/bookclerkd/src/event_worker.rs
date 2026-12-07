@@ -151,6 +151,72 @@ pub fn start_event_runtime(state: Arc<AppState>) {
     });
 }
 
+/// The span a batched delivery's own lines go in.
+///
+/// A drain handles its batch inside the first delivery's `event.deliver`
+/// span. Lines about one delivery (refused, failed, acked) belong in that
+/// delivery's trace: this answers the current span when the delivery has
+/// no trace or shares the current one, and otherwise a root
+/// `event.batched` span that continues the delivery's publisher trace and
+/// names the batch's trace in `batch_trace_id`.
+///
+/// # Arguments
+///
+/// * `delivery` - The delivery a line is about.
+pub(crate) fn delivery_span(delivery: &bookclerk_library::EventDeliveryRecord) -> tracing::Span {
+    let current = tracing::Span::current();
+    let Some(parent) = &delivery.trace_parent else {
+        return current;
+    };
+    let batch = bookclerk_config::trace_context::traceparent_of(&current);
+    if batch
+        .as_ref()
+        .is_some_and(|batch| batch.trace_id_hex() == parent.trace_id_hex())
+    {
+        return current;
+    }
+    let span = bookclerk_config::root_span!(
+        "event.batched",
+        delivery_id = %delivery.id,
+        event_id = %delivery.event_id,
+        batch_trace_id = tracing::field::Empty,
+    );
+    if let Some(batch) = &batch {
+        span.record("batch_trace_id", batch.trace_id_hex());
+    }
+    bookclerk_config::trace_context::set_remote_parent(&span, parent);
+    span
+}
+
+/// Notes a delivery a host consumer claimed into the batch it is running,
+/// so the delivery's own trace shows where it went.
+///
+/// A drain (the library and search index consumers) claims more deliveries
+/// inside the `event.deliver` span of the first one and handles them
+/// together, so the shared work is traced under that first delivery. This
+/// writes one line in the batched delivery's own trace (an `event.batched`
+/// span continuing its publisher's trace, naming the batch's trace as
+/// `batch_trace_id`) and one in the batch naming the delivery's trace as
+/// `linked_trace_id`. A delivery queued outside any trace writes neither.
+///
+/// # Arguments
+///
+/// * `delivery` - The delivery just claimed into the batch.
+pub(crate) fn note_batched_delivery(delivery: &bookclerk_library::EventDeliveryRecord) {
+    let Some(parent) = &delivery.trace_parent else {
+        return;
+    };
+    tracing::debug!(
+        delivery_id = %delivery.id,
+        event_id = %delivery.event_id,
+        linked_trace_id = %parent.trace_id_hex(),
+        "claimed a delivery into this batch"
+    );
+    delivery_span(delivery).in_scope(|| {
+        tracing::debug!("handled in the batch named by batch_trace_id");
+    });
+}
+
 /// Runs the outbox dispatcher whenever an event is published (an
 /// in-process notify or a `domain_events` commit signal), and otherwise on
 /// the worker backstop ([`crate::idle_wait`]).
@@ -278,6 +344,10 @@ fn spawn_delivery_worker(state: Arc<AppState>, deliveries: Arc<tokio::sync::Noti
                         plugin_id = %delivery.plugin_id,
                         attempt = delivery.attempt_count,
                     );
+                    // The delivery continues the publisher's trace.
+                    if let Some(parent) = &delivery.trace_parent {
+                        bookclerk_config::trace_context::set_remote_parent(&span, parent);
+                    }
                     run_delivery(&state, &library, delivery, &node_id)
                         .instrument(span)
                         .await;
@@ -1825,6 +1895,102 @@ mod tests {
         }
     }
 
+    /// Each recorded line's message and the trace id it was written in.
+    type Lines = std::sync::Arc<std::sync::Mutex<Vec<(String, Option<String>)>>>;
+
+    /// Records each event's message with the trace id it was written in.
+    #[derive(Clone, Default)]
+    struct TracedLines(Lines);
+
+    impl<S> tracing_subscriber::Layer<S> for TracedLines
+    where
+        S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            struct Message(String);
+            impl tracing::field::Visit for Message {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "message" {
+                        self.0 = format!("{value:?}");
+                    }
+                }
+            }
+            let mut message = Message(String::new());
+            event.record(&mut message);
+            let trace = ctx
+                .event_scope(event)
+                .and_then(bookclerk_config::trace_context::ids_in_scope)
+                .map(|ids| ids.trace_id);
+            self.0.lock().unwrap().push((message.0, trace));
+        }
+    }
+
+    /// A delivery a drain claims into another's batch gets a line in its own
+    /// trace, and the batch names that trace.
+    #[test]
+    fn a_batched_delivery_is_noted_in_its_own_trace() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let lines = TracedLines::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(bookclerk_config::trace_context::otel_layer())
+            .with(bookclerk_config::trace_context::trace_id_layer())
+            .with(lines.clone());
+        let _default = tracing::subscriber::set_default(subscriber);
+        const PUBLISHER: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let mut batched = sample_delivery();
+        batched.trace_parent =
+            bookclerk_config::trace_context::TraceParent::parse(PUBLISHER.as_bytes());
+        let first = tracing::info_span!(parent: None, "event.deliver");
+        let batch_trace = bookclerk_config::trace_context::traceparent_of(&first)
+            .expect("traced")
+            .trace_id_hex();
+        first.in_scope(|| {
+            super::note_batched_delivery(&batched);
+            super::note_batched_delivery(&sample_delivery());
+        });
+        let trace_of = |span: &tracing::Span| {
+            bookclerk_config::trace_context::traceparent_of(span)
+                .expect("traced")
+                .trace_id_hex()
+        };
+        first.in_scope(|| {
+            assert_eq!(
+                trace_of(&super::delivery_span(&batched)),
+                "4bf92f3577b34da6a3ce929d0e0e4736"
+            );
+            assert_eq!(
+                trace_of(&super::delivery_span(&sample_delivery())),
+                batch_trace
+            );
+        });
+        let mut same = sample_delivery();
+        same.trace_parent = bookclerk_config::trace_context::traceparent_of(&first);
+        first.in_scope(|| {
+            assert_eq!(
+                super::delivery_span(&same).id(),
+                first.id(),
+                "the batch's own trace"
+            );
+        });
+        let lines = lines.0.lock().unwrap().clone();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0].1.as_deref(), Some(batch_trace.as_str()));
+        assert_eq!(
+            lines[1].1.as_deref(),
+            Some("4bf92f3577b34da6a3ce929d0e0e4736"),
+            "{lines:?}"
+        );
+    }
+
     fn sample_delivery() -> EventDeliveryRecord {
         EventDeliveryRecord {
             id: "evt-1:echo".into(),
@@ -1853,6 +2019,7 @@ mod tests {
             wake_filter_json: String::new(),
             wake_grants_json: String::new(),
             queue_name: bookclerk_library::CORE_EVENTS_QUEUE.into(),
+            trace_parent: None,
         }
     }
 

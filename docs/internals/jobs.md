@@ -105,6 +105,13 @@ Dispatch goes through `JobTransport` (`InProcessJobTransport` today; a workerd
 adapter can replace it later). Handlers receive a `JobExecCtx` with the lease
 fence and a cooperative cancel flag.
 
+Each row also keeps `trace_parent`: the W3C `traceparent` of the span that
+queued it, read from the caller when the row is written (empty outside any
+trace). The worker's `job` span continues that trace, so a job's lines
+share the trace id of the request, pass or delivery that queued it (see
+[trace ids](../server/diagnostics.md#trace-ids)). Domain events and their
+deliveries keep the publisher's trace the same way.
+
 ## State machine
 
 ```mermaid

@@ -2515,13 +2515,22 @@ async fn claim_loop<R: HostJobRunner>(
                     lease_deadline: claimed_wall + Duration::from_secs(lease_secs).min(MAX_LEASE),
                     resumed,
                 };
-                // A job run is its own trace, as it is on the owner.
+                // A job run continues the trace of the code on the owner
+                // that queued it, as it does on the owner.
                 let span = bookclerk_config::root_span!(
                     "job",
                     job_id = %host_job.job.id,
                     job_kind = %host_job.job.kind,
                     fence = host_job.fence,
                 );
+                if let Some(parent) = host_job
+                    .job
+                    .trace_parent
+                    .as_deref()
+                    .and_then(bookclerk_config::trace_context::TraceParent::from_stored)
+                {
+                    bookclerk_config::trace_context::set_remote_parent(&span, &parent);
+                }
                 bookclerk_config::task::spawn(
                     run_job(
                         Arc::clone(&shared),

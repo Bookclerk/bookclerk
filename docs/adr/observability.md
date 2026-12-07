@@ -82,6 +82,11 @@ In place:
   sends `traceparent` to the daemon, the daemon names each response's
   trace in `traceparent`, and continues a caller's trace only for a
   request that carries credentials.
+- Jobs, events and their deliveries store the W3C `traceparent` of the
+  span that queued or published them (`trace_parent` columns), and a job
+  run or delivery continues that trace, also on a branch (the work frame
+  carries it). A stored webhook request keeps its request's trace, and
+  the pull that hands it to the plugin logs it as `linked_trace_id`.
 - Every line the host writes is inside a span. Job runs, event
   deliveries, background service passes and startup are root spans;
   background services and each plugin process's output have a span of
@@ -98,8 +103,10 @@ In place:
 Not yet done:
 
 - Spans inside a unit of work (around a guest call, a database batch, a
-  media job), links from a job or event back to the request that queued
-  it, and plugin output filed under the guest call that wrote it.
+  media job), and plugin output filed under the guest call that wrote it.
+- Continuing a caller's trace on routes whose handlers check their own
+  credentials (the node API's uploads, artifacts and copies, the portal);
+  branches don't send `traceparent` on those requests yet.
 - Syslog-style lines and a JSON log format switch for the CLI.
 - Changing the level of a running process.
 - An OTLP exporter.

@@ -475,8 +475,8 @@ fn split_event(p: &SplitWrite<'_>, edition_id: &str, source: &str) -> TypedDbSta
         "INSERT OR IGNORE INTO domain_events (\
             id, event_type, schema_version, occurred_at, account_id, source, \
             correlation_id, causation_id, dedup_key, payload, ordering_key, \
-            dispatch_state, created_at, wake_pending\
-         ) SELECT ?, 'edition_updated', 1, ?, '', ?, ?, '', ?, ?, ?, 'pending', ?, 1 \
+            dispatch_state, created_at, wake_pending, trace_parent\
+         ) SELECT ?, 'edition_updated', 1, ?, '', ?, ?, '', ?, ?, ?, 'pending', ?, 1, ? \
          WHERE NOT EXISTS (\
             SELECT 1 FROM domain_events \
             WHERE queue_name = 'core.events' AND account_id = '' AND source = ? \
@@ -491,6 +491,7 @@ fn split_event(p: &SplitWrite<'_>, edition_id: &str, source: &str) -> TypedDbSta
             batch::text(&payload),
             batch::text(edition_id),
             batch::text(p.now),
+            batch::text(&crate::store::current_trace_parent()),
             batch::text(source),
             batch::text(&dedup_key),
             batch::text(p.new_id),

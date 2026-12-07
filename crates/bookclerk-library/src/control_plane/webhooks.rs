@@ -392,8 +392,8 @@ pub async fn store_webhook_request(
     let header = batch::exec(
         "INSERT INTO plugin_webhook_deliveries \
          (delivery_id, instance_id, name, received_at_ms, expires_at_ms, visible_at_ms, \
-          attempt, lease_id, headers_bytes, body_bytes, chunk_bytes) \
-         VALUES (?, ?, ?, ?, ?, 0, 0, '', ?, ?, ?)",
+          attempt, lease_id, headers_bytes, body_bytes, chunk_bytes, trace_parent) \
+         VALUES (?, ?, ?, ?, ?, 0, 0, '', ?, ?, ?, ?)",
         vec![
             batch::text(&delivery_id),
             batch::text(instance),
@@ -403,6 +403,7 @@ pub async fn store_webhook_request(
             batch::int(headers_i64),
             batch::int(size_i64),
             batch::int(chunk_i64),
+            batch::text(&crate::store::current_trace_parent()),
         ],
     );
     if let Some(full) = batches.push(header)? {
@@ -434,6 +435,8 @@ struct Candidate {
     body_bytes: usize,
     /// Chunk size its body was written with.
     chunk_bytes: usize,
+    /// Trace of the request that delivered it, when it had one.
+    trace_parent: Option<bookclerk_config::trace_context::TraceParent>,
 }
 
 impl Candidate {
@@ -455,6 +458,9 @@ impl Candidate {
             headers_bytes: size(5, "header size")?,
             body_bytes: size(6, "body size")?,
             chunk_bytes: size(7, "chunk size")?,
+            trace_parent: bookclerk_config::trace_context::TraceParent::from_stored(text_cell(
+                row, 8,
+            )?),
         };
         if candidate.chunk_bytes == 0
             || candidate.body_bytes > bookclerk_plugin_abi::MAX_WEBHOOK_BODY_BYTES as usize
@@ -560,7 +566,7 @@ pub async fn pull_webhook_requests(
     let mut statements = prune_statements(instance, name, now_ms);
     statements.push(batch::query(
         "SELECT delivery_id, received_at_ms, attempt, lease_id, visible_at_ms, headers_bytes, \
-         body_bytes, chunk_bytes FROM plugin_webhook_deliveries \
+         body_bytes, chunk_bytes, trace_parent FROM plugin_webhook_deliveries \
          WHERE instance_id = ? AND name = ? AND visible_at_ms <= ? AND expires_at_ms > ? \
          ORDER BY received_at_ms, delivery_id LIMIT ?",
         vec![
@@ -629,6 +635,16 @@ pub async fn pull_webhook_requests(
         let headers: Vec<WebhookHeader> =
             serde_json::from_slice(&body).map_err(|_| corrupt("headers"))?;
         let body = rest;
+        // Links the pulling call's trace to the request's: the request
+        // came from outside, so it has a trace of its own.
+        if let Some(parent) = &candidate.trace_parent {
+            tracing::info!(
+                webhook = name,
+                attempt = candidate.attempt.saturating_add(1),
+                linked_trace_id = %parent.trace_id_hex(),
+                "handing a stored webhook request to its plugin"
+            );
+        }
         deliveries.push(WebhookDelivery {
             lease_id: lease,
             received_at_unix_ms: u64::try_from(candidate.received_at_ms).unwrap_or(0),

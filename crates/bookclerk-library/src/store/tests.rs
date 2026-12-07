@@ -3679,6 +3679,7 @@ async fn malformed_payload_is_marked_invalid_and_not_claimed() {
         started_at: sea_orm::ActiveValue::Set(None),
         finished_at: sea_orm::ActiveValue::Set(None),
         lease_generation: sea_orm::ActiveValue::Set(0),
+        trace_parent: sea_orm::ActiveValue::Set(String::new()),
     }
     .insert(store.db())
     .await
@@ -3721,6 +3722,7 @@ async fn unknown_kind_is_marked_invalid() {
         started_at: sea_orm::ActiveValue::Set(None),
         finished_at: sea_orm::ActiveValue::Set(None),
         lease_generation: sea_orm::ActiveValue::Set(0),
+        trace_parent: sea_orm::ActiveValue::Set(String::new()),
     }
     .insert(store.db())
     .await
@@ -3762,6 +3764,7 @@ async fn unknown_resource_class_is_marked_invalid_and_does_not_block_claim() {
         started_at: sea_orm::ActiveValue::Set(None),
         finished_at: sea_orm::ActiveValue::Set(None),
         lease_generation: sea_orm::ActiveValue::Set(0),
+        trace_parent: sea_orm::ActiveValue::Set(String::new()),
     }
     .insert(store.db())
     .await
@@ -6689,6 +6692,7 @@ async fn wake_pages_more_than_page_size_same_account() {
             wake_filter_json: sea_orm::ActiveValue::Set(String::new()),
             wake_grants_json: sea_orm::ActiveValue::Set(String::new()),
             queue_name: sea_orm::ActiveValue::Set(crate::CORE_EVENTS_QUEUE.into()),
+            trace_parent: sea_orm::ActiveValue::Set(String::new()),
         }
         .insert(store.db())
         .await
@@ -6883,6 +6887,7 @@ async fn unknown_event_resource_class_is_rejected_and_does_not_block_claim() {
         wake_filter_json: sea_orm::ActiveValue::Set(String::new()),
         wake_grants_json: sea_orm::ActiveValue::Set(String::new()),
         queue_name: sea_orm::ActiveValue::Set(crate::CORE_EVENTS_QUEUE.into()),
+        trace_parent: sea_orm::ActiveValue::Set(String::new()),
     }
     .insert(store.db())
     .await
@@ -8492,6 +8497,77 @@ mod every_profile {
                 .reserve_job_temp_path(&id, "/tmp/a", 80, 100)
                 .await
                 .unwrap();
+        }
+    }
+
+    /// A job queued and an event published inside a traced span keep that
+    /// span's trace: the claimed job and the claimed delivery carry it, so
+    /// the worker's span continues the caller's trace under every profile.
+    #[tokio::test]
+    async fn queued_work_keeps_the_callers_trace_under_every_profile() {
+        use bookclerk_config::trace_context::{otel_layer, trace_id_layer, traceparent_of};
+        use tracing::Instrument as _;
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let _subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::registry()
+                .with(otel_layer())
+                .with(trace_id_layer()),
+        );
+        for profile in Profile::ALL {
+            let store = kit(profile).await;
+            let request = tracing::info_span!(target: "bookclerk::test", "request");
+            let trace_id = traceparent_of(&request).expect("traced").trace_id_hex();
+            let event_id = async {
+                store.enqueue_job(scan_spec(None, 32)).await.unwrap();
+                let created = persist_outbox_event(
+                    &store,
+                    outbox_spec("book_acquired", "book_acquired:traced", "{}"),
+                )
+                .await
+                .unwrap();
+                expect_created(created)
+            }
+            .instrument(request)
+            .await;
+            // Dispatch runs outside the request, as the outbox worker does:
+            // the delivery takes the event's trace, not the dispatcher's.
+            store
+                .dispatch_event_deliveries(
+                    &event_id,
+                    &[EventSubscriber::plugin("echo")],
+                    "d-traced",
+                )
+                .await
+                .unwrap();
+
+            let job = claim_job(&store, "worker").await;
+            let delivery = store
+                .lease_next_event_delivery("worker", 60, "c-traced", &["echo".into()], 8, "")
+                .await
+                .unwrap()
+                .expect("delivery");
+            for (what, parent) in [
+                ("job", job.trace_parent),
+                ("delivery", delivery.trace_parent),
+            ] {
+                assert_eq!(
+                    parent.map(|p| p.trace_id_hex()),
+                    Some(trace_id.clone()),
+                    "{what} under {profile:?}"
+                );
+            }
+
+            // Work queued outside any trace stores none.
+            let EnqueueOutcome::Created { id } = store
+                .enqueue_job(acquire_spec(Some("t"), None, 32))
+                .await
+                .unwrap()
+            else {
+                panic!("expected a created job under {profile:?}");
+            };
+            let untraced = store.get_job(&id).await.unwrap().expect("job row");
+            assert_eq!(untraced.trace_parent, None, "{profile:?}");
         }
     }
 

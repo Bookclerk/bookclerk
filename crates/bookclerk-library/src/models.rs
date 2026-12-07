@@ -2280,6 +2280,15 @@ pub struct JobRecord {
     pub finished_at: Option<DateTime<Utc>>,
     /// Per-claim generation used to fence heartbeat and finalization.
     pub lease_generation: i64,
+    /// W3C trace parent of the code that queued the job, so its run
+    /// continues that trace; `None` when it was queued outside any trace
+    /// (or the stored value is malformed).
+    #[serde(
+        default,
+        with = "bookclerk_config::trace_context::serde_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub trace_parent: Option<bookclerk_config::trace_context::TraceParent>,
 }
 
 impl JobRecord {
@@ -3100,6 +3109,15 @@ pub struct EventDeliveryRecord {
     /// Queue of the parent event, copied at dispatch.
     #[serde(default = "default_queue_name")]
     pub queue_name: String,
+    /// W3C trace parent of the publisher, copied at dispatch, so the
+    /// delivery continues its trace; `None` when it was published outside
+    /// any trace (or the stored value is malformed).
+    #[serde(
+        default,
+        with = "bookclerk_config::trace_context::serde_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub trace_parent: Option<bookclerk_config::trace_context::TraceParent>,
 }
 
 impl EventDeliveryRecord {

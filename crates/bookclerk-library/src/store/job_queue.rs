@@ -1975,6 +1975,7 @@ where
         started_at: Set(None),
         finished_at: Set(None),
         lease_generation: Set(0),
+        trace_parent: Set(crate::store::current_trace_parent()),
     };
     match am.insert(db).await {
         Ok(_) => {
@@ -2384,6 +2385,7 @@ fn try_map_job(m: jobs::Model) -> std::result::Result<JobRecord, String> {
         started_at: parse_dt_opt(m.started_at.as_deref()),
         finished_at: parse_dt_opt(m.finished_at.as_deref()),
         lease_generation: m.lease_generation,
+        trace_parent: bookclerk_config::trace_context::TraceParent::from_stored(&m.trace_parent),
     })
 }
 
