@@ -2027,8 +2027,9 @@ The tests and corpora live in `tools/diagnostics-collector/`.
     the same repository at a `refs/heads/` ref equal to `ref`, any
     `job_workflow_ref` (a reusable workflow) equal to it, a commit
     `sha`, and decimal run numbers.
-  - The report body itself is never parsed: it is encrypted and stored as
-    opaque bytes, up to 32 MiB.
+  - The report body, up to 32 MiB, is encrypted and stored as it came. It
+    is also unpacked once to index it for agents, by the sealed archive
+    reader and index under [Diagnostics MCP server](#diagnostics-mcp-server).
 - **Usage check-in body** (`parseCheckin` in `checkin.ts`). It is the body
   anyone can send to `POST /checkin`, and decides what a check-in row
   stores and which install ID is hashed into the install key.
@@ -2262,26 +2263,36 @@ and redirect URI checks belong to `@cloudflare/workers-oauth-provider`.
     stay within the size and depth caps; and no key reaches a prototype.
 - **Consent and revoke forms** (`parseConsentForm`, `parseRevokeForm` and
   `formActionSources` in `mcp-oauth.ts`). They decide whether a member
-  approves an agent, with or without sealed report access, which grant
+  approves an agent, with or without sealed report access, which approval
   Connected agents revokes, and the consent page's CSP `form-action`.
   - Test and corpora: `mcp-forms.fuzz.test.ts`, `corpus/consent_form/`,
     `corpus/revoke_form/`, `corpus/redirect_uri/`.
   - Oracle: forms decoded by the test's own reader, each key allowed once;
     a 43-character base64url handle, `approve` or `deny`, and `sealed` only
-    as `on`; a 16-character base64url grant id. A `form-action` source is
+    as `on`; a 32-character lowercase hex approval id. A `form-action` source is
     `'self'` and at most one scheme-host-port origin or scheme with no
     character that could start another directive, and never `javascript:`,
     `data:`, `vbscript:`, `blob:` or `file:`.
 - **Sealed archive reader** (`TarScanner` in `tar-reader.ts`). It lists a
-  decrypted sealed CI archive and reads one member's window from it,
-  streaming, within member, header and size caps.
+  decrypted sealed CI archive at upload, streaming, within member, header
+  and size caps, and hands each member's data to the index.
   - Test and corpus: `tar-reader.fuzz.test.ts` (Node project),
     `corpus/sealed_tar/`.
   - Oracle: Python's `tarfile`
     (`scripts/tests/tar_listing_oracle.py`). Whenever the reader accepts an
     archive, `tarfile` accepts it too and lists the same names, types,
-    sizes and link targets; chunk boundaries never change the answer, and
-    windows match the bytes written.
+    sizes, link targets and data offsets; chunk boundaries never change the
+    answer, and windows and the data handed on match the bytes written.
+- **Sealed archive index** (`buildIndex` and `readUnpacked` in
+  `sealed-index.ts`). It turns an uploaded `.tar.gz` into encrypted chunks
+  and a member list, and serves every `get_sealed_file` window from them.
+  - Test: `sealed-index.fuzz.test.ts`, over archives the test writes by
+    hand from random files, and mutated gzip streams.
+  - Oracle: the files themselves. Each member's offset, size and SHA-256
+    match where the hand-written archive put the file, and every random
+    window, across chunk edges, equals the file's bytes. Mutated streams
+    are indexed or refused, never thrown on; tampered chunks, another
+    report's chunks and short reads don't decrypt.
 
 ### Website Worker
 

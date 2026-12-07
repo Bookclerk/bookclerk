@@ -1,6 +1,6 @@
 # ADR: Private CI reports are kept by the diagnostics collector
 
-- **Status:** Accepted (decided with the maintainer on 2026-12-03)
+- **Status:** Accepted (decided with the maintainer on 2026-12-03); upload limits extended by [Diagnostics MCP server](diagnostics-mcp.md) (archives also unpack to at most 32 MiB and hold at most 1,000 files)
 - **Date:** 2026-12-03
 - **Related:** [Security advisory automation](security-advisory-automation.md),
   [Untrusted-input fuzzing](untrusted-input-fuzzing.md),

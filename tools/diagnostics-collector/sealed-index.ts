@@ -233,7 +233,7 @@ export async function buildIndex(
         return "too_large";
       }
       if (!scanner.done) scanner.push(value);
-      for (let at = 0; at < value.length; ) {
+      for (let at = 0; at < value.length;) {
         const take = Math.min(CHUNK_BYTES - filled, value.length - at);
         buffer.set(value.subarray(at, at + take), filled);
         filled += take;

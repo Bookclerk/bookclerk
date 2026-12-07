@@ -920,7 +920,7 @@ acknowledgement and expiry limits. Recalculate the table when changing them.
 The remainder covers the sweep's bucket-name checkpoint (at most 48 scheduled
 updates a day), monthly install salts, sender deletions, expired check-ins and
 access codes, and other dashboard activity including sign-ins, access logs,
-mutes, triage and sync, and connected agents (a grant row, its last use at most every 5 minutes, a daily read counter per member, and each report's injection screen verdict once). A catch-up after a missed maintenance run and manual
+mutes, triage and sync, and connected agents (an approval row, its last use at most every 5 minutes, a daily read counter per member, and each report's injection screen answer once). A catch-up after a missed maintenance run and manual
 administrative activity can use more of that headroom. Check-ins live for 35
 days; the cron also drops prior months' salts.
 
@@ -1246,7 +1246,10 @@ it on the overview.
   (`openssl rand -base64 32`, passed on stdin) the first time and never
   replaces it. It isn't kept anywhere else. Deleting it makes stored
   reports unreadable until they expire; the next deploy creates a new one.
-- **Limits.** 32 MiB per report and 50 reports a day across kinds.
+- **Limits.** 32 MiB per report and 50 reports a day across kinds. A
+  report must also unpack to at most 32 MiB and hold at most 1,000 files,
+  so agents can read it ([MCP server for agents](#mcp-server-for-agents));
+  `scripts/sealed_report.py` checks before it uploads.
 - **Off.** Without `SEALED_REPORTS_KEY` or `DASHBOARD_DB` the CI routes
   answer 503, and the workflow step that sends a report fails.
 
@@ -1265,13 +1268,15 @@ To connect an agent:
 2. The agent opens the browser at the collector. Sign in with GitHub if
    you aren't already.
 3. The consent page names the agent's domain and the host the browser
-   returns to. Maintainers also see a box for sealed CI reports. Press
-   **Allow**.
+   returns to. Maintainers also see a box for sealed CI reports, never
+   ticked in advance; tick it only to share them, because the agent and
+   its model provider receive what it reads. Press **Allow**.
 
 Access tokens last an hour and the agent refreshes them; the connection
 ends after 7 days, when you revoke it on **Connected agents** (`/agents`),
 when an owner signs everyone out, or within 5 minutes of leaving the
-organization.
+organization. A revoke or a sign-out stops the agent on its next request,
+even with a token that hasn't expired.
 
 | Tool | Scope | Reads |
 | --- | --- | --- |
@@ -1280,18 +1285,27 @@ organization.
 | `get_report_links` | `reports:read` | A report's issues and pull requests, and reports with the same signature |
 | `list_issue_reports` | `reports:read` | The reports an issue tracks |
 | `list_sealed` | `sealed:read` | Unexpired sealed CI reports |
-| `list_sealed_files` | `sealed:read` | The files in one sealed archive, each with an index |
-| `get_sealed_file` | `sealed:read` | One file, as text in 256 KiB windows or base64 in 64 KiB windows |
+| `list_sealed_files` | `sealed:read` | The files in one sealed archive, each with an index, size and SHA-256 |
+| `get_sealed_file` | `sealed:read` | 32 KiB of one file per call: sanitized text (`preview`, the default) or the original bytes as base64 (`exact`) |
 
 Every answer has two parts. `collector` holds what the Worker produced
 itself. `submitted` holds text copied from reports, GitHub or CI output,
 with a `provenance` line saying so; control and invisible characters are
 removed from it and links outside this site and the repository are
-defanged (`hxxps://`). `collector.injection_check` on a report says
-whether a small Workers AI model found text aimed at an AI agent
-(`suspected`), found none (`clear`), or wasn't asked (`unchecked`, when
-the triage budget is spent). It is checked the first time an agent reads
-the report, and it never hides one.
+defanged (`hxxps://`).
+
+The first time an agent reads a report, a small Workers AI model screens
+the first 6,000 characters of its text for instructions aimed at an AI
+agent. When it finds some, the report carries
+`collector.injection_warning`, with the characters screened and the
+characters the report holds. A report without the warning was not shown
+to be safe, and the screen never hides one.
+
+To copy a file out of a sealed report exactly, ask `get_sealed_file` for
+`mode: "exact"` and follow `next_offset` from 0: the pages joined are the
+file, and their SHA-256 matches `collector.sha256`. Preview text is
+cleaned for reading (CR becomes LF, Unicode is normalized), so it is not
+the file's bytes; its offsets still count the original bytes.
 
 > [!WARNING]
 > Report text is written by anyone who can reach `/submit`. Connect only
@@ -1301,10 +1315,20 @@ the report, and it never hides one.
 
 - **Limits.** 60 calls a minute per member (`MCP_LIMIT`) and
   `MCP_DAILY_READS` report and archive reads a day (2,000 by default).
+  Requests are at most 64 KiB, and replies at most 256 KiB of serialized
+  JSON: `get_report` returns fewer events to fit, and leaves out an event
+  too large on its own (`collector.oversized_event`).
+- **Sealed archives.** The collector indexes each sealed upload once, into
+  encrypted chunks it reads a window at a time. It refuses archives that
+  unpack past 32 MiB or hold more than 1,000 files, and the upload script
+  checks the same limits first. An archive it can't parse is kept for
+  download from the dashboard only.
 - **Audit.** Approvals, revocations, report reads and sealed file reads
   are written to the access log with the agent's domain.
 - **Storage.** Grants and hashed tokens live in the `OAUTH_KV` namespace,
-  which the deploy creates; the cron purges expired ones. The
+  which the deploy creates; the cron purges expired ones. Approvals are
+  rows in `DASHBOARD_DB`, which every request checks; the cron also
+  removes revoked grants from KV, retrying until it succeeds. The
   `global_fetch_strictly_public` compatibility flag keeps client metadata
   fetches to public hosts.
 - **Off.** Without `OAUTH_KV`, the dashboard's GitHub App secrets or

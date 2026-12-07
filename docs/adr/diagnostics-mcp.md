@@ -48,12 +48,23 @@ can only make the boundary clear and leave the agent less to act on.
 4. **Scopes.** `reports:read` for every member. `sealed:read` is offered
    on the consent page only to members with the `admin` or `maintain` role
    on the repository, checked again when the member approves and, uncached,
-   on every sealed tool call.
+   on every sealed tool call. Its checkbox is never ticked in advance, even
+   when the client asks for it, and the page says that the agent and its
+   model provider will receive fuzz crashes, triage output and unpublished
+   OSV findings. Approving with the box unticked grants `reports:read` only.
 5. **Lifetimes and revocation.** Access tokens last 1 hour and refresh
-   tokens 7 days. Organization membership is checked on every call, cached
-   for 5 minutes in the isolate; when it lapses, every grant of that member
-   is revoked. Connected agents lists each grant with a Revoke button, and
-   **Sign out everywhere** revokes every grant too.
+   tokens 7 days. Each approval is a row in D1 (`mcp_approvals`) whose ID
+   rides in the grant's encrypted props, and every MCP request checks that
+   row: unrevoked, unexpired, the same grant, and the current epoch. D1
+   answers at once, while the library's KV records can take a minute or
+   more to show a revocation everywhere, so a revoked token is refused on
+   its next request. **Sign out everywhere** raises the epoch and marks
+   every approval revoked in one batch before it ends dashboard sessions;
+   removing the library's grants from KV is cleanup that the cron retries
+   until it succeeds. Organization membership is checked on every call,
+   cached for 5 minutes in the isolate; when it lapses, every approval of
+   that member is revoked the same way. Connected agents lists each approval
+   with a Revoke button.
 6. **Read-only tools.** `list_reports`, `get_report`, `get_report_links`,
    `list_issue_reports`, and for `sealed:read` `list_sealed`,
    `list_sealed_files` and `get_sealed_file`. They show what the dashboard
@@ -63,9 +74,11 @@ can only make the boundary clear and leave the agent less to act on.
 7. **Limits.** 60 calls a minute per member (the `MCP_LIMIT` rate
    limiter, keyed by GitHub user ID, never an address), and a daily budget
    of report-body and archive reads per member (`MCP_DAILY_READS`, 2,000 by
-   default). A `get_report` answer is at most 256 KiB; a sealed archive is
-   read streaming, at most 1,000 members and 32 MiB unpacked, and a file is
-   returned in windows of 256 KiB of text or 64 KiB of base64.
+   default). Request bodies are read as a stream and refused past 64 KiB.
+   A reply is at most 256 KiB, counted as the UTF-8 bytes of the whole
+   JSON-RPC response, both copies of the result included: tools halve their
+   pages to fit, and an event too large on its own is left out with
+   `collector.oversized_event` rather than cut silently.
 8. **Reply format.** Every tool returns `structuredContent` that matches a
    published `outputSchema`, mirrored as one JSON text block, with two
    parts:
@@ -86,12 +99,33 @@ can only make the boundary clear and leave the agent less to act on.
    stack traces and search, add nothing inside a JSON string, or cost the
    agent readability.
 9. **Advisory injection screen.** The first time an agent reads a report,
-   a small Workers AI model is asked whether its text addresses an AI
-   agent. The verdict (`suspected`, `clear`, or `unchecked` when the
-   daily neuron cap is spent or the model fails) is stored on the report and
-   shown as `collector.injection_check`. It spends from the triage budget
-   and never hides a report.
-10. **Audit.** Approvals, revocations, report reads and sealed file reads
+   a small Workers AI model is asked whether the first 6,000 characters of
+   its text address an AI agent. The answer is stored on the report with
+   how much text it covered. Only a positive answer reaches the agent, as
+   `collector.injection_warning` with the characters screened and the
+   characters the report holds; there is no "clear" verdict, because a
+   partial screen that found nothing proves nothing. It spends from the
+   triage budget and never hides a report.
+10. **Sealed archives are indexed once, at upload.** The collector unpacks
+    each sealed `.tar.gz` as it arrives and stores, beside the encrypted
+    archive, a derived object: the tar stream re-encrypted in 64 KiB
+    AES-GCM chunks that decrypt on their own (report ID and chunk number as
+    additional data), then the encrypted member list (path, type, size,
+    data offset, SHA-256). `list_sealed_files` reads the member list and
+    `get_sealed_file` the one or two chunks a window needs, with ranged
+    downloads, so no call fetches or rescans the whole archive. Archives
+    that unpack past 32 MiB or list more than 1,000 members are refused at
+    upload, and the uploader (`scripts/sealed_report.py`) checks the same
+    limits first, so every accepted report can be read through the tools.
+    One the reader refuses (not gzip, or a tar it won't parse) is kept for
+    download from the dashboard only.
+11. **Exact bytes on request.** `get_sealed_file` reads 32 KiB of the
+    original file per call. Its default `preview` mode returns sanitized
+    text, which is not the file's bytes; `exact` returns the original bytes
+    as base64. Both count `offset` and `next_offset` in original bytes and
+    give the file's size and SHA-256 on every page, so exact pages can be
+    joined and checked.
+12. **Audit.** Approvals, revocations, report reads and sealed file reads
     go to `access_log` with the client's domain (`mcp:approve`,
     `mcp:revoke`, `mcp:view-report`, `mcp:open-sealed`). Tokens and grant
     data are never logged.
@@ -113,8 +147,14 @@ untrusted input is sans-IO and fuzzed against an oracle
 - Report text and sealed CI output reach the agent's model provider. The
   privacy page says so; reports are redacted at source, and every member
   could already read them.
-- A stolen access token reads for at most an hour; a member who leaves
-  the organization keeps access for at most 5 minutes.
+- A stolen access token reads for at most an hour, and not past its
+  revocation; a member who leaves the organization keeps access for at
+  most 5 minutes.
+- Each sealed upload is stored twice (the archive for download, the
+  chunked copy for agents), and indexing spends CPU once at upload instead
+  of on every read.
+- An agent can't open a file it can't page through: archives past the
+  index limits are refused at upload, not stored for the dashboard only.
 - The Worker has its first runtime dependency,
   `@cloudflare/workers-oauth-provider`, pinned and covered by the OSV scan.
 - The classifier runs at first read instead of at ingest as first
