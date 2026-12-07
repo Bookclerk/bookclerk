@@ -2273,6 +2273,17 @@ and redirect URI checks belong to `@cloudflare/workers-oauth-provider`.
     `'self'` and at most one scheme-host-port origin or scheme with no
     character that could start another directive, and never `javascript:`,
     `data:`, `vbscript:`, `blob:` or `file:`.
+- **Injection screen** (`parseScreenAnswer` and `screenText` in
+  `mcp-screen.ts`). They choose the report text the Workers AI screen
+  reads and read its answer, which that text can steer, to decide whether
+  agents see `collector.injection_warning`.
+  - Test and corpora: `mcp-screen.fuzz.test.ts`, `corpus/screen_answer/`,
+    `corpus/screen_text/`.
+  - Oracle: the answer's shape walked by hand and its first characters
+    compared without the module's expression (YES warns, NO doesn't,
+    anything else is unchecked); the screened text is a prefix of every
+    message and field value joined in full, cut at the limit, and the
+    total counts all of it.
 - **Sealed archive reader** (`TarScanner` in `tar-reader.ts`). It lists a
   decrypted sealed CI archive at upload, streaming, within member, header
   and size caps, and hands each member's data to the index.
