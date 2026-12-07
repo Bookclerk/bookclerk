@@ -473,6 +473,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_binding_view_in_lanes_and_its_host_session_run_on_the_binding() {
+        use bookclerk_plugin_abi::HostAdapterDatabaseSession;
+        let conn = memory().await;
+        let lanes = ConnectionLanes::for_connection(&conn);
+        let view = guest_open_read_view_in_lanes(conn.clone(), &lanes)
+            .await
+            .expect("open view in lanes");
+        let reply = guest_execute_on_handle(
+            &view.id,
+            request("lanes-read", "SELECT 3 AS n", DbPlanStatementKind::Select),
+        )
+        .await
+        .expect("select on the view");
+        assert_eq!(reply.statements.len(), 1);
+        guest_close_handle(&view.id).await.expect("close view");
+
+        let host = crate::host_session_on(conn);
+        let reply = host
+            .execute(request(
+                "lanes-host-write",
+                "INSERT INTO bookclerk_slots (slot_key, bump) VALUES ('lanes', 1)",
+                DbPlanStatementKind::Execute,
+            ))
+            .await
+            .expect("envelope batch on the binding");
+        assert_eq!(reply.statements.len(), 1);
+    }
+
+    #[tokio::test]
     async fn a_library_staged_unit_runs_batches_then_commits_or_discards() {
         let log = Arc::new(StdMutex::new(Vec::new()));
         let unit = MemoryUnit {

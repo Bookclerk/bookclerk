@@ -2507,6 +2507,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_library_read_view_opens_and_closes_on_the_shared_connection() {
+        let _lock = SESSION_LOCK.lock().await;
+        set_connection(
+            bookclerk_plugin_database_sqlite::open_memory()
+                .await
+                .unwrap(),
+        )
+        .await;
+        let view = crate::guest_open_read_view(None)
+            .await
+            .expect("library read view");
+        let reply = crate::guest_execute_on_handle(
+            &view.id,
+            stamp_req(typed_select("library-view", "SELECT 1 AS n")).expect("stamp"),
+        )
+        .await
+        .expect("read on the library view");
+        assert_eq!(reply.statements.len(), 1);
+        crate::guest_close_handle(&view.id)
+            .await
+            .expect("close view");
+        execute_stamped(typed_exec(
+            "after-library-view",
+            &["INSERT INTO bookclerk_slots (slot_key, bump) VALUES ('view', 1)"],
+        ))
+        .await
+        .expect("the writer gate is free once the view closes");
+    }
+
+    #[tokio::test]
     async fn binding_lanes_bound_batches_and_skip_engines_without_lanes() {
         use bookclerk_plugin_abi::PluginErrorCode;
         let sqlite = bookclerk_plugin_database_sqlite::open_memory()
