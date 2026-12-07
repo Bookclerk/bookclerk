@@ -450,5 +450,61 @@ async fn browse_lists_count_held_works_inside_the_scope_and_page_by_name() {
             .map(|r| (r.entity.id.as_str(), r.works))
             .collect();
         assert_eq!(rows, [(chiwetel.as_str(), 1)], "{profile:?}");
+
+        // A podcast's host is an author: credited as `host`, they are still
+        // on the Authors list and among the work's authors.
+        let one = [ids[2].clone()];
+        let clarke = store
+            .people_of_works(&one, PersonRole::Author)
+            .await
+            .unwrap();
+        let clarke = clarke[0].entity.id.clone();
+        credits::Entity::delete_many()
+            .filter(credits::Column::ContributorId.eq(clarke.clone()))
+            .exec(&store.db)
+            .await
+            .unwrap();
+        credits::ActiveModel {
+            target_kind: Set("work".into()),
+            target_id: Set(ids[2].clone()),
+            contributor_id: Set(clarke.clone()),
+            role: Set("host".into()),
+            position: Set(0),
+            created_at: Set(Utc::now().to_rfc3339()),
+        }
+        .insert(&store.db)
+        .await
+        .unwrap();
+        let hosts = store
+            .people_of_works(&one, PersonRole::Author)
+            .await
+            .unwrap();
+        assert_eq!(hosts.len(), 1, "{profile:?}");
+        assert_eq!(hosts[0].entity.id, clarke);
+        // Every page, as the row cap may split the list.
+        let mut authors = Vec::new();
+        let mut after: Option<EntityBrowseCursor> = None;
+        loop {
+            let page = store
+                .library_entities_page(
+                    BrowseKind::Person(PersonRole::Author),
+                    after.as_ref(),
+                    10,
+                    None,
+                )
+                .await
+                .unwrap();
+            authors.extend(page.rows);
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        assert!(
+            authors
+                .iter()
+                .any(|r| r.entity.id == clarke && r.works == 1),
+            "{profile:?}"
+        );
     }
 }

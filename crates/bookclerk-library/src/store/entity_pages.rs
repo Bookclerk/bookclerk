@@ -49,6 +49,17 @@ impl PersonRole {
             Self::Narrator => "narrator",
         }
     }
+
+    /// The `credits.role` values a person in this role is credited under:
+    /// an author is also a podcast's host, as the Library lists hosts
+    /// among a work's authors.
+    #[must_use]
+    pub fn credit_roles(self) -> &'static [&'static str] {
+        match self {
+            Self::Author => &["author", "host"],
+            Self::Narrator => &["narrator"],
+        }
+    }
 }
 
 /// What a Library browse list lists.
@@ -377,7 +388,7 @@ impl LibraryStore {
             |chunk| {
                 credits::Entity::find()
                     .filter(credits::Column::ContributorId.is_in(chunk.iter().cloned()))
-                    .filter(credits::Column::Role.eq(role.as_str()))
+                    .filter(credits::Column::Role.is_in(role.credit_roles().iter().copied()))
                     .filter(credits::Column::TargetKind.is_in(CREDIT_LEVELS))
             },
         )
@@ -752,7 +763,7 @@ impl LibraryStore {
                     credits::Entity::find()
                         .filter(credits::Column::TargetKind.eq(level))
                         .filter(credits::Column::TargetId.is_in(chunk.iter().cloned()))
-                        .filter(credits::Column::Role.eq(role.as_str()))
+                        .filter(credits::Column::Role.is_in(role.credit_roles().iter().copied()))
                 },
             )
             .await?
@@ -947,7 +958,9 @@ impl LibraryStore {
                     |chunk| {
                         credits::Entity::find()
                             .filter(credits::Column::ContributorId.is_in(chunk.iter().cloned()))
-                            .filter(credits::Column::Role.eq(role.as_str()))
+                            .filter(
+                                credits::Column::Role.is_in(role.credit_roles().iter().copied()),
+                            )
                             .filter(credited_on_held(scope))
                     },
                 )
@@ -1090,7 +1103,7 @@ fn people_of_held(role: PersonRole, scope: Option<&WorkScope>) -> SelectStatemen
     Query::select()
         .column(credits::Column::ContributorId)
         .from(credits::Entity)
-        .and_where(credits::Column::Role.eq(role.as_str()))
+        .and_where(credits::Column::Role.is_in(role.credit_roles().iter().copied()))
         .cond_where(credited_on_held(scope))
         .to_owned()
 }

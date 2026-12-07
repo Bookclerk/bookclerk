@@ -2153,7 +2153,8 @@ stored.
   each name to its page; a name without one keeps its catalog search.
 - **Books.** A series page lists its entries in reading order
   (`series_entries.sort_position`, then the rest); a person page lists the
-  works they are credited on in that role, on the work, a recording or an
+  works they are credited on in that role (an author also as a podcast's
+  host), on the work, a recording or an
   edition. A work the library holds shows as the Library lists it. Every
   other work shows as a store card from the [shared listing
   pool](#shared-listing-pool): every listing of every recording of the
