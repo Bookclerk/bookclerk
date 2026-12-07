@@ -573,12 +573,17 @@ def job_outputs(artifact: Mapping[str, Any]) -> dict[str, str]:
     # per runner wherever `test-os` runs (on a build-only push it compiles
     # and saves the cache the usual way), and the parts that run from each
     # build, none on a build-only push.
+    # A run that tests only some packages has one part, as in `test-os`;
+    # one with no package to archive (only benches, examples or feature
+    # runs) has none, and its build job runs everything itself.
     builds = [runner for runner, _ in OS_ARCHIVE_PARTS] if plan.selected("rust_test") and not linux_only else []
+    archivable = bool(builds) and bool(plan.params("rust_test").get("workspace") or plan.params("rust_test").get("packages"))
     shared = [
-        {"os": runner, "part": n, "parts": parts}
+        {"os": runner, "part": n, "parts": count}
         for runner, parts in OS_ARCHIVE_PARTS
-        if runner in builds and not artifact.get("build_only")
-        for n in range(1, parts + 1)
+        if runner in builds and archivable and not artifact.get("build_only")
+        for count in [parts if split else 1]
+        for n in range(1, count + 1)
     ]
     out["os_archive_runners"] = json.dumps(builds, separators=(",", ":"))
     out["os_archive_matrix"] = json.dumps(shared, separators=(",", ":"))
@@ -1583,6 +1588,8 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
                 archive, archive_file, ctx, "unit + integration tests", main_mode, [], _pkg_args(params["packages"]), custom, env
             )
         else:
+            if archive in ("build", "run"):
+                raise ExecError(f"{TEST_ARCHIVE_ENV}={archive} needs packages to archive; this rust_test run has none")
             custom = []
         if not first:
             custom = []

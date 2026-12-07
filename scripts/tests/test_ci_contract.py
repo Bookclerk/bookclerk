@@ -336,16 +336,23 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(build["strategy"]["matrix"], {"os": "${{ fromJSON(needs.plan.outputs.os_archive_runners) }}"})
         self.assertIn("needs.plan.outputs.os_archive_runners != '[]'", build["if"])
         self.assertEqual(shared["needs"], ["plan", "test-os-build"])
-        self.assertEqual(shared["if"], "needs.plan.outputs.os_archive_matrix != '[]'")
+        # Parts run whenever the archive was shared, even if the extras
+        # after the upload failed, so one run reports every failure.
+        self.assertEqual(
+            shared["if"],
+            "${{ !cancelled() && needs.plan.outputs.os_archive_matrix != '[]' && needs.test-os-build.outputs.archive-id != '' }}",
+        )
         self.assertEqual(shared["strategy"]["matrix"], {"include": "${{ fromJSON(needs.plan.outputs.os_archive_matrix) }}"})
 
-        # The build: archive (not on a build-only push), upload, then the extras.
+        # The build: archive (only where parts run from it), upload, then the extras.
         runs = [s for s in build["steps"] if RUN_CHECK.search(s.get("run", ""))]
         self.assertEqual([RUN_CHECK.search(s["run"]).group(1) for s in runs], ["rust_test", "rust_test"])
-        self.assertEqual(runs[0]["env"]["CI_TEST_ARCHIVE"], "${{ env.CI_BUILD_ONLY != 'true' && 'build' || '' }}")
+        self.assertEqual(runs[0]["env"]["CI_TEST_ARCHIVE"], "${{ needs.plan.outputs.os_archive_matrix != '[]' && 'build' || '' }}")
         self.assertEqual(runs[1]["env"]["CI_TEST_ARCHIVE"], "extras")
-        self.assertEqual(runs[1]["if"], "env.CI_BUILD_ONLY != 'true'")
+        self.assertEqual(runs[1]["if"], "needs.plan.outputs.os_archive_matrix != '[]'")
         upload = next(s for s in build["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
+        self.assertEqual(upload["if"], "needs.plan.outputs.os_archive_matrix != '[]'")
+        self.assertEqual(build["outputs"]["archive-id"], "${{ steps.%s.outputs.artifact-id }}" % upload["id"])
         steps = build["steps"]
         self.assertLess(steps.index(runs[0]), steps.index(upload))
         self.assertLess(steps.index(upload), steps.index(runs[1]))

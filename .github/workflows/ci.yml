@@ -928,6 +928,10 @@ jobs:
     # compiles and saves the cache as before
     # (docs/contributing/ci.md#full-suite-on-windows-and-macos).
     if: needs.plan.outputs.os_legs == 'true' && needs.plan.outputs.job_test == 'true' && needs.plan.outputs.os_archive_runners != '[]'
+    # Set once the archive is uploaded; `test-os-shared` runs on it. One
+    # build leg (macOS) per run, so the matrix legs can't overwrite it.
+    outputs:
+      archive-id: ${{ steps.share.outputs.artifact-id }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 90 || 75 }}
     strategy:
@@ -1024,16 +1028,18 @@ jobs:
         if: runner.os == 'macOS' && env.CI_SAVED_CACHE_CURRENT != 'true'
         run: brew install capnp
 
-      # A build-only push compiles everything the usual way (no archive) and
-      # saves the cache; otherwise the build ends in the archive the parts
-      # download.
+      # Where parts run from this build (`os_archive_matrix`), the build
+      # ends in the archive they download. Otherwise (a build-only push, or
+      # a run with no package to archive) it builds and runs everything the
+      # usual way, and a build-only push saves the cache.
       - name: Build the tests
         env:
-          CI_TEST_ARCHIVE: ${{ env.CI_BUILD_ONLY != 'true' && 'build' || '' }}
+          CI_TEST_ARCHIVE: ${{ needs.plan.outputs.os_archive_matrix != '[]' && 'build' || '' }}
         run: python scripts/ci-exec.py run rust_test
 
       - name: Share the test build
-        if: env.CI_BUILD_ONLY != 'true'
+        id: share
+        if: needs.plan.outputs.os_archive_matrix != '[]'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-archive-${{ matrix.os }}
@@ -1043,10 +1049,11 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-      # While the parts run their tests: the custom harnesses, feature runs
-      # and example builds a first part used to run.
+      # The custom harnesses, feature runs and example builds a first part
+      # used to run. They reuse this job's build; the parts start once this
+      # job ends, and still run if these fail (`archive-id`).
       - name: Tests nextest doesn't partition
-        if: env.CI_BUILD_ONLY != 'true'
+        if: needs.plan.outputs.os_archive_matrix != '[]'
         env:
           CI_TEST_ARCHIVE: extras
         run: python scripts/ci-exec.py run rust_test
@@ -1057,7 +1064,9 @@ jobs:
     # Runs one part of the suite from `test-os-build`'s archive without
     # compiling. Not on a build-only push, which has no parts
     # (`os_archive_matrix`, docs/contributing/ci.md#full-suite-on-windows-and-macos).
-    if: needs.plan.outputs.os_archive_matrix != '[]'
+    # Runs whenever the archive was shared, even if the build job's later
+    # extras failed, so one run reports every macOS failure.
+    if: ${{ !cancelled() && needs.plan.outputs.os_archive_matrix != '[]' && needs.test-os-build.outputs.archive-id != '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:

@@ -171,10 +171,14 @@ they leave out (#1228, #1229). The `test-os` job runs the whole
   helpers and guests the prerequisites build, and the pinned workerd. The
   job uploads the archive as `test-archive-macos-latest`, then runs what
   nextest doesn't partition (`CI_TEST_ARCHIVE=extras`: the custom
-  harnesses, feature runs and example builds). Meanwhile the
-  `test-os-shared` legs (`os_archive_matrix`, `OS_ARCHIVE_PARTS`: two
-  parts) download the archive and run their share of the tests from it
-  (`CI_TEST_ARCHIVE=run`), with no cache and no compile. They extract it
+  harnesses, feature runs and example builds, reusing the job's build).
+  When the job ends, the `test-os-shared` legs (`os_archive_matrix`,
+  `OS_ARCHIVE_PARTS`: two parts) download the archive and run their share
+  of the tests from it (`CI_TEST_ARCHIVE=run`), with no cache and no
+  compile. They run whenever the archive was uploaded, even if the extras
+  failed, so one run still reports every macOS failure. A run that tests
+  only some packages has one part, and one with no package to archive has
+  none (`test-os-build` then runs everything itself). They extract it
   into the checkout, so every path compiled into a test binary
   (`CARGO_BIN_EXE_*`, the helpers beside it) is where the build left it.
   A build-only `main` push runs `test-os-build` the usual way, compiling
@@ -2083,7 +2087,7 @@ together right after `plan`), the six
 parts, the macOS shared build and its two parts), plus OSV-Scanner, the
 CLA check and the coverage upload. Most finish within 10 minutes. The
 OS suite jobs (about 30 minutes each on Windows; on macOS the shared build
-takes 15 to 45 minutes and each part about 10 to 20 after it), the fat-LTO
+and its extras take 15 to 45 minutes and each part about 15 to 20 after it), the fat-LTO
 release build (about
 26), the three Linux test parts and `fmt / clippy / docs` (about 15 each),
 the long Windows jobs and `merge-queue fail-fast`, which holds a runner

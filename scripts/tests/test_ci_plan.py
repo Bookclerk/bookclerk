@@ -2749,6 +2749,31 @@ class RunnerLayoutTests(unittest.TestCase):
                 self.assertEqual(expected_jobs(art)["test-os-shared"], not build_only)
         self.assertEqual(job_outputs(self.ready_artifact("Cargo.lock", linux_only=False))["job_windows_cluster"], "true")
 
+    def test_a_selective_shared_test_build_runs_one_part(self) -> None:
+        """A run testing only some packages archives them and runs them in one part, as `test-os` does."""
+        art = self.ready_artifact("crates/bookclerk-cli/src/main.rs", linux_only=False)
+        self.assertFalse(execute.plan_from_dict(art["execution"]).params("rust_test").get("workspace"))
+        out = job_outputs(art)
+        self.assertEqual(json.loads(out["os_archive_matrix"]), [{"os": r, "part": 1, "parts": 1} for r, _ in execute.OS_ARCHIVE_PARTS])
+        env = {execute.OS_SUITE_ENV: "1", execute.TEST_ARCHIVE_ENV: "run", "CI_TEST_PART": "1/1"}
+        with mock.patch.dict(os.environ, env):
+            argv = [c.argv for _, c in planned_commands(art, "rust_test", CTX)]
+        self.assertEqual(len(argv), 1)
+        self.assertIn("--archive-file", argv[0])
+        self.assertNotIn("--partition", argv[0])
+
+    def test_a_shared_test_build_needs_packages_to_archive(self) -> None:
+        """With no package to test, no part runs from an archive and the archive steps refuse."""
+        art = self.ready_artifact("crates/bookclerk-cli/src/main.rs", linux_only=False)
+        params = art["execution"]["checks"]["rust_test"]["params"]
+        for key in ("packages", "workspace"):
+            params.pop(key, None)
+        self.assertEqual(json.loads(job_outputs(art)["os_archive_matrix"]), [])
+        for mode in ("build", "run"):
+            env = {execute.OS_SUITE_ENV: "1", execute.TEST_ARCHIVE_ENV: mode}
+            with self.subTest(mode=mode), mock.patch.dict(os.environ, env), self.assertRaisesRegex(ExecError, "needs packages"):
+                planned_commands(art, "rust_test", CTX)
+
     def test_linux_only_and_build_only_are_exclusive(self) -> None:
         with self.assertRaises(ExecError):
             resolve(
