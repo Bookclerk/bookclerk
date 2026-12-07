@@ -266,6 +266,13 @@ input_from = "anyone who can reach the library"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.local_wake_request]
+crate = "bookclerk-library"
+boundary = "The body of the daemon's local wake route POST /api/local/wake: which topics' workers a local CLI wakes"
+input_from = "any process on the daemon's machine (direct loopback)"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.entity_browse_cursor]
 crate = "bookclerk-library"
 boundary = "The cursor query parameter of the Library's series, authors and narrators lists: a token the caller sends back"

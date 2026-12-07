@@ -68,6 +68,7 @@ boundary extends it.
 | `browse_revision` | The `since` token on `GET /api/library/works` and the revisions eligible for a conditional response | `bookclerk_library::reconcile_browse_revision` |
 | `linked_works_page` | The `q` search grammar and matching, `after` cursor, sorted linked holdings and `work_ids` attachment selector of `GET /api/config/join/window` | `bookclerk_library::control_plane::WindowSearch::parse`, `matches`, `WindowSnapshot::page`, `attachments` |
 | `unsubscribe_token` | The token in the unsigned `/unsubscribe/{token}` routes and the one-click `POST` body: which patron, address and notification type one click turns off | `bookclerk-library::unsubscribe::open` and `is_one_click_body` |
+| `local_wake_request` | The body of the daemon's local wake route, `POST /api/local/wake`: which topics' workers a local CLI command wakes | `bookclerk-library::commit_signal::parse_wake_request` |
 | `entity_browse_cursor` | The `cursor` query parameter of the Library's series, authors and narrators lists: a token the caller sends back | `bookclerk-library::EntityBrowseCursor::decode` |
 | `notify_cursor` | The `cursor` query parameter of the notification delivery log and a patron's inbox: a token the caller sends back | `bookclerk-library::NotifyCursor::decode` |
 | `event_read` | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds | `bookclerk-plugin-abi::validate_event_read_request` |
@@ -678,6 +679,14 @@ only that. The others check:
   one-result pages against an independent scan of the fixture columns.
   The Library replays the same target and verifies the expected work sets
   recorded in the named search seeds.
+- **`local_wake_request`**: the input is the request body, which any
+  direct loopback caller can send (the route's JSON extractor reads it
+  before the token check). It is accepted exactly when it is one JSON
+  object whose only key, written once, is `topics`, an array of strings each
+  naming a topic (`jobs`, `events`, `deliveries`, `control`, `links`), as
+  an untyped reading of the JSON and the oracle's own name table agree;
+  an accepted body yields exactly the named topics. The shared oracle is
+  `fuzz/oracles/local_wake_request.rs`, replayed from `bookclerk-library`.
 - **`entity_browse_cursor`**: the input is the token. It is accepted
   exactly when it is at most 2048 bytes of unpadded base64url whose bytes
   are one JSON object with the key `id` and at most `name_key` besides
@@ -3284,6 +3293,14 @@ entry. So adding a target means adding one there too.
 - A new run-fuzzers image digest must be bumped in the action and in
   `triage` together, and re-tested. The wrapper patches one method of the
   image's Python package, and refuses to fuzz when that method is missing.
+- The run-fuzzers image must be built on the same Ubuntu release as the
+  `base-builder-rust` image in `.clusterfuzzlite/Dockerfile`. The fuzzers
+  link against the builder's glibc, so a builder on a newer release than
+  the runner gives binaries that fail to load with
+  ``version `GLIBC_2.xx' not found``. Dependabot bumps only the builder:
+  when its `v1` tag moves to a new Ubuntu release, bump the run-fuzzers
+  digest (the `v1` tag of `gcr.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers`)
+  in the same pull request. Both are on Ubuntu 24.04 today.
 
 ## Next steps
 

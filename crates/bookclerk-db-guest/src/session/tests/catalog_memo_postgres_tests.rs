@@ -532,8 +532,7 @@ async fn postgres_a_remembered_batch_reads_one_key_on_a_single_connection() {
     bookclerk_library::apply_host_schema(&db)
         .await
         .expect("host postgres schema");
-    // A row to read: an empty result still describes its columns on a
-    // second connection, which #1704 removes.
+    // A row to read, so the batch's result has rows to type.
     postgres_exec(
         &db,
         "INSERT INTO bookclerk_slots (slot_key, bump) VALUES ('memo', 0)",

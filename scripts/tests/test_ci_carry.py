@@ -585,7 +585,7 @@ class CliTests(unittest.TestCase):
 # Independent oracles, written with explicit walks and exact type checks
 # instead of the script's helpers, for the corpus replay and the mutation
 # fuzzing below.
-OS_LEG_JOBS = ("macos", "windows-cluster", "test-os")
+OS_LEG_JOBS = ("macos", "windows-cluster", "test-os", "test-os-build", "test-os-shared")
 
 
 def oracle_parent(raw: bytes) -> str | None:

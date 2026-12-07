@@ -309,6 +309,41 @@ fn apply_dotted_override(config: &mut Config, key: &str, value: &str) {
                 Some(PathBuf::from(trimmed))
             };
         }
+        "database.postgres.connections.max" => {
+            if let Ok(n) = v.trim().parse::<u32>() {
+                config.database.postgres.connections.max = n;
+            }
+        }
+        "database.postgres.connections.library" => {
+            if let Ok(n) = v.trim().parse::<u32>() {
+                config.database.postgres.connections.library = n;
+            }
+        }
+        "database.postgres.connections.per_binding" => {
+            if let Ok(n) = v.trim().parse::<u32>() {
+                config.database.postgres.connections.per_binding = n;
+            }
+        }
+        "database.postgres.connections.maintenance" => {
+            if let Ok(n) = v.trim().parse::<u32>() {
+                config.database.postgres.connections.maintenance = n;
+            }
+        }
+        "database.postgres.connections.listener" => {
+            if let Ok(n) = v.trim().parse::<u32>() {
+                config.database.postgres.connections.listener = n;
+            }
+        }
+        "database.postgres.connections.idle_timeout_secs" => {
+            if let Ok(n) = v.trim().parse::<u64>() {
+                config.database.postgres.connections.idle_timeout_secs = n;
+            }
+        }
+        "database.postgres.connections.acquire_timeout_secs" => {
+            if let Ok(n) = v.trim().parse::<u64>() {
+                config.database.postgres.connections.acquire_timeout_secs = n;
+            }
+        }
         "daemon.listen" => match crate::ListenAddrs::parse_list(v) {
             Ok(addrs) => config.daemon.listen = addrs,
             Err(err) => {
@@ -571,6 +606,13 @@ mod tests {
         ("database.sqlite.path", "/db/library.db"),
         ("database.postgres.url", "postgres://db.example/library"),
         ("database.postgres.url_file", "/run/postgres-url"),
+        ("database.postgres.connections.max", "9"),
+        ("database.postgres.connections.library", "7"),
+        ("database.postgres.connections.per_binding", "3"),
+        ("database.postgres.connections.maintenance", "1"),
+        ("database.postgres.connections.listener", "2"),
+        ("database.postgres.connections.idle_timeout_secs", "60"),
+        ("database.postgres.connections.acquire_timeout_secs", "7"),
         ("daemon.listen", "127.0.0.1:7777"),
         ("daemon.auth.enabled", "false"),
         ("daemon.auth.require_second_factor", "true"),
@@ -622,6 +664,30 @@ mod tests {
             }
         }
         assert!(unchanged.is_empty(), "no effect: {unchanged:?}");
+    }
+
+    #[test]
+    fn connection_budget_overrides_set_numbers_and_ignore_the_rest() {
+        let keys = [
+            "max",
+            "library",
+            "per_binding",
+            "maintenance",
+            "listener",
+            "idle_timeout_secs",
+            "acquire_timeout_secs",
+        ];
+        for key in keys {
+            let key = format!("database.postgres.connections.{key}");
+            let set = with(&key, " 42 ").database.postgres.connections;
+            assert_ne!(set, crate::PostgresConnectionsConfig::default(), "{key}");
+            let ignored = with(&key, "many").database.postgres.connections;
+            assert_eq!(
+                ignored,
+                crate::PostgresConnectionsConfig::default(),
+                "{key}"
+            );
+        }
     }
 
     /// Applies one override to a default configuration.

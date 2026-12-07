@@ -1841,6 +1841,8 @@ fn public_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(auth::signin_methods))
         .routes(routes!(auth::tray_handoff_prepare))
         .routes(routes!(auth::tray_handoff))
+        // Direct loopback and the operator Bearer only; checked in the handler.
+        .routes(routes!(crate::local_wake::post_local_wake))
         .routes(routes!(auth::me))
         // The SPA's live socket checks Origin and the caller itself.
         .routes(routes!(crate::live::get_live))

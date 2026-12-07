@@ -20,3 +20,14 @@ store-success-output = false
 fail-fast = false
 retries = 1
 slow-timeout = { period = "60s", terminate-after = 10 }
+
+# The macOS legs build every test binary once and share it as a nextest
+# archive (docs/contributing/ci.md#full-suite-on-windows-and-macos). Tests
+# also launch the helpers and guests the prerequisites build into
+# target/debug (their paths are compiled in) and the pinned workerd with its
+# Pyodide bundle, so the archive carries the top of target/debug too.
+[profile.ci-os.archive]
+include = [
+    { path = "debug", relative-to = "target", depth = 1, on-missing = "error" },
+    { path = "debug/pyodide-bundles", relative-to = "target", on-missing = "warn" },
+]

@@ -1714,6 +1714,7 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(
             set(out),
             {"mode", "check_needs_cargo", "check_needs_node", "check_needs_uv", "release_mode", "os_matrix", "os_legs", "test_parts", "os_test_matrix"}
+            | {"os_archive_runners", "os_archive_matrix"}
             | {f"job_{j.replace('-', '_')}" for j in JOB_CHECKS}
             | {f"check_{c}" for j in STEP_GATED_JOBS for c in JOB_CHECKS[j]}
             | {f"check_{c}" for c in BUILD_ONLY_HOSTED_CHECKS},
@@ -2376,6 +2377,80 @@ class RunnerLayoutTests(unittest.TestCase):
             with self.assertRaisesRegex(ExecError, "whole-workspace"):
                 check_argv(plan("crates/bookclerk-config/src/lib.rs"), "rust_test")
 
+    def test_a_shared_test_build_archives_once_and_parts_only_run(self) -> None:
+        """`build` archives after the prerequisites, `extras` runs the rest, `run` tests one part from the archive."""
+        full = build_plan(["docs/x.md"], INDEX, RELATIONS, force_full=True, guests=GUESTS)
+        art = artifact(full)
+        archive_file = str(CTX.tmp / execute.NEXTEST_ARCHIVE_FILE)
+        suite = {execute.OS_SUITE_ENV: "1"}
+        with mock.patch.dict(os.environ, suite):
+            whole = planned_commands(art, "rust_test", CTX)
+        prereqs = [(key, c.argv) for key, c in whole if key]
+        self.assertTrue(prereqs)
+        rest = [c.argv for key, c in whole if not key][1:]
+        self.assertTrue(rest)
+
+        with mock.patch.dict(os.environ, {**suite, execute.TEST_ARCHIVE_ENV: "build"}):
+            build = planned_commands(art, "rust_test", CTX)
+        self.assertEqual([(key, c.argv) for key, c in build if key], prereqs)
+        mkdir, archive = [c.argv for key, c in build if not key]
+        self.assertEqual(mkdir, ["<mkdir>", str(Path(archive_file).parent)])
+        self.assertEqual(archive[:4], ["cargo", "nextest", "archive", "--tests"])
+        self.assertEqual(archive[archive.index("--profile") + 1], execute.NEXTEST_OS_PROFILE)
+        self.assertEqual(archive[archive.index("--archive-file") + 1], archive_file)
+        self.assertIn("--workspace", archive)
+        self.assertNotIn("--partition", archive)
+
+        with mock.patch.dict(os.environ, {**suite, execute.TEST_ARCHIVE_ENV: "extras"}):
+            extras = planned_commands(art, "rust_test", CTX)
+        # The prerequisites again (each runs once per job), then the rest.
+        self.assertEqual([(key, c.argv) for key, c in extras if key], prereqs)
+        self.assertEqual([c.argv for key, c in extras if not key], rest)
+
+        for k in (1, 2):
+            env = {**suite, execute.TEST_ARCHIVE_ENV: "run", "CI_TEST_PART": f"{k}/2"}
+            with self.subTest(part=k), mock.patch.dict(os.environ, env):
+                run = planned_commands(art, "rust_test", CTX)
+                self.assertEqual([key for key, _ in run], [""], "a part compiles nothing")
+                cmd = run[0][1]
+                argv = cmd.argv
+                self.assertEqual(argv[:3], ["cargo", "nextest", "run"])
+                self.assertEqual(argv[argv.index("--archive-file") + 1], archive_file)
+                self.assertEqual(argv[argv.index("--workspace-remap") + 1], str(CTX.workspace))
+                self.assertEqual(argv[argv.index("--extract-to") + 1], str(CTX.workspace))
+                self.assertIn("--extract-overwrite", argv)
+                self.assertEqual(argv[argv.index("--partition") + 1], f"count:{k}/2")
+                self.assertEqual(argv[argv.index("--profile") + 1], execute.NEXTEST_OS_PROFILE)
+                self.assertIn("binary_id(bookclerk-plugin-catalog::plugin_mutation_lock)", argv[argv.index("-E") + 1])
+                # The archive fixes the targets: no build arguments.
+                self.assertFalse({"--tests", "--workspace", "--exclude", "-p"} & set(argv))
+                self.assertEqual(cmd.env["BOOKCLERK_REQUIRE_TEST_GUESTS"], "1")
+                self.assertIn("BOOKCLERK_WORKERD_BIN", cmd.env)
+
+    def test_a_shared_test_build_refuses_what_it_cannot_do(self) -> None:
+        full = build_plan(["docs/x.md"], INDEX, RELATIONS, force_full=True, guests=GUESTS)
+        art = artifact(full)
+        cases = [
+            ({execute.OS_SUITE_ENV: "1", execute.TEST_ARCHIVE_ENV: "yes"}, "CI_TEST_ARCHIVE"),
+            ({execute.TEST_ARCHIVE_ENV: "run"}, "OS suite"),
+            ({execute.OS_SUITE_ENV: "1", execute.TEST_ARCHIVE_ENV: "build", "CI_TEST_PART": "1/2"}, "every part"),
+            ({execute.OS_SUITE_ENV: "1", execute.TEST_ARCHIVE_ENV: "extras", "CI_TEST_PART": "1/2"}, "every part"),
+        ]
+        for env, message in cases:
+            with self.subTest(env=env), mock.patch.dict(os.environ, env), self.assertRaisesRegex(ExecError, message):
+                planned_commands(art, "rust_test", CTX)
+        with mock.patch.dict(os.environ, {execute.OS_SUITE_ENV: "1", execute.TEST_ARCHIVE_ENV: "build"}):
+            with self.assertRaisesRegex(ExecError, "build-only"):
+                planned_commands(dict(art, build_only=True), "rust_test", CTX)
+
+    def test_the_os_archive_carries_the_helpers(self) -> None:
+        """The `ci-os` profile's archive takes the top of target/debug: helpers, guests and workerd."""
+        with (REPO / ".config" / "nextest.toml").open("rb") as f:
+            include = tomllib.load(f)["profile"][execute.NEXTEST_OS_PROFILE]["archive"]["include"]
+        top = next(i for i in include if i["path"] == "debug")
+        self.assertEqual((top["relative-to"], top["depth"], top["on-missing"]), ("target", 1, "error"))
+        self.assertIn("debug/pyodide-bundles", [i["path"] for i in include])
+
     def test_custom_harness_target_runs_with_cargo_test(self) -> None:
         p = plan("crates/bookclerk-plugin-catalog/src/extract.rs")
         argv = check_argv(p, "rust_test")
@@ -2414,10 +2489,16 @@ class RunnerLayoutTests(unittest.TestCase):
         for job in JOB_CHECKS:
             needs[job] = {"result": "success" if job in BUILD_ONLY_JOBS else "skipped"}
         # The macOS job runs the native-gateway leg, which saves the macOS
-        # cache; `test-os` saves each OS's test cache.
+        # cache; `test-os` saves the Windows test cache and `test-os-build`
+        # the macOS one. The shared macOS parts only test, so they skip.
         needs["macos"] = {"result": "success"}
         needs["test-os"] = {"result": "success"}
+        needs["test-os-build"] = {"result": "success"}
+        needs["test-os-shared"] = {"result": "skipped"}
         self.assertEqual(gate(art, needs), [])
+        self.assertEqual(json.loads(out["os_archive_runners"]), ["macos-latest"])
+        self.assertEqual(json.loads(out["os_archive_matrix"]), [])
+        self.assertTrue(gate(art, dict(needs, **{"test-os-shared": {"result": "success"}})))
 
     def test_build_only_compiles_and_runs_nothing(self) -> None:
         art = self.build_only_artifact()
@@ -2515,6 +2596,8 @@ class RunnerLayoutTests(unittest.TestCase):
             needs[job] = {"result": "success" if job in DRAFT_JOBS else "skipped"}
         # Not resolved Linux-only, so `test` also runs on Windows and macOS.
         needs["test-os"] = {"result": "success"}
+        needs["test-os-build"] = {"result": "success"}
+        needs["test-os-shared"] = {"result": "success"}
         self.assertEqual(gate(art, needs), [])
         # A deferred job that ran anyway is a mismatch the gate reports.
         self.assertTrue(gate(art, dict(needs, e2e={"result": "success"})))
@@ -2603,6 +2686,8 @@ class RunnerLayoutTests(unittest.TestCase):
         self.assertEqual(out["os_legs"], "false")
         self.assertEqual(out["job_windows_cluster"], "false")
         self.assertEqual(json.loads(out["os_test_matrix"]), [])
+        self.assertEqual(json.loads(out["os_archive_runners"]), [])
+        self.assertEqual(json.loads(out["os_archive_matrix"]), [])
         for job in ("check", "test", "e2e", "release", "confinement", "native_gateway", "tray", "postgres", "site"):
             with self.subTest(job=job):
                 self.assertEqual(out[f"job_{job}"], "true")
@@ -2649,9 +2734,45 @@ class RunnerLayoutTests(unittest.TestCase):
                     for n in range(1, (1 if build_only else parts) + 1)
                 ]
                 self.assertEqual(legs, want)
-                # CI Gate needs it wherever it runs.
+                # macOS builds once and shares it: one build leg, and in the
+                # queue one leg per part that runs from it.
+                self.assertEqual(json.loads(out["os_archive_runners"]), [r for r, _ in execute.OS_ARCHIVE_PARTS])
+                shared = [
+                    {"os": runner, "part": n, "parts": parts}
+                    for runner, parts in execute.OS_ARCHIVE_PARTS
+                    for n in range(1, parts + 1)
+                ]
+                self.assertEqual(json.loads(out["os_archive_matrix"]), [] if build_only else shared)
+                # CI Gate needs them wherever they run.
                 self.assertTrue(expected_jobs(art)["test-os"])
+                self.assertTrue(expected_jobs(art)["test-os-build"])
+                self.assertEqual(expected_jobs(art)["test-os-shared"], not build_only)
         self.assertEqual(job_outputs(self.ready_artifact("Cargo.lock", linux_only=False))["job_windows_cluster"], "true")
+
+    def test_a_selective_shared_test_build_runs_one_part(self) -> None:
+        """A run testing only some packages archives them and runs them in one part, as `test-os` does."""
+        art = self.ready_artifact("crates/bookclerk-cli/src/main.rs", linux_only=False)
+        self.assertFalse(execute.plan_from_dict(art["execution"]).params("rust_test").get("workspace"))
+        out = job_outputs(art)
+        self.assertEqual(json.loads(out["os_archive_matrix"]), [{"os": r, "part": 1, "parts": 1} for r, _ in execute.OS_ARCHIVE_PARTS])
+        env = {execute.OS_SUITE_ENV: "1", execute.TEST_ARCHIVE_ENV: "run", "CI_TEST_PART": "1/1"}
+        with mock.patch.dict(os.environ, env):
+            argv = [c.argv for _, c in planned_commands(art, "rust_test", CTX)]
+        self.assertEqual(len(argv), 1)
+        self.assertIn("--archive-file", argv[0])
+        self.assertNotIn("--partition", argv[0])
+
+    def test_a_shared_test_build_needs_packages_to_archive(self) -> None:
+        """With no package to test, no part runs from an archive and the archive steps refuse."""
+        art = self.ready_artifact("crates/bookclerk-cli/src/main.rs", linux_only=False)
+        params = art["execution"]["checks"]["rust_test"]["params"]
+        for key in ("packages", "workspace"):
+            params.pop(key, None)
+        self.assertEqual(json.loads(job_outputs(art)["os_archive_matrix"]), [])
+        for mode in ("build", "run"):
+            env = {execute.OS_SUITE_ENV: "1", execute.TEST_ARCHIVE_ENV: mode}
+            with self.subTest(mode=mode), mock.patch.dict(os.environ, env), self.assertRaisesRegex(ExecError, "needs packages"):
+                planned_commands(art, "rust_test", CTX)
 
     def test_linux_only_and_build_only_are_exclusive(self) -> None:
         with self.assertRaises(ExecError):

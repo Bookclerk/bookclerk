@@ -7,7 +7,10 @@
 //! database), record each job's routing requirements
 //! (`control_plane::resolve_job_requirements`), and write the rows with
 //! `enqueue_job`. Any live `bookclerkd` node of the library, or a branch node
-//! trusted with the job, claims them through the routed claim. The CLI then
+//! trusted with the job, claims them through the routed claim. The CLI
+//! wakes the daemon on this machine right after the write
+//! ([`crate::daemon_wake`]), so it claims them at once rather than at its
+//! next backstop pass. The CLI then
 //! waits for every job, printing progress as it changes; Ctrl-C asks each
 //! unfinished job to cancel.
 //!
@@ -135,6 +138,9 @@ pub(crate) async fn admit(
             EnqueueOutcome::QueueFull => Queued::QueueFull,
         });
     }
+    // Wake the daemon now rather than when the command exits: the command
+    // goes on to wait for these jobs.
+    crate::daemon_wake::flush().await;
     Ok(out)
 }
 
@@ -606,6 +612,7 @@ pub(crate) async fn wait_for_jobs(
                 for id in ids.iter().filter(|id| !done.contains_key(*id)) {
                     let _ = store.request_job_cancel(id).await;
                 }
+                crate::daemon_wake::flush().await;
                 ctrl_c.set(tokio::signal::ctrl_c());
             }
         }

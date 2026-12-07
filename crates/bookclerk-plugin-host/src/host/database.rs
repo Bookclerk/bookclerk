@@ -182,6 +182,10 @@ pub struct ExternalDatabase {
     first_party_kind: Option<DatabasePluginKind>,
     /// The URL used by this PostgreSQL session and all of its database bindings.
     postgres_url: Option<Arc<std::sync::OnceLock<bookclerk_config::ConnectedPostgresUrl>>>,
+    /// The connection budget this PostgreSQL guest was started with. The
+    /// guest sizes its pools once, so every open sends this budget and a
+    /// reload that changes it is refused.
+    postgres_connections: Option<bookclerk_config::PostgresConnectionsConfig>,
     /// Guest HOME / data directory passed in the factory context.
     plugin_data_dir: std::path::PathBuf,
     /// Granted `[database.<id>]` settings delivered to third-party adapters
@@ -289,12 +293,16 @@ impl ExternalDatabase {
             )
             .await?,
         );
+        let postgres_connections = postgres_url
+            .is_some()
+            .then_some(config.database.postgres.connections);
         Ok(Self {
             session,
             plugin_id: plugin.manifest.id.clone(),
             adapter_plugin_key: plugin.plugin_key().canonical().to_string(),
             first_party_kind,
             postgres_url,
+            postgres_connections,
             plugin_data_dir,
             settings_json: config_json,
             files_dir: config.paths().files_dir.clone(),
@@ -323,6 +331,12 @@ impl ExternalDatabase {
             if !resolve_postgres_url(candidate).is_ok_and(|url| url.as_str() == active.as_str()) {
                 return false;
             }
+        }
+        if self
+            .postgres_connections
+            .is_some_and(|started| started != candidate.database.postgres.connections)
+        {
+            return false;
         }
         self.bind_runtime_config(candidate);
         true
@@ -1860,6 +1874,11 @@ impl ExternalDatabase {
                 binding: Some(binding.to_string()),
                 database: Some(unit_ref.to_string()),
                 provision,
+                connections: postgres_connection_budget(
+                    &self
+                        .postgres_connections
+                        .unwrap_or(config.database.postgres.connections),
+                ),
             },
             None => {
                 let adapter_config = bookclerk_plugin_abi::DatabaseAdapterConfig {
@@ -3577,11 +3596,28 @@ fn connect_bindings(
                 binding: None,
                 database: None,
                 provision: true,
+                connections: postgres_connection_budget(&config.database.postgres.connections),
             }
         }
         None => return adapter_config_bindings(&data_dir, settings_json),
     };
     binding_values_from_params(&params).map_err(|err| DbErr::Custom(err.to_string()))
+}
+
+/// The first-party Postgres guest's connection budget, from
+/// `[database.postgres.connections]`.
+fn postgres_connection_budget(
+    c: &bookclerk_config::PostgresConnectionsConfig,
+) -> bookclerk_plugin_abi::PostgresConnectionBudget {
+    bookclerk_plugin_abi::PostgresConnectionBudget {
+        max: c.max,
+        library: c.library,
+        per_binding: c.per_binding,
+        maintenance: c.maintenance,
+        listener: c.listener,
+        idle_timeout_secs: c.idle_timeout_secs,
+        acquire_timeout_secs: c.acquire_timeout_secs,
+    }
 }
 
 /// Public third-party adapter binding values (granted settings + data dir).
@@ -3747,9 +3783,29 @@ mod tests {
             url
         };
         assert!(binding_url() == original);
+        let DbConnectParams::Postgres { connections, .. } =
+            bookclerk_plugin_abi::connect_params_from_bindings(&binding().unwrap()).unwrap()
+        else {
+            panic!("expected PostgreSQL binding");
+        };
+        assert_eq!(
+            connections,
+            postgres_connection_budget(&cfg.database.postgres.connections)
+        );
+        assert_eq!(
+            postgres_connection_budget(&bookclerk_config::PostgresConnectionsConfig::default()),
+            bookclerk_plugin_abi::PostgresConnectionBudget::default(),
+            "host and guest agree on the default budget"
+        );
         let mut live = cfg.clone();
         assert!(active.accepts_runtime_config(&mut live));
         assert!(live.connected_postgres_url.is_some());
+        let mut resized = cfg.clone();
+        resized.database.postgres.connections.max += 1;
+        assert!(
+            !active.accepts_runtime_config(&mut resized),
+            "a changed connection budget needs a restart"
+        );
 
         std::fs::write(&file, replacement).unwrap();
         assert!(!active.accepts_runtime_config(&mut live.clone()));

@@ -172,7 +172,7 @@ impl DatabaseConfig {
                             .into(),
                     ));
                 }
-                Ok(())
+                self.postgres.connections.validate()
             }
         }
     }
@@ -224,6 +224,10 @@ pub struct DatabasePostgresConfig {
     /// `url` and `url_file` still win when set.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stored_credential: bool,
+    /// How many server connections this node's guest may open
+    /// (`[database.postgres.connections]`).
+    #[serde(default, skip_serializing_if = "PostgresConnectionsConfig::is_default")]
+    pub connections: PostgresConnectionsConfig,
 }
 
 impl Default for DatabasePostgresConfig {
@@ -233,7 +237,96 @@ impl Default for DatabasePostgresConfig {
             url: None,
             url_file: None,
             stored_credential: false,
+            connections: PostgresConnectionsConfig::default(),
         }
+    }
+}
+
+/// PostgreSQL connection budget of one node (`[database.postgres.connections]`).
+///
+/// Every connection the node's Postgres guest opens comes out of `max`: the
+/// library pool takes `library`, `maintenance` and `listener` are set aside,
+/// and plugin database bindings share the rest, each binding's pool holding
+/// at most `per_binding`. Every host that opens the library (each shared
+/// branch, and the CLI while it runs beside the daemon) has a budget of its
+/// own, so size the server for their sum. See `docs/server/database.md`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PostgresConnectionsConfig {
+    /// Most server connections the guest holds at once, every pool and
+    /// reserve included (default 20).
+    pub max: u32,
+    /// Size of the library pool, at least 1 (default 10).
+    pub library: u32,
+    /// Most connections one plugin database binding's pool holds, at least 1
+    /// (default 2).
+    pub per_binding: u32,
+    /// Connections set aside for creating and dropping binding databases and
+    /// staging restores (default 2).
+    pub maintenance: u32,
+    /// Connections set aside for long-lived notification listeners
+    /// (default 0: none are opened yet).
+    pub listener: u32,
+    /// Seconds an idle connection is kept before it is closed; `0` keeps idle
+    /// connections open (default 300).
+    pub idle_timeout_secs: u64,
+    /// Seconds a caller waits for a connection or for room in the budget
+    /// before it fails, at least 1 (default 30).
+    pub acquire_timeout_secs: u64,
+}
+
+impl Default for PostgresConnectionsConfig {
+    fn default() -> Self {
+        Self {
+            max: 20,
+            library: 10,
+            per_binding: 2,
+            maintenance: 2,
+            listener: 0,
+            idle_timeout_secs: 300,
+            acquire_timeout_secs: 30,
+        }
+    }
+}
+
+impl PostgresConnectionsConfig {
+    /// True when every field holds its default (left out when serialized).
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Checks that the budget can be honoured.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::Invalid`] when `library` or `per_binding` is
+    /// 0 (every pool needs a connection to run batches on), `acquire_timeout_secs` is
+    /// 0, or `library + maintenance + listener` exceeds `max`.
+    pub fn validate(&self) -> Result<()> {
+        let invalid = |what: String| {
+            Err(ConfigError::Invalid(format!(
+                "[database.postgres.connections] {what}"
+            )))
+        };
+        if self.library < 1 {
+            return invalid("library must be at least 1".into());
+        }
+        if self.per_binding < 1 {
+            return invalid("per_binding must be at least 1".into());
+        }
+        if self.acquire_timeout_secs == 0 {
+            return invalid("acquire_timeout_secs must be at least 1".into());
+        }
+        let fixed =
+            u64::from(self.library) + u64::from(self.maintenance) + u64::from(self.listener);
+        if fixed > u64::from(self.max) {
+            return invalid(format!(
+                "library + maintenance + listener ({fixed}) exceeds max ({})",
+                self.max
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -358,6 +451,89 @@ mod tests {
             DatabasePluginKind::parse("cargo:https://evil.example#something#postgres").is_none()
         );
         assert!(DatabasePluginKind::parse("platform:bookclerk/echo#echo").is_none());
+    }
+
+    #[test]
+    fn postgres_connections_parse_from_their_own_table() {
+        let db: DatabaseConfig = toml::from_str(
+            r#"
+            plugin = "postgres"
+            [postgres]
+            url = "postgres://u@h/db"
+            [postgres.connections]
+            max = 10
+            library = 6
+            per_binding = 2
+            maintenance = 1
+            listener = 1
+            idle_timeout_secs = 60
+            acquire_timeout_secs = 5
+            "#,
+        )
+        .unwrap();
+        let c = db.postgres.connections;
+        assert_eq!((c.max, c.library, c.per_binding), (10, 6, 2));
+        assert_eq!((c.maintenance, c.listener), (1, 1));
+        assert_eq!((c.idle_timeout_secs, c.acquire_timeout_secs), (60, 5));
+        db.validate().unwrap();
+
+        let defaults: DatabasePostgresConfig =
+            toml::from_str("url = \"postgres://u@h/db\"").unwrap();
+        assert!(defaults.connections.is_default());
+        let written = toml::to_string(&defaults).unwrap();
+        assert!(!written.contains("connections"), "{written}");
+
+        let typo = toml::from_str::<DatabasePostgresConfig>("[connections]\nlibary = 3");
+        assert!(typo.is_err(), "a misspelled budget key must not be ignored");
+    }
+
+    #[test]
+    fn postgres_connections_reject_budgets_they_cannot_honour() {
+        let with = |connections: PostgresConnectionsConfig| DatabaseConfig {
+            plugin: "postgres".into(),
+            postgres: DatabasePostgresConfig {
+                url: Some("postgres://u@h/db".into()),
+                connections,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let base = PostgresConnectionsConfig::default();
+        for (bad, needle) in [
+            (
+                PostgresConnectionsConfig { library: 0, ..base },
+                "library must",
+            ),
+            (
+                PostgresConnectionsConfig {
+                    per_binding: 0,
+                    ..base
+                },
+                "per_binding",
+            ),
+            (
+                PostgresConnectionsConfig {
+                    acquire_timeout_secs: 0,
+                    ..base
+                },
+                "acquire_timeout_secs",
+            ),
+            (
+                PostgresConnectionsConfig { max: 11, ..base },
+                "(12) exceeds max (11)",
+            ),
+        ] {
+            let err = with(bad).validate().unwrap_err().to_string();
+            assert!(err.contains(needle), "{err}");
+        }
+        let smallest = PostgresConnectionsConfig {
+            max: 2,
+            library: 2,
+            maintenance: 0,
+            listener: 0,
+            ..base
+        };
+        with(smallest).validate().unwrap();
     }
 
     #[test]
