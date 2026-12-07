@@ -125,23 +125,41 @@ impl CallScope {
     ///
     /// The call's span, or `None` with no call or several in flight.
     pub(crate) fn current_span(&self) -> Option<tracing::Span> {
-        let state = self.state.lock().ok()?;
-        let mut live = state.in_flight.iter().filter_map(Weak::upgrade);
-        let only = live.next()?;
-        if live.next().is_some() {
-            return None;
+        let (live, _) = self.snapshot()?;
+        match live.as_slice() {
+            [only] => Some(only.span.clone()),
+            _ => None,
         }
-        Some(only.span.clone())
+    }
+
+    /// The calls in flight and the last one that ended, read under the lock
+    /// and returned after it is released.
+    ///
+    /// Upgrading a call's weak entry makes the caller an owner: if the vat
+    /// drops the call's last guard meanwhile, the caller's copy is the one
+    /// whose drop ends the call, and [`CallEntry`]'s drop takes the lock.
+    /// Returning the copies after the guard is gone keeps that drop from
+    /// running under the lock it needs.
+    ///
+    /// # Returns
+    ///
+    /// The live calls and the last ended one, or `None` if the lock is
+    /// poisoned.
+    fn snapshot(&self) -> Option<(Vec<Arc<CallEntry>>, Option<(tracing::Span, Instant)>)> {
+        let state = self.state.lock().ok()?;
+        let live = state.in_flight.iter().filter_map(Weak::upgrade).collect();
+        let last_ended = state.last_ended.clone();
+        drop(state);
+        Some((live, last_ended))
     }
 
     /// [`Self::route`] for a line read at `now`.
     fn route_at(&self, now: Instant) -> Route {
-        let Ok(state) = self.state.lock() else {
+        let Some((live, last_ended)) = self.snapshot() else {
             return Route::Process;
         };
-        let live: Vec<Arc<CallEntry>> = state.in_flight.iter().filter_map(Weak::upgrade).collect();
         match live.as_slice() {
-            [] => match &state.last_ended {
+            [] => match &last_ended {
                 Some((span, ended)) if now.saturating_duration_since(*ended) <= OUTPUT_GRACE => {
                     Route::Call(span.clone())
                 }
@@ -259,6 +277,27 @@ mod tests {
         drop(kept);
         assert!(matches!(scope.route(), Route::Call(_)));
         drop(second);
+    }
+
+    /// A reader that holds the last copy of a call's entry can drop it
+    /// without deadlocking: the copy outlives the lock it was read under.
+    #[test]
+    fn a_reader_holding_the_last_copy_of_a_call_can_drop_it() {
+        let scope = CallScope::default();
+        let guard = scope.begin(named("a"));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let reader = scope.clone();
+        let (live, _) = reader.snapshot().unwrap();
+        drop(guard);
+        std::thread::spawn(move || {
+            drop(live);
+            let routed = matches!(reader.route(), Route::Call(_));
+            let _ = done_tx.send(routed);
+        });
+        let routed = done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("dropping the last copy of a call deadlocked");
+        assert!(routed, "the call that just ended still takes the line");
     }
 
     /// Only a single call in flight is current; an ended one is not.
