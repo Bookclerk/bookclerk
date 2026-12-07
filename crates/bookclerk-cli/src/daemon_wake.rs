@@ -64,18 +64,24 @@ fn wake_url(base: &str) -> String {
 
 /// The loopback address to wake the daemon on, from its `listen` set.
 ///
-/// A loopback bind is used as written, with its own port. Failing that, a
-/// wildcard bind (`0.0.0.0` / `::`) is reached on the loopback address of
-/// its family. A daemon that listens only on concrete non-loopback
-/// addresses gets no wake, so the operator token never leaves the machine.
+/// A bind on `127.0.0.1` or `::1` is used as written, with its own port.
+/// Failing that, a wildcard bind (`0.0.0.0` / `::`) is reached on the
+/// loopback address of its family. Those are the only addresses the wake
+/// route accepts as its `Host`, so another loopback bind (`127.0.0.2`) gets
+/// no wake, and neither does a daemon that listens only on non-loopback
+/// addresses: the operator token never leaves the machine.
 ///
 /// # Returns
 ///
-/// The address, or `None` when the daemon has no loopback or wildcard bind
-/// (or the set does not parse).
+/// The address, or `None` when the daemon has no such bind (or the set
+/// does not parse).
 fn wake_addr(listen: &ListenAddrs) -> Option<SocketAddr> {
     let addrs = listen.socket_addrs().ok()?;
-    if let Some(addr) = addrs.iter().find(|a| a.ip().is_loopback()) {
+    let canonical = |ip: IpAddr| match ip {
+        IpAddr::V4(v4) => v4 == Ipv4Addr::LOCALHOST,
+        IpAddr::V6(v6) => v6 == Ipv6Addr::LOCALHOST,
+    };
+    if let Some(addr) = addrs.iter().find(|a| canonical(a.ip())) {
         return Some(*addr);
     }
     addrs.iter().find(|a| a.ip().is_unspecified()).map(|a| {
@@ -227,6 +233,8 @@ mod tests {
     fn a_daemon_off_loopback_gets_no_wake() {
         assert_eq!(wake_addr(&ListenAddrs::from("192.168.1.5:9000")), None);
         assert_eq!(wake_addr(&ListenAddrs::from("[2001:db8::1]:9000")), None);
+        // The wake route accepts only localhost, 127.0.0.1 and ::1 as Host.
+        assert_eq!(wake_addr(&ListenAddrs::from("127.0.0.2:8787")), None);
     }
 
     #[test]

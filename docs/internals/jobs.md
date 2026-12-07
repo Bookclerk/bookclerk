@@ -673,11 +673,11 @@ backstop pass. Topics are `jobs`, `events`, `deliveries`, `control` and
   library's sealed secrets (or `BOOKCLERK_OPERATOR_TOKEN`) when it opens the
   library, and sends it only in the header. Without a token, CLI writes
   wait for the backstop.
-- **The token stays on the machine.** The CLI sends the wake to a loopback
-  bind from `daemon.listen` (with that bind's own port), or to `127.0.0.1`
-  or `::1` on a wildcard bind's port, and never through a proxy that
-  `HTTP_PROXY` names. A daemon that listens only on other addresses gets
-  no wake.
+- **The token stays on the machine.** The CLI sends the wake to a
+  `127.0.0.1` or `::1` bind from `daemon.listen` (with that bind's own
+  port), or to `127.0.0.1` or `::1` on a wildcard bind's port, and never
+  through a proxy that `HTTP_PROXY` names. A daemon that listens only on
+  other addresses, `127.0.0.2` included, gets no wake.
 
 ### The backstop
 
