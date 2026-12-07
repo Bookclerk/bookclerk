@@ -18,8 +18,10 @@
 //! The route takes the operator token as a Bearer header (never a
 //! session cookie, which a browser could send) and only a direct
 //! loopback connection, like the tray hand-off. Wrong tokens count toward
-//! the sign-in throttle. The body is parsed only after that check, so it
-//! is operator input, not an untrusted-input boundary.
+//! the sign-in throttle. The body is parsed only after that check, by
+//! [`commit_signal::parse_wake_request`], the `local_wake_request` fuzz
+//! target's boundary (with operator authentication off, any direct
+//! loopback caller reaches it).
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -28,68 +30,12 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use bookclerk_library::commit_signal::{self, CommitTopic, CommitTopics};
-use serde::Deserialize;
+use bookclerk_library::commit_signal::{self, CommitTopic};
 
 use crate::api::AppState;
 use crate::auth::{
     authorize_operator_bearer_only, is_direct_loopback_handoff, too_many_requests, ClientIp,
 };
-
-/// A family of tables whose commits wake the daemon's workers, as the
-/// wake route names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum WakeTopic {
-    /// Jobs were queued, released, cancelled or rescheduled: wakes the
-    /// job workers.
-    Jobs,
-    /// Events or queue messages were published: wakes the event
-    /// dispatcher.
-    Events,
-    /// Event deliveries were written, retried or resumed: wakes the
-    /// delivery workers.
-    Deliveries,
-    /// Plugin instances, deployments, nodes or configuration changed:
-    /// wakes the placement scheduler and configuration caches.
-    Control,
-    /// Library links or remote plugin consents changed: wakes the link
-    /// supervisors.
-    Links,
-}
-
-impl From<WakeTopic> for CommitTopic {
-    fn from(topic: WakeTopic) -> Self {
-        match topic {
-            WakeTopic::Jobs => Self::Jobs,
-            WakeTopic::Events => Self::Events,
-            WakeTopic::Deliveries => Self::Deliveries,
-            WakeTopic::Control => Self::Control,
-            WakeTopic::Links => Self::Links,
-        }
-    }
-}
-
-/// What a local process committed: the topics to wake.
-#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct LocalWakeRequest {
-    /// The topics whose workers should look for work now. Repeats fold
-    /// into one; an empty list wakes nothing.
-    #[schema(example = json!(["jobs"]))]
-    topics: Vec<WakeTopic>,
-}
-
-impl LocalWakeRequest {
-    /// The topics as one set.
-    fn topic_set(&self) -> CommitTopics {
-        let mut set = CommitTopics::default();
-        for topic in &self.topics {
-            set.insert(CommitTopic::from(*topic));
-        }
-        set
-    }
-}
 
 /// Wakes this daemon's workers for commits a local CLI command made.
 ///
@@ -109,7 +55,7 @@ impl LocalWakeRequest {
     post,
     path = "/api/local/wake",
     security(("operatorToken" = [])),
-    request_body = LocalWakeRequest,
+    request_body = bookclerk_library::commit_signal::WakeRequest,
     responses(
         (status = 204, description = "The workers of the named topics were woken."),
         (status = 400, description = "The body is not a list of known topics."),
@@ -142,12 +88,11 @@ pub(crate) async fn post_local_wake(
         }
         auth.clear_login_failures(&client_key).await;
     }
-    // Parsed only once the caller proved it is the operator, so no
-    // unauthenticated bytes reach the JSON parser.
-    let Ok(body) = serde_json::from_slice::<LocalWakeRequest>(&body) else {
+    // Parsed only once the caller proved it is the operator (or operator
+    // authentication is off), through the fuzzed sans-IO reader.
+    let Ok(topics) = commit_signal::parse_wake_request(&body) else {
         return Err(StatusCode::BAD_REQUEST);
     };
-    let topics = body.topic_set();
     tracing::debug!(
         topics = ?topics.iter().map(CommitTopic::as_str).collect::<Vec<_>>(),
         "local wake"

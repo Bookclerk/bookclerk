@@ -115,6 +115,8 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/auth/totp/login", "deny"],
   ["GET", "/api/auth/tray-handoff", "deny"],
   ["POST", "/api/auth/tray-handoff/prepare", "deny"],
+  // A local CLI's wake for the daemon's workers: loopback only, never a visitor.
+  ["POST", "/api/local/wake", "deny"],
   ["POST", "/api/auth/verify-email", "deny"],
 
   // Libraries, branches, shared branches and nodes: read-only views, no links.

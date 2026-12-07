@@ -58,7 +58,20 @@ use tokio::sync::watch;
 
 /// What a background worker waits for: a family of tables whose committed
 /// writes may give it work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    serde::Deserialize,
+    serde::Serialize,
+    utoipa::ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum CommitTopic {
     /// `jobs`: a job was queued, released, finished or rescheduled. The
     /// job workers wait for it.
@@ -437,6 +450,62 @@ fn signal_local(topics: CommitTopics) {
     signal(topics);
 }
 
+/// The longest wake request body [`parse_wake_request`] reads, in bytes:
+/// room for every topic many times over.
+pub const MAX_WAKE_REQUEST_BYTES: usize = 1024;
+
+/// The body of the daemon's local wake route (`POST /api/local/wake`):
+/// the topics a local process committed, whose workers should look for
+/// work now.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WakeRequest {
+    /// The topics to wake. Repeats fold into one; an empty list wakes
+    /// nothing.
+    #[schema(example = json!(["jobs"]))]
+    pub topics: Vec<CommitTopic>,
+}
+
+impl WakeRequest {
+    /// The request's topics as one set.
+    #[must_use]
+    pub fn topic_set(&self) -> CommitTopics {
+        let mut set = CommitTopics::default();
+        for topic in &self.topics {
+            set.insert(*topic);
+        }
+        set
+    }
+}
+
+/// Reads a local wake request body from its raw bytes, the way the
+/// daemon's route does.
+///
+/// # Arguments
+///
+/// * `body` - The request body.
+///
+/// # Returns
+///
+/// The topics it names.
+///
+/// # Errors
+///
+/// Returns [`crate::LibraryError::Invalid`] for a body over
+/// [`MAX_WAKE_REQUEST_BYTES`], or one that is not a JSON object whose only
+/// field, written once, is `topics`, an array of topic names
+/// ([`CommitTopic::as_str`]).
+pub fn parse_wake_request(body: &[u8]) -> crate::Result<CommitTopics> {
+    if body.len() > MAX_WAKE_REQUEST_BYTES {
+        return Err(crate::LibraryError::Invalid(format!(
+            "wake body is over {MAX_WAKE_REQUEST_BYTES} bytes"
+        )));
+    }
+    serde_json::from_slice::<WakeRequest>(body)
+        .map(|request| request.topic_set())
+        .map_err(|err| crate::LibraryError::Invalid(format!("wake body: {err}")))
+}
+
 /// The topics this process's own commits signalled since the last call,
 /// and forgets them. A short-lived writer (the `bookclerk` CLI) sends them
 /// to the node's daemon so its workers wake for the CLI's writes; see the
@@ -635,6 +704,43 @@ mod tests {
         assert_eq!(CommitTopic::for_table("node_status"), None);
         assert_eq!(CommitTopic::for_table("event_subscriber_nodes"), None);
         assert_eq!(CommitTopic::for_table("live_topic_revisions"), None);
+    }
+
+    #[test]
+    fn a_wake_request_reads_known_topics_only() {
+        let topics = parse_wake_request(br#"{"topics":["jobs","links","jobs"]}"#).expect("valid");
+        assert!(topics.contains(CommitTopic::Jobs));
+        assert!(topics.contains(CommitTopic::Links));
+        assert!(!topics.contains(CommitTopic::Events));
+        assert!(parse_wake_request(br#"{"topics":[]}"#)
+            .expect("empty")
+            .is_empty());
+        for bad in [
+            &br#"{"topics":["users"]}"#[..],
+            br#"{"topics":["jobs"],"extra":1}"#,
+            br#"{"topics":["jobs"],"topics":[]}"#,
+            br#"{}"#,
+            br#"["jobs"]"#,
+            b"not json",
+        ] {
+            assert!(
+                parse_wake_request(bad).is_err(),
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        let long = format!(r#"{{"topics":[{}"jobs"]}}"#, r#""jobs","#.repeat(200));
+        assert!(parse_wake_request(long.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn serde_names_match_the_wire_names() {
+        for topic in CommitTopic::ALL {
+            assert_eq!(
+                serde_json::to_value(topic).expect("serialize"),
+                serde_json::Value::from(topic.as_str())
+            );
+        }
     }
 
     #[test]

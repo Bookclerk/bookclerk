@@ -394,7 +394,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/LocalWakeRequest"
+                "$ref": "#/components/schemas/WakeRequest"
               }
             }
           },
@@ -63325,6 +63325,17 @@
           }
         }
       },
+      "CommitTopic": {
+        "type": "string",
+        "description": "What a background worker waits for: a family of tables whose committed\nwrites may give it work.",
+        "enum": [
+          "jobs",
+          "events",
+          "deliveries",
+          "control",
+          "links"
+        ]
+      },
       "ConfigOptionValueInfo": {
         "type": "object",
         "description": "One allowed value for a storefront config option.",
@@ -69490,26 +69501,6 @@
             "description": "The sessions; each is answered on its own."
           }
         }
-      },
-      "LocalWakeRequest": {
-        "type": "object",
-        "description": "What a local process committed: the topics to wake.",
-        "required": [
-          "topics"
-        ],
-        "properties": {
-          "topics": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/WakeTopic"
-            },
-            "description": "The topics whose workers should look for work now. Repeats fold\ninto one; an empty list wakes nothing.",
-            "example": [
-              "jobs"
-            ]
-          }
-        },
-        "additionalProperties": false
       },
       "LoginBegin": {
         "type": "object",
@@ -86159,16 +86150,25 @@
           }
         }
       },
-      "WakeTopic": {
-        "type": "string",
-        "description": "A family of tables whose commits wake the daemon's workers, as the\nwake route names it.",
-        "enum": [
-          "jobs",
-          "events",
-          "deliveries",
-          "control",
-          "links"
-        ]
+      "WakeRequest": {
+        "type": "object",
+        "description": "The body of the daemon's local wake route (`POST /api/local/wake`):\nthe topics a local process committed, whose workers should look for\nwork now.",
+        "required": [
+          "topics"
+        ],
+        "properties": {
+          "topics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommitTopic"
+            },
+            "description": "The topics to wake. Repeats fold into one; an empty list wakes\nnothing.",
+            "example": [
+              "jobs"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "WindowBooks": {
         "type": "object",
