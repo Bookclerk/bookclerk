@@ -5,8 +5,12 @@
 -- reports.injection_check: the advisory prompt-injection screen, run the
 -- first time an agent reads a report ('suspected', or 'not_flagged' when the
 -- model found nothing in the part it read); NULL until then, and while the
--- daily neuron budget is spent.
+-- daily neuron budget is spent. injection_screened is how many characters of
+-- the report's text the model read, injection_total how many it holds. Only
+-- 'suspected' reaches an agent, as a warning with that coverage.
 ALTER TABLE reports ADD COLUMN injection_check TEXT;
+ALTER TABLE reports ADD COLUMN injection_screened INTEGER;
+ALTER TABLE reports ADD COLUMN injection_total INTEGER;
 
 -- access_log.client: the MCP client's domain for rows an agent caused
 -- ("mcp:*" actions); NULL for dashboard rows.

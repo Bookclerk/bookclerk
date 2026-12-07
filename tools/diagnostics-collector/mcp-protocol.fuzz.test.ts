@@ -16,7 +16,6 @@ import { describe, it } from "vitest";
 import {
   LEGACY_VERSIONS,
   MAX_ID_CHARS,
-  MAX_REQUEST_CHARS,
   META_CAPABILITIES,
   META_VERSION,
   MODERN_VERSIONS,
@@ -92,7 +91,7 @@ function expected(i: McpHttpInput): Want {
   ) {
     return err(406, -32600);
   }
-  if (i.body.length > MAX_REQUEST_CHARS) return err(413, -32600);
+  if (i.body === null) return err(413, -32600);
   let msg: unknown;
   try {
     msg = JSON.parse(i.body);
@@ -295,10 +294,7 @@ describe("MCP request parser", () => {
       request(text),
     ]);
     for (const [name, input] of all) checkRequest(input, name);
-    checkRequest(
-      { ...request(seed("mcp_request", "ping.json")), body: " ".repeat(MAX_REQUEST_CHARS + 1) },
-      "oversized",
-    );
+    checkRequest({ ...request(seed("mcp_request", "ping.json")), body: null }, "oversized");
     const rand = rng(20261210);
     const keys = Object.keys(HEADERS) as (keyof typeof HEADERS)[];
     for (let n = 0; n < 6000; n++) {
@@ -309,7 +305,7 @@ describe("MCP request parser", () => {
         if (key === "method") base.method = value ?? "POST";
         else base[key] = value;
       }
-      if (rand() < 0.8) base.body = mutate(rand, base.body, BODY_FRAGMENTS);
+      if (rand() < 0.8) base.body = mutate(rand, base.body ?? "", BODY_FRAGMENTS);
       checkRequest(base, `iteration ${n}: ${JSON.stringify(base).slice(0, 400)}`);
     }
   });

@@ -19,7 +19,7 @@ import {
   parseRevokeForm,
 } from "./mcp-oauth.ts";
 import { TRUST_META_KEY } from "./mcp-reply.ts";
-import { parseScreenAnswer, screenText } from "./mcp-screen.ts";
+import { SCREEN_INPUT_CHARS, parseScreenAnswer, screenText } from "./mcp-screen.ts";
 import { fileKind, windowText } from "./mcp-server.ts";
 import { buildIndex } from "./sealed-index.ts";
 import { parseSealKey, sealBytes } from "./sealed-reports.ts";
@@ -415,7 +415,11 @@ async function storeSealed(env: DashboardEnv, files: [string, Uint8Array][]): Pr
  * @param env - Bindings.
  * @param message - The event message.
  */
-async function seedReport(env: DashboardEnv, message: string): Promise<void> {
+async function seedReport(
+  env: DashboardEnv,
+  message: string,
+  extraEvents: Record<string, unknown>[] = [],
+): Promise<void> {
   const key = `diagnostics/1.2.0/${REPORT}.json`;
   await run(
     env.DASHBOARD_DB,
@@ -436,6 +440,7 @@ async function seedReport(env: DashboardEnv, message: string): Promise<void> {
       events: [
         { ts_unix_ms: 1, level: "ERROR", target: "bookclerkd::api", message, fields: [["k", "v"]] },
         { ts_unix_ms: 2, level: "INFO", target: "x", message: "second", fields: [] },
+        ...extraEvents,
       ],
     },
   };
@@ -516,7 +521,9 @@ describe("MCP server", () => {
     const c = got.structuredContent.collector;
     assert.equal(c.events_total, 2);
     assert.equal(c.next_event_offset, 1);
-    assert.equal(c.injection_check, "unchecked");
+    // Unscreened, and never a verdict of "clear": no warning field at all.
+    assert.equal(Object.hasOwn(c, "injection_warning"), false);
+    assert.equal(Object.hasOwn(c, "injection_check"), false);
     const text = JSON.stringify(got.structuredContent.submitted);
     assert.match(text, /hxxps:\/\/evil\.example\/x/);
     assert.equal(/[‮\u0007]/.test(text), false);
@@ -912,14 +919,15 @@ describe("MCP server", () => {
     assert.match(String(refused.structuredContent.collector.error), /Rate limit/);
   });
 
-  it("screens a report once and keeps the verdict", async () => {
+  it("screens a report once and warns only when it flags something, with coverage", async () => {
     let calls = 0;
+    let answer = "YES";
     const env: DashboardEnv = {
       ...makeEnv(),
       AI: {
         run: () => {
           calls++;
-          return Promise.resolve({ response: "YES" });
+          return Promise.resolve({ response: answer });
         },
       },
       TRIAGE_BUDGET: testEnv.TEST_OAUTH_KV,
@@ -928,7 +936,11 @@ describe("MCP server", () => {
     const access = String((await connect(env)).access_token);
     for (let i = 0; i < 2; i++) {
       const got = await tool(env, access, "get_report", { report_id: REPORT });
-      assert.equal(got.structuredContent.collector.injection_check, "suspected");
+      const warning = got.structuredContent.collector.injection_warning as Record<string, unknown>;
+      assert.ok(warning);
+      assert.ok(Number(warning.screened_chars) > 0);
+      assert.equal(warning.screened_chars, warning.text_chars);
+      assert.match(String(warning.note), /not shown to be safe/);
     }
     assert.equal(calls, 1);
     const row = await first<{ injection_check: string }>(
@@ -937,6 +949,66 @@ describe("MCP server", () => {
       REPORT,
     );
     assert.equal(row?.injection_check, "suspected");
+    const listed = await tool(env, access, "list_reports", {});
+    const rows = listed.structuredContent.collector.reports as Record<string, unknown>[];
+    assert.equal(rows[0]?.injection_warning, true);
+
+    // A NO is stored but never sent as a verdict.
+    await run(env.DASHBOARD_DB, "UPDATE reports SET injection_check = NULL");
+    answer = "NO";
+    const quiet = await tool(env, access, "get_report", { report_id: REPORT });
+    assert.equal(Object.hasOwn(quiet.structuredContent.collector, "injection_warning"), false);
+    assert.equal(
+      (await first(env.DASHBOARD_DB, "SELECT injection_check FROM reports"))?.injection_check,
+      "not_flagged",
+    );
+  });
+
+  it("holds requests and replies to their byte limits", async () => {
+    const env = makeEnv();
+    const huge = {
+      ts_unix_ms: 3,
+      level: "ERROR",
+      target: "x",
+      message: "huge",
+      // Quotes double when serialized; 30 of them pass 256 KiB on their own.
+      fields: Array.from({ length: 30 }, (_, i) => [`f${i}`, '"'.repeat(16 * 1024)]),
+    };
+    const after = { ts_unix_ms: 4, level: "INFO", target: "x", message: "after", fields: [] };
+    await seedReport(env, "first", [huge, after]);
+    const access = String((await connect(env)).access_token);
+    const page = await tool(env, access, "get_report", {
+      report_id: REPORT,
+      event_offset: 2,
+      event_limit: 2,
+    });
+    // Halving leaves the huge event alone, which is then left out explicitly.
+    const c = page.structuredContent.collector;
+    assert.equal(c.events_returned, 0);
+    assert.equal((c.oversized_event as Record<string, unknown>).index, 2);
+    assert.equal(c.next_event_offset, 3);
+    const next = await tool(env, access, "get_report", { report_id: REPORT, event_offset: 3 });
+    assert.equal(next.structuredContent.collector.events_returned, 1);
+
+    // Requests: a body of 64 KiB + 1 bytes is refused, though it is far
+    // fewer characters, whether or not it declares its length.
+    const body = "\u00e9".repeat(32 * 1024) + "x";
+    assert.equal(new TextEncoder().encode(body).length, 64 * 1024 + 1);
+    const headers = {
+      authorization: `Bearer ${access}`,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "mcp-protocol-version": "2026-07-28",
+    };
+    const declared = await call(env, "/mcp", { method: "POST", headers, body });
+    assert.equal(declared.status, 413);
+    const streamed = await call(env, "/mcp", {
+      method: "POST",
+      headers,
+      body: new Blob([body]).stream(),
+      duplex: "half",
+    } as RequestInit);
+    assert.equal(streamed.status, 413);
   });
 
   it("tells a maintainer when GitHub cannot confirm the role", async () => {
@@ -988,17 +1060,21 @@ describe("MCP helpers", () => {
 
   it("reads the screen's answer", () => {
     assert.equal(parseScreenAnswer({ response: "YES" }), "suspected");
-    assert.equal(parseScreenAnswer({ response: " no." }), "clear");
+    assert.equal(parseScreenAnswer({ response: " no." }), "not_flagged");
     assert.equal(
       parseScreenAnswer({ choices: [{ message: { content: "**Yes**" } }] }),
       "suspected",
     );
     assert.equal(parseScreenAnswer({ response: "maybe" }), "unchecked");
     assert.equal(parseScreenAnswer(null), "unchecked");
-    assert.equal(
+    assert.deepEqual(
       screenText({ events: [{ message: "a", fields: [["k", "b"]] }, 3, { message: 4 }] }),
-      "a\nb",
+      { text: "a\nb", total: 3 },
     );
+    // Coverage counts the text past the screened part.
+    const long = screenText({ events: [{ message: "x".repeat(7000) }, { message: "yz" }] });
+    assert.equal(long.text.length, SCREEN_INPUT_CHARS);
+    assert.equal(long.total, 7003);
   });
 
   it("decodes text windows and leaves a split character for the next page", () => {

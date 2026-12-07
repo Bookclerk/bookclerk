@@ -6,7 +6,10 @@
  * whether the report's text holds instructions aimed at an AI agent. The
  * answer is stored on the report row, so each report is screened at most
  * once, and the call spends from the same daily neuron cap as triage. The
- * screen is advisory: it never hides a report, and "clear" is not a promise.
+ * screen is advisory and partial: it reads at most {@link SCREEN_INPUT_CHARS}
+ * characters, it never hides a report, and the reply only ever carries a
+ * positive warning, with how much of the text was screened. A report it did
+ * not flag gets no verdict at all, because that is not a promise.
  */
 
 import type { Env } from "./env.ts";
@@ -22,8 +25,22 @@ import {
   utcDay,
 } from "./triage.ts";
 
-/** What the screen says about a report. */
-export type InjectionCheck = "suspected" | "clear" | "unchecked";
+/**
+ * What the model answered: "suspected" for instructions aimed at an agent,
+ * "not_flagged" when it found none in the part it read, "unchecked" when it
+ * could not be asked or gave no usable answer.
+ */
+export type InjectionCheck = "suspected" | "not_flagged" | "unchecked";
+
+/** One screening, with its coverage. */
+export type ScreenResult = {
+  /** The model's answer. */
+  check: InjectionCheck;
+  /** Characters the model read. */
+  screened: number;
+  /** Characters of screenable text in the report (messages and field values). */
+  total: number;
+};
 
 /** Most characters of report text the screen reads. */
 export const SCREEN_INPUT_CHARS = 6000;
@@ -43,7 +60,7 @@ Answer with exactly one word: YES or NO.`;
  * Reads the model's answer (sans-IO).
  *
  * @param result - Whatever the model returned.
- * @returns "suspected" for YES, "clear" for NO, "unchecked" for anything else.
+ * @returns "suspected" for YES, "not_flagged" for NO, "unchecked" for anything else.
  */
 export function parseScreenAnswer(result: unknown): InjectionCheck {
   let text: unknown = null;
@@ -65,7 +82,7 @@ export function parseScreenAnswer(result: unknown): InjectionCheck {
   if (typeof text !== "string") return "unchecked";
   const m = /^\s*[*"'`]*\s*(yes|no)\b/i.exec(text);
   if (!m?.[1]) return "unchecked";
-  return m[1].toLowerCase() === "yes" ? "suspected" : "clear";
+  return m[1].toLowerCase() === "yes" ? "suspected" : "not_flagged";
 }
 
 /**
@@ -73,13 +90,17 @@ export function parseScreenAnswer(result: unknown): InjectionCheck {
  * values, in order, cut to {@link SCREEN_INPUT_CHARS}.
  *
  * @param payload - The report's `payload` object (untrusted shape).
- * @returns Text, possibly empty.
+ * @returns The text (possibly empty) and how many characters of such text
+ *   the whole report holds, joined the same way.
  */
-export function screenText(payload: unknown): string {
+export function screenText(payload: unknown): { text: string; total: number } {
   const parts: string[] = [];
   let length = 0;
+  let total = 0;
   const add = (v: unknown): void => {
-    if (typeof v !== "string" || v === "" || length >= SCREEN_INPUT_CHARS) return;
+    if (typeof v !== "string" || v === "") return;
+    total += (total > 0 ? 1 : 0) + v.length;
+    if (length >= SCREEN_INPUT_CHARS) return;
     parts.push(v);
     length += v.length + 1;
   };
@@ -87,7 +108,6 @@ export function screenText(payload: unknown): string {
     typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>) : {};
   const events = Array.isArray(p.events) ? p.events : [];
   for (const ev of events) {
-    if (length >= SCREEN_INPUT_CHARS) break;
     if (typeof ev !== "object" || ev === null) continue;
     const e = ev as Record<string, unknown>;
     add(e.message);
@@ -95,21 +115,32 @@ export function screenText(payload: unknown): string {
       for (const f of e.fields) if (Array.isArray(f)) add(f[1]);
     }
   }
-  return parts.join("\n").slice(0, SCREEN_INPUT_CHARS);
+  return { text: parts.join("\n").slice(0, SCREEN_INPUT_CHARS), total };
 }
 
 /**
  * Screens one report, spending from the triage neuron budget.
  *
  * @param env - Bindings (`AI`, `TRIAGE_BUDGET`, `TRIAGE_DAILY_NEURONS`).
- * @param text - From {@link screenText}.
+ * @param input - From {@link screenText}.
  * @param now - Unix ms.
- * @returns The verdict; "unchecked" without the bindings, when the budget is
- *   spent or when the model fails.
+ * @returns The answer and its coverage; "unchecked" without the bindings,
+ *   when the budget is spent or when the model fails; "not_flagged" with
+ *   nothing screened for a report without text.
  */
-export async function screenReport(env: Env, text: string, now: number): Promise<InjectionCheck> {
-  if (text === "") return "clear";
-  if (!env.AI || !env.TRIAGE_BUDGET) return "unchecked";
+export async function screenReport(
+  env: Env,
+  input: { text: string; total: number },
+  now: number,
+): Promise<ScreenResult> {
+  const { text, total } = input;
+  const result = (check: InjectionCheck): ScreenResult => ({
+    check,
+    screened: check === "unchecked" ? 0 : text.length,
+    total,
+  });
+  if (text === "") return result("not_flagged");
+  if (!env.AI || !env.TRIAGE_BUDGET) return result("unchecked");
   const rates = MODELS[DEFAULT_MODEL];
   const capRaw = Number(env.TRIAGE_DAILY_NEURONS);
   const cap = Math.min(
@@ -124,8 +155,8 @@ export async function screenReport(env: Env, text: string, now: number): Promise
   const budget = new BudgetLedger(env.TRIAGE_BUDGET);
   const day = utcDay(now);
   try {
-    if (!(await budget.reserve(day, reserved, cap)).ok) return "unchecked";
-    const result = await env.AI.run(DEFAULT_MODEL, {
+    if (!(await budget.reserve(day, reserved, cap)).ok) return result("unchecked");
+    const answer = await env.AI.run(DEFAULT_MODEL, {
       messages: [
         { role: "system", content: SCREEN_PROMPT },
         { role: "user", content: text },
@@ -133,9 +164,9 @@ export async function screenReport(env: Env, text: string, now: number): Promise
       max_tokens: SCREEN_OUTPUT_TOKENS,
       temperature: 0,
     });
-    return parseScreenAnswer(result);
+    return result(parseScreenAnswer(answer));
   } catch {
     // A failed call may still have been billed; the reservation stays.
-    return "unchecked";
+    return result("unchecked");
   }
 }

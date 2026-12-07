@@ -33,8 +33,8 @@ export const SUPPORTED_VERSIONS: readonly string[] = [...MODERN_VERSIONS, ...LEG
 /** The revision a handshake-era request without `MCP-Protocol-Version` is read as. */
 export const DEFAULT_LEGACY_VERSION = "2025-03-26";
 
-/** Largest request body accepted, in UTF-16 code units (the route also caps bytes). */
-export const MAX_REQUEST_CHARS = 64 * 1024;
+/** Largest request body accepted, in bytes (the route reads at most this many). */
+export const MAX_REQUEST_BYTES = 64 * 1024;
 
 /** Longest tool name accepted. */
 export const MAX_TOOL_NAME_CHARS = 64;
@@ -157,8 +157,11 @@ export type McpHttpInput = {
   mcpMethod: string | null;
   /** `Mcp-Name` header, or null. */
   mcpName: string | null;
-  /** Body text (empty for a bodiless method). */
-  body: string;
+  /**
+   * Body text (empty for a bodiless method), or null when the body was
+   * longer than {@link MAX_REQUEST_BYTES}.
+   */
+  body: string | null;
 };
 
 /**
@@ -229,7 +232,7 @@ function readId(value: unknown): RpcId | undefined {
  * HTTP checks come first: only POST (405 otherwise); an `Origin` header
  * must equal this Worker's origin (403); the body must be declared
  * `application/json` (415) and the client must accept JSON (406). Then the
- * body: at most {@link MAX_REQUEST_CHARS}, one JSON-RPC 2.0 object (no
+ * body: read within {@link MAX_REQUEST_BYTES} (null when it was longer), one JSON-RPC 2.0 object (no
  * batches), a `method` string, an `id` that is a string or safe integer
  * (none for a notification), and `params` absent or an object.
  *
@@ -253,7 +256,7 @@ export function parseMcpRequest(input: McpHttpInput, tools: ReadonlySet<string>)
   if (!acceptsJson(input.accept)) {
     return fail(406, null, ERR.invalidRequest, "Accept must allow application/json");
   }
-  if (input.body.length > MAX_REQUEST_CHARS) {
+  if (input.body === null) {
     return fail(413, null, ERR.invalidRequest, "Request body too large");
   }
   let message: unknown;
