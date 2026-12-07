@@ -6283,6 +6283,140 @@ fn meta_to_probe(meta: ObjectMetadata) -> bookclerk_storage::Result<ObjectProbe>
 
 #[cfg(test)]
 mod tests {
+    /// A reply channel whose receiver is already gone, for building work
+    /// items that are never run.
+    fn reply<T>() -> tokio::sync::oneshot::Sender<T> {
+        tokio::sync::oneshot::channel().0
+    }
+
+    /// An entrypoint call that does nothing, for building work items that
+    /// are never run.
+    fn noop<S: ?Sized + 'static>() -> super::EntrypointCall<S> {
+        Box::new(|_| Box::pin(async {}))
+    }
+
+    /// Every work item names its `plugin.call` span with a distinct
+    /// snake_case method, so traces tell the calls apart.
+    #[test]
+    fn each_work_item_has_its_own_method_label() {
+        use super::Work;
+        let name = || "n".to_owned();
+        let items = vec![
+            Work::Describe { reply: reply() },
+            Work::Open {
+                values: Default::default(),
+                reply: reply(),
+            },
+            Work::Head {
+                key: name(),
+                reply: reply(),
+            },
+            Work::List {
+                options: Default::default(),
+                reply: reply(),
+            },
+            Work::GetStream {
+                key: name(),
+                range: None,
+                reply: reply(),
+            },
+            Work::Copy {
+                from: name(),
+                to: name(),
+                reply: reply(),
+            },
+            Work::Delete {
+                key: name(),
+                reply: reply(),
+            },
+            Work::Storefront { call: noop() },
+            Work::StorefrontDetached { call: noop() },
+            Work::Metadata { call: noop() },
+            Work::MediaDownload { call: noop() },
+            Work::MetadataFiles { call: noop() },
+            Work::Notifier { call: noop() },
+            Work::Ai { call: noop() },
+            Work::Provisioning { call: noop() },
+            Work::Ingress { call: noop() },
+            Work::SocketHandler { call: noop() },
+            Work::WebhookHandler { call: noop() },
+            Work::RemoteLibrary {
+                call: Box::new(|_| Box::pin(async {})),
+                cancel: Default::default(),
+            },
+            Work::DeliverEvents {
+                batch: Vec::new(),
+                cancel: Default::default(),
+                reply: reply(),
+            },
+            Work::DeliverQueue {
+                batch: Default::default(),
+                cancel: Default::default(),
+                reply: reply(),
+            },
+            Work::RunScheduled {
+                controller: Default::default(),
+                cancel: Default::default(),
+                reply: reply(),
+            },
+            Work::CliDescribe { reply: reply() },
+            Work::OidcClients { reply: reply() },
+            Work::DatabaseMigrations {
+                binding: name(),
+                reply: reply(),
+            },
+            Work::DbOpen {
+                values: Default::default(),
+                reply: reply(),
+            },
+            Work::DbDropUnit {
+                values: Default::default(),
+                unit_ref: name(),
+                reply: reply(),
+            },
+            Work::DbBegin {
+                isolation: Default::default(),
+                reply: reply(),
+            },
+            Work::DbCommit { reply: reply() },
+            Work::DbRollback { reply: reply() },
+            Work::DbCapabilities { reply: reply() },
+            Work::DbBootstrap { reply: reply() },
+            Work::DbOpenBinding {
+                name: name(),
+                values: Default::default(),
+                reply: reply(),
+            },
+            Work::DbBeginBinding {
+                name: name(),
+                isolation: Default::default(),
+                reply: reply(),
+            },
+            Work::DbCommitBinding {
+                name: name(),
+                reply: reply(),
+            },
+            Work::DbRollbackBinding {
+                name: name(),
+                reply: reply(),
+            },
+            Work::Shutdown,
+        ];
+        let labels: Vec<&str> = items.iter().map(Work::label).collect();
+        let distinct: std::collections::BTreeSet<&str> = labels.iter().copied().collect();
+        assert_eq!(
+            distinct.len(),
+            labels.len(),
+            "duplicate labels in {labels:?}"
+        );
+        for label in labels {
+            assert!(
+                !label.is_empty() && label.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                "{label} is not snake_case"
+            );
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn a_stopping_vat_lets_running_database_calls_answer() {
         let local = tokio::task::LocalSet::new();
