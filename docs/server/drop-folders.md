@@ -79,9 +79,12 @@ the unlink can be deleted.
 If the archive is on another mount, the filesystem is remote, or the
 filesystem lacks the required rename operation, Bookclerk copies the opened
 file and metadata to vacant archive names. It verifies the copied size,
-checksum, and published file identities. Bookclerk reports a cleanup
-conflict and keeps the source. Check both locations before removing a
-retained file, including when a conflict leaves only part of an archive.
+checksum, and published file identities. When the archive copy holds
+exactly the listed bytes, Bookclerk then removes the source the way a local
+`delete` does on that filesystem, which completes the move. Otherwise it
+reports a cleanup conflict and keeps the source. Check both locations before
+removing a retained file, including when a conflict leaves only part of an
+archive.
 
 If the process stops during a same-filesystem move, look beside the source
 for `.bookclerk-move-*/<original-filename>` and its

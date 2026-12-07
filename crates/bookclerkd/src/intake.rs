@@ -1195,12 +1195,25 @@ async fn relocate(
         let capabilities = backend.capabilities();
         // Only the copy-then-delete path can lose the reply to a removal
         // that happened; every other failure left the source in place.
-        let via_delete = !(capabilities.conditioned_move && options.if_source_match.is_some())
+        let mut via_delete = !(capabilities.conditioned_move && options.if_source_match.is_some())
             && capabilities.delete_if_match;
         let moved = if capabilities.conditioned_move && options.if_source_match.is_some() {
             // The backend binds its own move to the listed version (a local
             // claim and rename), which keeps a same-device move a rename.
-            backend.move_object(&from, &to, &options).await.map(|_| ())
+            match backend.move_object(&from, &to, &options).await {
+                // Where the backend cannot rename exclusively (a local move
+                // across devices or onto a network share) it copies, keeps
+                // the source and reports a conflict: finish that move
+                // through the listed identity when the copy holds exactly
+                // the listed bytes.
+                Err(StorageError::Conflict(conflict)) if capabilities.delete_if_match => {
+                    via_delete = true;
+                    finish_copied_move(backend, &from, &to, options.if_source_match.as_deref())
+                        .await
+                        .map_err(|removal| removal.unwrap_or(StorageError::Conflict(conflict)))
+                }
+                other => other.map(|_| ()),
+            }
         } else if capabilities.delete_if_match {
             // Read the listed version and remove it through the provider's
             // precondition. A native move need not offer this guarantee.
@@ -2243,6 +2256,42 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(after.items, 0);
+    }
+
+    #[tokio::test]
+    async fn a_settled_item_on_a_network_share_is_moved_through_its_copy() {
+        let (store, id) = store_and_folder().await;
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "Book A/01.mp3", b"one");
+        let backend = LocalFsBackend::new(dir.path().to_path_buf())
+            .unwrap()
+            .with_fs_kind(bookclerk_storage::fs_kind::FsKind::Remote);
+        let settings = IntakeSettings::for_patron(5);
+        let recorder = Recorder::default();
+        for now in [0, 60_000] {
+            run_pass(
+                folder(&store, &id, &backend, &settings),
+                &|| now,
+                Some(&recorder),
+            )
+            .await
+            .unwrap();
+        }
+        finish_item(
+            folder(&store, &id, &backend, &settings),
+            "Book A",
+            &recorder.batch_of("Book A"),
+            &IngestOutcome::Added,
+            "2026-11-20",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("_imported/2026-11-20/Book A/01.mp3")).unwrap(),
+            b"one"
+        );
+        assert!(!dir.path().join("Book A/01.mp3").exists());
+        assert!(load_intake_items(&store, &id).await.unwrap().is_empty());
     }
 
     #[tokio::test]
