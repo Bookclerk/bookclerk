@@ -197,13 +197,16 @@ POSTGRES_STEPS: dict[str, tuple[str, list[str]]] = {
         ],
     ),
     "binding_schema": (
-        "Postgres plugin binding-schema isolation tests",
+        "Postgres plugin binding-schema isolation and connection budget tests",
         [
             "cargo",
             "test",
             "-p",
             "bookclerk-plugin-database-postgres",
-            "--lib",
+            "--test",
+            "postgres_bindings",
+            "--test",
+            "connection_budget",
             "postgres_",
             "--",
             "--ignored",

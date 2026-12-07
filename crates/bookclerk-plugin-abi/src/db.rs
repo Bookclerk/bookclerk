@@ -98,7 +98,118 @@ pub enum DbConnectParams {
         /// When false, connect to an existing database and do not `CREATE DATABASE`.
         #[serde(default = "default_true", skip_serializing_if = "skip_if_true")]
         provision: bool,
+        /// Connection budget of this node's guest (wire `connections`). The
+        /// guest sizes every pool it opens from the first budget it receives.
+        #[serde(default)]
+        connections: PostgresConnectionBudget,
     },
+}
+
+/// How many PostgreSQL connections one node's Postgres guest may open, and
+/// how long it keeps and waits for them (`[database.postgres.connections]`).
+///
+/// Every connection the guest opens comes out of [`Self::max`]: the library
+/// pool takes [`Self::library`], [`Self::maintenance`] and [`Self::listener`]
+/// are set aside, and plugin database bindings share what is left, each pool
+/// holding at most [`Self::per_binding`]. The budget is per node: a library
+/// served by several hosts (shared branches, the CLI beside the daemon) can
+/// open up to the sum of their budgets.
+#[cfg(feature = "host")]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PostgresConnectionBudget {
+    /// Most server connections the guest holds at once, every pool and
+    /// reserve included. At least `library + maintenance + listener`.
+    pub max: u32,
+    /// Size of the library pool (at least [`MIN_POOL_CONNECTIONS`]).
+    pub library: u32,
+    /// Most connections one plugin database binding's pool holds (at least
+    /// [`MIN_POOL_CONNECTIONS`]). A binding gets fewer, never below the
+    /// minimum, when the shared remainder is short.
+    pub per_binding: u32,
+    /// Connections set aside for maintenance: creating and dropping binding
+    /// databases and staging restores. Maintenance may also borrow unused
+    /// binding room.
+    pub maintenance: u32,
+    /// Connections set aside for long-lived notification listeners (none
+    /// are opened yet, so the default is 0).
+    pub listener: u32,
+    /// Seconds an idle connection is kept before it is closed; `0` keeps
+    /// idle connections open.
+    pub idle_timeout_secs: u64,
+    /// Seconds a caller waits for a connection or for room in the budget
+    /// before it fails with `unavailable` (at least 1).
+    pub acquire_timeout_secs: u64,
+}
+
+/// Fewest connections any pool that runs batches may hold.
+///
+/// A batch whose `SELECT` returns no rows describes it on a second pooled
+/// connection while its transaction holds the first, so a one-connection
+/// pool would stall that batch until the acquire timeout.
+#[cfg(feature = "host")]
+pub const MIN_POOL_CONNECTIONS: u32 = 2;
+
+#[cfg(feature = "host")]
+impl Default for PostgresConnectionBudget {
+    fn default() -> Self {
+        Self {
+            max: 20,
+            library: 10,
+            per_binding: 2,
+            maintenance: 2,
+            listener: 0,
+            idle_timeout_secs: 300,
+            acquire_timeout_secs: 30,
+        }
+    }
+}
+
+#[cfg(feature = "host")]
+impl PostgresConnectionBudget {
+    /// Connections left for plugin database binding pools once the library
+    /// pool and both reserves are taken out of [`Self::max`].
+    #[must_use]
+    pub fn binding_room(&self) -> u32 {
+        self.max
+            .saturating_sub(self.library)
+            .saturating_sub(self.maintenance)
+            .saturating_sub(self.listener)
+    }
+
+    /// Checks that the budget can be honoured.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the first setting that is out of range:
+    /// `library` or `per_binding` below [`MIN_POOL_CONNECTIONS`],
+    /// `acquire_timeout_secs` below 1, or `library + maintenance + listener`
+    /// above `max`.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.library < MIN_POOL_CONNECTIONS {
+            return Err(format!(
+                "connections.library must be at least {MIN_POOL_CONNECTIONS}"
+            ));
+        }
+        if self.per_binding < MIN_POOL_CONNECTIONS {
+            return Err(format!(
+                "connections.per_binding must be at least {MIN_POOL_CONNECTIONS}"
+            ));
+        }
+        if self.acquire_timeout_secs == 0 {
+            return Err("connections.acquire_timeout_secs must be at least 1".into());
+        }
+        let fixed =
+            u64::from(self.library) + u64::from(self.maintenance) + u64::from(self.listener);
+        if fixed > u64::from(self.max) {
+            return Err(format!(
+                "connections.library + maintenance + listener ({fixed}) exceeds \
+                 connections.max ({})",
+                self.max
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Serde default for omitted `provision` (create the binding unit).
@@ -232,6 +343,10 @@ mod host_tests {
             binding: None,
             database: None,
             provision: true,
+            connections: PostgresConnectionBudget {
+                max: 8,
+                ..PostgresConnectionBudget::default()
+            },
         };
         let ctx = binding_values_from_params(&params).unwrap();
         assert_eq!(ctx.config.media_type, DATABASE_CONTEXT_MEDIA_TYPE);
@@ -299,6 +414,41 @@ mod host_tests {
 #[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "host")]
+    #[test]
+    fn postgres_budgets_name_the_first_setting_out_of_range() {
+        let base = PostgresConnectionBudget::default();
+        assert_eq!(base.validate(), Ok(()));
+        assert_eq!(base.binding_room(), 8);
+        for (budget, needle) in [
+            (
+                PostgresConnectionBudget { library: 1, ..base },
+                "connections.library",
+            ),
+            (
+                PostgresConnectionBudget {
+                    per_binding: 1,
+                    ..base
+                },
+                "connections.per_binding",
+            ),
+            (
+                PostgresConnectionBudget {
+                    acquire_timeout_secs: 0,
+                    ..base
+                },
+                "acquire_timeout_secs",
+            ),
+            (
+                PostgresConnectionBudget { max: 11, ..base },
+                "(12) exceeds connections.max (11)",
+            ),
+        ] {
+            let err = budget.validate().unwrap_err();
+            assert!(err.contains(needle), "{err}");
+        }
+    }
 
     #[test]
     fn adapter_config_roundtrips_through_database_context() {
