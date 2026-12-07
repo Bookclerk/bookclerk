@@ -39,6 +39,10 @@ struct ScopeState {
     last_ended: Option<(tracing::Span, Instant)>,
 }
 
+/// The calls in flight and the last one that ended, copied out of a
+/// [`ScopeState`] (see [`CallScope::snapshot`]).
+type Snapshot = (Vec<Arc<CallEntry>>, Option<(tracing::Span, Instant)>);
+
 /// One registered call; dropping the last [`CallGuard`] for it ends it.
 struct CallEntry {
     /// The span of the call (`plugin.call`), in the caller's trace.
@@ -145,7 +149,7 @@ impl CallScope {
     ///
     /// The live calls and the last ended one, or `None` if the lock is
     /// poisoned.
-    fn snapshot(&self) -> Option<(Vec<Arc<CallEntry>>, Option<(tracing::Span, Instant)>)> {
+    fn snapshot(&self) -> Option<Snapshot> {
         let state = self.state.lock().ok()?;
         let live = state.in_flight.iter().filter_map(Weak::upgrade).collect();
         let last_ended = state.last_ended.clone();
@@ -289,7 +293,7 @@ mod tests {
         let reader = scope.clone();
         let (live, _) = reader.snapshot().unwrap();
         drop(guard);
-        std::thread::spawn(move || {
+        bookclerk_config::task::thread(move || {
             drop(live);
             let routed = matches!(reader.route(), Route::Call(_));
             let _ = done_tx.send(routed);
