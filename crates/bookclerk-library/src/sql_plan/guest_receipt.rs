@@ -1,31 +1,75 @@
 //! Durable `(operationId, requestHash)` receipt wrap for guest-authored typed batches.
 //!
 //! Host domain plans already gate DML with `bookclerk_receipts`. Guest
-//! `executeAtomic` must use the same envelope so an adapter cannot
-//! apply guest mutations twice after an ambiguous commit.
+//! `executeAtomic` must use the same envelope so an adapter cannot apply
+//! guest mutations twice after an ambiguous commit.
+//!
+//! A batch whose every statement only reads writes no receipt: it carries
+//! the prior-receipt `SELECT` (so a reused `operationId` still reports a
+//! conflict) and nothing else, runs again on replay, and an engine that can
+//! serves it from a read connection. Expired receipts are removed by
+//! bounded scheduled maintenance ([`expired_receipt_prune`]), never by an
+//! ordinary batch.
 
 use bookclerk_db_exec::{
-    AdapterExecuteRequest, GuestReceiptPersist, GUEST_RECEIPT_WRAP_PREFIX, GUEST_RECEIPT_WRITE_GATE,
+    AdapterExecuteRequest, GuestReceiptPersist, GUEST_RECEIPT_PRIOR_INDEX,
+    GUEST_RECEIPT_WRAP_PREFIX, GUEST_RECEIPT_WRITE_GATE,
 };
 use bookclerk_plugin_abi::{
     typecheck_execute_request_proofs, CanonicalExecuteRequest, DbCapabilities, DbPlanStatementKind,
     DbResultSelection, DbValue, ExecuteReply, ExecuteRequest, PluginError, SqlTypeEnv,
     TypedDbStatement,
 };
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 
 use super::named::apply_write_predicate;
 
-/// Prune + prior-select prefix ahead of the guest statements.
+/// Prior-receipt `SELECT` prefix ahead of the guest statements.
 const WRAP_PREFIX: usize = GUEST_RECEIPT_WRAP_PREFIX;
 
 /// Host `operationKind` stored on guest-typed receipts.
 const GUEST_TYPED_KIND: &str = "guestTyped";
 
-/// Wraps an already-authorized guest batch with prune / prior-select / gated
-/// DML. Clears `requestHash` so a later host re-authorize stamps the wrapper,
-/// not the original guest SQL, and stamps a host-only finalize hint so
-/// adapters persist replay payload before COMMIT.
+/// How long a receipt answers replays after it commits.
+pub const RECEIPT_REPLAY_HOURS: i64 = 24;
+
+/// Most receipts one [`expired_receipt_prune`] statement removes.
+///
+/// Maintenance runs the statement again while a pass still finds a full
+/// batch, so a backlog drains in bounded steps instead of one long write.
+pub const RECEIPT_PRUNE_BATCH: u32 = 500;
+
+/// True when every guest statement only reads rows.
+///
+/// Statement kinds are host-assigned from the authorized SQL (see
+/// [`super::host_statement_kind`]), never taken from the caller, and the
+/// guest grammar admits no data-modifying CTE, so a `Select` here cannot
+/// write. An empty batch is not read-only.
+#[must_use]
+pub(crate) fn guest_request_is_read_only(req: &ExecuteRequest) -> bool {
+    !req.statements.is_empty()
+        && req.statements.iter().all(|stmt| {
+            let select = match stmt.kind {
+                DbPlanStatementKind::Select => true,
+                DbPlanStatementKind::Execute | DbPlanStatementKind::Returning => false,
+            };
+            let rows = match stmt.result_selection {
+                DbResultSelection::Rows => true,
+                DbResultSelection::Discard | DbResultSelection::AffectedRows => false,
+            };
+            select && rows
+        })
+}
+
+/// Wraps an already-authorized guest batch for the adapter.
+///
+/// A write batch gets the prior-receipt select, gated DML, and the claim
+/// stub, plus a host-only finalize hint so adapters persist the replay
+/// payload before COMMIT. A read-only batch
+/// ([`guest_request_is_read_only`]) gets only the prior-receipt select and
+/// no hint: it claims no receipt and writes nothing. `requestHash` is
+/// cleared so a later host re-authorize stamps the wrapper, not the
+/// original guest SQL.
 ///
 /// # Errors
 ///
@@ -40,68 +84,95 @@ pub(crate) fn wrap_guest_typed_request(
     let operation_id = req.operation_id.clone();
     let request_hash = req.request_hash.clone();
     let guest_len = u32::try_from(req.statements.len()).unwrap_or(u32::MAX);
+    let read_only = guest_request_is_read_only(&req);
 
-    let prune = typed_exec(
-        "DELETE FROM bookclerk_receipts WHERE expires_at <= ? AND operation_id != ?",
-        vec![
-            DbValue::Text(created.clone()),
-            DbValue::Text(operation_id.clone()),
-        ],
-    );
     let select = typed_query(
         "SELECT operation_id, request_hash, status, payload, created_at \
          FROM bookclerk_receipts WHERE operation_id = ?",
         vec![DbValue::Text(operation_id.clone())],
     );
-    let mut gated = Vec::with_capacity(req.statements.len());
-    for mut stmt in req.statements {
-        // DDL takes no WHERE predicate. Binding DDL is host-proven
-        // idempotent (`IF [NOT] EXISTS`; `ALTER` / `CREATE TABLE AS` refused).
-        // Same-token different-hash retries skip remaining guest work after
-        // the prior-receipt SELECT so a changed CREATE/DROP cannot run.
-        if is_write(stmt.kind) && !bookclerk_plugin_abi::statement_is_ddl(&stmt.sql) {
-            stmt.sql = apply_write_predicate(&stmt.sql, stmt.kind, GUEST_RECEIPT_WRITE_GATE);
-            stmt.parameters.push(DbValue::Text(operation_id.clone()));
-        }
-        gated.push(stmt);
-    }
-
-    let mut statements = Vec::with_capacity(WRAP_PREFIX + gated.len() + 1);
-    statements.push(prune);
+    let mut statements = Vec::with_capacity(WRAP_PREFIX + req.statements.len() + 1);
     statements.push(select);
-    statements.extend(gated);
-    let expires = (now + Duration::hours(24)).to_rfc3339();
-    // `OR IGNORE` as well as `NOT EXISTS`: under statement snapshots a
-    // concurrent attempt's uncommitted claim is invisible to `NOT EXISTS`,
-    // and the primary-key conflict would otherwise abort this batch as a
-    // terminal conflict once that claim commits. Ignored, the stub inserts
-    // nothing and the finalize reports the claim lost (#826).
-    statements.push(typed_exec(
-        "INSERT OR IGNORE INTO bookclerk_receipts (\
-            operation_id, operation_kind, request_hash, status, payload, created_at, expires_at\
-         ) SELECT ?, ?, ?, 'claimed', '', ?, ? \
-           WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?)",
-        vec![
-            DbValue::Text(operation_id.clone()),
-            DbValue::Text(GUEST_TYPED_KIND.into()),
-            DbValue::Text(request_hash.clone()),
-            DbValue::Text(created),
-            DbValue::Text(expires),
-            DbValue::Text(operation_id),
-        ],
-    ));
+    if read_only {
+        statements.append(&mut req.statements);
+    } else {
+        for mut stmt in std::mem::take(&mut req.statements) {
+            // DDL takes no WHERE predicate. Binding DDL is host-proven
+            // idempotent (`IF [NOT] EXISTS`; `ALTER` / `CREATE TABLE AS`
+            // refused). Same-token different-hash retries skip remaining
+            // guest work after the prior-receipt SELECT so a changed
+            // CREATE/DROP cannot run.
+            if is_write(stmt.kind) && !bookclerk_plugin_abi::statement_is_ddl(&stmt.sql) {
+                stmt.sql = apply_write_predicate(&stmt.sql, stmt.kind, GUEST_RECEIPT_WRITE_GATE);
+                stmt.parameters.push(DbValue::Text(operation_id.clone()));
+            }
+            statements.push(stmt);
+        }
+        let expires = (now + Duration::hours(RECEIPT_REPLAY_HOURS)).to_rfc3339();
+        // `OR IGNORE` as well as `NOT EXISTS`: under statement snapshots a
+        // concurrent attempt's uncommitted claim is invisible to `NOT EXISTS`,
+        // and the primary-key conflict would otherwise abort this batch as a
+        // terminal conflict once that claim commits. Ignored, the stub inserts
+        // nothing and the finalize reports the claim lost (#826).
+        statements.push(typed_exec(
+            "INSERT OR IGNORE INTO bookclerk_receipts (\
+                operation_id, operation_kind, request_hash, status, payload, created_at, expires_at\
+             ) SELECT ?, ?, ?, 'claimed', '', ?, ? \
+               WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?)",
+            vec![
+                DbValue::Text(operation_id.clone()),
+                DbValue::Text(GUEST_TYPED_KIND.into()),
+                DbValue::Text(request_hash.clone()),
+                DbValue::Text(created),
+                DbValue::Text(expires),
+                DbValue::Text(operation_id),
+            ],
+        ));
+    }
 
     req.statements = statements;
     req.request_hash.clear();
     let mut env = receipt_wrap_type_env();
     env.merge(type_env);
     let proofs = typecheck_execute_request_proofs(&req, &env)?;
-    CanonicalExecuteRequest::from_desugared(req)
-        .with_guest_receipt(GuestReceiptPersist {
+    let canonical = CanonicalExecuteRequest::from_desugared(req);
+    let canonical = if read_only {
+        canonical
+    } else {
+        canonical.with_guest_receipt(GuestReceiptPersist {
             guest_statement_len: guest_len,
             guest_request_hash: request_hash,
         })
-        .bind_proofs(proofs)
+    };
+    canonical.bind_proofs(proofs)
+}
+
+/// One bounded receipt-expiry statement: removes up to `limit` receipts
+/// whose replay window closed before `now`, oldest first.
+///
+/// An unresolved receipt (a `claimed` or `applied` guest claim that never
+/// stored its reply) is kept past expiry: it is the only record that the
+/// operation's writes may have committed, so it keeps answering retries
+/// until it is resolved. Maintenance runs this on the library and on each
+/// plugin database binding (both hold the same `bookclerk_receipts`
+/// table); ordinary batches never do.
+#[must_use]
+pub fn expired_receipt_prune(now: DateTime<Utc>, limit: u32) -> TypedDbStatement {
+    TypedDbStatement {
+        sql: format!(
+            "DELETE FROM bookclerk_receipts WHERE operation_id IN (\
+                SELECT operation_id FROM bookclerk_receipts \
+                 WHERE expires_at <= ? AND status NOT IN ('{claimed}', '{applied}') \
+                 ORDER BY expires_at LIMIT {limit}\
+             )",
+            claimed = bookclerk_db_exec::GUEST_RECEIPT_STATUS_CLAIMED,
+            applied = bookclerk_db_exec::GUEST_RECEIPT_STATUS_APPLIED,
+        ),
+        parameters: vec![DbValue::Text(now.to_rfc3339())],
+        kind: DbPlanStatementKind::Execute,
+        max_rows: 0,
+        result_selection: DbResultSelection::AffectedRows,
+    }
 }
 
 /// Bookkeeping tables present when typing receipt-wrapper SQL.
@@ -110,6 +181,8 @@ fn receipt_wrap_type_env() -> SqlTypeEnv {
 }
 
 /// Interprets a wrapped guest reply: replay from stored payload, else strip wrapper rows.
+///
+/// A read-only request's reply is interpreted by [`unwrap_read_only_reply`].
 ///
 /// Reconstructed replay payloads are re-validated against `guest_req` and
 /// `caps` so a lying adapter cannot return a wrap-shaped prior-SELECT whose
@@ -136,6 +209,9 @@ pub(crate) fn unwrap_guest_typed_reply(
 ) -> Result<ExecuteReply, PluginError> {
     let guest_len = guest_req.statements.len();
     let guest_hash = guest_req.request_hash.as_str();
+    if guest_request_is_read_only(guest_req) {
+        return unwrap_read_only_reply(reply, guest_len, guest_hash);
+    }
     let expected = WRAP_PREFIX
         .saturating_add(guest_len)
         .saturating_add(bookclerk_db_exec::GUEST_RECEIPT_STUB_SUFFIX);
@@ -145,7 +221,7 @@ pub(crate) fn unwrap_guest_typed_reply(
             reply.statements.len()
         )));
     }
-    if let Some(prior) = reply.statements.get(1) {
+    if let Some(prior) = reply.statements.get(GUEST_RECEIPT_PRIOR_INDEX) {
         if let Some(prior_hash) = receipt_hash_from(prior) {
             if prior_hash != guest_hash {
                 return Err(PluginError::conflict(
@@ -174,7 +250,7 @@ pub(crate) fn unwrap_guest_typed_reply(
     }
     let prior_found = reply
         .statements
-        .get(1)
+        .get(GUEST_RECEIPT_PRIOR_INDEX)
         .is_some_and(bookclerk_db_exec::prior_receipt_exists);
     let stub_claimed = reply.statements.last().is_some_and(|s| s.rows_affected > 0);
     if !prior_found && !stub_claimed {
@@ -190,6 +266,51 @@ pub(crate) fn unwrap_guest_typed_reply(
         .statements
         .drain(WRAP_PREFIX..WRAP_PREFIX + guest_len)
         .collect();
+    Ok(reply)
+}
+
+/// Interprets the reply to a read-only wrap: the prior-receipt select, then
+/// the guest reads.
+///
+/// A prior receipt under this `operationId` with a different hash is a
+/// conflict, as for a write. Any other prior receipt (an older read-only
+/// marker for the same request) changes nothing: the reads ran again in
+/// this attempt, and their rows are the reply.
+///
+/// # Errors
+///
+/// Returns [`PluginError::conflict`] for a prior receipt with another hash,
+/// and [`PluginError::internal`] when the reply does not have the wrap's
+/// shape.
+fn unwrap_read_only_reply(
+    mut reply: ExecuteReply,
+    guest_len: usize,
+    guest_hash: &str,
+) -> Result<ExecuteReply, PluginError> {
+    let expected = WRAP_PREFIX.saturating_add(guest_len);
+    if reply.statements.len() != expected {
+        return Err(PluginError::internal(format!(
+            "guest read-only receipt wrap returned {} statements; expected {expected}",
+            reply.statements.len()
+        )));
+    }
+    if let Some(prior) = reply.statements.get(GUEST_RECEIPT_PRIOR_INDEX) {
+        if !prior.rows.is_empty() {
+            // A receipt row without a text hash is a malformed reply, never
+            // "no receipt": refuse it rather than serve the reads.
+            let Some(prior_hash) = receipt_hash_from(prior) else {
+                return Err(PluginError::internal(
+                    "guest read-only receipt wrap returned a prior receipt without request_hash",
+                ));
+            };
+            if prior_hash != guest_hash {
+                return Err(PluginError::conflict(
+                    "executeAtomic operationId was already committed with a different requestHash",
+                ));
+            }
+        }
+    }
+    reply.statements.drain(..WRAP_PREFIX);
     Ok(reply)
 }
 
@@ -311,8 +432,8 @@ mod replay_finalize {
     }
 
     /// A read-only guest batch larger than the receipt replay payload cap
-    /// commits, and a replay of the same token re-runs the read instead of
-    /// failing on a payload it never stored.
+    /// commits without claiming a receipt, and a replay of the same token
+    /// re-runs the read.
     #[tokio::test]
     async fn read_only_guest_batch_is_not_bounded_by_the_replay_payload() {
         let db = bookclerk_plugin_database_sqlite::open_memory()
@@ -395,8 +516,106 @@ mod replay_finalize {
             DbValue::Int64(2),
             "the replay re-ran the read against the stored row instead of serving cached rows"
         );
-        let conflict = run(read(&"d".repeat(64))).await.unwrap_err();
-        assert!(conflict.contains("different requestHash"), "{conflict}");
+        // The reads claimed no receipt, so the id names nothing committed
+        // and another request may use it.
+        let receipts = {
+            use sea_orm::ConnectionTrait;
+            db.query_all_raw(sea_orm::Statement::from_string(
+                db.get_database_backend(),
+                "SELECT operation_id FROM bookclerk_receipts",
+            ))
+            .await
+            .expect("list receipts")
+            .len()
+        };
+        assert_eq!(receipts, 0, "a read-only batch writes no receipt");
+        run(read(&"d".repeat(64)))
+            .await
+            .expect("a read under an unused id runs");
+    }
+
+    /// A prior-receipt row that carries no text `request_hash` is a
+    /// malformed adapter reply, refused rather than read as "no receipt".
+    #[test]
+    fn a_read_only_reply_with_a_malformed_prior_receipt_is_refused() {
+        use bookclerk_plugin_abi::{DbColumn, DbRow, DbType, StatementResult};
+        let stmt = |rows: Vec<DbRow>| StatementResult {
+            columns: vec![DbColumn {
+                name: "id".into(),
+                db_type: DbType::Int64,
+            }],
+            rows,
+            rows_affected: 0,
+        };
+        let reply = |prior: Vec<DbRow>| ExecuteReply {
+            operation_id: "op".into(),
+            statements: vec![stmt(prior), stmt(vec![])],
+            timing: Default::default(),
+        };
+        let malformed = vec![DbRow {
+            values: vec![DbValue::Int64(1)],
+        }];
+        let err = unwrap_read_only_reply(reply(malformed), 1, "h").unwrap_err();
+        assert!(err.to_string().contains("request_hash"), "{err}");
+        let ok = unwrap_read_only_reply(reply(vec![]), 1, "h").expect("no prior receipt");
+        assert_eq!(ok.statements.len(), 1);
+    }
+    /// A read-only batch under an `operationId` a committed write already
+    /// holds is a conflict, as a write's retry with another hash is, and
+    /// the read writes nothing.
+    #[tokio::test]
+    async fn a_read_under_a_committed_writes_id_is_a_conflict() {
+        let db = bookclerk_plugin_database_sqlite::open_memory()
+            .await
+            .expect("mem db");
+        let caps = bookclerk_plugin_abi::DbCapabilities::advertised_sqlite();
+        let run = |req: ExecuteRequest| {
+            let db = db.clone();
+            let caps = caps.clone();
+            async move {
+                let guest_req = req.clone();
+                let wrapped = wrap_guest_typed_request(req, &slots_env()).expect("wrap");
+                let reply = bookclerk_db_exec::execute_typed_envelope(
+                    bookclerk_db_exec::PhysicalEngine::sqlite(),
+                    &db,
+                    &wrapped,
+                    "sqlite_txn",
+                    bookclerk_db_exec::ExecCaps::from_capabilities(&caps),
+                    bookclerk_db_exec::AtomicSession::from_deadline(None)
+                        .with_type_env(crate::migrations::host_sql_type_env()),
+                )
+                .await
+                .map_err(|err| err.to_string())?;
+                unwrap_guest_typed_reply(reply, &guest_req, &caps).map_err(|err| err.to_string())
+            }
+        };
+        let write = ExecuteRequest {
+            operation_id: "shared-op".into(),
+            request_hash: "e".repeat(64),
+            statements: vec![TypedDbStatement {
+                sql: "INSERT INTO bookclerk_slots (slot_key, bump) VALUES ('shared', 1)".into(),
+                parameters: vec![],
+                kind: DbPlanStatementKind::Execute,
+                max_rows: 0,
+                result_selection: DbResultSelection::AffectedRows,
+            }],
+            deadline_unix_ms: 0,
+        };
+        run(write).await.expect("write commits");
+        let read = ExecuteRequest {
+            operation_id: "shared-op".into(),
+            request_hash: "f".repeat(64),
+            statements: vec![TypedDbStatement {
+                sql: "SELECT bump FROM bookclerk_slots WHERE slot_key = 'shared'".into(),
+                parameters: vec![],
+                kind: DbPlanStatementKind::Select,
+                max_rows: 1,
+                result_selection: DbResultSelection::Rows,
+            }],
+            deadline_unix_ms: 0,
+        };
+        let err = run(read).await.unwrap_err();
+        assert!(err.contains("different requestHash"), "{err}");
     }
 
     #[tokio::test]
@@ -464,6 +683,40 @@ mod replay_finalize {
         .expect("replay execute");
         let replayed = unwrap_guest_typed_reply(replay, &replay_req, &caps).expect("replay");
         assert_eq!(replayed.statements[0].rows_affected, 1);
+
+        // Maintenance expiry: the finalized receipt outlives the replay
+        // window, then one bounded step removes it through the same contract.
+        let prune = |now| {
+            let req = ExecuteRequest {
+                operation_id: String::new(),
+                request_hash: String::new(),
+                statements: vec![expired_receipt_prune(now, RECEIPT_PRUNE_BATCH)],
+                deadline_unix_ms: 0,
+            };
+            let mut env = receipt_wrap_type_env();
+            env.merge(&slots_env());
+            let proofs = typecheck_execute_request_proofs(&req, &env).expect("typecheck prune");
+            CanonicalExecuteRequest::from_desugared(req)
+                .bind_proofs(proofs)
+                .expect("bind prune")
+        };
+        for (now, removed) in [
+            (Utc::now(), 0),
+            (Utc::now() + Duration::hours(RECEIPT_REPLAY_HOURS + 1), 1),
+        ] {
+            let reply = bookclerk_db_exec::execute_typed_envelope(
+                bookclerk_db_exec::PhysicalEngine::sqlite(),
+                &db,
+                &prune(now),
+                "sqlite_txn",
+                bookclerk_db_exec::ExecCaps::from_capabilities(&caps),
+                bookclerk_db_exec::AtomicSession::from_deadline(None)
+                    .with_type_env(crate::migrations::host_sql_type_env()),
+            )
+            .await
+            .expect("prune");
+            assert_eq!(reply.statements[0].rows_affected, removed);
+        }
     }
 
     #[tokio::test]
@@ -593,15 +846,23 @@ mod tests {
         );
         let wrapped = wrap_guest_typed_request(guest_insert(), &env).expect("wrap");
         assert!(wrapped.request.request_hash.is_empty());
-        assert_eq!(wrapped.request.statements.len(), 4);
+        assert_eq!(wrapped.request.statements.len(), 3);
         assert!(!wrapped.guest_receipt.is_absent());
         assert!(
-            wrapped.request.statements[1]
+            wrapped.request.statements[0]
                 .sql
-                .contains("bookclerk_receipts"),
-            "prior receipt select at index 1"
+                .starts_with("SELECT operation_id, request_hash"),
+            "prior receipt select first"
         );
-        let gated = &wrapped.request.statements[2];
+        assert!(
+            wrapped
+                .request
+                .statements
+                .iter()
+                .all(|stmt| !stmt.sql.starts_with("DELETE")),
+            "no batch prunes receipts"
+        );
+        let gated = &wrapped.request.statements[1];
         assert!(
             gated.sql.to_ascii_uppercase().contains("SELECT"),
             "INSERT VALUES must become INSERT SELECT: {}",
@@ -652,7 +913,7 @@ mod tests {
             deadline_unix_ms: 0,
         };
         let wrapped = wrap_guest_typed_request(req, &SqlTypeEnv::new()).expect("wrap");
-        let ddl = &wrapped.request.statements[2];
+        let ddl = &wrapped.request.statements[1];
         assert!(
             !ddl.sql.contains("bookclerk_receipts"),
             "DDL must not grow a write predicate: {}",
@@ -692,8 +953,8 @@ mod tests {
             deadline_unix_ms: 0,
         };
         let wrapped = wrap_guest_typed_request(req, &SqlTypeEnv::new()).expect("wrap");
-        let ddl = &wrapped.request.statements[2];
-        let dml = &wrapped.request.statements[3];
+        let ddl = &wrapped.request.statements[1];
+        let dml = &wrapped.request.statements[2];
         assert!(
             !ddl.sql.contains(GUEST_RECEIPT_WRITE_GATE),
             "DDL must stay ungated: {}",
@@ -753,7 +1014,6 @@ mod tests {
         let reply = ExecuteReply {
             operation_id: "guest-op".into(),
             statements: vec![
-                bookclerk_plugin_abi::StatementResult::from_affected(0),
                 prior,
                 bookclerk_plugin_abi::StatementResult::from_affected(0),
                 bookclerk_plugin_abi::StatementResult::from_affected(0),
@@ -814,7 +1074,6 @@ mod tests {
         let reply = ExecuteReply {
             operation_id: "guest-op".into(),
             statements: vec![
-                bookclerk_plugin_abi::StatementResult::from_affected(0),
                 prior,
                 bookclerk_plugin_abi::StatementResult::from_affected(0),
                 bookclerk_plugin_abi::StatementResult::from_affected(0),
@@ -849,7 +1108,6 @@ mod tests {
         let reply = ExecuteReply {
             operation_id: "guest-op".into(),
             statements: vec![
-                bookclerk_plugin_abi::StatementResult::from_affected(0),
                 prior,
                 bookclerk_plugin_abi::StatementResult::from_affected(0),
                 bookclerk_plugin_abi::StatementResult::from_affected(0),
@@ -901,7 +1159,6 @@ mod tests {
         let reply = ExecuteReply {
             operation_id: "guest-op".into(),
             statements: vec![
-                bookclerk_plugin_abi::StatementResult::from_affected(0),
                 prior,
                 bookclerk_plugin_abi::StatementResult::from_affected(7),
                 bookclerk_plugin_abi::StatementResult::from_affected(0),
@@ -951,7 +1208,6 @@ mod tests {
         let reply = ExecuteReply {
             operation_id: "guest-op".into(),
             statements: vec![
-                bookclerk_plugin_abi::StatementResult::from_affected(0),
                 prior,
                 bookclerk_plugin_abi::StatementResult::from_affected(7),
                 bookclerk_plugin_abi::StatementResult::from_affected(0),
@@ -1003,7 +1259,6 @@ mod tests {
         let reply = ExecuteReply {
             operation_id: "guest-op".into(),
             statements: vec![
-                bookclerk_plugin_abi::StatementResult::from_affected(0),
                 prior,
                 bookclerk_plugin_abi::StatementResult::from_affected(0),
                 bookclerk_plugin_abi::StatementResult::from_affected(0),
@@ -1022,7 +1277,6 @@ mod tests {
         let reply = |stub| ExecuteReply {
             operation_id: "guest-op".into(),
             statements: vec![
-                bookclerk_plugin_abi::StatementResult::from_affected(0),
                 bookclerk_plugin_abi::StatementResult::from_affected(0),
                 bookclerk_plugin_abi::StatementResult::from_affected(0),
                 bookclerk_plugin_abi::StatementResult::from_affected(stub),
@@ -1106,10 +1360,12 @@ mod isolate_adapter_fixture {
             deadline_unix_ms: 0,
         };
         let mut wrapped = wrap_guest_typed_request(guest.clone(), &env).expect("wrap");
-        let last = wrapped.request.statements.len() - 1;
-        wrapped.request.statements[0].parameters[0] = DbValue::Text(CREATED_AT.into());
-        wrapped.request.statements[last].parameters[3] = DbValue::Text(CREATED_AT.into());
-        wrapped.request.statements[last].parameters[4] = DbValue::Text(EXPIRES_AT.into());
+        if !wrapped.guest_receipt.is_absent() {
+            // The claim stub's creation and expiry times.
+            let last = wrapped.request.statements.len() - 1;
+            wrapped.request.statements[last].parameters[3] = DbValue::Text(CREATED_AT.into());
+            wrapped.request.statements[last].parameters[4] = DbValue::Text(EXPIRES_AT.into());
+        }
         for (stmt, proof) in wrapped.request.statements.iter().zip(&wrapped.proofs) {
             sqlite.insert(stmt.sql.clone(), lower_sqlite(&stmt.sql, Some(proof)));
         }
@@ -1198,7 +1454,6 @@ mod isolate_adapter_fixture {
         ExecuteReply {
             operation_id: "fixture-partial".into(),
             statements: vec![
-                StatementResult::from_affected(0),
                 prior,
                 StatementResult::from_affected(0),
                 guest,
@@ -1308,6 +1563,6 @@ mod isolate_adapter_fixture {
             .as_str()
             .expect("finalize binds the payload text first");
         let decoded: GuestReplayPayload = serde_json::from_str(payload).expect("decode");
-        assert_eq!(decoded.statements, partial.statements[2..4].to_vec());
+        assert_eq!(decoded.statements, partial.statements[1..3].to_vec());
     }
 }

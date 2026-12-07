@@ -113,13 +113,18 @@ async fn external_adapter_replays_named_atomic_after_commit() {
         .expect("first");
     let replay = adapter.execute_typed(envelope).await.expect("replay");
     assert_eq!(first.operation_id, replay.operation_id);
-    assert_eq!(
-        first.statements[0].rows_affected,
-        replay.statements[0].rows_affected
+    assert_eq!(first.statements.len(), replay.statements.len());
+    // The prior-receipt `SELECT` leads the plan: empty on the first attempt,
+    // the committed receipt on the replay.
+    assert!(first.statements[0].rows.is_empty());
+    assert_eq!(replay.statements[0].rows.len(), 1);
+    // The closing receipt `SELECT` is the envelope the host decodes.
+    let (first_receipt, replay_receipt) = (
+        first.statements.last().expect("receipt select"),
+        replay.statements.last().expect("receipt select"),
     );
     assert_eq!(
-        first.statements[0].rows.len(),
-        replay.statements[0].rows.len(),
+        first_receipt.rows, replay_receipt.rows,
         "lost-response replay must return the same receipt envelope"
     );
 }
@@ -163,7 +168,10 @@ async fn malicious_adapter_wrong_operation_id_rejected_by_host() {
 
 #[tokio::test]
 async fn malicious_adapter_statement_count_mismatch_rejected_by_host() {
-    let mut reply = rows_reply("op-1", 1);
+    // A read-only request wraps as the prior-receipt `SELECT` plus its one
+    // read: a third statement is one the host never asked for.
+    let mut reply = rows_reply("op-1", 0);
+    reply.statements.push(reply.statements[0].clone());
     reply.statements.push(reply.statements[0].clone());
     let store = bookclerk_library::LibraryStore::from_connection(
         bookclerk_plugin_database_sqlite::open_memory()

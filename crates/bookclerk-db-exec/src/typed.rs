@@ -3684,7 +3684,7 @@ where
     let reconcile = guest_hash.is_some();
     let mut statements = Vec::with_capacity(req.statements.len());
     // Guest-typed wrap only: host library plans also SELECT a prior receipt
-    // at index 1, and skipping their remaining selectors would break replay.
+    // first, and skipping their remaining selectors would break replay.
     let skip_guest_on_prior = then.is_some();
     let mut budget = BatchByteBudget::new(caps);
     for (idx, stmt) in req.statements.iter().enumerate() {

@@ -753,8 +753,10 @@ section is the record.
   lease TTL is 180 s, so a dead holder is replaced within three minutes.
   Fencing is check-then-act, not transactional (D1 has no interactive
   transactions); the residual window is one idempotent delete. Expiry uses
-  each node's wall clock. Login, OIDC, and receipt paths still prune
-  opportunistically inline; that is bounded and idempotent.
+  each node's wall clock. Login and OIDC paths still prune
+  opportunistically inline; that is bounded and idempotent. Replay
+  receipts are no longer pruned inline: `maintenance.records` removes them
+  in bounded steps (BookclerkSQL v2, #1708).
   Schema migration runs under `schema.migrate`. A start whose database
   already matches only reads the state and takes no lease. One that needs
   DDL (uninitialized, or a frozen step pending) first creates

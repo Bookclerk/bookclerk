@@ -7,11 +7,6 @@
       "operationId": "fixture-partial",
       "statements": [
         {
-          "columns": [],
-          "rows": [],
-          "rowsAffected": 0
-        },
-        {
           "columns": [
             {
               "dbType": "text",
@@ -164,27 +159,11 @@
     "request": {
       "operationId": "fixture-read",
       "receipt": {
-        "guestHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        "guestLen": 1
+        "guestHash": "",
+        "guestLen": 0
       },
       "requestHash": "",
       "statements": [
-        {
-          "kind": "execute",
-          "maxRows": 0,
-          "parameters": [
-            {
-              "kind": "text",
-              "value": "2026-01-01T00:00:00+00:00"
-            },
-            {
-              "kind": "text",
-              "value": "fixture-read"
-            }
-          ],
-          "resultSelection": "affectedRows",
-          "sql": "DELETE FROM bookclerk_receipts WHERE expires_at <= ? AND operation_id != ?"
-        },
         {
           "kind": "select",
           "maxRows": 1,
@@ -203,38 +182,6 @@
           "parameters": [],
           "resultSelection": "rows",
           "sql": "SELECT id, body FROM notes ORDER BY id"
-        },
-        {
-          "kind": "execute",
-          "maxRows": 0,
-          "parameters": [
-            {
-              "kind": "text",
-              "value": "fixture-read"
-            },
-            {
-              "kind": "text",
-              "value": "guestTyped"
-            },
-            {
-              "kind": "text",
-              "value": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-            },
-            {
-              "kind": "text",
-              "value": "2026-01-01T00:00:00+00:00"
-            },
-            {
-              "kind": "text",
-              "value": "2999-01-01T00:00:00+00:00"
-            },
-            {
-              "kind": "text",
-              "value": "fixture-read"
-            }
-          ],
-          "resultSelection": "affectedRows",
-          "sql": "INSERT OR IGNORE INTO bookclerk_receipts (operation_id, operation_kind, request_hash, status, payload, created_at, expires_at) SELECT ?, ?, ?, 'claimed', '', ?, ? WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?)"
         }
       ]
     }
@@ -247,7 +194,6 @@
   ],
   "sqlite": {
     "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)": "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
-    "DELETE FROM bookclerk_receipts WHERE expires_at <= ? AND operation_id != ?": "DELETE FROM bookclerk_receipts WHERE expires_at <= ? AND operation_id != ?",
     "INSERT INTO notes (id, body) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?) RETURNING id, body": "INSERT INTO notes (id, body) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?) RETURNING id, body",
     "INSERT OR IGNORE INTO bookclerk_receipts (operation_id, operation_kind, request_hash, status, payload, created_at, expires_at) SELECT ?, ?, ?, 'claimed', '', ?, ? WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?)": "INSERT INTO bookclerk_receipts (operation_id, operation_kind, request_hash, status, payload, created_at, expires_at) SELECT * FROM (SELECT ?, ?, ?, 'claimed', '', ?, ? WHERE NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?)) AS bookclerk_src WHERE true  ON CONFLICT DO NOTHING",
     "SELECT id, body FROM notes ORDER BY id": "SELECT id, body FROM notes ORDER BY id",
@@ -293,22 +239,6 @@
       },
       "requestHash": "",
       "statements": [
-        {
-          "kind": "execute",
-          "maxRows": 0,
-          "parameters": [
-            {
-              "kind": "text",
-              "value": "2026-01-01T00:00:00+00:00"
-            },
-            {
-              "kind": "text",
-              "value": "fixture-write"
-            }
-          ],
-          "resultSelection": "affectedRows",
-          "sql": "DELETE FROM bookclerk_receipts WHERE expires_at <= ? AND operation_id != ?"
-        },
         {
           "kind": "select",
           "maxRows": 1,
