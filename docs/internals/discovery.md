@@ -2059,7 +2059,11 @@ run later in one job with every other wish made meanwhile:
    that converge on a work fold into one; the store rows of a cancelled
    wish move to the wish it folded into), and publishes
    `wishlist_changed`, so the wishlist and Discover read the new sources
-   and prices. A wish removed or closed meanwhile is skipped.
+   and prices. A wish removed or closed meanwhile is skipped, and a wish
+   the person changed after the job read it (naming a track, say) is
+   left as they made it. A fold is one atomic batch: the wish is
+   cancelled and a surviving wish for any recording takes its track
+   together, or neither changes.
 
 Every item the job takes is removed, whether its stores answered or not. A
 cancelled job stops before its next item and leaves the rest for the next

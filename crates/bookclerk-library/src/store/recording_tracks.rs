@@ -1221,6 +1221,50 @@ mod tests {
             assert_eq!(survivor.status, crate::RequestStatus::Open, "{profile:?}");
             assert_eq!(survivor.recording, None, "{profile:?}");
             assert_eq!(survivor.edition_id, any.edition_id, "{profile:?}");
+
+            // The atomic fold: when the survivor changed after it was read,
+            // the batch reopens the wish it cancelled, so neither changes.
+            let third = store
+                .create_title_request(&request("Exit Strategy"))
+                .await
+                .unwrap();
+            let third_row = read(third.uuid.clone()).await;
+            let mut stale_survivor = survivor.clone();
+            stale_survivor.edition_id = Some(String::from("another-edition"));
+            let fold = store
+                .fold_into_survivor(&third_row, &stale_survivor, Some(&dramatised))
+                .await
+                .unwrap();
+            assert_eq!(
+                fold,
+                crate::store::catalog_intake::Fold::SurvivorChanged,
+                "{profile:?}"
+            );
+            assert_eq!(read(third.uuid.clone()).await.status, "open", "{profile:?}");
+            let kept = read(any.uuid.clone()).await;
+            assert_eq!(kept.edition_id, any.edition_id, "{profile:?}");
+
+            // With the survivor as read, it takes the track and the wish
+            // is cancelled together.
+            let fold = store
+                .fold_into_survivor(&third_row, &survivor, Some(&dramatised))
+                .await
+                .unwrap();
+            assert_eq!(
+                fold,
+                crate::store::catalog_intake::Fold::Done,
+                "{profile:?}"
+            );
+            assert_eq!(
+                read(third.uuid.clone()).await.status,
+                "cancelled",
+                "{profile:?}"
+            );
+            assert_eq!(
+                read(any.uuid.clone()).await.edition_id.as_deref(),
+                Some(dramatised.as_str()),
+                "{profile:?}"
+            );
         }
     }
 }
