@@ -1,0 +1,405 @@
+//! The series, person and Library browse reads, under every database
+//! profile: pages follow merges, read in series order and find people at
+//! every credit level; browse lists count only held works inside a scope.
+
+use bookclerk_resolve as resolve;
+use chrono::{Duration, TimeZone as _, Utc};
+use sea_orm::{ActiveModelTrait as _, Set};
+
+use super::{BrowseKind, EntityBrowseCursor, PersonRole};
+use crate::entities::entity_merges;
+use crate::store::library_index::{facet_key, WorkFacet};
+use crate::store::store_entities::{StoreEntityKey, StoreEntityKindKey, StoreEntityProfile};
+use crate::store::{LibraryStore, NewBook};
+use crate::test_support::Profile;
+use crate::WorkScope;
+
+/// A store over a fresh in-memory library under `profile`.
+async fn store_under(profile: Profile) -> LibraryStore {
+    crate::test_support::sqlite::memory(profile)
+        .await
+        .into_store()
+}
+
+/// Book `n` of The Expanse at Audible US, with the series' and author's
+/// store ids and a narrator without one.
+fn expanse(product: &str, title: &str, isbn: &str, n: &str) -> resolve::Listing {
+    let draft = resolve::ListingDraft {
+        plugin_key: "audible".into(),
+        marketplace: Some("us".into()),
+        product_id: product.into(),
+        work_kind: Some(resolve::WorkKind::Book),
+        expression_kind: Some(resolve::ExpressionKind::Narration),
+        media_kind: Some(resolve::MediaKind::Audio),
+        language: Some("en".into()),
+        abridgement: Some(resolve::Abridgement::Unabridged),
+        title: title.into(),
+        identifiers: vec![(resolve::IdentifierScheme::Isbn, isbn.into(), None)],
+        credits: vec![
+            (
+                "James S. A. Corey".into(),
+                resolve::CreditRole::Author,
+                None,
+            ),
+            ("Jefferson Mays".into(), resolve::CreditRole::Narrator, None),
+        ],
+        series: vec![("The Expanse".into(), Some(n.into()))],
+        store_ids: vec![
+            resolve::DraftStoreId {
+                kind: Some(resolve::StoreEntityKind::Series),
+                name: "The Expanse".into(),
+                value: "SER-EXP".into(),
+            },
+            resolve::DraftStoreId {
+                kind: Some(resolve::StoreEntityKind::Contributor),
+                name: "James S. A. Corey".into(),
+                value: "AU-COREY".into(),
+            },
+        ],
+        ..resolve::ListingDraft::default()
+    };
+    resolve::Listing::from_draft(&draft).unwrap()
+}
+
+/// The ids of the series rows, sorted.
+async fn series_ids(store: &LibraryStore) -> Vec<String> {
+    use sea_orm::{EntityTrait as _, QueryOrder as _};
+    crate::entities::series::Entity::find()
+        .order_by_asc(crate::entities::series::Column::Id)
+        .all(&store.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect()
+}
+
+/// The Audible US store id of `kind` with `value`.
+fn key(kind: StoreEntityKindKey, value: &str) -> StoreEntityKey {
+    StoreEntityKey {
+        kind,
+        scheme: "audible".into(),
+        marketplace: "us".into(),
+        value: value.into(),
+    }
+}
+
+#[tokio::test]
+async fn a_series_page_reads_its_books_in_order_and_follows_a_merge() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        // Recorded out of order: the series position orders the page.
+        for listing in [
+            expanse("B2", "Caliban's War", "9781478951728", "2"),
+            expanse("B1", "Leviathan Wakes", "9781478951711", "1"),
+        ] {
+            store.record_catalog_listing(&listing).await.unwrap();
+        }
+        let series = store
+            .library_entities_page(BrowseKind::Series, None, 10, None)
+            .await
+            .unwrap();
+        assert!(series.rows.is_empty(), "nothing is held: {profile:?}");
+
+        let people = store
+            .people_of_works(&[], PersonRole::Author)
+            .await
+            .unwrap();
+        assert!(people.is_empty());
+        let all_series = series_ids(&store).await;
+        assert_eq!(all_series.len(), 1, "{profile:?}");
+        let id = all_series[0].clone();
+
+        let page = store.series_page_rows(&id).await.unwrap().unwrap();
+        assert_eq!(page.series.name, "The Expanse");
+        let positions: Vec<_> = page.entries.iter().map(|e| e.position.clone()).collect();
+        assert_eq!(
+            positions,
+            [Some("1".to_string()), Some("2".to_string())],
+            "{profile:?}"
+        );
+        assert_eq!(
+            page.store.keys,
+            [key(StoreEntityKindKey::Series, "SER-EXP")]
+        );
+        assert_eq!(page.store.profile, None);
+        assert_eq!(page.store.oldest_fill, None);
+
+        // A link to a merged-away id reads the survivor's page.
+        entity_merges::ActiveModel {
+            id: Set("m1".into()),
+            kind: Set("series".into()),
+            loser_id: Set("gone".into()),
+            survivor_id: Set(id.clone()),
+            merged_at: Set(Utc::now().to_rfc3339()),
+        }
+        .insert(&store.db)
+        .await
+        .unwrap();
+        assert_eq!(
+            store.resolve_series("gone").await.unwrap().map(|s| s.id),
+            Some(id.clone()),
+            "{profile:?}"
+        );
+        assert!(store.series_page_rows("nope").await.unwrap().is_none());
+        assert!(store.resolve_contributor("nope").await.unwrap().is_none());
+
+        // Each work's pool listings, and the series and people of the list.
+        let works: Vec<String> = page.entries.iter().map(|e| e.work_id.clone()).collect();
+        let pool = store.pool_listings_of_works(&works).await.unwrap();
+        assert_eq!(pool.len(), 2, "{profile:?}");
+        assert!(pool.values().all(|ids| ids.len() == 1));
+        let groups = store.series_of_works(&works).await.unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].entity.id, id);
+        assert_eq!(groups[0].work_ids.len(), 2);
+        let authors = store
+            .people_of_works(&works, PersonRole::Author)
+            .await
+            .unwrap();
+        assert_eq!(authors.len(), 1, "one author through the store id");
+        assert_eq!(authors[0].work_ids.len(), 2);
+        // The narrator has no store id: one person per work.
+        let narrators = store
+            .people_of_works(&works, PersonRole::Narrator)
+            .await
+            .unwrap();
+        assert_eq!(narrators.len(), 2, "{profile:?}");
+        assert!(store.wished_among(&works).await.unwrap().is_empty());
+
+        // The author's page lists both works; a narrator's lists theirs.
+        let author = store
+            .person_page_rows(&authors[0].entity.id, PersonRole::Author)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(author.work_ids.len(), 2, "{profile:?}");
+        assert_eq!(
+            author.store.keys,
+            [key(StoreEntityKindKey::Contributor, "AU-COREY")]
+        );
+        let narrator = store
+            .person_page_rows(&narrators[0].entity.id, PersonRole::Narrator)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(narrator.work_ids.len(), 1, "{profile:?}");
+        // In another role the person is credited on nothing.
+        let as_narrator = store
+            .person_page_rows(&authors[0].entity.id, PersonRole::Narrator)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(as_narrator.work_ids.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_page_wants_missing_or_stale_store_text_listed_again() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        store
+            .record_catalog_listing(&expanse("B1", "Leviathan Wakes", "9781478951711", "1"))
+            .await
+            .unwrap();
+        let series = key(StoreEntityKindKey::Series, "SER-EXP");
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+
+        // Never listed: due at its store.
+        let due = store
+            .refresh_store_entities(std::slice::from_ref(&series), t0, t0)
+            .await
+            .unwrap();
+        assert_eq!(due.into_iter().collect::<Vec<_>>(), ["audible"]);
+
+        let listed = StoreEntityProfile {
+            found: true,
+            name: Some("The Expanse".into()),
+            description: Some("A blurb.".into()),
+            image_url: None,
+            page_url: None,
+            book_count: Some(9),
+        };
+        store
+            .record_store_entity_fill(&series, &listed, t0)
+            .await
+            .unwrap();
+        let id = series_ids(&store).await[0].clone();
+        let page = store.series_page_rows(&id).await.unwrap().unwrap();
+        assert_eq!(page.store.profile, Some(listed), "{profile:?}");
+        assert_eq!(page.store.oldest_fill, Some(t0));
+
+        // Fresh: nothing due, the text stays.
+        let due = store
+            .refresh_store_entities(
+                std::slice::from_ref(&series),
+                t0 + Duration::days(1),
+                t0 - Duration::days(6),
+            )
+            .await
+            .unwrap();
+        assert!(due.is_empty(), "{profile:?}");
+        assert!(store
+            .series_page_rows(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .store
+            .profile
+            .is_some());
+
+        // Stale: due again, and the old text reads as never listed.
+        let due = store
+            .refresh_store_entities(
+                std::slice::from_ref(&series),
+                t0 + Duration::days(8),
+                t0 + Duration::days(1),
+            )
+            .await
+            .unwrap();
+        assert_eq!(due.len(), 1, "{profile:?}");
+        let page = store.series_page_rows(&id).await.unwrap().unwrap();
+        assert_eq!(page.store.profile, None);
+        assert_eq!(page.store.oldest_fill, None);
+    }
+}
+
+/// Scans `title` (product `asin`) onto `acct-1` by `author`, in `series`
+/// (name, Audible series ASIN, position) when given; returns the work id.
+async fn scan(
+    store: &LibraryStore,
+    asin: &str,
+    title: &str,
+    author: &str,
+    narrator: &str,
+    series: Option<(&str, &str, &str)>,
+) -> String {
+    let mut book = NewBook::minimal(asin, "acct-1", "us", title);
+    book.authors = Some(author.into());
+    book.narrators = Some(narrator.into());
+    if let Some((name, series_asin, position)) = series {
+        book.series = Some(name.into());
+        book.series_asin = Some(series_asin.into());
+        book.series_index = Some(position.into());
+    }
+    let saved = store.upsert_book(&book).await.unwrap();
+    store
+        .work_of_holding(&saved.holding_id)
+        .await
+        .unwrap()
+        .expect("a scanned title has a work")
+}
+
+#[tokio::test]
+async fn browse_lists_count_held_works_inside_the_scope_and_page_by_name() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        store
+            .upsert_account("audible", "acct-1", "us", None, true, "audible")
+            .await
+            .unwrap();
+        let dune = Some(("Dune", "SDUNE", "1"));
+        let messiah = Some(("Dune", "SDUNE", "2"));
+        let ids = vec![
+            scan(&store, "B101", "Dune", "Frank Herbert", "Scott Brick", dune).await,
+            scan(
+                &store,
+                "B102",
+                "Dune Messiah",
+                "Frank Herbert",
+                "Scott Brick",
+                messiah,
+            )
+            .await,
+            scan(
+                &store,
+                "B103",
+                "Piranesi",
+                "Susanna Clarke",
+                "Chiwetel Ejiofor",
+                None,
+            )
+            .await,
+        ];
+        store.refresh_library_works(&ids).await.unwrap();
+        // A series only the pool knows is not a Library tile.
+        store
+            .record_catalog_listing(&expanse("B1", "Leviathan Wakes", "9781478951711", "1"))
+            .await
+            .unwrap();
+
+        let series = store
+            .library_entities_page(BrowseKind::Series, None, 10, None)
+            .await
+            .unwrap();
+        assert_eq!(series.rows.len(), 1, "{profile:?}");
+        assert_eq!(series.rows[0].entity.name, "Dune");
+        assert_eq!(series.rows[0].works, 2);
+        assert!(series.rows[0].cover_work_id.is_some());
+
+        // Authors by name, a page at a time: two Frank Herberts (no store
+        // id joins them), then Susanna Clarke.
+        let mut names = Vec::new();
+        let mut after: Option<EntityBrowseCursor> = None;
+        let mut pages = 0;
+        loop {
+            let page = store
+                .library_entities_page(
+                    BrowseKind::Person(PersonRole::Author),
+                    after.as_ref(),
+                    2,
+                    None,
+                )
+                .await
+                .unwrap();
+            pages += 1;
+            names.extend(page.rows.into_iter().map(|r| (r.entity.name, r.works)));
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        // At least two pages; more where the row cap is smaller.
+        assert!(pages >= 2, "{profile:?}");
+        assert_eq!(
+            names,
+            [
+                ("Frank Herbert".to_string(), 1),
+                ("Frank Herbert".to_string(), 1),
+                ("Susanna Clarke".to_string(), 1),
+            ],
+            "{profile:?}"
+        );
+
+        // A scope that hides Frank Herbert hides his series and his name.
+        let scope = WorkScope {
+            exclude: vec![(WorkFacet::Author, facet_key("Frank Herbert"))],
+            ..WorkScope::default()
+        };
+        assert!(scope.hides_name(WorkFacet::Author, " frank HERBERT "));
+        assert!(!scope.hides_name(WorkFacet::Narrator, "Frank Herbert"));
+        let series = store
+            .library_entities_page(BrowseKind::Series, None, 10, Some(&scope))
+            .await
+            .unwrap();
+        assert!(series.rows.is_empty(), "{profile:?}");
+        let narrators = store
+            .library_entities_page(
+                BrowseKind::Person(PersonRole::Narrator),
+                None,
+                10,
+                Some(&scope),
+            )
+            .await
+            .unwrap();
+        let names: Vec<_> = narrators
+            .rows
+            .iter()
+            .map(|r| r.entity.name.as_str())
+            .collect();
+        assert_eq!(names, ["Chiwetel Ejiofor"], "{profile:?}");
+        let held = store.held_works_among(&ids, Some(&scope)).await.unwrap();
+        assert_eq!(held.len(), 1, "{profile:?}");
+        assert_eq!(store.held_works_among(&ids, None).await.unwrap().len(), 3);
+    }
+}

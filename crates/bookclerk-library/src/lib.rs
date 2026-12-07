@@ -227,6 +227,10 @@ pub use store::{
         MAX_CHAPTER_SOURCE_ID_BYTES,
     },
     copy_retry_delay,
+    entity_pages::{
+        BrowseKind, EntityBrowseCursor, EntityBrowsePage, EntityBrowseRow, EntityRef,
+        EntityStoreText, EntityWorks, PersonPageRows, PersonRole, SeriesEntryRow, SeriesPageRows,
+    },
     event_outbox::{deliver_after_for, prepare_publish_domain_event, EventPruneStep},
     fallback_work_key, inject_dispatch_page_failures,
     library_model::{
