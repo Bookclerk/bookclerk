@@ -833,6 +833,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "local_wake_request"
+path = "fuzz_targets/local_wake_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "chapter_request"
 path = "fuzz_targets/chapter_request.rs"
 test = false

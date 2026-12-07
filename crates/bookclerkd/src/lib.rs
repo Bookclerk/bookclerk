@@ -56,6 +56,7 @@ mod library_meaning;
 mod library_overrides;
 mod library_works;
 mod live;
+mod local_wake;
 mod maintenance;
 mod master_key_recovery;
 mod media_capabilities;

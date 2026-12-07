@@ -196,6 +196,8 @@ paths = [
     "fuzz/oracles/notify_cursor.rs",
     "fuzz/corpus/unsubscribe_token/**",
     "fuzz/oracles/unsubscribe_token.rs",
+    "fuzz/corpus/local_wake_request/**",
+    "fuzz/oracles/local_wake_request.rs",
     "fuzz/corpus/guest_sql_authz/**",
     "fuzz/oracles/guest_sql_authz.rs",
     "fuzz/corpus/plan_authz/**",

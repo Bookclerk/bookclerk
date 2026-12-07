@@ -31,6 +31,17 @@
 //! to it, and every worker on this node wakes as it does for a local
 //! write. Nothing here depends on where the news came from.
 //!
+//! # Other processes on this node
+//!
+//! A `bookclerk` CLI command writes the same database from its own
+//! process, so its commits signal only its own (empty) watches. Every
+//! local commit, from [`signal_committed`] or [`PendingCommit::committed`],
+//! is also recorded for [`take_local_commits`]. The CLI drains that after
+//! a write and sends the topics to the node's `bookclerkd` over the
+//! operator-authenticated loopback wake route, whose handler hands them to
+//! [`signal`] like any other commit news. The daemon never forwards what
+//! it receives, so news cannot loop.
+//!
 //! # Guarantees
 //!
 //! A signal is a hint, never a message: a worker that wakes re-reads the
@@ -39,6 +50,7 @@
 //! process (tests, a library and a joined branch) wake each other's
 //! workers; that costs only a pass.
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::LazyLock;
 
 use bookclerk_plugin_abi::{DbPlanStatementKind, ExecuteReply, ExecuteRequest, TypedDbStatement};
@@ -46,7 +58,10 @@ use tokio::sync::watch;
 
 /// What a background worker waits for: a family of tables whose committed
 /// writes may give it work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, utoipa::ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum CommitTopic {
     /// `jobs`: a job was queued, released, finished or rescheduled. The
     /// job workers wait for it.
@@ -101,6 +116,26 @@ impl CommitTopic {
             "library_links" | "remote_plugin_consents" => Some(Self::Links),
             _ => None,
         }
+    }
+
+    /// The topic's name on the wire (the daemon's local wake route):
+    /// `jobs`, `events`, `deliveries`, `control` or `links`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Jobs => "jobs",
+            Self::Events => "events",
+            Self::Deliveries => "deliveries",
+            Self::Control => "control",
+            Self::Links => "links",
+        }
+    }
+
+    /// The topic [`Self::as_str`] names, or `None` for any other text
+    /// (matched exactly).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|topic| topic.as_str() == name)
     }
 
     /// The topic's slot in [`SIGNALS`].
@@ -168,6 +203,12 @@ impl CommitTopics {
 /// watch last looked.
 static SIGNALS: LazyLock<[watch::Sender<u64>; 5]> =
     LazyLock::new(|| std::array::from_fn(|_| watch::Sender::new(0)));
+
+/// The topics this process's own commits signalled since
+/// [`take_local_commits`] last drained them, as [`CommitTopics`] bits.
+/// Outside news ([`signal_tables`], [`signal_topic`]) is not recorded, so
+/// a process that forwards these topics never forwards what it was told.
+static LOCAL_COMMITS: AtomicU8 = AtomicU8::new(0);
 
 /// A worker's view of one topic's signals.
 #[derive(Debug, Clone)]
@@ -386,7 +427,130 @@ pub fn request_topics(request: &ExecuteRequest, reply: &ExecuteReply) -> CommitT
 /// Signals the topics of a request that committed on its own (not inside
 /// an open transaction). Call it only once the database answered success.
 pub fn signal_committed(request: &ExecuteRequest, reply: &ExecuteReply) {
-    signal(request_topics(request, reply));
+    signal_local(request_topics(request, reply));
+}
+
+/// Signals topics a commit made by this process wrote, and records them
+/// for [`take_local_commits`].
+fn signal_local(topics: CommitTopics) {
+    if topics.is_empty() {
+        return;
+    }
+    LOCAL_COMMITS.fetch_or(topics.0, Ordering::AcqRel);
+    signal(topics);
+}
+
+/// The body of the daemon's local wake route (`POST /api/local/wake`):
+/// the topics a local process committed, whose workers should look for
+/// work now.
+// Read by hand (below) only from a JSON object with exactly the `topics`
+// field, each topic only from its name as a string: the derived readers
+// would also take an array for the struct and a one-key object for a
+// topic. `deny_unknown_fields` stays for the schema.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WakeRequest {
+    /// The topics to wake. Repeats fold into one; an empty list wakes
+    /// nothing.
+    #[schema(example = json!(["jobs"]))]
+    pub topics: Vec<CommitTopic>,
+}
+
+impl WakeRequest {
+    /// The request's topics as one set.
+    #[must_use]
+    pub fn topic_set(&self) -> CommitTopics {
+        let mut set = CommitTopics::default();
+        for topic in &self.topics {
+            set.insert(*topic);
+        }
+        set
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for CommitTopic {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// Reads a topic from its name.
+        struct Name;
+        impl serde::de::Visitor<'_> for Name {
+            type Value = CommitTopic;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a topic name")
+            }
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<CommitTopic, E> {
+                CommitTopic::from_name(name).ok_or_else(|| E::unknown_variant(name, &WIRE_NAMES))
+            }
+        }
+        deserializer.deserialize_str(Name)
+    }
+}
+
+/// Every topic's wire name, for error messages.
+const WIRE_NAMES: [&str; 5] = ["jobs", "events", "deliveries", "control", "links"];
+
+impl<'de> serde::Deserialize<'de> for WakeRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// Reads the request from an object only.
+        struct Body;
+        impl<'de> serde::de::Visitor<'de> for Body {
+            type Value = WakeRequest;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object with a `topics` array")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<WakeRequest, A::Error> {
+                let mut topics = None;
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    if key != "topics" {
+                        return Err(serde::de::Error::unknown_field(&key, &["topics"]));
+                    }
+                    if topics.is_some() {
+                        return Err(serde::de::Error::duplicate_field("topics"));
+                    }
+                    topics = Some(map.next_value::<Vec<CommitTopic>>()?);
+                }
+                let topics = topics.ok_or_else(|| serde::de::Error::missing_field("topics"))?;
+                Ok(WakeRequest { topics })
+            }
+        }
+        deserializer.deserialize_map(Body)
+    }
+}
+
+/// Reads a local wake request body from its raw bytes, the way the
+/// daemon's route reads it: JSON into [`WakeRequest`] (the route uses the
+/// JSON extractor on the same type). For the `local_wake_request` fuzz
+/// target and its replay test.
+///
+/// # Arguments
+///
+/// * `body` - The request body.
+///
+/// # Returns
+///
+/// The topics it names.
+///
+/// # Errors
+///
+/// Returns [`crate::LibraryError::Invalid`] for a body that is not a JSON
+/// object whose only field, written once, is `topics`, an array of topic
+/// names ([`CommitTopic::as_str`]).
+pub fn parse_wake_request(body: &[u8]) -> crate::Result<CommitTopics> {
+    serde_json::from_slice::<WakeRequest>(body)
+        .map(|request| request.topic_set())
+        .map_err(|err| crate::LibraryError::Invalid(format!("wake body: {err}")))
+}
+
+/// The topics this process's own commits signalled since the last call,
+/// and forgets them. A short-lived writer (the `bookclerk` CLI) sends them
+/// to the node's daemon so its workers wake for the CLI's writes; see the
+/// module docs. Outside news handed to [`signal`], [`signal_topic`] or
+/// [`signal_tables`] is never included.
+#[must_use]
+pub fn take_local_commits() -> CommitTopics {
+    CommitTopics(LOCAL_COMMITS.swap(0, Ordering::AcqRel))
 }
 
 /// The topics an open transaction has written so far, signalled when it
@@ -409,7 +573,7 @@ impl PendingCommit {
     /// The transaction committed: signals what it wrote and starts over.
     pub fn committed(&self) {
         let topics = std::mem::take(&mut *self.lock());
-        signal(topics);
+        signal_local(topics);
     }
 
     /// The transaction rolled back (or never committed): forgets what it
@@ -577,6 +741,73 @@ mod tests {
         assert_eq!(CommitTopic::for_table("node_status"), None);
         assert_eq!(CommitTopic::for_table("event_subscriber_nodes"), None);
         assert_eq!(CommitTopic::for_table("live_topic_revisions"), None);
+    }
+
+    #[test]
+    fn a_wake_request_reads_known_topics_only() {
+        let topics = parse_wake_request(br#"{"topics":["jobs","links","jobs"]}"#).expect("valid");
+        assert!(topics.contains(CommitTopic::Jobs));
+        assert!(topics.contains(CommitTopic::Links));
+        assert!(!topics.contains(CommitTopic::Events));
+        assert!(parse_wake_request(br#"{"topics":[]}"#)
+            .expect("empty")
+            .is_empty());
+        for bad in [
+            &br#"{"topics":["users"]}"#[..],
+            br#"{"topics":["jobs"],"extra":1}"#,
+            br#"{"topics":["jobs"],"topics":[]}"#,
+            br#"{}"#,
+            br#"["jobs"]"#,
+            br#"[["jobs"]]"#,
+            br#"{"topics":[{"jobs":null}]}"#,
+            b"not json",
+        ] {
+            assert!(
+                parse_wake_request(bad).is_err(),
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+    }
+
+    #[test]
+    fn serde_names_match_the_wire_names() {
+        assert_eq!(WIRE_NAMES, CommitTopic::ALL.map(CommitTopic::as_str));
+        for topic in CommitTopic::ALL {
+            assert_eq!(
+                serde_json::to_value(topic).expect("serialize"),
+                serde_json::Value::from(topic.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn topic_names_round_trip() {
+        for topic in CommitTopic::ALL {
+            assert_eq!(CommitTopic::from_name(topic.as_str()), Some(topic));
+        }
+        assert_eq!(CommitTopic::from_name("Jobs"), None);
+        assert_eq!(CommitTopic::from_name(""), None);
+    }
+
+    #[test]
+    fn local_commits_are_recorded_for_forwarding() {
+        let request = ExecuteRequest {
+            statements: vec![statement(
+                DbPlanStatementKind::Execute,
+                "UPDATE library_links SET x = 1",
+            )],
+            ..ExecuteRequest::default()
+        };
+        let reply = ExecuteReply {
+            operation_id: String::new(),
+            statements: vec![affected(1)],
+            timing: bookclerk_plugin_abi::DbTiming::default(),
+        };
+        signal_committed(&request, &reply);
+        // Other tests in this process may commit too, so only what this
+        // test wrote is certain.
+        assert!(take_local_commits().contains(CommitTopic::Links));
     }
 
     #[test]
