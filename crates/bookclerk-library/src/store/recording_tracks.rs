@@ -1145,6 +1145,17 @@ mod tests {
             };
 
             // The move: intake's write misses and the named track stays.
+            let any = store
+                .create_title_request_for(
+                    &request("All Systems Red"),
+                    Some(&crate::WishWork {
+                        work_id: work.clone(),
+                        edition_id: None,
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(any.recording, None, "{profile:?}");
             let typed = store
                 .create_title_request(&request("Artificial Condition"))
                 .await
@@ -1161,18 +1172,9 @@ mod tests {
             );
             assert_eq!(now.status, "open", "{profile:?}");
 
-            // The fold: a wish for any recording of the work would take this
-            // one, but the cancel misses and the named wish stays open.
-            store
-                .create_title_request_for(
-                    &request("All Systems Red"),
-                    Some(&crate::WishWork {
-                        work_id: work.clone(),
-                        edition_id: None,
-                    }),
-                )
-                .await
-                .unwrap();
+            // The fold: the wish for any recording of the work (made before
+            // the others) would take this one, but the cancel misses, so
+            // neither wish changes.
             let second = store
                 .create_title_request(&request("Rogue Protocol"))
                 .await
@@ -1188,6 +1190,15 @@ mod tests {
                 Some(narrated.as_str()),
                 "{profile:?}"
             );
+            assert_ne!(second.uuid, any.uuid, "{profile:?}");
+            let survivor = store
+                .get_title_request_by_uuid(&any.uuid)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(survivor.status, crate::RequestStatus::Open, "{profile:?}");
+            assert_eq!(survivor.recording, None, "{profile:?}");
+            assert_eq!(survivor.edition_id, any.edition_id, "{profile:?}");
         }
     }
 }

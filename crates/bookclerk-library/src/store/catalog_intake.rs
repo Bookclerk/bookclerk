@@ -329,6 +329,22 @@ impl LibraryStore {
             else {
                 break;
             };
+            // This wish is cancelled first, guarded on the read: when the
+            // person changed it meanwhile, nothing is written, the survivor
+            // included.
+            let now = Utc::now().to_rfc3339();
+            let cancel = title_requests::Entity::update_many()
+                .col_expr(
+                    title_requests::Column::Status,
+                    sea_orm::sea_query::Expr::value(RequestStatus::Cancelled.as_str()),
+                )
+                .col_expr(
+                    title_requests::Column::UpdatedAt,
+                    sea_orm::sea_query::Expr::value(now),
+                );
+            if !self.exec_on_read_wish(cancel, &row).await? {
+                return Ok(Repointed::Unchanged);
+            }
             // A surviving wish for any recording takes the track this one
             // resolved to, so the fold keeps what the person asked for.
             let survivor = match self
@@ -345,21 +361,24 @@ impl LibraryStore {
                     .await;
                     changed
                 }
-                crate::store::Refined::Lost => continue,
+                crate::store::Refined::Lost => {
+                    // The survivor changed first: this wish is open again
+                    // and the lookup reads the survivor afresh.
+                    title_requests::Entity::update_many()
+                        .col_expr(
+                            title_requests::Column::Status,
+                            sea_orm::sea_query::Expr::value(RequestStatus::Open.as_str()),
+                        )
+                        .filter(title_requests::Column::Uuid.eq(uuid))
+                        .filter(
+                            title_requests::Column::Status.eq(RequestStatus::Cancelled.as_str()),
+                        )
+                        .exec(&self.db)
+                        .await
+                        .map_err(LibraryError::from_db_err)?;
+                    continue;
+                }
             };
-            let now = Utc::now().to_rfc3339();
-            let cancel = title_requests::Entity::update_many()
-                .col_expr(
-                    title_requests::Column::Status,
-                    sea_orm::sea_query::Expr::value(RequestStatus::Cancelled.as_str()),
-                )
-                .col_expr(
-                    title_requests::Column::UpdatedAt,
-                    sea_orm::sea_query::Expr::value(now),
-                );
-            if !self.exec_on_read_wish(cancel, &row).await? {
-                return Ok(Repointed::Unchanged);
-            }
             self.publish_wishlist_changed(uuid, row.identity_id, RequestStatus::Cancelled.as_str())
                 .await;
             return Ok(Repointed::Folded(survivor.uuid));
