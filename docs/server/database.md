@@ -270,7 +270,9 @@ Library batches run side by side, each on its own pooled connection.
   `deadline_exceeded` and never reaches the server.
 - A backup read view takes one connection for as long as it is open and
   holds up nothing else: writes still commit, and the view keeps reading
-  the snapshot it opened with.
+  the snapshot it opened with. A view never waits for a connection: when
+  none is free it fails at once with `unavailable` instead of stalling the
+  daemon's link to the guest.
 - Correctness doesn't depend on running one batch at a time. Several
   hosts (a shared branch, the CLI beside the daemon) already write to one
   PostgreSQL library at once, so guarded statements, slot rows and

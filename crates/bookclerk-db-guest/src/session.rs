@@ -273,6 +273,67 @@ impl ConnectionLanes {
         };
         Ok(LanePermit { _lane: lane })
     }
+
+    /// Takes a lane only if one is free now.
+    ///
+    /// A backup read view opens through this: the host opens views on its
+    /// session loop, where waiting for a lane that only a later close on
+    /// the same loop can free would stall the session.
+    ///
+    /// # Errors
+    ///
+    /// `unavailable` when every lane is taken.
+    pub fn try_enter(&self) -> std::result::Result<LanePermit, PluginError> {
+        let lane = match &self.lanes {
+            None => None,
+            Some(lanes) => Some(lane_now(lanes)?),
+        };
+        Ok(LanePermit { _lane: lane })
+    }
+}
+
+/// Takes one of `lanes` if one is free now.
+///
+/// # Errors
+///
+/// `unavailable` when every lane is taken.
+fn lane_now(lanes: &Arc<Semaphore>) -> std::result::Result<OwnedSemaphorePermit, PluginError> {
+    Arc::clone(lanes).try_acquire_owned().map_err(|_| {
+        PluginError::unavailable(
+            "every database connection is busy; open the read view again once one frees up",
+        )
+    })
+}
+
+/// Begins the consistent snapshot of a library read view.
+///
+/// On PostgreSQL the view takes a lane only if one is free now (see
+/// [`ConnectionLanes::try_enter`]); on SQLite it waits for the writer gate
+/// as before.
+///
+/// # Errors
+///
+/// `unavailable` when every lane is taken, and the engine's begin failure
+/// otherwise.
+pub(crate) async fn guest_begin_library_read_view() -> std::result::Result<String, PluginError> {
+    if bookclerk_db_exec::consume_begin_injection() {
+        return Err(PluginError::internal(
+            "database begin failed: injected begin failure",
+        ));
+    }
+    let lanes = SESSION.lock().await.lanes.clone();
+    let permit = match lanes {
+        Some(lanes) => LibraryPermit::Lane(lane_now(&lanes)?),
+        None => LibraryPermit::Writer(txn_gate().lock_owned().await),
+    };
+    let conn = connection().await.map_err(PluginError::internal)?;
+    guest_begin_conn(
+        conn,
+        TxnPermit::Library(permit),
+        IsolationReq::ConsistentSnapshot,
+    )
+    .await
+    .map_err(bookclerk_plugin_sdk::database_adapter::plugin_error_from_engine)
 }
 
 /// Waits for the shared library connection's permit.
@@ -2467,8 +2528,11 @@ mod tests {
             .await
             .expect_err("a clone shares the lane, which stays taken");
         assert_eq!(err.code, PluginErrorCode::DeadlineExceeded, "{err}");
+        let err = shared.try_enter().expect_err("no lane free right now");
+        assert_eq!(err.code, PluginErrorCode::Unavailable, "{err}");
+        none.try_enter().expect("no lanes, nothing to take");
         drop(held);
-        shared.enter(0).await.expect("the lane is free again");
+        shared.try_enter().expect("the lane is free again");
     }
 
     #[tokio::test]

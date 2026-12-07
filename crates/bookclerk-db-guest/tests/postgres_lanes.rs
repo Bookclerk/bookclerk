@@ -218,6 +218,12 @@ async fn postgres_library_work_overlaps_in_lanes() {
         .await
         .expect_err("no lane frees up before the deadline");
     assert_eq!(err.code, PluginErrorCode::DeadlineExceeded, "{err}");
+    // A third view does not wait for a lane: the host opens views on its
+    // session loop, where only a later close could free one.
+    let err = guest_open_read_view(None)
+        .await
+        .expect_err("no free lane for a third view");
+    assert_eq!(err.code, PluginErrorCode::Unavailable, "{err}");
     guest_close_handle(&view.id).await.expect("close view");
     guest_close_handle(&second.id).await.expect("close view");
     let after = run(select(
@@ -268,6 +274,10 @@ async fn postgres_binding_batches_share_the_binding_lanes() {
         .await
         .expect_err("the view holds the binding's only lane");
     assert_eq!(err.code, PluginErrorCode::DeadlineExceeded, "{err}");
+    let err = guest_open_read_view_in_lanes(binding.clone(), &lanes)
+        .await
+        .expect_err("a second view does not wait for the lane");
+    assert_eq!(err.code, PluginErrorCode::Unavailable, "{err}");
     guest_close_handle(&view.id).await.expect("close view");
 
     let _lane = lanes.enter(0).await.expect("the lane is free again");

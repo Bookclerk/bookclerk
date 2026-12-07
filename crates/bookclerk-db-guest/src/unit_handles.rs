@@ -24,7 +24,7 @@ use sea_orm::DatabaseConnection;
 use tokio::sync::Mutex;
 
 use crate::session::{
-    guest_begin_isolated, guest_begin_on_isolated, guest_execute_atomic_on_txn_envelope,
+    guest_begin_library_read_view, guest_begin_on_isolated, guest_execute_atomic_on_txn_envelope,
     guest_export_identity_on, guest_export_identity_on_txn, guest_import_identity_on,
     guest_rollback, ConnectionLanes, LanePermit,
 };
@@ -127,13 +127,16 @@ async fn register(state: HandleState, replaces_in_place: bool) -> DbUnitHandle {
 ///
 /// # Errors
 ///
-/// Returns the engine's error when the snapshot transaction cannot begin.
+/// `unavailable` when the library runs in lanes (PostgreSQL) and none is
+/// free (a view never waits for one), and the engine's error when the
+/// snapshot transaction cannot begin.
 pub async fn guest_open_read_view(conn: Option<DatabaseConnection>) -> Result<DbUnitHandle> {
     let txn_id = match conn {
-        None => guest_begin_isolated(None, IsolationReq::ConsistentSnapshot).await,
-        Some(conn) => guest_begin_on_isolated(conn, IsolationReq::ConsistentSnapshot).await,
-    }
-    .map_err(plugin_error_from_engine)?;
+        None => guest_begin_library_read_view().await?,
+        Some(conn) => guest_begin_on_isolated(conn, IsolationReq::ConsistentSnapshot)
+            .await
+            .map_err(plugin_error_from_engine)?,
+    };
     Ok(register(
         HandleState::ReadView {
             txn_id,
@@ -150,13 +153,15 @@ pub async fn guest_open_read_view(conn: Option<DatabaseConnection>) -> Result<Db
 ///
 /// # Errors
 ///
-/// What [`guest_open_read_view`] returns. A view has no deadline, so it
-/// waits for a lane.
+/// `unavailable` when every lane is taken (the view never waits: the host
+/// opens views on its session loop, where a wait only a later close could
+/// end would stall the session), and what [`guest_open_read_view`] returns
+/// otherwise.
 pub async fn guest_open_read_view_in_lanes(
     conn: DatabaseConnection,
     lanes: &ConnectionLanes,
 ) -> Result<DbUnitHandle> {
-    let lane = lanes.enter(0).await?;
+    let lane = lanes.try_enter()?;
     let txn_id = guest_begin_on_isolated(conn, IsolationReq::ConsistentSnapshot)
         .await
         .map_err(plugin_error_from_engine)?;
