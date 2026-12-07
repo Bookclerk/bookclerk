@@ -6417,6 +6417,122 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn every_way_a_database_call_ends_returns_its_lanes() {
+        on_vat(async {
+            let admission = crate::vat_admission::VatAdmission::new();
+            let calls = super::DbCallsInFlight::default();
+            let fence = std::sync::atomic::AtomicBool::new(false);
+            let admit = |streamed: bool| {
+                let cancel = std::sync::atomic::AtomicBool::new(false);
+                let admission = &admission;
+                let fence = &fence;
+                async move {
+                    admission
+                        .admit(
+                            crate::vat_admission::Ingress::DbCall {
+                                binding: None,
+                                request_bytes: 4096,
+                                streamed,
+                                deadline_unix_ms: 0,
+                                cancel: &cancel,
+                            },
+                            fence,
+                        )
+                        .await
+                        .expect("admitted")
+                }
+            };
+            let mut answers = Vec::new();
+            // Runs and answers.
+            let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
+            super::spawn_db_call(
+                &calls,
+                admit(true).await,
+                0,
+                unset(),
+                unset(),
+                reply,
+                async { Ok(()) },
+            );
+            answers.push(answer);
+            // Abandoned before it runs.
+            let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
+            drop(answer);
+            super::spawn_db_call(
+                &calls,
+                admit(false).await,
+                0,
+                unset(),
+                unset(),
+                reply,
+                async { Ok(()) },
+            );
+            // Abandoned between spawn and its first poll.
+            let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
+            super::spawn_db_call(
+                &calls,
+                admit(true).await,
+                0,
+                unset(),
+                unset(),
+                reply,
+                async { Ok(()) },
+            );
+            drop(answer);
+            // Refused before it runs: expired, cancelled, fenced.
+            for (deadline, cancel, fenced) in [
+                (1, unset(), unset()),
+                (0, raised(), unset()),
+                (0, unset(), raised()),
+            ] {
+                let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
+                super::spawn_db_call(
+                    &calls,
+                    admit(false).await,
+                    deadline,
+                    fenced,
+                    cancel,
+                    reply,
+                    async { Ok(()) },
+                );
+                answers.push(answer);
+            }
+            // Cancelled while it runs.
+            let cancel = unset();
+            let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
+            super::spawn_db_call(
+                &calls,
+                admit(true).await,
+                0,
+                unset(),
+                std::sync::Arc::clone(&cancel),
+                reply,
+                std::future::pending(),
+            );
+            tokio::task::yield_now().await;
+            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            answers.push(answer);
+            for answer in answers {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), answer)
+                    .await
+                    .expect("answered");
+            }
+            let left = super::drain_db_calls(
+                &calls,
+                std::time::Duration::from_secs(5),
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .await;
+            assert_eq!(left, 0);
+            assert!(
+                admission.is_idle(),
+                "every lane, byte, stream and place came back"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn a_call_whose_caller_left_is_dropped_before_it_runs_not_after() {
         on_vat(async {
             let calls = super::DbCallsInFlight::default();

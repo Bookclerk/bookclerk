@@ -166,6 +166,38 @@ pub(crate) struct Admission {
 }
 
 #[cfg(test)]
+impl VatAdmission {
+    /// Whether every slot of every class is free and nobody waits: what a
+    /// vat looks like once all its calls have ended, so a test can tell a
+    /// leaked lane, byte or place.
+    pub(crate) fn is_idle(&self) -> bool {
+        let full = |sem: &Semaphore, total: usize| sem.available_permits() == total;
+        let empty = |lanes: &Lanes| lanes.waiting.load(Ordering::SeqCst) == 0;
+        let shares_idle = match self.bindings.lock() {
+            Ok(shares) => shares.values().all(|share| {
+                full(&share.lanes.lanes, binding_share(DB_CALL_LANES))
+                    && empty(&share.lanes)
+                    && full(&share.bytes, binding_share(DB_REQUEST_BYTES))
+                    && full(&share.streams, binding_share(DB_STREAM_LANES))
+            }),
+            Err(_) => false,
+        };
+        shares_idle
+            && full(&self.loop_slots, VAT_LOOP_SLOTS)
+            && full(&self.control_slots, VAT_CONTROL_SLOTS)
+            && full(&self.db.lanes, DB_CALL_LANES)
+            && empty(&self.db)
+            && full(&self.request_bytes, DB_REQUEST_BYTES)
+            && full(&self.streams, DB_STREAM_LANES)
+            && full(&self.handles.lanes, DB_HANDLE_LANES)
+            && empty(&self.handles)
+            && full(&self.handle_bytes, DB_HANDLE_REQUEST_BYTES)
+            && full(&self.view_opens.lanes, DB_VIEW_OPEN_LANES)
+            && empty(&self.view_opens)
+    }
+}
+
+#[cfg(test)]
 impl Admission {
     /// An admission that holds no slots, for tests that start a call
     /// directly.
