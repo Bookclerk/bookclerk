@@ -212,6 +212,9 @@ pub(crate) struct SpawnedStdio {
     pub acl_journal: AclJournal,
     /// Last lines of guest + gateway stderr, for spawn failures.
     pub stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    /// The guest calls in flight, which file the process's stderr lines
+    /// under the call that wrote them.
+    pub(crate) calls: crate::call_scope::CallScope,
     /// Files dir used to re-read `plugin-grants.json` before returning a session.
     pub files_dir: PathBuf,
 }
@@ -313,6 +316,7 @@ pub(crate) async fn spawn_stdio_guest(
     note_spawn_stage(&format!("spawn planned plugin={id}"));
     let mut session_guard = SessionDirGuard(jail.session_dir.clone());
     let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
+    let calls = crate::call_scope::CallScope::default();
     #[cfg(windows)]
     let mut acl_journal = build_acl_journal(&jail, plan);
     // The journal must be on disk before the jail grants ACEs. It lives in
@@ -338,6 +342,7 @@ pub(crate) async fn spawn_stdio_guest(
             extra_env,
             &id,
             Arc::clone(&stderr_tail),
+            calls.clone(),
         )
         .await
     } else {
@@ -349,6 +354,7 @@ pub(crate) async fn spawn_stdio_guest(
             extra_env,
             &id,
             Arc::clone(&stderr_tail),
+            calls.clone(),
         )
         .await
     };
@@ -427,6 +433,7 @@ pub(crate) async fn spawn_stdio_guest(
         #[cfg(windows)]
         acl_journal,
         stderr_tail,
+        calls,
         files_dir: config.paths().files_dir.clone(),
     })
 }
@@ -465,6 +472,7 @@ async fn spawn_single(
     extra_env: &[(&str, OsString)],
     id: &str,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    calls: crate::call_scope::CallScope,
 ) -> Result<SpawnedParts> {
     tracing::debug!(
         plugin = %id,
@@ -519,7 +527,13 @@ async fn spawn_single(
     let _ = egress_handoff;
     let identities = sibling_identities(Some(&child), None);
     if let Some(stderr) = child.stderr.take() {
-        forward_guest_stderr(id.to_string(), "guest", stderr, Arc::clone(&stderr_tail));
+        forward_guest_stderr(
+            id.to_string(),
+            "guest",
+            stderr,
+            Arc::clone(&stderr_tail),
+            calls.clone(),
+        );
     }
     let stdin = child
         .stdin
@@ -780,6 +794,7 @@ async fn spawn_siblings(
     extra_env: &[(&str, OsString)],
     id: &str,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    calls: crate::call_scope::CallScope,
 ) -> Result<SpawnedParts> {
     let backend = plan.native_backend.as_ref().ok_or_else(|| {
         PluginError::message("native-behind-workerd spawn is missing the backend path")
@@ -919,7 +934,13 @@ async fn spawn_siblings(
         })?
     };
     if let Some(stderr) = gateway.stderr.take() {
-        forward_guest_stderr(id.to_string(), "gateway", stderr, Arc::clone(&stderr_tail));
+        forward_guest_stderr(
+            id.to_string(),
+            "gateway",
+            stderr,
+            Arc::clone(&stderr_tail),
+            calls.clone(),
+        );
     }
 
     #[cfg(windows)]
@@ -1016,7 +1037,13 @@ async fn spawn_siblings(
         }
     };
     if let Some(stderr) = guest.stderr.take() {
-        forward_guest_stderr(id.to_string(), "guest", stderr, Arc::clone(&stderr_tail));
+        forward_guest_stderr(
+            id.to_string(),
+            "guest",
+            stderr,
+            Arc::clone(&stderr_tail),
+            calls.clone(),
+        );
     }
 
     #[cfg(windows)]
@@ -3335,19 +3362,24 @@ const STDERR_TRUNCATED: &str = "[truncated]";
 /// panic text. Untrusted guest text is not copied into the process-wide
 /// stage ring. Gateway lines that our jail already marked `bookclerk-spawn:`
 /// are the exception: they are host diagnostics and stay in that ring.
+///
+/// Each line goes under the guest call that wrote it when `calls` can tell
+/// (see [`crate::call_scope`]), so it lands in the trace of the work that
+/// made the call; otherwise it stays in the process's own `plugin.output`
+/// trace.
 fn forward_guest_stderr(
     plugin: String,
     tag: &'static str,
     stderr: ChildStderr,
     tail: Arc<Mutex<VecDeque<String>>>,
+    calls: crate::call_scope::CallScope,
 ) {
-    // Detached: the process outlives the step that started it. Until each
-    // line is filed under the guest call that wrote it, the process's lines
-    // share one trace of their own.
+    // Detached: the process outlives the step that started it, so lines
+    // that belong to no call share one trace of their own.
     let span = bookclerk_config::root_span!("plugin.output", plugin = %plugin, stream = tag);
     bookclerk_config::task::spawn_detached(
         async move {
-            drain_guest_stderr(&plugin, tag, stderr, tail.as_ref()).await;
+            drain_guest_stderr(&plugin, tag, stderr, tail.as_ref(), &calls).await;
         }
         .instrument(span),
     );
@@ -3358,8 +3390,13 @@ fn forward_guest_stderr(
 /// `BufReader::lines` would allocate the whole line before a newline. This
 /// keeps at most [`STDERR_TAIL_LINE_BYTES`] of each line and still reads the
 /// rest so a noisy sibling cannot stall the pipe.
-async fn drain_guest_stderr<R>(plugin: &str, tag: &str, reader: R, tail: &Mutex<VecDeque<String>>)
-where
+async fn drain_guest_stderr<R>(
+    plugin: &str,
+    tag: &str,
+    reader: R,
+    tail: &Mutex<VecDeque<String>>,
+    calls: &crate::call_scope::CallScope,
+) where
     R: AsyncRead + Unpin,
 {
     let mut reader = GuestLineReader::new(reader);
@@ -3372,7 +3409,19 @@ where
             let _ = push_stage(&format!("[{tag}] {line}"));
         }
         push_stderr_tail(tail, &format!("[{tag}] {line}"));
-        emit_guest_stderr_record(plugin, tag, &line);
+        match calls.route() {
+            crate::call_scope::Route::Call(span) => {
+                span.in_scope(|| emit_guest_stderr_record(plugin, tag, &line));
+            }
+            crate::call_scope::Route::Ambiguous(trace_ids) => {
+                let span = tracing::debug_span!(
+                    "plugin.output.ambiguous",
+                    in_flight_trace_ids = %trace_ids.join(",")
+                );
+                span.in_scope(|| emit_guest_stderr_record(plugin, tag, &line));
+            }
+            crate::call_scope::Route::Process => emit_guest_stderr_record(plugin, tag, &line),
+        }
     }
 }
 
@@ -3932,6 +3981,69 @@ mod tests {
         assert!(text.contains("\"guest_ref\":\"probe\""), "{text}");
     }
 
+    /// A guest line read while one call is in flight is logged inside that
+    /// call's span (so in its caller's trace); one read with no call in
+    /// flight is not.
+    #[tokio::test]
+    async fn a_guest_line_goes_under_the_call_in_flight() {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+        use tokio::io::AsyncWriteExt as _;
+
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl Write for Buf {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("log buf").extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&bytes);
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_span_list(true)
+            .with_ansi(false)
+            .with_env_filter(tracing_subscriber::EnvFilter::new("trace"))
+            .with_writer(move || Buf(Arc::clone(&sink)))
+            .finish();
+        let _default = tracing::subscriber::set_default(subscriber);
+        tracing::callsite::rebuild_interest_cache();
+        let tail = Mutex::new(VecDeque::new());
+        let drain = |line: &'static [u8], calls: crate::call_scope::CallScope| {
+            let tail = &tail;
+            async move {
+                let (client, mut server) = tokio::io::duplex(1024);
+                server.write_all(line).await.expect("write");
+                drop(server);
+                drain_guest_stderr("probe", "guest", client, tail, &calls).await;
+            }
+        };
+        let calls = crate::call_scope::CallScope::default();
+        let in_flight = calls.begin(tracing::info_span!("plugin.call", method = "storefront"));
+        drain(b"INFO line-in-call\n", calls.clone()).await;
+        drop(in_flight);
+        drain(
+            b"INFO line-outside\n",
+            crate::call_scope::CallScope::default(),
+        )
+        .await;
+        let text = String::from_utf8(bytes.lock().expect("log buf").clone()).expect("utf-8 log");
+        let spans_of = |token: &str| {
+            text.lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .find(|v| v["fields"]["message"].as_str() == Some(token))
+                .map(|v| v["spans"].to_string())
+        };
+        let in_call = spans_of("line-in-call").expect("logged");
+        assert!(in_call.contains("plugin.call"), "{text}");
+        let outside = spans_of("line-outside").expect("logged");
+        assert!(!outside.contains("plugin.call"), "{text}");
+    }
+
     fn capture_spawn_logs(filter: &str, token: &str) -> String {
         use std::io::Write;
         use std::sync::{Arc, Mutex};
@@ -3972,7 +4084,14 @@ mod tests {
         let tail = Arc::new(Mutex::new(VecDeque::new()));
         let tail_task = Arc::clone(&tail);
         let drained = bookclerk_config::task::spawn(async move {
-            drain_guest_stderr("probe", "guest", client, tail_task.as_ref()).await;
+            drain_guest_stderr(
+                "probe",
+                "guest",
+                client,
+                tail_task.as_ref(),
+                &crate::call_scope::CallScope::default(),
+            )
+            .await;
         });
         let chunk = vec![b'B'; 8192];
         server.write_all(token.as_bytes()).await.expect("token");

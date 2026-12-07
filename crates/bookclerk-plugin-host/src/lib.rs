@@ -59,6 +59,7 @@ mod activation;
 mod ai_binding;
 mod authority;
 mod bundled_platform;
+mod call_scope;
 mod consent;
 mod crates_io;
 mod deployment;

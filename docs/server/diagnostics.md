@@ -197,14 +197,23 @@ understands it can group the lines without extra setup.
   request keeps it. When the plugin pulls the request, the host logs
   `handing a stored webhook request to its plugin` under the pull's
   trace, with the request's trace id in `linked_trace_id`.
-- **Background services and plugin output.** Each background service also
-  has a `service` span over its whole life, so a line it writes between
-  passes still has ids. A plugin's output lines share a `plugin.output`
-  trace per plugin process (with `plugin` and `stream`) until each line
-  is filed under the guest call that wrote it. The host's link to each
-  running plugin (`plugin.vat`) and its socket broker (`plugin.sockets`)
-  have a trace of their own, so a plugin ending or failing is still
-  traced.
+- **Background services.** Each background service also has a
+  `service` span over its whole life, so a line it writes between passes
+  still has ids. The host's link to each running plugin (`plugin.vat`)
+  and its socket broker (`plugin.sockets`) have a trace of their own, so
+  a plugin ending or failing is still traced.
+- **Plugin calls and their output.** Each call the host makes on a
+  plugin runs in a `plugin.call` span (with `method`) under the caller's
+  span, so it shares the caller's trace. The host work the plugin asks
+  for during the call (a database statement, a fetch, an event it
+  publishes) is in that span too. A plugin's stderr carries no request
+  id, so the host files each line by timing: a line read while one call
+  is in flight, or within 250 ms after the last call ended, goes under
+  that call. A line read while several calls overlap (a database plugin
+  answering statements side by side) stays in the process's own
+  `plugin.output` trace (with `plugin` and `stream`) inside a
+  `plugin.output.ambiguous` span whose `in_flight_trace_ids` lists the
+  candidates; a line with no call nearby stays in `plugin.output`.
 - **Following a request.** Every response from the daemon names its
   trace in a `traceparent` header (for example
   `00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01`; the second

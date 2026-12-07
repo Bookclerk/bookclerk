@@ -109,6 +109,16 @@ type WebhookHandlerCall = EntrypointCall<dyn bookclerk_plugin_abi::WebhookHandle
 /// `!Send` boxed future pinned for the vat's `LocalSet`.
 type LocalBoxFuture<'a, T> = Pin<Box<dyn std::future::Future<Output = T> + 'a>>;
 
+/// A work item and the span of the caller that sent it: the vat runs the
+/// item in a `plugin.call` span under it, so the guest's output and the
+/// host work the call starts stay in the caller's trace.
+type Sent = (tracing::Span, Work);
+
+/// The stop request, which belongs to no caller's trace.
+fn stop_work() -> Sent {
+    (tracing::Span::none(), Work::Shutdown)
+}
+
 /// Work item executed on the plugin vat thread.
 enum Work {
     /// `PluginWorker.describe`.
@@ -424,6 +434,65 @@ enum Work {
     },
     /// Drop the vat.
     Shutdown,
+}
+
+impl Work {
+    /// The work item's name in logs (`method` on its `plugin.call` span).
+    fn label(&self) -> &'static str {
+        match self {
+            Work::Describe { .. } => "describe",
+            Work::Open { .. } => "open",
+            Work::Head { .. } => "head",
+            Work::List { .. } => "list",
+            Work::GetStream { .. } => "get_stream",
+            Work::PutStream { .. } => "put_stream",
+            Work::Copy { .. } => "copy",
+            Work::Delete { .. } => "delete",
+            Work::StorageOp { .. } => "storage_op",
+            Work::StreamCopy { .. } => "stream_copy",
+            Work::Storefront { .. } => "storefront",
+            Work::StorefrontDetached { .. } => "storefront_detached",
+            Work::Metadata { .. } => "metadata",
+            Work::MediaDownload { .. } => "media_download",
+            Work::MetadataFiles { .. } => "metadata_files",
+            Work::Notifier { .. } => "notifier",
+            Work::Ai { .. } => "ai",
+            Work::Provisioning { .. } => "provisioning",
+            Work::Ingress { .. } => "ingress",
+            Work::SocketHandler { .. } => "socket_handler",
+            Work::WebhookHandler { .. } => "webhook_handler",
+            Work::RemoteLibrary { .. } => "remote_library",
+            Work::DeliverEvents { .. } => "deliver_events",
+            Work::DeliverQueue { .. } => "deliver_queue",
+            Work::RunScheduled { .. } => "run_scheduled",
+            Work::CliDescribe { .. } => "cli_describe",
+            Work::CliInvoke { .. } => "cli_invoke",
+            Work::OidcClients { .. } => "oidc_clients",
+            Work::OidcAuthenticate { .. } => "oidc_authenticate",
+            Work::DatabaseMigrations { .. } => "database_migrations",
+            Work::DbOpen { .. } => "db_open",
+            Work::DbDropUnit { .. } => "db_drop_unit",
+            Work::DbBegin { .. } => "db_begin",
+            Work::DbCommit { .. } => "db_commit",
+            Work::DbRollback { .. } => "db_rollback",
+            Work::DbCapabilities { .. } => "db_capabilities",
+            Work::DbBootstrap { .. } => "db_bootstrap",
+            Work::DbExecuteRequest { .. } => "db_execute_request",
+            Work::DbExecuteEnvelopeRequest { .. } => "db_execute_envelope_request",
+            Work::DbExecuteStreamedRequest { .. } => "db_execute_streamed_request",
+            Work::DbTxnExecuteRequest { .. } => "db_txn_execute_request",
+            Work::DbOpenBinding { .. } => "db_open_binding",
+            Work::DbExecuteBindingRequest { .. } => "db_execute_binding_request",
+            Work::DbExecuteStreamedBindingRequest { .. } => "db_execute_streamed_binding_request",
+            Work::DbExecuteBindingEnvelopeRequest { .. } => "db_execute_binding_envelope_request",
+            Work::DbBeginBinding { .. } => "db_begin_binding",
+            Work::DbCommitBinding { .. } => "db_commit_binding",
+            Work::DbRollbackBinding { .. } => "db_rollback_binding",
+            Work::DbTxnExecuteBindingRequest { .. } => "db_txn_execute_binding_request",
+            Work::DbBackup { .. } => "db_backup",
+            Work::Shutdown => "shutdown",
+        }
+    }
 }
 
 enum BackupKind {
@@ -804,7 +873,7 @@ impl SessionServices {
 /// Host-side plugin session (one jailed child + one vat thread).
 pub struct PluginSession {
     /// Work queue into the vat thread.
-    tx: mpsc::UnboundedSender<Work>,
+    tx: mpsc::UnboundedSender<Sent>,
     /// Provenance-qualified PluginKey (canonical text).
     id: String,
     /// Manifest display alias (`plugin.toml` `id`).
@@ -1103,7 +1172,7 @@ impl PluginSession {
                 &identity.grant_revision,
                 &identity.authority_revision,
                 Arc::new(move || {
-                    let _ = shutdown_tx.send(Work::Shutdown);
+                    let _ = shutdown_tx.send(stop_work());
                 }),
                 Arc::clone(&cancel),
             )
@@ -1130,7 +1199,7 @@ impl PluginSession {
             },
             Arc::clone(&cancel),
             Arc::new(move || {
-                let _ = stop_tx.send(Work::Shutdown);
+                let _ = stop_tx.send(stop_work());
             }),
         );
         // The vat outlives the call that started it, so its lifecycle lines
@@ -1328,12 +1397,12 @@ impl PluginSession {
     /// Sends work to the vat thread.
     async fn call<T>(&self, build: impl FnOnce(oneshot::Sender<Result<T>>) -> Work) -> Result<T> {
         if crate::authority::is_fenced(&self.authority_fence) {
-            let _ = self.tx.send(Work::Shutdown);
+            let _ = self.tx.send(stop_work());
             return Err(crate::authority::fenced_error());
         }
         let (reply, rx) = oneshot::channel();
         self.tx
-            .send(build(reply))
+            .send((tracing::Span::current(), build(reply)))
             .map_err(|_| PluginError::unavailable("plugin vat thread closed"))?;
         let result = rx
             .await
@@ -1341,7 +1410,7 @@ impl PluginSession {
         // The vat can observe the guest's reply in the same turn the cancel
         // flag is set. Deliver the fence, not a result from a revoked grant.
         if crate::authority::is_fenced(&self.authority_fence) {
-            let _ = self.tx.send(Work::Shutdown);
+            let _ = self.tx.send(stop_work());
             return Err(crate::authority::fenced_error());
         }
         result
@@ -1851,10 +1920,13 @@ impl PluginSession {
             })
         });
         self.tx
-            .send(Work::RemoteLibrary {
-                call: erased,
-                cancel,
-            })
+            .send((
+                tracing::Span::current(),
+                Work::RemoteLibrary {
+                    call: erased,
+                    cancel,
+                },
+            ))
             .map_err(|_| PluginError::unavailable("plugin vat thread closed"))?;
         rx.await
             .map_err(|_| PluginError::unavailable("plugin vat thread dropped reply"))?
@@ -2638,7 +2710,7 @@ impl Drop for PluginSession {
     fn drop(&mut self) {
         self.authority_fence.store(true, Ordering::SeqCst);
         crate::authority::unregister_session(&self.authority_fence);
-        let _ = self.tx.send(Work::Shutdown);
+        let _ = self.tx.send(stop_work());
     }
 }
 
@@ -2920,13 +2992,19 @@ impl bookclerk_plugin_abi::AdapterBackupOps for RpcBackupOps {
 ///
 /// # Arguments
 ///
+/// * `held` - The guest call this database call serves, if the vat started
+///   it for one: the task runs in its span and keeps it in flight.
 /// * `calls` - The vat's count of running calls, which a stopping vat
 ///   drains before it asks the guest to stop ([`drain_db_calls`]).
 /// * `session_cancel` - The session's fence; raised, the call answers fenced.
 /// * `cancel` - The caller's cancel flag.
 /// * `reply` - Where the result goes.
 /// * `call` - The adapter call.
+// Each argument is a separate concern of one call (its guest call, lanes,
+// deadline, two cancel flags, reply and body); a struct would only rename them.
+#[allow(clippy::too_many_arguments)]
 fn spawn_db_call<T, F>(
+    held: Option<(&tracing::Span, crate::call_scope::CallGuard)>,
     calls: &DbCallsInFlight,
     lanes: &DbLanes,
     deadline_unix_ms: u64,
@@ -2945,45 +3023,54 @@ fn spawn_db_call<T, F>(
         return;
     };
     let running = calls.start();
-    bookclerk_config::task::spawn_local(async move {
-        let _running = running;
-        // Admission: the request waits for a lane, but never past its
-        // deadline, its caller's cancel or the session's fence, and one that
-        // gives up here never reaches the guest.
-        let lane = tokio::select! {
-            biased;
-            () = wait_flag(Arc::clone(&session_cancel)) => Err(crate::authority::fenced_error()),
-            () = wait_flag(Arc::clone(&cancel)) => {
-                Err(PluginError::from_abi(Some("cancelled"), "rpc cancelled"))
-            }
-            () = deadline_passes(deadline_unix_ms) => Err(PluginError::from_abi(
-                Some("deadline_exceeded"),
-                "the request's deadline passed while it waited for a database lane",
-            )),
-            lane = admitted.lane() => Ok(lane),
-        };
-        // A deadline that ran out in the same turn as the lane came free
-        // still drops the request.
-        let lane = lane.and_then(|lane| match deadline_left(deadline_unix_ms) {
-            Some(left) if left.is_zero() => Err(PluginError::from_abi(
-                Some("deadline_exceeded"),
-                "the request's deadline passed while it waited for a database lane",
-            )),
-            _ => Ok(lane),
-        });
-        let out = match lane {
-            Err(err) => Err(err),
-            Ok(_lane) => tokio::select! {
+    let (span, guard) = match held {
+        Some((span, guard)) => (span.clone(), Some(guard)),
+        None => (tracing::Span::current(), None),
+    };
+    bookclerk_config::task::spawn_local(tracing::Instrument::instrument(
+        async move {
+            let _running = running;
+            // The guest call stays in flight until its database call ends.
+            let _guard = guard;
+            // Admission: the request waits for a lane, but never past its
+            // deadline, its caller's cancel or the session's fence, and one that
+            // gives up here never reaches the guest.
+            let lane = tokio::select! {
                 biased;
-                () = wait_flag(session_cancel) => Err(crate::authority::fenced_error()),
-                () = wait_flag(cancel) => {
+                () = wait_flag(Arc::clone(&session_cancel)) => Err(crate::authority::fenced_error()),
+                () = wait_flag(Arc::clone(&cancel)) => {
                     Err(PluginError::from_abi(Some("cancelled"), "rpc cancelled"))
                 }
-                out = call => out,
-            },
-        };
-        let _ = reply.send(out);
-    });
+                () = deadline_passes(deadline_unix_ms) => Err(PluginError::from_abi(
+                    Some("deadline_exceeded"),
+                    "the request's deadline passed while it waited for a database lane",
+                )),
+                lane = admitted.lane() => Ok(lane),
+            };
+            // A deadline that ran out in the same turn as the lane came free
+            // still drops the request.
+            let lane = lane.and_then(|lane| match deadline_left(deadline_unix_ms) {
+                Some(left) if left.is_zero() => Err(PluginError::from_abi(
+                    Some("deadline_exceeded"),
+                    "the request's deadline passed while it waited for a database lane",
+                )),
+                _ => Ok(lane),
+            });
+            let out = match lane {
+                Err(err) => Err(err),
+                Ok(_lane) => tokio::select! {
+                    biased;
+                    () = wait_flag(session_cancel) => Err(crate::authority::fenced_error()),
+                    () = wait_flag(cancel) => {
+                        Err(PluginError::from_abi(Some("cancelled"), "rpc cancelled"))
+                    }
+                    out = call => out,
+                },
+            };
+            let _ = reply.send(out);
+        },
+        span,
+    ));
 }
 
 /// How many database calls one vat sends its guest at once.
@@ -3885,7 +3972,7 @@ impl Drop for SpawnGuard {
 struct StartupOwner {
     active: bool,
     cancel: Arc<AtomicBool>,
-    shutdown: mpsc::UnboundedSender<Work>,
+    shutdown: mpsc::UnboundedSender<Sent>,
     fence: Option<Arc<AtomicBool>>,
 }
 
@@ -3905,7 +3992,7 @@ impl Drop for StartupOwner {
             return;
         }
         self.cancel.store(true, Ordering::SeqCst);
-        let _ = self.shutdown.send(Work::Shutdown);
+        let _ = self.shutdown.send(stop_work());
         if let Some(fence) = self.fence.take() {
             crate::authority::unregister_session(&fence);
         }
@@ -4060,7 +4147,7 @@ fn vat_thread(
     manifest: PluginManifest,
     account_id: String,
     hooks: BindingHooks,
-    mut rx: mpsc::UnboundedReceiver<Work>,
+    mut rx: mpsc::UnboundedReceiver<Sent>,
     ready: oneshot::Sender<Result<(PluginDescribe, ScalarLimits, Vec<String>)>>,
 ) {
     let Some(spawned) = guard.spawned.take() else {
@@ -4104,10 +4191,17 @@ fn vat_thread(
                 let mut child = spawned.child;
                 let mut guest = spawned.guest;
                 let stderr_tail = spawned.stderr_tail;
+                let calls = spawned.calls;
                 let (client, rpc) =
                     connect_plugin(spawned.stdout, spawned.stdin, MAX_STREAM_WINDOW_BYTES);
                 #[cfg_attr(not(windows), allow(unused_variables))]
-                let rpc_task = bookclerk_config::task::spawn_local(rpc);
+                let rpc_task = bookclerk_config::task::spawn_local(
+                    crate::call_scope::InCurrentCall::new(
+                        rpc,
+                        calls.clone(),
+                        tracing::Span::current(),
+                    ),
+                );
                 // A sibling that exits before describe completes must fail the
                 // spawn. Cap'n Proto does not always surface that EOF (seen on
                 // macOS), so the wait is raced with process exit.
@@ -4237,10 +4331,19 @@ fn vat_thread(
                         }
                         work = rx.recv() => work,
                     };
-                    let Some(work) = work else {
+                    let Some((caller, work)) = work else {
                         stop_requested = true;
                         break;
                     };
+                    // The call runs in the caller's trace: the guest's
+                    // stderr lines while it is in flight, and the database
+                    // calls it starts, are filed under this span.
+                    let call_span = tracing::info_span!(
+                        parent: &caller,
+                        "plugin.call",
+                        method = work.label()
+                    );
+                    let in_flight = calls.begin(call_span.clone());
                     match work {
                         Work::Shutdown => {
                             stop_requested = true;
@@ -4511,7 +4614,14 @@ fn vat_thread(
                                     .ok_or_else(|| missing_entrypoint("storefront"))
                             })
                             .map_err(host_err_to_abi);
-                            bookclerk_config::task::spawn_local(call(opened));
+                            let held = in_flight.clone();
+                            bookclerk_config::task::spawn_local(tracing::Instrument::instrument(
+                                async move {
+                                    let _held = held;
+                                    call(opened).await;
+                                },
+                                call_span.clone(),
+                            ));
                         }
                         Work::Metadata { call } => {
                             let open = run_entrypoint_call(
@@ -5038,7 +5148,7 @@ fn vat_thread(
                         } => {
                             let session = db_session.clone();
                             let deadline = request.request.deadline_unix_ms;
-                            spawn_db_call(&db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), cancel, reply, async move {
+                            spawn_db_call(Some((&call_span, in_flight.clone())), &db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), cancel, reply, async move {
                                 match session {
                                     Some(s) => s.execute(request).await.map_err(map_abi),
                                     None => {
@@ -5055,7 +5165,7 @@ fn vat_thread(
                         } => {
                             let session = db_session.clone();
                             let deadline = request.request.deadline_unix_ms;
-                            spawn_db_call(&db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), cancel, reply, async move {
+                            spawn_db_call(Some((&call_span, in_flight.clone())), &db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), cancel, reply, async move {
                                 match session {
                                     Some(s) => {
                                         collect_streamed(s.execute_streamed(request).await, limits)
@@ -5074,7 +5184,7 @@ fn vat_thread(
                         } => {
                             let host = db_host_session.clone();
                             let deadline = envelope.request.deadline_unix_ms;
-                            spawn_db_call(&db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), cancel, reply, async move {
+                            spawn_db_call(Some((&call_span, in_flight.clone())), &db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), cancel, reply, async move {
                                 match host {
                                     Some(h) => h.execute(envelope).await.map_err(map_abi),
                                     None => {
@@ -5146,7 +5256,7 @@ fn vat_thread(
                         } => {
                             let session = db_bindings.get(&name).map(|open| std::rc::Rc::clone(&open.session));
                             let deadline = request.request.deadline_unix_ms;
-                            spawn_db_call(&db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), cancel, reply, async move {
+                            spawn_db_call(Some((&call_span, in_flight.clone())), &db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), cancel, reply, async move {
                                 match session {
                                     Some(s) => s.execute(request).await.map_err(map_abi),
                                     None => Err(PluginError::message(format!(
@@ -5164,7 +5274,7 @@ fn vat_thread(
                         } => {
                             let session = db_bindings.get(&name).map(|open| std::rc::Rc::clone(&open.session));
                             let deadline = request.request.deadline_unix_ms;
-                            spawn_db_call(&db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), cancel, reply, async move {
+                            spawn_db_call(Some((&call_span, in_flight.clone())), &db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), cancel, reply, async move {
                                 match session {
                                     Some(s) => {
                                         collect_streamed(s.execute_streamed(request).await, limits)
@@ -5184,7 +5294,7 @@ fn vat_thread(
                         } => {
                             let host = db_bindings.get(&name).map(|open| std::rc::Rc::clone(&open.host));
                             let deadline = envelope.request.deadline_unix_ms;
-                            spawn_db_call(&db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), cancel, reply, async move {
+                            spawn_db_call(Some((&call_span, in_flight.clone())), &db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), cancel, reply, async move {
                                 match host {
                                     Some(h) => h.execute(envelope).await.map_err(map_abi),
                                     None => Err(PluginError::message(format!(
@@ -5230,7 +5340,7 @@ fn vat_thread(
                             } else {
                                 &handle_lanes
                             };
-                            spawn_db_call(&db_calls, lanes, deadline, Arc::clone(&session_cancel), never, reply, async move {
+                            spawn_db_call(Some((&call_span, in_flight.clone())), &db_calls, lanes, deadline, Arc::clone(&session_cancel), never, reply, async move {
                                 match session {
                                     Some(s) => backup_on_session(s.as_ref(), kind).await,
                                     None => Err(PluginError::message(match binding {
@@ -6182,6 +6292,7 @@ mod tests {
                 let fence = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let (reply, answer) = tokio::sync::oneshot::channel();
                 super::spawn_db_call(
+                    None,
                     &calls,
                     &super::DbLanes::new(1),
                     0,
@@ -6233,6 +6344,7 @@ mod tests {
             let seen = std::rc::Rc::clone(&ran);
             let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
             super::spawn_db_call(
+                None,
                 &calls,
                 &super::DbLanes::new(4),
                 now_ms() - 1,
@@ -6261,13 +6373,23 @@ mod tests {
             let lanes = super::DbLanes::new(1);
             let (release, hold) = tokio::sync::oneshot::channel::<()>();
             let (first_reply, first) = tokio::sync::oneshot::channel::<super::Result<u8>>();
-            super::spawn_db_call(&calls, &lanes, 0, unset(), unset(), first_reply, async {
-                let _ = hold.await;
-                Ok(1)
-            });
+            super::spawn_db_call(
+                None,
+                &calls,
+                &lanes,
+                0,
+                unset(),
+                unset(),
+                first_reply,
+                async {
+                    let _ = hold.await;
+                    Ok(1)
+                },
+            );
             // The only lane is taken, so this one waits and gives up.
             let (late_reply, late) = tokio::sync::oneshot::channel::<super::Result<u8>>();
             super::spawn_db_call(
+                None,
                 &calls,
                 &lanes,
                 now_ms() + 100,
@@ -6283,9 +6405,16 @@ mod tests {
             );
             // A call with no deadline waits as long as it takes.
             let (next_reply, next) = tokio::sync::oneshot::channel::<super::Result<u8>>();
-            super::spawn_db_call(&calls, &lanes, 0, unset(), unset(), next_reply, async {
-                Ok(3)
-            });
+            super::spawn_db_call(
+                None,
+                &calls,
+                &lanes,
+                0,
+                unset(),
+                unset(),
+                next_reply,
+                async { Ok(3) },
+            );
             let _ = release.send(());
             assert_eq!(first.await.expect("answered").expect("first"), 1);
             assert_eq!(next.await.expect("answered").expect("next"), 3);
@@ -6301,11 +6430,15 @@ mod tests {
             let mut waiting = Vec::new();
             for _ in 0..super::DB_CALL_QUEUE {
                 let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
-                super::spawn_db_call(&calls, &lanes, 0, unset(), unset(), reply, async { Ok(()) });
+                super::spawn_db_call(None, &calls, &lanes, 0, unset(), unset(), reply, async {
+                    Ok(())
+                });
                 waiting.push(answer);
             }
             let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
-            super::spawn_db_call(&calls, &lanes, 0, unset(), unset(), reply, async { Ok(()) });
+            super::spawn_db_call(None, &calls, &lanes, 0, unset(), unset(), reply, async {
+                Ok(())
+            });
             let err = answer.await.expect("answered").expect_err("queue full");
             assert_eq!(
                 super::host_err_to_abi(err).code,
@@ -6340,13 +6473,13 @@ mod tests {
             let mut stuck = Vec::new();
             for _ in 0..super::DB_HANDLE_LANES {
                 let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
-                super::spawn_db_call(&calls, &opens, 0, unset(), unset(), reply, async {
+                super::spawn_db_call(None, &calls, &opens, 0, unset(), unset(), reply, async {
                     std::future::pending::<super::Result<()>>().await
                 });
                 stuck.push(answer);
             }
             let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
-            super::spawn_db_call(&calls, &handles, 0, unset(), unset(), reply, async {
+            super::spawn_db_call(None, &calls, &handles, 0, unset(), unset(), reply, async {
                 Ok(())
             });
             tokio::time::timeout(std::time::Duration::from_secs(5), answer)

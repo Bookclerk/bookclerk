@@ -93,6 +93,12 @@ In place:
   their own; host crates start tasks and threads through
   `bookclerk_config::task`, which keeps the caller's span, and their
   `clippy.toml` refuses a bare `tokio::spawn` or `std::thread::spawn`.
+- Each call the host makes on a plugin runs in a `plugin.call` span in
+  the caller's trace, and so does the host work the plugin asks for during
+  it. The plugin's stderr lines are filed under the call in flight when
+  exactly one is (or one ended within 250 ms); with overlapping calls they
+  stay in the process's `plugin.output` trace and name the candidates.
+  Plugins need no SDK or ABI change for this.
 - The daemon always logs the database statement trace (`sql_trace`, one
   DEBUG event per database request with statement shapes, counts and a
   failed request's error, no bound values) on stderr and the OS
@@ -102,8 +108,8 @@ In place:
 
 Not yet done:
 
-- Spans inside a unit of work (around a guest call, a database batch, a
-  media job), and plugin output filed under the guest call that wrote it.
+- Spans inside a unit of work beyond guest calls (around a database
+  batch, a media job).
 - Continuing a caller's trace on routes whose handlers check their own
   credentials (the node API's uploads, artifacts and copies, the portal);
   branches don't send `traceparent` on those requests yet.
