@@ -226,8 +226,8 @@ class BatchTest(unittest.TestCase):
         engine = self._engine()
         first = _run(execute_adapter_batch(_request("write"), engine.begin, SOURCE))
         self.assertEqual(engine.commits, 1)
-        self.assertEqual(len(first["statements"]), 5)
-        self.assertEqual(first["statements"][3]["rows"][0]["values"][1]["value"], "first")
+        self.assertEqual(len(first["statements"]), 4)
+        self.assertEqual(first["statements"][2]["rows"][0]["values"][1]["value"], "first")
         self.assertEqual(first["timing"]["dbTimingSource"], SOURCE)
         status, payload, _hash = engine.receipt("fixture-write")
         self.assertEqual(status, "ok")
@@ -241,9 +241,9 @@ class BatchTest(unittest.TestCase):
         engine.ran = []
         retry = _run(execute_adapter_batch(_request("write"), engine.begin, SOURCE))
         self.assertEqual(engine.commits, 2)
-        self.assertEqual(len(engine.ran), 2)
-        self.assertEqual(retry["statements"][1]["rows"][0]["values"][3]["value"], payload)
-        self.assertEqual(retry["statements"][2:], [EMPTY, EMPTY, EMPTY])
+        self.assertEqual(len(engine.ran), 1)
+        self.assertEqual(retry["statements"][0]["rows"][0]["values"][3]["value"], payload)
+        self.assertEqual(retry["statements"][1:], [EMPTY, EMPTY, EMPTY])
         self.assertEqual(engine.note_count(), 1)
 
     def test_streamed_reply_decodes_to_the_inline_reply(self) -> None:
@@ -253,19 +253,23 @@ class BatchTest(unittest.TestCase):
         )
         reply = decode_execute_stream(frames, LIMITS)
         self.assertEqual(reply["operationId"], "fixture-write")
-        self.assertEqual(len(reply["statements"]), 5)
-        self.assertEqual(reply["statements"][3]["rows"][0]["values"][1]["value"], "first")
+        self.assertEqual(len(reply["statements"]), 4)
+        self.assertEqual(reply["statements"][2]["rows"][0]["values"][1]["value"], "first")
 
-    def test_read_only_stores_the_marker_and_reads_again(self) -> None:
+    def test_read_only_claims_no_receipt_and_reads_again(self) -> None:
         engine = self._engine()
         _run(execute_adapter_batch(_request("write"), engine.begin, SOURCE))
-        self.assertTrue(guest_batch_is_read_only(_request("readOnly")["statements"], 1))
+        self.assertEqual(_request("readOnly")["receipt"]["guestLen"], 0)
+        engine.ran = []
         first = _run(execute_adapter_batch(_request("readOnly"), engine.begin, SOURCE))
-        self.assertEqual(engine.receipt("fixture-read")[1], GUEST_READ_ONLY_REPLAY_PAYLOAD)
-        self.assertEqual(len(first["statements"][2]["rows"]), 1)
+        self.assertIsNone(engine.receipt("fixture-read"))
+        # The prior-receipt SELECT and the read, nothing else.
+        self.assertEqual([sql.split(" ")[0] for sql in engine.ran], ["SELECT", "SELECT"])
+        self.assertEqual(len(first["statements"]), 2)
+        self.assertEqual(len(first["statements"][1]["rows"]), 1)
         engine.db.execute("INSERT INTO notes (id, body) VALUES (2, 'second')")
         retry = _run(execute_adapter_batch(_request("readOnly"), engine.begin, SOURCE))
-        self.assertEqual(len(retry["statements"][2]["rows"]), 2)
+        self.assertEqual(len(retry["statements"][1]["rows"]), 2)
 
     def test_oversized_streamed_read_rolls_back_before_limit_exceeded(self) -> None:
         engine = self._engine()
@@ -283,7 +287,7 @@ class BatchTest(unittest.TestCase):
     def test_write_whose_reply_cannot_be_recorded_rolls_back(self) -> None:
         engine = self._engine()
         request = _request("write")
-        request["statements"][3]["parameters"][1] = {
+        request["statements"][2]["parameters"][1] = {
             "kind": "text",
             "value": "x" * GUEST_REPLAY_PAYLOAD_MAX_BYTES,
         }
@@ -441,23 +445,23 @@ class BatchTest(unittest.TestCase):
         engine = self._engine()
         self._seed_receipt(engine, "a" * 64, "claimed", "")
         reply = _run(execute_adapter_batch(_request("write"), engine.begin, SOURCE))
-        self.assertEqual(len(engine.ran), 5)
-        self.assertEqual(reply["statements"][3]["rows"], [])
+        self.assertEqual(len(engine.ran), 4)
+        self.assertEqual(reply["statements"][2]["rows"], [])
         self.assertEqual(engine.receipt("fixture-write")[0], "claimed")
 
     def test_receipt_for_another_request_skips_guest_work(self) -> None:
         engine = self._engine()
         self._seed_receipt(engine, "d" * 64, "ok", "{}")
         reply = _run(execute_adapter_batch(_request("write"), engine.begin, SOURCE))
-        self.assertEqual(len(engine.ran), 2)
-        self.assertEqual(len(reply["statements"]), 5)
+        self.assertEqual(len(engine.ran), 1)
+        self.assertEqual(len(reply["statements"]), 4)
         self.assertFalse(engine.has_notes())
 
     def test_without_a_receipt_the_statements_run_as_given(self) -> None:
         engine = self._engine()
         bare = {
             "operationId": "bare",
-            "statements": [_request("write")["statements"][2]],
+            "statements": [_request("write")["statements"][1]],
             "receipt": {"guestLen": 0, "guestHash": ""},
         }
         reply = _run(execute_adapter_batch(bare, engine.begin, SOURCE))
@@ -477,7 +481,7 @@ class BatchTest(unittest.TestCase):
         engine = self._engine()
         engine.db.execute("BEGIN")
         reply = _run(run_adapter_batch(_request("write"), _Txn(engine), SOURCE))
-        self.assertEqual(len(reply["statements"]), 5)
+        self.assertEqual(len(reply["statements"]), 4)
         engine.db.execute("ROLLBACK")
         self.assertFalse(engine.has_notes())
 
@@ -490,28 +494,29 @@ def _prior(hash_: str, status: str, payload: str) -> dict[str, Any]:
 class RulesTest(unittest.TestCase):
     def test_wrap_shape_is_checked(self) -> None:
         partial = {"operationId": "op", "statements": [EMPTY], "timing": {}}
-        with self.assertRaisesRegex(PluginError, "wrap returned 1 statements; expected 4"):
+        with self.assertRaisesRegex(PluginError, "wrap returned 1 statements; expected 3"):
             guest_receipt_finalize_statements(partial, 1, "h", False)
 
     def test_skip_rules(self) -> None:
-        self.assertTrue(should_skip_remaining_guest_work([EMPTY, _prior("h", "ok", "{}")], 4, "h"))
-        self.assertFalse(
-            should_skip_remaining_guest_work([EMPTY, _prior("h", "claimed", "")], 4, "h")
-        )
+        self.assertTrue(should_skip_remaining_guest_work([_prior("h", "ok", "{}")], 3, "h"))
+        self.assertFalse(should_skip_remaining_guest_work([_prior("h", "claimed", "")], 3, "h"))
         self.assertFalse(
             should_skip_remaining_guest_work(
-                [EMPTY, _prior("h", "ok", GUEST_READ_ONLY_REPLAY_PAYLOAD)], 4, "h"
+                [_prior("h", "ok", GUEST_READ_ONLY_REPLAY_PAYLOAD)], 3, "h"
             )
         )
-        self.assertFalse(should_skip_remaining_guest_work([EMPTY, EMPTY], 4, "h"))
+        self.assertFalse(should_skip_remaining_guest_work([EMPTY], 3, "h"))
         # An empty hash is still a receipt, for another request.
-        self.assertTrue(should_skip_remaining_guest_work([EMPTY, _prior("", "ok", "")], 4, "h"))
-        self.assertFalse(should_skip_remaining_guest_work([EMPTY], 4, "h"))
-        self.assertFalse(should_skip_remaining_guest_work([EMPTY, _prior("h", "ok", "{}")], 2, "h"))
+        self.assertTrue(should_skip_remaining_guest_work([_prior("", "ok", "")], 3, "h"))
+        self.assertFalse(should_skip_remaining_guest_work([], 3, "h"))
+        self.assertFalse(should_skip_remaining_guest_work([_prior("h", "ok", "{}")], 1, "h"))
         self.assertFalse(guest_batch_is_read_only([{"kind": "select"}], 1))  # type: ignore[list-item]
+        self.assertTrue(
+            guest_batch_is_read_only([{"kind": "select"}, {"kind": "select"}], 1)  # type: ignore[list-item]
+        )
         self.assertFalse(guest_batch_is_read_only([], 0))
         short = {"rows": [{"values": [{"kind": "text", "value": "op"}]}], "columns": []}
-        self.assertFalse(should_skip_remaining_guest_work([EMPTY, short], 4, "h"))  # type: ignore[list-item]
+        self.assertFalse(should_skip_remaining_guest_work([short], 3, "h"))  # type: ignore[list-item]
         odd = {
             "rows": [{"values": [{"kind": "text", "value": "op"}, {"kind": "int64", "value": 1}]}],
             "columns": [],
@@ -519,7 +524,7 @@ class RulesTest(unittest.TestCase):
         }
         partial = {
             "operationId": "op",
-            "statements": [EMPTY, odd, EMPTY, {**EMPTY, "rowsAffected": 1}],
+            "statements": [odd, EMPTY, {**EMPTY, "rowsAffected": 1}],
             "timing": {"attemptElapsedUs": 0, "dbExecutionUs": 0, "dbTimingSource": "t"},
         }
         self.assertEqual(len(guest_receipt_finalize_statements(partial, 1, "h", False)), 1)

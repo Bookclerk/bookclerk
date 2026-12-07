@@ -56,7 +56,7 @@ pub const GUEST_RECEIPT_STATUS_CLAIMED: &str = "claimed";
 /// Finalized guest-receipt row; payload is the durable replay body.
 pub const GUEST_RECEIPT_STATUS_OK: &str = "ok";
 
-/// Claimed-owner guest SQL finished on D1 (prune + ungated guest in one HTTP).
+/// Claimed-owner guest SQL finished on D1 (ungated guest after the claim).
 ///
 /// Resume remaining guest work only for [`GUEST_RECEIPT_STATUS_CLAIMED`]. An
 /// `applied` row means DML already ran; skip guest SQL and finalize (or
@@ -76,8 +76,14 @@ pub fn is_guest_receipt_result_lost(err: &DbErr) -> bool {
     err.to_string().contains(GUEST_RECEIPT_RESULT_LOST)
 }
 
-/// Prune + prior-select prefix ahead of the guest statements.
-pub const GUEST_RECEIPT_WRAP_PREFIX: usize = 2;
+/// Prior-receipt `SELECT` prefix ahead of the guest statements.
+///
+/// The wrap carries no prune: expired receipts are removed by bounded
+/// scheduled maintenance, not by every guest batch.
+pub const GUEST_RECEIPT_WRAP_PREFIX: usize = 1;
+
+/// Index of the prior-receipt `SELECT` inside a receipt wrap.
+pub const GUEST_RECEIPT_PRIOR_INDEX: usize = 0;
 
 /// Same-batch receipt stub INSERT after gated guest statements.
 pub const GUEST_RECEIPT_STUB_SUFFIX: usize = 1;
@@ -202,7 +208,7 @@ pub fn should_skip_remaining_guest_work(
     if results.len() != GUEST_RECEIPT_WRAP_PREFIX || total <= GUEST_RECEIPT_WRAP_PREFIX {
         return false;
     }
-    let Some(prior) = results.get(1) else {
+    let Some(prior) = results.get(GUEST_RECEIPT_PRIOR_INDEX) else {
         return false;
     };
     prior_receipt_exists(prior)
@@ -245,7 +251,7 @@ pub fn guest_receipt_finalize_stmts(
             partial.statements.len()
         )));
     }
-    if let Some(prior) = partial.statements.get(1) {
+    if let Some(prior) = partial.statements.get(GUEST_RECEIPT_PRIOR_INDEX) {
         if let Some(prior_hash) = receipt_hash_from(prior) {
             if prior_hash != guest_hash {
                 // Guest statements must already have been skipped; unwrap
@@ -517,7 +523,6 @@ mod tests {
         ExecuteReply {
             operation_id: "guest-op".into(),
             statements: vec![
-                StatementResult::from_affected(0),
                 prior_receipt_row(""),
                 StatementResult::from_affected(guest_rows_affected),
                 StatementResult::from_affected(stub_rows_affected),
@@ -550,7 +555,7 @@ mod tests {
     #[test]
     fn finalize_stores_the_read_only_marker_instead_of_rows() {
         let mut partial = wrapped_partial(0, 1);
-        partial.statements[2] = StatementResult::from_rows(
+        partial.statements[1] = StatementResult::from_rows(
             vec![DbColumn {
                 name: "body".into(),
                 db_type: DbType::Text,
@@ -577,10 +582,10 @@ mod tests {
 
     #[test]
     fn a_read_only_prior_receipt_reruns_the_reads_on_replay() {
-        let prefix = vec![
-            StatementResult::from_affected(0),
-            prior_receipt_row_with_status(GUEST_RECEIPT_STATUS_OK, GUEST_READ_ONLY_REPLAY_PAYLOAD),
-        ];
+        let prefix = vec![prior_receipt_row_with_status(
+            GUEST_RECEIPT_STATUS_OK,
+            GUEST_READ_ONLY_REPLAY_PAYLOAD,
+        )];
         assert!(
             !should_skip_remaining_guest_work(&prefix, 4, &"a".repeat(64)),
             "same hash re-runs the reads"
@@ -589,13 +594,10 @@ mod tests {
             should_skip_remaining_guest_work(&prefix, 4, &"b".repeat(64)),
             "a different hash still skips so unwrap reports the conflict"
         );
-        let stored = vec![
-            StatementResult::from_affected(0),
-            prior_receipt_row_with_status(
-                GUEST_RECEIPT_STATUS_OK,
-                "{\"operationId\":\"guest-op\"}",
-            ),
-        ];
+        let stored = vec![prior_receipt_row_with_status(
+            GUEST_RECEIPT_STATUS_OK,
+            "{\"operationId\":\"guest-op\"}",
+        )];
         assert!(
             should_skip_remaining_guest_work(&stored, 4, &"a".repeat(64)),
             "a stored write reply is replayed, not re-run"
@@ -614,10 +616,7 @@ mod tests {
             }
         }
         let wrapped = |guest: Vec<TypedDbStatement>| {
-            let mut statements = vec![
-                stmt(DbPlanStatementKind::Execute),
-                stmt(DbPlanStatementKind::Select),
-            ];
+            let mut statements = vec![stmt(DbPlanStatementKind::Select)];
             statements.extend(guest);
             statements.push(stmt(DbPlanStatementKind::Execute));
             ExecuteRequest {
@@ -661,7 +660,7 @@ mod tests {
     #[test]
     fn finalize_skips_sql_on_hash_mismatch() {
         let mut partial = wrapped_partial(1, 1);
-        partial.statements[1] = prior_receipt_row("{\"operationId\":\"guest-op\"}");
+        partial.statements[0] = prior_receipt_row("{\"operationId\":\"guest-op\"}");
         let stmts =
             guest_receipt_finalize_stmts(&partial, 1, &"b".repeat(64), false).expect("mismatch");
         assert!(stmts.is_empty());
@@ -670,7 +669,7 @@ mod tests {
     #[test]
     fn finalize_skips_when_payload_already_present() {
         let mut partial = wrapped_partial(1, 1);
-        partial.statements[1] = prior_receipt_row("{\"operationId\":\"guest-op\"}");
+        partial.statements[0] = prior_receipt_row("{\"operationId\":\"guest-op\"}");
         let stmts =
             guest_receipt_finalize_stmts(&partial, 1, &"a".repeat(64), false).expect("finalize");
         assert!(stmts.is_empty());
@@ -679,7 +678,7 @@ mod tests {
     #[test]
     fn finalize_rejects_gated_replay_without_payload() {
         let mut partial = wrapped_partial(0, 0);
-        partial.statements[1] = prior_receipt_row_with_status(GUEST_RECEIPT_STATUS_OK, "");
+        partial.statements[0] = prior_receipt_row_with_status(GUEST_RECEIPT_STATUS_OK, "");
         let err = guest_receipt_finalize_stmts(&partial, 1, &"a".repeat(64), false).unwrap_err();
         assert!(err.to_string().contains("original response lost"), "{err}");
     }
@@ -713,7 +712,7 @@ mod tests {
     #[test]
     fn finalize_fails_when_a_concurrent_attempt_claimed_the_receipt() {
         let mut partial = wrapped_partial(0, 0);
-        partial.statements[1] = StatementResult::from_affected(0);
+        partial.statements[0] = StatementResult::from_affected(0);
         for read_only in [false, true] {
             let err =
                 guest_receipt_finalize_stmts(&partial, 1, &"a".repeat(64), read_only).unwrap_err();
@@ -723,7 +722,7 @@ mod tests {
             );
         }
         // The first claim (stub inserted) still finalizes.
-        partial.statements[3] = StatementResult::from_affected(1);
+        partial.statements[2] = StatementResult::from_affected(1);
         let stmts =
             guest_receipt_finalize_stmts(&partial, 1, &"a".repeat(64), false).expect("first");
         assert_eq!(stmts.len(), 1);
@@ -732,35 +731,29 @@ mod tests {
     #[test]
     fn skip_remaining_guest_work_only_after_completed_prior() {
         let hash = "a".repeat(64);
-        let empty_prefix = vec![
-            StatementResult::from_affected(0),
-            StatementResult::from_affected(0),
-        ];
+        let empty_prefix = vec![StatementResult::from_affected(0)];
         assert!(!should_skip_remaining_guest_work(&empty_prefix, 4, &hash));
-        let completed = vec![
-            StatementResult::from_affected(0),
-            prior_receipt_row_with_status(
-                GUEST_RECEIPT_STATUS_OK,
-                "{\"operationId\":\"guest-op\"}",
-            ),
-        ];
+        let completed = vec![prior_receipt_row_with_status(
+            GUEST_RECEIPT_STATUS_OK,
+            "{\"operationId\":\"guest-op\"}",
+        )];
         assert!(should_skip_remaining_guest_work(&completed, 4, &hash));
-        assert!(!should_skip_remaining_guest_work(&completed, 2, &hash));
-        let claimed_same = vec![StatementResult::from_affected(0), prior_receipt_row("")];
+        assert!(!should_skip_remaining_guest_work(&completed, 1, &hash));
+        let claimed_same = vec![prior_receipt_row("")];
         assert!(
             !should_skip_remaining_guest_work(&claimed_same, 4, &hash),
             "claimed + same hash must resume guest DDL"
         );
-        assert!(prior_receipt_should_resume_guest(&claimed_same[1], &hash));
-        let applied_same = vec![
-            StatementResult::from_affected(0),
-            prior_receipt_row_with_status(GUEST_RECEIPT_STATUS_APPLIED, ""),
-        ];
+        assert!(prior_receipt_should_resume_guest(&claimed_same[0], &hash));
+        let applied_same = vec![prior_receipt_row_with_status(
+            GUEST_RECEIPT_STATUS_APPLIED,
+            "",
+        )];
         assert!(
             should_skip_remaining_guest_work(&applied_same, 4, &hash),
             "applied must not resume guest DML"
         );
-        assert!(!prior_receipt_should_resume_guest(&applied_same[1], &hash));
+        assert!(!prior_receipt_should_resume_guest(&applied_same[0], &hash));
         assert!(should_skip_remaining_guest_work(
             &claimed_same,
             4,
@@ -838,7 +831,7 @@ mod tests {
     #[test]
     fn finalize_rejects_applied_empty_payload_as_result_lost() {
         let mut partial = wrapped_partial(0, 0);
-        partial.statements[1] = prior_receipt_row_with_status(GUEST_RECEIPT_STATUS_APPLIED, "");
+        partial.statements[0] = prior_receipt_row_with_status(GUEST_RECEIPT_STATUS_APPLIED, "");
         let err = guest_receipt_finalize_stmts(&partial, 1, &"a".repeat(64), false).unwrap_err();
         assert!(err.to_string().contains("original response lost"), "{err}");
     }

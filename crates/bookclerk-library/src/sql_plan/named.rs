@@ -45,13 +45,13 @@ struct AtomicPlan {
     consume_once: Option<(ConsumeOnceKind, String)>,
     /// When set, interpret from this `SELECT` of `bookclerk_receipts`.
     receipt_select_index: Option<usize>,
-    /// Receipt `SELECT` immediately after prune; a row means this attempt is a replay.
+    /// Receipt `SELECT` at the start of the plan; a row means this attempt is a replay.
     prior_receipt_index: Option<usize>,
     /// SHA-256 hex of the idempotency-relevant request; compared on receipt replay.
     expected_hash: Option<String>,
 }
 
-/// Bindings shared by every receipt prune/select/insert in one atomic attempt.
+/// Bindings shared by every receipt select/insert in one atomic attempt.
 struct ReceiptCtx {
     /// Caller-owned idempotency key reused across retries of the same attempt.
     operation_id: String,
@@ -61,7 +61,7 @@ struct ReceiptCtx {
     kind: &'static str,
     /// RFC 3339 timestamp shared by every statement in this batch.
     now: String,
-    /// RFC 3339 cutoff after which this receipt may be pruned (24 hours from `now`).
+    /// RFC 3339 cutoff after which maintenance may prune this receipt (24 hours from `now`).
     expires_at: String,
 }
 
@@ -974,14 +974,6 @@ enum PayloadKind {
     JsonFromPlan,
 }
 
-/// Deletes expired receipts except the current `operation_id` so a replay can still match.
-fn prune_receipts(ctx: &ReceiptCtx) -> SqlStmt {
-    sql(
-        "DELETE FROM bookclerk_receipts WHERE expires_at <= ? AND operation_id != ?",
-        vec![j_str(&ctx.now), j_str(&ctx.operation_id)],
-    )
-}
-
 /// Selects the receipt row for this `operation_id`, if one already exists.
 fn select_receipt(ctx: &ReceiptCtx) -> SqlStmt {
     sql(
@@ -1218,14 +1210,17 @@ fn identity_payload_json_sql() -> &'static str {
      ) AS payload FROM ("
 }
 
-/// Wraps a status-gated plan with prune, prior-receipt select, gated writes, and a final receipt select.
+/// Wraps a status-gated plan with a prior-receipt select, gated writes, and a final receipt select.
+///
+/// Expired receipts are removed by scheduled maintenance
+/// ([`super::expired_receipt_prune`]), not by the plan.
 fn wrap_status_op(plan: AtomicPlan, ctx: &ReceiptCtx, payload: PayloadKind) -> AtomicPlan {
     let outcome_index = plan.outcome_index;
     let payload_index = plan.payload_index;
     let outcome = plan.statements[outcome_index].clone();
     let payload_stmt = payload_index.and_then(|idx| plan.statements.get(idx).cloned());
-    let mut statements = vec![prune_receipts(ctx), select_receipt(ctx)];
-    let prior_receipt_index = Some(1);
+    let mut statements = vec![select_receipt(ctx)];
+    let prior_receipt_index = Some(0);
     for (i, stmt) in plan.statements.into_iter().enumerate() {
         if Some(i) == payload_index {
             continue;
@@ -1426,7 +1421,6 @@ fn wrap_consume(
         j_str(&ctx.operation_id),
     ];
     let statements = vec![
-        prune_receipts(ctx),
         select_receipt(ctx),
         sql(&insert_from_row, from_row_params),
         sql(&delete_sql, delete_params),
@@ -1438,8 +1432,8 @@ fn wrap_consume(
         outcome_index: 0,
         payload_index: None,
         consume_once: None,
-        receipt_select_index: Some(5),
-        prior_receipt_index: Some(1),
+        receipt_select_index: Some(4),
+        prior_receipt_index: Some(0),
         expected_hash: Some(ctx.request_hash.clone()),
     }
 }

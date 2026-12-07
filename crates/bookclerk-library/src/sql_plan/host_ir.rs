@@ -14,7 +14,7 @@ pub struct AtomicSelection {
     pub outcome_index: u32,
     /// Index of a payload `SELECT` when the op returns a JSON record.
     pub payload_index: Option<u32>,
-    /// Index of the receipt `SELECT` immediately after prune (replay detect).
+    /// Index of the prior-receipt `SELECT` (replay detect).
     pub prior_receipt_index: Option<u32>,
     /// Index of the final receipt `SELECT`.
     pub receipt_select_index: Option<u32>,

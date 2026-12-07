@@ -231,8 +231,8 @@ assert.match(embed, /export \{[^}]*\bexecuteAdapterBatch,[^}]*\bexecuteAdapterBa
   const engine = new Engine();
   const first = await executeAdapterBatch(request("write"), engine.begin, OPTIONS);
   assert.equal(engine.commits, 1);
-  assert.equal(first.statements.length, 5);
-  assert.equal(first.statements[3].rows[0].values[1].value, "first");
+  assert.equal(first.statements.length, 4);
+  assert.equal(first.statements[2].rows[0].values[1].value, "first");
   assert.equal(first.timing.dbTimingSource, "sqlite_txn");
   const stored = engine.receipt("fixture-write");
   assert.equal(stored.status, "ok");
@@ -247,13 +247,13 @@ assert.match(embed, /export \{[^}]*\bexecuteAdapterBatch,[^}]*\bexecuteAdapterBa
   engine.ran = [];
   const retry = await executeAdapterBatch(request("write"), engine.begin, OPTIONS);
   assert.equal(engine.commits, 2);
-  // Prune and prior-receipt SELECT only: the guest statements and the stub
-  // are padded, and a receipt with a payload needs no finalize.
-  assert.equal(engine.ran.length, 2);
-  assert.equal(retry.statements.length, 5);
-  assert.equal(retry.statements[1].rows[0].values[3].value, stored.payload);
+  // The prior-receipt SELECT only: the guest statements and the stub are
+  // padded, and a receipt with a payload needs no finalize.
+  assert.equal(engine.ran.length, 1);
+  assert.equal(retry.statements.length, 4);
+  assert.equal(retry.statements[0].rows[0].values[3].value, stored.payload);
   assert.deepEqual(
-    retry.statements.slice(2),
+    retry.statements.slice(1),
     [0, 0, 0].map(() => ({ rows: [], columns: [], rowsAffected: 0 })),
   );
   assert.equal(engine.notes().length, 1);
@@ -265,23 +265,30 @@ assert.match(embed, /export \{[^}]*\bexecuteAdapterBatch,[^}]*\bexecuteAdapterBa
   const frames = await executeAdapterBatchStreamed(request("write"), engine.begin, STREAMED);
   const reply = decodeExecuteStream(frames, LIMITS);
   assert.equal(reply.operationId, "fixture-write");
-  assert.equal(reply.statements.length, 5);
-  assert.equal(reply.statements[3].rows[0].values[1].value, "first");
+  assert.equal(reply.statements.length, 4);
+  assert.equal(reply.statements[2].rows[0].values[1].value, "first");
   assert.equal(engine.commits, 1);
 }
 
-// A read-only batch stores the marker, not its rows, and its reads run
-// again on retry.
+// A read-only batch carries no receipt hint: it runs the prior-receipt
+// SELECT and its reads, writes nothing, and its reads run again on retry.
 {
   const engine = new Engine();
   await executeAdapterBatch(request("write"), engine.begin, OPTIONS);
-  assert.equal(guestBatchIsReadOnly(request("readOnly").statements, 1), true);
+  assert.equal(request("readOnly").receipt.guestLen, 0);
+  engine.ran = [];
   const first = await executeAdapterBatch(request("readOnly"), engine.begin, OPTIONS);
-  assert.equal(engine.receipt("fixture-read").payload, GUEST_READ_ONLY_REPLAY_PAYLOAD);
-  assert.equal(first.statements[2].rows.length, 1);
+  assert.equal(engine.receipt("fixture-read"), undefined, "no receipt claimed");
+  assert.deepEqual(
+    engine.ran.map((sql) => sql.split(" ")[0]),
+    ["SELECT", "SELECT"],
+    "the prior-receipt SELECT and the read, nothing else",
+  );
+  assert.equal(first.statements.length, 2);
+  assert.equal(first.statements[1].rows.length, 1);
   engine.db.exec("INSERT INTO notes (id, body) VALUES (2, 'second')");
   const retry = await executeAdapterBatch(request("readOnly"), engine.begin, OPTIONS);
-  assert.equal(retry.statements[2].rows.length, 2, "reads ran again");
+  assert.equal(retry.statements[1].rows.length, 2, "reads ran again");
 }
 
 // #761: a streamed read whose frames do not fit one scalar rolls back
@@ -311,7 +318,7 @@ assert.match(embed, /export \{[^}]*\bexecuteAdapterBatch,[^}]*\bexecuteAdapterBa
 {
   const engine = new Engine();
   const oversized = request("write", (r) => {
-    r.statements[3].parameters[1] = {
+    r.statements[2].parameters[1] = {
       kind: "text",
       value: "x".repeat(GUEST_REPLAY_PAYLOAD_MAX_BYTES),
     };
@@ -449,8 +456,8 @@ assert.match(embed, /export \{[^}]*\bexecuteAdapterBatch,[^}]*\bexecuteAdapterBa
     .run("fixture-write", "a".repeat(64));
   engine.ran = [];
   const reply = await executeAdapterBatch(request("write"), engine.begin, OPTIONS);
-  assert.equal(engine.ran.length, 5, "guest statements and stub ran, no finalize");
-  assert.equal(reply.statements[3].rows.length, 0);
+  assert.equal(engine.ran.length, 4, "guest statements and stub ran, no finalize");
+  assert.equal(reply.statements[2].rows.length, 0);
   assert.equal(engine.receipt("fixture-write").status, "claimed");
 }
 
@@ -465,8 +472,8 @@ assert.match(embed, /export \{[^}]*\bexecuteAdapterBatch,[^}]*\bexecuteAdapterBa
     .run("fixture-write", "d".repeat(64));
   engine.ran = [];
   const reply = await executeAdapterBatch(request("write"), engine.begin, OPTIONS);
-  assert.equal(engine.ran.length, 2);
-  assert.equal(reply.statements.length, 5);
+  assert.equal(engine.ran.length, 1);
+  assert.equal(reply.statements.length, 4);
   assert.equal(engine.hasNotes(), false);
 }
 
@@ -475,7 +482,7 @@ assert.match(embed, /export \{[^}]*\bexecuteAdapterBatch,[^}]*\bexecuteAdapterBa
   const engine = new Engine();
   const bare = {
     operationId: "bare",
-    statements: [{ ...request("write").statements[2] }],
+    statements: [{ ...request("write").statements[1] }],
     receipt: { guestLen: 0, guestHash: "" },
   };
   const reply = await executeAdapterBatch(bare, engine.begin, OPTIONS);
@@ -506,7 +513,7 @@ assert.match(embed, /export \{[^}]*\bexecuteAdapterBatch,[^}]*\bexecuteAdapterBa
     { run: async (s) => engine.run(s) },
     OPTIONS,
   );
-  assert.equal(reply.statements.length, 5);
+  assert.equal(reply.statements.length, 4);
   engine.db.exec("ROLLBACK");
   assert.equal(engine.hasNotes(), false);
 }
@@ -521,7 +528,7 @@ assert.match(embed, /export \{[^}]*\bexecuteAdapterBatch,[^}]*\bexecuteAdapterBa
   const empty = { rows: [], columns: [], rowsAffected: 0 };
   assert.throws(
     () => guestReceiptFinalizeStatements(partial([empty]), 1, "h", false),
-    /wrap returned 1 statements; expected 4/,
+    /wrap returned 1 statements; expected 3/,
   );
   const prior = (hash, status, payload) => ({
     rows: [
@@ -538,18 +545,19 @@ assert.match(embed, /export \{[^}]*\bexecuteAdapterBatch,[^}]*\bexecuteAdapterBa
     rowsAffected: 0,
   });
   // Positional fallback when the columns carry no names.
-  assert.equal(shouldSkipRemainingGuestWork([empty, prior("h", "ok", "{}")], 4, "h"), true);
-  assert.equal(shouldSkipRemainingGuestWork([empty, prior("h", "claimed", "")], 4, "h"), false);
+  assert.equal(shouldSkipRemainingGuestWork([prior("h", "ok", "{}")], 3, "h"), true);
+  assert.equal(shouldSkipRemainingGuestWork([prior("h", "claimed", "")], 3, "h"), false);
   assert.equal(
-    shouldSkipRemainingGuestWork([empty, prior("h", "ok", GUEST_READ_ONLY_REPLAY_PAYLOAD)], 4, "h"),
+    shouldSkipRemainingGuestWork([prior("h", "ok", GUEST_READ_ONLY_REPLAY_PAYLOAD)], 3, "h"),
     false,
   );
-  assert.equal(shouldSkipRemainingGuestWork([empty, empty], 4, "h"), false);
+  assert.equal(shouldSkipRemainingGuestWork([empty], 3, "h"), false);
   // An empty hash is still a receipt, for another request.
-  assert.equal(shouldSkipRemainingGuestWork([empty, prior("", "ok", "")], 4, "h"), true);
-  assert.equal(shouldSkipRemainingGuestWork([empty], 4, "h"), false);
-  assert.equal(shouldSkipRemainingGuestWork([empty, prior("h", "ok", "{}")], 2, "h"), false);
+  assert.equal(shouldSkipRemainingGuestWork([prior("", "ok", "")], 3, "h"), true);
+  assert.equal(shouldSkipRemainingGuestWork([], 3, "h"), false);
+  assert.equal(shouldSkipRemainingGuestWork([prior("h", "ok", "{}")], 1, "h"), false);
   assert.equal(guestBatchIsReadOnly([{ kind: "select" }], 1), false, "slice out of range");
+  assert.equal(guestBatchIsReadOnly([{ kind: "select" }, { kind: "select" }], 1), true);
   assert.equal(guestBatchIsReadOnly([], 0), false);
   // A non-text hash cell is no receipt.
   const odd = {
@@ -564,10 +572,10 @@ assert.match(embed, /export \{[^}]*\bexecuteAdapterBatch,[^}]*\bexecuteAdapterBa
     columns: [],
     rowsAffected: 0,
   };
-  assert.equal(shouldSkipRemainingGuestWork([empty, odd], 4, "h"), false);
+  assert.equal(shouldSkipRemainingGuestWork([odd], 3, "h"), false);
   assert.equal(
     guestReceiptFinalizeStatements(
-      partial([empty, odd, empty, { ...empty, rowsAffected: 1 }]),
+      partial([odd, empty, { ...empty, rowsAffected: 1 }]),
       1,
       "h",
       false,

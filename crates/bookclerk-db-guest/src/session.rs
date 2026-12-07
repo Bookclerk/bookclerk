@@ -935,9 +935,11 @@ pub async fn guest_execute_atomic(
 
 /// True when `envelope` may run as a read snapshot beside the writer.
 ///
-/// Only SQLite serves one (its library file runs in WAL with read
-/// connections), and only for a batch whose every statement is a `SELECT`
-/// returning rows, with no guest receipt to write. Such a batch skips the writer gate: its
+/// Only SQLite serves one (its library file and each binding file run in
+/// WAL with read connections), and only for a batch whose every statement
+/// is a `SELECT` returning rows, with no guest receipt to write. The host
+/// wraps a read-only guest batch without a receipt, so every guest read
+/// qualifies. Such a batch skips the writer gate: its
 /// `BEGIN` opens on a read connection (see
 /// [`bookclerk_db_exec::with_read_snapshot`]), which refuses any write, so a
 /// mislabelled statement fails rather than writes outside the gate.
@@ -1014,13 +1016,18 @@ pub async fn guest_execute_streamed_request_on(
     let caps = streamed_exec_caps(conn)?;
     let deadline =
         (envelope.request.deadline_unix_ms > 0).then_some(envelope.request.deadline_unix_ms);
-    let reply = guest_execute_typed(
+    let reads = reads_beside_writer(conn, &envelope);
+    let batch = Box::pin(guest_execute_typed(
         conn,
         envelope,
         bookclerk_db_exec::AtomicSession::from_deadline(deadline),
         caps,
-    )
-    .await?;
+    ));
+    let reply = if reads {
+        bookclerk_db_exec::with_read_snapshot(batch).await?
+    } else {
+        batch.await?
+    };
     ExecuteStream::from_reply(&reply)
 }
 
@@ -1045,7 +1052,9 @@ fn streamed_exec_caps(
 ///
 /// Unlike [`guest_execute_atomic`], no process-wide writer gate applies:
 /// plugin database bindings are independent databases, so their transactions
-/// never interleave with the shared library connection.
+/// never interleave with the shared library connection. A batch that only
+/// reads (every statement a `SELECT` returning rows, no guest receipt)
+/// runs on the binding file's read connections, beside its writer.
 ///
 /// # Errors
 ///
@@ -1059,13 +1068,17 @@ pub async fn guest_execute_atomic_on(
     let deadline =
         (envelope.request.deadline_unix_ms > 0).then_some(envelope.request.deadline_unix_ms);
     let caps = bookclerk_db_exec::ExecCaps::from_capabilities(&capabilities_for(conn));
-    guest_execute_typed(
+    let reads = reads_beside_writer(conn, &envelope);
+    let batch = Box::pin(guest_execute_typed(
         conn,
         envelope,
         bookclerk_db_exec::AtomicSession::from_deadline(deadline),
         caps,
-    )
-    .await
+    ));
+    if reads {
+        return bookclerk_db_exec::with_read_snapshot(batch).await;
+    }
+    batch.await
 }
 
 /// Typed `execute` on an explicit connection that holds a host library unit

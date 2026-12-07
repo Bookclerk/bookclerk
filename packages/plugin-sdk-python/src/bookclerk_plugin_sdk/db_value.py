@@ -1712,17 +1712,22 @@ def decode_execute_stream(data: bytes, limits: ExecuteStreamLimits) -> ExecuteRe
 # Isolate adapter batch runner.
 #
 # A guest's ``executeAtomic`` reaches a database adapter wrapped in a durable
-# replay receipt: a prune ``DELETE`` and a prior-receipt ``SELECT`` in front of
-# the guest statements, every guest write gated on the receipt row being
-# absent, and a stub ``INSERT`` that claims the receipt. The adapter persists
+# replay receipt: a prior-receipt ``SELECT`` in front of the guest statements,
+# every guest write gated on the receipt row being absent, and a stub
+# ``INSERT`` that claims the receipt. A batch that only reads carries no
+# receipt hint (``guestLen`` 0) and runs as it is; expired receipts are
+# removed by host maintenance, never by a batch. The adapter persists
 # the guest reply on that receipt before ``COMMIT``, so a retry with the same
 # ``operationId`` after a lost reply replays the recorded result instead of
 # re-running the writes. The helpers below do that once for every isolate
 # adapter; they mirror ``bookclerk_db_exec::guest_receipt`` in the host.
 # ---------------------------------------------------------------------------
 
-GUEST_RECEIPT_WRAP_PREFIX = 2
-"""Prune + prior-receipt ``SELECT`` statements ahead of the guest statements."""
+GUEST_RECEIPT_WRAP_PREFIX = 1
+"""Prior-receipt ``SELECT`` statements ahead of the guest statements."""
+
+GUEST_RECEIPT_PRIOR_INDEX = 0
+"""Index of the prior-receipt ``SELECT`` inside a receipt wrap."""
 
 GUEST_RECEIPT_STUB_SUFFIX = 1
 """Receipt stub ``INSERT`` after the guest statements."""
@@ -1982,8 +1987,8 @@ async def run_adapter_batch(
         # committed this operation's receipt after the prior-receipt SELECT,
         # and the gated writes saw it. Roll back so the host's retry replays it.
         if (
-            len(statements) >= 2
-            and not statements[1]["rows"]
+            len(statements) > GUEST_RECEIPT_PRIOR_INDEX
+            and not statements[GUEST_RECEIPT_PRIOR_INDEX]["rows"]
             and statements[-1]["rowsAffected"] == 0
         ):
             raise _plugin_error().from_wire("unavailable", GUEST_RECEIPT_CLAIM_LOST)
@@ -2050,7 +2055,7 @@ def guest_receipt_finalize_statements(
             "internal",
             f"guest atomic receipt wrap returned {len(results)} statements; expected {expected}",
         )
-    prior = results[1]
+    prior = results[GUEST_RECEIPT_PRIOR_INDEX]
     prior_hash = _receipt_hash(prior)
     if prior_hash is not None:
         if prior_hash != guest_hash:
@@ -2108,7 +2113,7 @@ def should_skip_remaining_guest_work(
     """
     if len(results) != GUEST_RECEIPT_WRAP_PREFIX or total <= GUEST_RECEIPT_WRAP_PREFIX:
         return False
-    prior = results[1]
+    prior = results[GUEST_RECEIPT_PRIOR_INDEX]
     prior_hash = _receipt_hash(prior)
     if prior_hash is None:
         return False

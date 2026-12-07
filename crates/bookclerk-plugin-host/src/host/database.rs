@@ -189,7 +189,21 @@ pub struct ExternalDatabase {
     settings_json: Value,
     /// Files dir used for in-place schema snapshots before upgrades.
     files_dir: std::path::PathBuf,
+    /// When each binding (`<plugin>/<BINDING>`) last ran its receipt expiry
+    /// in this process; see [`BINDING_RECEIPT_EXPIRY_EVERY`].
+    receipt_expiry: Arc<Mutex<HashMap<String, std::time::Instant>>>,
 }
+
+/// How often a plugin database binding prunes its expired replay receipts.
+///
+/// Guest batches no longer prune receipts. A binding instead runs one
+/// bounded expiry step (at most [`bookclerk_library::RECEIPT_PRUNE_BATCH`]
+/// receipts) when it opens for an invocation, at most this often, so the
+/// work rides on an open that already reads the binding's schema and never
+/// on a guest batch. A binding nobody opens writes no receipts either. A
+/// step that removes a full batch leaves the binding due, so a backlog
+/// drains over the next opens.
+const BINDING_RECEIPT_EXPIRY_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
 
 impl ExternalDatabase {
     /// Spawn and describe a database plugin (connection happens later).
@@ -298,6 +312,7 @@ impl ExternalDatabase {
             plugin_data_dir,
             settings_json: config_json,
             files_dir: config.paths().files_dir.clone(),
+            receipt_expiry: Arc::default(),
         })
     }
 
@@ -1637,6 +1652,7 @@ impl ExternalDatabase {
             let expected_history = self
                 .binding_plugin_history(&key, owner_plugin_id, binding)
                 .await?;
+            self.expire_binding_receipts_if_due(&key).await;
             let session = Arc::clone(&self.session);
             let factory_key = key.clone();
             let expected_plugin_history_digest = expected_history.digest();
@@ -1701,6 +1717,62 @@ impl ExternalDatabase {
             .await
             .map_err(|err| PluginError::message(err.to_string()))?;
         Ok((db, binding_caps))
+    }
+
+    /// Runs one bounded receipt-expiry step on binding `key` when its last
+    /// one in this process is [`BINDING_RECEIPT_EXPIRY_EVERY`] old (or it
+    /// has none).
+    ///
+    /// Best effort: a failed step is logged and retried at the next open,
+    /// and never fails the open, because an expired receipt only costs
+    /// space (it still answers a replay of its own operation).
+    async fn expire_binding_receipts_if_due(&self, key: &str) {
+        let now = std::time::Instant::now();
+        let due = match self.receipt_expiry.lock() {
+            Ok(last) => last
+                .get(key)
+                .is_none_or(|at| now.duration_since(*at) >= BINDING_RECEIPT_EXPIRY_EVERY),
+            Err(_) => true,
+        };
+        if !due {
+            return;
+        }
+        let request = ExecuteRequest {
+            operation_id: format!("binding-receipt-expiry-{key}"),
+            request_hash: String::new(),
+            deadline_unix_ms: 0,
+            statements: vec![bookclerk_library::expired_receipt_prune(
+                chrono::Utc::now(),
+                bookclerk_library::RECEIPT_PRUNE_BATCH,
+            )],
+        };
+        let stamped = match stamp_library_adapter_request(request, IsolationReq::AtomicBatch) {
+            Ok(stamped) => stamped,
+            Err(err) => {
+                tracing::warn!(binding = %key, error = %err, "binding receipt expiry refused");
+                return;
+            }
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        match self
+            .session
+            .db_execute_binding_request(key, stamped, cancel)
+            .await
+        {
+            Ok(reply) => {
+                let removed = reply.statements.first().map_or(0, |s| s.rows_affected);
+                tracing::debug!(binding = %key, removed, "binding receipts expired");
+                // A full batch means more may wait: stay due.
+                if removed < u64::from(bookclerk_library::RECEIPT_PRUNE_BATCH) {
+                    if let Ok(mut last) = self.receipt_expiry.lock() {
+                        last.insert(key.to_string(), now);
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(binding = %key, error = %err, "binding receipt expiry failed");
+            }
+        }
     }
 
     /// Applies host-owned binding bootstrap (SchemaState machine, BookclerkSQL only).
@@ -3971,6 +4043,25 @@ mode = "deny"
         assert!(summary.dry_run);
         assert_eq!(summary.tables["accounts"], 1);
         assert_eq!(config.database.plugin, "preview_target");
+    }
+
+    /// The binding receipt-expiry step stamps against the host catalog, so
+    /// a binding open never logs it as refused.
+    #[test]
+    fn binding_receipt_expiry_step_stamps_as_an_atomic_batch() {
+        let request = ExecuteRequest {
+            operation_id: "binding-receipt-expiry-p/DB".into(),
+            request_hash: String::new(),
+            deadline_unix_ms: 0,
+            statements: vec![bookclerk_library::expired_receipt_prune(
+                chrono::Utc::now(),
+                bookclerk_library::RECEIPT_PRUNE_BATCH,
+            )],
+        };
+        let stamped = stamp_library_adapter_request(request, IsolationReq::AtomicBatch)
+            .expect("receipt expiry stamps");
+        assert_eq!(stamped.proofs.len(), 1);
+        assert!(stamped.guest_receipt.is_absent());
     }
 
     #[test]

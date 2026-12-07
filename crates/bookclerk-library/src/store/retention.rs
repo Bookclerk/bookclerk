@@ -18,9 +18,9 @@ use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter};
 
 use super::LibraryStore;
 use crate::entities::{
-    claim_tickets, configuration_audit, configuration_changes, copy_grants, edition_files,
-    node_enrollment_links, node_upload_sessions, nodes, oidc_auth_codes, oidc_refresh_tokens,
-    portal_sessions, security_audit_events, user_invites,
+    bookclerk_receipts, claim_tickets, configuration_audit, configuration_changes, copy_grants,
+    edition_files, node_enrollment_links, node_upload_sessions, nodes, oidc_auth_codes,
+    oidc_refresh_tokens, portal_sessions, security_audit_events, user_invites,
 };
 use crate::error::{LibraryError, Result};
 
@@ -118,6 +118,44 @@ fn days_before(now: DateTime<Utc>, days: i64) -> String {
 }
 
 impl LibraryStore {
+    /// Removes up to `limit` replay receipts whose window closed before
+    /// `now`, oldest first, and answers how many it removed.
+    ///
+    /// Receipts are no longer pruned by the batches that write them: this
+    /// is the library's only receipt expiry, run by scheduled maintenance
+    /// in bounded steps. It removes what [`crate::expired_receipt_prune`]
+    /// removes on a plugin database binding, and like it keeps an
+    /// unresolved claim (`claimed`, `applied`) past its expiry. A caller drains a
+    /// backlog by calling again while a step removes a full `limit`.
+    ///
+    /// # Arguments
+    ///
+    /// * `now` - The time the replay windows are measured against.
+    /// * `limit` - Most receipts this step removes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database error when the delete fails.
+    pub async fn prune_expired_receipts(&self, now: DateTime<Utc>, limit: u32) -> Result<u64> {
+        use sea_orm::sea_query::{Order, Query};
+        let expired = Query::select()
+            .column(bookclerk_receipts::Column::OperationId)
+            .from(bookclerk_receipts::Entity)
+            .and_where(bookclerk_receipts::Column::ExpiresAt.lte(now.to_rfc3339()))
+            .and_where(bookclerk_receipts::Column::Status.is_not_in([
+                bookclerk_db_exec::GUEST_RECEIPT_STATUS_CLAIMED,
+                bookclerk_db_exec::GUEST_RECEIPT_STATUS_APPLIED,
+            ]))
+            .order_by(bookclerk_receipts::Column::ExpiresAt, Order::Asc)
+            .limit(u64::from(limit))
+            .to_owned();
+        let done = bookclerk_receipts::Entity::delete_many()
+            .filter(bookclerk_receipts::Column::OperationId.in_subquery(expired))
+            .exec(&self.db)
+            .await?;
+        Ok(done.rows_affected)
+    }
+
     /// Runs one retention delete as of `now` and answers how many rows
     /// (for [`RecordPruneStep::StorageScans`], generations) it removed.
     ///
@@ -273,9 +311,9 @@ mod tests {
 
     use super::RecordPruneStep;
     use crate::entities::{
-        claim_tickets, configuration_audit, configuration_changes, node_enrollment_links,
-        node_upload_sessions, oidc_auth_codes, oidc_refresh_tokens, portal_sessions,
-        security_audit_events, storage_scan_generations, user_invites,
+        bookclerk_receipts, claim_tickets, configuration_audit, configuration_changes,
+        node_enrollment_links, node_upload_sessions, oidc_auth_codes, oidc_refresh_tokens,
+        portal_sessions, security_audit_events, storage_scan_generations, user_invites,
     };
     use crate::test_support::{sqlite::memory, Profile};
 
@@ -619,6 +657,60 @@ mod tests {
                     .unwrap(),
                 1
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn receipt_expiry_keeps_unresolved_and_live_receipts_under_every_profile() {
+        for profile in Profile::ALL {
+            let kit = memory(profile).await;
+            let store = kit.store();
+            let name = profile.name();
+            let db = kit.connection();
+            let t = at(-10);
+            let rows = [
+                ("ok-old-1", "ok", at(-3)),
+                ("ok-old-2", "ok", at(-2)),
+                ("failed-old", "failed", at(-1)),
+                ("claimed-old", "claimed", at(-3)),
+                ("applied-old", "applied", at(-3)),
+                ("ok-live", "ok", at(1)),
+            ];
+            for (id, status, expires) in rows {
+                db.execute_unprepared(&format!(
+                    "INSERT INTO bookclerk_receipts (operation_id, operation_kind, \
+                     request_hash, status, payload, created_at, expires_at) VALUES \
+                     ('{id}', 'guest_execute', 'h', '{status}', NULL, '{t}', '{expires}')"
+                ))
+                .await
+                .unwrap();
+            }
+            // Bounded: oldest expiry first, at most `limit` rows a step.
+            assert_eq!(
+                store.prune_expired_receipts(now(), 2).await.unwrap(),
+                2,
+                "{name}"
+            );
+            assert_eq!(
+                store.prune_expired_receipts(now(), 2).await.unwrap(),
+                1,
+                "{name}"
+            );
+            assert_eq!(
+                store.prune_expired_receipts(now(), 2).await.unwrap(),
+                0,
+                "{name}"
+            );
+            let mut left: Vec<String> =
+                crate::test_support::uncapped(bookclerk_receipts::Entity::find().all(db))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.operation_id)
+                    .collect();
+            left.sort();
+            assert_eq!(left, ["applied-old", "claimed-old", "ok-live"], "{name}");
+            assert_eq!(kit.refused_begins(), 0, "{name}");
         }
     }
 }
