@@ -647,7 +647,7 @@ fn fuzz_corpus_connections_request_replays() {
 
 /// The `entity_browse_cursor` oracle, shared with the fuzz target: a browse cursor
 /// is accepted exactly when it is short unpadded base64url of a JSON object
-/// with exactly `name_key` and `id` as strings of at most 1024 bytes.
+/// with `id` and optionally `name_key` as strings of at most 1024 bytes.
 #[path = "../../../fuzz/oracles/entity_browse_cursor.rs"]
 mod entity_browse_cursor_oracle;
 

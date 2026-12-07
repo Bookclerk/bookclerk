@@ -13,7 +13,7 @@
 //! are left out entirely, and store cards are kept only when the scope
 //! admits them by their own metadata.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, Query, State};
@@ -347,15 +347,20 @@ async fn visible_works(
         .filter(|w| !all_held.contains(*w))
         .cloned()
         .collect();
-    let mut cards = bookclerk_discover::work_cards(library, &unheld, chrono::Utc::now())
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, route, "store cards could not be read");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorMessage::new("the library could not be read")),
-            )
-        })?;
+    let mut cards = bookclerk_discover::work_cards(
+        library,
+        &unheld,
+        &storefront_ids(state).await,
+        chrono::Utc::now(),
+    )
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, route, "store cards could not be read");
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorMessage::new("the library could not be read")),
+        )
+    })?;
     if let Some(scope) = scope {
         let before = cards.len();
         cards.retain(|_, card| scope.admits_unheld(&card.unheld_item()));
@@ -739,7 +744,14 @@ async fn browse(
     let page = library
         .library_entities_page(kind, after.as_ref(), limit, scope.as_ref())
         .await
-        .map_err(|e| read_failed(route, &e))?;
+        .map_err(|e| match e {
+            // A cursor naming a row that is gone (merged since the last page).
+            bookclerk_library::LibraryError::Invalid(_) => (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorMessage::new("invalid page cursor")),
+            ),
+            e => read_failed(route, &e),
+        })?;
     let cover_works: Vec<String> = page
         .rows
         .iter()
@@ -892,7 +904,7 @@ pub(crate) async fn get_work_entities(
     let scope = caller_scope(&state, &library, &headers, ROUTE).await?;
     let one = [work_id];
     if let Some(scope) = scope.as_ref() {
-        if !work_visible(&library, &one, scope, ROUTE).await? {
+        if !work_visible(&state, &library, &one, scope, ROUTE).await? {
             return Ok(Json(WorkEntitiesJson {
                 series: Vec::new(),
                 authors: Vec::new(),
@@ -938,6 +950,19 @@ pub(crate) async fn get_work_entities(
     }))
 }
 
+/// The storefront id each registered storefront's PluginKey answers to, so
+/// a pooled listing's card links and prices as Discover's do.
+async fn storefront_ids(state: &AppState) -> HashMap<String, String> {
+    state
+        .sources
+        .read()
+        .await
+        .all()
+        .into_iter()
+        .map(|s| (s.plugin_key().to_string(), s.id().to_string()))
+        .collect()
+}
+
 /// Whether a scoped patron may see the work in `one`: a held work when the
 /// scope admits its Library row, an unheld one when the scope admits its
 /// store card. A work that is neither held nor carded is hidden, since
@@ -947,6 +972,7 @@ pub(crate) async fn get_work_entities(
 ///
 /// Returns the 500 answer when the library or the pool cannot be read.
 async fn work_visible(
+    state: &AppState,
     library: &LibraryStore,
     one: &[String; 1],
     scope: &WorkScope,
@@ -963,15 +989,20 @@ async fn work_visible(
             .map_err(|e| read_failed(route, &e))?;
         return Ok(!seen.is_empty());
     }
-    let cards = bookclerk_discover::work_cards(library, one, chrono::Utc::now())
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, route, "store cards could not be read");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorMessage::new("the library could not be read")),
-            )
-        })?;
+    let cards = bookclerk_discover::work_cards(
+        library,
+        one,
+        &storefront_ids(state).await,
+        chrono::Utc::now(),
+    )
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, route, "store cards could not be read");
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorMessage::new("the library could not be read")),
+        )
+    })?;
     Ok(cards
         .get(&one[0])
         .is_some_and(|card| scope.admits_unheld(&card.unheld_item())))

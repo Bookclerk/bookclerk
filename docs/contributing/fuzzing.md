@@ -682,8 +682,10 @@ only that. The others check:
   recorded in the named search seeds.
 - **`entity_browse_cursor`**: the input is the token. It is accepted
   exactly when it is at most 2048 bytes of unpadded base64url whose bytes
-  are one JSON object with exactly the keys `name_key` and `id`, each
-  written once, each a string of at most 1024 bytes with no U+0000, as
+  are one JSON object with the key `id` and at most `name_key` besides
+  (a page leaves out a name key too long for a token, and the next page
+  reads it again from the row), each written once, each a string of at
+  most 1024 bytes with no U+0000, as
   the oracle's own base64url decoder and an untyped reading of the JSON
   agree. An accepted token re-encodes to one that decodes to the same
   cursor. The shared oracle is `fuzz/oracles/entity_browse_cursor.rs`,

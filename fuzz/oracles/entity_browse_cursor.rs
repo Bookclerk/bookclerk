@@ -9,8 +9,9 @@
 //! The invariant, checked against this file's own base64url decoder and an
 //! untyped reading of the JSON: a token is accepted exactly when it is at
 //! most 2048 bytes of unpadded base64url whose bytes are one JSON object
-//! with exactly the keys `name_key` and `id`, each written once, each a
-//! string of at most 1024 bytes with no U+0000 (which SQL-v1 cannot bind).
+//! with the key `id` and at most `name_key` besides, each written once,
+//! each a string of at most 1024 bytes with no U+0000 (which SQL-v1
+//! cannot bind).
 //! An accepted token yields those strings and
 //! its re-encoding decodes to the same cursor; a refused one is `Invalid`.
 
@@ -64,7 +65,7 @@ pub fn check(data: &[u8]) -> bool {
 }
 
 /// The documented reading of `token`.
-fn expected(token: &str) -> Option<(String, String)> {
+fn expected(token: &str) -> Option<(Option<String>, String)> {
     if token.len() > MAX_TOKEN_BYTES {
         return None;
     }
@@ -72,7 +73,11 @@ fn expected(token: &str) -> Option<(String, String)> {
     let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(&bytes) else {
         return None;
     };
-    if written_keys(&bytes)?.len() != 2 || fields.len() != 2 {
+    let written = written_keys(&bytes)?;
+    if written.len() != fields.len()
+        || !fields.contains_key("id")
+        || fields.keys().any(|k| k != "id" && k != "name_key")
+    {
         return None;
     }
     let field = |key: &str| match fields.get(key) {
@@ -81,7 +86,11 @@ fn expected(token: &str) -> Option<(String, String)> {
         }
         _ => None,
     };
-    Some((field("name_key")?, field("id")?))
+    let name_key = match fields.get("name_key") {
+        None => None,
+        Some(_) => Some(field("name_key")?),
+    };
+    Some((name_key, field("id")?))
 }
 
 /// Decodes unpadded base64url (RFC 4648 section 5) the strict way: no

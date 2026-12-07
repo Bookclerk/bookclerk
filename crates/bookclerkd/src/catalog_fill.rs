@@ -172,8 +172,35 @@ pub(crate) async fn want_page_entities(
         return false;
     }
     let now = Utc::now();
-    let mut schemes = match library
-        .refresh_store_entities(keys, now, now - PAGE_STALE)
+    // A store whose daily calls are spent would run a fill that lists
+    // nothing, and its end would make the page read and queue again: such
+    // a store waits for tomorrow's budget, and the page doesn't say
+    // filling. Its ids are not marked as wanted either, so their stored
+    // text stays on the page until a fill can replace it.
+    let day = now.format("%Y-%m-%d").to_string();
+    let mut fundable = BTreeSet::new();
+    let stores: BTreeSet<&str> = keys.iter().map(|k| k.scheme.as_str()).collect();
+    for scheme in stores {
+        match library.catalog_fill_calls_on(scheme, &day).await {
+            Ok(used) if can_start_target(cap, used) => {
+                fundable.insert(scheme.to_string());
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(error = %err, scheme, "a store's fill budget could not be read");
+            }
+        }
+    }
+    let keys: Vec<bookclerk_library::StoreEntityKey> = keys
+        .iter()
+        .filter(|k| fundable.contains(&k.scheme))
+        .cloned()
+        .collect();
+    if keys.is_empty() {
+        return false;
+    }
+    let schemes = match library
+        .refresh_store_entities(&keys, now, now - PAGE_STALE)
         .await
     {
         Ok(schemes) => schemes,
@@ -182,24 +209,6 @@ pub(crate) async fn want_page_entities(
             return false;
         }
     };
-    // A store whose daily calls are spent would run a fill that lists
-    // nothing, and its end would make the page read and queue again: such
-    // a store waits for tomorrow's budget, and the page doesn't say filling.
-    let day = now.format("%Y-%m-%d").to_string();
-    let mut spent = BTreeSet::new();
-    for scheme in &schemes {
-        match library.catalog_fill_calls_on(scheme, &day).await {
-            Ok(used) if can_start_target(cap, used) => {}
-            Ok(_) => {
-                spent.insert(scheme.clone());
-            }
-            Err(err) => {
-                tracing::warn!(error = %err, scheme, "a store's fill budget could not be read");
-                spent.insert(scheme.clone());
-            }
-        }
-    }
-    schemes.retain(|scheme| !spent.contains(scheme));
     if schemes.is_empty() {
         return false;
     }
@@ -831,6 +840,26 @@ mod tests {
             .await
             .unwrap();
         assert!(!want_page_entities(&state, &library, std::slice::from_ref(&key)).await);
+        // A stale profile of a store with no calls left stays readable: the
+        // page keeps its text until a fill can replace it.
+        let profile = bookclerk_library::StoreEntityProfile {
+            found: true,
+            name: Some("Dune".into()),
+            ..Default::default()
+        };
+        library
+            .record_store_entity_fill(
+                &key,
+                &profile,
+                chrono::Utc::now() - chrono::Duration::days(8),
+            )
+            .await
+            .unwrap();
+        assert!(!want_page_entities(&state, &library, std::slice::from_ref(&key)).await);
+        assert_eq!(
+            library.store_entity_profile(&key).await.unwrap(),
+            Some(profile)
+        );
     }
 
     #[tokio::test]

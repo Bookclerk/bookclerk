@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ExternalLink } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
@@ -55,7 +55,10 @@ const NOUN: Record<EntityKind, string> = {
  */
 function formatMoney(cents: number, currency: string): string {
   try {
-    return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(cents / 100);
+    const format = new Intl.NumberFormat(undefined, { style: "currency", currency });
+    // Minor units follow the currency: none for JPY, three for KWD.
+    const digits = format.resolvedOptions().maximumFractionDigits ?? 2;
+    return format.format(cents / 10 ** digits);
   } catch {
     return `${(cents / 100).toFixed(2)} ${currency}`;
   }
@@ -71,10 +74,7 @@ function missingLine(missing: MissingPrice): string {
   const count = missing.priced + missing.unpriced;
   const books = count === 1 ? "The 1 you don't have" : `The ${count} you don't have`;
   const where = missing.source ? ` on ${storeLabel(missing.source)}` : "";
-  const unpriced =
-    missing.unpriced > 0
-      ? ` (${missing.unpriced} without a price${missing.unpriced === 1 ? "" : "s"})`
-      : "";
+  const unpriced = missing.unpriced > 0 ? ` (${missing.unpriced} not included in this total)` : "";
   return `${books}: ${formatMoney(missing.total_cents, missing.currency)}${where}${unpriced}`;
 }
 
@@ -212,10 +212,16 @@ export function EntityPage({
   const [state, setState] = useState<LoadState>("loading");
   const [heldOpen, setHeldOpen] = useState<WorkSummary | null>(null);
   const [cardOpen, setCardOpen] = useState<CatalogTitle | null>(null);
+  // Whether the open card is already on the patron's wishlist.
+  const [cardWished, setCardWished] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
+  // Each load takes a number; only the newest may write, so a slow read
+  // started before a refresh cannot overwrite the refresh's answer.
+  const generation = useRef(0);
   const load = useCallback(async () => {
+    const mine = ++generation.current;
     try {
       const next: Loaded =
         route.kind === "series"
@@ -227,9 +233,11 @@ export function EntityPage({
                 route.kind === "authors" ? "author" : "narrator",
               ),
             };
+      if (mine !== generation.current) return;
       setLoaded(next);
       setState("ready");
     } catch (err) {
+      if (mine !== generation.current) return;
       setState(err instanceof ApiError && err.status === 404 ? "missing" : "failed");
     }
   }, [route.kind, route.id]);
@@ -289,7 +297,10 @@ export function EntityPage({
     onLogout();
   }
 
-  const openCard = (card: Recommendation) => setCardOpen(catalogTitleFromRec(card, null));
+  const openCard = (card: Recommendation, wished = false) => {
+    setCardWished(wished);
+    setCardOpen(catalogTitleFromRec(card, null));
+  };
   const heldTile = (work: WorkSummary, caption?: string | null) => (
     <BookTile
       key={work.id}
@@ -307,7 +318,7 @@ export function EntityPage({
       coverPath={card.cover_path}
       caption={caption ?? priceOf(card)}
       badge={wished ? "On your wishlist" : null}
-      onOpen={() => openCard(card)}
+      onOpen={() => openCard(card, wished)}
     />
   );
 
@@ -490,7 +501,7 @@ export function EntityPage({
           busy={busy}
           library={library}
           onClose={() => setCardOpen(null)}
-          onWishlist={(detail) => void onWishlist(detail)}
+          onWishlist={cardWished ? undefined : (detail) => void onWishlist(detail)}
         />
       ) : null}
     </div>

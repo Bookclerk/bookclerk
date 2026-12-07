@@ -2162,9 +2162,13 @@ stored.
   each listing's current `non_member` offer (one older than a day is left
   off). A work with neither is left out.
 - **Rows.** A series page counts its held entries against the store's book
-  count, names its authors, and sums what is missing: the cheapest price
-  of each entry the library lacks, in the currency most of them use,
-  naming the store when every cheapest price is from one. An author page
+  count, names its authors, and sums what is missing: the currency is the
+  one the most entries the library lacks have a price in, then each adds
+  its cheapest price in that currency, naming the store when every one is
+  from one store (an entry priced only in another currency, or not at
+  all, is counted apart). Cards link and price under the storefront id
+  the listing's plugin is registered as, as on Discover; a listing priced
+  in minor units with no store text keeps its price. An author page
   shows **In your library**, the series of their books (each with how many
   are held), **Other books** newest first and the narrators they work
   with; a narrator page shows the top three genres of their other books
@@ -2179,7 +2183,8 @@ stored.
   seconds, since only staff see the jobs topic). A store without listing
   support, a fill turned off (`discovery.catalog_fill_daily_calls = 0`),
   or a store whose day's calls are too few to list one id whole queues
-  nothing, and the page doesn't say `filling`.
+  nothing and leaves its ids as they are (a stale profile still shows),
+  and the page doesn't say `filling`.
 - **Scopes and prices.** A patron whose scope hides the series' or
   person's name gets a 404, as for a missing page, and so does one whose
   scope hides every book on it. Held works outside the scope are left out
@@ -2194,7 +2199,10 @@ stored.
   caller's scope (a person credited on the work, a recording or an
   edition), by name, with how many of those works each names and one
   of their covers, a page at a time (an opaque cursor; the
-  `entity_browse_cursor` fuzz target checks its decoding). The Library's
+  `entity_browse_cursor` fuzz target checks its decoding). A cursor
+  leaves out a name key too long for a token, and the next page reads it
+  again from the row; a page can come back empty while more follow, and
+  the grid keeps reading. The Library's
   **Series**, **Authors** and **Narrators** views show them as tiles.
 
 ### Request queue

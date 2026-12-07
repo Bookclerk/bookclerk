@@ -18,9 +18,10 @@ const EMPTY: Record<EntityKind, string> = {
  * name, each opening its page. Reads a page at a time as it scrolls; a
  * page that fails to load waits for the patron's retry.
  *
- * @param props - Which list to show.
+ * @param props - Which list to show, and `reload`, a counter whose every
+ *   change reads the first page again (the Library's Refresh).
  */
-export function EntityBrowseGrid({ kind }: { kind: EntityKind }) {
+export function EntityBrowseGrid({ kind, reload = 0 }: { kind: EntityKind; reload?: number }) {
   const open = useOpenEntity();
   const [items, setItems] = useState<EntityTile[]>([]);
   const [next, setNext] = useState<string | null>(null);
@@ -46,7 +47,7 @@ export function EntityBrowseGrid({ kind }: { kind: EntityKind }) {
     setNext(null);
     setMoreFailed(false);
     void loadFirst();
-  }, [loadFirst]);
+  }, [loadFirst, reload]);
 
   const loadMore = useCallback(async () => {
     if (!next || loadingMore) return;
@@ -95,7 +96,9 @@ export function EntityBrowseGrid({ kind }: { kind: EntityKind }) {
       </div>
     );
   }
-  if (items.length === 0) {
+  // A page can come back empty while more follow (the database's row cap
+  // ends a page early): keep reading until one has tiles or none follow.
+  if (items.length === 0 && !next) {
     return <p className="px-4 py-16 text-center text-sm text-ink/70">{EMPTY[kind]}</p>;
   }
   return (

@@ -592,6 +592,10 @@ export function LibraryPage({
     }
   }, [canAcquire]);
 
+  // Bumped by the header's Refresh so a series, author or narrator list
+  // reads its first page again.
+  const [gridReloads, setGridReloads] = useState(0);
+
   const refresh = useCallback(async () => {
     setFacetReads((n) => n + 1);
     await Promise.all([loadWorks("replace"), refreshMeta(), refreshMeaning()]);
@@ -885,7 +889,10 @@ export function LibraryPage({
               ) : (
                 <Button
                   variant="secondary"
-                  onClick={() => void refresh()}
+                  onClick={() => {
+                    setGridReloads((n) => n + 1);
+                    void refresh();
+                  }}
                   disabled={busyKey !== null}
                 >
                   <RefreshCw className="h-4 w-4" />
@@ -1068,7 +1075,14 @@ export function LibraryPage({
               </div>
             </div>
           ) : null}
-          {browse !== "titles" ? null : error ? (
+          {browse !== "titles" ? (
+            // Scan and Acquire still report here while a browse list shows.
+            error ? (
+              <p className="text-sm font-medium text-brick-text" role="alert">
+                {error}
+              </p>
+            ) : null
+          ) : error ? (
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-sm font-medium text-brick-text" role="alert">
                 {error}
@@ -1096,7 +1110,7 @@ export function LibraryPage({
         <main className={cn("w-full", pageWidthClass)}>
           {browse !== "titles" ? (
             <div className="bg-card shadow-[inset_0_1px_0_rgba(11,53,83,0.06)]">
-              <EntityBrowseGrid key={browse} kind={browse} />
+              <EntityBrowseGrid key={browse} kind={browse} reload={gridReloads} />
             </div>
           ) : null}
           {browse !== "titles" ? null : (

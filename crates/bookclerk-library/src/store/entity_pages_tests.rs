@@ -371,6 +371,43 @@ async fn browse_lists_count_held_works_inside_the_scope_and_page_by_name() {
             "{profile:?}"
         );
 
+        // A cursor that left out its name key (one too long for a token)
+        // reads it again from the row and walks the same list.
+        let mut again = Vec::new();
+        let mut after: Option<EntityBrowseCursor> = None;
+        loop {
+            let page = store
+                .library_entities_page(
+                    BrowseKind::Person(PersonRole::Author),
+                    after.as_ref(),
+                    2,
+                    None,
+                )
+                .await
+                .unwrap();
+            again.extend(page.rows.into_iter().map(|r| (r.entity.name, r.works)));
+            match page.next {
+                Some(next) => {
+                    after = Some(EntityBrowseCursor {
+                        name_key: None,
+                        id: next.id,
+                    });
+                }
+                None => break,
+            }
+        }
+        assert_eq!(again, names, "{profile:?}");
+        let gone = EntityBrowseCursor {
+            name_key: None,
+            id: "contributor_gone".into(),
+        };
+        assert!(matches!(
+            store
+                .library_entities_page(BrowseKind::Person(PersonRole::Author), Some(&gone), 2, None)
+                .await,
+            Err(crate::LibraryError::Invalid(_))
+        ));
+
         // A scope that hides Frank Herbert hides his series and his name.
         let scope = WorkScope {
             exclude: vec![(WorkFacet::Author, facet_key("Frank Herbert"))],
@@ -507,4 +544,18 @@ async fn browse_lists_count_held_works_inside_the_scope_and_page_by_name() {
             "{profile:?}"
         );
     }
+}
+
+#[test]
+fn a_name_key_too_long_for_a_token_is_left_out_of_the_cursor() {
+    let short = EntityBrowseCursor::after("dune", "series_1");
+    assert_eq!(short.name_key.as_deref(), Some("dune"));
+    assert_eq!(EntityBrowseCursor::decode(&short.encode()).unwrap(), short);
+    let long_key = "a".repeat(super::MAX_BROWSE_CURSOR_FIELD_BYTES + 1);
+    let long = EntityBrowseCursor::after(&long_key, "series_1");
+    assert_eq!(long.name_key, None);
+    assert_eq!(EntityBrowseCursor::decode(&long.encode()).unwrap(), long);
+    // Within the field cap, but escaped past the token cap.
+    let escaped = EntityBrowseCursor::after(&"\u{1}".repeat(1000), "series_1");
+    assert_eq!(escaped.name_key, None);
 }

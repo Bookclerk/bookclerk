@@ -139,13 +139,39 @@ pub const MAX_BROWSE_CURSOR_FIELD_BYTES: usize = 1024;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EntityBrowseCursor {
-    /// `name_key` of the last row read.
-    pub name_key: String,
+    /// `name_key` of the last row read; absent when it is too long for a
+    /// token, and then read again from the row `id` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_key: Option<String>,
     /// Its id.
     pub id: String,
 }
 
 impl EntityBrowseCursor {
+    /// The cursor after the row `id` whose name key is `name_key`.
+    ///
+    /// A name key longer than a cursor field may be, or one whose token
+    /// would pass [`MAX_BROWSE_CURSOR_BYTES`], is left out, so every cursor
+    /// a page hands out decodes again.
+    #[must_use]
+    pub fn after(name_key: &str, id: &str) -> Self {
+        let full = Self {
+            name_key: Some(name_key.to_string()),
+            id: id.to_string(),
+        };
+        if name_key.len() <= MAX_BROWSE_CURSOR_FIELD_BYTES
+            && !name_key.contains('\0')
+            && full.encode().len() <= MAX_BROWSE_CURSOR_BYTES
+        {
+            full
+        } else {
+            Self {
+                name_key: None,
+                id: id.to_string(),
+            }
+        }
+    }
+
     /// The opaque token a browse page carries as `next_cursor`.
     #[must_use]
     pub fn encode(&self) -> String {
@@ -162,7 +188,8 @@ impl EntityBrowseCursor {
     ///
     /// [`LibraryError::Invalid`] when the token is not one: longer than
     /// [`MAX_BROWSE_CURSOR_BYTES`], not unpadded base64url, not a JSON
-    /// object with exactly `name_key` and `id`, or a field longer than
+    /// object with exactly `id` and at most `name_key` besides, or a field
+    /// longer than
     /// [`MAX_BROWSE_CURSOR_FIELD_BYTES`] or holding U+0000.
     pub fn decode(token: &str) -> Result<Self> {
         use base64::Engine as _;
@@ -181,7 +208,7 @@ impl EntityBrowseCursor {
         let cursor: Self = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         // SQL-v1 refuses U+0000 in a bound text value.
         let bad = |f: &str| f.len() > MAX_BROWSE_CURSOR_FIELD_BYTES || f.contains('\0');
-        if bad(&cursor.name_key) || bad(&cursor.id) {
+        if cursor.name_key.as_deref().is_some_and(bad) || bad(&cursor.id) {
             return Err(invalid());
         }
         Ok(cursor)
@@ -813,6 +840,29 @@ impl LibraryStore {
         )
     }
 
+    /// The name key of the series or person `id`, for a browse cursor that
+    /// left it out.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Invalid`] when no such row exists (the cursor names
+    /// nothing this list showed), or the database error.
+    async fn browse_name_key(&self, kind: BrowseKind, id: &str) -> Result<String> {
+        let key = match kind {
+            BrowseKind::Series => series::Entity::find_by_id(id.to_string())
+                .one(&self.db)
+                .await
+                .map_err(LibraryError::from_db_err)?
+                .map(|s| s.name_key),
+            BrowseKind::Person(_) => contributors::Entity::find_by_id(id.to_string())
+                .one(&self.db)
+                .await
+                .map_err(LibraryError::from_db_err)?
+                .map(|c| c.name_key),
+        };
+        key.ok_or_else(|| LibraryError::Invalid("invalid page cursor".into()))
+    }
+
     /// One page of a Library browse list: the series, or the people in a
     /// role, of the held works inside `scope`, by name.
     ///
@@ -827,7 +877,8 @@ impl LibraryStore {
     ///
     /// # Errors
     ///
-    /// Returns the database error.
+    /// [`LibraryError::Invalid`] when `after` left out its name key and
+    /// names no row, or the database error.
     pub async fn library_entities_page(
         &self,
         kind: BrowseKind,
@@ -839,6 +890,14 @@ impl LibraryStore {
         let cap = self.result_row_cap();
         let limit = limit.max(1).min(cap);
         let probe = limit.saturating_add(1).min(cap);
+        let after = match after {
+            Some(a) if a.name_key.is_none() => Some(EntityBrowseCursor {
+                name_key: Some(self.browse_name_key(kind, &a.id).await?),
+                id: a.id.clone(),
+            }),
+            other => other.cloned(),
+        };
+        let after = after.as_ref();
         let mut entities: Vec<(String, String, String)> = match kind {
             BrowseKind::Series => {
                 let mut select = series::Entity::find()
@@ -846,7 +905,10 @@ impl LibraryStore {
                 if let Some(after) = after {
                     select = select.filter(after_key(
                         &[series::Column::NameKey, series::Column::Id],
-                        &[after.name_key.clone().into(), after.id.clone().into()],
+                        &[
+                            after.name_key.clone().unwrap_or_default().into(),
+                            after.id.clone().into(),
+                        ],
                     ));
                 }
                 select
@@ -866,7 +928,10 @@ impl LibraryStore {
                 if let Some(after) = after {
                     select = select.filter(after_key(
                         &[contributors::Column::NameKey, contributors::Column::Id],
-                        &[after.name_key.clone().into(), after.id.clone().into()],
+                        &[
+                            after.name_key.clone().unwrap_or_default().into(),
+                            after.id.clone().into(),
+                        ],
                     ));
                 }
                 select
@@ -887,10 +952,9 @@ impl LibraryStore {
         let more = fetched > limit || (probe == limit && fetched == limit);
         entities.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         let next = more.then(|| {
-            entities.last().map(|(id, _, key)| EntityBrowseCursor {
-                name_key: key.clone(),
-                id: id.clone(),
-            })
+            entities
+                .last()
+                .map(|(id, _, key)| EntityBrowseCursor::after(key, id))
         });
         let ids: Vec<String> = entities.iter().map(|(id, _, _)| id.clone()).collect();
         let held = self.held_works_of_entities(kind, &ids, scope).await?;

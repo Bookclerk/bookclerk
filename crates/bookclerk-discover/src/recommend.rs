@@ -1899,8 +1899,9 @@ fn absorb_signals(
 /// The card a store's listed candidate reads as before it is scored: its
 /// text, its store edition and the catalog's list price.
 ///
-/// The price the catalog listed when the candidate was fetched shows on
-/// the card at once, as the store's list price, until the live lookup
+/// The price the catalog listed when the candidate was fetched (its store
+/// text, or its minor units and currency when the store gave no text)
+/// shows on the card at once, as the store's list price, until the live lookup
 /// refreshes it. Only Audible is linked from its id without a live check
 /// (see `resolve_purchase_hints`); the others carry the price alone and get
 /// their link from the live lookup.
@@ -1924,7 +1925,10 @@ pub(crate) fn listed_card(
         StoreEdition::new(&c.source, &c.product_id),
     );
     let mut purchase_hints = Vec::new();
-    if let Some(label) = c.price_label.clone().filter(|s| !s.is_empty()) {
+    let label = c.price_label.clone().filter(|s| !s.is_empty());
+    // A listing priced in minor units with no store text still carries its
+    // price; only a listing with neither gets no hint here.
+    if label.is_some() || (c.price_cents.is_some() && c.currency.is_some()) {
         let mut hint = if seed_source_is_trusted(&c.source) {
             seed_purchase_hint(&c.source, &c.product_id, Some(c.title.clone()), region)
         } else {
@@ -1941,8 +1945,8 @@ pub(crate) fn listed_card(
         hint.price_cents = c.price_cents;
         hint.list_price_cents = c.price_cents;
         hint.currency = c.currency.clone();
-        hint.list_price_label = Some(label.clone());
-        hint.price_label = Some(label);
+        hint.list_price_label.clone_from(&label);
+        hint.price_label = label;
         purchase_hints.push(hint);
     }
     let mut rec = Recommendation {

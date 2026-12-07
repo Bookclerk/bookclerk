@@ -31,6 +31,11 @@ const DEFAULT_REGION: &str = "us";
 /// * `library` - The library holding the pool.
 /// * `work_ids` - The works to show; a work with no pool listing gets no
 ///   card.
+/// * `storefront_of` - The storefront id (`audible`) each listing's
+///   PluginKey is registered under; links and trusted store URLs are built
+///   from that id, as Discover's shelves do. A listing whose plugin is not
+///   registered here keeps its PluginKey as its source and gets a plain
+///   link.
 /// * `now` - The time prices are judged against: an offer older than a day
 ///   is left off, as on Discover.
 ///
@@ -44,6 +49,7 @@ const DEFAULT_REGION: &str = "us";
 pub async fn work_cards(
     library: &LibraryStore,
     work_ids: &[String],
+    storefront_of: &HashMap<String, String>,
     now: DateTime<Utc>,
 ) -> Result<BTreeMap<String, Recommendation>> {
     let by_work = library.pool_listings_of_works(work_ids).await?;
@@ -66,7 +72,10 @@ pub async fn work_cards(
             } else {
                 listing.marketplace.as_str()
             };
-            let candidate = candidate_from_listing(&listing.plugin_key, listing, now);
+            let source = storefront_of
+                .get(&listing.plugin_key)
+                .map_or(listing.plugin_key.as_str(), String::as_str);
+            let candidate = candidate_from_listing(source, listing, now);
             upsert_recommendation(&mut cards, listed_card(candidate, region));
         }
         // Every listing read here is of this work, so one card is left;
@@ -107,9 +116,9 @@ pub struct MissingPrice {
 
 /// The sum of the cheapest current price of each of `cards`.
 ///
-/// A card's cheapest price is the lowest `price_cents` among its purchase
-/// hints. The sum is in the currency most priced cards use; a card priced
-/// only in another currency, or not at all, counts as unpriced.
+/// The sum is in the currency the most cards have a price in; each card
+/// adds its lowest `price_cents` in that currency. A card priced only in
+/// another currency, or not at all, counts as unpriced.
 ///
 /// # Returns
 ///
@@ -117,24 +126,33 @@ pub struct MissingPrice {
 pub fn missing_price<'a>(
     cards: impl IntoIterator<Item = &'a Recommendation>,
 ) -> Option<MissingPrice> {
-    let mut cheapest: Vec<Option<(i64, String, String)>> = Vec::new();
-    for card in cards {
-        let best = card
-            .purchase_hints
-            .iter()
-            .filter_map(|h| {
-                Some((
-                    h.price_cents?,
-                    h.currency.clone()?.to_ascii_uppercase(),
-                    h.source.clone(),
-                ))
-            })
-            .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
-        cheapest.push(best);
-    }
+    // Each card's prices, currency upper-cased: (cents, currency, store).
+    let prices: Vec<Vec<(i64, String, String)>> = cards
+        .into_iter()
+        .map(|card| {
+            card.purchase_hints
+                .iter()
+                .filter_map(|h| {
+                    Some((
+                        h.price_cents?,
+                        h.currency.clone()?.to_ascii_uppercase(),
+                        h.source.clone(),
+                    ))
+                })
+                .collect()
+        })
+        .collect();
+    // The currency is the one the most books have a price in, so a book
+    // whose cheapest offer is in another currency still counts when it has
+    // one in this currency too.
     let mut by_currency: BTreeMap<&str, usize> = BTreeMap::new();
-    for (_, currency, _) in cheapest.iter().flatten() {
-        *by_currency.entry(currency.as_str()).or_default() += 1;
+    for card in &prices {
+        let mut seen: Vec<&str> = card.iter().map(|(_, c, _)| c.as_str()).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        for currency in seen {
+            *by_currency.entry(currency).or_default() += 1;
+        }
     }
     let currency = by_currency
         .iter()
@@ -143,8 +161,12 @@ pub fn missing_price<'a>(
     let mut total: i64 = 0;
     let mut priced = 0;
     let mut sources: Vec<&str> = Vec::new();
-    for (cents, cur, source) in cheapest.iter().flatten() {
-        if *cur == currency {
+    for card in &prices {
+        let best = card
+            .iter()
+            .filter(|(_, cur, _)| *cur == currency)
+            .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+        if let Some((cents, _, source)) = best {
             total = total.saturating_add(*cents);
             priced += 1;
             sources.push(source);
@@ -160,7 +182,7 @@ pub fn missing_price<'a>(
             _ => None,
         },
         priced,
-        unpriced: cheapest.len() - priced,
+        unpriced: prices.len() - priced,
     })
 }
 
@@ -211,5 +233,17 @@ mod tests {
         assert_eq!(missing_price(&mixed).unwrap().source, None);
         assert_eq!(missing_price(&[card(&[])]), None);
         assert_eq!(missing_price(std::iter::empty()), None);
+    }
+
+    #[test]
+    fn a_book_cheaper_in_another_currency_still_counts_in_the_sums_currency() {
+        let cards = [
+            card(&[("chirp", 500, "EUR"), ("audible", 1499, "USD")]),
+            card(&[("libro", 999, "USD")]),
+        ];
+        let sum = missing_price(&cards).unwrap();
+        assert_eq!(sum.currency, "USD");
+        assert_eq!(sum.total_cents, 2498);
+        assert_eq!((sum.priced, sum.unpriced), (2, 0));
     }
 }

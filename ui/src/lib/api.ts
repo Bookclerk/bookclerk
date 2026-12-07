@@ -6626,7 +6626,10 @@ export interface MissingPrice {
   source?: string;
   /** Books the sum covers. */
   priced: number;
-  /** Missing books with no current price, left out of the sum. */
+  /**
+   * Missing books left out of the sum: those with no current price and
+   * those priced only in another currency than `currency`.
+   */
   unpriced: number;
 }
 

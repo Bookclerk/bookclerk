@@ -31211,7 +31211,7 @@
           "Discover"
         ],
         "summary": "Reads the series, authors and narrators of one work, so a card or a\ntitle can link its names to their pages.",
-        "description": "Names the caller's scope hides are left out; a work with none reads as\nthree empty lists.",
+        "description": "Names the caller's scope hides are left out, and a work the scope hides\n(a held work outside it, or an unheld one whose store card it refuses)\nreads as three empty lists, as does a work with no names.",
         "operationId": "get_work_entities",
         "parameters": [
           {

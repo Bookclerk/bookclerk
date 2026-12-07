@@ -206,6 +206,7 @@ export default function App() {
         } else if (me.authenticated && entityFromPath(window.location.pathname)) {
           // An entity page keeps its address; its view is where it came from.
           setSession(me);
+          setEntity(entityFromPath(window.location.pathname));
           setView(entityHomeView());
           setAuth("authed");
         } else if (me.authenticated) {
@@ -349,6 +350,7 @@ export default function App() {
     }
     if (entityFromPath(window.location.pathname)) {
       setSession(next);
+      setEntity(entityFromPath(window.location.pathname));
       setView(entityHomeView());
       setAuth("authed");
       return;
@@ -566,9 +568,10 @@ export default function App() {
     page = <StatusPage onLogout={onLogout} nav={nav} role={role} />;
   }
   if (entity) {
+    // A new identity (sign-in or impersonation) reads the page afresh.
     page = (
       <EntityPage
-        key={`${entity.kind}:${entity.id}`}
+        key={`${entity.kind}:${entity.id}:${warmIdentity ?? ""}:${session.impersonating?.user_id ?? ""}`}
         route={entity}
         onLogout={onLogout}
         nav={nav}
