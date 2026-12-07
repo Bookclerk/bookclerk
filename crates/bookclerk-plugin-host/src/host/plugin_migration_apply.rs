@@ -367,10 +367,10 @@ mod tests {
     #[tokio::test]
     async fn a_migration_whose_batch_exceeds_max_statements_is_refused_before_it_runs() {
         let db = binding_db().await;
-        // 38 operations + 3 host statements = 41 > the host minimum of 40.
+        // 98 operations + 3 host statements = 101 > the host minimum of 100.
         let registered = seq(vec![PluginMigration {
             id: "big".into(),
-            operations: (0..38)
+            operations: (0..98)
                 .map(|k| {
                     schema(&format!(
                         "CREATE TABLE IF NOT EXISTS big{k} (id INTEGER PRIMARY KEY NOT NULL)"
@@ -389,7 +389,7 @@ mod tests {
             .await
             .expect_err("an oversized migration is refused");
         assert!(
-            err.to_string().contains("maxStatements is 40; used 41"),
+            err.to_string().contains("maxStatements is 100; used 101"),
             "{err}"
         );
         assert!(err.to_string().contains("split it"), "{err}");

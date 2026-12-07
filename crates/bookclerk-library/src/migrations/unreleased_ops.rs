@@ -641,7 +641,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // its first listing.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS store_entities (
-        kind TEXT NOT NULL CHECK (kind IN ('series', 'contributor')),
+        kind TEXT NOT NULL CHECK (kind IN ('series', 'contributor', 'related')),
         scheme TEXT NOT NULL,
         marketplace TEXT NOT NULL DEFAULT '',
         value TEXT NOT NULL,
@@ -658,6 +658,23 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_store_entities_due ON store_entities(scheme, filled_at, wanted_at)",
+    ),
+    // The titles a store relates to one of its listings, in the store's
+    // order, as the `catalog_fill` job last read them
+    // (`store::store_entities`). A pruned listing takes its relations with
+    // it; the pool prune also drops any a backend's cascade left behind.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS listing_relations (
+        from_listing_id TEXT NOT NULL REFERENCES store_listings(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('related')),
+        to_listing_id TEXT NOT NULL REFERENCES store_listings(id) ON DELETE CASCADE,
+        rank INTEGER NOT NULL,
+        observed_at TEXT NOT NULL,
+        PRIMARY KEY (from_listing_id, kind, to_listing_id)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_listing_relations_to ON listing_relations(to_listing_id)",
     ),
     // Listing calls the `catalog_fill` job made to one store on one UTC day,
     // held to `discovery.catalog_fill_daily_calls`.

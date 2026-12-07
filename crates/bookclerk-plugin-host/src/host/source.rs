@@ -359,6 +359,8 @@ pub struct ExternalSource {
     series_listing: bool,
     /// Declared `CatalogCapabilities.contributorListing` from `describe()`.
     contributor_listing: bool,
+    /// Declared `CatalogCapabilities.relatedListing` from `describe()`.
+    related_listing: bool,
     /// Declared `[acquire]` download pace from the manifest.
     acquire_pace: bookclerk_library::pacing::AcquirePace,
     /// Scoped data directory for this plugin only.
@@ -659,6 +661,7 @@ impl ExternalSource {
         let quality_offers = describe.catalog.quality_offers;
         let series_listing = describe.catalog.series_listing;
         let contributor_listing = describe.catalog.contributor_listing;
+        let related_listing = describe.catalog.related_listing;
         let acquire_pace = plugin.manifest.acquire.as_ref().map_or_else(
             bookclerk_library::pacing::AcquirePace::default,
             |declared| {
@@ -687,6 +690,7 @@ impl ExternalSource {
             quality_offers,
             series_listing,
             contributor_listing,
+            related_listing,
             acquire_pace,
             plugin_data_dir,
             source_config,
@@ -1224,6 +1228,10 @@ impl ContentSource for ExternalSource {
             bookclerk_source::EntityKind::Series => self.series_listing,
             bookclerk_source::EntityKind::Contributor => self.contributor_listing,
         }
+    }
+
+    fn answers_related_listing(&self) -> bool {
+        self.related_listing
     }
 
     async fn list_entity(
@@ -1792,6 +1800,31 @@ impl ContentSource for ExternalSource {
                 );
                 Ok(Vec::new())
             }
+        }
+    }
+
+    async fn related_listing(
+        &self,
+        seed: &ExpandSeed,
+        limit: usize,
+    ) -> bookclerk_source::Result<Vec<CatalogHit>> {
+        let params = expand_candidates_params(seed, limit);
+        // Unlike Discover's soft-failing expansion, a failed call stays an
+        // error: the catalog fill must not record an empty list as read.
+        let call = self
+            .session
+            .storefront(move |src| async move { src.expand_candidates(params).await })
+            .await;
+        match call {
+            Ok(hits) => Ok(hits
+                .into_iter()
+                .filter(|hit| self.declared_hit(hit))
+                .map(catalog_hit_from_abi)
+                .collect()),
+            Err(crate::PluginError::RateLimited { retry_after, .. }) => {
+                Err(bookclerk_source::SourceError::RateLimited(retry_after))
+            }
+            Err(err) => Err(bookclerk_source::SourceError::api(err.to_string())),
         }
     }
 

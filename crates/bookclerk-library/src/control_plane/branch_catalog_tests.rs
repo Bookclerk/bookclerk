@@ -1613,6 +1613,17 @@ async fn a_large_shared_title_works_under_every_profile() {
             .unwrap()
             .expect("delivered, so passed on");
         assert_eq!(forwarded.title, big, "{name}");
+        // The catalog fill's reads of holdings leave the shared title out,
+        // so a branch's large one fits every profile there too.
+        let epoch = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH;
+        let (works, _) = store.works_held_since(epoch, None, 10).await.unwrap();
+        assert_eq!(works.len(), 1, "{name}");
+        let (paged, _) = store.held_works_page(None, 10).await.unwrap();
+        assert_eq!(paged, works, "{name}");
+        store
+            .want_store_entities_for_works(&works, chrono::Utc::now())
+            .await
+            .unwrap();
         open(&store, false, true).await;
         assert!(
             list_branch_titles(&store, None, 10)

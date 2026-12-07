@@ -132,9 +132,9 @@ pub fn sqlite_family_mechanical_len_upper_bound(sql: &str) -> Result<usize> {
 /// UTF-8 byte length of a sqlite-family GLOB pattern after Bookclerk LIKE→GLOB
 /// metacharacter escaping (`[` `*` `?` become three bytes).
 ///
-/// D1's physical GLOB/LIKE pattern cap is 50 bytes. Adapters that perform this
-/// expansion must advertise [`super::DbCapabilities::max_pattern_bytes`] small
-/// enough that the expanded pattern still fits.
+/// Adapters that perform this expansion must advertise
+/// [`super::DbCapabilities::max_pattern_bytes`] small enough that the
+/// expanded pattern still fits their engine's own pattern cap.
 #[must_use]
 pub fn glob_expanded_like_pattern_bytes(like_pattern: &str) -> usize {
     let mut n = 0usize;
@@ -146,15 +146,6 @@ pub fn glob_expanded_like_pattern_bytes(like_pattern: &str) -> usize {
     }
     n
 }
-
-/// Conservative portable LIKE pattern cap for D1 while LIKE lowers to GLOB.
-///
-/// Cloudflare D1 allows 50 bytes in a LIKE/GLOB pattern. Worst-case expansion
-/// of `[` / `*` / `?` is 3×, so `floor(50/3) = 16`.
-pub const D1_PORTABLE_LIKE_PATTERN_BYTES: u32 = 16;
-
-/// Physical D1 LIKE/GLOB pattern cap in bytes.
-pub const D1_PHYSICAL_LIKE_GLOB_PATTERN_BYTES: u32 = 50;
 
 /// Length-prefixed SHA-256 of an ordered canonical statement list.
 ///
@@ -562,7 +553,7 @@ pub struct SqlFnCall {
 /// [`crate::DbCapabilities::max_function_args`].
 ///
 /// `json_object` is not chunkable: portable SQL-v1 already caps it at
-/// [`crate::SQL_V1_JSON_OBJECT_MAX_ARGS`] (D1's physical limit). Nesting via
+/// [`crate::SQL_V1_JSON_OBJECT_MAX_ARGS`] (the portable maximum). Nesting via
 /// `json_patch` is not equivalent (JSON Merge Patch deletes nulls).
 #[must_use]
 pub fn sql_v1_helper_is_chunkable(name: &str) -> bool {
@@ -896,7 +887,7 @@ fn pattern_limit_exceeded(max_pattern_bytes: u32, used: usize) -> PluginError {
 ///
 /// Statements stay inside the SQL-v1 grammar (canonical `?`, `LIKE`,
 /// `INSERT OR IGNORE`). TEXT literals are portable UTF-8 without U+0000.
-/// LIKE patterns stay within [`D1_PORTABLE_LIKE_PATTERN_BYTES`].
+/// LIKE patterns stay within 16 bytes.
 #[must_use]
 pub fn admitted_bookclerk_sql_samples(seed: u64, count: usize) -> Vec<String> {
     let mut rng = SplitMix64::new(seed | 1);
@@ -1002,6 +993,9 @@ impl SplitMix64 {
 mod tests {
     use super::*;
 
+    /// The LIKE pattern cap the sample generator stays within.
+    const SAMPLE_PATTERN_BYTES: u32 = 16;
+
     #[test]
     fn pack_statements_preserve_semicolons_in_literals_and_comments() {
         let sql = r#"
@@ -1046,12 +1040,8 @@ mod tests {
         assert_eq!(glob_expanded_like_pattern_bytes("abc"), 3);
         assert_eq!(glob_expanded_like_pattern_bytes("["), 3);
         assert_eq!(
-            glob_expanded_like_pattern_bytes(&"[".repeat(D1_PORTABLE_LIKE_PATTERN_BYTES as usize)),
-            (D1_PORTABLE_LIKE_PATTERN_BYTES as usize) * 3
-        );
-        assert!(
-            glob_expanded_like_pattern_bytes(&"[".repeat(D1_PORTABLE_LIKE_PATTERN_BYTES as usize))
-                <= D1_PHYSICAL_LIKE_GLOB_PATTERN_BYTES as usize
+            glob_expanded_like_pattern_bytes(&"[".repeat(SAMPLE_PATTERN_BYTES as usize)),
+            (SAMPLE_PATTERN_BYTES as usize) * 3
         );
     }
 
@@ -1083,7 +1073,7 @@ mod tests {
         require_like_patterns_within(
             "SELECT CASE WHEN 'A' LIKE NULL THEN 1 ELSE 0 END AS c0 FROM t",
             &[],
-            D1_PORTABLE_LIKE_PATTERN_BYTES,
+            SAMPLE_PATTERN_BYTES,
         )
         .expect("LIKE NULL has no pattern bytes");
         require_like_patterns_within(
@@ -1091,7 +1081,7 @@ mod tests {
              CASE WHEN 'A' LIKE NULL THEN 1 ELSE 0 END AS c7, \
              CASE WHEN body LIKE ? THEN 1 ELSE 0 END AS c8 FROM liked",
             &[crate::DbValue::Text("A".into())],
-            D1_PORTABLE_LIKE_PATTERN_BYTES,
+            SAMPLE_PATTERN_BYTES,
         )
         .expect("portable LIKE vector patterns");
     }
@@ -1210,8 +1200,8 @@ mod tests {
             .expect("4 args under cap 8");
         let max_pairs: Vec<String> = (0..16).map(|i| format!("'{i}', {i}")).collect();
         let max_sql = format!("SELECT json_object({})", max_pairs.join(", "));
-        require_function_args_within(&max_sql, crate::D1_MAX_FUNCTION_ARGS)
-            .expect("32-arg json_object matches D1 cap");
+        require_function_args_within(&max_sql, crate::SQL_V1_JSON_OBJECT_MAX_ARGS as u32)
+            .expect("32-arg json_object is the portable maximum");
         let err = require_function_args_within(&max_sql, 31).unwrap_err();
         assert!(err.to_string().contains("maxFunctionArgs"), "{err}");
         require_function_args_within("SELECT min(1, 2, 3)", 2).expect("min stays adapter-chunked");
@@ -1224,7 +1214,7 @@ mod tests {
             crate::validate_sql_v1_grammar(&sql, false)
                 .unwrap_or_else(|err| panic!("{sql}: {err}"));
             require_portable_text(&sql).expect("sample SQL is portable TEXT");
-            require_like_patterns_within(&sql, &[], D1_PORTABLE_LIKE_PATTERN_BYTES)
+            require_like_patterns_within(&sql, &[], SAMPLE_PATTERN_BYTES)
                 .unwrap_or_else(|err| panic!("{sql}: {err}"));
         }
     }
@@ -1244,7 +1234,7 @@ mod tests {
             let _ = require_portable_text(&sql);
             let _ = crate::desugar_canonical_sql(&sql);
             let _ = like_pattern_sources(&sql);
-            let _ = require_like_patterns_within(&sql, &[], D1_PORTABLE_LIKE_PATTERN_BYTES);
+            let _ = require_like_patterns_within(&sql, &[], SAMPLE_PATTERN_BYTES);
             let _ = require_function_args_within(&sql, 32);
         }
     }
@@ -1306,7 +1296,7 @@ mod tests {
             odd_quote.to_string().contains("unterminated SQL string"),
             "{odd_quote}"
         );
-        require_like_patterns_within("SELECT 1 /* ", &[], D1_PORTABLE_LIKE_PATTERN_BYTES)
+        require_like_patterns_within("SELECT 1 /* ", &[], SAMPLE_PATTERN_BYTES)
             .expect_err("LIKE scan fails closed on unterminated comment");
         require_function_args_within("SELECT replace(a, 'x', 'y') /* ", 8)
             .expect_err("function scan fails closed on unterminated comment");

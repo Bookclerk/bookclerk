@@ -814,19 +814,22 @@ export class Catalog {
         return hit !== undefined && hit.productId === id ? hit : null;
     }
     /**
-     * A product's related titles and the rest of its series.
+     * A product's related titles and, unless `relatedOnly`, the rest of its
+     * series.
      *
      * @param productId - The product.
+     * @param relatedOnly - Answer the product page's related titles alone
+     *   (a seed that names only the product asks for that list).
      * @returns The products, first occurrence of each id.
      * @throws What {@link Catalog.page} throws.
      */
-    async related(productId) {
+    async related(productId, relatedOnly = false) {
         const html = await this.page(this.productUrl(productId));
         const out = new Map();
         for (const p of parseRelatedProducts(html))
             if (!out.has(p.productId))
                 out.set(p.productId, p);
-        const seriesUrl = seriesPageUrl(html, this.base);
+        const seriesUrl = relatedOnly ? undefined : seriesPageUrl(html, this.base);
         if (seriesUrl !== undefined) {
             const page = await this.page(seriesUrl);
             const series = seriesNameFromPage(page);
@@ -903,9 +906,14 @@ export class Catalog {
             return [];
         const byId = new Map();
         const own = asciiLower(seed.source) === ID;
+        // A seed naming only a product asks for its related list and nothing
+        // else (the host's catalog fill stores the answer as that list).
+        const bare = trim(seed.title) === "" &&
+            (seed.authors === undefined || trim(seed.authors) === "") &&
+            (seed.series === undefined || trim(seed.series) === "");
         if (own && seed.productId !== "") {
             try {
-                for (const p of await this.related(seed.productId)) {
+                for (const p of await this.related(seed.productId, bare)) {
                     if (!byId.has(p.productId)) {
                         byId.set(p.productId, gaCatalogHit(p, `graphicaudio related/series for “${seed.title}”`));
                     }
@@ -917,8 +925,10 @@ export class Catalog {
             }
         }
         const series = seed.series === undefined ? "" : trim(seed.series);
-        if ((own || series !== "") && byId.size < limit) {
-            const query = series !== "" ? series : seed.title;
+        // A bare seed (only a product id) asks for the related list alone, so
+        // no search runs without a series or title to search for.
+        const query = series !== "" ? series : own ? trim(seed.title) : "";
+        if (query !== "" && byId.size < limit) {
             const found = (await this.searchPage(query, 1)) ?? [];
             for (const p of found) {
                 if (!byId.has(p.productId)) {

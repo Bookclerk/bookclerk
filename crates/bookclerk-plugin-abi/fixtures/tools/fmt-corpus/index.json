@@ -1,5 +1,4 @@
 {
-  "crates__bookclerk-plugins__optional__database-d1.fmt.toml": "crates/bookclerk-plugins/optional/database-d1/plugin.toml",
   "crates__bookclerk-plugins__optional__database-postgres.fmt.toml": "crates/bookclerk-plugins/optional/database-postgres/plugin.toml",
   "crates__bookclerk-plugins__optional__destination-b2.fmt.toml": "crates/bookclerk-plugins/optional/destination-b2/plugin.toml",
   "crates__bookclerk-plugins__optional__destination-r2.fmt.toml": "crates/bookclerk-plugins/optional/destination-r2/plugin.toml",

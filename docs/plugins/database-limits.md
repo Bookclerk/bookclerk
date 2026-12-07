@@ -20,15 +20,16 @@ binding's `limits()` returns them. The ones that shape plugin code:
 | --- | --- |
 | `maxRequestBytes` | One encoded request: the statements, their binds and the retry identity |
 | `maxStatements` | Statements in one request (`batch()` or `exec()`) |
-| `maxPayloadBytes` | One statement: its SQL and bound values together (3,667 bytes on D1) |
+| `maxPayloadBytes` | One statement: its SQL and bound values together (at least 128 KiB) |
 | `maxBinds` | Bind parameters in one statement |
 | `maxCellBytes` | One TEXT or BYTES cell in a reply |
 | `maxResultRows` / `maxResultBytes` | A reply read inline: rows and encoded bytes per statement |
 | `maxAtomicResultBytes` | A reply read inline: encoded bytes for the whole reply |
 | `maxStreamedResultBytes` / `maxStreamedResultRows` | A reply read as a stream: bytes for the whole reply and rows per statement. `0` on both means the session does not stream |
 
-First-party sqlite and Postgres stream up to 64 MiB and 250 000 rows; D1 up
-to 8 MiB and 50 000 rows. The inline caps stay at 256 KiB.
+First-party sqlite and Postgres stream up to 64 MiB and 250 000 rows. Every
+adapter accepts at least the
+[contract minimums](sql-contract/v2.md#minimums).
 
 Any cap that is hit fails the whole call with one typed error: a
 `PluginError` whose `code` is `limit_exceeded` and whose `limit` carries
@@ -55,7 +56,8 @@ Workers RPC to the adapter isolate: the error travels inside the reply (see
 
 ## Reads: `all()` streams when the session can
 
-`prepare(sql).all()`, `raw()`, `first()` and `run()` work as they do on D1.
+`prepare(sql).all()`, `raw()`, `first()` and `run()` work as they do on a
+Workers D1 binding.
 Behind them the SDK fetches the session's limits once per invocation and,
 when the session advertises a streamed budget, reads every row-returning
 statement through `GuestDatabase.executeStreamed`. The result arrives as a
@@ -249,7 +251,7 @@ const perStatement = Math.floor(caps.maxBinds / COLUMNS);
 
 Caps on replies matter for writes too. A TEXT value up to `maxPayloadBytes`
 can be written on a session whose `maxCellBytes` is smaller (the minimum
-advertisement allows 3,667-byte statements but 1,024-byte cells), and the
+advertisement allows 128 KiB statements but 64 KiB cells), and the
 row it lands in can then never be read back. Check what you store against
 `maxCellBytes` before sending it.
 
@@ -385,12 +387,12 @@ assert_eq!(db.refused_begins(), 0);
 ```
 
 - **Profiles.** `Profile::FirstParty` is the shipped sqlite and Postgres
-  advertisement, `Profile::D1` the D1 one, and `Profile::Minimum` the
-  smallest advertisement the host connects to
-  (`DbCapabilities::host_minimum()`: 4,096-byte results, 1,024-byte cells,
-  one row per statement, D1's statement payload, 64 KiB requests, 32
-  function arguments, no streamed reads). Run host and plugin database
-  code under all three (`Profile::ALL`): what works on the shipped adapters
+  advertisement, and `Profile::Minimum` the smallest advertisement the
+  host connects to (`DbCapabilities::host_minimum()`: 128 KiB results,
+  64 KiB cells, 1,000 rows and 999 binds per statement, 128 KiB statement
+  payloads, 100 statements and 256 KiB per request, 100 function
+  arguments, no streamed reads). Run host and plugin database code under
+  both (`Profile::ALL`): what works on the shipped adapters
   has to work when a plugin advertises only the minimums.
 - **Refused `begin()`.** The connection's `begin()` is refused the way the
   adapter refuses it, and `refused_begins()` counts the attempts. A host
@@ -459,7 +461,7 @@ binding-owned scope before it meets a real adapter.
 
 Each migration is applied as one batch of its operations plus three host
 statements, held to the profile's `maxStatements` as enrollment holds it
-to the adapter's. Under `Profile::Minimum` a migration of more than 37
+to the adapter's. Under `Profile::Minimum` a migration of more than 97
 operations is refused with `limit_exceeded` and told to split. The SDKs
 check a registration the same way without a database:
 `require_plugin_migration_apply_fits` (Rust),
@@ -499,7 +501,7 @@ for profile in TEST_DATABASE_PROFILES:
 
 `db.binding` is the D1-shaped binding the plugin gets on `env`; `db.limits()`
 is the profile's advertisement. The default profile is `minimum`, the
-strictest; run the suite under all three. A registration that fails the
+strictest; run the suite under both. A registration that fails the
 BookclerkSQL proof, or a profile the kit does not know, is refused before
 the binding is handed out, with the kit's message.
 
@@ -515,8 +517,8 @@ when `pyproject.toml` exists, else `cargo test`, and hands each run
 `create_test_database()` take as their default profile, and which a Rust
 suite reads with `bookclerk_db_testkit::selected_profile()` before it
 opens its `TestDatabase` or `BindingDatabase`. So a suite written with the
-default profile runs under `first-party`, `d1` and `minimum`; one that
-opens a fixed profile passes all three runs while testing only that one:
+default profile runs under `first-party` and `minimum`; one that
+opens a fixed profile passes both runs while testing only that one:
 
 ```sh
 cargo build -p bookclerk-db-testkit
@@ -554,7 +556,7 @@ binding and follows this page end to end:
   back after a full page.
 - `test/notes.test.ts` and `test/index.test.ts` open the binding with
   `createTestDatabase()` and size every assertion from `db.limits()`, so
-  the same suite passes under `first-party`, `d1` and `minimum`.
+  the same suite passes under `first-party` and `minimum`.
 
 `examples/plugins-echo-workerd-python/` is the same example in Python:
 `modules/notes.py` registers the table through `database_migrations`,
@@ -617,16 +619,7 @@ so it is for tests only.
 
 The first-party adapters run the suite in CI: sqlite in process and as its
 guest binary, Postgres as its guest binary against every supported major
-(the `postgres` check's `adapter_conformance` step), and D1 against its
-mocked HTTP API.
-
-> [!NOTE]
-> D1 commits a batch before it can size the result. A batch that only reads
-> (on a binding, a guest batch whose own statements are all reads) answers a
-> result past a cap with `limit_exceeded`, because nothing it asked for was
-> written; D1 finalizes the host's receipt as a read-only one, so a retry runs
-> the read again. A batch that also writes answers the same cap failure as
-> retryable `unavailable`, since its writes may have committed.
+(the `postgres` check's `adapter_conformance` step).
 
 ## Checklist
 
@@ -637,7 +630,7 @@ mocked HTTP API.
   commit together.
 - Handle `limit_exceeded` by its `limit`, not by matching the message.
 - Prefer narrower queries over larger budgets: the caps are the adapter's,
-  and D1's are smaller than sqlite's.
+  and another adapter's may be as small as the minimums.
 - Test under every `bookclerk-db-testkit` profile, and keep
   `refused_begins()` at zero.
 - In host code, read columns by name, never by position, and page any read

@@ -200,7 +200,7 @@ async fn a_result_cell_past_the_profile_cap_is_a_typed_limit_error() {
 
 #[tokio::test]
 async fn a_batch_is_one_transaction() {
-    let db = BindingDatabase::open(Profile::D1, migrations())
+    let db = BindingDatabase::open(Profile::Minimum, migrations())
         .await
         .unwrap();
     db.execute(request(vec![insert_note(1, "first")]))
@@ -451,23 +451,19 @@ fn wide_migration(tables: usize) -> Vec<PluginMigration> {
 
 #[tokio::test]
 async fn a_migration_over_the_minimum_statement_cap_is_refused_and_told_to_split() {
-    // 37 operations + 3 host statements fit the host minimum of 40.
-    BindingDatabase::open(Profile::Minimum, wide_migration(37))
+    // 97 operations + 3 host statements fit the host minimum of 100.
+    BindingDatabase::open(Profile::Minimum, wide_migration(97))
         .await
         .unwrap();
-    let err = match BindingDatabase::open(Profile::Minimum, wide_migration(38)).await {
-        Ok(_) => panic!("a 41-statement apply batch passed the minimum profile"),
+    let err = match BindingDatabase::open(Profile::Minimum, wide_migration(98)).await {
+        Ok(_) => panic!("a 101-statement apply batch passed the minimum profile"),
         Err(err) => err,
     };
     assert_eq!(err.code, PluginErrorCode::LimitExceeded, "{err}");
     let limit = err.limit().expect("typed limit");
     assert_eq!(
         (limit.limit.as_str(), limit.cap, limit.used),
-        ("maxStatements", 40, 41)
+        ("maxStatements", 100, 101)
     );
     assert!(err.message.contains("`wide-v1`"), "{}", err.message);
-    // The first-party advertisement runs it as one batch.
-    BindingDatabase::open(Profile::FirstParty, wide_migration(38))
-        .await
-        .unwrap();
 }

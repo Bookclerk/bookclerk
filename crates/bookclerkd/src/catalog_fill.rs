@@ -10,6 +10,8 @@
 //! ([`enqueue_catalog_fill`]): the job lists the store's due ids one after
 //! another, pools every book, records what the store said, and keeps the
 //! store within `discovery.catalog_fill_daily_calls` listing calls a day.
+//! The held and wished listings themselves are due too, at stores that
+//! answer related lists: one call reads a listing's related titles.
 //! See `docs/internals/discovery.md`, *Catalog fill*.
 
 use std::collections::BTreeSet;
@@ -18,7 +20,7 @@ use std::time::Duration;
 
 use bookclerk_library::{
     DomainEventRecord, EnqueueJobSpec, JobKind, JobPayload, JobTrigger, LibraryStore,
-    RequestStatus, WISHLIST_CHANGED,
+    RequestStatus, StoreEntityKindKey, WISHLIST_CHANGED,
 };
 use bookclerk_source::{ContentSource, EntityKind};
 use chrono::Utc;
@@ -57,9 +59,11 @@ const PASS_PAGE: u64 = 500;
 /// Most open wishes the weekly pass reads.
 const PASS_WISHES: u64 = 10_000;
 
-/// The local storefronts that list series or people, with the kinds each
-/// lists.
-async fn listing_sources(state: &AppState) -> Vec<(Arc<dyn ContentSource>, Vec<EntityKind>)> {
+/// The local storefronts that list series or people, or answer related
+/// lists, with the kinds each lists.
+async fn listing_sources(
+    state: &AppState,
+) -> Vec<(Arc<dyn ContentSource>, Vec<StoreEntityKindKey>)> {
     state
         .sources
         .read()
@@ -67,10 +71,14 @@ async fn listing_sources(state: &AppState) -> Vec<(Arc<dyn ContentSource>, Vec<E
         .all()
         .into_iter()
         .filter_map(|source| {
-            let kinds: Vec<EntityKind> = [EntityKind::Series, EntityKind::Contributor]
+            let mut kinds: Vec<StoreEntityKindKey> = [EntityKind::Series, EntityKind::Contributor]
                 .into_iter()
                 .filter(|kind| source.answers_entity_listing(*kind))
+                .map(StoreEntityKindKey::from)
                 .collect();
+            if source.answers_related_listing() {
+                kinds.push(StoreEntityKindKey::Related);
+            }
             (!kinds.is_empty() && source.plugin_instance_id().is_some()).then_some((source, kinds))
         })
         .collect()
@@ -361,6 +369,9 @@ pub(crate) async fn run_catalog_fill(
                 }
                 bookclerk_discover::FillEnd::OutOfCalls => break 'run,
                 bookclerk_discover::FillEnd::Unsupported => {}
+                bookclerk_discover::FillEnd::Retired => {
+                    library.forget_store_entity(&target.key).await?;
+                }
                 bookclerk_discover::FillEnd::Failed(err) => {
                     warn!(%scheme, id = %target.key.value, error = %err, "catalog fill of one store id failed");
                     // To the back of the queue, so ids that keep failing do
@@ -372,7 +383,7 @@ pub(crate) async fn run_catalog_fill(
         }
     }
     Ok(format!(
-        "instance={instance} listed {listed} series or people, pooled {books} book(s)"
+        "instance={instance} listed {listed} series, people or related lists, pooled {books} book(s)"
     ))
 }
 

@@ -129,6 +129,7 @@ export default class ChirpPlugin extends BookclerkEntrypoint {
                 // display-name credits do not carry.
                 seriesListing: true,
                 contributorListing: false,
+                relatedListing: true,
             },
         });
     }

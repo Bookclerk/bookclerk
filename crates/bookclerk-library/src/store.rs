@@ -1,7 +1,7 @@
 //! SeaORM-backed, async library store.
 //!
 //! [`LibraryStore`] holds a [`DatabaseConnection`] opened by the database plugin
-//! (SQLite / D1 / Postgres guest) and drives the majority of CRUD through the
+//! (SQLite / Postgres guest) and drives the majority of CRUD through the
 //! typed SeaORM [`entities`](crate::entities) (`Entity::find`, `ActiveModel`,
 //! `QueryFilter`). A handful of upserts with COALESCE/precedence semantics are
 //! expressed as load-then-merge over the same entities so they stay
@@ -47,14 +47,14 @@ use library_model::{holding_from_book, listing_from_book, WorkEnrichment};
 /// cheaply cloneable (shared connection), so `LibraryStore` is `Clone`.
 #[derive(Clone)]
 pub struct LibraryStore {
-    /// Shared SeaORM connection opened by the database plugin (SQLite / D1 / Postgres).
+    /// Shared SeaORM connection opened by the database plugin (SQLite / Postgres).
     db: DatabaseConnection,
     /// When set, named security methods run as one guest atomic batch
     /// instead of a local SeaORM transaction.
     atomic: Option<Arc<dyn AtomicTxnBackend>>,
     /// When set, granted guest SQL runs as one guest `executeAtomic`.
     typed_exec: Option<Arc<dyn crate::TypedAtomicExec>>,
-    /// Negotiated guest `maxBinds` (defaults to D1's cap for in-process tests).
+    /// Negotiated guest `maxBinds` (defaults to the host minimum for in-process tests).
     max_binds: u32,
     /// Negotiated guest `maxStatements`.
     max_statements: u32,
@@ -109,11 +109,11 @@ impl LibraryStore {
             db,
             atomic: None,
             typed_exec: None,
-            max_binds: bookclerk_plugin_abi::D1_MAX_BINDS,
-            max_statements: bookclerk_plugin_abi::FIRST_PARTY_MAX_STATEMENTS,
-            max_result_rows: 256,
-            max_payload_bytes: 256 * 1024,
-            caps: Arc::new(bookclerk_plugin_abi::DbCapabilities::advertised_d1()),
+            max_binds: bookclerk_plugin_abi::HOST_MIN_BINDS,
+            max_statements: bookclerk_plugin_abi::HOST_MIN_STATEMENTS,
+            max_result_rows: bookclerk_plugin_abi::HOST_MIN_RESULT_ROWS,
+            max_payload_bytes: bookclerk_plugin_abi::HOST_MIN_PAYLOAD_BYTES,
+            caps: Arc::new(bookclerk_plugin_abi::DbCapabilities::host_minimum()),
             sql_exec: bookclerk_db_exec::SqlExecTarget::Canonical,
             expire_cursor: Arc::default(),
             browse_epoch: uuid::Uuid::new_v4(),
@@ -7518,6 +7518,7 @@ pub(crate) mod recovery_requests;
 pub(crate) mod request_queue;
 pub(crate) mod retention;
 pub(crate) mod scan_state;
+pub(crate) mod series_siblings;
 pub(crate) mod storage_scan;
 pub(crate) mod store_entities;
 pub(crate) mod taste_choices;

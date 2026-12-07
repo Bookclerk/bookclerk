@@ -2,9 +2,8 @@
 //!
 //! Compares typed [`bookclerk_plugin_abi::DbValue`] cells and
 //! [`bookclerk_db_exec::DbErrorClass`], not native engine error strings.
-//! D1 HTTP mock coverage stays in `database-d1` `executing_mock_typed_shared_vectors`
-//! / `executing_mock_sql_v1_semantic_vectors`; generated samples here stay
-//! inside D1 `maxPatternBytes` so the same SQL is D1-admissible.
+//! Generated samples stay inside a 16-byte `maxPatternBytes`, so the same
+//! SQL is admissible on an adapter with a small pattern cap.
 
 #[cfg(test)]
 mod tests {

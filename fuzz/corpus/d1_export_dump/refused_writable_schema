@@ -1,1 +1,0 @@
-PRAGMA writable_schema=ON; UPDATE sqlite_master SET sql='x';

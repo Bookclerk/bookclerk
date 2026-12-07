@@ -7,7 +7,9 @@ and reaches only `openlibrary.org`.
 - `lookup` takes an Open Library edition id, work id or ISBN, strongest
   first, and makes one `search.json` request. With a matched edition the
   record describes that edition (its ids, ISBNs, language, publisher and
-  date); otherwise it describes the work.
+  date); otherwise it describes the work. Each author credit carries the
+  author's Open Library key (`storeContributorId`, such as `OL26320A`)
+  when the hit lists one for that author.
 - `search` takes a title and, optionally, an author and a language. It keeps
   only hits whose title overlaps the one asked for.
 - `chapters` is not served: Open Library has no chapter layouts.

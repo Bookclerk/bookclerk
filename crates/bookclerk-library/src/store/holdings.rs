@@ -1324,7 +1324,7 @@ mod tests {
     /// A title removed and held again publishes `holding_added` again.
     #[tokio::test]
     async fn a_holding_held_again_announces_itself_again() {
-        let store = library(Profile::D1, &["B1"]).await;
+        let store = library(Profile::FirstParty, &["B1"]).await;
         store
             .remove_account_holdings(PLUGIN, "a1", HoldingSelection::All)
             .await

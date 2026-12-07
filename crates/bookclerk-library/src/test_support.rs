@@ -54,26 +54,23 @@ pub enum Profile {
     /// The shipped sqlite and Postgres adapters: 256 KiB inline results,
     /// streamed reads, the first-party statement and bind caps.
     FirstParty,
-    /// The Cloudflare D1 adapter: D1's bind, payload and lowered-SQL caps,
-    /// no consistent backup read, 8 MiB streamed results.
-    D1,
     /// The smallest advertisement the host connects to
-    /// ([`DbCapabilities::host_minimum`]): 4,096-byte results, 1,024-byte
-    /// cells, one row per statement, no streamed reads.
+    /// ([`DbCapabilities::host_minimum`], the BookclerkSQL v2 floor):
+    /// 128 KiB results, 64 KiB cells, 1,000 rows per statement, no
+    /// streamed reads.
     Minimum,
 }
 
 impl Profile {
     /// Every profile, in the order conformance runs report them.
-    pub const ALL: [Profile; 3] = [Profile::FirstParty, Profile::D1, Profile::Minimum];
+    pub const ALL: [Profile; 2] = [Profile::FirstParty, Profile::Minimum];
 
     /// Stable name used in test output and the plugin tooling
-    /// (`first-party`, `d1`, `minimum`).
+    /// (`first-party`, `minimum`).
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Profile::FirstParty => "first-party",
-            Profile::D1 => "d1",
             Profile::Minimum => "minimum",
         }
     }
@@ -89,7 +86,6 @@ impl Profile {
     pub fn capabilities(self) -> DbCapabilities {
         match self {
             Profile::FirstParty => DbCapabilities::advertised_sqlite(),
-            Profile::D1 => DbCapabilities::advertised_d1(),
             Profile::Minimum => DbCapabilities::host_minimum(),
         }
     }
@@ -395,6 +391,25 @@ impl ProfileStore {
     ) -> Result<Self> {
         let caps = profile.capabilities();
         debug_assert_eq!(caps.capability_failure_reason_opt(), None);
+        Self::open_with_capabilities(engine, backend, profile, caps).await
+    }
+
+    /// Opens `engine` as [`Self::open`] does, but enforcing `caps` instead of
+    /// `profile`'s advertisement; `profile` only names the store.
+    ///
+    /// `caps` may sit below the host minimums, which no adapter can
+    /// advertise: tests use it to reach code that splits values into
+    /// pieces narrower than any accepted cell.
+    ///
+    /// # Errors
+    ///
+    /// Returns the engine or schema error when the database cannot be opened.
+    pub async fn open_with_capabilities(
+        engine: impl ProxyDatabaseTrait + 'static,
+        backend: DbBackend,
+        profile: Profile,
+        caps: DbCapabilities,
+    ) -> Result<Self> {
         let (gate, handle) = BeginGate::new(engine);
         let db = Database::connect_proxy(backend, Arc::new(Box::new(gate)))
             .await
@@ -559,10 +574,19 @@ pub(crate) mod sqlite {
             .expect("profile store")
     }
 
-    /// The store tests' default: the shipped D1 advertisement, the
-    /// tightest of the first-party adapters.
+    /// An empty in-memory library held to `caps`, which may be narrower than
+    /// any adapter may advertise (see [`ProfileStore::open_with_capabilities`]).
+    pub(crate) async fn memory_with(caps: bookclerk_plugin_abi::DbCapabilities) -> ProfileStore {
+        let conn = rusqlite::Connection::open_in_memory().expect("open sqlite memory");
+        let engine = SqliteProxy::new(conn).expect("sqlite proxy");
+        ProfileStore::open_with_capabilities(engine, DbBackend::Sqlite, Profile::Minimum, caps)
+            .await
+            .expect("profile store")
+    }
+
+    /// The store tests' default: the shipped adapters' advertisement.
     pub(crate) async fn store() -> crate::LibraryStore {
-        memory(Profile::D1).await.into_store()
+        memory(Profile::FirstParty).await.into_store()
     }
 }
 
@@ -654,7 +678,7 @@ mod tests {
             bookclerk_plugin_database_sqlite::open_memory_unmigrated()
                 .await
                 .expect("sqlite"),
-            Profile::D1.capabilities(),
+            Profile::FirstParty.capabilities(),
         ));
         exec.sizes().push(3);
         let poisoner = Arc::clone(&exec);

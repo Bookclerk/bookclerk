@@ -1,1 +1,0 @@
-ATTACH DATABASE 'x.db' AS x; CREATE TABLE x.t (a);

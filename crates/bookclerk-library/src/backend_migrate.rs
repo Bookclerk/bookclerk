@@ -1,4 +1,4 @@
-//! Copy a library between database backends (sqlite ↔ d1 ↔ postgres).
+//! Copy a library between database backends (sqlite ↔ postgres).
 //!
 //! Used when an operator switches `[database].plugin` and wants to move existing
 //! library state to the new backend. This is always opt-in — config reload and
@@ -67,6 +67,10 @@ pub const LEFT_BEHIND_TABLES: &[(&str, &str)] = &[
     (
         "store_entities",
         "derived: the catalog fill job lists each store's series and people again",
+    ),
+    (
+        "listing_relations",
+        "derived: the catalog fill job reads each store's related lists again",
     ),
     (
         "catalog_fill_calls",

@@ -1699,6 +1699,18 @@ impl LibraryStore {
             }
             excess -= deleted;
         }
+        if total > 0 {
+            // The relations of the pruned listings go with them; a backend
+            // that does not enforce the cascade keeps no orphans either.
+            self.run_prune(batch::exec(
+                "DELETE FROM listing_relations WHERE NOT EXISTS \
+                 (SELECT 1 FROM store_listings l WHERE l.id = listing_relations.to_listing_id) \
+                 OR NOT EXISTS \
+                 (SELECT 1 FROM store_listings l WHERE l.id = listing_relations.from_listing_id)",
+                Vec::new(),
+            ))
+            .await?;
+        }
         Ok(total)
     }
 

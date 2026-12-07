@@ -2,7 +2,7 @@
 //!
 //! [`LibraryStore`] is SeaORM-backed: every backend is a
 //! [`sea_orm::DatabaseConnection`]. Engine connect/migrate/proxy quirks live in
-//! the database plugin (`bookclerk-plugin-database-sqlite` (and optional d1/postgres guests)); hosts open the store via
+//! the database plugin (`bookclerk-plugin-database-sqlite` (and the optional postgres guest)); hosts open the store via
 //! the external guest RPC. This crate owns the greenfield schema
 //! ([`migrations`]), typed [`entities`], and the store API. See
 //! `docs/server/database.md`.
@@ -267,7 +267,9 @@ pub use store::{
         plan_pass, PassStart, QualityCheckState, ScanState, FULL_PASS_INTERVAL, RESUME_CURSOR_TTL,
     },
     set_dispatch_chunk_for_test,
-    store_entities::{FillTarget, StoreEntityKey, StoreEntityKindKey, StoreEntityProfile},
+    store_entities::{
+        FillTarget, RelationKind, StoreEntityKey, StoreEntityKindKey, StoreEntityProfile,
+    },
     user_title_state::{FieldEdit, UserStateEdit},
     work_split::{
         parse_work_split_request, SplitOutcome, WorkSplitBody, WorkSplitRequest,

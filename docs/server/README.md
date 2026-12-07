@@ -13,8 +13,8 @@ Bookclerk on your own computer first, see
   and plugin settings.
 - [Security checklist](security.md): keys, TLS, sign-in and isolation
   before you expose a server.
-- [Database](database.md): SQLite, PostgreSQL or Cloudflare D1, and
-  encrypted secrets.
+- [Database](database.md): SQLite or PostgreSQL, and encrypted
+  secrets.
 - [Stores reference](stores.md): store plugins, formats and settings.
 - [Output and destinations reference](output.md): local and S3
   destinations, naming and packaging.

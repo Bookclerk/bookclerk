@@ -298,3 +298,79 @@ async fn an_older_merge_follows_its_survivor_into_a_later_merge() {
     assert_eq!(entries.len(), 3);
     assert!(entries.iter().all(|e| e.series_id == last[0]));
 }
+
+/// The id of the work titled `title`.
+async fn work_titled(store: &LibraryStore, title: &str) -> String {
+    crate::entities::works::Entity::find()
+        .filter(crate::entities::works::Column::Title.eq(title))
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap()
+        .id
+}
+
+#[tokio::test]
+async fn a_catalog_author_id_joins_the_people_of_two_works() {
+    // Reads below return one row each, so every profile holds them.
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        record(&store, &book("libro", "L1", LEVIATHAN.0, LEVIATHAN.1, "1")).await;
+        record(&store, &book("libro", "L2", CALIBAN.0, CALIBAN.1, "2")).await;
+        let corey = ("James S. A. Corey".to_string(), "OL7A".to_string());
+        // A name the work does not credit attaches nothing.
+        let stranger = ("Nobody Here".to_string(), "OL9A".to_string());
+        for title in [LEVIATHAN.0, CALIBAN.0] {
+            let work = work_titled(&store, title).await;
+            store
+                .attach_catalog_contributor_ids(
+                    &work,
+                    "openlibrary",
+                    &[corey.clone(), stranger.clone()],
+                )
+                .await
+                .unwrap();
+        }
+        let people = people_named(&store, "James S. A. Corey").await;
+        assert_eq!(people.len(), 1, "{profile:?}");
+        let ids = contributor_identifiers::Entity::find()
+            .all(&store.db)
+            .await
+            .unwrap();
+        assert_eq!(ids.len(), 1, "{profile:?}");
+        assert_eq!(
+            (
+                ids[0].scheme.as_str(),
+                ids[0].marketplace.as_str(),
+                ids[0].value.as_str(),
+                ids[0].contributor_id.as_str()
+            ),
+            ("openlibrary", "", "OL7A", people[0].as_str()),
+            "{profile:?}"
+        );
+        assert!(people_named(&store, "Nobody Here").await.is_empty());
+        // The narrator, named by no id, stays one person per work.
+        let mays = contributors::Entity::find()
+            .filter(contributors::Column::Name.eq("Jefferson Mays"))
+            .count(&store.db)
+            .await
+            .unwrap();
+        assert_eq!(mays, 2, "{profile:?}");
+        // An author id under the narrator's name finds no author credit of
+        // that name, so it attaches nothing.
+        let leviathan = work_titled(&store, LEVIATHAN.0).await;
+        store
+            .attach_catalog_contributor_ids(
+                &leviathan,
+                "openlibrary",
+                &[("Jefferson Mays".to_string(), "OL5A".to_string())],
+            )
+            .await
+            .unwrap();
+        let held = contributor_identifiers::Entity::find()
+            .count(&store.db)
+            .await
+            .unwrap();
+        assert_eq!(held, 1, "{profile:?}");
+    }
+}

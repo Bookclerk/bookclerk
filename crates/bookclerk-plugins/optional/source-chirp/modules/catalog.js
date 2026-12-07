@@ -159,11 +159,16 @@ export async function expandCandidates(client, seed) {
         }
     };
     const ours = asciiEqualIgnoreCase(seed.source, ID);
+    // A seed naming only a product asks for its related list and nothing
+    // else (the host's catalog fill stores the answer as that list).
+    const bare = trim(seed.title) === "" &&
+        (seed.authors === undefined || trim(seed.authors) === "") &&
+        (seed.series === undefined || trim(seed.series) === "");
     if (ours && seed.productId !== "") {
         try {
             const related = await client.relatedAudiobooks(seed.productId);
             push(related.related, `chirp related to “${seed.title}”`);
-            if (related.series !== undefined && hits.length < limit) {
+            if (!bare && related.series !== undefined && hits.length < limit) {
                 const catalog = await client.seriesCatalog(related.series.slug).catch(() => undefined);
                 if (catalog !== undefined)
                     push(catalog.audiobooks, `chirp series (“${catalog.series.name}”)`);

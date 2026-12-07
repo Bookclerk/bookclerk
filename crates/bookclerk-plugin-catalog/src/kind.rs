@@ -13,7 +13,7 @@ pub enum PluginKind {
     Integration,
     /// Destination / output guest (local disk, S3, …).
     Output,
-    /// Library database backend guest (`sqlite`, `d1`, `postgres`).
+    /// Library database backend guest (`sqlite`, `postgres`).
     Database,
 }
 

@@ -5371,6 +5371,7 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
     s.setBool(4, v.qualityOffers ?? false);
     s.setBool(5, v.seriesListing ?? false);
     s.setBool(6, v.contributorListing ?? false);
+    s.setBool(7, v.relatedListing ?? false);
   },
   read(s, caps) {
     void caps;
@@ -5382,6 +5383,7 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
       qualityOffers: s.getBool(4),
       seriesListing: s.getBool(5),
       contributorListing: s.getBool(6),
+      relatedListing: s.getBool(7),
     };
   },
 };

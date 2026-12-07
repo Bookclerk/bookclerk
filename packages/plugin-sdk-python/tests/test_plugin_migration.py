@@ -90,16 +90,16 @@ def test_aggregate_plus_one_payload_too_large():
 
 
 def test_apply_batch_fits_the_host_minimum_by_default():
-    assert HOST_MIN_STATEMENTS == 40
-    require_plugin_migration_apply_fits([_mig("fits", ops=37)])
-    require_plugin_migration_apply_fits([_mig("first-party", ops=97)], 100)
+    assert HOST_MIN_STATEMENTS == 100
+    require_plugin_migration_apply_fits([_mig("fits", ops=97)])
+    require_plugin_migration_apply_fits([_mig("small", ops=37)], 40)
     require_plugin_migration_apply_fits([_mig("uncapped", ops=1000)], 0)
 
 
 def test_apply_batch_over_max_statements_is_refused_with_advice_to_split():
     with pytest.raises(PluginError) as exc:
-        require_plugin_migration_apply_fits([_mig("fits"), _mig("wide", ops=38)])
+        require_plugin_migration_apply_fits([_mig("fits"), _mig("wide", ops=98)])
     assert exc.value.code == "limit_exceeded"
-    assert exc.value.details == {"limit": "maxStatements", "cap": 40, "used": 41}
+    assert exc.value.details == {"limit": "maxStatements", "cap": 100, "used": 101}
     assert "`wide`" in str(exc.value)
-    assert "at most 37 operations" in str(exc.value)
+    assert "at most 97 operations" in str(exc.value)

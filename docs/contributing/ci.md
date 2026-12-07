@@ -863,7 +863,7 @@ so both checks need the Rust toolchain.
 The `plugin_examples` check builds the kit and the `bookclerk-plugin`
 author CLI, then runs `bookclerk-plugin test <dir>` on each database
 example, which runs the example's own suite once per profile
-(`first-party`, `d1`, `minimum`; see
+(`first-party`, `minimum`; see
 [The suite under every profile](../plugins/database-limits.md#the-suite-under-every-profile)).
 Before that, a TypeScript example is type-checked against the built
 TypeScript SDK and its `modules/` rebuilt (a committed tree that differs is
