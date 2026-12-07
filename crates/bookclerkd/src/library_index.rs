@@ -257,7 +257,10 @@ pub async fn run_library_index_deliveries(
             )
             .await;
         let delivery = match claimed {
-            Ok(Some(delivery)) => delivery,
+            Ok(Some(delivery)) => {
+                crate::event_worker::note_batched_delivery(&delivery);
+                delivery
+            }
             Ok(None) => break,
             Err(err) => {
                 debug!(error = %err, "library index consumer stopped claiming more deliveries");
@@ -265,10 +268,7 @@ pub async fn run_library_index_deliveries(
             }
         };
         match library.get_domain_event(&delivery.event_id).await {
-            Ok(Some(event)) => {
-                crate::event_worker::note_batched_delivery(&delivery);
-                batch.push((event, delivery));
-            }
+            Ok(Some(event)) => batch.push((event, delivery)),
             Ok(None) => {
                 let _ = library
                     .dead_letter_event_delivery(&delivery.fence(), "parent event missing")
@@ -276,7 +276,9 @@ pub async fn run_library_index_deliveries(
             }
             Err(err) => {
                 // Let the lease lapse; the delivery comes back.
-                warn!(delivery_id = %delivery.id, error = %err, "could not read a delivery's event");
+                crate::event_worker::delivery_span(&delivery).in_scope(|| {
+                    warn!(delivery_id = %delivery.id, error = %err, "could not read a delivery's event");
+                });
                 break;
             }
         }
