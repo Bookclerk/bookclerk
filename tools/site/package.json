@@ -28,7 +28,7 @@
     "markdown-it": "^15.0.3",
     "oxlint": "^1.95.0",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.1",
+    "vitest": "^5.1.2",
     "wrangler": "^4.167.0"
   }
 }
