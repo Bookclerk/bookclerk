@@ -59,6 +59,12 @@ paths = ["examples/plugins-echo-native-rust/plugin.toml"]
 package = "bookclerk-cli"
 paths = ["docs/server/cli-reference.md"]
 
+# The schema revision's installer test checks the operator script in the
+# database page.
+[[test_input]]
+package = "bookclerk-db-exec"
+paths = ["docs/server/database.md"]
+
 [[test_input]]
 package = "bookclerk-storage"
 # key_syntax's shared-vector test reads the object-store key vectors that

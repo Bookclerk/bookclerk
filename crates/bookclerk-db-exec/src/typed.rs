@@ -456,10 +456,14 @@ async fn load_physical_env(
 /// does not hold a reserved lock across paged catalog/physical loads. Nested
 /// execute on an open transaction still snapshots inside that transaction.
 ///
-/// [`catalog_env_remembered`] is the autocommit form that reuses a
-/// remembered snapshot; this one always reads afresh, as a snapshot read
-/// inside an open transaction may hold schema changes that are later
-/// rolled back.
+/// [`catalog_env_remembered`] is the autocommit form that reuses and
+/// remembers snapshots. This one runs inside an open transaction, which may
+/// hold schema changes that are later rolled back, so it never remembers
+/// what it reads. On Postgres it still reuses a remembered snapshot whose
+/// key matches the one read in the transaction ([`transaction_snapshot_key`]):
+/// the Postgres key digests the very rows the snapshot is built from, so a
+/// matching key means the transaction sees the same catalog, whatever it
+/// has changed. Parts that miss are read afresh on `conn`.
 ///
 /// # Errors
 ///
@@ -467,8 +471,13 @@ async fn load_physical_env(
 async fn catalog_env_for_typed(
     conn: &impl ConnectionTrait,
     session: &AtomicSession,
-) -> Result<SqlTypeEnv, DbErr> {
-    let loaded = load_snapshot(conn, !session.type_env.is_empty()).await?;
+) -> Result<Arc<SqlTypeEnv>, DbErr> {
+    let physical = !session.type_env.is_empty();
+    let remembered = match transaction_snapshot_key(conn, physical).await {
+        Some(key) => memo_lookup(&key),
+        None => (None, None),
+    };
+    let loaded = load_missing(conn, physical, remembered).await?;
     Ok(merge_snapshot(loaded, session))
 }
 
@@ -478,7 +487,10 @@ async fn catalog_env_for_typed(
 /// The snapshot is remembered per database (a SQLite file, or a Postgres
 /// database and schema) under its [`snapshot_key`] and reused while the
 /// key is unchanged, so a batch costs one small key read instead of a full
-/// reload.
+/// reload. The binding catalog and the live physical tables are remembered
+/// under keys of their own, so a binding batch (which never reads the
+/// physical tables) reads only the catalog's key, and a miss reloads only
+/// the part whose key changed.
 ///
 /// # Errors
 ///
@@ -486,42 +498,58 @@ async fn catalog_env_for_typed(
 async fn catalog_env_remembered(
     db: &DatabaseConnection,
     session: &AtomicSession,
-) -> Result<SqlTypeEnv, DbErr> {
+) -> Result<Arc<SqlTypeEnv>, DbErr> {
     let physical = !session.type_env.is_empty();
-    let loaded = match snapshot_key(db).await {
-        Some((unit, key)) => match memo_lookup(&unit, &key, physical) {
-            Some(hit) => hit,
-            None => load_and_remember(db, physical, unit, key).await?,
+    let loaded = match snapshot_key(db, physical).await {
+        Some(key) => match memo_lookup_and_ensure(db, &key).await {
+            (Some(catalog), Some(tables)) => (catalog, Some(tables)),
+            (Some(catalog), None) if !physical => (catalog, None),
+            remembered => load_and_remember(db, physical, key, remembered).await?,
         },
-        None => load_snapshot(db, physical).await?,
+        None => load_missing(db, physical, (None, None)).await?,
     };
     Ok(merge_snapshot(loaded, session))
 }
 
-/// The environment a typed batch checks against: the binding catalog
-/// alone, or, when the physical tables were loaded, those tables with the
-/// catalog and the session's own types merged over them.
-fn merge_snapshot(
-    (catalog, physical): (SqlTypeEnv, Option<SqlTypeEnv>),
-    session: &AtomicSession,
-) -> SqlTypeEnv {
-    let Some(mut env) = physical else {
-        return catalog;
-    };
-    env.merge(&catalog);
-    env.merge(&session.type_env);
-    env
+/// [`memo_lookup`], after giving [`ensure_schema_revision`] a chance to
+/// install the Postgres schema revision the key shows missing.
+async fn memo_lookup_and_ensure(db: &DatabaseConnection, key: &SnapshotKey) -> Remembered {
+    ensure_schema_revision(db, key).await;
+    memo_lookup(key)
 }
 
-/// Loads the snapshot after a memo miss and remembers it under a key that
-/// describes the same database state.
+/// A loaded snapshot: the binding catalog and, when the caller asked for
+/// them, the live physical tables. Both are shared with [`SNAPSHOT_MEMO`],
+/// so a batch that reuses them copies nothing.
+type Snapshot = (Arc<SqlTypeEnv>, Option<Arc<SqlTypeEnv>>);
+
+/// The parts of a snapshot [`memo_lookup`] found: the binding catalog and
+/// the live physical tables, each `None` when it has to be loaded.
+type Remembered = (Option<Arc<SqlTypeEnv>>, Option<Arc<SqlTypeEnv>>);
+
+/// The environment a typed batch checks against: the binding catalog
+/// alone (shared, not copied), or, when the physical tables were loaded,
+/// those tables with the catalog and the session's own types merged over
+/// them.
+fn merge_snapshot((catalog, physical): Snapshot, session: &AtomicSession) -> Arc<SqlTypeEnv> {
+    let Some(tables) = physical else {
+        return catalog;
+    };
+    let mut env = Arc::unwrap_or_clone(tables);
+    env.merge(&catalog);
+    env.merge(&session.type_env);
+    Arc::new(env)
+}
+
+/// Loads the snapshot parts a memo miss left out and remembers them under a
+/// key that describes the same database state.
 ///
 /// SQLite keys on `schema_version`, which only grows, so a key read just
 /// before the load can never come back once a change lands between the
-/// two: the snapshot is stored under the `key` the caller read. Postgres
+/// two: the parts are stored under the `key` the caller read. Postgres
 /// keys on content digests, which can come back (a table created and then
 /// dropped by another connection restores them), so there the key and the
-/// snapshot are read again inside one read-only `REPEATABLE READ`
+/// missing parts are read again inside one read-only `REPEATABLE READ`
 /// transaction, which gives both statements the same snapshot. When that
 /// transaction cannot start, or its key cannot be read, the snapshot is
 /// loaded without being remembered.
@@ -530,7 +558,8 @@ fn merge_snapshot(
 ///
 /// * `conn` - the autocommit connection the batch runs on.
 /// * `physical` - whether the live physical tables are loaded too.
-/// * `unit`, `key` - what [`snapshot_key`] read before the miss.
+/// * `key` - what [`snapshot_key`] read before the miss.
+/// * `remembered` - the parts [`memo_lookup`] found under `key`.
 ///
 /// # Errors
 ///
@@ -538,20 +567,21 @@ fn merge_snapshot(
 async fn load_and_remember(
     conn: &DatabaseConnection,
     physical: bool,
-    unit: String,
-    key: String,
-) -> Result<(SqlTypeEnv, Option<SqlTypeEnv>), DbErr> {
+    key: SnapshotKey,
+    remembered: Remembered,
+) -> Result<Snapshot, DbErr> {
     if conn.get_database_backend() != sea_orm::DatabaseBackend::Postgres {
-        let loaded = load_snapshot(conn, physical).await?;
-        memo_store(unit, key, &loaded);
+        let loaded = load_missing(conn, physical, remembered).await?;
+        memo_store(&key, &loaded);
         return Ok(loaded);
     }
     let read_view = (IsolationLevel::RepeatableRead, AccessMode::ReadOnly);
     load_in_read_view(conn, physical, Some(read_view)).await
 }
 
-/// Reads the snapshot key and the snapshot inside one transaction on
-/// `conn`, and remembers the snapshot under that key.
+/// Reads the snapshot key and the parts of the snapshot it does not find
+/// remembered inside one transaction on `conn`, and remembers them under
+/// that key.
 ///
 /// [`load_and_remember`] calls it on Postgres with a read-only
 /// `REPEATABLE READ` transaction. It works on any engine [`snapshot_key`]
@@ -575,38 +605,43 @@ pub async fn load_in_read_view(
     conn: &DatabaseConnection,
     physical: bool,
     read_view: Option<(IsolationLevel, AccessMode)>,
-) -> Result<(SqlTypeEnv, Option<SqlTypeEnv>), DbErr> {
+) -> Result<(Arc<SqlTypeEnv>, Option<Arc<SqlTypeEnv>>), DbErr> {
     let (isolation, access) = read_view.unzip();
     let Ok(txn) = conn.begin_with_config(isolation, access).await else {
-        return load_snapshot(conn, physical).await;
+        return load_missing(conn, physical, (None, None)).await;
     };
-    let Some((unit, key)) = snapshot_key(&txn).await else {
+    let Some(key) = snapshot_key(&txn, physical).await else {
         let _ = txn.rollback().await;
-        return load_snapshot(conn, physical).await;
+        return load_missing(conn, physical, (None, None)).await;
     };
-    let loaded = load_snapshot(&txn, physical).await?;
+    let loaded = load_missing(&txn, physical, memo_lookup(&key)).await?;
     txn.commit().await?;
-    memo_store(unit, key, &loaded);
+    memo_store(&key, &loaded);
     Ok(loaded)
 }
 
 /// The binding catalog and, when `physical`, the live physical tables, as
-/// [`merge_snapshot`] merges them.
+/// [`merge_snapshot`] merges them, reading on `conn` only the parts
+/// `remembered` does not already hold.
 ///
 /// # Errors
 ///
-/// Returns [`DbErr`] when either snapshot cannot be loaded.
-async fn load_snapshot(
+/// Returns [`DbErr`] when a missing part cannot be loaded.
+async fn load_missing(
     conn: &impl ConnectionTrait,
     physical: bool,
-) -> Result<(SqlTypeEnv, Option<SqlTypeEnv>), DbErr> {
-    let catalog = load_sql_type_env(conn).await?;
-    let physical = if physical {
-        Some(load_physical_sql_type_env(conn).await?)
-    } else {
-        None
+    (catalog, tables): Remembered,
+) -> Result<Snapshot, DbErr> {
+    let catalog = match catalog {
+        Some(catalog) => catalog,
+        None => Arc::new(load_sql_type_env(conn).await?),
     };
-    Ok((catalog, physical))
+    let tables = match (physical, tables) {
+        (false, _) => None,
+        (true, Some(tables)) => Some(tables),
+        (true, None) => Some(Arc::new(load_physical_sql_type_env(conn).await?)),
+    };
+    Ok((catalog, tables))
 }
 
 /// What a SQLite catalog snapshot depends on, read in one statement: the
@@ -622,7 +657,8 @@ async fn load_snapshot(
 /// rows are only written by the companions of a `CREATE` or `DROP` in the
 /// same transaction, so the key changes whenever the snapshot would. The
 /// ledger rows and catalog count are part of the key as well, so even a
-/// ledger row edited without DDL is seen on the next batch.
+/// ledger row edited without DDL is seen on the next batch. The one key
+/// covers the catalog and the physical tables alike.
 const SQLITE_SNAPSHOT_KEY_SQL: &str = "SELECT \
     (SELECT file FROM pragma_database_list WHERE name = 'main') AS db_file, \
     (SELECT schema_version FROM pragma_schema_version) AS schema_version, \
@@ -633,15 +669,70 @@ const SQLITE_SNAPSHOT_KEY_SQL: &str = "SELECT \
         length(ifnull(identity_column, '')) || ':' || ifnull(identity_column, ''), '') \
         FROM bookclerk_sql_schema) AS ledger_rows";
 
-/// The database a snapshot belongs to and the key it is remembered under,
-/// read on `conn` now: [`sqlite_snapshot_key`] on SQLite,
-/// [`postgres_snapshot_key`] on Postgres (each answers `None` for the
-/// other engine). `None` loads the snapshot without the memo.
-async fn snapshot_key(conn: &impl ConnectionTrait) -> Option<(String, String)> {
-    if let Some(key) = sqlite_snapshot_key(conn).await {
-        return Some(key);
+/// The keys a remembered snapshot of one database is checked against, as
+/// [`snapshot_key`] reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SnapshotKey {
+    /// The database the snapshot belongs to: a SQLite file path, or the
+    /// `postgres:` unit [`POSTGRES_SNAPSHOT_KEY_SQL`] names.
+    unit: String,
+    /// What the binding catalog was loaded from: on Postgres the catalog
+    /// and ledger digests, on SQLite the whole [`SQLITE_SNAPSHOT_KEY_SQL`]
+    /// key.
+    catalog: String,
+    /// What the live physical tables were loaded from, when the caller
+    /// needs them: on Postgres the column digest, on SQLite the same key as
+    /// `catalog` (its `schema_version` covers both). `None` when they were
+    /// not asked for, so their key was not read.
+    physical: Option<String>,
+    /// Whether the Postgres schema revision is installed and in force for
+    /// this read (always false on SQLite).
+    revision: bool,
+}
+
+/// The database a snapshot belongs to and the keys it is remembered under,
+/// read on `conn` now: [`SQLITE_SNAPSHOT_KEY_SQL`] on SQLite,
+/// [`POSTGRES_SNAPSHOT_KEY_SQL`] (or, when `physical` is false,
+/// [`POSTGRES_CATALOG_KEY_SQL`], which leaves out the costly column digest)
+/// on Postgres. `None` loads the snapshot without the memo.
+async fn snapshot_key(conn: &impl ConnectionTrait, physical: bool) -> Option<SnapshotKey> {
+    if let Some((unit, key)) = sqlite_snapshot_key(conn).await {
+        let tables = physical.then(|| key.clone());
+        return Some(SnapshotKey {
+            unit,
+            catalog: key,
+            physical: tables,
+            revision: false,
+        });
     }
-    postgres_snapshot_key(conn).await
+    postgres_key(conn, physical).await
+}
+
+/// [`snapshot_key`] read inside an open Postgres transaction, or `None` on
+/// another engine or when the key cannot be read.
+///
+/// A failed statement aborts a Postgres transaction, and the key's read
+/// fails on a library with no catalog yet, so the read runs under a
+/// savepoint that is rolled back when it fails. When the savepoint cannot
+/// be set (no transaction is open), a failed read leaves nothing to undo.
+async fn transaction_snapshot_key(
+    conn: &impl ConnectionTrait,
+    physical: bool,
+) -> Option<SnapshotKey> {
+    let backend = sea_orm::DatabaseBackend::Postgres;
+    if conn.get_database_backend() != backend {
+        return None;
+    }
+    let run = |sql: &'static str| conn.execute_raw(Statement::from_string(backend, sql));
+    let savepoint = run("SAVEPOINT bookclerk_sql_snapshot_key").await.is_ok();
+    let key = postgres_key(conn, physical).await;
+    if savepoint {
+        if key.is_none() {
+            let _ = run("ROLLBACK TO SAVEPOINT bookclerk_sql_snapshot_key").await;
+        }
+        let _ = run("RELEASE SAVEPOINT bookclerk_sql_snapshot_key").await;
+    }
+    key
 }
 
 /// The one row `sql` answers on `conn`, read as a snapshot key, or `None`
@@ -649,9 +740,10 @@ async fn snapshot_key(conn: &impl ConnectionTrait) -> Option<(String, String)> {
 ///
 /// # Arguments
 ///
-/// * `conn` - the connection the key is read on, in autocommit.
+/// * `conn` - the connection the key is read on.
 /// * `backend` - the engine `sql` is written for.
-/// * `sql` - [`SQLITE_SNAPSHOT_KEY_SQL`] or [`POSTGRES_SNAPSHOT_KEY_SQL`].
+/// * `sql` - [`SQLITE_SNAPSHOT_KEY_SQL`], [`POSTGRES_SNAPSHOT_KEY_SQL`] or
+///   [`POSTGRES_CATALOG_KEY_SQL`].
 async fn snapshot_key_row(
     conn: &impl ConnectionTrait,
     backend: sea_orm::DatabaseBackend,
@@ -665,83 +757,473 @@ async fn snapshot_key_row(
     conn.query_one_raw(statement).await.ok()?
 }
 
-/// What a Postgres catalog snapshot depends on, read in one statement: the
-/// server, database and schema it lives in, and digests of the live
-/// columns of that schema's tables, the binding catalog's rows and the
-/// schema ledger's rows.
+/// The pieces of the Postgres key statements, as literals so that
+/// [`POSTGRES_SNAPSHOT_KEY_SQL`] and [`POSTGRES_CATALOG_KEY_SQL`] share one
+/// text.
 ///
-/// Postgres has no `schema_version` counter, so the key digests the rows
-/// the snapshot is built from instead: every column's table, position,
-/// name and type as `pg_catalog` holds them (what [`load_physical_postgres`]
-/// reads), and every catalog and ledger row field the binding catalog
-/// keeps. Any change by any connection to those rows (a table created,
-/// dropped or renamed, a column added, dropped, renamed or retyped, a
-/// catalog or ledger row edited with or without DDL) changes a digest.
-/// Changes outside them, such as an index, view or constraint, leave the
-/// key alone, as they leave the snapshot alone. A digest can come back
-/// when a change is undone, so after a miss [`load_and_remember`] reads
-/// the key and the snapshot in one transaction. SHA-256 rather than MD5, so a server in
-/// FIPS mode still answers. The server computes them over about a thousand rows
-/// and returns one row of four short values, where a full load ships
-/// those rows to the adapter, pages the catalog and builds the environment
-/// again for every batch.
+/// * `unit` names the database.
+/// * `revision` is the [schema revision](SCHEMA_REVISION_INSTALL_SQL) token,
+///   `NULL` unless its event trigger is installed as this adapter installs
+///   it and enabled for every session.
+/// * `watched` is true when both binding catalog tables of this schema
+///   carry the statement trigger that bumps the revision on any row write.
+/// * `physical` digests the live columns, `catalog` the binding catalog and
+///   ledger rows. Each sits in a `CASE` the revision answers, and Postgres
+///   runs such a subquery only when its branch is taken, so with the
+///   revision in place the statement reads two tiny catalogs and nothing
+///   else. (The planner still plans every branch, about 2 ms here; the
+///   driver prepares the statement once per connection, so later batches
+///   reuse the plan.)
+///
+/// The catalog and ledger digests order their rows by `COLLATE "C"`: byte
+/// order is total and does not depend on the database's collation, and it
+/// sorts several times faster than a linguistic collation.
+macro_rules! postgres_key_sql {
+    (unit) => {
+        "'postgres:' || coalesce(host(inet_server_addr()), 'local') || ':' || \
+            coalesce(inet_server_port()::text, '') || '/' || current_database()::text || '/' || \
+            coalesce(current_schema()::text, '') AS db_unit"
+    };
+    (revision) => {
+        "(SELECT d.description FROM pg_catalog.pg_event_trigger e \
+            JOIN pg_catalog.pg_description d ON d.objoid = e.oid \
+            AND d.classoid = 'pg_catalog.pg_event_trigger'::regclass AND d.objsubid = 0 \
+            WHERE e.evtname = 'bookclerk_schema_revision' AND e.evtenabled = 'A' \
+            AND e.evtevent = 'ddl_command_end' AND e.evttags IS NULL \
+            AND e.evtfoid = to_regprocedure('bookclerk_schema_revision.on_ddl()') \
+            AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger p \
+                WHERE p.tgrelid = to_regclass('bookclerk_schema_revision.pending') \
+                AND p.tgname = 'bookclerk_schema_revision' AND p.tgenabled = 'A' \
+                AND p.tgdeferrable AND p.tginitdeferred \
+                AND p.tgfoid = to_regprocedure('bookclerk_schema_revision.on_commit()')) \
+            AND current_setting('bookclerk.schema_changed', true) IS DISTINCT FROM 'on') \
+            AS revision"
+    };
+    (watched) => {
+        "(SELECT count(*) FROM pg_catalog.pg_trigger g \
+            WHERE g.tgname = 'bookclerk_schema_revision' AND g.tgenabled = 'A' \
+            AND g.tgtype = 60 AND g.tgqual IS NULL AND g.tgnargs = 0 \
+            AND cardinality(g.tgattr::int2[]) = 0 \
+            AND g.tgfoid = to_regprocedure('bookclerk_schema_revision.on_write()') \
+            AND g.tgrelid IN (to_regclass('bookclerk_sql_catalog'), \
+                to_regclass('bookclerk_sql_schema'))) = 2 AS watched"
+    };
+    (catalog) => {
+        "CASE WHEN r.revision IS NULL OR NOT r.watched THEN \
+            (SELECT encode(sha256(convert_to(coalesce(string_agg( \
+            table_name || chr(31) || column_name || chr(31) || ordinal::text || chr(31) || \
+            sql_type, chr(30) ORDER BY table_name COLLATE \"C\", ordinal, \
+            column_name COLLATE \"C\"), ''), 'UTF8')), 'hex') \
+            FROM bookclerk_sql_catalog) END AS catalog_digest, \
+        CASE WHEN r.revision IS NULL OR NOT r.watched THEN \
+            (SELECT encode(sha256(convert_to(coalesce(string_agg( \
+            table_name || chr(31) || fingerprint || chr(31) || coalesce(identity_column, ''), \
+            chr(30) ORDER BY table_name COLLATE \"C\"), ''), 'UTF8')), 'hex') \
+            FROM bookclerk_sql_schema) END AS ledger_digest"
+    };
+    (physical) => {
+        "CASE WHEN r.revision IS NULL THEN \
+            (SELECT encode(sha256(convert_to(coalesce(string_agg( \
+            c.oid::text || chr(31) || c.relname::text || chr(31) || a.attnum::text || chr(31) || \
+            a.attname::text || chr(31) || t.typname::text, chr(30) ORDER BY c.oid, a.attnum), ''), \
+            'UTF8')), 'hex') \
+            FROM pg_catalog.pg_class c \
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+            JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid \
+            JOIN pg_catalog.pg_type t ON t.oid = a.atttypid \
+            WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') \
+            AND a.attnum > 0 AND NOT a.attisdropped) END AS physical_digest"
+    };
+    (from) => {
+        " FROM (SELECT "
+    };
+}
+
+/// What a Postgres catalog snapshot depends on, read in one statement: the
+/// server, database and schema it lives in, and either the database's
+/// schema revision or digests of the live columns of that schema's tables,
+/// the binding catalog's rows and the schema ledger's rows.
+///
+/// Where the [schema revision](SCHEMA_REVISION_INSTALL_SQL) is installed,
+/// it is the key: an event trigger replaces it with a fresh random token in
+/// the same transaction as every DDL command any connection runs, and a
+/// statement trigger on each binding catalog table does the same for row
+/// writes, so the token changes with every change the snapshot could see,
+/// rolls back with it, and never comes back. When the catalog tables of
+/// this schema lack their statement triggers, the catalog part falls back
+/// to its digests while the physical part keeps the revision.
+///
+/// Without the revision, Postgres has no `schema_version` counter, so the
+/// key digests the rows the snapshot is built from instead: every column's
+/// table, position, name and type as `pg_catalog` holds them (what
+/// [`load_physical_postgres`] reads), and every catalog and ledger row
+/// field the binding catalog keeps. Any change by any connection to those
+/// rows (a table created, dropped or renamed, a column added, dropped,
+/// renamed or retyped, a catalog or ledger row edited with or without DDL)
+/// changes a digest. Changes outside them, such as an index, view or
+/// constraint, leave the key alone, as they leave the snapshot alone. A
+/// digest can come back when a change is undone, so after a miss
+/// [`load_and_remember`] reads the key and the snapshot in one transaction.
+/// SHA-256 rather than MD5, so a server in FIPS mode still answers. The
+/// column digest costs most of the statement (it walks `pg_attribute` for
+/// every column of the schema), so a batch that needs only the binding
+/// catalog reads [`POSTGRES_CATALOG_KEY_SQL`] instead.
 ///
 /// The `db` part keeps two libraries apart in the process memo: the
 /// server address and port (`local` over a Unix socket), the database and
 /// the schema (`current_schema()` is also what the physical load reads).
-const POSTGRES_SNAPSHOT_KEY_SQL: &str = "SELECT \
-    'postgres:' || coalesce(host(inet_server_addr()), 'local') || ':' || \
-        coalesce(inet_server_port()::text, '') || '/' || current_database()::text || '/' || \
-        coalesce(current_schema()::text, '') AS db_unit, \
-    (SELECT encode(sha256(convert_to(coalesce(string_agg( \
-        c.oid::text || chr(31) || c.relname::text || chr(31) || a.attnum::text || chr(31) || \
-        a.attname::text || chr(31) || t.typname::text, chr(30) ORDER BY c.oid, a.attnum), ''), \
-        'UTF8')), 'hex') \
-        FROM pg_catalog.pg_class c \
-        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-        JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid \
-        JOIN pg_catalog.pg_type t ON t.oid = a.atttypid \
-        WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') \
-        AND a.attnum > 0 AND NOT a.attisdropped) AS physical_digest, \
-    (SELECT encode(sha256(convert_to(coalesce(string_agg( \
-        table_name || chr(31) || column_name || chr(31) || ordinal::text || chr(31) || sql_type, \
-        chr(30) ORDER BY table_name, ordinal, column_name), ''), 'UTF8')), 'hex') \
-        FROM bookclerk_sql_catalog) AS catalog_digest, \
-    (SELECT encode(sha256(convert_to(coalesce(string_agg( \
-        table_name || chr(31) || fingerprint || chr(31) || coalesce(identity_column, ''), \
-        chr(30) ORDER BY table_name), ''), 'UTF8')), 'hex') \
-        FROM bookclerk_sql_schema) AS ledger_digest";
+const POSTGRES_SNAPSHOT_KEY_SQL: &str = concat!(
+    "SELECT ",
+    postgres_key_sql!(unit),
+    ", r.revision, r.watched, ",
+    postgres_key_sql!(physical),
+    ", ",
+    postgres_key_sql!(catalog),
+    postgres_key_sql!(from),
+    postgres_key_sql!(revision),
+    ", ",
+    postgres_key_sql!(watched),
+    ") r"
+);
+
+/// [`POSTGRES_SNAPSHOT_KEY_SQL`] without the column digest: the key of the
+/// binding catalog alone, which is all a plugin binding's batch types
+/// against.
+const POSTGRES_CATALOG_KEY_SQL: &str = concat!(
+    "SELECT ",
+    postgres_key_sql!(unit),
+    ", r.revision, r.watched, ",
+    postgres_key_sql!(catalog),
+    postgres_key_sql!(from),
+    postgres_key_sql!(revision),
+    ", ",
+    postgres_key_sql!(watched),
+    ") r"
+);
+
+/// Installs the Postgres schema revision the key statements read: a fresh
+/// random token, kept as the comment of the `bookclerk_schema_revision`
+/// event trigger and replaced in the same transaction as every DDL command
+/// (`ddl_command_end`) any role runs in the database.
+///
+/// The event trigger (and the catalog tables' statement triggers,
+/// [`SCHEMA_REVISION_WATCH_SQL`]) only mark the transaction in
+/// `bookclerk_schema_revision.pending`; a deferred constraint trigger on
+/// that table writes the new token when the transaction commits, once per
+/// transaction. Writing the token takes a lock on the event trigger that
+/// is held until commit, and taking it last means two transactions running
+/// DDL on different tables can never deadlock on it. A transaction that
+/// rolls back takes its mark and token with it. Read-only transactions
+/// are not marked (they cannot change a persistent table).
+///
+/// Marking also sets the transaction-local `bookclerk.schema_changed`
+/// setting, and the key statements read no revision while it is on: inside
+/// a transaction that has changed the schema itself, the token still names
+/// the state before that change, so a key read there
+/// ([`transaction_snapshot_key`]) falls back to the digests, which describe
+/// what the transaction sees.
+///
+/// The token lives in `pg_description` rather than a table so the key
+/// statements only name system catalogs and stay valid on a database that
+/// never had it installed. Both triggers are `ENABLE ALWAYS`, so a session
+/// with `session_replication_role = replica` still fires them; the key
+/// statements check that state, the event, the functions, the deferral and
+/// that there is no tag filter, and read the digests whenever any of that
+/// differs. Event triggers never fire for commands on event triggers
+/// themselves, so the comment the commit trigger writes cannot recurse.
+///
+/// Only a superuser may create an event trigger, so this runs only when
+/// the adapter's role is one; the functions are `SECURITY DEFINER` with a
+/// fixed `search_path`, and only `on_write()` is executable by other roles,
+/// so a library role that is not a superuser can watch its own catalog
+/// tables once an operator has installed this. The statements run in one
+/// transaction under a transaction-scoped advisory lock, so two adapters
+/// starting together do not race.
+pub const SCHEMA_REVISION_INSTALL_SQL: &[&str] = &[
+    r#"SELECT pg_advisory_xact_lock(hashtext('bookclerk_schema_revision'))"#,
+    r#"CREATE SCHEMA IF NOT EXISTS bookclerk_schema_revision"#,
+    r#"CREATE TABLE IF NOT EXISTS bookclerk_schema_revision.pending (txid xid8 PRIMARY KEY)"#,
+    r#"CREATE OR REPLACE FUNCTION bookclerk_schema_revision.mark() RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $mark$
+BEGIN
+    PERFORM set_config('bookclerk.schema_changed', 'on', true);
+    IF current_setting('transaction_read_only') = 'off' THEN
+        INSERT INTO bookclerk_schema_revision.pending (txid)
+            VALUES (pg_current_xact_id()) ON CONFLICT DO NOTHING;
+    END IF;
+END $mark$"#,
+    r#"CREATE OR REPLACE FUNCTION bookclerk_schema_revision.on_ddl() RETURNS event_trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $ddl$
+BEGIN
+    PERFORM bookclerk_schema_revision.mark();
+END $ddl$"#,
+    r#"CREATE OR REPLACE FUNCTION bookclerk_schema_revision.on_write() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $write$
+BEGIN
+    PERFORM bookclerk_schema_revision.mark();
+    RETURN NULL;
+END $write$"#,
+    r#"CREATE OR REPLACE FUNCTION bookclerk_schema_revision.on_commit() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $commit$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_event_trigger WHERE evtname = 'bookclerk_schema_revision') THEN
+        EXECUTE format('COMMENT ON EVENT TRIGGER bookclerk_schema_revision IS %L',
+            gen_random_uuid()::text);
+    END IF;
+    DELETE FROM bookclerk_schema_revision.pending WHERE txid = NEW.txid;
+    RETURN NULL;
+END $commit$"#,
+    r#"REVOKE ALL ON FUNCTION bookclerk_schema_revision.mark() FROM PUBLIC"#,
+    r#"REVOKE ALL ON FUNCTION bookclerk_schema_revision.on_ddl() FROM PUBLIC"#,
+    r#"REVOKE ALL ON FUNCTION bookclerk_schema_revision.on_commit() FROM PUBLIC"#,
+    r#"REVOKE ALL ON TABLE bookclerk_schema_revision.pending FROM PUBLIC"#,
+    r#"GRANT USAGE ON SCHEMA bookclerk_schema_revision TO PUBLIC"#,
+    r#"GRANT EXECUTE ON FUNCTION bookclerk_schema_revision.on_write() TO PUBLIC"#,
+    r#"DO $install$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger
+            WHERE tgname = 'bookclerk_schema_revision'
+            AND tgrelid = 'bookclerk_schema_revision.pending'::regclass) THEN
+        CREATE CONSTRAINT TRIGGER bookclerk_schema_revision
+            AFTER INSERT ON bookclerk_schema_revision.pending
+            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+            EXECUTE FUNCTION bookclerk_schema_revision.on_commit();
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_event_trigger WHERE evtname = 'bookclerk_schema_revision') THEN
+        CREATE EVENT TRIGGER bookclerk_schema_revision ON ddl_command_end
+            EXECUTE FUNCTION bookclerk_schema_revision.on_ddl();
+    END IF;
+END $install$"#,
+    r#"ALTER TABLE bookclerk_schema_revision.pending ENABLE ALWAYS TRIGGER bookclerk_schema_revision"#,
+    r#"ALTER EVENT TRIGGER bookclerk_schema_revision ENABLE ALWAYS"#,
+];
+
+/// Puts the statement trigger that bumps the schema revision on both
+/// binding catalog tables of the current schema (those that exist),
+/// enabled for every session. Runs only where [`SCHEMA_REVISION_INSTALL_SQL`] is installed,
+/// by the tables' owner; creating the triggers is DDL, so it bumps the
+/// revision itself.
+pub const SCHEMA_REVISION_WATCH_SQL: &[&str] = &[r#"DO $watch$
+DECLARE
+    watched text;
+BEGIN
+    FOREACH watched IN ARRAY ARRAY['bookclerk_sql_catalog', 'bookclerk_sql_schema'] LOOP
+        IF to_regclass(watched) IS NOT NULL THEN
+            EXECUTE format('CREATE OR REPLACE TRIGGER bookclerk_schema_revision
+                AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON %I
+                FOR EACH STATEMENT EXECUTE FUNCTION bookclerk_schema_revision.on_write()',
+                watched);
+            EXECUTE format('ALTER TABLE %I ENABLE ALWAYS TRIGGER bookclerk_schema_revision',
+                watched);
+        END IF;
+    END LOOP;
+END $watch$"#];
 
 /// The database and [`POSTGRES_SNAPSHOT_KEY_SQL`] key of the snapshot
 /// `conn` sees now, or `None` when the snapshot is loaded without the memo:
 /// the connection is not Postgres, or the key cannot be read (a library
 /// with no catalog or ledger yet).
 ///
-/// Only read in autocommit: a failed key read inside a Postgres
-/// transaction would abort it, and an open transaction may hold schema
-/// changes that are later rolled back.
+/// Read in autocommit by the memo: a failed key read inside a Postgres
+/// transaction aborts it (inside one, [`transaction_snapshot_key`] reads it
+/// under a savepoint).
 #[doc(hidden)]
 pub async fn postgres_snapshot_key(conn: &impl ConnectionTrait) -> Option<(String, String)> {
-    let postgres = sea_orm::DatabaseBackend::Postgres;
-    let row = snapshot_key_row(conn, postgres, POSTGRES_SNAPSHOT_KEY_SQL).await?;
-    postgres_key_from_cells(|name| query_result_text(&row, name))
+    let key = postgres_key(conn, true).await?;
+    let physical = key.physical?;
+    Some((key.unit, format!("{physical}:{}", key.catalog)))
 }
 
-/// The memo unit and key [`postgres_snapshot_key`] builds from the cells of
-/// [`POSTGRES_SNAPSHOT_KEY_SQL`]'s row, which `cell` reads by column name:
-/// the `db_unit`, then the physical, catalog and ledger digests joined.
+/// The [`SnapshotKey`] of a Postgres snapshot, read with
+/// [`POSTGRES_SNAPSHOT_KEY_SQL`] when `physical`, else with
+/// [`POSTGRES_CATALOG_KEY_SQL`]; `None` when `conn` is not Postgres or a
+/// cell is missing.
+async fn postgres_key(conn: &impl ConnectionTrait, physical: bool) -> Option<SnapshotKey> {
+    let postgres = sea_orm::DatabaseBackend::Postgres;
+    let sql = if physical {
+        POSTGRES_SNAPSHOT_KEY_SQL
+    } else {
+        POSTGRES_CATALOG_KEY_SQL
+    };
+    let row = snapshot_key_row(conn, postgres, sql).await?;
+    let watched = query_result_bool(&row, "watched");
+    postgres_key_from_cells(|name| query_result_text(&row, name), watched, physical)
+}
+
+/// The [`SnapshotKey`] [`postgres_key`] builds from the cells of its row,
+/// which `cell` reads by column name.
+///
+/// With a `revision`, the physical key is `rev:<token>`, and so is the
+/// catalog key when `watched`; otherwise the catalog key is the catalog
+/// and ledger digests joined and the physical key the column digest. The
+/// `rev:` prefix keeps the two kinds of key apart.
 ///
 /// # Returns
 ///
-/// `None` when any cell is empty (a missing or `NULL` cell reads as empty),
-/// so a row the server could not fully answer never keys the memo.
-fn postgres_key_from_cells(cell: impl Fn(&str) -> String) -> Option<(String, String)> {
+/// `None` when any cell the key needs is empty (a missing or `NULL` cell
+/// reads as empty), so a row the server could not fully answer never keys
+/// the memo.
+fn postgres_key_from_cells(
+    cell: impl Fn(&str) -> String,
+    watched: bool,
+    physical: bool,
+) -> Option<SnapshotKey> {
     let unit = cell("db_unit");
-    let digests = ["physical_digest", "catalog_digest", "ledger_digest"].map(&cell);
-    if unit.is_empty() || digests.iter().any(String::is_empty) {
+    if unit.is_empty() {
         return None;
     }
-    Some((unit, digests.join(":")))
+    let revision = Some(cell("revision"))
+        .filter(|token| !token.is_empty())
+        .map(|token| format!("rev:{token}"));
+    let catalog = match &revision {
+        Some(revision) if watched => revision.clone(),
+        _ => {
+            let digests = ["catalog_digest", "ledger_digest"].map(&cell);
+            if digests.iter().any(String::is_empty) {
+                return None;
+            }
+            digests.join(":")
+        }
+    };
+    let tables = match (physical, revision) {
+        (false, _) => None,
+        (true, Some(revision)) => Some(revision),
+        (true, None) => Some(cell("physical_digest")).filter(|digest| !digest.is_empty()),
+    };
+    if physical && tables.is_none() {
+        return None;
+    }
+    Some(SnapshotKey {
+        unit,
+        catalog,
+        physical: tables,
+        revision: !cell("revision").is_empty(),
+    })
+}
+
+/// What [`ensure_schema_revision`] last did for one database, by
+/// [`SnapshotKey::unit`]: when it last tried, so a database that cannot
+/// take the revision is not asked again on every batch.
+static SCHEMA_REVISION_TRIED: std::sync::Mutex<Option<HashMap<String, Instant>>> =
+    std::sync::Mutex::new(None);
+
+/// How long [`ensure_schema_revision`] waits before trying a database
+/// again (a library restored into fresh tables loses its statement
+/// triggers; an operator may install the event trigger later).
+const SCHEMA_REVISION_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Installs what the Postgres schema revision still lacks for `key.unit`,
+/// at most once a minute per database: the event trigger
+/// ([`SCHEMA_REVISION_INSTALL_SQL`]) when the role is a superuser, then the
+/// catalog tables' statement triggers ([`SCHEMA_REVISION_WATCH_SQL`]).
+///
+/// Runs in autocommit on `conn`, each list of statements in a transaction
+/// of its own.
+/// A failure leaves the database as it was, and the key statements read
+/// the digests until the next try: the revision is an optimization, never
+/// a requirement.
+///
+/// # Arguments
+///
+/// * `conn` - the autocommit connection the batch runs on.
+/// * `key` - the key [`postgres_key`] just read, which says whether the
+///   revision is installed (`rev:` keys) and the catalog watched.
+async fn ensure_schema_revision(conn: &DatabaseConnection, key: &SnapshotKey) {
+    let watched = key.catalog.starts_with("rev:");
+    if watched || conn.get_database_backend() != sea_orm::DatabaseBackend::Postgres {
+        return;
+    }
+    {
+        let Ok(mut tried) = SCHEMA_REVISION_TRIED.lock() else {
+            return;
+        };
+        let tried = tried.get_or_insert_with(HashMap::new);
+        if tried
+            .get(&key.unit)
+            .is_some_and(|at| at.elapsed() < SCHEMA_REVISION_RETRY)
+        {
+            return;
+        }
+        if tried.len() >= SNAPSHOT_MEMO_FILES {
+            tried.clear();
+        }
+        tried.insert(key.unit.clone(), Instant::now());
+    }
+    // A failure (no right to create triggers, a race with another
+    // installer) leaves the digests in charge until the next try.
+    let _ = install_schema_revision(conn, key.revision).await;
+}
+
+/// Installs the Postgres schema revision on the database `conn` reaches,
+/// as [`ensure_schema_revision`] does but now and whatever it tried before.
+///
+/// # Errors
+///
+/// Returns [`DbErr`] when the event trigger is missing and the role is not
+/// a superuser, or when a statement fails.
+#[doc(hidden)]
+pub async fn postgres_install_schema_revision(conn: &DatabaseConnection) -> Result<(), DbErr> {
+    let installed = postgres_key(conn, false)
+        .await
+        .is_some_and(|key| key.revision);
+    install_schema_revision(conn, installed).await
+}
+
+/// Runs [`SCHEMA_REVISION_INSTALL_SQL`] unless `installed`, then
+/// [`SCHEMA_REVISION_WATCH_SQL`], each in a transaction of its own.
+///
+/// # Errors
+///
+/// Returns [`DbErr`] when the event trigger has to be installed and the
+/// role is not a superuser, or when a statement fails.
+async fn install_schema_revision(conn: &DatabaseConnection, installed: bool) -> Result<(), DbErr> {
+    if !installed {
+        if !postgres_role_is_superuser(conn).await {
+            return Err(DbErr::Custom(
+                "unavailable: only a superuser can install the schema revision".into(),
+            ));
+        }
+        run_script_in_transaction(conn, SCHEMA_REVISION_INSTALL_SQL).await?;
+    }
+    run_script_in_transaction(conn, SCHEMA_REVISION_WATCH_SQL).await
+}
+
+/// Whether the role `conn` runs as is a Postgres superuser (false when it
+/// cannot be told).
+async fn postgres_role_is_superuser(conn: &DatabaseConnection) -> bool {
+    let statement = Statement::from_string(
+        sea_orm::DatabaseBackend::Postgres,
+        "SELECT current_setting('is_superuser') = 'on' AS superuser",
+    );
+    match conn.query_one_raw(statement).await {
+        Ok(Some(row)) => query_result_bool(&row, "superuser"),
+        _ => false,
+    }
+}
+
+/// Runs the statements of `script` in order, in one transaction on `conn`,
+/// rolling it back on the first failure.
+///
+/// # Errors
+///
+/// Returns [`DbErr`] when a statement fails or the transaction cannot
+/// commit.
+async fn run_script_in_transaction(
+    conn: &DatabaseConnection,
+    script: &[&str],
+) -> Result<(), DbErr> {
+    let backend = conn.get_database_backend();
+    let txn = conn.begin().await?;
+    for statement in script {
+        if let Err(err) = txn
+            .execute_raw(Statement::from_string(backend, *statement))
+            .await
+        {
+            let _ = txn.rollback().await;
+            return Err(err);
+        }
+    }
+    txn.commit().await
 }
 
 /// The database file and [`SQLITE_SNAPSHOT_KEY_SQL`] key of the snapshot
@@ -762,15 +1244,16 @@ pub async fn sqlite_snapshot_key(conn: &impl ConnectionTrait) -> Option<(String,
     Some((file, format!("{version}:{catalog_rows}:{ledger}")))
 }
 
-/// The last snapshot [`catalog_env_remembered`] loaded for one database (a
-/// SQLite file or a Postgres schema), with the key it was loaded under.
+/// The snapshot parts [`catalog_env_remembered`] last loaded for one
+/// database (a SQLite file or a Postgres schema), each with the key it was
+/// loaded under.
+#[derive(Default)]
 struct SnapshotMemo {
-    /// [`snapshot_key`] of the snapshot.
-    key: String,
-    /// The binding catalog.
-    catalog: SqlTypeEnv,
-    /// The live physical tables, when a host batch loaded them.
-    physical: Option<SqlTypeEnv>,
+    /// The binding catalog, under [`SnapshotKey::catalog`].
+    catalog: Option<(String, Arc<SqlTypeEnv>)>,
+    /// The live physical tables, under [`SnapshotKey::physical`], once a
+    /// host batch has loaded them.
+    physical: Option<(String, Arc<SqlTypeEnv>)>,
 }
 
 /// Most databases [`SNAPSHOT_MEMO`] remembers (the library and the
@@ -782,42 +1265,48 @@ const SNAPSHOT_MEMO_FILES: usize = 64;
 static SNAPSHOT_MEMO: std::sync::Mutex<Option<HashMap<String, SnapshotMemo>>> =
     std::sync::Mutex::new(None);
 
-/// The memoized snapshot of `file` for `key`, when it holds what the
-/// caller needs (the physical tables too, when `physical`).
-fn memo_lookup(file: &str, key: &str, physical: bool) -> Option<(SqlTypeEnv, Option<SqlTypeEnv>)> {
-    let memo = SNAPSHOT_MEMO.lock().ok()?;
-    let entry = memo.as_ref()?.get(file).filter(|entry| entry.key == key)?;
-    if physical {
-        let tables = entry.physical.clone()?;
-        Some((entry.catalog.clone(), Some(tables)))
-    } else {
-        Some((entry.catalog.clone(), None))
-    }
+/// The remembered parts of `key.unit`'s snapshot whose keys match `key`:
+/// the catalog when [`SnapshotKey::catalog`] matches, the physical tables
+/// when [`SnapshotKey::physical`] was read and matches.
+fn memo_lookup(key: &SnapshotKey) -> Remembered {
+    let Ok(memo) = SNAPSHOT_MEMO.lock() else {
+        return (None, None);
+    };
+    let Some(entry) = memo.as_ref().and_then(|memo| memo.get(&key.unit)) else {
+        return (None, None);
+    };
+    let catalog = entry
+        .catalog
+        .as_ref()
+        .filter(|(at, _)| *at == key.catalog)
+        .map(|(_, env)| Arc::clone(env));
+    let physical = key.physical.as_ref().and_then(|wanted| {
+        entry
+            .physical
+            .as_ref()
+            .filter(|(at, _)| at == wanted)
+            .map(|(_, env)| Arc::clone(env))
+    });
+    (catalog, physical)
 }
 
-/// Remembers `loaded` as `file`'s snapshot for `key`, keeping physical
-/// tables an earlier load under the same key already found.
-fn memo_store(file: String, key: String, loaded: &(SqlTypeEnv, Option<SqlTypeEnv>)) {
+/// Remembers `loaded` as `key.unit`'s snapshot: the catalog under
+/// [`SnapshotKey::catalog`], and the physical tables, when loaded, under
+/// [`SnapshotKey::physical`]. Physical tables an earlier host batch loaded
+/// stay when this load did not read them; their own key still checks them.
+fn memo_store(key: &SnapshotKey, (catalog, physical): &Snapshot) {
     let Ok(mut memo) = SNAPSHOT_MEMO.lock() else {
         return;
     };
-    let files = memo.get_or_insert_with(HashMap::new);
-    let physical = match (&loaded.1, files.get(&file)) {
-        (Some(tables), _) => Some(tables.clone()),
-        (None, Some(entry)) if entry.key == key => entry.physical.clone(),
-        (None, _) => None,
-    };
-    if files.len() >= SNAPSHOT_MEMO_FILES && !files.contains_key(&file) {
-        files.clear();
+    let units = memo.get_or_insert_with(HashMap::new);
+    if units.len() >= SNAPSHOT_MEMO_FILES && !units.contains_key(&key.unit) {
+        units.clear();
     }
-    files.insert(
-        file,
-        SnapshotMemo {
-            key,
-            catalog: loaded.0.clone(),
-            physical,
-        },
-    );
+    let entry = units.entry(key.unit.clone()).or_default();
+    entry.catalog = Some((key.catalog.clone(), Arc::clone(catalog)));
+    if let (Some(at), Some(tables)) = (&key.physical, physical) {
+        entry.physical = Some((at.clone(), Arc::clone(tables)));
+    }
 }
 
 /// # Errors
@@ -1489,6 +1978,16 @@ fn query_result_text(row: &QueryResult, column: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Reads a boolean cell by column name; a missing, `NULL` or non-boolean
+/// cell reads as false.
+fn query_result_bool(row: &QueryResult, column: &str) -> bool {
+    row.try_get::<bool>("", column)
+        .ok()
+        .or_else(|| row.try_get::<Option<bool>>("", column).ok().flatten())
+        .unwrap_or(false)
+}
+
+/// Reads an integer cell by column name, accepting 32- and 64-bit values.
 fn query_result_i64(row: &QueryResult, column: &str) -> Option<i64> {
     row.try_get::<i64>("", column)
         .ok()
@@ -2779,7 +3278,7 @@ where
             apply_companions,
         )
         .await?;
-        apply_schema_action_to_env(&mut env, &proof.schema_action);
+        apply_schema_action_to_env(Arc::make_mut(&mut env), &proof.schema_action);
         statements.push(stmt_result);
         if skip_guest_on_prior
             && crate::guest_receipt::should_skip_remaining_guest_work(
@@ -3140,9 +3639,9 @@ where
             return Err(err);
         }
         if let Some(proof) = proof {
-            apply_schema_action_to_env(&mut env, &proof.schema_action);
+            apply_schema_action_to_env(Arc::make_mut(&mut env), &proof.schema_action);
         } else {
-            apply_schema_sql_to_env(&mut env, &canonical);
+            apply_schema_sql_to_env(Arc::make_mut(&mut env), &canonical);
         }
         statements.push(stmt_result);
         if skip_guest_on_prior
@@ -3265,30 +3764,86 @@ where
 }
 
 #[cfg(test)]
+#[path = "typed_schema_revision_tests.rs"]
+mod schema_revision_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The cells of one Postgres key row, read by column name as
+    /// [`postgres_key_from_cells`] reads them.
+    fn key_row(
+        unit: &'static str,
+        revision: &'static str,
+        physical: &'static str,
+    ) -> impl Fn(&str) -> String {
+        let cells = [
+            ("db_unit", unit),
+            ("revision", revision),
+            ("physical_digest", physical),
+            ("catalog_digest", "c"),
+            ("ledger_digest", "l"),
+        ];
+        move |name: &str| {
+            let found = cells.iter().find(|(column, _)| *column == name);
+            found.map_or_else(String::new, |(_, value)| (*value).to_string())
+        }
+    }
+
+    /// A [`SnapshotKey`] for the `postgres:local:/db/public` unit.
+    fn key(catalog: &str, physical: Option<&str>, revision: bool) -> Option<SnapshotKey> {
+        Some(SnapshotKey {
+            unit: "postgres:local:/db/public".into(),
+            catalog: catalog.into(),
+            physical: physical.map(str::to_string),
+            revision,
+        })
+    }
+
     #[test]
-    fn a_postgres_key_needs_every_cell() {
-        let row = |unit: &'static str, physical: &'static str| {
-            let cells = [
-                ("db_unit", unit),
-                ("physical_digest", physical),
-                ("catalog_digest", "c"),
-                ("ledger_digest", "l"),
-            ];
-            move |name: &str| {
-                let found = cells.iter().find(|(column, _)| *column == name);
-                found.map_or_else(String::new, |(_, value)| (*value).to_string())
-            }
-        };
+    fn a_postgres_digest_key_needs_every_cell() {
+        let unit = "postgres:local:/db/public";
         assert_eq!(
-            postgres_key_from_cells(row("postgres:local:/db/public", "p")),
-            Some(("postgres:local:/db/public".into(), "p:c:l".into()))
+            postgres_key_from_cells(key_row(unit, "", "p"), false, true),
+            key("c:l", Some("p"), false)
         );
-        assert_eq!(postgres_key_from_cells(row("", "p")), None);
-        let no_physical = row("postgres:local:/db/public", "");
-        assert_eq!(postgres_key_from_cells(no_physical), None);
+        assert_eq!(
+            postgres_key_from_cells(key_row(unit, "", ""), false, false),
+            key("c:l", None, false),
+            "a catalog key does not need the column digest"
+        );
+        assert_eq!(
+            postgres_key_from_cells(key_row("", "", "p"), false, true),
+            None
+        );
+        assert_eq!(
+            postgres_key_from_cells(key_row(unit, "", ""), false, true),
+            None
+        );
+        assert_eq!(
+            postgres_key_from_cells(key_row(unit, "", "p"), true, true),
+            key("c:l", Some("p"), false),
+            "watched catalog tables mean nothing without the revision"
+        );
+    }
+
+    #[test]
+    fn a_postgres_revision_keys_what_it_covers() {
+        let unit = "postgres:local:/db/public";
+        assert_eq!(
+            postgres_key_from_cells(key_row(unit, "t1", ""), true, true),
+            key("rev:t1", Some("rev:t1"), true)
+        );
+        assert_eq!(
+            postgres_key_from_cells(key_row(unit, "t1", ""), false, true),
+            key("c:l", Some("rev:t1"), true),
+            "unwatched catalog tables keep their digests"
+        );
+        assert_eq!(
+            postgres_key_from_cells(key_row(unit, "t1", ""), true, false),
+            key("rev:t1", None, true)
+        );
     }
 
     #[test]
