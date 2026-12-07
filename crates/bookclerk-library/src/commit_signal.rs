@@ -450,10 +450,6 @@ fn signal_local(topics: CommitTopics) {
     signal(topics);
 }
 
-/// The longest wake request body [`parse_wake_request`] reads, in bytes:
-/// room for every topic many times over.
-pub const MAX_WAKE_REQUEST_BYTES: usize = 1024;
-
 /// The body of the daemon's local wake route (`POST /api/local/wake`):
 /// the topics a local process committed, whose workers should look for
 /// work now.
@@ -479,7 +475,9 @@ impl WakeRequest {
 }
 
 /// Reads a local wake request body from its raw bytes, the way the
-/// daemon's route does.
+/// daemon's route reads it: JSON into [`WakeRequest`] (the route uses the
+/// JSON extractor on the same type). For the `local_wake_request` fuzz
+/// target and its replay test.
 ///
 /// # Arguments
 ///
@@ -491,16 +489,10 @@ impl WakeRequest {
 ///
 /// # Errors
 ///
-/// Returns [`crate::LibraryError::Invalid`] for a body over
-/// [`MAX_WAKE_REQUEST_BYTES`], or one that is not a JSON object whose only
-/// field, written once, is `topics`, an array of topic names
-/// ([`CommitTopic::as_str`]).
+/// Returns [`crate::LibraryError::Invalid`] for a body that is not a JSON
+/// object whose only field, written once, is `topics`, an array of topic
+/// names ([`CommitTopic::as_str`]).
 pub fn parse_wake_request(body: &[u8]) -> crate::Result<CommitTopics> {
-    if body.len() > MAX_WAKE_REQUEST_BYTES {
-        return Err(crate::LibraryError::Invalid(format!(
-            "wake body is over {MAX_WAKE_REQUEST_BYTES} bytes"
-        )));
-    }
     serde_json::from_slice::<WakeRequest>(body)
         .map(|request| request.topic_set())
         .map_err(|err| crate::LibraryError::Invalid(format!("wake body: {err}")))
@@ -729,8 +721,6 @@ mod tests {
                 String::from_utf8_lossy(bad)
             );
         }
-        let long = format!(r#"{{"topics":[{}"jobs"]}}"#, r#""jobs","#.repeat(200));
-        assert!(parse_wake_request(long.as_bytes()).is_err());
     }
 
     #[test]

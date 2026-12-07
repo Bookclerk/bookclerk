@@ -388,7 +388,7 @@
           "Jobs"
         ],
         "summary": "Wakes this daemon's workers for commits a local CLI command made.",
-        "description": "A hint only: the workers re-read the database, so a wake for work that\nis gone costs one pass, and a lost wake delays work until the next\nbackstop pass (about a minute). Takes the operator token as a Bearer\nheader from a direct loopback connection only. With operator\nauthentication off, any direct loopback caller may wake the workers.\n\n# Errors\n\nReturns 403 when the request is not a direct loopback call, 401 when\nthe Bearer token is missing or wrong, 429 when this client is locked\nout after failed attempts, and 400 when the body names no list of known\ntopics.",
+        "description": "A hint only: the workers re-read the database, so a wake for work that\nis gone costs one pass, and a lost wake delays work until the next\nbackstop pass (about a minute). Takes the operator token as a Bearer\nheader from a direct loopback connection only. With operator\nauthentication off, any direct loopback caller may wake the workers.\n\n# Errors\n\nReturns 403 when the request is not a direct loopback call, 401 when\nthe Bearer token is missing or wrong, 429 when this client is locked\nout after failed attempts. The JSON extractor answers 400, 415 or 422\nfor a body that is not a `WakeRequest`.",
         "operationId": "post_local_wake",
         "requestBody": {
           "content": {
@@ -405,18 +405,8 @@
             "description": "The workers of the named topics were woken."
           },
           "400": {
-            "description": "The body is not a list of known topics. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The body is not syntactically valid JSON.",
             "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                },
-                "example": {
-                  "error": "bad_request",
-                  "message": "The request could not be understood.",
-                  "status": 400
-                }
-              },
               "text/plain": {
                 "schema": {
                   "type": "string"

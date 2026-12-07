@@ -679,11 +679,10 @@ only that. The others check:
   one-result pages against an independent scan of the fixture columns.
   The Library replays the same target and verifies the expected work sets
   recorded in the named search seeds.
-- **`local_wake_request`**: the input is the request body. The route
-  parses it only for a direct loopback caller with the operator token,
-  or any direct loopback caller while operator authentication is off. It
-  is accepted exactly when it is at most 1024 bytes of one JSON object
-  whose only key, written once, is `topics`, an array of strings each
+- **`local_wake_request`**: the input is the request body, which any
+  direct loopback caller can send (the route's JSON extractor reads it
+  before the token check). It is accepted exactly when it is one JSON
+  object whose only key, written once, is `topics`, an array of strings each
   naming a topic (`jobs`, `events`, `deliveries`, `control`, `links`), as
   an untyped reading of the JSON and the oracle's own name table agree;
   an accepted body yields exactly the named topics. The shared oracle is

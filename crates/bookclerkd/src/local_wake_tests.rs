@@ -90,17 +90,6 @@ async fn a_wake_from_off_the_machine_or_through_a_proxy_is_refused() {
 }
 
 #[tokio::test]
-async fn an_unauthenticated_body_is_never_parsed() {
-    let (_state, app, _library) = crate::auth::tests::phase2_harness(TOKEN).await;
-    let res = app
-        .oneshot(wake(loopback(), None, "not json"))
-        .await
-        .unwrap();
-    // The token check answers before the body is read.
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
 async fn an_unknown_topic_is_rejected() {
     let (_state, app, _library) = crate::auth::tests::phase2_harness(TOKEN).await;
     let res = app
@@ -108,7 +97,7 @@ async fn an_unknown_topic_is_rejected() {
         .oneshot(wake(loopback(), Some(TOKEN), r#"{"topics":["users"]}"#))
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let res = app
         .oneshot(wake(loopback(), Some(TOKEN), r#"{"topics":[]}"#))
         .await

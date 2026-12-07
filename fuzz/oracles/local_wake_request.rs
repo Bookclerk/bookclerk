@@ -3,14 +3,12 @@
 //! (`docs/adr/untrusted-input-fuzzing.md`).
 //!
 //! The boundary is the body of the daemon's local wake route,
-//! `POST /api/local/wake` ([`parse_wake_request`]). The route parses it
-//! only for a direct loopback caller with the operator token, or for any
-//! direct loopback caller while operator authentication is off, so any
+//! `POST /api/local/wake` ([`parse_wake_request`], the type the route's
+//! JSON extractor reads). Any direct loopback caller can send it, so any
 //! bytes.
 //!
 //! The invariant, checked against an untyped reading of the JSON: a body
-//! is accepted exactly when it is at most 1024 bytes of one JSON object
-//! whose only key, written once, is `topics`, an array of strings each
+//! is accepted exactly when it is one JSON object whose only key, written once, is `topics`, an array of strings each
 //! naming a topic (`jobs`, `events`, `deliveries`, `control`, `links`).
 //! An accepted body yields exactly the named topics.
 
@@ -18,9 +16,6 @@ use bookclerk_library::commit_signal::{parse_wake_request, CommitTopic};
 use bookclerk_library::LibraryError;
 use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;
-
-/// Longest body the route reads, in bytes.
-const MAX_BODY_BYTES: usize = 1024;
 
 /// The topic names, as this oracle states them (independent of the
 /// parser's own name table).
@@ -76,9 +71,6 @@ pub fn check(data: &[u8]) -> bool {
 /// The documented reading of `data`: the named topics, or `None` for a
 /// refused body.
 fn expected(data: &[u8]) -> Option<Vec<CommitTopic>> {
-    if data.len() > MAX_BODY_BYTES {
-        return None;
-    }
     let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(data) else {
         return None;
     };

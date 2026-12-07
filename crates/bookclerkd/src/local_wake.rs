@@ -18,19 +18,18 @@
 //! The route takes the operator token as a Bearer header (never a
 //! session cookie, which a browser could send) and only a direct
 //! loopback connection, like the tray hand-off. Wrong tokens count toward
-//! the sign-in throttle. The body is parsed only after that check, by
-//! [`commit_signal::parse_wake_request`], the `local_wake_request` fuzz
-//! target's boundary (with operator authentication off, any direct
-//! loopback caller reaches it).
+//! the sign-in throttle. The body is read with the JSON extractor as a
+//! [`WakeRequest`], the type the `local_wake_request` fuzz target drives
+//! through [`commit_signal::parse_wake_request`].
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use bookclerk_library::commit_signal::{self, CommitTopic};
+use axum::Json;
+use bookclerk_library::commit_signal::{self, CommitTopic, WakeRequest};
 
 use crate::api::AppState;
 use crate::auth::{
@@ -49,16 +48,15 @@ use crate::auth::{
 ///
 /// Returns 403 when the request is not a direct loopback call, 401 when
 /// the Bearer token is missing or wrong, 429 when this client is locked
-/// out after failed attempts, and 400 when the body names no list of known
-/// topics.
+/// out after failed attempts. The JSON extractor answers 400, 415 or 422
+/// for a body that is not a `WakeRequest`.
 #[utoipa::path(
     post,
     path = "/api/local/wake",
     security(("operatorToken" = [])),
-    request_body = bookclerk_library::commit_signal::WakeRequest,
+    request_body = WakeRequest,
     responses(
         (status = 204, description = "The workers of the named topics were woken."),
-        (status = 400, description = "The body is not a list of known topics."),
         (status = 401, description = "The Bearer token is missing or wrong."),
         (status = 403, description = "The request did not come straight from loopback."),
         (status = 429, description = "Too many failed attempts from this client; retry after `Retry-After` seconds.", body = crate::auth::LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "too_many_requests", "message": "Too many failed login attempts. Try again in 45 seconds.", "status": 429, "retry_after_secs": 45})),
@@ -69,7 +67,7 @@ pub(crate) async fn post_local_wake(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     ClientIp(client_key): ClientIp,
     headers: HeaderMap,
-    body: Bytes,
+    Json(body): Json<WakeRequest>,
 ) -> Result<Response, StatusCode> {
     if !is_direct_loopback_handoff(addr, &headers) {
         tracing::warn!(%addr, "local wake refused from a non-direct-loopback peer");
@@ -88,11 +86,7 @@ pub(crate) async fn post_local_wake(
         }
         auth.clear_login_failures(&client_key).await;
     }
-    // Parsed only once the caller proved it is the operator (or operator
-    // authentication is off), through the fuzzed sans-IO reader.
-    let Ok(topics) = commit_signal::parse_wake_request(&body) else {
-        return Err(StatusCode::BAD_REQUEST);
-    };
+    let topics = body.topic_set();
     tracing::debug!(
         topics = ?topics.iter().map(CommitTopic::as_str).collect::<Vec<_>>(),
         "local wake"
