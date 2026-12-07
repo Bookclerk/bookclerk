@@ -3225,4 +3225,6 @@ mod tests {
             .expect_err("physical mismatch must fail");
         assert!(err.contains("does not match the physical table"), "{err}");
     }
+
+    mod catalog_memo_postgres_tests;
 }
