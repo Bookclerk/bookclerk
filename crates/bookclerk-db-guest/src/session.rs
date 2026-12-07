@@ -1651,9 +1651,22 @@ async fn until<T>(
 /// dropped instead (the driver then rolls back or closes the connection).
 const ABANDON_ROLLBACK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Rolls back an expired view's stack within [`ABANDON_ROLLBACK_WAIT`], else
-/// drops it.
+/// Rolls back an expired view's stack.
+///
+/// On PostgreSQL the rollback is awaited in full, so the view's lane frees
+/// only once its connection is usable again: the rollback queues behind any
+/// statement still running, and every statement of a view runs under a
+/// `statement_timeout` set before each operation from the view's end (see
+/// [`bound_view_statements`]), so the server ends it. Elsewhere the rollback
+/// gets [`ABANDON_ROLLBACK_WAIT`], then the stack is dropped.
 async fn abandon_stack(stack: &mut Vec<(String, DatabaseTransaction)>) {
+    let on_postgres = stack
+        .first()
+        .is_some_and(|(_, txn)| ConnectionTrait::get_database_backend(txn) == DbBackend::Postgres);
+    if on_postgres {
+        let _ = rollback_stack(stack).await;
+        return;
+    }
     if tokio::time::timeout(ABANDON_ROLLBACK_WAIT, rollback_stack(stack))
         .await
         .is_err()
@@ -1670,6 +1683,13 @@ async fn run_txn_op(
     op: TxnOp,
     view_end_unix_ms: Option<u64>,
 ) -> Flow {
+    // Every operation on a PostgreSQL view, an identity export as much as a
+    // batch, runs under a server-side timeout that ends at the view's end.
+    // A failure here leaves the transaction broken, so the operation itself
+    // reports it.
+    if let Some((_, top)) = stack.last() {
+        let _ = bound_view_statements(top, view_end_unix_ms).await;
+    }
     match op {
         TxnOp::Query { txn_id, dto, reply } => {
             let result = match stack_txn(stack, &txn_id) {
@@ -1749,10 +1769,6 @@ async fn run_txn_op(
                             .then_some(envelope.request.deadline_unix_ms),
                         view_end_unix_ms,
                     );
-                    if let Err(err) = bound_view_statements(txn, view_end_unix_ms).await {
-                        let _ = reply.send(Err(plugin_error_from_db_err(&err)));
-                        return Flow::Continue;
-                    }
                     bookclerk_db_exec::execute_typed_on_txn_envelope(
                         bookclerk_db_exec::PhysicalEngine::from_adapter_backend(
                             ConnectionTrait::get_database_backend(txn),
@@ -2953,13 +2969,14 @@ mod tests {
         .await
         .expect("the view's end must stop the statement");
         let err = outcome.expect_err("stopped");
-        // The engine interrupts the statement once the budget runs out.
+        // Either the engine interrupts the statement once the budget runs
+        // out, or the worker's own timer answers first and ends the view.
         assert!(
             matches!(
                 err.code,
                 bookclerk_plugin_abi::PluginErrorCode::Cancelled
                     | bookclerk_plugin_abi::PluginErrorCode::DeadlineExceeded
-            ),
+            ) || err.message.contains(WORKER_CLOSED),
             "{err:?}"
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(15));
@@ -4088,4 +4105,5 @@ mod tests {
     }
 
     mod catalog_memo_postgres_tests;
+    mod view_expiry_postgres_tests;
 }
