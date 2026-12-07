@@ -36,9 +36,10 @@ pub const MAX_WAITING_WEBHOOK_DELIVERIES: u32 = 10_000;
 /// a pull always returns at least one waiting delivery.
 pub const MAX_WEBHOOK_PULL_PAGE_BYTES: usize = 4 * 1024 * 1024;
 
-/// Most lease ids one statement names, kept under the smallest advertised
-/// bind limit with room for the instance and name.
-const LEASES_PER_STATEMENT: usize = 32;
+/// Most lease ids one statement names: the BookclerkSQL minimum bind count
+/// less the instance and name. A lease id is a few dozen bytes, so a full
+/// statement stays far under the minimum payload.
+const LEASES_PER_STATEMENT: usize = bookclerk_plugin_abi::HOST_MIN_BINDS as usize - 2;
 
 /// Largest kept-headers JSON a stored row may claim: every header at its
 /// longest name and value, with JSON quoting, plus framing.

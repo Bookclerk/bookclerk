@@ -17,6 +17,7 @@
 //! existed, or before its filter took the edition, is copied there by the
 //! next acquire run.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -31,6 +32,9 @@ use crate::FileRole;
 /// Failed attempts after which a pending copy turns [`CopyState::Failed`]
 /// and is no longer retried in the background.
 pub const MAX_COPY_ATTEMPTS: u32 = 8;
+
+/// Columns one `edition_copies` row binds on insert.
+const COPY_COLUMNS: usize = 9;
 
 /// Delay before the first background retry of a failed copy; each later
 /// failure doubles it, up to [`COPY_RETRY_MAX_DELAY`].
@@ -301,9 +305,15 @@ impl LibraryStore {
         )
         .await?;
         let now = stored_time(Utc::now());
-        let mut recorded = 0;
-        for file in files {
-            let inserted = edition_copies::Entity::insert(edition_copies::ActiveModel {
+        // One row per destination: its first audio file in key order, as
+        // the row-at-a-time inserts this replaces kept. The rows go in as
+        // few multi-row inserts as the backend's binds and statement size
+        // admit (usually one).
+        let mut seen = BTreeSet::new();
+        let rows: Vec<edition_copies::ActiveModel> = files
+            .into_iter()
+            .filter(|file| seen.insert(file.destination.clone()))
+            .map(|file| edition_copies::ActiveModel {
                 edition_id: Set(edition_id.to_owned()),
                 destination: Set(file.destination),
                 state: Set(CopyState::Stored.as_str().to_owned()),
@@ -314,7 +324,9 @@ impl LibraryStore {
                 updated_at: Set(now.clone()),
                 write_id: Set(new_write_id()),
             })
-            .on_conflict(
+            .collect();
+        let insert = |part: &[edition_copies::ActiveModel]| {
+            edition_copies::Entity::insert_many(part.iter().cloned()).on_conflict(
                 OnConflict::columns([
                     edition_copies::Column::EditionId,
                     edition_copies::Column::Destination,
@@ -322,12 +334,20 @@ impl LibraryStore {
                 .do_nothing()
                 .to_owned(),
             )
-            .exec_without_returning(self.db())
-            .await
-            .map_err(LibraryError::Orm)?;
-            if inserted > 0 {
-                recorded += 1;
-            }
+        };
+        let fits = |part: &[edition_copies::ActiveModel]| {
+            crate::control_plane::sea_exec(&insert(part))
+                .map_or(true, |stmt| self.admits_read(&stmt))
+        };
+        let mut recorded = 0;
+        for part in
+            super::holdings::fitting_chunks(&rows, self.wide_lookup_chunk() / COPY_COLUMNS, fits)
+        {
+            let inserted = insert(part)
+                .exec_without_returning(self.db())
+                .await
+                .map_err(LibraryError::Orm)?;
+            recorded += usize::try_from(inserted).unwrap_or(usize::MAX);
         }
         Ok(recorded)
     }
@@ -340,22 +360,22 @@ impl LibraryStore {
     ///
     /// Returns an error when the read fails.
     pub async fn copies_of_editions(&self, edition_ids: &[String]) -> Result<Vec<EditionCopy>> {
-        let mut copies = Vec::new();
-        // One page of acquire candidates at a time, so the bound list stays
-        // well inside every adapter's bind limit.
-        for chunk in edition_ids.chunks(COPIES_READ_CHUNK) {
-            let rows = super::keyset::read_keyset(
-                self,
+        let copies = super::library_model::find_chunked_paged::<edition_copies::Entity, _>(
+            self,
+            edition_ids,
+            &[
+                edition_copies::Column::EditionId,
+                edition_copies::Column::Destination,
+            ],
+            |part| {
                 edition_copies::Entity::find()
-                    .filter(edition_copies::Column::EditionId.is_in(chunk.iter().cloned())),
-                &[
-                    edition_copies::Column::EditionId,
-                    edition_copies::Column::Destination,
-                ],
-            )
-            .await?;
-            copies.extend(rows.into_iter().filter_map(EditionCopy::from_row));
-        }
+                    .filter(edition_copies::Column::EditionId.is_in(part.iter().cloned()))
+            },
+        )
+        .await?
+        .into_iter()
+        .filter_map(EditionCopy::from_row)
+        .collect();
         Ok(copies)
     }
 
@@ -449,9 +469,6 @@ impl LibraryStore {
         Ok(())
     }
 }
-
-/// Editions read per statement by [`LibraryStore::copies_of_editions`].
-const COPIES_READ_CHUNK: usize = 16;
 
 #[cfg(test)]
 mod tests {
@@ -641,8 +658,9 @@ mod tests {
     }
 
     /// An edition with audio file rows and no copies gets a stored copy per
-    /// destination its audio is on; existing copies are kept. Runs under
-    /// every database test profile.
+    /// destination its audio is on, keyed by its first audio file there,
+    /// in one multi-row insert; existing copies are kept. Runs under every
+    /// database test profile.
     #[tokio::test]
     async fn copies_are_recorded_from_an_editions_audio_files() {
         for profile in Profile::ALL {
@@ -652,6 +670,7 @@ mod tests {
             let owner = crate::FileOwner::Edition(one.clone());
             for (destination, key, role) in [
                 ("local", "A/One.m4b", FileRole::Audio),
+                ("local", "A/Two.m4b", FileRole::Audio),
                 ("local", "A/One.jpg", FileRole::Cover),
                 ("s3", "lib/one.m4b", FileRole::Audio),
                 ("nas", "One/One.m4b", FileRole::Audio),

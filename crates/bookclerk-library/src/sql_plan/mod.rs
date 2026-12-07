@@ -307,7 +307,7 @@ fn authorize_typed_request_as(
         stmt.kind = host_statement_kind(&stmt.sql);
     }
     // A nonzero `maxRows` on a RETURNING statement is a boundedness claim
-    // adapters may rely on (D1 commits before it can inspect results). The
+    // adapters may rely on (to size a reply before it runs). The
     // claim must be host-proven from the authorized SQL shape — a caller's
     // number is never trusted.
     for (i, stmt) in req.statements.iter().enumerate() {
@@ -573,13 +573,13 @@ pub fn proxy_write_kind(sql: &str) -> bookclerk_plugin_abi::DbPlanStatementKind 
 /// Rewrites a SeaORM proxy single-row `INSERT` to return the table's identity
 /// key.
 ///
-/// The typed DB ABI carries no last-insert-id (D1 / Postgres portability), so
+/// The typed DB ABI carries no last-insert-id (Postgres portability), so
 /// a proxy write cannot report SeaORM's `last_insert_id` from `rowsAffected`.
 /// When `sql` is an `INSERT [OR …] INTO t (…) VALUES (…)` of exactly one tuple
 /// and `catalog` gives `t` an `INTEGER PRIMARY KEY AUTOINCREMENT` column, this
 /// returns `sql` with `RETURNING <identity>` appended. The result is proven
 /// single-row ([`bookclerk_plugin_abi::returning_single_row_proven`]), so it
-/// may carry `maxRows = 1` on every adapter, including D1.
+/// may carry `maxRows = 1` on every adapter.
 ///
 /// Returns `None` for every other shape (already `RETURNING`, `INSERT …
 /// SELECT`, multi-tuple `VALUES`, `ON CONFLICT` upserts, tables without an
@@ -1274,7 +1274,7 @@ mod limits_tests {
             "INSERT INTO missing (token) VALUES (?)",
             // Already returns rows.
             "INSERT INTO sessions (token) VALUES (?) RETURNING id",
-            // Unbounded row sources: not provable for D1.
+            // Unbounded row sources: not provable.
             "INSERT INTO sessions (token) VALUES (?), (?)",
             "INSERT INTO sessions (token) SELECT token FROM sessions",
             "INSERT INTO sessions (token) VALUES (?) ON CONFLICT (token) DO NOTHING",

@@ -1,7 +1,7 @@
 //! Host compiler for named `DbAtomicParams` into a generic SQL plan.
 //!
-//! Control flow lives in `WHERE` clauses (and a status `SELECT`) so D1 and
-//! other non-interactive backends never need mid-transaction round-trips.
+//! Control flow lives in `WHERE` clauses (and a status `SELECT`) so a named
+//! operation is one atomic batch with no mid-transaction round trips.
 //! Consume-once ops use `DELETE … RETURNING`. Receipt wrapping is host SQL.
 
 use crate::atomic_ops::{atomic_status, AcquireWriteGuard, DbAtomicParams};
@@ -350,7 +350,7 @@ fn validate_publish_domain_event(op: &DbAtomicParams) -> std::result::Result<(),
     Ok(())
 }
 
-/// Builds the D1 batch for `op`. `now` is the RFC 3339 timestamp shared by
+/// Builds the atomic batch for `op`. `now` is the RFC 3339 timestamp shared by
 /// every statement in the batch (consume correlation, `updated_at`, sessions).
 fn plan_atomic(
     operation_id: &str,
@@ -1369,7 +1369,7 @@ fn wrap_consume(
     ok_json: &str,
     now: &str,
 ) -> AtomicPlan {
-    // SQLite (and D1) reject `DELETE … RETURNING` in a subquery. Copy the row
+    // SQLite rejects `DELETE … RETURNING` in a subquery. Copy the row
     // into the receipt first with a unique `consume_key` so a second caller
     // cannot also observe it, then delete the source row.
     let insert_from_row = format!(

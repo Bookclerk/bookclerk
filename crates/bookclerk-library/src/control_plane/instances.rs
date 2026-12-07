@@ -144,7 +144,7 @@ pub async fn create_node_local_instance(
 /// GraphicAudio startup uses this so a second process start keeps the original id.
 /// Concurrent calls, including two connections to the same file, share one
 /// inserted row. The claim is one canonical host batch (no interactive
-/// `BEGIN`), so D1 and other non-interactive adapters can run it. A lock or
+/// `BEGIN`), so every adapter runs it in one round trip. A lock or
 /// uniqueness failure retries that batch. Explicit [`create_plugin_instance`]
 /// can still mint another row for the same key; that path does not claim the
 /// default enrollment.

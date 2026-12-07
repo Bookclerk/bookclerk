@@ -142,7 +142,7 @@ pub use plugin::{
 /// Each version is recorded as a `bookclerk_schema_migrations` row (adapters
 /// must advertise `schemaMigrations`). The live connection backend lowers
 /// each [`MigrationOp`] at the adapter boundary (Postgres) or applies it
-/// verbatim (SQLite / D1).
+/// verbatim (SQLite).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostMigrationStep {
     /// `bookclerk_schema_migrations.version` for this step.
