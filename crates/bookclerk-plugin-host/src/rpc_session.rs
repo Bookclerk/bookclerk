@@ -3074,9 +3074,57 @@ fn spawn_db_call<T, F>(
     T: 'static,
     F: std::future::Future<Output = Result<T>> + 'static,
 {
+    let Some(reply) = gate_queued_call(reply, &session_cancel, &cancel, deadline_unix_ms) else {
+        return;
+    };
+    let running = calls.start();
+    bookclerk_config::task::spawn_local(async move {
+        let _running = running;
+        let _admission = admission;
+        // Checked again once the task runs: the caller may have left, or
+        // the deadline passed, since it was spawned. `call` has not been
+        // polled yet, so the guest has seen nothing.
+        let Some(reply) = gate_queued_call(reply, &session_cancel, &cancel, deadline_unix_ms)
+        else {
+            return;
+        };
+        let out = tokio::select! {
+            biased;
+            () = wait_flag(session_cancel) => Err(crate::authority::fenced_error()),
+            () = wait_flag(cancel) => Err(crate::vat_admission::cancelled()),
+            out = call => out,
+        };
+        let _ = reply.send(out);
+    });
+}
+
+/// Lets a queued call through to the guest, or answers it without the guest
+/// seeing it.
+///
+/// A call whose caller has gone is dropped without an answer; one whose
+/// session was fenced, that was cancelled, or whose deadline passed is
+/// answered with that error.
+///
+/// # Arguments
+///
+/// * `reply` - Where the call's result goes.
+/// * `session_cancel` - The session's fence.
+/// * `cancel` - The caller's cancel flag.
+/// * `deadline_unix_ms` - The request's deadline (`0` = none).
+///
+/// # Returns
+///
+/// `reply` when the call should run, else `None` (already answered or
+/// abandoned).
+fn gate_queued_call<T>(
+    reply: oneshot::Sender<Result<T>>,
+    session_cancel: &AtomicBool,
+    cancel: &AtomicBool,
+    deadline_unix_ms: u64,
+) -> Option<oneshot::Sender<Result<T>>> {
     if reply.is_closed() {
         // The caller gave up while the call was queued.
-        return;
+        return None;
     }
     let refused = if session_cancel.load(Ordering::SeqCst) {
         Some(crate::authority::fenced_error())
@@ -3089,22 +3137,13 @@ fn spawn_db_call<T, F>(
     } else {
         None
     };
-    if let Some(err) = refused {
-        let _ = reply.send(Err(err));
-        return;
+    match refused {
+        Some(err) => {
+            let _ = reply.send(Err(err));
+            None
+        }
+        None => Some(reply),
     }
-    let running = calls.start();
-    bookclerk_config::task::spawn_local(async move {
-        let _running = running;
-        let _admission = admission;
-        let out = tokio::select! {
-            biased;
-            () = wait_flag(session_cancel) => Err(crate::authority::fenced_error()),
-            () = wait_flag(cancel) => Err(crate::vat_admission::cancelled()),
-            out = call => out,
-        };
-        let _ = reply.send(out);
-    });
 }
 
 /// How many autocommit database calls a vat has running beside its loop.
@@ -4391,6 +4430,19 @@ fn vat_thread(
                         }
                     }
                 });
+                // A stop closes admission at once, even while the loop is
+                // busy with a call (a `begin` waiting on the writer, say), so
+                // callers waiting for a slot are answered `unavailable`
+                // instead of waiting for the loop to come round. Calls
+                // already admitted keep their slots and run on.
+                let stop_closes_admission = bookclerk_config::task::spawn_local({
+                    let stop = Arc::clone(&stop);
+                    let admission = Arc::clone(&close_admission.0);
+                    async move {
+                        stop.requested().await;
+                        admission.close();
+                    }
+                });
                 // Set when the vat was asked to stop (rather than finding its
                 // guest gone or its session fenced): accepted database calls
                 // then get to answer before the guest is asked to stop.
@@ -5239,6 +5291,14 @@ fn vat_thread(
                             cancel,
                             reply,
                         } => {
+                            let Some(reply) = gate_queued_call(
+                                reply,
+                                &session_cancel,
+                                &cancel,
+                                request.request.deadline_unix_ms,
+                            ) else {
+                                continue;
+                            };
                             let out = tokio::select! {
                                 biased;
                                 () = wait_flag(Arc::clone(&session_cancel)) => {
@@ -5373,6 +5433,14 @@ fn vat_thread(
                             cancel,
                             reply,
                         } => {
+                            let Some(reply) = gate_queued_call(
+                                reply,
+                                &session_cancel,
+                                &cancel,
+                                request.request.deadline_unix_ms,
+                            ) else {
+                                continue;
+                            };
                             let out = tokio::select! {
                                 biased;
                                 () = wait_flag(Arc::clone(&session_cancel)) => {
@@ -5397,10 +5465,14 @@ fn vat_thread(
                         }
                     }
                 }
-                // No new database call starts, and every caller still waiting
-                // for a slot is answered at once.
+                // No new database call starts, every caller still waiting
+                // for a slot is answered at once, and every call still queued
+                // is dropped, so its caller is answered `unavailable` now
+                // rather than after the drain below.
                 dispatcher.abort();
+                stop_closes_admission.abort();
                 close_admission.0.close();
+                drop(rx);
                 if stop_requested {
                     let left = drain_db_calls(&db_calls, DB_CALL_DRAIN, &session_cancel).await;
                     if left > 0 {
@@ -6386,6 +6458,8 @@ mod tests {
                 },
             );
             assert_eq!(calls.running(), 1);
+            // Let the call start, then leave.
+            tokio::task::yield_now().await;
             drop(answer);
             let left = super::drain_db_calls(
                 &calls,

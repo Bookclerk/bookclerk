@@ -11,8 +11,8 @@ use bookclerk_config::task::JoinSetExt;
 
 use super::{
     binding_share, Admission, Ingress, VatAdmission, VatStop, DB_CALL_LANES, DB_CALL_QUEUE,
-    DB_HANDLE_LANES, DB_HANDLE_QUEUE, DB_STREAM_LANES, DB_VIEW_OPEN_LANES, VAT_CONTROL_SLOTS,
-    VAT_LOOP_SLOTS,
+    DB_HANDLE_LANES, DB_HANDLE_QUEUE, DB_HANDLE_REQUEST_BYTES, DB_REQUEST_BYTES, DB_STREAM_LANES,
+    DB_VIEW_OPEN_LANES, DB_VIEW_OPEN_QUEUE, VAT_CONTROL_SLOTS, VAT_LOOP_SLOTS,
 };
 
 /// A flag that never rises.
@@ -317,61 +317,197 @@ async fn control_slots_stay_free_while_every_other_class_is_full() {
     assert!(still_waits(&admission, Ingress::Control).await);
 }
 
+/// Waits until `count` callers sit in `lanes`' waiting room.
+async fn until_waiting(lanes: &super::Lanes, count: usize) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while lanes.waiting.load(std::sync::atomic::Ordering::SeqCst) < count {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("every waiter is counted");
+}
+
 #[tokio::test]
-async fn waiting_view_opens_never_hold_up_a_batch_on_an_open_view() {
+async fn a_full_room_of_view_opens_never_refuses_a_batch_on_an_open_view() {
     let admission = std::sync::Arc::new(VatAdmission::new());
     let mut held = Vec::new();
     for _ in 0..DB_VIEW_OPEN_LANES {
         held.push(admit_now(&admission, Ingress::ViewOpen).await);
     }
-    // More opens wait (as they would behind an open SQLite view).
+    // Fill the opens' waiting room (as opens would behind an open SQLite
+    // view).
     let mut opens = tokio::task::JoinSet::new();
-    for _ in 0..DB_HANDLE_LANES {
+    for _ in 0..DB_VIEW_OPEN_QUEUE {
         let admission = std::sync::Arc::clone(&admission);
         opens.spawn_traced(async move {
             let _ = admission.admit(Ingress::ViewOpen, &UNSET).await;
         });
     }
-    drop(
-        admit_now(
-            &admission,
-            Ingress::Handle {
-                request_bytes: 64,
-                deadline_unix_ms: 0,
-            },
-        )
-        .await,
-    );
+    until_waiting(&admission.view_opens, DB_VIEW_OPEN_QUEUE).await;
+    let err = admission
+        .admit(Ingress::ViewOpen, &UNSET)
+        .await
+        .err()
+        .expect("the opens' room is full");
+    assert_eq!(code(err), "unavailable");
+    // Every handle lane is still free to a batch.
+    for _ in 0..DB_HANDLE_LANES {
+        held.push(
+            admit_now(
+                &admission,
+                Ingress::Handle {
+                    request_bytes: 64,
+                    deadline_unix_ms: 0,
+                },
+            )
+            .await,
+        );
+    }
     opens.abort_all();
     const { assert!(DB_HANDLE_QUEUE > DB_HANDLE_LANES) };
 }
 
 #[tokio::test]
-async fn request_bytes_bound_what_holds_lanes() {
-    let admission = VatAdmission::new();
-    let big = super::DB_REQUEST_BYTES / 2;
-    let first = admit_now(&admission, call_with(Some("a"), big, false)).await;
-    // One binding's share of bytes is three quarters of the budget.
-    assert!(still_waits(&admission, call_with(Some("a"), big, false)).await);
-    let second = admit_now(&admission, call_with(Some("b"), big, false)).await;
-    // The whole budget is now held.
-    assert!(still_waits(&admission, call_with(Some("c"), big, false)).await);
-    // A request larger than the budget is still admitted once it is free.
-    drop((first, second));
+async fn request_bytes_are_charged_on_entry_and_refused_when_they_do_not_fit() {
+    let admission = std::sync::Arc::new(VatAdmission::new());
+    // Every lane is taken by small calls, so the next calls wait.
+    let mut held = Vec::new();
+    for i in 0..DB_CALL_LANES {
+        let name = format!("l{}", i % 2);
+        held.push(admit_now(&admission, db_call(Some(&name))).await);
+    }
+    // Just under half the budget, so the small calls' bytes still leave
+    // room for two of them.
+    let big = DB_REQUEST_BYTES / 2 - 1024 * 1024;
+    let first = {
+        let admission = std::sync::Arc::clone(&admission);
+        bookclerk_config::task::spawn(async move {
+            drop(
+                admission
+                    .admit(call_with(Some("a"), big, false), &UNSET)
+                    .await,
+            );
+        })
+    };
+    until_waiting(&admission.db, 1).await;
+    // The waiting call already holds its bytes: one binding's share is three
+    // quarters of the budget, so a second half-budget call there is refused
+    // at once rather than left waiting uncharged.
+    let err = admission
+        .admit(call_with(Some("a"), big, false), &UNSET)
+        .await
+        .err()
+        .expect("over the binding's byte share");
+    assert_eq!(code(err), "unavailable");
+    let second = {
+        let admission = std::sync::Arc::clone(&admission);
+        bookclerk_config::task::spawn(async move {
+            drop(
+                admission
+                    .admit(call_with(Some("b"), big, false), &UNSET)
+                    .await,
+            );
+        })
+    };
+    until_waiting(&admission.db, 2).await;
+    // The whole budget is now held by waiting calls.
+    let err = admission
+        .admit(call_with(Some("c"), big, false), &UNSET)
+        .await
+        .err()
+        .expect("over the vat's byte budget");
+    assert_eq!(code(err), "unavailable");
+    // A caller that gives up returns its bytes.
+    first.abort();
+    let _ = first.await;
+    second.abort();
+    let _ = second.await;
+    drop(held);
+    // A request larger than the budget is clamped to it and admitted once
+    // the bytes are free.
     let _huge = admit_now(&admission, call_with(None, usize::MAX, false)).await;
 }
 
 #[tokio::test]
-async fn streamed_calls_have_a_cap_of_their_own() {
+async fn handle_batches_have_request_bytes_of_their_own() {
     let admission = VatAdmission::new();
+    // Autocommit calls holding the whole autocommit budget leave the
+    // handles' budget untouched.
+    let _a = admit_now(
+        &admission,
+        call_with(Some("a"), DB_REQUEST_BYTES / 2, false),
+    )
+    .await;
+    let _b = admit_now(
+        &admission,
+        call_with(Some("b"), DB_REQUEST_BYTES / 2, false),
+    )
+    .await;
+    let batch = admit_now(
+        &admission,
+        Ingress::Handle {
+            request_bytes: DB_HANDLE_REQUEST_BYTES,
+            deadline_unix_ms: 0,
+        },
+    )
+    .await;
+    let err = admission
+        .admit(
+            Ingress::Handle {
+                request_bytes: 64,
+                deadline_unix_ms: 0,
+            },
+            &UNSET,
+        )
+        .await
+        .err()
+        .expect("the handles' budget is held");
+    assert_eq!(code(err), "unavailable");
+    drop(batch);
+}
+
+#[tokio::test]
+async fn one_binding_never_takes_every_stream() {
+    let admission = VatAdmission::new();
+    let share = binding_share(DB_STREAM_LANES);
+    assert!(share < DB_STREAM_LANES);
+    let mut held = Vec::new();
+    for _ in 0..share {
+        held.push(admit_now(&admission, call_with(Some("a"), 64, true)).await);
+    }
+    assert!(still_waits(&admission, call_with(Some("a"), 64, true)).await);
+    // Another binding's streamed call still runs.
+    held.push(admit_now(&admission, call_with(Some("b"), 64, true)).await);
+}
+
+#[tokio::test]
+async fn calls_waiting_for_a_stream_hold_no_lane() {
+    let admission = std::sync::Arc::new(VatAdmission::new());
     let mut held = Vec::new();
     for i in 0..DB_STREAM_LANES {
         let name = format!("s{}", i % 2);
         held.push(admit_now(&admission, call_with(Some(&name), 64, true)).await);
     }
-    assert!(still_waits(&admission, call_with(Some("s9"), 64, true)).await);
-    // A plain call still gets a lane.
+    // Two bindings queue more streamed calls than there are free lanes.
+    let mut waiters = tokio::task::JoinSet::new();
+    for i in 0..DB_CALL_LANES {
+        let admission = std::sync::Arc::clone(&admission);
+        let name = format!("s{}", i % 2);
+        waiters.spawn_traced(async move {
+            drop(
+                admission
+                    .admit(call_with(Some(&name), 64, true), &UNSET)
+                    .await,
+            );
+        });
+    }
+    until_waiting(&admission.db, DB_CALL_LANES).await;
+    // A third binding's plain call still gets a lane at once.
     drop(admit_now(&admission, db_call(Some("plain"))).await);
+    // And so does a plain call on a binding with streams waiting.
+    drop(admit_now(&admission, db_call(Some("s0"))).await);
+    waiters.abort_all();
 }
 
 #[tokio::test]
@@ -394,7 +530,16 @@ async fn closing_answers_every_waiter_and_refuses_new_calls() {
         .expect("closing answers the waiter")
         .expect("task");
     assert_eq!(out.as_deref(), Some("unavailable"));
-    for ingress in [Ingress::Control, db_call(Some("new")), Ingress::ViewOpen] {
+    let handle = Ingress::Handle {
+        request_bytes: 64,
+        deadline_unix_ms: 0,
+    };
+    for ingress in [
+        Ingress::Control,
+        db_call(Some("new")),
+        Ingress::ViewOpen,
+        handle,
+    ] {
         let err = admission
             .admit(ingress, &UNSET)
             .await
@@ -404,14 +549,14 @@ async fn closing_answers_every_waiter_and_refuses_new_calls() {
     }
 }
 
-#[test]
-fn request_bytes_count_sql_and_values() {
-    let request = bookclerk_db_exec::stamp_adapter_execute(
+/// A one-statement request with `sql` and a fixed set of parameters.
+fn request_with_sql(sql: &str) -> bookclerk_plugin_abi::AdapterExecuteRequest {
+    bookclerk_db_exec::stamp_adapter_execute(
         bookclerk_plugin_abi::ExecuteRequest {
             operation_id: "op".into(),
             request_hash: String::new(),
             statements: vec![bookclerk_plugin_abi::TypedDbStatement {
-                sql: "SELECT ?".into(),
+                sql: sql.into(),
                 parameters: vec![
                     bookclerk_plugin_abi::DbValue::Text("x".repeat(1000)),
                     bookclerk_plugin_abi::DbValue::Bytes(vec![0; 500]),
@@ -425,10 +570,23 @@ fn request_bytes_count_sql_and_values() {
         },
         &bookclerk_plugin_abi::SqlTypeEnv::default(),
     )
-    .expect("stamp");
-    let bytes = super::request_bytes(&request);
-    assert!(bytes >= 1508, "{bytes}");
-    assert!(bytes < 1700, "{bytes}");
+    .expect("stamp")
+}
+
+#[test]
+fn request_bytes_count_sql_and_values() {
+    let short = request_with_sql("SELECT ?");
+    let long = request_with_sql(&format!("SELECT ? {}", " ".repeat(4096)));
+    let short_bytes = super::request_bytes(&short);
+    let long_bytes = super::request_bytes(&long);
+    // Every byte of SQL text counts.
+    let sql_delta = long.request.statements[0].sql.len() - short.request.statements[0].sql.len();
+    assert!(sql_delta >= 4096, "{sql_delta}");
+    assert_eq!(long_bytes - short_bytes, sql_delta);
+    // And so does every byte of the parameters.
+    let sql_and_values = short.request.statements[0].sql.len() + 1000 + 500;
+    assert!(short_bytes >= sql_and_values, "{short_bytes}");
+    assert!(short_bytes < sql_and_values + 200, "{short_bytes}");
 }
 
 #[tokio::test]

@@ -2720,24 +2720,30 @@ an adapter must not assume one call ends before the next begins.
 - The host admits each call before it queues it, so what waits for, or
   runs on, one guest is always bounded:
   - Up to 32 autocommit calls (`execute`, `executeStreamed`, the envelope
-    `execute`) are in flight per guest, and up to 1,024 more wait. One
-    binding, the library included, may hold at most three quarters of
-    the lanes, the waiting places and the request bytes (64 MiB of SQL
-    and parameters in flight per guest), so no binding can take them all.
-    At most 16 streamed calls run at once.
-  - `executeOnHandle` has 8 lanes of its own and `openReadView` 4 more, so
-    neither writes nor opens waiting on a view keep that view's reads from
-    the guest.
+    `execute`) are in flight per guest, and up to 1,024 more wait. Their
+    request bytes (64 MiB of SQL and parameters per guest) are counted
+    from the moment a call starts waiting, and a call whose bytes don't
+    fit is refused rather than left to wait. At most 16 streamed calls run
+    at once, and a streamed call waits for its stream before it takes a
+    lane. One binding, the library included, may hold at most three
+    quarters of the lanes, the waiting places, the request bytes and the
+    streams, so no binding can take them all.
+  - `executeOnHandle` has 8 lanes, 256 waiting places and 16 MiB of
+    request bytes of its own, and `openReadView` 4 lanes and 64 waiting
+    places more, so neither autocommit calls nor opens waiting on a view
+    keep that view's reads from the guest.
   - `commit`, `rollback`, statements on an open transaction and handle
     upkeep (`closeHandle`, `commitStagedUnit` and the like) use reserved
     slots, so a guest whose lanes are full can still finish what it began.
-  - The wait for a lane counts against `deadlineUnixMs`: a call whose
-    deadline passes, or that is cancelled, fenced or abandoned by its
-    caller before it runs fails without the guest seeing it. A call past a
-    full waiting room fails at once with `unavailable`.
+  - A call whose deadline (`deadlineUnixMs`) passes, or that is cancelled,
+    fenced or abandoned by its caller before it runs, fails without the
+    guest seeing it. For autocommit calls and handle batches the wait for
+    a lane counts against the deadline. Statements on an open transaction
+    are checked when they reach the front of the guest's queue. A call
+    past a full waiting room fails at once with `unavailable`.
   - Stopping the guest doesn't queue behind its calls: calls still waiting
-    are answered `unavailable`, and calls already running get a short
-    while to answer.
+    for a slot or queued are answered `unavailable` at once, and calls
+    already running get a short while to answer.
 - The adapter bounds its own work: run what the engine can run in
   parallel, queue the rest, and count the queue wait against the
   request's deadline. The first-party PostgreSQL guest runs up to half

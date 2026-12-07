@@ -301,12 +301,82 @@ async fn independent_calls_overlap_through_postgres_guest() {
 /// Calls the library may have admitted (running or waiting) on one vat:
 /// its share of the lanes plus its share of the waiting room
 /// (`vat_admission`: three quarters of 32 lanes and of 1024 places).
-const LIBRARY_ADMITTED_MAX: usize = 24 + 768;
+const LIBRARY_ADMITTED_MAX: usize = 24 + LIBRARY_WAITING;
 
 /// Fewest calls the library holds admitted once saturated: its share of the
-/// waiting room plus the streamed-call cap (16), the smaller of the two
-/// in-flight bounds.
-const LIBRARY_ADMITTED_MIN: usize = 16 + 768;
+/// waiting room plus its share of the streamed calls (three quarters of
+/// 16), the smaller of its two in-flight bounds when its reads stream.
+const LIBRARY_ADMITTED_MIN: usize = 12 + LIBRARY_WAITING;
+
+/// The library's share of the waiting room (three quarters of 1024).
+const LIBRARY_WAITING: usize = 768;
+
+/// Locks `accounts` inside `txn`, so every read of it waits until `txn`
+/// ends.
+async fn lock_accounts(txn: &sea_orm::DatabaseTransaction) {
+    txn.execute_raw(Statement::from_string(
+        DbBackend::Postgres,
+        "LOCK TABLE accounts IN ACCESS EXCLUSIVE MODE".to_string(),
+    ))
+    .await
+    .expect("lock accounts");
+}
+
+/// Waits for every read in `calls` to succeed.
+async fn finish_all(calls: &mut tokio::task::JoinSet<Result<usize, sea_orm::DbErr>>) {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while let Some(next) = calls.join_next().await {
+            next.expect("task").expect("an admitted read");
+        }
+    })
+    .await
+    .expect("admitted reads finish once the lock goes");
+}
+
+/// Starts `offered` reads that wait on a locked table and waits until every
+/// refusal has come back.
+///
+/// # Returns
+///
+/// How many reads were admitted (they still wait on the lock), and the
+/// reads themselves.
+async fn saturate<F, Fut>(
+    db: &sea_orm::DatabaseConnection,
+    offered: usize,
+    read: F,
+) -> (usize, tokio::task::JoinSet<Result<usize, sea_orm::DbErr>>)
+where
+    F: Fn(sea_orm::DatabaseConnection) -> Fut,
+    Fut: std::future::Future<Output = Result<usize, sea_orm::DbErr>> + Send + 'static,
+{
+    let mut calls = tokio::task::JoinSet::new();
+    for _ in 0..offered {
+        calls.spawn_traced(read(db.clone()));
+    }
+    // Calls past the waiting room are refused at once, not queued.
+    let mut refused = 0usize;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while refused < offered - LIBRARY_ADMITTED_MAX {
+        let next = tokio::time::timeout_at(deadline, calls.join_next())
+            .await
+            .expect("refusals arrive while the guest is saturated")
+            .expect("calls remain")
+            .expect("task");
+        match next {
+            Err(err) if is_admission_refusal(&err) => refused += 1,
+            other => panic!("only refusals end while the table is locked: {other:?}"),
+        }
+    }
+    // Nothing else ends: the rest are admitted and waiting.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    while let Some(next) = calls.try_join_next() {
+        match next.expect("task") {
+            Err(err) if is_admission_refusal(&err) => refused += 1,
+            other => panic!("only refusals end while the table is locked: {other:?}"),
+        }
+    }
+    (offered - refused, calls)
+}
 
 /// Whether `err` is the vat's refusal of a call past its waiting room.
 fn is_admission_refusal(err: &sea_orm::DbErr) -> bool {
@@ -341,12 +411,7 @@ async fn host_admission_stays_bounded_when_saturated_through_postgres_guest() {
         .await
         .expect("outside connection");
     let held = outsider.begin().await.expect("outside begin");
-    held.execute_raw(Statement::from_string(
-        DbBackend::Postgres,
-        "LOCK TABLE accounts IN ACCESS EXCLUSIVE MODE".to_string(),
-    ))
-    .await
-    .expect("lock accounts");
+    lock_accounts(&held).await;
 
     let locked_read = |db: sea_orm::DatabaseConnection| async move {
         db.query_all_raw(bookclerk_db_exec::canonical_statement(
@@ -357,71 +422,35 @@ async fn host_admission_stays_bounded_when_saturated_through_postgres_guest() {
         .map(|rows| rows.len())
     };
     let offered = LIBRARY_ADMITTED_MAX + 32;
-    let mut calls = tokio::task::JoinSet::new();
-    for _ in 0..offered {
-        let db = db.clone();
-        calls.spawn_traced(locked_read(db));
-    }
-    // Calls past the waiting room are refused at once, not queued.
-    let mut refused = 0usize;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    while refused < offered - LIBRARY_ADMITTED_MAX {
-        let next = tokio::time::timeout_at(deadline, calls.join_next())
-            .await
-            .expect("refusals arrive while the guest is saturated")
-            .expect("calls remain")
-            .expect("task");
-        match next {
-            Err(err) if is_admission_refusal(&err) => refused += 1,
-            other => panic!("only refusals end while the table is locked: {other:?}"),
-        }
-    }
-    // Nothing else ends: the rest are admitted and waiting.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    while let Some(next) = calls.try_join_next() {
-        match next.expect("task") {
-            Err(err) if is_admission_refusal(&err) => refused += 1,
-            other => panic!("only refusals end while the table is locked: {other:?}"),
-        }
-    }
-    let admitted = offered - refused;
+    let (admitted, mut calls) = saturate(&db, offered, locked_read).await;
     assert!(
         (LIBRARY_ADMITTED_MIN..=LIBRARY_ADMITTED_MAX).contains(&admitted),
         "admitted {admitted} of {offered}"
     );
 
-    // Callers that give up leave nothing behind: their places free at once
-    // and new calls are admitted (they wait on the lock, not refused).
+    // Callers that give up leave nothing behind. With the table still
+    // locked, the abandoned waiters' places are all free again; the calls
+    // that were already running keep their lanes until they end (a running
+    // statement is never cut off).
     calls.abort_all();
     while calls.join_next().await.is_some() {}
-    let mut again = tokio::task::JoinSet::new();
-    for _ in 0..64 {
-        again.spawn_traced(locked_read(db.clone()));
-    }
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    if let Some(ended) = again.try_join_next() {
-        panic!("abandoned calls freed their places, yet a new call ended: {ended:?}");
-    }
-
+    let (again_admitted, mut again) = saturate(&db, offered, locked_read).await;
+    assert_eq!(
+        again_admitted, LIBRARY_WAITING,
+        "abandoned waiters returned every place"
+    );
     held.rollback().await.expect("release the lock");
-    tokio::time::timeout(Duration::from_secs(60), async {
-        while let Some(next) = again.join_next().await {
-            next.expect("task")
-                .expect("a read admitted after the abandoned ones");
-        }
-    })
-    .await
-    .expect("admitted reads finish once the lock goes");
-    // Every slot came back: a full round of reads runs.
-    let mut round = tokio::task::JoinSet::new();
-    for _ in 0..LIBRARY_ADMITTED_MIN {
-        round.spawn_traced(locked_read(db.clone()));
-    }
-    tokio::time::timeout(Duration::from_secs(60), async {
-        while let Some(next) = round.join_next().await {
-            next.expect("task").expect("read");
-        }
-    })
-    .await
-    .expect("a full round of reads finishes");
+    finish_all(&mut again).await;
+
+    // Once the running calls end, every lane is back too: locked again, a
+    // new wave is admitted exactly as far as the first.
+    let held = outsider.begin().await.expect("outside begin");
+    lock_accounts(&held).await;
+    let (last_admitted, mut last) = saturate(&db, offered, locked_read).await;
+    assert_eq!(
+        last_admitted, admitted,
+        "every slot came back ({last_admitted} admitted after, {admitted} before)"
+    );
+    held.rollback().await.expect("release the lock");
+    finish_all(&mut last).await;
 }
