@@ -502,7 +502,6 @@ mod replay_finalize {
             bookclerk_db_exec::ExecCaps::from_capabilities(&caps),
             bookclerk_db_exec::AtomicSession::from_deadline(None)
                 .with_type_env(crate::migrations::host_sql_type_env()),
-            Some(&db),
         )
         .await
         .expect("nested wrap");

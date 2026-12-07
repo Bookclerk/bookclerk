@@ -59,12 +59,32 @@ where
     match isolation {
         IsolationReq::AtomicBatch | IsolationReq::NestedSavepoint => Ok(()),
         IsolationReq::ConsistentSnapshot => {
-            if conn.get_database_backend() == DbBackend::Postgres {
-                conn.execute_raw(Statement::from_string(
-                    DbBackend::Postgres,
-                    "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
-                ))
-                .await?;
+            match conn.get_database_backend() {
+                DbBackend::Postgres => {
+                    conn.execute_raw(Statement::from_string(
+                        DbBackend::Postgres,
+                        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+                    ))
+                    .await?;
+                    // REPEATABLE READ takes its snapshot at the first
+                    // statement after `SET TRANSACTION`, not at `BEGIN`: take
+                    // it now so the view is fixed when it opens.
+                    conn.query_one_raw(Statement::from_string(DbBackend::Postgres, "SELECT 1"))
+                        .await?;
+                }
+                // A deferred `BEGIN` takes no snapshot until it first reads
+                // the database file; read it now so the view is fixed at
+                // open, not at its first statement.
+                DbBackend::Sqlite => {
+                    conn.query_one_raw(Statement::from_string(
+                        DbBackend::Sqlite,
+                        "SELECT 1 FROM sqlite_master LIMIT 1",
+                    ))
+                    .await?;
+                }
+                // Foreign enum (`non_exhaustive`): no other engine has a snapshot
+                // step.
+                _ => {}
             }
             Ok(())
         }

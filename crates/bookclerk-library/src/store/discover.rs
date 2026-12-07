@@ -2346,7 +2346,6 @@ mod tests {
                 &envelope,
                 bookclerk_db_exec::ExecCaps::from(8u32),
                 bookclerk_db_exec::AtomicSession::from_deadline(None),
-                None,
             )
             .await
             .map_err(|err| bookclerk_plugin_abi::PluginError::unavailable(err.to_string()))

@@ -1705,34 +1705,56 @@ fn statement_result_from_query_results(
 
 /// Records column names/types for a Postgres `SELECT` that returned no rows.
 ///
-/// sqlx only materializes `RowDescription` on a `PgRow`. Extended-query
-/// `prepare` (Parse + Describe, no Execute) returns the same field metadata
-/// without running the statement, so volatile functions and data-modifying
-/// CTEs are not evaluated a second time.
+/// sqlx only materializes `RowDescription` on a `PgRow`, so a `SELECT` with
+/// no rows carries no column metadata. The probe asks the **same**
+/// connection (and so the same transaction, with its uncommitted schema)
+/// for exactly one null-extended row of the statement's columns: the
+/// statement sits under `LIMIT 0` on the nullable side of a `LEFT JOIN`
+/// against a one-row relation. A zero `LIMIT` never pulls a row from its
+/// input, so volatile functions are not evaluated and no row is locked a
+/// second time, while the probe's `RowDescription` names and types the
+/// statement's own output columns exactly (`?column?` included). No second
+/// pooled connection is needed, which is what lets every pooled connection
+/// serve a lane.
+///
+/// # Arguments
+///
+/// * `conn` - The connection or transaction that ran the statement.
+/// * `sql` - The physical statement exactly as it ran.
+/// * `parameters` - Its bind values, in order.
 ///
 /// # Errors
 ///
-/// Returns when the driver cannot describe the statement.
-async fn record_postgres_empty_result_columns(
-    db: &DatabaseConnection,
+/// Returns when the engine rejects the probe or answers it without a row.
+async fn record_postgres_empty_result_columns<C>(
+    conn: &C,
     sql: &str,
-) -> Result<(), DbErr> {
-    use sea_orm::sqlx::{AssertSqlSafe, Column, Executor, SqlSafeStr, Statement, TypeInfo};
-    let pool = db.get_postgres_connection_pool();
-    let prepared = pool
-        .prepare(AssertSqlSafe(sql.to_owned()).into_sql_str())
-        .await
-        .map_err(|err| DbErr::Custom(format!("postgres prepare/describe: {err}")))?;
-    let columns = prepared
-        .columns()
-        .iter()
-        .map(|c| DbColumn {
-            name: c.name().to_string(),
-            db_type: db_type_from_pg_type_name(c.type_info().name()),
-        })
-        .collect();
-    set_positional_result_columns(columns);
+    parameters: &[DbValue],
+) -> Result<(), DbErr>
+where
+    C: ConnectionTrait,
+{
+    let values: Vec<SeaValue> = parameters.iter().map(db_value_to_sea).collect();
+    let probe = Statement::from_sql_and_values(
+        sea_orm::DatabaseBackend::Postgres,
+        postgres_empty_result_probe_sql(sql),
+        values,
+    );
+    let row = conn
+        .query_one_raw(probe)
+        .await?
+        .ok_or_else(|| DbErr::Custom("postgres describe probe answered without a row".into()))?;
+    set_positional_result_columns(db_columns_from_engine_row(&row));
     Ok(())
+}
+
+/// The one-row probe [`record_postgres_empty_result_columns`] runs for `sql`.
+fn postgres_empty_result_probe_sql(sql: &str) -> String {
+    let inner = sql.trim().trim_end_matches(';');
+    format!(
+        "SELECT _bc_probe.* FROM (SELECT 1) AS _bc_one LEFT JOIN \
+         (SELECT * FROM ({inner}) AS _bc_described LIMIT 0) AS _bc_probe ON TRUE"
+    )
 }
 
 /// Positional [`DbColumn`]s from one engine row (Postgres OIDs when present).
@@ -2248,7 +2270,6 @@ pub async fn execute_typed_on_open_connection<C>(
     envelope: &AdapterExecuteRequest,
     caps: impl Into<ExecCaps>,
     session: AtomicSession,
-    describe: Option<&DatabaseConnection>,
 ) -> Result<ExecuteReply, DbErr>
 where
     C: ConnectionTrait + StreamTrait,
@@ -2261,7 +2282,6 @@ where
         engine.timing_source(),
         caps,
         session,
-        describe,
     )
     .await
 }
@@ -2440,20 +2460,10 @@ pub async fn execute_typed_on_txn(
     timing_source: &str,
     caps: impl Into<ExecCaps>,
     session: AtomicSession,
-    describe: Option<&DatabaseConnection>,
 ) -> Result<ExecuteReply, DbErr> {
     let engine = PhysicalEngine::from_adapter_backend(ConnectionTrait::get_database_backend(txn));
     let envelope = stamp_adapter_execute(req.clone(), &session.type_env)?;
-    execute_typed_on_txn_envelope(
-        engine,
-        txn,
-        &envelope,
-        timing_source,
-        caps,
-        session,
-        describe,
-    )
-    .await
+    execute_typed_on_txn_envelope(engine, txn, &envelope, timing_source, caps, session).await
 }
 
 /// [`execute_typed_on_txn`] with a host-only guest-receipt persist hint and proofs.
@@ -2472,7 +2482,6 @@ pub async fn execute_typed_on_txn_envelope(
     timing_source: &str,
     caps: impl Into<ExecCaps>,
     session: AtomicSession,
-    describe: Option<&DatabaseConnection>,
 ) -> Result<ExecuteReply, DbErr> {
     let caps = caps.into();
     if envelope.request.statements.is_empty() {
@@ -2497,7 +2506,6 @@ pub async fn execute_typed_on_txn_envelope(
             execute_typed_join_body(
                 engine,
                 txn,
-                describe,
                 &envelope.request,
                 timing_source,
                 caps,
@@ -2537,7 +2545,6 @@ pub async fn execute_typed_on_open_envelope<C>(
     timing_source: &str,
     caps: impl Into<ExecCaps>,
     session: AtomicSession,
-    describe: Option<&DatabaseConnection>,
 ) -> Result<ExecuteReply, DbErr>
 where
     C: ConnectionTrait + StreamTrait,
@@ -2564,7 +2571,6 @@ where
         execute_typed_join_body(
             engine,
             conn,
-            describe,
             &envelope.request,
             timing_source,
             caps,
@@ -2674,7 +2680,6 @@ where
 async fn execute_typed_join_body<C>(
     engine: PhysicalEngine,
     txn: &C,
-    describe: Option<&DatabaseConnection>,
     req: &ExecuteRequest,
     timing_source: &str,
     caps: ExecCaps,
@@ -2749,9 +2754,7 @@ where
                         && backend == sea_orm::DatabaseBackend::Postgres
                         && stmt.kind.wrap_select_limit()
                     {
-                        if let Some(db) = describe {
-                            record_postgres_empty_result_columns(db, &sql).await?;
-                        }
+                        record_postgres_empty_result_columns(txn, &sql, &stmt.parameters).await?;
                     }
                     statement_result_from_query_results(&engine_rows, stmt.kind, stmt_caps, row_cap)
                         .map_err(|err| budget.rewrite(err))?
@@ -3074,7 +3077,9 @@ where
                         && backend == sea_orm::DatabaseBackend::Postgres
                         && stmt.kind.wrap_select_limit()
                     {
-                        if let Err(err) = record_postgres_empty_result_columns(db, &sql).await {
+                        if let Err(err) =
+                            record_postgres_empty_result_columns(&txn, &sql, &stmt.parameters).await
+                        {
                             let _ = txn.rollback().await;
                             let _ = take_txn_fault();
                             return Err(err);

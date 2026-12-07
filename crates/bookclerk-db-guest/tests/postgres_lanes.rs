@@ -13,8 +13,9 @@ use bookclerk_db_guest::{
     ConnectionLanes,
 };
 use bookclerk_plugin_abi::{
-    AdapterExecuteRequest, DbPlanStatementKind, DbResultSelection, ExecuteReply, ExecuteRequest,
-    HostAdapterDatabaseSession, PluginError, PluginErrorCode, TypedDbStatement,
+    AdapterExecuteRequest, DbPlanStatementKind, DbResultSelection, DbType, ExecuteReply,
+    ExecuteRequest, HostAdapterDatabaseSession, PluginError, PluginErrorCode, SqlType,
+    TypedDbStatement,
 };
 use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
 
@@ -115,9 +116,10 @@ fn unix_ms_after(ms: u64) -> u64 {
 /// than the library, and a batch that waits for a lane past its deadline
 /// fails before it reaches the database.
 ///
-/// The pool has four connections, so the guest runs two lanes. Before the
-/// lanes, the guest's process-wide gate held every batch behind the one
-/// waiting on a lock, and a read view held the gate until it closed.
+/// The pool has two connections, so the guest runs two lanes (one per
+/// connection). Before the lanes, the guest's process-wide gate held every
+/// batch behind the one waiting on a lock, and a read view held the gate
+/// until it closed.
 #[tokio::test]
 #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
 async fn postgres_library_work_overlaps_in_lanes() {
@@ -129,7 +131,8 @@ async fn postgres_library_work_overlaps_in_lanes() {
     exec(&admin, &format!("CREATE DATABASE {db_name}")).await;
     let db_url = postgres_url_with_db(&url, &db_name);
     let mut opt = sea_orm::ConnectOptions::new(db_url.clone());
-    opt.max_connections(4);
+    opt.max_connections(2)
+        .acquire_timeout(Duration::from_secs(5));
     let db = sea_orm::Database::connect(opt)
         .await
         .expect("connect to the test database");
@@ -181,14 +184,10 @@ async fn postgres_library_work_overlaps_in_lanes() {
         .expect("the locked read finishes once the lock goes");
 
     // 2. A read view holds one lane: a write commits beside it, and the view
-    //    keeps its own snapshot. PostgreSQL fixes a REPEATABLE READ snapshot
-    //    at its first read, so the view reads once before the write.
+    //    keeps the snapshot it opened with. The snapshot is taken when the
+    //    view opens, not at its first read, so the write lands before any.
     let view = guest_open_read_view(None).await.expect("read view");
     let view_sql = "SELECT bump FROM bookclerk_slots WHERE slot_key = 'view'";
-    let first = guest_execute_on_handle(&view.id, stamp(select("view-1", view_sql)))
-        .await
-        .expect("first read on the view");
-    assert!(first.statements[0].rows.is_empty(), "{first:?}");
     tokio::time::timeout(
         Duration::from_secs(10),
         run(write(
@@ -246,7 +245,7 @@ async fn postgres_library_work_overlaps_in_lanes() {
 }
 
 /// A binding's dedicated connection gets lanes sized to its own pool, and a
-/// read view on it holds one: with two pooled connections there is one
+/// read view on it holds one: with one pooled connection there is one
 /// lane, so a batch through the binding's host session that waits for it
 /// past its deadline fails before it runs, a second view waits for it, and
 /// both run once the view closes.
@@ -260,7 +259,8 @@ async fn postgres_binding_batches_share_the_binding_lanes() {
         .expect("connect to BOOKCLERK_TEST_POSTGRES_URL");
     exec(&admin, &format!("CREATE DATABASE {db_name}")).await;
     let mut opt = sea_orm::ConnectOptions::new(postgres_url_with_db(&url, &db_name));
-    opt.max_connections(2);
+    opt.max_connections(1)
+        .acquire_timeout(Duration::from_secs(5));
     let binding = sea_orm::Database::connect(opt)
         .await
         .expect("connect to the binding database");
@@ -312,4 +312,152 @@ async fn postgres_binding_batches_share_the_binding_lanes() {
     .await
     .expect("read on the binding");
     assert_eq!(rows.statements[0].rows.len(), 1, "{rows:?}");
+}
+
+/// Creates a fresh database on the test server and answers a pool of
+/// `connections` on it, with the host schema applied.
+///
+/// The pool gives up on a connection after five seconds, so a batch that
+/// needed a second connection while holding the only one fails fast instead
+/// of hanging the test.
+async fn fresh_binding(prefix: &str, connections: u32) -> sea_orm::DatabaseConnection {
+    let url = postgres_test_url();
+    let db_name = format!("{prefix}_{}", uuid::Uuid::new_v4().simple());
+    let admin = sea_orm::Database::connect(url.as_str())
+        .await
+        .expect("connect to BOOKCLERK_TEST_POSTGRES_URL");
+    exec(&admin, &format!("CREATE DATABASE {db_name}")).await;
+    let mut opt = sea_orm::ConnectOptions::new(postgres_url_with_db(&url, &db_name));
+    opt.max_connections(connections)
+        .acquire_timeout(Duration::from_secs(5));
+    let db = sea_orm::Database::connect(opt)
+        .await
+        .expect("connect to the test database");
+    bookclerk_library::apply_host_schema(&db)
+        .await
+        .expect("host schema");
+    db
+}
+
+/// Asserts `reply`'s only statement is an empty result named and typed
+/// like `bookclerk_slots (slot_key TEXT, bump INTEGER)`.
+fn assert_empty_slot_columns(reply: &ExecuteReply) {
+    let result = &reply.statements[0];
+    assert!(result.rows.is_empty(), "{reply:?}");
+    let columns: Vec<(&str, DbType)> = result
+        .columns
+        .iter()
+        .map(|c| (c.name.as_str(), c.db_type))
+        .collect();
+    assert_eq!(
+        columns,
+        vec![("slot_key", DbType::Text), ("bump", DbType::Int64)],
+        "{reply:?}"
+    );
+}
+
+/// An empty `SELECT` is described on the connection that ran it: on a pool
+/// of exactly one connection (one lane) the batch still answers with its
+/// column names and types, and many empty queries at once on a two-lane
+/// pool all finish without waiting on the pool for a second connection.
+///
+/// Before, the describe took a second pooled connection while the batch
+/// held the first, so a one-connection pool hung until the acquire timeout
+/// and lanes were capped at half the pool.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_empty_results_are_described_on_their_own_connection() {
+    let empty = "SELECT slot_key, bump FROM bookclerk_slots WHERE slot_key = 'none'";
+
+    let single = fresh_binding("describe_one", 1).await;
+    let lanes = ConnectionLanes::for_connection(&single);
+    let host = host_session_in_lanes(single.clone(), lanes);
+    let mut req = select("empty-one", empty);
+    req.deadline_unix_ms = unix_ms_after(4_000);
+    let reply = host
+        .execute(stamp(req))
+        .await
+        .expect("an empty read on a one-connection pool");
+    assert_empty_slot_columns(&reply);
+
+    let pair = fresh_binding("describe_many", 2).await;
+    let lanes = ConnectionLanes::for_connection(&pair);
+    let host = host_session_in_lanes(pair.clone(), lanes);
+    let reads = (0..16).map(|i| {
+        let host = &host;
+        async move {
+            let mut req = select(&format!("empty-{i}"), empty);
+            req.deadline_unix_ms = unix_ms_after(4_000);
+            host.execute(stamp(req)).await
+        }
+    });
+    let replies = tokio::time::timeout(Duration::from_secs(20), futures::future::join_all(reads))
+        .await
+        .expect("empty reads at pool saturation never wait on a second connection");
+    for reply in replies {
+        assert_empty_slot_columns(&reply.expect("empty read under saturation"));
+    }
+}
+
+/// An empty `SELECT` inside a transaction is described in that transaction:
+/// a table the transaction created (and has not committed) is visible to
+/// the describe, which a second connection could not see, and the describe
+/// never runs the statement again (the table's transaction-local scan
+/// count stays at one).
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_empty_result_describe_sees_the_transaction_schema_and_runs_once() {
+    let db = fresh_binding("describe_txn", 1).await;
+    let txn = db.begin().await.expect("begin");
+    exec(&txn, "CREATE TABLE txn_local (label TEXT, n BIGINT)").await;
+    let mut env = bookclerk_library::migrations::host_sql_type_env();
+    env.insert_table(
+        "txn_local",
+        [
+            ("label".to_owned(), SqlType::Text),
+            ("n".to_owned(), SqlType::Integer),
+        ],
+    );
+    let req = select("txn-local", "SELECT label, n FROM txn_local WHERE n > 1");
+    let envelope = bookclerk_db_exec::stamp_adapter_execute(req, &env).expect("stamp");
+    let reply = tokio::time::timeout(
+        Duration::from_secs(10),
+        bookclerk_db_exec::execute_typed_on_txn_envelope(
+            bookclerk_db_exec::PhysicalEngine::postgres(),
+            &txn,
+            &envelope,
+            "postgres_txn",
+            bookclerk_db_exec::ExecCaps::from(10u32),
+            bookclerk_db_exec::AtomicSession::from_deadline(None).with_type_env(env),
+        ),
+    )
+    .await
+    .expect("the describe needs no second connection")
+    .expect("empty read of a transaction-local table");
+    let result = &reply.statements[0];
+    assert!(result.rows.is_empty(), "{reply:?}");
+    let columns: Vec<(&str, DbType)> = result
+        .columns
+        .iter()
+        .map(|c| (c.name.as_str(), c.db_type))
+        .collect();
+    assert_eq!(
+        columns,
+        vec![("label", DbType::Text), ("n", DbType::Int64)],
+        "{reply:?}"
+    );
+    let scans = txn
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT seq_scan FROM pg_stat_xact_user_tables WHERE relname = 'txn_local'",
+        ))
+        .await
+        .expect("scan count")
+        .expect("a stats row for the table");
+    let scans: i64 = scans.try_get("", "seq_scan").expect("seq_scan");
+    assert_eq!(
+        scans, 1,
+        "the statement ran once; the describe read nothing"
+    );
+    txn.rollback().await.expect("rollback");
 }

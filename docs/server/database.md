@@ -122,6 +122,14 @@ defaults to `[database].plugin = "sqlite"` until stamped to a PluginKey.
   time.
 - A `SELECT` inside a write transaction stays on the writer connection, so
   it sees that transaction's own uncommitted changes.
+- A write waits its turn for the writer connection, but no longer than its
+  deadline. A write whose deadline passes while it waits fails with
+  `deadline_exceeded` and never runs.
+- A backup read view runs on a read connection too, so writes keep
+  committing while a backup is captured. Its snapshot is taken when the
+  view opens. It waits up to 30 seconds for a free read connection, then
+  fails with `unavailable`, and it is rolled back after 15 minutes so a
+  stuck backup can't keep the WAL from being checkpointed.
 - The guest may write those files but not delete anything in the files
   directory. Its connections go through a file layer that empties a journal
   file instead of deleting it, and they keep `library.db-wal` and
@@ -208,16 +216,17 @@ move the library to another database, follow [Switch backends](#switch-backends)
 Library batches run side by side, each on its own pooled connection.
 
 - The guest runs library batches, streamed reads, transactions and backup
-  read views side by side, up to half as many as its connection pool has
-  connections (5 of the default 10). A batch may need a second connection
-  to describe an empty result, so each one has room for two. Past that
-  they wait their turn.
+  read views side by side, up to as many as its connection pool has
+  connections (10 by default). Each one needs only the connection it runs
+  on, even to describe a result with no rows. Past that they wait their
+  turn.
 - A batch with a deadline that passes while it waits fails with
   `deadline_exceeded` and never reaches the server.
 - A backup read view takes one connection for as long as it is open and
   holds up nothing else: writes still commit, and the view keeps reading
-  the snapshot it opened with. A view waits up to 30 seconds for a
-  connection, then fails with `unavailable`.
+  the snapshot it took when it opened. A view waits up to 30 seconds for a
+  connection, then fails with `unavailable`, and it is rolled back after 15
+  minutes.
 - Correctness doesn't depend on running one batch at a time. Several
   hosts (a shared branch, the CLI beside the daemon) already write to one
   PostgreSQL library at once, so guarded statements, slot rows and
@@ -855,8 +864,9 @@ objects/ab/cdef…   # SHA-256 of uncompressed canonical JSON
   paging.
 
 **Capture** streams `ORDER BY` pages (`LIMIT`/`OFFSET`) through one
-consistent read view the adapter holds (a SQLite read transaction, a
-PostgreSQL `REPEATABLE READ READ ONLY` transaction). The host never holds
+consistent read view the adapter holds (a SQLite read transaction on a
+WAL read connection, a PostgreSQL `REPEATABLE READ READ ONLY` transaction),
+fixed when the view opens and closed by the adapter after 15 minutes. The host never holds
 a transaction open across calls; it holds the view's handle. Row order is the primary key, else a unique key, else
 a full-row sort of declared columns. It is never physical, heap or
 `rowid` order.
