@@ -1882,7 +1882,9 @@ resolver (`LibraryStore::owned_work_for`), the same way a scanned listing
 finds its work: shared identifiers, then the work's identifiers, then the
 work-level title-and-author match. A wish whose work no library title
 resolves to stays on the queue, so *Dune Messiah* is not hidden by an owned
-*Dune*. Storefront candidates are dropped by owned ASIN, ISBN and product
+*Dune*. A wish that names a [recording track](#recording-tracks) is owned
+only when the library holds that work in that track, so a held narration
+leaves a wish for the dramatisation on the queue. Storefront candidates are dropped by owned ASIN, ISBN and product
 id, and then by work: a candidate read from the shared listing pool uses
 the work its listing resolved into, a live store hit is resolved the same
 way (`LibraryStore::work_for`), and one whose work has a library title is
