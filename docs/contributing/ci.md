@@ -113,22 +113,36 @@ expired after 14 days.
 
 ### Platform legs in the merge queue
 
-Every pull request run, draft or ready, also resolves with `--linux-only`
-(`linux_only: true` in the artifact). The Windows and macOS runs are the
+Every pull request run, draft or ready, other than a dependency bump's (see
+below), also resolves with `--linux-only` (`linux_only: true` in the
+artifact). The Windows and macOS runs are the
 slowest jobs and rarely fail where Linux passes, so they wait for the merge
 queue:
 
 - The `confinement`, `native-gateway` and `tray` matrices take their `os`
   legs from the plan's `os_matrix` output: `ubuntu-latest` on a pull
-  request, `ubuntu-latest` and `windows-latest` in the merge queue and on a
-  `main` push (which saves the Windows cache).
+  request, `ubuntu-latest` and `windows-latest` in the merge queue, on a
+  `main` push (which saves the Windows cache) and on a dependency bump.
 - The [macOS job](#macos-job) runs only where `os_legs` is true, which is
-  never on a pull request.
+  never on a pull request other than a dependency bump.
 - The Windows-only checks (`QUEUE_ONLY_CHECKS` in
   `scripts/ci_plan/execute.py`, today `windows_cluster`) are listed under
   `deferred` with the reason "Windows, runs in the merge queue".
 - The release build already links thin LTO on pull requests and fat LTO in
   the queue (see [Release build](#release-build)).
+
+Dependency bumps are the exception: a pull request opened by Dependabot,
+or from a `deps/` branch of this repository (the
+[tool versions](#tool-versions) and workerd pin bumps), resolves without
+`--linux-only` and runs every platform before it's queued. These pull
+requests have no author watching them. A bump that broke only Windows or
+macOS used to surface in the merge queue, where it ejected the groups
+queued with it (tray-icon 0.27 broke the Windows tray build that way).
+Branches named `deps/` count only from this repository, never from a fork.
+The Windows legs of the matrix jobs take [lanes](#pull-request-lanes) like
+any other leg. The `test-os` and macOS jobs have no lane, so a bump's run
+holds up to six runners beyond them (five `test-os` legs and the macOS
+job) while it runs.
 
 Every Linux job, coverage, CodeQL, OSV and fuzzing still run on the pull
 request, so reviewers and Codecov see their results before it is queued.
@@ -154,7 +168,8 @@ they leave out (#1228, #1229). The `test-os` job runs the whole
   in `scripts/ci_plan/execute.py`): three parts on `windows-latest`, split
   with `--partition` as the Linux [test parts](#test-runner-and-retries)
   are. Windows takes about twice Linux's time, so each part takes about
-  30 minutes. A Linux-only pull request run has no legs; a build-only
+  30 minutes. A Linux-only pull request run has no legs (a dependency bump's run has
+  them all); a build-only
   `main` push has one, which only compiles and saves the job's own cache
   (see [Caches](#caches)).
 - **macOS compiles the suite once and shares it.** The standard
@@ -740,9 +755,9 @@ when a step matches no test. Name such tests `postgres_*`.
 | `native-behind-workerd gateway` (Linux; Windows in the queue) | See [the gateway job](#native-behind-workerd-gateway-job) | The four `native_gateway` targets, plus per-OS extras |
 | `tray` (Linux; Windows in the queue) | `bookclerk-tray` is affected | Clippy and tests |
 | `desktop window` (Linux) | A `[desktop].paths` input changed, or the full suite | Clippy on `bookclerk-desktop --features window`; see [Desktop job](#desktop-job) |
-| `macOS (sandbox, gateway, tray)` | Any of the three jobs above runs, outside a pull request | The macOS run of each of them, one step each; see [macOS job](#macos-job) |
+| `macOS (sandbox, gateway, tray)` | Any of the three jobs above runs, outside a pull request other than a dependency bump | The macOS run of each of them, one step each; see [macOS job](#macos-job) |
 | `postgres 16/17/18` | An owning package's unit tests are affected | Only the owners' steps, on every supported major |
-| `windows cluster startup + identity` | A `[windows_cluster].paths` input changed, or the full suite; never on a pull request | See [Windows cluster](#windows-cluster-startup-and-identity) |
+| `windows cluster startup + identity` | A `[windows_cluster].paths` input changed, or the full suite; never on a pull request other than a dependency bump | See [Windows cluster](#windows-cluster-startup-and-identity) |
 | `website + collector Workers` | See [Workers](#website-and-collector-workers) | `site_test`, `site_audit`, `collector_test`, `demo_test`; no Rust toolchain |
 | `UI visual and accessibility` | A file under `ui/`, `tools/site/`, `tools/diagnostics-collector/` or `assets/brand/` changed, `SECURITY.md` or `crates/bookclerkd/openapi.json` changed, or the full suite | `ui_visual` in the pinned Playwright image; see [UI visual job](#ui-visual-job) |
 | `CI Gate` | Always | The stable required check (see the [contract](#plan--execution-contract)) |

@@ -299,6 +299,15 @@ jobs:
           # Never for a called OSV remediation run, which is always full.
           PR_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && !inputs.private-head }}
           PR_RUN: ${{ github.event_name == 'pull_request' && !inputs.private-head }}
+          # A dependency bump: Dependabot's, or an automation branch under
+          # deps/ in this repository (tool versions, workerd pin). A bump that
+          # breaks only Windows or macOS used to fail first in the merge queue
+          # and eject the groups queued with it (tray-icon 0.27), so these run
+          # every platform on the pull request too.
+          BUMP_PR: >-
+            ${{ github.event_name == 'pull_request' && (github.event.pull_request.user.login == 'dependabot[bot]'
+            || (github.event.pull_request.head.repo.full_name == github.repository
+            && startsWith(github.event.pull_request.head.ref, 'deps/'))) }}
           CARRIED_PARENT: ${{ steps.carry.outputs.parent }}
         run: |
           set -euo pipefail
@@ -321,7 +330,8 @@ jobs:
           fi
           # A pull request run tests on Linux; the Windows legs and the macOS
           # job run in the merge queue, which CI Gate requires before a merge.
-          if [ "$PR_RUN" = "true" ]; then
+          # Dependency bumps run them on the pull request as well.
+          if [ "$PR_RUN" = "true" ] && [ "$BUMP_PR" != "true" ]; then
             EXTRA+=(--linux-only)
           fi
           # A visual approval commit records the run it carries over.
