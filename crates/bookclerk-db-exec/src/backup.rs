@@ -536,6 +536,36 @@ where
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_snapshot_is_taken_when_the_view_begins() {
+        let (pg, log) = crate::test_proxy::scripted(
+            DbBackend::Postgres,
+            Some(&[("?column?", sea_orm::Value::Int(Some(1)))]),
+        )
+        .await;
+        apply_begin_isolation(&pg, IsolationReq::ConsistentSnapshot)
+            .await
+            .expect("postgres snapshot");
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+                "SELECT 1"
+            ]
+        );
+        let (lite, log) = crate::test_proxy::scripted(DbBackend::Sqlite, None).await;
+        apply_begin_isolation(&lite, IsolationReq::ConsistentSnapshot)
+            .await
+            .expect("sqlite snapshot");
+        apply_begin_isolation(&lite, IsolationReq::AtomicBatch)
+            .await
+            .expect("no isolation step");
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["SELECT 1 FROM sqlite_master LIMIT 1"]
+        );
+    }
+
     #[test]
     fn pending_begin_isolation_defaults_to_atomic_batch() {
         assert_eq!(pending_begin_isolation(), IsolationReq::AtomicBatch);

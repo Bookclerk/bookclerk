@@ -25,6 +25,9 @@ mod lower;
 pub mod proxy_txn;
 mod schema_postgres;
 pub mod sql_v1;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod test_proxy;
 mod typed;
 
 thread_local! {

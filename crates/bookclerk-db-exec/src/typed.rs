@@ -3273,6 +3273,48 @@ where
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn an_empty_postgres_select_is_described_by_a_probe_on_its_own_connection() {
+        let (db, log) = crate::test_proxy::scripted(
+            sea_orm::DatabaseBackend::Postgres,
+            Some(&[
+                ("label", sea_orm::Value::String(None)),
+                ("n", sea_orm::Value::BigInt(None)),
+            ]),
+        )
+        .await;
+        let sql = "SELECT label, n FROM t WHERE n > $1;";
+        record_postgres_empty_result_columns(&db, sql, &[DbValue::Int64(1)])
+            .await
+            .expect("probe");
+        assert_eq!(
+            *log.lock().unwrap(),
+            [postgres_empty_result_probe_sql(sql)],
+            "one probe on the connection given, nothing else"
+        );
+        let names: Vec<String> = take_positional_result_columns()
+            .expect("columns recorded")
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, ["label", "n"]);
+        assert_eq!(
+            postgres_empty_result_probe_sql(sql),
+            "SELECT _bc_probe.* FROM (SELECT 1) AS _bc_one LEFT JOIN (SELECT * FROM \
+             (SELECT label, n FROM t WHERE n > $1) AS _bc_described LIMIT 0) AS _bc_probe ON TRUE"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_probe_answered_without_a_row_fails() {
+        let (db, _log) =
+            crate::test_proxy::scripted(sea_orm::DatabaseBackend::Postgres, None).await;
+        let err = record_postgres_empty_result_columns(&db, "SELECT 1 AS n", &[])
+            .await
+            .expect_err("a probe always answers one row");
+        assert!(err.to_string().contains("without a row"), "{err}");
+    }
+
     #[test]
     fn a_postgres_key_needs_every_cell() {
         let row = |unit: &'static str, physical: &'static str| {
