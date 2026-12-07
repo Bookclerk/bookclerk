@@ -100,6 +100,11 @@ const PAGES: AppPage[] = [
       });
     },
   },
+  { name: "library-series", viewer: "owner", path: "/library?browse=series" },
+  { name: "library-narrators", viewer: "owner", path: "/library?browse=narrators" },
+  { name: "series-page", viewer: "owner", path: "/series/ser-sherlock-holmes?from=library" },
+  { name: "author-page", viewer: "owner", path: "/authors/ctb-h-g-wells" },
+  { name: "narrator-page", viewer: "owner", path: "/narrators/ctb-theo-marsh" },
   { name: "wishlist", viewer: "owner", path: "/wishlist" },
   { name: "my-taste", viewer: "owner", path: "/taste" },
   { name: "accounts", viewer: "owner", path: "/accounts" },
@@ -452,7 +457,7 @@ async function serveSamples(
     } catch {
       // Not JSON.
     }
-    const sample = answer(viewer, request.method(), url.pathname, body, scenario);
+    const sample = answer(viewer, request.method(), url.pathname, body, scenario, url.search);
     if (!sample) {
       problems.push(`${label}: no sample answer`);
       await route.fulfill({ status: 404, json: { error: "no sample answer" } });

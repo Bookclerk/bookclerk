@@ -57,6 +57,23 @@ and shows its rows when it lands.
 
 To hide rows you do not want, open **Preferences** in the top bar.
 
+## Series, author and narrator pages
+
+Every author, narrator and series name in a book's details opens its page.
+A series page lists the books in reading order: the ones in your library,
+the ones on a wishlist, and the ones the stores sell, with their prices.
+It says how many of the series you have, and what the books you don't
+have cost together from the cheapest store for each. An author's page
+shows their books in your library, their series, their other books and
+the narrators they work with; a narrator's page groups their other books
+by genre.
+
+Pages show what Bookclerk already knows. When it has not looked up a
+series or person at the stores in the last week, opening the page asks
+the stores in the background, and the page fills in when they answer.
+Books your access hides don't appear, and neither does the page of a
+series or person it hides.
+
 ## How a book fits your taste
 
 Open a book on Discover, the wishlist or the library and its details show

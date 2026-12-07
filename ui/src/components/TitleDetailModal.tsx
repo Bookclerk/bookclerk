@@ -28,6 +28,9 @@ import {
   type TitleReviewsSort,
   type TitleRequest,
   type WorkGenre,
+  fetchWorkEntities,
+  type EntityLink,
+  type WorkEntities,
 } from "@/lib/api";
 import {
   attachWishlistCommerce,
@@ -51,6 +54,8 @@ import { pricesVisible } from "@/lib/pricesVisible";
 import { playableEdition } from "@/lib/playTarget";
 import { playWork } from "@/lib/webPlayer";
 import { cn, titleDetailDialogClass } from "@/lib/utils";
+import { useOpenEntity } from "@/lib/entityNav";
+import { pathForEntity, type EntityRoute } from "@/lib/routes";
 
 const FALLBACK_COVER = "/bookclerk-mark.svg";
 
@@ -98,18 +103,62 @@ function MetaRow({ label, value }: { label: string; value: ReactNode }) {
   );
 }
 
+/**
+ * Where a name in the dialog links: its series or person page, when the
+ * library knows the work's names, and what to do before leaving.
+ */
+type NameLinks = {
+  /** The work's names with their page ids. */
+  names: WorkEntities;
+  /** Closes the dialog before the page opens. */
+  onLeave: () => void;
+};
+
+/** The page a name of `kind` opens, when the work's names list it. */
+function entityRouteFor(
+  links: NameLinks | undefined,
+  kind: TitleMetaSearchKind,
+  value: string,
+): EntityRoute | null {
+  if (!links || kind === "genres") return null;
+  const list: EntityLink[] = links.names[kind];
+  const key = value.trim().toLowerCase();
+  const found = list.find((e) => e.name.trim().toLowerCase() === key);
+  return found ? { kind, id: found.id } : null;
+}
+
 function MetaSearchLink({
   kind,
   value,
   onSearch,
+  links,
   children,
 }: {
   kind: TitleMetaSearchKind;
   value: string;
   onSearch?: MetaSearch;
+  links?: NameLinks;
   children?: ReactNode;
 }) {
+  const open = useOpenEntity();
   const label = children ?? value;
+  const route = entityRouteFor(links, kind, value);
+  if (route) {
+    return (
+      <a
+        href={pathForEntity(route)}
+        className="text-left font-medium text-teal-text hover:underline"
+        onClick={(e) => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+          e.preventDefault();
+          links?.onLeave();
+          open(route);
+        }}
+      >
+        {label}
+      </a>
+    );
+  }
   if (!onSearch) {
     return <span>{label}</span>;
   }
@@ -129,11 +178,13 @@ function LinkedListRow({
   raw,
   kind,
   onSearch,
+  links,
 }: {
   label: string;
   raw: string | null | undefined;
   kind: TitleMetaSearchKind;
   onSearch?: MetaSearch;
+  links?: NameLinks;
 }) {
   const items = splitMetaList(raw);
   if (items.length === 0) return null;
@@ -145,7 +196,7 @@ function LinkedListRow({
           {items.map((item, i) => (
             <span key={`${kind}-${item}`}>
               {i > 0 ? <span className="text-ink/70">, </span> : null}
-              <MetaSearchLink kind={kind} value={item} onSearch={onSearch}>
+              <MetaSearchLink kind={kind} value={item} onSearch={onSearch} links={links}>
                 {item}
               </MetaSearchLink>
             </span>
@@ -160,10 +211,12 @@ function SeriesRow({
   series,
   seriesIndex,
   onSearch,
+  links,
 }: {
   series: string | null | undefined;
   seriesIndex: string | null | undefined;
   onSearch?: MetaSearch;
+  links?: NameLinks;
 }) {
   const name = series?.trim();
   if (!name) return null;
@@ -173,7 +226,7 @@ function SeriesRow({
       label="Series"
       value={
         <span>
-          <MetaSearchLink kind="series" value={name} onSearch={onSearch}>
+          <MetaSearchLink kind="series" value={name} onSearch={onSearch} links={links}>
             {name}
           </MetaSearchLink>
           {index ? <span className="text-ink/70"> #{index}</span> : null}
@@ -720,6 +773,26 @@ export function TitleDetailModal({
     };
   }, [onClose]);
 
+  // The work's series and people, so their names open their pages.
+  const namesWork = (detail.work_id ?? detail.held_work_id ?? "").trim();
+  const [names, setNames] = useState<{ work: string; names: WorkEntities } | null>(null);
+  useEffect(() => {
+    if (!namesWork) return;
+    let cancelled = false;
+    void fetchWorkEntities(namesWork)
+      .then((found) => {
+        if (!cancelled) setNames({ work: namesWork, names: found });
+      })
+      .catch(() => {
+        // the names keep their search links
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [namesWork]);
+  const links: NameLinks | undefined =
+    names && names.work === namesWork ? { names: names.names, onLeave: onClose } : undefined;
+
   // The library's own record of a held title: the search answers which work
   // the title is a copy of, so the dialog shows what the Library shows.
   useEffect(() => {
@@ -1186,17 +1259,20 @@ export function TitleDetailModal({
                   raw={detail.authors}
                   kind="authors"
                   onSearch={onMetaSearch}
+                  links={links}
                 />
                 <LinkedListRow
                   label="Narrators"
                   raw={detail.narrators}
                   kind="narrators"
                   onSearch={onMetaSearch}
+                  links={links}
                 />
                 <SeriesRow
                   series={detail.series}
                   seriesIndex={detail.series_index}
                   onSearch={onMetaSearch}
+                  links={links}
                 />
                 <MetaRow label="Publisher" value={detail.publisher} />
                 <MetaRow label="Duration" value={formatDuration(detail.length_minutes ?? null)} />

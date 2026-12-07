@@ -1,0 +1,129 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CoverThumb } from "@/components/CoverThumb";
+import { WaveformThrobber } from "@/components/WaveformThrobber";
+import { Button } from "@/components/ui/button";
+import { fetchLibraryEntities, type EntityKind, type EntityTile } from "@/lib/api";
+import { useOpenEntity } from "@/lib/entityNav";
+import { pathForEntity } from "@/lib/routes";
+
+/** Empty-list text for each list. */
+const EMPTY: Record<EntityKind, string> = {
+  series: "No series in the library yet.",
+  authors: "No authors in the library yet.",
+  narrators: "No narrators in the library yet.",
+};
+
+/**
+ * The Library's Series, Authors or Narrators view: a grid of tiles, by
+ * name, each opening its page. Reads a page at a time as it scrolls.
+ *
+ * @param props - Which list to show.
+ */
+export function EntityBrowseGrid({ kind }: { kind: EntityKind }) {
+  const open = useOpenEntity();
+  const [items, setItems] = useState<EntityTile[]>([]);
+  const [next, setNext] = useState<string | null>(null);
+  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  const [loadingMore, setLoadingMore] = useState(false);
+  const sentinel = useRef<HTMLDivElement | null>(null);
+
+  const loadFirst = useCallback(async () => {
+    setState("loading");
+    try {
+      const page = await fetchLibraryEntities(kind);
+      setItems(page.items);
+      setNext(page.next_cursor ?? null);
+      setState("ready");
+    } catch {
+      setState("failed");
+    }
+  }, [kind]);
+
+  useEffect(() => {
+    setItems([]);
+    setNext(null);
+    void loadFirst();
+  }, [loadFirst]);
+
+  const loadMore = useCallback(async () => {
+    if (!next || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const page = await fetchLibraryEntities(kind, next);
+      setItems((prev) => [...prev, ...page.items]);
+      setNext(page.next_cursor ?? null);
+    } catch {
+      /* the sentinel asks again when it comes back into view */
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [kind, next, loadingMore]);
+
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el || !next) return;
+    const obs = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) void loadMore();
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [next, loadMore]);
+
+  if (state === "loading") {
+    return (
+      <div className="flex justify-center px-4 py-16" role="status">
+        <WaveformThrobber size="sm" />
+        <span className="sr-only">Loading…</span>
+      </div>
+    );
+  }
+  if (state === "failed") {
+    return (
+      <div className="flex flex-col items-center gap-3 px-4 py-16">
+        <p className="text-sm text-ink/70" role="alert">
+          Couldn&apos;t load this list.
+        </p>
+        <Button variant="secondary" onClick={() => void loadFirst()}>
+          Try again
+        </Button>
+      </div>
+    );
+  }
+  if (items.length === 0) {
+    return <p className="px-4 py-16 text-center text-sm text-ink/70">{EMPTY[kind]}</p>;
+  }
+  return (
+    <div className="px-3 py-4 sm:px-4">
+      <ul className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-6">
+        {items.map((tile) => {
+          const route = { kind, id: tile.id };
+          return (
+            <li key={tile.id} className="min-w-0">
+              <a
+                href={`${pathForEntity(route)}?from=library`}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                  e.preventDefault();
+                  open(route);
+                }}
+                className="group flex flex-col gap-1.5 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/50"
+              >
+                <span className="block aspect-square w-full overflow-hidden rounded-md bg-fold shadow-sm">
+                  <CoverThumb path={tile.cover_path} size={360} className="h-full w-full" />
+                </span>
+                <span className="line-clamp-2 text-sm font-medium text-ink group-hover:underline">
+                  {tile.name}
+                </span>
+                <span className="text-xs text-ink/70">
+                  {tile.works} {tile.works === 1 ? "book" : "books"}
+                </span>
+              </a>
+            </li>
+          );
+        })}
+      </ul>
+      <div ref={sentinel} className="h-8" aria-hidden />
+      {loadingMore ? <p className="text-center text-xs text-ink/70">Loading more…</p> : null}
+    </div>
+  );
+}

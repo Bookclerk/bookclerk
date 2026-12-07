@@ -2135,6 +2135,60 @@ holds or wishes for, through each store that can list them (see
 derived: a database migration does not copy them, and the fill lists the
 stores again.
 
+### Series, author and narrator pages
+
+Every series and person has a page in the web app, at `/series/{id}`,
+`/authors/{id}` and `/narrators/{id}`, with `{id}` the library's own
+`series` or `contributors` id ([Series and contributor
+identity](../adr/entity-identity.md)). One page serves Discover and the
+Library; opened from the Library (`?from=library`) it keeps the Library
+current in the navigation. A page never waits on a store: it reads what is
+stored.
+
+- **Routes.** `GET /api/series/{id}` and `GET /api/contributors/{id}`
+  (`role=author`, the default, or `role=narrator`). An id a merge retired
+  reads the page of the series or person it merged into
+  (`entity_merges`). `GET /api/works/{work_id}/entities` gives a work's
+  series, authors and narrators with their ids, so a title's dialog links
+  each name to its page; a name without one keeps its catalog search.
+- **Books.** A series page lists its entries in reading order
+  (`series_entries.sort_position`, then the rest); a person page lists the
+  works they are credited on in that role, on the work, a recording or an
+  edition. A work the library holds shows as the Library lists it. Every
+  other work shows as a store card from the [shared listing
+  pool](#shared-listing-pool): every listing of every recording of the
+  work, merged into one card as Discover's shelves merge them, priced by
+  each listing's current `non_member` offer (one older than a day is left
+  off). A work with neither is left out.
+- **Rows.** A series page counts its held entries against the store's book
+  count, names its authors, and sums what is missing: the cheapest price
+  of each entry the library lacks, in the currency most of them use,
+  naming the store when every cheapest price is from one. An author page
+  shows **In your library**, the series of their books (each with how many
+  are held), **Other books** newest first and the narrators they work
+  with; a narrator page shows the top three genres of their other books
+  instead of the narrators.
+- **Store text.** The description, image, store page and book count come
+  from the fullest `store_entities` profile of the page's store ids. When
+  none is listed, or the newest is more than seven days old, opening the
+  page marks those ids as never listed and queues the store's
+  [catalog fill](#catalog-fill) at once; the answer says `filling`, and
+  the page reads again when the caller's jobs change. A store without
+  listing support, or a fill turned off
+  (`discovery.catalog_fill_daily_calls = 0`), queues nothing.
+- **Scopes and prices.** A patron whose scope hides the series' or
+  person's name gets a 404, as for a missing page, and so does one whose
+  scope hides every book on it. Held works outside the scope are left out
+  entirely, and store cards are kept only when the scope admits them by
+  their own metadata, as on Discover. A patron who may not see prices and
+  store links gets cards without them, no missing sum and no store page.
+- **Library browse.** `GET /api/library/series`, `/authors` and
+  `/narrators` list the series and people of the held works inside the
+  caller's scope, by name, with how many of those works each names and one
+  of their covers, a page at a time (an opaque cursor; the
+  `entity_browse_cursor` fuzz target checks its decoding). The Library's
+  **Series**, **Authors** and **Narrators** views show them as tiles.
+
 ### Request queue
 
 The shared queue is ranked by a job, not inside the page request. Ranking

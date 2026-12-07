@@ -1,4 +1,4 @@
-import type { AppView } from "@/lib/api";
+import type { AppView, EntityKind } from "@/lib/api";
 
 /** The library's consent page for a branch's sign-in. */
 export const JOIN_APPROVE_PATH = "/join/approve";
@@ -102,7 +102,54 @@ export function joinPage(pathname: string = window.location.pathname): JoinPage 
  * @returns True when the path is owned by the React SPA.
  */
 export function isAppPath(pathname: string): boolean {
-  return APP_PATHS.has(normalizePathname(pathname));
+  return APP_PATHS.has(normalizePathname(pathname)) || entityFromPath(pathname) !== null;
+}
+
+/** A series, author or narrator page and the view it was opened from. */
+export interface EntityRoute {
+  /** Which kind of page. */
+  kind: EntityKind;
+  /** The library's id for the series or person. */
+  id: string;
+}
+
+/** Longest entity id a page path may carry, in characters. */
+const MAX_ENTITY_ID = 128;
+
+/**
+ * Which series, author or narrator page a document path is.
+ *
+ * @param pathname - Document pathname, such as `/series/ser_1`.
+ * @returns The page, or `null` for any other path (an id that is empty,
+ *   too long, or holds anything but letters, digits, `_` and `-`).
+ */
+export function entityFromPath(pathname: string): EntityRoute | null {
+  const match = /^\/(series|authors|narrators)\/([A-Za-z0-9_-]+)$/.exec(
+    normalizePathname(pathname),
+  );
+  if (!match || match[2]!.length > MAX_ENTITY_ID) return null;
+  return { kind: match[1] as EntityKind, id: match[2]! };
+}
+
+/**
+ * The document path of a series, author or narrator page.
+ *
+ * @param route - The page.
+ * @returns A path such as `/authors/ctb_1`.
+ */
+export function pathForEntity(route: EntityRoute): string {
+  return `/${route.kind}/${encodeURIComponent(route.id)}`;
+}
+
+/**
+ * The view an entity page shows as current in the navigation: the Library
+ * when it was opened from there (`?from=library`), else Discover.
+ *
+ * @param search - Document query string.
+ * @returns `library` or `discover`.
+ */
+export function entityHomeView(search: string = window.location.search): AppView {
+  return new URLSearchParams(search).get("from") === "library" ? "library" : "discover";
 }
 
 /**

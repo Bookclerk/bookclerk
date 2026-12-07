@@ -6576,3 +6576,198 @@ export async function verifyEmail(token: string): Promise<{ verified: boolean }>
   });
   return parseJson(res);
 }
+
+/** Which pages exist for a series or a person: `/series/{id}`, `/authors/{id}`, `/narrators/{id}`. */
+export type EntityKind = "series" | "authors" | "narrators";
+
+/** A series or person a page links to. */
+export interface EntityLink {
+  /** The library's id for the series or person. */
+  id: string;
+  /** Display name. */
+  name: string;
+}
+
+/** What a store says about a series or person. */
+export interface EntityStoreText {
+  /** The store's description or biography, whole. */
+  description?: string;
+  /** Same-origin path of the store's image; see {@link coverSrc}. */
+  image_path?: string;
+  /** The store's own page; absent for a patron who may not see store links. */
+  page_url?: string;
+  /** Books the store lists in the series (or by the person). */
+  book_count?: number;
+  /** True while a catalog fill queued for this page runs: read it again when jobs change. */
+  filling: boolean;
+}
+
+/** One entry of a series page, in reading order. */
+export interface SeriesEntry {
+  /** The entry's work. */
+  work_id: string;
+  /** Position in the series, as the store gave it. */
+  position?: string;
+  /** The work as the Library lists it, when the library holds it. */
+  held?: WorkSummary;
+  /** The store card, when the library does not hold it. */
+  card?: Recommendation;
+  /** True when an open wish names the work. */
+  wished: boolean;
+}
+
+/** What the books missing from a series cost together. */
+export interface MissingPrice {
+  /** The sum of each book's cheapest price, in minor units. */
+  total_cents: number;
+  /** ISO 4217 currency of the sum. */
+  currency: string;
+  /** The one store every cheapest price is from, when it is one. */
+  source?: string;
+  /** Books the sum covers. */
+  priced: number;
+  /** Missing books with no current price, left out of the sum. */
+  unpriced: number;
+}
+
+/** `GET /api/series/{id}`. */
+export interface SeriesPage {
+  /** The series' id (the one it merged into, for a retired id). */
+  id: string;
+  /** Display name. */
+  name: string;
+  /** The series' authors, most books first. */
+  authors: EntityLink[];
+  /** What a store says about it. */
+  store: EntityStoreText;
+  /** The entries the caller may see, in reading order. */
+  entries: SeriesEntry[];
+  /** How many entries the library holds. */
+  held: number;
+  /** What the missing entries cost, when any has a price the caller may see. */
+  missing?: MissingPrice;
+}
+
+/** A series on a person page. */
+export interface PersonSeries extends EntityLink {
+  /** The person's books in it the page shows. */
+  books: number;
+  /** How many of those the library holds. */
+  held: number;
+}
+
+/** A person a page names with a count of shared books. */
+export interface Collaborator extends EntityLink {
+  /** Books on the page they are credited on. */
+  works: number;
+}
+
+/** `GET /api/contributors/{id}`. */
+export interface PersonPage {
+  /** The person's id (the one it merged into, for a retired id). */
+  id: string;
+  /** Display name. */
+  name: string;
+  /** The role the page lists books in. */
+  role: "author" | "narrator";
+  /** What a store says about them. */
+  store: EntityStoreText;
+  /** Their books the library holds, by title. */
+  held: WorkSummary[];
+  /** The series of their books, by name. */
+  series: PersonSeries[];
+  /** Their other books the pool knows, newest first. */
+  others: Recommendation[];
+  /** On an author page, the narrators of their books. */
+  collaborators: Collaborator[];
+  /** On a narrator page, the top genres of `others`. */
+  genres: { name: string; work_ids: string[] }[];
+}
+
+/** One tile of a Library browse list. */
+export interface EntityTile extends EntityLink {
+  /** Held works it names that the caller may see. */
+  works: number;
+  /** Same-origin path of one of those works' covers. */
+  cover_path?: string;
+}
+
+/** One page of a Library browse list. */
+export interface EntityBrowsePage {
+  /** The tiles, by name. */
+  items: EntityTile[];
+  /** Pass as `cursor` for the next page; absent on the last. */
+  next_cursor?: string;
+}
+
+/** `GET /api/works/{work_id}/entities`: the names a title links. */
+export interface WorkEntities {
+  /** The work's series. */
+  series: EntityLink[];
+  /** Its authors. */
+  authors: EntityLink[];
+  /** Its narrators. */
+  narrators: EntityLink[];
+}
+
+/**
+ * Reads a series page.
+ *
+ * @param id - The series' id.
+ * @returns The page.
+ */
+export async function fetchSeriesPage(id: string): Promise<SeriesPage> {
+  const res = await fetchRetryingBusy(`/api/series/${encodeURIComponent(id)}`, {
+    credentials: "include",
+  });
+  return parseJson(res);
+}
+
+/**
+ * Reads an author or narrator page.
+ *
+ * @param id - The person's id.
+ * @param role - Which of their books the page lists.
+ * @returns The page.
+ */
+export async function fetchPersonPage(
+  id: string,
+  role: "author" | "narrator",
+): Promise<PersonPage> {
+  const res = await fetchRetryingBusy(`/api/contributors/${encodeURIComponent(id)}?role=${role}`, {
+    credentials: "include",
+  });
+  return parseJson(res);
+}
+
+/**
+ * Reads one page of the Library's series, authors or narrators.
+ *
+ * @param kind - Which list.
+ * @param cursor - The previous page's `next_cursor`.
+ * @returns The page.
+ */
+export async function fetchLibraryEntities(
+  kind: EntityKind,
+  cursor?: string,
+): Promise<EntityBrowsePage> {
+  const sp = new URLSearchParams({ limit: "60" });
+  if (cursor) sp.set("cursor", cursor);
+  const res = await fetchRetryingBusy(`/api/library/${kind}?${sp}`, {
+    credentials: "include",
+  });
+  return parseJson(res);
+}
+
+/**
+ * Reads the series, authors and narrators of a work, for name links.
+ *
+ * @param workId - The work.
+ * @returns Its names with their page ids.
+ */
+export async function fetchWorkEntities(workId: string): Promise<WorkEntities> {
+  const res = await fetchRetryingBusy(`/api/works/${encodeURIComponent(workId)}/entities`, {
+    credentials: "include",
+  });
+  return parseJson(res);
+}

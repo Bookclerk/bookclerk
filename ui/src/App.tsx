@@ -25,6 +25,8 @@ import {
 } from "@/lib/join";
 import {
   dropTicketUnlessInvitePath,
+  entityFromPath,
+  entityHomeView,
   isAppPath,
   isInvitePath,
   isCancelRecoveryPath,
@@ -33,10 +35,13 @@ import {
   joinPage,
   isConsentPage,
   normalizeAppView,
+  pathForEntity,
   resolveView,
   syncUrlToView,
   viewFromPath,
+  type EntityRoute,
 } from "@/lib/routes";
+import { EntityNavContext } from "@/lib/entityNav";
 import { canListenAs } from "@/lib/desktop";
 import { showStatusNav } from "@/lib/nav";
 import { setPricesVisible } from "@/lib/pricesVisible";
@@ -48,6 +53,9 @@ const AccountsPage = lazy(() =>
 );
 const DiscoverPage = lazy(() =>
   import("@/components/DiscoverPage").then((m) => ({ default: m.DiscoverPage })),
+);
+const EntityPage = lazy(() =>
+  import("@/components/EntityPage").then((m) => ({ default: m.EntityPage })),
 );
 const LibraryPage = lazy(() =>
   import("@/components/LibraryPage").then((m) => ({ default: m.LibraryPage })),
@@ -166,8 +174,15 @@ export default function App() {
   });
   const [welcome, setWelcome] = useState<{ defaultBranchName: string } | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab | undefined>();
-  const [view, setView] = useState<AppView>(
-    () => viewFromPath(window.location.pathname) ?? "discover",
+  // A series, author or narrator page, shown inside the view it was
+  // opened from.
+  const [entity, setEntity] = useState<EntityRoute | null>(() =>
+    entityFromPath(window.location.pathname),
+  );
+  const [view, setView] = useState<AppView>(() =>
+    entityFromPath(window.location.pathname)
+      ? entityHomeView()
+      : (viewFromPath(window.location.pathname) ?? "discover"),
   );
   const knownPath = isAppPath(window.location.pathname);
   // A mailed verification or password-reset link owns its page whether or
@@ -187,6 +202,11 @@ export default function App() {
         if (me.authenticated && joinPage() != null) {
           if (isConsentPage(joinPage())) takeApproveReturn();
           setSession(me);
+          setAuth("authed");
+        } else if (me.authenticated && entityFromPath(window.location.pathname)) {
+          // An entity page keeps its address; its view is where it came from.
+          setSession(me);
+          setView(entityHomeView());
           setAuth("authed");
         } else if (me.authenticated) {
           const fromInvite = isInvitePath();
@@ -229,6 +249,12 @@ export default function App() {
   useEffect(() => {
     if (!knownPath || auth !== "authed") return;
     const onPopState = () => {
+      const page = entityFromPath(window.location.pathname);
+      setEntity(page);
+      if (page) {
+        setView(entityHomeView());
+        return;
+      }
       const pathView = viewFromPath(window.location.pathname);
       if (pathView) {
         setView(pathView);
@@ -253,8 +279,17 @@ export default function App() {
     // A requested Settings section applies only to the navigation that
     // asked for it; Settings otherwise opens on its default section.
     setSettingsTab(next === "settings" ? tab : undefined);
+    setEntity(null);
     setView(next);
     syncUrlToView(next, "push");
+  }
+
+  /** Opens a series, author or narrator page inside the current view. */
+  function openEntity(route: EntityRoute) {
+    const from = view === "library" ? "?from=library" : "";
+    window.history.pushState(null, "", `${pathForEntity(route)}${from}`);
+    setView(view === "library" ? "library" : "discover");
+    setEntity(route);
   }
 
   // A fresh install's operator first chooses: start a new library, or join
@@ -309,6 +344,12 @@ export default function App() {
     if (joinPage() != null) {
       if (isConsentPage(joinPage())) takeApproveReturn();
       setSession(next);
+      setAuth("authed");
+      return;
+    }
+    if (entityFromPath(window.location.pathname)) {
+      setSession(next);
+      setView(entityHomeView());
       setAuth("authed");
       return;
     }
@@ -524,6 +565,18 @@ export default function App() {
   } else if (view === "status" && showStatusNav(role, session.administers_nodes)) {
     page = <StatusPage onLogout={onLogout} nav={nav} role={role} />;
   }
+  if (entity) {
+    page = (
+      <EntityPage
+        key={`${entity.kind}:${entity.id}`}
+        route={entity}
+        onLogout={onLogout}
+        nav={nav}
+        role={role}
+        library={{ canAcquire, canListen: canListenAs(role, session.elevated) }}
+      />
+    );
+  }
 
   const impersonatedRole = formatAuthRole(session.user?.role ?? session.role);
 
@@ -577,7 +630,9 @@ export default function App() {
           </div>
         ) : null}
         <div className="min-h-0 flex-1 overflow-hidden">
-          <PageSuspense>{page}</PageSuspense>
+          <EntityNavContext.Provider value={openEntity}>
+            <PageSuspense>{page}</PageSuspense>
+          </EntityNavContext.Provider>
         </div>
         {/* Below every screen, so a book keeps playing while moving between them. */}
         <PlayerBar />

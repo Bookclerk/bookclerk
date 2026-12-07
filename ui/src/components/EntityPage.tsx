@@ -1,0 +1,490 @@
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { ArrowLeft, ExternalLink } from "lucide-react";
+import type { AppNavProps } from "@/components/AppNav";
+import { AppTopBar } from "@/components/AppTopBar";
+import { CoverThumb } from "@/components/CoverThumb";
+import {
+  CatalogTitleDetailModal,
+  TitleDetailModal,
+  type LibraryActions,
+} from "@/components/TitleDetailModal";
+import { WaveformThrobber } from "@/components/WaveformThrobber";
+import { Button } from "@/components/ui/button";
+import {
+  ApiError,
+  createWishlistItem,
+  fetchPersonPage,
+  fetchSeriesPage,
+  signOut,
+  type AuthRole,
+  type EntityKind,
+  type EntityStoreText,
+  type MissingPrice,
+  type PersonPage,
+  type Recommendation,
+  type SeriesPage,
+  type WorkSummary,
+} from "@/lib/api";
+import { catalogTitleFromRec, storeLabel, type CatalogTitle } from "@/lib/catalogTitle";
+import { useOpenEntity } from "@/lib/entityNav";
+import { useLiveRefresh } from "@/lib/live";
+import { pathForEntity, type EntityRoute } from "@/lib/routes";
+import type { TitleDetail } from "@/lib/titleDetail";
+import { cn, pageWidthClass } from "@/lib/utils";
+
+/** A page as read, by kind. */
+type Loaded =
+  { kind: "series"; page: SeriesPage } | { kind: "authors" | "narrators"; page: PersonPage };
+
+/** What the page shows while it reads, or why it shows nothing. */
+type LoadState = "loading" | "ready" | "missing" | "failed";
+
+/** The singular noun for a page kind, for headings and messages. */
+const NOUN: Record<EntityKind, string> = {
+  series: "Series",
+  authors: "Author",
+  narrators: "Narrator",
+};
+
+/**
+ * Formats minor units of a currency for display.
+ *
+ * @param cents - Amount in minor units.
+ * @param currency - ISO 4217 code.
+ * @returns Text such as `$44.97`.
+ */
+function formatMoney(cents: number, currency: string): string {
+  try {
+    return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(cents / 100);
+  } catch {
+    return `${(cents / 100).toFixed(2)} ${currency}`;
+  }
+}
+
+/**
+ * The line that sums what the library lacks of a series.
+ *
+ * @param missing - The sum, from the page.
+ * @returns Text such as "The 3 you don't have: $44.97 on Audible".
+ */
+function missingLine(missing: MissingPrice): string {
+  const count = missing.priced + missing.unpriced;
+  const books = count === 1 ? "The 1 you don't have" : `The ${count} you don't have`;
+  const where = missing.source ? ` on ${storeLabel(missing.source)}` : "";
+  const unpriced =
+    missing.unpriced > 0
+      ? ` (${missing.unpriced} without a price${missing.unpriced === 1 ? "" : "s"})`
+      : "";
+  return `${books}: ${formatMoney(missing.total_cents, missing.currency)}${where}${unpriced}`;
+}
+
+/** One book on a page: a held work or a store card. */
+function BookTile({
+  title,
+  coverPath,
+  caption,
+  badge,
+  onOpen,
+}: {
+  title: string;
+  coverPath?: string | null;
+  caption?: string | null;
+  badge?: string | null;
+  onOpen: () => void;
+}) {
+  return (
+    <li className="min-w-0">
+      <button
+        type="button"
+        onClick={onOpen}
+        className="group flex w-full flex-col gap-1.5 rounded-md text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/50"
+      >
+        <span className="relative block aspect-square w-full overflow-hidden rounded-md bg-fold shadow-sm">
+          <CoverThumb path={coverPath} size={360} className="h-full w-full" />
+          {badge ? (
+            <span className="absolute left-1.5 top-1.5 rounded bg-paper/90 px-1.5 py-0.5 text-[11px] font-semibold text-ink shadow-sm">
+              {badge}
+            </span>
+          ) : null}
+        </span>
+        <span className="line-clamp-2 text-sm font-medium text-ink group-hover:underline">
+          {title}
+        </span>
+        {caption ? <span className="text-xs text-ink/70">{caption}</span> : null}
+      </button>
+    </li>
+  );
+}
+
+/** A grid of book tiles under a heading; nothing when it is empty. */
+function Shelf({ heading, children }: { heading: string; children: ReactNode[] }) {
+  if (children.length === 0) return null;
+  return (
+    <section className="flex flex-col gap-3">
+      <h2 className="font-display text-lg font-semibold text-ink">{heading}</h2>
+      <ul className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-6">{children}</ul>
+    </section>
+  );
+}
+
+/** The cheapest price a card shows, as its label. */
+function priceOf(card: Recommendation): string | null {
+  const priced = card.purchase_hints.filter((h) => h.price_cents != null);
+  priced.sort((a, b) => (a.price_cents ?? 0) - (b.price_cents ?? 0));
+  return priced[0]?.price_label ?? null;
+}
+
+/** The store's text about the series or person, with its image. */
+function StoreIntro({ store }: { store: EntityStoreText }) {
+  return (
+    <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+      {store.image_path ? (
+        <CoverThumb
+          path={store.image_path}
+          size={360}
+          className="h-32 w-32 shrink-0 rounded-md shadow-sm"
+        />
+      ) : null}
+      <div className="flex min-w-0 flex-col gap-2">
+        {store.description ? (
+          <p className="whitespace-pre-line text-sm text-ink/80">{store.description}</p>
+        ) : null}
+        {store.page_url ? (
+          <a
+            href={store.page_url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-sm font-medium text-teal-text hover:underline"
+          >
+            At the store <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+          </a>
+        ) : null}
+        {store.filling ? (
+          <p className="text-xs text-ink/70" role="status">
+            Looking up the rest at the stores…
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** A link to another series or person page, kept inside the app. */
+function EntityLinkButton({ route, children }: { route: EntityRoute; children: ReactNode }) {
+  const open = useOpenEntity();
+  return (
+    <a
+      href={pathForEntity(route)}
+      onClick={(e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+        e.preventDefault();
+        open(route);
+      }}
+      className="font-medium text-teal-text hover:underline"
+    >
+      {children}
+    </a>
+  );
+}
+
+/**
+ * A series, author or narrator page: what the library holds first, then
+ * what the stores sell, all from stored data. Opened from Discover and the
+ * Library alike.
+ *
+ * @param props - The page to show, the navigation and what the viewer may
+ *   do with a held title.
+ */
+export function EntityPage({
+  route,
+  nav,
+  role,
+  onLogout,
+  library,
+}: {
+  route: EntityRoute;
+  nav: AppNavProps;
+  role?: AuthRole;
+  onLogout: () => void;
+  library: LibraryActions;
+}) {
+  const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const [state, setState] = useState<LoadState>("loading");
+  const [heldOpen, setHeldOpen] = useState<WorkSummary | null>(null);
+  const [cardOpen, setCardOpen] = useState<CatalogTitle | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const next: Loaded =
+        route.kind === "series"
+          ? { kind: "series", page: await fetchSeriesPage(route.id) }
+          : {
+              kind: route.kind,
+              page: await fetchPersonPage(
+                route.id,
+                route.kind === "authors" ? "author" : "narrator",
+              ),
+            };
+      setLoaded(next);
+      setState("ready");
+    } catch (err) {
+      setState(err instanceof ApiError && err.status === 404 ? "missing" : "failed");
+    }
+  }, [route.kind, route.id]);
+
+  useEffect(() => {
+    setLoaded(null);
+    setState("loading");
+    void load();
+  }, [load]);
+
+  // While a catalog fill for this page runs, read again when jobs change.
+  const filling = loaded?.page.store.filling ?? false;
+  useLiveRefresh(["jobs"], load, { pollMs: filling ? 30_000 : 0, enabled: filling });
+
+  async function onWishlist(detail: TitleDetail) {
+    if (detail.wishlist_uuid) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      await createWishlistItem({
+        title: detail.title,
+        authors: detail.authors ?? undefined,
+        asin: detail.asin ?? undefined,
+        isbn: detail.isbn ?? undefined,
+        store_editions: detail.store_editions ?? undefined,
+        purchase_hints: detail.purchase_hints ?? undefined,
+        cover_url: detail.cover_url ?? undefined,
+        description: detail.description ?? undefined,
+        subtitle: detail.subtitle ?? undefined,
+        narrators: detail.narrators ?? undefined,
+        series: detail.series ?? undefined,
+        series_index: detail.series_index ?? undefined,
+        publisher: detail.publisher ?? undefined,
+        length_minutes: detail.length_minutes ?? undefined,
+        published_at: detail.published_at ?? undefined,
+        genres: detail.categories ?? undefined,
+        language: detail.language ?? undefined,
+        notes: `Wishlisted from a ${NOUN[route.kind].toLowerCase()} page`,
+      });
+      setCardOpen(null);
+      await load();
+    } catch {
+      setNote("Couldn't add that title to your wishlist.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onSignOut() {
+    await signOut(role);
+    onLogout();
+  }
+
+  const openCard = (card: Recommendation) => setCardOpen(catalogTitleFromRec(card, null));
+  const heldTile = (work: WorkSummary, caption?: string | null) => (
+    <BookTile
+      key={work.id}
+      title={work.title}
+      coverPath={work.cover_path}
+      caption={caption}
+      badge="In your library"
+      onOpen={() => setHeldOpen(work)}
+    />
+  );
+  const cardTile = (card: Recommendation, caption?: string | null, wished = false) => (
+    <BookTile
+      key={card.work_id ?? card.title}
+      title={card.title}
+      coverPath={card.cover_path}
+      caption={caption ?? priceOf(card)}
+      badge={wished ? "On your wishlist" : null}
+      onOpen={() => openCard(card)}
+    />
+  );
+
+  let body: ReactNode;
+  if (state === "loading") {
+    body = (
+      <div className="flex justify-center px-4 py-16" role="status">
+        <WaveformThrobber size="sm" />
+        <span className="sr-only">Loading…</span>
+      </div>
+    );
+  } else if (state === "missing" || state === "failed" || !loaded) {
+    body = (
+      <div className="flex flex-col items-start gap-3 px-4 py-16">
+        <p className="text-sm text-ink/70" role="alert">
+          {state === "missing"
+            ? `This ${NOUN[route.kind].toLowerCase()} isn't in the library.`
+            : "Couldn't load this page."}
+        </p>
+        {state === "failed" ? (
+          <Button variant="secondary" onClick={() => void load()}>
+            Try again
+          </Button>
+        ) : null}
+      </div>
+    );
+  } else if (loaded.kind === "series") {
+    const page = loaded.page;
+    const total = Math.max(page.store.book_count ?? 0, page.entries.length);
+    body = (
+      <div className="flex flex-col gap-6 px-4 py-6">
+        <div className="flex flex-col gap-2">
+          <p className="text-xs font-semibold uppercase tracking-wider text-ink/70">Series</p>
+          <h1 className="font-display text-3xl font-bold tracking-tight text-ink">{page.name}</h1>
+          {page.authors.length > 0 ? (
+            <p className="text-sm text-ink/80">
+              By{" "}
+              {page.authors.map((a, i) => (
+                <span key={a.id}>
+                  {i > 0 ? ", " : null}
+                  <EntityLinkButton route={{ kind: "authors", id: a.id }}>
+                    {a.name}
+                  </EntityLinkButton>
+                </span>
+              ))}
+            </p>
+          ) : null}
+          <p className="text-sm text-ink/80">
+            {page.held} of {total} in your library
+          </p>
+          {page.missing ? <p className="text-sm text-ink/80">{missingLine(page.missing)}</p> : null}
+        </div>
+        <StoreIntro store={page.store} />
+        <Shelf heading="Reading order">
+          {page.entries.map((entry) => {
+            const position = entry.position ? `#${entry.position}` : null;
+            if (entry.held) return heldTile(entry.held, position);
+            if (!entry.card) return null;
+            const price = priceOf(entry.card);
+            return cardTile(
+              entry.card,
+              [position, price].filter(Boolean).join(" · ") || null,
+              entry.wished,
+            );
+          })}
+        </Shelf>
+      </div>
+    );
+  } else {
+    const page = loaded.page;
+    const byWork = new Map(page.others.map((c) => [c.work_id ?? "", c]));
+    body = (
+      <div className="flex flex-col gap-6 px-4 py-6">
+        <div className="flex flex-col gap-2">
+          <p className="text-xs font-semibold uppercase tracking-wider text-ink/70">
+            {NOUN[loaded.kind]}
+          </p>
+          <h1 className="font-display text-3xl font-bold tracking-tight text-ink">{page.name}</h1>
+          <p className="text-sm text-ink/80">
+            {page.held.length} in your library
+            {page.others.length > 0 ? ` · ${page.others.length} more at the stores` : ""}
+          </p>
+        </div>
+        <StoreIntro store={page.store} />
+        <Shelf heading="In your library">{page.held.map((w) => heldTile(w))}</Shelf>
+        {page.series.length > 0 ? (
+          <section className="flex flex-col gap-3">
+            <h2 className="font-display text-lg font-semibold text-ink">Series</h2>
+            <ul className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+              {page.series.map((s) => (
+                <li key={s.id}>
+                  <EntityLinkButton route={{ kind: "series", id: s.id }}>{s.name}</EntityLinkButton>
+                  <span className="text-ink/70">
+                    {" "}
+                    · {s.held} of {s.books} held
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+        {page.genres.length > 0 ? (
+          page.genres.map((g) => (
+            <Shelf key={g.name} heading={g.name}>
+              {g.work_ids.flatMap((id) => {
+                const card = byWork.get(id);
+                return card ? [cardTile(card)] : [];
+              })}
+            </Shelf>
+          ))
+        ) : (
+          <Shelf heading="Other books">{page.others.map((c) => cardTile(c))}</Shelf>
+        )}
+        {page.collaborators.length > 0 ? (
+          <section className="flex flex-col gap-3">
+            <h2 className="font-display text-lg font-semibold text-ink">
+              Narrators they work with
+            </h2>
+            <ul className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+              {page.collaborators.map((p) => (
+                <li key={p.id}>
+                  <EntityLinkButton route={{ kind: "narrators", id: p.id }}>
+                    {p.name}
+                  </EntityLinkButton>
+                  <span className="text-ink/70">
+                    {" "}
+                    · {p.works} {p.works === 1 ? "book" : "books"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full flex-col">
+      <header className="sticky top-0 z-10 border-b border-ink/10 bg-paper/85 px-3 py-3 backdrop-blur-md sm:px-5">
+        <div className={cn("flex flex-col gap-3", pageWidthClass)}>
+          <AppTopBar nav={nav} onSignOut={onSignOut} />
+          <div>
+            <Button variant="secondary" className="h-8 px-2" onClick={() => window.history.back()}>
+              <ArrowLeft className="h-4 w-4" />
+              Back
+            </Button>
+          </div>
+          {note ? (
+            <p className="text-sm font-medium text-brick-text" role="alert">
+              {note}
+            </p>
+          ) : null}
+        </div>
+      </header>
+      <div className="min-h-0 flex-1 overflow-auto">
+        <main className={cn("w-full", pageWidthClass)}>{body}</main>
+      </div>
+      {heldOpen ? (
+        <TitleDetailModal
+          key={heldOpen.id}
+          detail={{
+            title: heldOpen.title,
+            authors: heldOpen.authors,
+            series: heldOpen.series,
+            series_index: heldOpen.series_position,
+            cover_path: heldOpen.cover_path,
+            held_work_id: heldOpen.id,
+            showCommerce: false,
+          }}
+          library={library}
+          onClose={() => setHeldOpen(null)}
+        />
+      ) : null}
+      {cardOpen ? (
+        <CatalogTitleDetailModal
+          title={cardOpen}
+          busy={busy}
+          library={library}
+          onClose={() => setCardOpen(null)}
+          onWishlist={(detail) => void onWishlist(detail)}
+        />
+      ) : null}
+    </div>
+  );
+}
