@@ -25,7 +25,11 @@ use common::{run_bookclerk, stage_sqlite_plugin, stderr, write_config};
 /// guest can still be finishing (or have been stopped in) a write when the
 /// CLI returns, and a byte copy of the main file alone is then a torn image
 /// that SQLite reads as malformed (seen on slow macOS runners). The
-/// snapshot goes through SQLite's own locking and journal recovery.
+/// snapshot goes through SQLite's own locking and journal recovery. The
+/// library runs in WAL mode, and a guest stopped before its exit
+/// checkpoint leaves committed frames in `library.db-wal`; checkpointing
+/// with `TRUNCATE` first folds them in and empties that file, so the next
+/// open cannot replay stale frames onto the planted database.
 fn plant_hot_journal(files: &Path) {
     let scratch = tempfile::tempdir().unwrap();
     let live = scratch.path().join("library.db");
@@ -33,6 +37,9 @@ fn plant_hot_journal(files: &Path) {
         let source = rusqlite::Connection::open(files.join("library.db")).unwrap();
         source
             .busy_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        source
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
             .unwrap();
         source
             .execute("VACUUM INTO ?1", [live.to_str().unwrap()])
