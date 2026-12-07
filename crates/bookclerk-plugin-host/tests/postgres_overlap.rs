@@ -32,6 +32,12 @@ use bookclerk_plugin_host::{
 use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait, Value};
 use tempfile::TempDir;
 
+/// Held for the whole of each test: every test stages the same platform
+/// PluginKey with a grant of its own, and saving one fences live sessions of
+/// that key whose grant differs, so two tests running at once would stop
+/// each other's guest.
+static ONE_GUEST_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Staged PostgreSQL guest: install and files directories kept alive for the
 /// run.
 struct StagedGuest {
@@ -196,6 +202,7 @@ async fn independent_calls_overlap_through_postgres_guest() {
     if !postgres_plugin_tests_enabled() {
         return;
     }
+    let _one = ONE_GUEST_AT_A_TIME.lock().await;
     let staged = stage_postgres_guest().unwrap_or_else(|| {
         panic!("postgres plugin binary missing; cargo build -p bookclerk-plugin-database-postgres")
     });
@@ -309,10 +316,11 @@ fn is_admission_refusal(err: &sea_orm::DbErr) -> bool {
 
 #[tokio::test]
 #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and bookclerk-plugin-database-postgres"]
-async fn host_admission_stays_bounded_when_the_guest_is_saturated() {
+async fn host_admission_stays_bounded_when_saturated_through_postgres_guest() {
     if !postgres_plugin_tests_enabled() {
         return;
     }
+    let _one = ONE_GUEST_AT_A_TIME.lock().await;
     let staged = stage_postgres_guest().unwrap_or_else(|| {
         panic!("postgres plugin binary missing; cargo build -p bookclerk-plugin-database-postgres")
     });
@@ -391,10 +399,9 @@ async fn host_admission_stays_bounded_when_the_guest_is_saturated() {
         again.spawn_traced(locked_read(db.clone()));
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(
-        again.try_join_next().is_none(),
-        "abandoned calls freed their places"
-    );
+    if let Some(ended) = again.try_join_next() {
+        panic!("abandoned calls freed their places, yet a new call ended: {ended:?}");
+    }
 
     held.rollback().await.expect("release the lock");
     tokio::time::timeout(Duration::from_secs(60), async {

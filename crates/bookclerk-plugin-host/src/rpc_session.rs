@@ -3048,8 +3048,9 @@ impl bookclerk_plugin_abi::AdapterBackupOps for RpcBackupOps {
 /// The lanes were taken when the call was admitted, on the caller's side
 /// (see [`crate::vat_admission`]), so nothing waits here. A call whose
 /// caller has gone, whose deadline passed or that was cancelled or fenced
-/// while it sat in the queue never reaches the guest, and a caller that goes
-/// away while its call runs drops the call.
+/// while it sat in the queue never reaches the guest. A call already running
+/// when its caller goes away runs to its end (its caller's cancel flag still
+/// stops it), so an abandoned caller never cuts a statement off mid-flight.
 ///
 /// # Arguments
 ///
@@ -3067,7 +3068,7 @@ fn spawn_db_call<T, F>(
     deadline_unix_ms: u64,
     session_cancel: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
-    mut reply: oneshot::Sender<Result<T>>,
+    reply: oneshot::Sender<Result<T>>,
     call: F,
 ) where
     T: 'static,
@@ -3100,8 +3101,6 @@ fn spawn_db_call<T, F>(
             biased;
             () = wait_flag(session_cancel) => Err(crate::authority::fenced_error()),
             () = wait_flag(cancel) => Err(crate::vat_admission::cancelled()),
-            // Dropping the call cancels its RPC; nobody waits for the answer.
-            () = reply.closed() => return,
             out = call => out,
         };
         let _ = reply.send(out);
@@ -6346,7 +6345,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn a_call_whose_caller_left_is_dropped_queued_or_running() {
+    async fn a_call_whose_caller_left_is_dropped_before_it_runs_not_after() {
         on_vat(async {
             let calls = super::DbCallsInFlight::default();
             // Gone before dispatch: never runs.
@@ -6369,7 +6368,9 @@ mod tests {
             tokio::task::yield_now().await;
             assert!(!ran.get());
             assert_eq!(calls.running(), 0);
-            // Gone while running: the call is dropped and its slot freed.
+            // Gone while running: the statement still runs to its end.
+            let finished = std::rc::Rc::new(std::cell::Cell::new(false));
+            let done = std::rc::Rc::clone(&finished);
             let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
             super::spawn_db_call(
                 &calls,
@@ -6378,7 +6379,11 @@ mod tests {
                 unset(),
                 unset(),
                 reply,
-                std::future::pending::<super::Result<()>>(),
+                async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    done.set(true);
+                    Ok(())
+                },
             );
             assert_eq!(calls.running(), 1);
             drop(answer);
@@ -6388,7 +6393,8 @@ mod tests {
                 &std::sync::atomic::AtomicBool::new(false),
             )
             .await;
-            assert_eq!(left, 0, "an abandoned call does not keep running");
+            assert_eq!(left, 0);
+            assert!(finished.get(), "a running statement is never cut off");
         })
         .await;
     }
