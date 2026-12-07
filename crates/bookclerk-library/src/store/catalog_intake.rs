@@ -256,54 +256,57 @@ impl LibraryStore {
     /// this wish's track), this wish is cancelled instead, since wishing
     /// twice for one work in one recording is one wish. That holds when
     /// only the edition changes, too.
-    /// A change publishes `wishlist_changed` for the wish.
+    /// A change publishes `wishlist_changed` for the wish. When the person
+    /// changed the wish while the lookups ran, their change stands and this
+    /// returns [`Repointed::Unchanged`].
     ///
     /// # Errors
     ///
     /// Returns the database error.
     pub async fn repoint_title_request(&self, uuid: &str, work: &WishWork) -> Result<Repointed> {
-        // The wish is read again when the person changed it (named a track,
-        // say) while this pass awaited the lookup: the move is guarded on
-        // the work and edition read here, so it never overwrites that change.
-        for _ in 0..3 {
-            if let Some(done) = self.try_repoint_title_request(uuid, work).await? {
-                return Ok(done);
-            }
-        }
-        Ok(Repointed::Unchanged)
-    }
-
-    /// One attempt of [`LibraryStore::repoint_title_request`] over a single
-    /// read of the wish.
-    ///
-    /// # Returns
-    ///
-    /// The outcome, or `None` when the wish changed between the read and
-    /// the guarded move, so the caller reads it again.
-    ///
-    /// # Errors
-    ///
-    /// Returns the database error.
-    async fn try_repoint_title_request(
-        &self,
-        uuid: &str,
-        work: &WishWork,
-    ) -> Result<Option<Repointed>> {
         let Some(row) = title_requests::Entity::find()
             .filter(title_requests::Column::Uuid.eq(uuid))
             .one(&self.db)
             .await
             .map_err(LibraryError::from_db_err)?
         else {
-            return Ok(Some(Repointed::Closed));
+            return Ok(Repointed::Closed);
         };
+        self.repoint_read_wish(row, work).await
+    }
+
+    /// [`LibraryStore::repoint_title_request`] over the wish as read.
+    ///
+    /// Both writes (the fold's cancel and the move) are guarded on the work
+    /// and edition in `row`. When the person changed the wish after it was
+    /// read (named a track, say), the guard misses and the wish is left as
+    /// the person made it: their change is newer than this pass's lookup.
+    ///
+    /// # Arguments
+    ///
+    /// * `row` - The wish as read before the lookups.
+    /// * `work` - The work (and edition) the stores placed it on.
+    ///
+    /// # Returns
+    ///
+    /// The outcome; [`Repointed::Unchanged`] when a guard missed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub(crate) async fn repoint_read_wish(
+        &self,
+        row: title_requests::Model,
+        work: &WishWork,
+    ) -> Result<Repointed> {
+        let uuid = row.uuid.as_str();
         if row.status != RequestStatus::Open.as_str() {
-            return Ok(Some(Repointed::Closed));
+            return Ok(Repointed::Closed);
         }
         if row.work_id == work.work_id
             && (work.edition_id.is_none() || row.edition_id == work.edition_id)
         {
-            return Ok(Some(Repointed::Unchanged));
+            return Ok(Repointed::Unchanged);
         }
         let edition_id = work.edition_id.clone().or(row.edition_id.clone());
         // A new work or a new edition (so perhaps a new track) can meet
@@ -344,9 +347,22 @@ impl LibraryStore {
                 }
                 crate::store::Refined::Lost => continue,
             };
-            self.update_title_request_status(uuid, RequestStatus::Cancelled, None)
-                .await?;
-            return Ok(Some(Repointed::Folded(survivor.uuid)));
+            let now = Utc::now().to_rfc3339();
+            let cancel = title_requests::Entity::update_many()
+                .col_expr(
+                    title_requests::Column::Status,
+                    sea_orm::sea_query::Expr::value(RequestStatus::Cancelled.as_str()),
+                )
+                .col_expr(
+                    title_requests::Column::UpdatedAt,
+                    sea_orm::sea_query::Expr::value(now),
+                );
+            if !self.exec_on_read_wish(cancel, &row).await? {
+                return Ok(Repointed::Unchanged);
+            }
+            self.publish_wishlist_changed(uuid, row.identity_id, RequestStatus::Cancelled.as_str())
+                .await;
+            return Ok(Repointed::Folded(survivor.uuid));
         }
         let now = Utc::now().to_rfc3339();
         let update = title_requests::Entity::update_many()
@@ -361,25 +377,44 @@ impl LibraryStore {
             .col_expr(
                 title_requests::Column::UpdatedAt,
                 sea_orm::sea_query::Expr::value(now),
-            )
-            .filter(title_requests::Column::Uuid.eq(uuid))
+            );
+        if !self.exec_on_read_wish(update, &row).await? {
+            return Ok(Repointed::Unchanged);
+        }
+        self.publish_wishlist_changed(uuid, row.identity_id, RequestStatus::Open.as_str())
+            .await;
+        Ok(Repointed::Moved)
+    }
+
+    /// Runs `update` on the wish `row` only while it is still open and
+    /// still names the work and edition it had when read.
+    ///
+    /// # Returns
+    ///
+    /// Whether the wish was written; `false` when it closed or changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn exec_on_read_wish(
+        &self,
+        update: sea_orm::UpdateMany<title_requests::Entity>,
+        row: &title_requests::Model,
+    ) -> Result<bool> {
+        let update = update
+            .filter(title_requests::Column::Uuid.eq(row.uuid.clone()))
             .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()))
             .filter(title_requests::Column::WorkId.eq(row.work_id.clone()));
         let update = match row.edition_id.as_deref() {
             Some(read) => update.filter(title_requests::Column::EditionId.eq(read)),
             None => update.filter(title_requests::Column::EditionId.is_null()),
         };
-        let moved = update
+        Ok(update
             .exec(&self.db)
             .await
             .map_err(LibraryError::from_db_err)?
-            .rows_affected;
-        if moved == 0 {
-            return Ok(None);
-        }
-        self.publish_wishlist_changed(uuid, row.identity_id, RequestStatus::Open.as_str())
-            .await;
-        Ok(Some(Repointed::Moved))
+            .rows_affected
+            > 0)
     }
 }
 

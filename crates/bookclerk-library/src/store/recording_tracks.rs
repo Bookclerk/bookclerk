@@ -1045,4 +1045,149 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn an_intake_pass_never_overwrites_a_track_named_after_its_read() {
+        use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
+        for profile in crate::test_support::Profile::ALL {
+            let store = store_under(profile).await;
+            store
+                .record_catalog_listing(&dramatised_listing())
+                .await
+                .unwrap();
+            store
+                .record_catalog_listing(&narrated_listing())
+                .await
+                .unwrap();
+            let edition_of = |product: &'static str| {
+                let store = &store;
+                async move {
+                    crate::entities::store_listings::Entity::find()
+                        .filter(crate::entities::store_listings::Column::ProductId.eq(product))
+                        .one(&store.db)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .edition_id
+                }
+            };
+            let narrated = edition_of("LIBRO-ASR").await;
+            let dramatised = {
+                let listing = crate::entities::store_listings::Entity::find()
+                    .filter(crate::entities::store_listings::Column::ProductId.ne("LIBRO-ASR"))
+                    .one(&store.db)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                listing.edition_id
+            };
+            let work = {
+                let edition = editions::Entity::find_by_id(narrated.clone())
+                    .one(&store.db)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                crate::entities::expressions::Entity::find_by_id(edition.expression_id)
+                    .one(&store.db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .work_id
+            };
+            let request = |title: &str| crate::NewTitleRequest {
+                uuid: None,
+                identity_id: None,
+                title: title.into(),
+                authors: Some("Martha Wells".into()),
+                asin: None,
+                isbn: Some("9780000000001".into()),
+                notes: None,
+                status: crate::RequestStatus::Open,
+                resolved_edition_id: None,
+                cover_url: None,
+            };
+            let read = |uuid: String| {
+                let store = &store;
+                async move {
+                    crate::entities::title_requests::Entity::find()
+                        .filter(crate::entities::title_requests::Column::Uuid.eq(uuid))
+                        .one(&store.db)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                }
+            };
+            // The person names the narration while intake's lookups (which
+            // placed the wish on the dramatisation) were running.
+            let name_narration = |uuid: String| {
+                let store = &store;
+                let work = work.clone();
+                let narrated = narrated.clone();
+                async move {
+                    crate::entities::title_requests::Entity::update_many()
+                        .col_expr(
+                            crate::entities::title_requests::Column::WorkId,
+                            sea_orm::sea_query::Expr::value(work),
+                        )
+                        .col_expr(
+                            crate::entities::title_requests::Column::EditionId,
+                            sea_orm::sea_query::Expr::value(narrated),
+                        )
+                        .filter(crate::entities::title_requests::Column::Uuid.eq(uuid))
+                        .exec(&store.db)
+                        .await
+                        .unwrap();
+                }
+            };
+            let placed = crate::WishWork {
+                work_id: work.clone(),
+                edition_id: Some(dramatised.clone()),
+            };
+
+            // The move: intake's write misses and the named track stays.
+            let typed = store
+                .create_title_request(&request("Artificial Condition"))
+                .await
+                .unwrap();
+            let stale = read(typed.uuid.clone()).await;
+            name_narration(typed.uuid.clone()).await;
+            let moved = store.repoint_read_wish(stale, &placed).await.unwrap();
+            assert_eq!(moved, crate::Repointed::Unchanged, "{profile:?}");
+            let now = read(typed.uuid.clone()).await;
+            assert_eq!(
+                now.edition_id.as_deref(),
+                Some(narrated.as_str()),
+                "{profile:?}"
+            );
+            assert_eq!(now.status, "open", "{profile:?}");
+
+            // The fold: a wish for any recording of the work would take this
+            // one, but the cancel misses and the named wish stays open.
+            store
+                .create_title_request_for(
+                    &request("All Systems Red"),
+                    Some(&crate::WishWork {
+                        work_id: work.clone(),
+                        edition_id: None,
+                    }),
+                )
+                .await
+                .unwrap();
+            let second = store
+                .create_title_request(&request("Rogue Protocol"))
+                .await
+                .unwrap();
+            let stale = read(second.uuid.clone()).await;
+            name_narration(second.uuid.clone()).await;
+            let folded = store.repoint_read_wish(stale, &placed).await.unwrap();
+            assert_eq!(folded, crate::Repointed::Unchanged, "{profile:?}");
+            let now = read(second.uuid.clone()).await;
+            assert_eq!(now.status, "open", "{profile:?}");
+            assert_eq!(
+                now.edition_id.as_deref(),
+                Some(narrated.as_str()),
+                "{profile:?}"
+            );
+        }
+    }
 }
