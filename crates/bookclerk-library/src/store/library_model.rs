@@ -37,22 +37,9 @@ use crate::library_link::{
 };
 use crate::models::WorkRecord;
 
-/// Most ids bound in one `IN (...)` lookup by a reader that does not probe its statements.
-const LOOKUP_CHUNK: usize = 90;
-
 /// Binds a lookup keeps free for its predicates besides the `IN (...)`
 /// list (at most a kind, a role or action, and a position today).
 const LOOKUP_RESERVED_BINDS: usize = 8;
-
-/// Ids bound per `IN (...)` lookup on a backend that accepts `max_binds`
-/// binds per statement: [`LOOKUP_CHUNK`], or fewer on a smaller backend,
-/// leaving [`LOOKUP_RESERVED_BINDS`] for the other predicates.
-fn lookup_chunk(max_binds: u32) -> usize {
-    usize::try_from(max_binds)
-        .unwrap_or(LOOKUP_CHUNK)
-        .saturating_sub(LOOKUP_RESERVED_BINDS)
-        .clamp(1, LOOKUP_CHUNK)
-}
 
 /// Most ids bound in one `IN (...)` lookup by the readers that size each
 /// statement to the backend ([`find_chunked`], [`find_chunked_paged`]):
@@ -62,11 +49,12 @@ const WIDE_LOOKUP_CHUNK: usize = 900;
 
 /// Ids bound per `IN (...)` lookup by a reader that sizes each statement
 /// to the backend: as many as `max_binds` allows after
-/// [`LOOKUP_RESERVED_BINDS`], up to [`WIDE_LOOKUP_CHUNK`], so a large
-/// library reads in a tenth of the round trips [`lookup_chunk`] needs.
+/// [`LOOKUP_RESERVED_BINDS`], up to [`WIDE_LOOKUP_CHUNK`]. Every lookup
+/// probes its statements against the backend's byte limits and narrows
+/// until they fit, so no reader keeps the D1-era fixed width of 90 ids.
 fn wide_lookup_chunk(max_binds: u32) -> usize {
     usize::try_from(max_binds)
-        .unwrap_or(LOOKUP_CHUNK)
+        .unwrap_or(WIDE_LOOKUP_CHUNK)
         .saturating_sub(LOOKUP_RESERVED_BINDS)
         .clamp(1, WIDE_LOOKUP_CHUNK)
 }
@@ -75,8 +63,7 @@ fn wide_lookup_chunk(max_binds: u32) -> usize {
 /// [`LibraryStore::wide_lookup_chunk`] or the backend's `maxResultRows`, and
 /// narrowed further until each statement (SQL plus binds) fits the
 /// backend's `maxBinds`, `maxPayloadBytes` and `maxRequestBytes`, so a
-/// lookup of long ids (UUIDs on D1) never fails where reading them one by
-/// one would fit. A chunk whose reply is refused for its size is read again
+/// lookup of long ids never fails where reading them one by one would fit. A chunk whose reply is refused for its size is read again
 /// in halves.
 ///
 /// # Errors
@@ -274,9 +261,41 @@ where
 /// Times a listing is resolved again after a `retry` before giving up.
 const LINK_ATTEMPTS: usize = 3;
 
-/// Most inserts in one credit batch, inside every engine's statement cap
-/// with room for the receipt statements.
-const CREDIT_BATCH_STATEMENTS: usize = 30;
+/// Statements of a credit batch's statement cap kept for the receipt the
+/// named operation wraps it in.
+const CREDIT_RECEIPT_STATEMENTS: usize = 10;
+
+/// Most inserts in one credit batch: the BookclerkSQL minimum statement
+/// count every adapter accepts, less [`CREDIT_RECEIPT_STATEMENTS`].
+const CREDIT_BATCH_STATEMENTS: usize =
+    bookclerk_plugin_abi::HOST_MIN_STATEMENTS as usize - CREDIT_RECEIPT_STATEMENTS;
+
+/// Most encoded bytes of a credit batch's whole request (receipt and live
+/// bump included): seven eighths of the BookclerkSQL minimum
+/// `maxRequestBytes` every adapter accepts, so the `edition_updated` event
+/// [`announce_credits`] adds to the last batch, and the request's hash and
+/// deadline, still fit.
+const CREDIT_BATCH_BYTES: usize = bookclerk_plugin_abi::HOST_MIN_REQUEST_BYTES as usize / 8 * 7;
+
+/// Whether `batch`, compiled as the `writeCredits` operation it is sent as,
+/// encodes within [`CREDIT_BATCH_BYTES`]. Names run to
+/// [`resolve::listing::MAX_TEXT_BYTES`] and each is bound several times,
+/// so a batch of long names reaches the byte limit well before the
+/// statement cap. A batch that cannot be compiled or encoded is reported
+/// as not fitting.
+fn credit_batch_fits(batch: &CreditBatchParams) -> bool {
+    let operation_id = Uuid::nil().to_string();
+    let params = crate::atomic_ops::DbAtomicParams::WriteCredits(Box::new(batch.clone()));
+    crate::sql_plan::compile_named_request(&operation_id, &params, &now_str())
+        .ok()
+        .and_then(|compiled| {
+            bookclerk_plugin_abi::encoded_execute_request_bytes(
+                &compiled.into_typed_request(operation_id),
+            )
+            .ok()
+        })
+        .is_some_and(|bytes| bytes.len() <= CREDIT_BATCH_BYTES)
+}
 
 /// Most row inserts in one credit batch: one statement of every batch is
 /// kept for the `edition_updated` event the last batch carries
@@ -994,10 +1013,7 @@ fn credit_batches(
     // (the snapshot's "credited" marker) is committed after the rest of it.
     let mut writes: Vec<&resolve::CreditWrite> = plan.credits.iter().collect();
     writes.sort_by_key(|w| std::cmp::Reverse(w.position));
-    for write in writes {
-        if batch.statement_count() + 2 > CREDIT_ROW_STATEMENTS {
-            batches.push(std::mem::take(&mut batch));
-        }
+    let add_credit = |batch: &mut CreditBatchParams, write: &resolve::CreditWrite| {
         let row = contributor_row(listing, &write.credit, work_id);
         let contributor_id = row.id.clone();
         if !batch.contributors.iter().any(|c| c.id == contributor_id) {
@@ -1010,26 +1026,50 @@ fn credit_batches(
             role: write.credit.role.as_str().to_string(),
             position: i64::from(write.position),
         });
+    };
+    for write in writes {
+        if batch.statement_count() + 2 > CREDIT_ROW_STATEMENTS {
+            batches.push(std::mem::take(&mut batch));
+        }
+        // Long names fill the request before the statement cap: a credit
+        // that would pass the byte budget starts the next batch.
+        let mut grown = batch.clone();
+        add_credit(&mut grown, write);
+        if batch.credits.is_empty() || credit_batch_fits(&grown) {
+            batch = grown;
+        } else {
+            batches.push(std::mem::take(&mut batch));
+            add_credit(&mut batch, write);
+        }
     }
     // A work's series go in one batch: the snapshot treats any stored entry
     // as the whole set, so they must never be part-written.
-    if batch.statement_count() > 0
-        && batch.statement_count() + 2 * plan.series.len() > CREDIT_ROW_STATEMENTS
-    {
-        batches.push(std::mem::take(&mut batch));
-    }
-    for write in &plan.series {
-        let row = series_row(listing, &write.entry, &write.work_id);
-        let series_id = row.id.clone();
-        if !batch.series.iter().any(|s| s.id == series_id) {
-            batch.series.push(row);
+    let add_series = |batch: &mut CreditBatchParams| {
+        for write in &plan.series {
+            let row = series_row(listing, &write.entry, &write.work_id);
+            let series_id = row.id.clone();
+            if !batch.series.iter().any(|s| s.id == series_id) {
+                batch.series.push(row);
+            }
+            batch.series_entries.push(SeriesEntryRow {
+                series_id,
+                work_id: write.work_id.clone(),
+                position: write.entry.position.clone(),
+                sort_position: write.entry.sort_position(),
+            });
         }
-        batch.series_entries.push(SeriesEntryRow {
-            series_id,
-            work_id: write.work_id.clone(),
-            position: write.entry.position.clone(),
-            sort_position: write.entry.sort_position(),
-        });
+    };
+    if !plan.series.is_empty() {
+        let mut grown = batch.clone();
+        add_series(&mut grown);
+        if batch.statement_count() > 0
+            && (grown.statement_count() > CREDIT_ROW_STATEMENTS || !credit_batch_fits(&grown))
+        {
+            batches.push(std::mem::take(&mut batch));
+            add_series(&mut batch);
+        } else {
+            batch = grown;
+        }
     }
     if batch.statement_count() > 0 {
         batches.push(batch);
@@ -1502,11 +1542,6 @@ pub fn holding_from_book(book: &NewBook) -> resolve::HoldingDraft {
 }
 
 impl LibraryStore {
-    /// Ids bound per `IN (...)` lookup on this store's backend.
-    pub(crate) fn lookup_chunk(&self) -> usize {
-        lookup_chunk(self.max_binds)
-    }
-
     /// Ids bound per `IN (...)` lookup by a reader that probes each
     /// statement against this backend's limits and narrows it until it
     /// fits ([`find_chunked`], [`find_chunked_paged`]).
@@ -3954,7 +3989,7 @@ mod store_tests {
                 .await
                 .into_store();
             let mut draft = dune("audible", "B001");
-            draft.credits = (0..40)
+            draft.credits = (0..resolve::listing::MAX_CREDITS)
                 .map(|i| (format!("Cast Member {i}"), resolve::CreditRole::Cast, None))
                 .collect();
             let listing = resolve::Listing::from_draft(&draft).unwrap();
@@ -3963,7 +3998,11 @@ mod store_tests {
                 .await
                 .unwrap();
             let written = credits::Entity::find().count(&store.db).await.unwrap();
-            assert_eq!(written, 40, "{profile:?}");
+            assert_eq!(
+                written,
+                u64::try_from(resolve::listing::MAX_CREDITS).unwrap(),
+                "{profile:?}"
+            );
         }
     }
 
@@ -3971,7 +4010,7 @@ mod store_tests {
     async fn a_credit_write_that_stopped_part_way_is_finished_next_scan() {
         let store = store().await;
         let mut draft = dune("audible", "B001");
-        draft.credits = (0..40)
+        draft.credits = (0..resolve::listing::MAX_CREDITS)
             .map(|i| (format!("Cast Member {i}"), resolve::CreditRole::Cast, None))
             .collect();
         let listing = resolve::Listing::from_draft(&draft).unwrap();
@@ -4001,14 +4040,17 @@ mod store_tests {
             .await
             .unwrap();
         let partial = credits::Entity::find().count(&store.db).await.unwrap();
-        assert!(partial < 40);
+        assert!(partial < u64::try_from(resolve::listing::MAX_CREDITS).unwrap());
 
         let again = store
             .record_listing(&listing, &account("a1"))
             .await
             .unwrap();
         assert!(!again.credits.is_empty());
-        assert_eq!(credits::Entity::find().count(&store.db).await.unwrap(), 40);
+        assert_eq!(
+            credits::Entity::find().count(&store.db).await.unwrap(),
+            u64::try_from(resolve::listing::MAX_CREDITS).unwrap()
+        );
         assert!(store
             .record_listing(&listing, &account("a1"))
             .await
@@ -4554,12 +4596,7 @@ mod store_tests {
 
     #[test]
     fn lookups_leave_room_under_the_bind_cap() {
-        assert_eq!(lookup_chunk(100), LOOKUP_CHUNK);
-        assert_eq!(lookup_chunk(32), 24);
-        assert_eq!(lookup_chunk(1), 1);
-        assert_eq!(lookup_chunk(u32::MAX), LOOKUP_CHUNK);
-        // A reader that probes its statements follows the backend, up to
-        // ten times as many ids as a fixed lookup.
+        // Every reader probes its statements and follows the backend.
         assert_eq!(wide_lookup_chunk(100), 92);
         assert_eq!(
             wide_lookup_chunk(bookclerk_plugin_abi::HOST_MIN_BINDS),
@@ -4579,29 +4616,48 @@ mod store_tests {
         let store = store()
             .await
             .with_max_binds(bookclerk_plugin_abi::HOST_MIN_BINDS);
-        let chunk = store.lookup_chunk();
-        let mut work = None;
-        for i in 0..=chunk + 2 {
+        let chunk = store.wide_lookup_chunk();
+        let draft_of = |i: usize| {
             let mut draft = dune("libro", &format!("L{i}"));
             draft.identifiers.clear();
             draft.credits = vec![
                 ("Frank Herbert".into(), resolve::CreditRole::Author, None),
                 (format!("Narrator {i}"), resolve::CreditRole::Narrator, None),
             ];
+            resolve::Listing::from_draft(&draft).unwrap()
+        };
+        let first = store
+            .record_listing(&draft_of(0), &account("a1"))
+            .await
+            .unwrap();
+        let work = first.new_work.map(|w| w.id).unwrap();
+        // More expressions than one lookup binds, stored directly: recording
+        // each as a listing would take minutes.
+        let filler: Vec<expressions::ActiveModel> = (0..=chunk)
+            .map(|i| expressions::ActiveModel {
+                id: sea_orm::ActiveValue::Set(format!("filler-{i:04}")),
+                work_id: sea_orm::ActiveValue::Set(work.clone()),
+                kind: sea_orm::ActiveValue::Set("narration".into()),
+                language: sea_orm::ActiveValue::Set(Some("en".into())),
+                abridgement: sea_orm::ActiveValue::Set("unabridged".into()),
+                credit_key: sea_orm::ActiveValue::Set(format!("filler {i:04}")),
+                created_at: sea_orm::ActiveValue::Set(now_str()),
+                updated_at: sea_orm::ActiveValue::Set(now_str()),
+            })
+            .collect();
+        for part in filler.chunks(100) {
+            expressions::Entity::insert_many(part.to_vec())
+                .exec(&store.db)
+                .await
+                .unwrap();
+        }
+        for i in 1..=2 {
             let plan = store
-                .record_listing(
-                    &resolve::Listing::from_draft(&draft).unwrap(),
-                    &account("a1"),
-                )
+                .record_listing(&draft_of(i), &account("a1"))
                 .await
                 .unwrap();
             assert!(plan.new_expression.is_some());
-            let id = plan.new_work.map(|w| w.id);
-            if work.is_none() {
-                work = id;
-            } else {
-                assert!(id.is_none());
-            }
+            assert!(plan.new_work.is_none(), "joins the one work");
         }
         let expressions = expressions::Entity::find().all(&store.db).await.unwrap();
         assert!(expressions.len() > chunk);
@@ -4901,7 +4957,7 @@ mod store_tests {
     #[test]
     fn large_credit_lists_split_into_bounded_batches() {
         let mut draft = dune("audible", "B001");
-        draft.credits = (0..40)
+        draft.credits = (0..resolve::listing::MAX_CREDITS)
             .map(|i| (format!("Cast Member {i}"), resolve::CreditRole::Cast, None))
             .collect();
         let listing = resolve::Listing::from_draft(&draft).unwrap();
@@ -4917,7 +4973,7 @@ mod store_tests {
             .iter()
             .all(|b| b.statement_count() <= CREDIT_ROW_STATEMENTS));
         let credits: usize = batches.iter().map(|b| b.credits.len()).sum();
-        assert_eq!(credits, 40);
+        assert_eq!(credits, resolve::listing::MAX_CREDITS);
 
         // The announcing event rides in the last batch, never one of its
         // own, and every batch stays inside the cap.
@@ -4928,6 +4984,35 @@ mod store_tests {
         assert!(announced
             .iter()
             .all(|b| b.statement_count() <= CREDIT_BATCH_STATEMENTS));
+    }
+
+    /// Credits with long names split by request bytes, not only by
+    /// statements (44 credits fit one batch's statement cap, but not its
+    /// bytes): every batch's `writeCredits`
+    /// request stays inside the byte budget, and every credit is planned.
+    #[test]
+    fn long_credit_names_split_by_request_bytes() {
+        let mut draft = dune("audible", "B001");
+        draft.credits = (0..44)
+            .map(|i| {
+                let name = format!("{i:02} {}", "N".repeat(1024));
+                (name, resolve::CreditRole::Cast, None)
+            })
+            .collect();
+        let listing = resolve::Listing::from_draft(&draft).unwrap();
+        let plan = resolve::resolve(
+            &listing,
+            &account("a1"),
+            &resolve::Snapshot::default(),
+            &mut UuidIds::default(),
+        );
+        let batches =
+            announce_credits(credit_batches(&plan, &listing, "w1", true), &listing, &plan);
+        assert!(batches.len() > 1, "long names need several batches");
+        assert!(batches.iter().all(credit_batch_fits));
+        let credits: usize = batches.iter().map(|b| b.credits.len()).sum();
+        assert_eq!(credits, plan.credits.len());
+        assert!(credits >= 44);
     }
 
     #[test]
@@ -5397,6 +5482,39 @@ mod store_tests {
                 .await
                 .unwrap();
             assert_eq!(stored, 120, "{profile:?}");
+        }
+    }
+
+    /// A listing whose 44 credits carry 1 KiB names is recorded whole
+    /// under every profile: its credit batches are sized on
+    /// request bytes, so none is refused for its size.
+    #[tokio::test]
+    async fn long_credit_names_record_under_every_profile() {
+        use crate::entities::credits;
+        use crate::test_support::Profile;
+        use sea_orm::PaginatorTrait;
+        for profile in Profile::ALL {
+            let store = crate::test_support::sqlite::memory(profile)
+                .await
+                .into_store();
+            let mut draft = dune("audible", "B001");
+            draft.credits = (0..44)
+                .map(|i| {
+                    let name = format!("{i:02} {}", "N".repeat(1024));
+                    (name, resolve::CreditRole::Cast, None)
+                })
+                .collect();
+            let listing = resolve::Listing::from_draft(&draft).unwrap();
+            store
+                .record_listing(&listing, &account("a1"))
+                .await
+                .unwrap();
+            let cast = credits::Entity::find()
+                .filter(credits::Column::Role.eq(resolve::CreditRole::Cast.as_str()))
+                .count(&store.db)
+                .await
+                .unwrap();
+            assert!(cast >= 44, "{profile:?}: {cast} cast credits");
         }
     }
 }

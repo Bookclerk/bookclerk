@@ -8,7 +8,7 @@
 //! [`lock_edition_row`] before it decides anything, so on an engine whose
 //! batches run at PostgreSQL `READ COMMITTED` every later statement of the
 //! batch sees what the previous writer of the edition committed (#1305).
-//! SQLite and D1 serialize writers, so there the lock changes nothing.
+//! SQLite serializes writers, so there the lock changes nothing.
 
 use bookclerk_plugin_abi::{DbType, DbValue};
 

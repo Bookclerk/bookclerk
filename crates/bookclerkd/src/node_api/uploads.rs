@@ -664,6 +664,37 @@ pub async fn put_file(
         Ok(session) => session,
         Err(refusal) => return refusal,
     };
+    let trace = crate::api::single_traceparent(&parts.headers);
+    crate::api::in_callers_trace(
+        trace,
+        put_admitted_file(state, library, session, index, parts, body),
+    )
+    .await
+}
+
+/// The rest of [`put_file`] once the upload's grant admitted the caller:
+/// checks the file index and range, then stores the bytes.
+///
+/// # Arguments
+///
+/// * `state` - The daemon's shared state.
+/// * `library` - The library the upload belongs to.
+/// * `session` - The admitted upload.
+/// * `index` - The file index as the path names it (unparsed).
+/// * `parts` - The request's head.
+/// * `body` - The request's body (the file's bytes or one part of them).
+///
+/// # Returns
+///
+/// The upload answer [`put_file`] documents.
+async fn put_admitted_file(
+    state: Arc<AppState>,
+    library: LibraryStore,
+    session: UploadSession,
+    index: String,
+    parts: axum::http::request::Parts,
+    body: axum::body::Body,
+) -> Response {
     let Some(index) = index
         .parse::<usize>()
         .ok()
@@ -1241,16 +1272,20 @@ pub async fn post_commit(
         Ok(session) => session,
         Err(refusal) => return refusal,
     };
-    let Ok(bytes) = axum::body::to_bytes(body, MAX_COMMIT_BODY).await else {
-        return refused("invalid_body");
-    };
-    if serde_json::from_slice::<UploadCommitRequest>(&bytes).is_err() {
-        return refused("invalid_body");
-    }
-    // An offered copy is taken through this node's own acquire, which may
-    // outlast one request: the commit starts it and answers `taking` until
-    // it ends.
-    super::offers::commit(&state, &library, &session).await
+    let trace = crate::api::single_traceparent(&parts.headers);
+    crate::api::in_callers_trace(trace, async move {
+        let Ok(bytes) = axum::body::to_bytes(body, MAX_COMMIT_BODY).await else {
+            return refused("invalid_body");
+        };
+        if serde_json::from_slice::<UploadCommitRequest>(&bytes).is_err() {
+            return refused("invalid_body");
+        }
+        // An offered copy is taken through this node's own acquire, which may
+        // outlast one request: the commit starts it and answers `taking` until
+        // it ends.
+        super::offers::commit(&state, &library, &session).await
+    })
+    .await
 }
 
 #[cfg(test)]

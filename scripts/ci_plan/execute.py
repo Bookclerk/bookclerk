@@ -32,6 +32,7 @@ from .plan import (
     JOB_CHECKS,
     NON_CARGO_CHECKS,
     OS_LEG_JOBS,
+    OS_LEG_TEST_ONLY_JOBS,
     REPORT_JOBS,
     STEP_GATED_JOBS,
     PlanError,
@@ -97,6 +98,11 @@ NEXTEST_RUN = (
     "--no-tests",
     "warn",
 )
+# `cargo nextest archive` with the build arguments NEXTEST_RUN passes, and
+# `cargo nextest run` from an archive, which takes no build arguments (the
+# archive fixes the targets).
+NEXTEST_ARCHIVE = ("cargo", "nextest", "archive", "--tests")
+NEXTEST_RUN_ARCHIVED = ("cargo", "nextest", "run", "--failure-output", "immediate-final", "--no-tests", "warn")
 # Merge-group runs retry a failed test once; nextest reports a pass on retry
 # as FLAKY in the summary, and a test that fails twice still fails the job.
 MERGE_GROUP_TEST_RETRIES = 1
@@ -281,10 +287,17 @@ QUEUE_ONLY_CHECKS = frozenset({"windows_cluster"})
 BUILD_ONLY_HOSTED_CHECKS = {"windows_cluster": "native-gateway"}
 # The `test-os` job's legs (`os_test_matrix` plan output): each runner label
 # and how many parts a whole-workspace `rust_test` run splits into there
-# (TEST_PARTS on Linux). Windows takes about twice Linux's time and macOS
-# about 1.3 times, so these parts finish in about 30 minutes each
-# (docs/contributing/ci.md#full-suite-on-windows-and-macos).
-OS_TEST_PARTS: tuple[tuple[str, int], ...] = (("windows-latest", 3), ("macos-latest", 2))
+# (TEST_PARTS on Linux); each part compiles every test binary itself.
+# Windows takes about twice Linux's time, so its parts finish in about
+# 30 minutes each (docs/contributing/ci.md#full-suite-on-windows-and-macos).
+OS_TEST_PARTS: tuple[tuple[str, int], ...] = (("windows-latest", 3),)
+# Runners whose OS suite builds every test binary once and shares it
+# (TEST_ARCHIVE_ENV), and how many parts then run from that build: the
+# `test-os-build` job (`os_archive_runners`) and the `test-os-shared` job's
+# legs (`os_archive_matrix`). The standard macOS runner (3 cores, 7 GB) runs
+# out of memory compiling the whole test build, which takes 15 to 45
+# minutes there, so it compiles it once per run instead of once per part.
+OS_ARCHIVE_PARTS: tuple[tuple[str, int], ...] = (("macos-latest", 2),)
 # Runner labels of the matrix jobs' `os` legs (`os_matrix` plan output).
 LINUX_RUNNERS = ("ubuntu-latest",)
 ALL_RUNNERS = ("ubuntu-latest", "windows-latest")
@@ -556,6 +569,24 @@ def job_outputs(artifact: Mapping[str, Any]) -> dict[str, str]:
             count = parts if split else 1
             legs += [{"os": runner, "part": n, "parts": count} for n in range(1, count + 1)]
     out["os_test_matrix"] = json.dumps(legs, separators=(",", ":"))
+    # The shared test builds (see OS_ARCHIVE_PARTS): one `test-os-build` leg
+    # per runner wherever `test-os` runs (on a build-only push it compiles
+    # and saves the cache the usual way), and the parts that run from each
+    # build, none on a build-only push.
+    # A run that tests only some packages has one part, as in `test-os`;
+    # one with no package to archive (only benches, examples or feature
+    # runs) has none, and its build job runs everything itself.
+    builds = [runner for runner, _ in OS_ARCHIVE_PARTS] if plan.selected("rust_test") and not linux_only else []
+    archivable = bool(builds) and bool(plan.params("rust_test").get("workspace") or plan.params("rust_test").get("packages"))
+    shared = [
+        {"os": runner, "part": n, "parts": count}
+        for runner, parts in OS_ARCHIVE_PARTS
+        if runner in builds and archivable and not artifact.get("build_only")
+        for count in [parts if split else 1]
+        for n in range(1, count + 1)
+    ]
+    out["os_archive_runners"] = json.dumps(builds, separators=(",", ":"))
+    out["os_archive_matrix"] = json.dumps(shared, separators=(",", ":"))
     return out
 
 
@@ -732,6 +763,19 @@ NEXTEST_OS_PROFILE = "ci-os"
 # Set to "1" by the `test-os` job: its `rust_test` run uses
 # NEXTEST_OS_PROFILE (see _nextest_mode). Any other value is refused.
 OS_SUITE_ENV = "CI_OS_SUITE"
+# Which step of a shared test build this `rust_test` run is, on the OS legs
+# that build every test binary once (OS_ARCHIVE_PARTS): `build` compiles the
+# prerequisites and writes the nextest archive (NEXTEST_ARCHIVE_FILE),
+# `extras` runs what nextest doesn't partition (custom harnesses, feature
+# runs, bench and example builds) on the same runner, and `run` runs one
+# part's tests from the archive without compiling. Unset, the run builds and
+# tests as usual. Any other value is refused (see test_archive_mode).
+TEST_ARCHIVE_ENV = "CI_TEST_ARCHIVE"
+TEST_ARCHIVE_MODES = ("build", "extras", "run")
+# Where the shared test build's archive goes, under the job's temporary
+# directory: the workflow uploads it from there and downloads it to the same
+# place in each part.
+NEXTEST_ARCHIVE_FILE = Path("nextest-archive") / "tests.tar.zst"
 
 
 def _db_testkit(ctx: Context) -> tuple[Command, dict[str, str]]:
@@ -783,6 +827,23 @@ def test_part() -> tuple[int, int] | None:
     if match is None or int(match.group(1)) > int(match.group(2)):
         raise ExecError(f"{TEST_PART_ENV} must be <part>/<parts> with 1 <= part <= parts <= 9, not {raw!r}")
     return int(match.group(1)), int(match.group(2))
+
+
+def test_archive_mode() -> str:
+    """Which step of a shared test build this run is, from ``CI_TEST_ARCHIVE``.
+
+    Returns:
+        ``build``, ``extras`` or ``run`` (see ``TEST_ARCHIVE_ENV``), or an
+        empty string when the variable is unset or empty.
+
+    Raises:
+        ExecError: The variable holds anything else, so a typo never
+            silently builds and tests in a job meant only to run.
+    """
+    raw = os.environ.get(TEST_ARCHIVE_ENV, "")
+    if raw and raw not in TEST_ARCHIVE_MODES:
+        raise ExecError(f"{TEST_ARCHIVE_ENV} must be one of {', '.join(TEST_ARCHIVE_MODES)} or unset, not {raw!r}")
+    return raw
 
 
 def workerd_guest_dirs(workspace: Path) -> list[Path]:
@@ -1130,6 +1191,59 @@ def check_runtime_env(plan: Plan, check: str, ctx: Context) -> dict[str, str]:
     return env
 
 
+def _main_test_commands(
+    archive: str,
+    archive_file: Path,
+    ctx: Context,
+    label: str,
+    mode: list[str],
+    partition: list[str],
+    scope: list[str],
+    custom: list[tuple[str, str]],
+    env: dict[str, str],
+) -> list[Command]:
+    """The main nextest command of a `rust_test` run, by its shared-build step.
+
+    Args:
+        archive: The step (``test_archive_mode``); empty for a run that
+            builds and tests in one go.
+        archive_file: Where the shared build's archive is written and read.
+        ctx: Paths of this job.
+        label: The command's label in the log.
+        mode: Failure handling and profile (``_nextest_mode``).
+        partition: ``--partition`` arguments, or none.
+        scope: The packages: ``--workspace`` with ``--exclude``s, or ``-p``s.
+        custom: Custom-harness targets nextest must leave out.
+        env: Environment of the test run.
+
+    Returns:
+        Nothing for the ``extras`` step; for ``build``, the archive's
+        directory then ``cargo nextest archive`` over ``scope`` (the
+        `ci-os` profile adds the helpers in target/debug,
+        .config/nextest.toml); for ``run``, the tests of this part from the
+        archive, extracted into the workspace so every compiled-in path
+        (``CARGO_BIN_EXE_*``, the helpers beside each binary) holds; otherwise
+        ``cargo nextest run`` over ``scope``.
+    """
+    if archive == "extras":
+        return []
+    if archive == "build":
+        return [
+            Command("clear the test archive", ["<mkdir>", str(archive_file.parent)]),
+            Command(
+                label.replace("unit + integration tests", "test archive"),
+                [*NEXTEST_ARCHIVE, *scope, "--profile", NEXTEST_OS_PROFILE, "--archive-file", str(archive_file)],
+            ),
+        ]
+    if archive == "run":
+        workspace = str(ctx.workspace)
+        from_archive = ["--archive-file", str(archive_file), "--workspace-remap", workspace]
+        extract = ["--extract-to", workspace, "--extract-overwrite"]
+        argv = [*NEXTEST_RUN_ARCHIVED, *mode, *from_archive, *extract, *partition, *_nextest_filter(custom)]
+        return [Command(label + " from the shared build", argv, env=env)]
+    return [Command(label, [*NEXTEST_RUN, *mode, *partition, *scope, *_nextest_filter(custom)], env=env)]
+
+
 def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", commit: str = "") -> list[Command]:
     """Commands for ``check`` (prerequisites excluded).
 
@@ -1441,10 +1555,17 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
         part = test_part()
         if part is not None and part[1] > 1 and not params.get("workspace"):
             raise ExecError(f"{TEST_PART_ENV}={part[0]}/{part[1]} splits only a whole-workspace rust_test run")
+        archive = test_archive_mode()
+        if archive and not os_suite:
+            raise ExecError(f"{TEST_ARCHIVE_ENV} is only for the OS suite (set {OS_SUITE_ENV}=1)")
+        if archive in ("build", "extras") and part is not None:
+            raise ExecError(f"{TEST_ARCHIVE_ENV}={archive} builds for every part; unset {TEST_PART_ENV}")
         # The first part (or the only one) also runs everything nextest
         # doesn't partition: custom harnesses, feature runs, bench and
-        # example builds.
-        first = part is None or part[0] == 1
+        # example builds. A shared build runs them in its `extras` step
+        # instead of in any part.
+        first = archive == "extras" or (archive == "" and (part is None or part[0] == 1))
+        archive_file = ctx.tmp / NEXTEST_ARCHIVE_FILE
         partition = ["--partition", f"count:{part[0]}/{part[1]}"] if part is not None and part[1] > 1 else []
         # When measuring, the main run also writes a JUnit report; a stale
         # one from an earlier run in the same checkout is cleared first.
@@ -1460,17 +1581,15 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             label = "unit + integration tests (workspace)"
             if part is not None and partition:
                 label = f"unit + integration tests (workspace, part {part[0]} of {part[1]})"
-            cmds.append(Command(label, [*NEXTEST_RUN, *main_mode, *partition, *scope, *_nextest_filter(custom)], env=env))
+            cmds += _main_test_commands(archive, archive_file, ctx, label, main_mode, partition, scope, custom, env)
         elif params.get("packages"):
             custom = [t for t in CUSTOM_HARNESS_TESTS if t[0] in params["packages"]]
-            cmds.append(
-                Command(
-                    "unit + integration tests",
-                    [*NEXTEST_RUN, *main_mode, *_pkg_args(params["packages"]), *_nextest_filter(custom)],
-                    env=env,
-                )
+            cmds += _main_test_commands(
+                archive, archive_file, ctx, "unit + integration tests", main_mode, [], _pkg_args(params["packages"]), custom, env
             )
         else:
+            if archive in ("build", "run"):
+                raise ExecError(f"{TEST_ARCHIVE_ENV}={archive} needs packages to archive; this rust_test run has none")
             custom = []
         if not first:
             custom = []
@@ -1749,10 +1868,17 @@ def planned_commands(
     if not plan.selected(check):
         raise ExecError(f"check `{check}` is not in this run's execution plan")
     build_only = bool(artifact.get("build_only"))
+    if build_only and check == "rust_test" and test_archive_mode():
+        # A build-only push compiles and saves the cache the usual way; it
+        # has no parts to share a build with.
+        raise ExecError(f"a build-only run doesn't share a test build (unset {TEST_ARCHIVE_ENV})")
     if build_only and saved_cache_current:
         return []
     out: list[tuple[str, Command]] = []
-    for prereq in plan.prereqs(check):
+    # A part that runs from a shared test build compiles nothing: the
+    # archive carries what the prerequisites built (see TEST_ARCHIVE_ENV).
+    from_archive = check == "rust_test" and test_archive_mode() == "run"
+    for prereq in [] if from_archive else plan.prereqs(check):
         if build_only and prereq["kind"] not in BUILD_PREREQS:
             continue
         key_src = json.dumps({k: v for k, v in prereq.items() if k != "why"}, sort_keys=True)
@@ -1957,11 +2083,14 @@ def expected_jobs(artifact: Mapping[str, Any]) -> dict[str, bool]:
     Returns:
         The execution plan's jobs, plus each ``OS_LEG_JOBS`` job, expected
         when any of the jobs it runs a leg of is, except in a Linux-only
-        pull request run.
+        pull request run, and except ``OS_LEG_TEST_ONLY_JOBS`` on a
+        build-only push.
     """
     expected = dict(execution_plan(artifact).jobs)
     for job, owners in OS_LEG_JOBS.items():
         expected[job] = not artifact.get("linux_only") and any(expected.get(owner, False) for owner in owners)
+        if job in OS_LEG_TEST_ONLY_JOBS and artifact.get("build_only"):
+            expected[job] = False
     return expected
 
 
@@ -2094,6 +2223,7 @@ __all__ = [
     "ARTIFACT_NAME",
     "DRAFT_JOBS",
     "OS_TEST_PARTS",
+    "OS_ARCHIVE_PARTS",
     "QUEUE_ONLY_CHECKS",
     "BUILD_ONLY_HOSTED_CHECKS",
     "BUILD_ONLY_CACHE",

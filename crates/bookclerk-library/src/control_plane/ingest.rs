@@ -36,10 +36,6 @@ pub const MAX_INTAKE_REF_BYTES: usize = 1_024;
 /// Longest outcome reason, in bytes.
 pub const MAX_REASON_BYTES: usize = 128;
 
-/// Member rows written per host batch: one statement each, within the
-/// 40-statement minimum every database guest accepts.
-const MEMBERS_PER_WRITE: usize = 32;
-
 /// Rough encoded size of one member row, in bytes, used to keep a read
 /// page within the database's reply byte cap.
 const MEMBER_ROW_BYTES: u64 = 1_600;
@@ -558,8 +554,9 @@ pub async fn staged_bytes(store: &LibraryStore, user_id: i64) -> Result<u64> {
     Ok(total)
 }
 
-/// Inserts a batch's member rows, [`MEMBERS_PER_WRITE`] per host batch,
-/// each guarded on the batch still being open.
+/// Inserts a batch's member rows, as many per host batch as the database
+/// plugin's statement and byte limits admit ([`write_member_rows`]), each
+/// guarded on the batch still being open.
 ///
 /// # Errors
 ///
@@ -570,36 +567,55 @@ async fn insert_members(
     specs: &[MemberSpec],
     now: &str,
 ) -> Result<()> {
-    for (chunk_no, chunk) in specs.chunks(MEMBERS_PER_WRITE).enumerate() {
-        let mut statements = Vec::with_capacity(chunk.len());
-        for (offset, spec) in chunk.iter().enumerate() {
-            let member_no = chunk_no * MEMBERS_PER_WRITE + offset;
-            statements.push(batch::exec(
-                "INSERT INTO ingest_members (batch_id, member_no, parent_no, path, size, sha256, \
-                 received, storage_key, signature, outcome, updated_at) \
-                 SELECT ?, ?, NULL, ?, ?, ?, 0, ?, ?, 'pending', ? \
-                 WHERE EXISTS (SELECT 1 FROM ingest_batches WHERE id = ? AND state = 'open')",
-                vec![
-                    text(id.as_str()),
-                    int(signed(
-                        u64::try_from(member_no).unwrap_or(u64::MAX),
-                        "member",
-                    )?),
-                    text(spec.path.as_str()),
-                    int(signed(spec.size, "size")?),
-                    text_opt(spec.sha256.as_ref().map(Sha256Hex::as_str)),
-                    text_opt(spec.intake.as_ref().map(|r| r.key.as_str())),
-                    text_opt(spec.intake.as_ref().and_then(|r| r.signature.as_deref())),
-                    text(now),
-                    text(id.as_str()),
-                ],
-            ));
-        }
+    let mut statements = Vec::with_capacity(specs.len());
+    for (member_no, spec) in specs.iter().enumerate() {
+        statements.push(batch::exec(
+            "INSERT INTO ingest_members (batch_id, member_no, parent_no, path, size, sha256, \
+             received, storage_key, signature, outcome, updated_at) \
+             SELECT ?, ?, NULL, ?, ?, ?, 0, ?, ?, 'pending', ? \
+             WHERE EXISTS (SELECT 1 FROM ingest_batches WHERE id = ? AND state = 'open')",
+            vec![
+                text(id.as_str()),
+                int(signed(
+                    u64::try_from(member_no).unwrap_or(u64::MAX),
+                    "member",
+                )?),
+                text(spec.path.as_str()),
+                int(signed(spec.size, "size")?),
+                text_opt(spec.sha256.as_ref().map(Sha256Hex::as_str)),
+                text_opt(spec.intake.as_ref().map(|r| r.key.as_str())),
+                text_opt(spec.intake.as_ref().and_then(|r| r.signature.as_deref())),
+                text(now),
+                text(id.as_str()),
+            ],
+        ));
+    }
+    write_member_rows(store, &format!("ingest-members-{id}"), statements).await
+}
+
+/// Sends member-row statements (one row each) in as few host batches as
+/// the database plugin's `maxStatements` and `maxRequestBytes` admit,
+/// naming batch `n` `{prefix}-{n}` so a retried write reuses its ids.
+///
+/// # Errors
+///
+/// Returns the write error, or an error when one row alone is larger than
+/// a request may carry.
+async fn write_member_rows(
+    store: &LibraryStore,
+    prefix: &str,
+    statements: Vec<bookclerk_plugin_abi::TypedDbStatement>,
+) -> Result<()> {
+    let mut batches =
+        crate::store::write_batches::WriteBatches::new(store.db_capabilities(), "ingest member");
+    let mut cut = Vec::new();
+    for statement in statements {
+        cut.extend(batches.push(statement)?);
+    }
+    cut.extend(batches.finish());
+    for (batch_no, statements) in cut.into_iter().enumerate() {
         store
-            .execute_host_batch(batch::request(
-                &format!("ingest-members-{id}-{chunk_no}"),
-                statements,
-            ))
+            .execute_host_batch(batch::request(&format!("{prefix}-{batch_no}"), statements))
             .await?;
     }
     Ok(())
@@ -1083,8 +1099,9 @@ pub async fn finish_batch(
     Ok(())
 }
 
-/// Records outcomes the job decided, `MEMBERS_PER_WRITE` per host batch,
-/// while the batch is running.
+/// Records outcomes the job decided, as many per host batch as the
+/// database plugin admits (see `write_member_rows`), while the batch is
+/// running.
 ///
 /// # Errors
 ///
@@ -1095,34 +1112,26 @@ pub async fn set_member_outcomes(
     updates: &[OutcomeUpdate],
 ) -> Result<()> {
     let now = stamp(Utc::now());
-    for (chunk_no, chunk) in updates.chunks(MEMBERS_PER_WRITE).enumerate() {
-        let statements = chunk
-            .iter()
-            .map(|update| {
-                batch::exec(
-                    "UPDATE ingest_members SET outcome = ?, reason = ?, edition_id = ?, \
-                     updated_at = ? WHERE batch_id = ? AND member_no = ? \
-                     AND EXISTS (SELECT 1 FROM ingest_batches WHERE id = ? AND state = 'running')",
-                    vec![
-                        text(update.outcome.as_str()),
-                        text_opt(update.reason.as_deref().map(short_reason).as_deref()),
-                        text_opt(update.edition_id.as_deref()),
-                        text(&now),
-                        text(id.as_str()),
-                        member_int(update.member_no),
-                        text(id.as_str()),
-                    ],
-                )
-            })
-            .collect();
-        store
-            .execute_host_batch(batch::request(
-                &format!("ingest-outcomes-{id}-{now}-{chunk_no}"),
-                statements,
-            ))
-            .await?;
-    }
-    Ok(())
+    let statements = updates
+        .iter()
+        .map(|update| {
+            batch::exec(
+                "UPDATE ingest_members SET outcome = ?, reason = ?, edition_id = ?, \
+                 updated_at = ? WHERE batch_id = ? AND member_no = ? \
+                 AND EXISTS (SELECT 1 FROM ingest_batches WHERE id = ? AND state = 'running')",
+                vec![
+                    text(update.outcome.as_str()),
+                    text_opt(update.reason.as_deref().map(short_reason).as_deref()),
+                    text_opt(update.edition_id.as_deref()),
+                    text(&now),
+                    text(id.as_str()),
+                    member_int(update.member_no),
+                    text(id.as_str()),
+                ],
+            )
+        })
+        .collect();
+    write_member_rows(store, &format!("ingest-outcomes-{id}-{now}"), statements).await
 }
 
 /// Adds the entries archive member `parent_no` expanded into, numbered
@@ -1162,46 +1171,41 @@ pub async fn add_expanded_members(
     };
     let now = stamp(Utc::now());
     let running = "EXISTS (SELECT 1 FROM ingest_batches WHERE id = ? AND state = 'running')";
-    for (chunk_no, chunk) in entries.chunks(MEMBERS_PER_WRITE).enumerate() {
-        let mut statements = Vec::with_capacity(chunk.len());
-        for (offset, entry) in chunk.iter().enumerate() {
-            let index = chunk_no * MEMBERS_PER_WRITE + offset;
-            let member_no = u32::try_from(index)
-                .ok()
-                .and_then(|index| first.checked_add(index))
-                .ok_or_else(|| {
-                    LibraryError::Other(anyhow::anyhow!(
-                        "an ingest batch ran out of member numbers"
-                    ))
-                })?;
-            let size = signed(entry.size, "size")?;
-            statements.push(batch::exec(
-                &format!(
-                    "INSERT OR IGNORE INTO ingest_members (batch_id, member_no, parent_no, path, \
-                     size, sha256, received, storage_key, signature, outcome, reason, updated_at) \
-                     SELECT ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, ?, ?, ? WHERE {running}"
-                ),
-                vec![
-                    text(id.as_str()),
-                    member_int(member_no),
-                    member_int(parent_no),
-                    text(&entry.path),
-                    int(size),
-                    int(size),
-                    text(entry.outcome.as_str()),
-                    text_opt(entry.reason.as_deref().map(short_reason).as_deref()),
-                    text(&now),
-                    text(id.as_str()),
-                ],
-            ));
-        }
-        store
-            .execute_host_batch(batch::request(
-                &format!("ingest-expand-{id}-{parent_no}-{chunk_no}"),
-                statements,
-            ))
-            .await?;
+    let mut statements = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        let member_no = u32::try_from(index)
+            .ok()
+            .and_then(|index| first.checked_add(index))
+            .ok_or_else(|| {
+                LibraryError::Other(anyhow::anyhow!("an ingest batch ran out of member numbers"))
+            })?;
+        let size = signed(entry.size, "size")?;
+        statements.push(batch::exec(
+            &format!(
+                "INSERT OR IGNORE INTO ingest_members (batch_id, member_no, parent_no, path, \
+                 size, sha256, received, storage_key, signature, outcome, reason, updated_at) \
+                 SELECT ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, ?, ?, ? WHERE {running}"
+            ),
+            vec![
+                text(id.as_str()),
+                member_int(member_no),
+                member_int(parent_no),
+                text(&entry.path),
+                int(size),
+                int(size),
+                text(entry.outcome.as_str()),
+                text_opt(entry.reason.as_deref().map(short_reason).as_deref()),
+                text(&now),
+                text(id.as_str()),
+            ],
+        ));
     }
+    write_member_rows(
+        store,
+        &format!("ingest-expand-{id}-{parent_no}"),
+        statements,
+    )
+    .await?;
     set_member_outcomes(
         store,
         id,

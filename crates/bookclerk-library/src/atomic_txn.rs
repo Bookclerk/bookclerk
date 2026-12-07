@@ -2,7 +2,7 @@
 //!
 //! Hosts compile domain ops into a generic SQL plan and send it as one
 //! typed `execute` batch. Database guests run that batch as one SQL
-//! transaction (D1 HTTP `batch()`, SQLite/Postgres `BEGIN`) and must not
+//! transaction (SQLite/Postgres `BEGIN`) and must not
 //! parse Bookclerk operation names. Receipts live in host-authored SQL
 //! against `bookclerk_receipts`. Host-private interactive transactions
 //! remain for unrelated work.

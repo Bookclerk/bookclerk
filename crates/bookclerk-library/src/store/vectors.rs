@@ -173,19 +173,27 @@ impl LibraryStore {
             text_hash: String,
         }
         let mut hashes = HashMap::with_capacity(target_ids.len());
-        // One row per target in a space: a chunk no wider than one reply's
-        // rows fits it.
-        let width = self
-            .lookup_chunk()
-            .min(usize::try_from(super::keyset::result_page(self)).unwrap_or(usize::MAX));
-        for chunk in target_ids.chunks(width) {
-            let rows = embeddings::Entity::find()
+        let query = |chunk: &[String]| {
+            embeddings::Entity::find()
                 .select_only()
                 .column(embeddings::Column::TargetId)
                 .column(embeddings::Column::TextHash)
                 .filter(embeddings::Column::TargetKind.eq(target_kind))
                 .filter(in_space(space))
                 .filter(embeddings::Column::TargetId.is_in(chunk.iter().cloned()))
+        };
+        // One row per target in a space: a chunk no wider than one reply's
+        // rows fits it, and each statement is narrowed until the backend's
+        // binds and statement size admit it.
+        let width = self
+            .wide_lookup_chunk()
+            .min(usize::try_from(super::keyset::result_page(self)).unwrap_or(usize::MAX));
+        let fits = |part: &[String]| {
+            crate::control_plane::sea_exec(&query(part))
+                .map_or(true, |stmt| self.admits_read(&stmt))
+        };
+        for chunk in super::holdings::fitting_chunks(target_ids, width, fits) {
+            let rows = query(chunk)
                 .into_model::<StoredHash>()
                 .all(&self.db)
                 .await
@@ -425,13 +433,22 @@ impl LibraryStore {
         target_ids: &[String],
         stale: DateTime<Utc>,
     ) -> Result<()> {
-        for chunk in target_ids.chunks(self.lookup_chunk()) {
+        let now = now_str();
+        let stale = stale.to_rfc3339();
+        let touch = |chunk: &[String]| {
             embeddings::Entity::update_many()
-                .col_expr(embeddings::Column::UpdatedAt, Expr::value(now_str()))
+                .col_expr(embeddings::Column::UpdatedAt, Expr::value(now.clone()))
                 .filter(embeddings::Column::TargetKind.eq(VECTOR_KIND_TEXT))
                 .filter(in_space(space))
                 .filter(embeddings::Column::TargetId.is_in(chunk.iter().cloned()))
-                .filter(embeddings::Column::UpdatedAt.lt(stale.to_rfc3339()))
+                .filter(embeddings::Column::UpdatedAt.lt(stale.clone()))
+        };
+        let fits = |part: &[String]| {
+            crate::control_plane::sea_exec(&touch(part))
+                .map_or(true, |stmt| self.admits_read(&stmt))
+        };
+        for chunk in super::holdings::fitting_chunks(target_ids, self.wide_lookup_chunk(), fits) {
+            touch(chunk)
                 .exec(&self.db)
                 .await
                 .map_err(LibraryError::Orm)?;

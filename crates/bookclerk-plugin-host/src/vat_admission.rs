@@ -1,0 +1,669 @@
+//! Bounded ingress into a plugin vat.
+//!
+//! Every call a [`PluginSession`](crate::PluginSession) sends its vat first
+//! takes an [`Admission`] here, on the caller's side, before anything is
+//! queued. The admission travels with the call through the vat's channel and
+//! into the task that runs it, and releases its slots only when the call
+//! ends. So the work queued for, or running on, one vat never exceeds the
+//! slots below, and a caller that waits for a slot waits in its own future:
+//! there is no hidden queue upstream of admission.
+//!
+//! Calls fall into classes that never share slots, so one class filling up
+//! cannot hold up another:
+//!
+//! - [`Ingress::Loop`]: calls the vat runs one after another on its loop
+//!   (entrypoint methods, storage, opens, `begin`).
+//! - [`Ingress::Control`]: calls that end or advance work already started
+//!   (`commit`, `rollback`, statements on an open transaction, handle close
+//!   and other unit-handle maintenance). Their slots are reserved, so a
+//!   saturated session can always finish what it began.
+//! - [`Ingress::DbCall`]: autocommit statements on the library or a plugin
+//!   binding, which run beside the loop. Each binding (the library counts
+//!   as one) may take at most [`DB_BINDING_SHARE_NUM`]/[`DB_BINDING_SHARE_DEN`]
+//!   of the lanes, the waiting room, the request bytes and the streams, so
+//!   no binding can take every slot. A call's request bytes are charged when
+//!   it enters the waiting room, so waiting work counts against the byte
+//!   budget too, and a streamed call waits for its stream before it takes a
+//!   lane, so it never holds a lane another call could run on.
+//! - [`Ingress::Handle`] and [`Ingress::ViewOpen`]: batches on an open read
+//!   view or staged unit, and view opens, on lanes, waiting rooms and (for
+//!   batches) request bytes of their own (an open can wait in the guest for
+//!   another view to close; that view's next batch must still get through).
+//!
+//! Stopping the vat does not go through these slots: it is a
+//! [`VatStop`] signal the vat watches beside its queue.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
+
+use crate::PluginError;
+
+/// Loop calls that may be queued on, or running in, one vat at once.
+pub(crate) const VAT_LOOP_SLOTS: usize = 256;
+
+/// Control calls (commit, rollback, transaction statements, handle
+/// maintenance) that may be queued on, or running in, one vat at once.
+///
+/// Reserved apart from every other class so a saturated vat can still end
+/// the transactions and handles it already holds.
+pub(crate) const VAT_CONTROL_SLOTS: usize = 64;
+
+/// Autocommit database calls one vat sends its guest at once.
+///
+/// The guest bounds its own work too (a PostgreSQL guest runs as many
+/// library batches as its pool lanes allow, SQLite one writer and its read
+/// connections), so this only caps what is in flight over the session.
+pub(crate) const DB_CALL_LANES: usize = 32;
+
+/// Autocommit database calls that may wait for a lane before new ones are
+/// refused as `unavailable`.
+pub(crate) const DB_CALL_QUEUE: usize = 1024;
+
+/// Bytes of request payload (SQL text and parameters, estimated) that the
+/// autocommit calls waiting for, or holding, lanes on one vat may carry at
+/// once.
+///
+/// One request is at most the guest's `maxRequestBytes` (the scalar ceiling
+/// for first-party guests), so this fits many of the largest requests.
+pub(crate) const DB_REQUEST_BYTES: usize = 64 * 1024 * 1024;
+
+/// Streamed autocommit calls one vat runs at once.
+///
+/// Each one collects up to its result budget (`maxStreamedResultBytes`) in
+/// host memory, so this caps how many such collections overlap; the byte
+/// budget across streams is part of incremental streaming (#1711).
+pub(crate) const DB_STREAM_LANES: usize = 16;
+
+/// Numerator of the share of [`DB_CALL_LANES`], [`DB_CALL_QUEUE`],
+/// [`DB_REQUEST_BYTES`] and [`DB_STREAM_LANES`] one binding may hold.
+pub(crate) const DB_BINDING_SHARE_NUM: usize = 3;
+
+/// Denominator of the share one binding may hold (see
+/// [`DB_BINDING_SHARE_NUM`]).
+pub(crate) const DB_BINDING_SHARE_DEN: usize = 4;
+
+/// Batches on open unit handles one vat sends its guest at once.
+///
+/// They never share the lanes of ordinary calls: on SQLite a write waits for
+/// an open view's writer permit, so writes filling the shared lanes would
+/// otherwise keep the view's next read, and so its close, from ever running.
+pub(crate) const DB_HANDLE_LANES: usize = 8;
+
+/// `openReadView` calls one vat sends its guest at once, on lanes apart from
+/// [`DB_HANDLE_LANES`]: an open waits in the guest for another view to
+/// close, so opens sharing the batch lanes could keep that view's next read,
+/// and so its close, from running.
+pub(crate) const DB_VIEW_OPEN_LANES: usize = 4;
+
+/// Handle batches that may wait for a lane before new ones are refused as
+/// `unavailable`.
+pub(crate) const DB_HANDLE_QUEUE: usize = 256;
+
+/// View opens that may wait for a lane before new ones are refused as
+/// `unavailable`; apart from [`DB_HANDLE_QUEUE`], so waiting opens never
+/// keep a batch from a free handle lane.
+pub(crate) const DB_VIEW_OPEN_QUEUE: usize = 64;
+
+/// Bytes of request payload that handle batches waiting for, or holding,
+/// handle lanes on one vat may carry at once; apart from
+/// [`DB_REQUEST_BYTES`], so autocommit calls never keep a view's next batch
+/// (and so its close) from the guest.
+pub(crate) const DB_HANDLE_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+
+/// A binding's share of `total` (at least one).
+const fn binding_share(total: usize) -> usize {
+    let share = total * DB_BINDING_SHARE_NUM / DB_BINDING_SHARE_DEN;
+    if share == 0 {
+        1
+    } else {
+        share
+    }
+}
+
+/// What a call asks the vat for, which decides the slots it takes.
+pub(crate) enum Ingress<'a> {
+    /// A call the vat runs on its loop.
+    Loop,
+    /// A call that ends or advances work already started (reserved slots).
+    Control,
+    /// An autocommit statement batch beside the loop.
+    DbCall {
+        /// The plugin binding it runs on, or `None` for the library.
+        binding: Option<&'a str>,
+        /// Estimated request payload in bytes ([`request_bytes`]).
+        request_bytes: usize,
+        /// Whether the reply is collected from stream frames.
+        streamed: bool,
+        /// The request's deadline in Unix milliseconds (`0` = none); the
+        /// wait for a slot counts against it.
+        deadline_unix_ms: u64,
+        /// The caller's cancel flag; raised, the wait ends.
+        cancel: &'a AtomicBool,
+    },
+    /// A batch on an open read view or staged unit.
+    Handle {
+        /// Estimated request payload in bytes ([`request_bytes`]).
+        request_bytes: usize,
+        /// The batch's deadline in Unix milliseconds (`0` = none).
+        deadline_unix_ms: u64,
+    },
+    /// An `openReadView`.
+    ViewOpen,
+}
+
+/// The slots one admitted call holds until it ends.
+///
+/// Moves with the call through the vat's channel and into the task that runs
+/// it; dropping it frees the slots.
+#[must_use = "dropping an admission frees its slots"]
+pub(crate) struct Admission {
+    /// Held semaphore permits, in acquisition order.
+    _permits: Vec<OwnedSemaphorePermit>,
+}
+
+#[cfg(test)]
+impl VatAdmission {
+    /// Whether every slot of every class is free and nobody waits: what a
+    /// vat looks like once all its calls have ended, so a test can tell a
+    /// leaked lane, byte or place.
+    pub(crate) fn is_idle(&self) -> bool {
+        let full = |sem: &Semaphore, total: usize| sem.available_permits() == total;
+        let empty = |lanes: &Lanes| lanes.waiting.load(Ordering::SeqCst) == 0;
+        let shares_idle = match self.bindings.lock() {
+            Ok(shares) => shares.values().all(|share| {
+                full(&share.lanes.lanes, binding_share(DB_CALL_LANES))
+                    && empty(&share.lanes)
+                    && full(&share.bytes, binding_share(DB_REQUEST_BYTES))
+                    && full(&share.streams, binding_share(DB_STREAM_LANES))
+            }),
+            Err(_) => false,
+        };
+        shares_idle
+            && full(&self.loop_slots, VAT_LOOP_SLOTS)
+            && full(&self.control_slots, VAT_CONTROL_SLOTS)
+            && full(&self.db.lanes, DB_CALL_LANES)
+            && empty(&self.db)
+            && full(&self.request_bytes, DB_REQUEST_BYTES)
+            && full(&self.streams, DB_STREAM_LANES)
+            && full(&self.handles.lanes, DB_HANDLE_LANES)
+            && empty(&self.handles)
+            && full(&self.handle_bytes, DB_HANDLE_REQUEST_BYTES)
+            && full(&self.view_opens.lanes, DB_VIEW_OPEN_LANES)
+            && empty(&self.view_opens)
+    }
+}
+
+#[cfg(test)]
+impl Admission {
+    /// An admission that holds no slots, for tests that start a call
+    /// directly.
+    pub(crate) fn free() -> Self {
+        Self {
+            _permits: Vec::new(),
+        }
+    }
+}
+
+/// Lanes and a bounded waiting room in front of them.
+struct Lanes {
+    /// One permit per call holding a lane.
+    lanes: Arc<Semaphore>,
+    /// Callers waiting for a lane.
+    waiting: Arc<AtomicUsize>,
+    /// Most callers that may wait.
+    queue: usize,
+}
+
+impl Lanes {
+    /// `count` lanes with room for `queue` waiting callers.
+    fn new(count: usize, queue: usize) -> Self {
+        Self {
+            lanes: Arc::new(Semaphore::new(count)),
+            waiting: Arc::new(AtomicUsize::new(0)),
+            queue,
+        }
+    }
+
+    /// Counts one more waiting caller, or `None` when the room is full.
+    fn enter(&self) -> Option<Waiting> {
+        // Counted first, so two callers racing for the last place cannot
+        // both take it; the one past the bound backs out.
+        let entered = Waiting(Arc::clone(&self.waiting));
+        let before = self.waiting.fetch_add(1, Ordering::SeqCst);
+        (before < self.queue).then_some(entered)
+    }
+}
+
+/// One caller counted in a waiting room until it drops.
+struct Waiting(Arc<AtomicUsize>);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// One binding's share of the autocommit slots.
+struct BindingShare {
+    /// The binding's lanes and waiting room.
+    lanes: Lanes,
+    /// The binding's share of request bytes.
+    bytes: Arc<Semaphore>,
+    /// The binding's share of streamed calls.
+    streams: Arc<Semaphore>,
+}
+
+impl BindingShare {
+    /// A fresh share at the configured fractions.
+    fn new() -> Self {
+        Self {
+            lanes: Lanes::new(binding_share(DB_CALL_LANES), binding_share(DB_CALL_QUEUE)),
+            bytes: Arc::new(Semaphore::new(binding_share(DB_REQUEST_BYTES))),
+            streams: Arc::new(Semaphore::new(binding_share(DB_STREAM_LANES))),
+        }
+    }
+
+    /// Refuses every waiting and future admission on this share.
+    fn close(&self) {
+        self.lanes.lanes.close();
+        self.bytes.close();
+        self.streams.close();
+    }
+}
+
+/// The admission slots of one vat, shared by its session and its thread.
+pub(crate) struct VatAdmission {
+    /// Loop calls queued or running.
+    loop_slots: Arc<Semaphore>,
+    /// Reserved control calls queued or running.
+    control_slots: Arc<Semaphore>,
+    /// Autocommit lanes and their waiting room.
+    db: Lanes,
+    /// Per-binding shares, keyed by binding name (`None` = the library).
+    bindings: Mutex<HashMap<Option<String>, Arc<BindingShare>>>,
+    /// Request bytes held by autocommit calls.
+    request_bytes: Arc<Semaphore>,
+    /// Streamed calls collecting replies.
+    streams: Arc<Semaphore>,
+    /// Handle-batch lanes and their waiting room.
+    handles: Lanes,
+    /// Request bytes held by handle batches.
+    handle_bytes: Arc<Semaphore>,
+    /// View-open lanes and their waiting room.
+    view_opens: Lanes,
+    /// Every semaphore above has been closed and the shares are closed on
+    /// creation.
+    closed: AtomicBool,
+}
+
+impl Default for VatAdmission {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VatAdmission {
+    /// Admission at the configured limits.
+    pub(crate) fn new() -> Self {
+        Self {
+            loop_slots: Arc::new(Semaphore::new(VAT_LOOP_SLOTS)),
+            control_slots: Arc::new(Semaphore::new(VAT_CONTROL_SLOTS)),
+            db: Lanes::new(DB_CALL_LANES, DB_CALL_QUEUE),
+            bindings: Mutex::new(HashMap::new()),
+            request_bytes: Arc::new(Semaphore::new(DB_REQUEST_BYTES)),
+            streams: Arc::new(Semaphore::new(DB_STREAM_LANES)),
+            handles: Lanes::new(DB_HANDLE_LANES, DB_HANDLE_QUEUE),
+            handle_bytes: Arc::new(Semaphore::new(DB_HANDLE_REQUEST_BYTES)),
+            view_opens: Lanes::new(DB_VIEW_OPEN_LANES, DB_VIEW_OPEN_QUEUE),
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    /// Most items that can sit in the vat's loop channel: every loop and
+    /// control slot.
+    pub(crate) const fn loop_channel_capacity() -> usize {
+        VAT_LOOP_SLOTS + VAT_CONTROL_SLOTS
+    }
+
+    /// Most items that can sit in the vat's database channel: every
+    /// autocommit, handle and view-open lane.
+    pub(crate) const fn db_channel_capacity() -> usize {
+        DB_CALL_LANES + DB_HANDLE_LANES + DB_VIEW_OPEN_LANES
+    }
+
+    /// Refuses every waiting and future admission: the vat is gone.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.loop_slots.close();
+        self.control_slots.close();
+        self.db.lanes.close();
+        self.request_bytes.close();
+        self.streams.close();
+        self.handles.lanes.close();
+        self.handle_bytes.close();
+        self.view_opens.lanes.close();
+        if let Ok(shares) = self.bindings.lock() {
+            for share in shares.values() {
+                share.close();
+            }
+        }
+    }
+
+    /// The share of `binding`, created on first use.
+    fn share(&self, binding: Option<&str>) -> Arc<BindingShare> {
+        let mut shares = match self.bindings.lock() {
+            Ok(shares) => shares,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let share = shares
+            .entry(binding.map(str::to_string))
+            .or_insert_with(|| Arc::new(BindingShare::new()));
+        let share = Arc::clone(share);
+        drop(shares);
+        if self.closed.load(Ordering::SeqCst) {
+            share.close();
+        }
+        share
+    }
+
+    /// Waits for the slots `ingress` needs.
+    ///
+    /// The wait ends early when `fence` rises, and for database calls when
+    /// their cancel flag rises or their deadline passes. A full waiting room
+    /// answers at once. A call admitted after its deadline passed is refused
+    /// too, so expired work never reaches the vat.
+    ///
+    /// # Arguments
+    ///
+    /// * `ingress` - What the call needs.
+    /// * `fence` - The session's authority fence.
+    ///
+    /// # Returns
+    ///
+    /// The held slots, to move with the call.
+    ///
+    /// # Errors
+    ///
+    /// `unavailable` when the waiting room is full, the request bytes do not
+    /// fit, or the vat has stopped,
+    /// the fenced error when `fence` rises, `cancelled` when the caller
+    /// cancels, and `deadline_exceeded` when the deadline passes first.
+    pub(crate) async fn admit(
+        &self,
+        ingress: Ingress<'_>,
+        fence: &AtomicBool,
+    ) -> Result<Admission, PluginError> {
+        if fence.load(Ordering::SeqCst) {
+            return Err(crate::authority::fenced_error());
+        }
+        match ingress {
+            Ingress::Loop => one_slot(&self.loop_slots, fence).await,
+            Ingress::Control => one_slot(&self.control_slots, fence).await,
+            Ingress::DbCall {
+                binding,
+                request_bytes,
+                streamed,
+                deadline_unix_ms,
+                cancel,
+            } => {
+                let share = self.share(binding);
+                let (Some(_waiting), Some(_shared)) = (share.lanes.enter(), self.db.enter()) else {
+                    return Err(PluginError::unavailable(
+                        "too many database calls are waiting; try again shortly",
+                    ));
+                };
+                // Bytes are charged on entry, so calls that wait count
+                // against the budget as well as calls that run.
+                let mut permits = Vec::with_capacity(6);
+                permits.push(try_bytes(
+                    &share.bytes,
+                    request_bytes,
+                    binding_share(DB_REQUEST_BYTES),
+                )?);
+                permits.push(try_bytes(
+                    &self.request_bytes,
+                    request_bytes,
+                    DB_REQUEST_BYTES,
+                )?);
+                let acquire = async move {
+                    // A streamed call waits for its stream before it takes a
+                    // lane, so it never holds a lane while streams are full.
+                    if streamed {
+                        permits.push(acquire(&share.streams, 1).await?);
+                        permits.push(acquire(&self.streams, 1).await?);
+                    }
+                    permits.push(acquire(&share.lanes.lanes, 1).await?);
+                    permits.push(acquire(&self.db.lanes, 1).await?);
+                    Ok(permits)
+                };
+                bounded_wait(acquire, fence, Some(cancel), deadline_unix_ms).await
+            }
+            Ingress::Handle {
+                request_bytes,
+                deadline_unix_ms,
+            } => {
+                let Some(_waiting) = self.handles.enter() else {
+                    return Err(PluginError::unavailable(format!(
+                        "too many unit-handle calls are waiting ({DB_HANDLE_QUEUE}); try again shortly"
+                    )));
+                };
+                let bytes = try_bytes(&self.handle_bytes, request_bytes, DB_HANDLE_REQUEST_BYTES)?;
+                let acquire =
+                    async move { Ok(vec![bytes, acquire(&self.handles.lanes, 1).await?]) };
+                bounded_wait(acquire, fence, None, deadline_unix_ms).await
+            }
+            Ingress::ViewOpen => {
+                let Some(_waiting) = self.view_opens.enter() else {
+                    return Err(PluginError::unavailable(format!(
+                        "too many read-view opens are waiting ({DB_VIEW_OPEN_QUEUE}); try again shortly"
+                    )));
+                };
+                let acquire = async { Ok(vec![acquire(&self.view_opens.lanes, 1).await?]) };
+                bounded_wait(acquire, fence, None, 0).await
+            }
+        }
+    }
+}
+
+/// Takes `bytes` permits (at least one) of `sem`, whose whole budget is
+/// `budget`, now.
+///
+/// # Errors
+///
+/// `payload_too_large` when `bytes` exceeds the whole budget (it could never
+/// fit; a real request is far smaller, bounded by the guest's
+/// `maxRequestBytes`), `unavailable` when the bytes do not fit now (the call
+/// is refused rather than left waiting uncharged) or once `sem` is closed.
+fn try_bytes(
+    sem: &Arc<Semaphore>,
+    bytes: usize,
+    budget: usize,
+) -> Result<OwnedSemaphorePermit, PluginError> {
+    if bytes > budget {
+        return Err(PluginError::from_abi(
+            Some("payload_too_large"),
+            format!("a database request of about {bytes} bytes exceeds the plugin's {budget}-byte request budget"),
+        ));
+    }
+    let n = u32::try_from(bytes.max(1)).unwrap_or(u32::MAX);
+    Arc::clone(sem)
+        .try_acquire_many_owned(n)
+        .map_err(|err| match err {
+            tokio::sync::TryAcquireError::Closed => vat_closed(),
+            tokio::sync::TryAcquireError::NoPermits => PluginError::unavailable(
+                "database calls waiting on this plugin already carry too many request bytes; try again shortly",
+            ),
+        })
+}
+
+/// Takes `n` permits of `sem`, or `unavailable` once it is closed.
+async fn acquire(sem: &Arc<Semaphore>, n: usize) -> Result<OwnedSemaphorePermit, PluginError> {
+    let n = u32::try_from(n).unwrap_or(u32::MAX);
+    Arc::clone(sem)
+        .acquire_many_owned(n)
+        .await
+        .map_err(|_| vat_closed())
+}
+
+/// The error a stopped vat answers.
+fn vat_closed() -> PluginError {
+    PluginError::unavailable("plugin vat thread closed")
+}
+
+/// Takes one slot of `sem`, ending early when `fence` rises.
+async fn one_slot(sem: &Arc<Semaphore>, fence: &AtomicBool) -> Result<Admission, PluginError> {
+    let acquire = async { Ok(vec![acquire(sem, 1).await?]) };
+    bounded_wait(acquire, fence, None, 0).await
+}
+
+/// Runs `acquire` until it holds every permit, the fence or cancel flag
+/// rises, or the deadline passes, then checks the deadline once more.
+async fn bounded_wait<F>(
+    acquire: F,
+    fence: &AtomicBool,
+    cancel: Option<&AtomicBool>,
+    deadline_unix_ms: u64,
+) -> Result<Admission, PluginError>
+where
+    F: std::future::Future<Output = Result<Vec<OwnedSemaphorePermit>, PluginError>>,
+{
+    let permits = tokio::select! {
+        biased;
+        () = wait_flag(fence) => Err(crate::authority::fenced_error()),
+        () = async {
+            match cancel {
+                Some(flag) => wait_flag(flag).await,
+                None => std::future::pending().await,
+            }
+        } => Err(cancelled()),
+        () = deadline_passes(deadline_unix_ms) => Err(deadline_exceeded()),
+        permits = acquire => permits,
+    }?;
+    // A deadline that ran out in the same turn the slots came free still
+    // drops the call.
+    if deadline_left(deadline_unix_ms).is_some_and(|left| left.is_zero()) {
+        return Err(deadline_exceeded());
+    }
+    Ok(Admission { _permits: permits })
+}
+
+/// The error a cancelled call answers.
+pub(crate) fn cancelled() -> PluginError {
+    PluginError::from_abi(Some("cancelled"), "rpc cancelled")
+}
+
+/// The error a call whose deadline passed before it ran answers.
+pub(crate) fn deadline_exceeded() -> PluginError {
+    PluginError::from_abi(
+        Some("deadline_exceeded"),
+        "the request's deadline passed before it reached the database",
+    )
+}
+
+/// Resolves once `flag` is raised.
+async fn wait_flag(flag: &AtomicBool) {
+    while !flag.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Time left until `deadline_unix_ms` (zero once it has passed), or `None`
+/// for `0` (no deadline).
+pub(crate) fn deadline_left(deadline_unix_ms: u64) -> Option<Duration> {
+    if deadline_unix_ms == 0 {
+        return None;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    Some(Duration::from_millis(deadline_unix_ms.saturating_sub(now)))
+}
+
+/// Resolves once `deadline_unix_ms` has passed, at once when it already
+/// has, and never for `0` (no deadline).
+async fn deadline_passes(deadline_unix_ms: u64) {
+    match deadline_left(deadline_unix_ms) {
+        None => std::future::pending().await,
+        Some(left) if left.is_zero() => {}
+        Some(left) => tokio::time::sleep(left).await,
+    }
+}
+
+/// Estimated payload of a database request in bytes: its SQL text and
+/// parameter values, plus a small allowance per statement and value.
+///
+/// An estimate for admission only; the guest still enforces the negotiated
+/// `maxRequestBytes` on the encoded request.
+pub(crate) fn request_bytes(request: &bookclerk_plugin_abi::AdapterExecuteRequest) -> usize {
+    /// Allowance for a statement's or value's framing.
+    const FRAMING: usize = 16;
+    request
+        .request
+        .statements
+        .iter()
+        .map(|statement| {
+            let values: usize = statement
+                .parameters
+                .iter()
+                .map(|value| {
+                    FRAMING.saturating_add(match value {
+                        bookclerk_plugin_abi::DbValue::Text(text) => text.len(),
+                        bookclerk_plugin_abi::DbValue::Bytes(bytes) => bytes.len(),
+                        bookclerk_plugin_abi::DbValue::Null(_)
+                        | bookclerk_plugin_abi::DbValue::Boolean(_)
+                        | bookclerk_plugin_abi::DbValue::Int64(_)
+                        | bookclerk_plugin_abi::DbValue::Float64(_) => 8,
+                    })
+                })
+                .fold(0usize, usize::saturating_add);
+            FRAMING
+                .saturating_add(statement.sql.len())
+                .saturating_add(values)
+        })
+        .fold(0usize, usize::saturating_add)
+}
+
+/// The signal that asks a vat to stop, apart from its work queue so a full
+/// queue never delays it.
+#[derive(Default)]
+pub(crate) struct VatStop {
+    /// Set once a stop was asked for.
+    requested: AtomicBool,
+    /// Wakes the vat's waiters.
+    notify: Notify,
+}
+
+impl VatStop {
+    /// Asks the vat to stop; repeated asks are one.
+    pub(crate) fn request(&self) {
+        self.requested.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    /// Whether a stop was asked for.
+    pub(crate) fn is_requested(&self) -> bool {
+        self.requested.load(Ordering::SeqCst)
+    }
+
+    /// Resolves once a stop was asked for (at once when it already was).
+    pub(crate) async fn requested(&self) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_requested() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "vat_admission_tests.rs"]
+mod tests;

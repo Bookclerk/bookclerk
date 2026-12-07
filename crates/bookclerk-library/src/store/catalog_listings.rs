@@ -715,22 +715,25 @@ impl LibraryStore {
             .into_iter()
             .collect();
         let mut stored: HashMap<(String, String, String), store_listings::Model> = HashMap::new();
-        for chunk in products.chunks(self.lookup_chunk()) {
-            for row in store_listings::Entity::find()
-                .filter(store_listings::Column::ProductId.is_in(chunk.iter().cloned()))
-                .all(&self.db)
-                .await
-                .map_err(LibraryError::Orm)?
-            {
-                stored.insert(
-                    (
-                        row.plugin_key.clone(),
-                        row.marketplace.clone(),
-                        row.product_id.clone(),
-                    ),
-                    row,
-                );
-            }
+        for row in super::library_model::find_chunked_paged::<store_listings::Entity, _>(
+            self,
+            &products,
+            &[store_listings::Column::Id],
+            |part| {
+                store_listings::Entity::find()
+                    .filter(store_listings::Column::ProductId.is_in(part.iter().cloned()))
+            },
+        )
+        .await?
+        {
+            stored.insert(
+                (
+                    row.plugin_key.clone(),
+                    row.marketplace.clone(),
+                    row.product_id.clone(),
+                ),
+                row,
+            );
         }
         let now = Utc::now();
         let now_text = now_str();
@@ -768,15 +771,27 @@ impl LibraryStore {
             .collect();
         let touched_text =
             (now - CATALOG_LISTING_REFRESH - chrono::Duration::seconds(1)).to_rfc3339();
-        for chunk in stale.chunks(self.lookup_chunk()) {
+        let touch = |chunk: &[String]| {
             let marks = vec!["?"; chunk.len()].join(", ");
             let mut params = vec![batch::text(&touched_text)];
             params.extend(chunk.iter().map(|id| batch::text(id)));
-            self.run_catalog_batch(vec![batch::exec(
+            batch::exec(
                 &format!("UPDATE store_listings SET observed_at = ? WHERE id IN ({marks})"),
                 params,
-            )])
-            .await?;
+            )
+        };
+        // As few statements as the backend's binds and statement size
+        // admit (usually one), all in one batch where they fit.
+        let mut touches = WriteBatches::new(self.db_capabilities(), "catalog listing touch");
+        for chunk in super::holdings::fitting_chunks(&stale, self.wide_lookup_chunk(), |part| {
+            self.admits_statement(&touch(part))
+        }) {
+            if let Some(full) = touches.push(touch(chunk))? {
+                self.run_catalog_batch(full).await?;
+            }
+        }
+        if let Some(last) = touches.finish() {
+            self.run_catalog_batch(last).await?;
         }
         // The rows the titles to resolve will ask for are read once for
         // the answer; a title whose rows an earlier title of the answer
@@ -1416,9 +1431,10 @@ impl LibraryStore {
 
     /// Reads stored listings by id, with their work, identifiers and offers.
     ///
-    /// Rows are read in chunks bounded by the backend's bind limit; a chunk
-    /// whose result would pass the database plugin's `maxResultBytes`
-    /// (long synopses) is split and read again.
+    /// Rows are read in chunks sized to the backend's binds and statement
+    /// size (`find_chunked`); a chunk whose result
+    /// would pass the database plugin's `maxResultBytes` (long synopses) is
+    /// split and read again.
     ///
     /// # Arguments
     ///
@@ -1440,65 +1456,65 @@ impl LibraryStore {
                 .cloned()
                 .collect()
         };
-        let mut rows: HashMap<String, CatalogListingRecord> = HashMap::new();
-        let mut pending: Vec<Vec<String>> = unique
-            .chunks(self.lookup_chunk())
-            .map(<[String]>::to_vec)
-            .collect();
-        while let Some(chunk) = pending.pop() {
-            let read = store_listings::Entity::find()
-                .filter(store_listings::Column::Id.is_in(chunk.iter().cloned()))
-                .all(&self.db)
-                .await
-                .map_err(LibraryError::Orm);
-            match read {
-                Ok(found) => {
-                    for m in found {
-                        rows.insert(m.id.clone(), record_of(m));
-                    }
-                }
-                Err(err) if super::result_cap::is_result_too_large(&err) && chunk.len() > 1 => {
-                    let (a, b) = chunk.split_at(chunk.len() / 2);
-                    pending.push(a.to_vec());
-                    pending.push(b.to_vec());
-                }
-                Err(err) => return Err(err),
-            }
-        }
+        let mut rows: HashMap<String, CatalogListingRecord> = super::library_model::find_chunked::<
+            store_listings::Entity,
+            _,
+        >(self, &unique, |part| {
+            store_listings::Entity::find()
+                .filter(store_listings::Column::Id.is_in(part.iter().cloned()))
+        })
+        .await?
+        .into_iter()
+        .map(|m| (m.id.clone(), record_of(m)))
+        .collect();
         let editions: BTreeSet<String> = rows.values().map(|r| r.edition_id.clone()).collect();
         let edition_list: Vec<String> = editions.iter().cloned().collect();
         let placement_of = self.placements_of_editions(editions).await?;
         let mut identifiers: HashMap<String, Vec<edition_identifiers::Model>> = HashMap::new();
-        for chunk in edition_list.chunks(self.lookup_chunk()) {
-            for m in edition_identifiers::Entity::find()
-                .filter(edition_identifiers::Column::EditionId.is_in(chunk.iter().cloned()))
-                .all(&self.db)
-                .await
-                .map_err(LibraryError::Orm)?
-            {
-                identifiers.entry(m.edition_id.clone()).or_default().push(m);
-            }
+        for m in super::library_model::find_chunked_paged::<edition_identifiers::Entity, _>(
+            self,
+            &edition_list,
+            &[
+                edition_identifiers::Column::EditionId,
+                edition_identifiers::Column::Scheme,
+                edition_identifiers::Column::Value,
+                edition_identifiers::Column::Marketplace,
+            ],
+            |part| {
+                edition_identifiers::Entity::find()
+                    .filter(edition_identifiers::Column::EditionId.is_in(part.iter().cloned()))
+            },
+        )
+        .await?
+        {
+            identifiers.entry(m.edition_id.clone()).or_default().push(m);
         }
         let listing_ids: Vec<String> = rows.keys().cloned().collect();
         let mut offers: HashMap<String, Vec<ListingOffer>> = HashMap::new();
-        for chunk in listing_ids.chunks(self.lookup_chunk()) {
-            for m in listing_offers::Entity::find()
-                .filter(listing_offers::Column::ListingId.is_in(chunk.iter().cloned()))
-                .all(&self.db)
-                .await
-                .map_err(LibraryError::Orm)?
-            {
-                let Some(audience) = OfferAudience::parse(&m.audience) else {
-                    continue;
-                };
-                offers.entry(m.listing_id).or_default().push(ListingOffer {
-                    audience,
-                    price_cents: m.price_cents,
-                    price_label: m.price_label,
-                    currency: m.currency,
-                    observed_at: parse_dt(&m.observed_at),
-                });
-            }
+        for m in super::library_model::find_chunked_paged::<listing_offers::Entity, _>(
+            self,
+            &listing_ids,
+            &[
+                listing_offers::Column::ListingId,
+                listing_offers::Column::Audience,
+            ],
+            |part| {
+                listing_offers::Entity::find()
+                    .filter(listing_offers::Column::ListingId.is_in(part.iter().cloned()))
+            },
+        )
+        .await?
+        {
+            let Some(audience) = OfferAudience::parse(&m.audience) else {
+                continue;
+            };
+            offers.entry(m.listing_id).or_default().push(ListingOffer {
+                audience,
+                price_cents: m.price_cents,
+                price_label: m.price_label,
+                currency: m.currency,
+                observed_at: parse_dt(&m.observed_at),
+            });
         }
         for record in rows.values_mut() {
             if let Some(placement) = placement_of.get(&record.edition_id) {

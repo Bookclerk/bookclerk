@@ -536,6 +536,7 @@ dependencies = [
  "async-trait",
  "bookclerk-config",
  "bookclerk-enrich",
+ "bookclerk-genres",
  "bookclerk-library",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-sdk",
@@ -593,12 +594,10 @@ dependencies = [
  "bookclerk-player-api",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-catalog",
- "bookclerk-plugin-database-d1",
  "bookclerk-plugin-database-sqlite",
  "bookclerk-plugin-manifest",
  "bookclerk-plugin-sdk",
  "bookclerk-resolve",
- "bookclerk-storage",
  "bookclerk-storefront",
  "bookclerk-tags",
  "bookclerk-window-policy",
@@ -620,6 +619,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -842,30 +842,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bookclerk-plugin-database-d1"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "base64 0.23.1",
- "bookclerk-db-exec",
- "bookclerk-db-guest",
- "bookclerk-plugin-abi",
- "bookclerk-plugin-database-sqlite",
- "bookclerk-plugin-sdk",
- "bookclerk-storage",
- "chrono",
- "hex",
- "rusqlite",
- "sea-orm",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "url",
- "uuid",
-]
-
-[[package]]
 name = "bookclerk-plugin-database-sqlite"
 version = "0.1.0"
 dependencies = [
@@ -975,30 +951,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
-]
-
-[[package]]
-name = "bookclerk-storage"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "bookclerk-config",
- "bookclerk-plugin-sdk",
- "bytes",
- "fs4",
- "hex",
- "libc",
- "same-file",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
- "uuid",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4150,9 +4102,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

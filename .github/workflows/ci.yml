@@ -134,6 +134,8 @@ jobs:
       os_legs: ${{ steps.resolve.outputs.os_legs }}
       test_parts: ${{ steps.resolve.outputs.test_parts }}
       os_test_matrix: ${{ steps.resolve.outputs.os_test_matrix }}
+      os_archive_runners: ${{ steps.resolve.outputs.os_archive_runners }}
+      os_archive_matrix: ${{ steps.resolve.outputs.os_archive_matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -643,13 +645,13 @@ jobs:
         run: python3 scripts/tool_versions.py prune-rust
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
       - name: Install cargo-llvm-cov
         if: env.CI_BUILD_ONLY != 'true'
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-llvm-cov@0.9.1
 
@@ -771,8 +773,9 @@ jobs:
   test-os:
     name: unit + integration tests (${{ matrix.os }}${{ matrix.parts > 1 && format(', {0}/{1}', matrix.part, matrix.parts) || '' }})
     needs: plan
-    # Runs the whole `rust_test` suite on Windows and macOS; CI Gate needs
-    # it, so a failure on either keeps the group out of `main`
+    # Runs the whole `rust_test` suite on Windows (macOS shares one build
+    # between its parts: `test-os-build` and `test-os-shared` below); CI
+    # Gate needs it, so a failure keeps the group out of `main`
     # (`OS_LEG_JOBS`, docs/contributing/ci.md#full-suite-on-windows-and-macos).
     # Not on pull requests (`os_legs`).
     if: needs.plan.outputs.os_legs == 'true' && needs.plan.outputs.job_test == 'true'
@@ -833,7 +836,7 @@ jobs:
         run: python scripts/tool_versions.py prune-rust
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
@@ -910,6 +913,229 @@ jobs:
 
       - name: Test
         env:
+          CI_TEST_PART: ${{ format('{0}/{1}', matrix.part, matrix.parts) }}
+        run: python scripts/ci-exec.py run rust_test
+
+  test-os-build:
+    name: unit + integration tests (${{ matrix.os }}, shared build)
+    needs: plan
+    # Compiles the whole `rust_test` suite once for the `test-os-shared`
+    # parts (OS_ARCHIVE_PARTS in scripts/ci_plan/execute.py): the standard
+    # macOS runner runs out of memory on this build, which takes 15 to 45
+    # minutes there, so its parts no longer compile it each. Writes a
+    # nextest archive, then runs what nextest doesn't partition (custom
+    # harnesses, feature runs, example builds). On a build-only main push it
+    # compiles and saves the cache as before
+    # (docs/contributing/ci.md#full-suite-on-windows-and-macos).
+    if: needs.plan.outputs.os_legs == 'true' && needs.plan.outputs.job_test == 'true' && needs.plan.outputs.os_archive_runners != '[]'
+    # Set once the archive is uploaded; `test-os-shared` runs on it. One
+    # build leg (macOS) per run, so the matrix legs can't overwrite it.
+    outputs:
+      archive-id: ${{ steps.share.outputs.artifact-id }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 90 || 75 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.plan.outputs.os_archive_runners) }}
+    env:
+      BOOKCLERK_SANDBOX_REQUIRE_SPAWN_ENFORCEMENT: "1"
+      # The `ci-os` nextest profile (OS_SUITE_ENV in scripts/ci_plan/execute.py).
+      CI_OS_SUITE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Run by the OSV remediation workflow: test its unpublished lockfile
+      # bump (see docs/contributing/automation.md#osv-remediation).
+      - name: Check out the OSV remediation head
+        if: inputs.private-head
+        uses: ./.github/actions/osv-remediation-head
+        with:
+          key: ${{ secrets.OSV_REMEDIATION_BUNDLE_KEY }}
+          sha: ${{ inputs.private-sha }}
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-plan
+          path: ${{ runner.temp }}/ci-plan
+
+      - name: Validate CI plan
+        run: python scripts/ci-exec.py validate
+
+      # Tool versions shared with the Dev Container and rust-toolchain.toml
+      # (docs/contributing/ci.md#tool-versions).
+      - name: Read tool pins
+        id: pins
+        shell: bash
+        run: python scripts/tool_versions.py github-output >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ steps.pins.outputs.rust }}
+          components: rustfmt, clippy
+
+      # Runner images preinstall other Rust toolchains, and rust-cache hashes
+      # every installed one into its key, so two image versions would save
+      # and look up different keys (docs/contributing/ci.md#caches).
+      - name: Remove other Rust toolchains
+        shell: bash
+        run: python scripts/tool_versions.py prune-rust
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
+
+      # As on Linux, macOS confinement tests must enforce.
+      - name: Require sandbox enforcement
+        if: runner.os == 'macOS'
+        shell: bash
+        run: echo "BOOKCLERK_SANDBOX_REQUIRE_ENFORCEMENT=1" >> "$GITHUB_ENV"
+
+      # The `debug-tests` cache, as in `test-os`; this job saves it for its
+      # runner OS (docs/contributing/ci.md#caches).
+      - name: Look up the saved cache
+        id: saved
+        if: env.CI_BUILD_ONLY == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: debug-tests
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
+          cache-on-failure: true
+          lookup-only: true
+          save-if: false
+
+      - name: Skip the build when the saved cache is current
+        if: steps.saved.outputs.cache-hit == 'true'
+        shell: bash
+        run: echo "CI_SAVED_CACHE_CURRENT=true" >> "$GITHUB_ENV"
+
+      - name: Cache cargo
+        if: env.CI_SAVED_CACHE_CURRENT != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: debug-tests
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.private-head }}
+
+      - name: Install capnproto (macOS)
+        if: runner.os == 'macOS' && env.CI_SAVED_CACHE_CURRENT != 'true'
+        run: brew install capnp
+
+      # Where parts run from this build (`os_archive_matrix`), the build
+      # ends in the archive they download. Otherwise (a build-only push, or
+      # a run with no package to archive) it builds and runs everything the
+      # usual way, and a build-only push saves the cache.
+      - name: Build the tests
+        env:
+          CI_TEST_ARCHIVE: ${{ needs.plan.outputs.os_archive_matrix != '[]' && 'build' || '' }}
+        run: python scripts/ci-exec.py run rust_test
+
+      - name: Share the test build
+        id: share
+        if: needs.plan.outputs.os_archive_matrix != '[]'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-archive-${{ matrix.os }}
+          path: ${{ runner.temp }}/nextest-archive/tests.tar.zst
+          if-no-files-found: error
+          # Already zstd-compressed by nextest.
+          compression-level: 0
+          retention-days: 1
+
+      # The custom harnesses, feature runs and example builds a first part
+      # used to run. They reuse this job's build; the parts start once this
+      # job ends, and still run if these fail (`archive-id`).
+      - name: Tests nextest doesn't partition
+        if: needs.plan.outputs.os_archive_matrix != '[]'
+        env:
+          CI_TEST_ARCHIVE: extras
+        run: python scripts/ci-exec.py run rust_test
+
+  test-os-shared:
+    name: unit + integration tests (${{ matrix.os }}, ${{ matrix.part }}/${{ matrix.parts }})
+    needs: [plan, test-os-build]
+    # Runs one part of the suite from `test-os-build`'s archive without
+    # compiling. Not on a build-only push, which has no parts
+    # (`os_archive_matrix`, docs/contributing/ci.md#full-suite-on-windows-and-macos).
+    # Runs whenever the archive was shared, even if the build job's later
+    # extras failed, so one run reports every macOS failure.
+    if: ${{ !cancelled() && needs.plan.outputs.os_archive_matrix != '[]' && needs.test-os-build.outputs.archive-id != '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.os_archive_matrix) }}
+    env:
+      BOOKCLERK_SANDBOX_REQUIRE_SPAWN_ENFORCEMENT: "1"
+      # The `ci-os` nextest profile (OS_SUITE_ENV in scripts/ci_plan/execute.py).
+      CI_OS_SUITE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Run by the OSV remediation workflow: test its unpublished lockfile
+      # bump (see docs/contributing/automation.md#osv-remediation).
+      - name: Check out the OSV remediation head
+        if: inputs.private-head
+        uses: ./.github/actions/osv-remediation-head
+        with:
+          key: ${{ secrets.OSV_REMEDIATION_BUNDLE_KEY }}
+          sha: ${{ inputs.private-sha }}
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-plan
+          path: ${{ runner.temp }}/ci-plan
+
+      - name: Validate CI plan
+        run: python scripts/ci-exec.py validate
+
+      # Tool versions shared with the Dev Container and rust-toolchain.toml
+      # (docs/contributing/ci.md#tool-versions).
+      - name: Read tool pins
+        id: pins
+        shell: bash
+        run: python scripts/tool_versions.py github-output >> "$GITHUB_OUTPUT"
+
+      # nextest runs the archived binaries itself, but still asks the
+      # toolchain rust-toolchain.toml pins for its host facts.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ steps.pins.outputs.rust }}
+          components: rustfmt, clippy
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
+
+      # As on Linux, macOS confinement tests must enforce.
+      - name: Require sandbox enforcement
+        if: runner.os == 'macOS'
+        shell: bash
+        run: echo "BOOKCLERK_SANDBOX_REQUIRE_ENFORCEMENT=1" >> "$GITHUB_ENV"
+
+      - name: Fetch the shared test build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-archive-${{ matrix.os }}
+          path: ${{ runner.temp }}/nextest-archive
+
+      - name: Test
+        env:
+          CI_TEST_ARCHIVE: run
           CI_TEST_PART: ${{ format('{0}/{1}', matrix.part, matrix.parts) }}
         run: python scripts/ci-exec.py run rust_test
 
@@ -2082,6 +2308,8 @@ jobs:
       - postgres
       - windows-cluster
       - test-os
+      - test-os-build
+      - test-os-shared
       - site
       - ui-visual
     if: always()

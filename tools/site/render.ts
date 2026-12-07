@@ -224,6 +224,7 @@ export const NAV: NavSpec[] = [
       "adr/plugin-oidc-clients",
       "adr/sql-database-contract",
       "adr/bookclerk-sql-v2",
+      "adr/postgres-schema-revision",
       "adr/schema-versioning",
       "adr/control-plane",
       "adr/untrusted-input-fuzzing",

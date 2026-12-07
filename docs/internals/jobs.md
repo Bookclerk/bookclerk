@@ -590,7 +590,8 @@ Every scan and acquire is admitted through a planner, whoever asks:
 
 The CLI `bookclerk library scan` and `library acquire` do not run guests.
 They plan as operator authority (the CLI holds the database), record each
-job's routing requirements, insert the rows, and then wait for them,
+job's routing requirements, insert the rows, wake the daemon on this
+machine ([Wakes from the CLI](#wakes-from-the-cli)), and then wait for them,
 printing state changes to stderr; the first Ctrl-C asks unfinished jobs to
 cancel, a second stops waiting. Waiting needs a live `bookclerkd` node of
 the library (the CLI fails before queueing otherwise); `--no-wait` only
@@ -633,12 +634,59 @@ idle worker makes at most one pass per 5 seconds while work runs, and none
 while nothing does. After a failed pass the event dispatcher waits at least
 5 seconds, even when its late-join reconcile is overdue.
 
+### Wakes from the CLI
+
+The CLI writes the library database from its own process, so its commits
+signal nothing in the daemon by themselves. The CLI records the topics its
+own commits signalled (`commit_signal::take_local_commits`) and, right
+after `library scan` or `library acquire` queues its jobs, after a Ctrl-C
+cancel, and when any command exits, sends them to the daemon on the same
+machine:
+
+```http
+POST /api/local/wake
+Authorization: Bearer <operator token>
+Content-Type: application/json
+
+{"topics": ["jobs"]}
+```
+
+The daemon signals those topics as if it had committed the rows itself, so
+a job queued from the CLI is claimed at once instead of at the next
+backstop pass. Topics are `jobs`, `events`, `deliveries`, `control` and
+`links`.
+
+- **Authenticated and local only.** The route takes the operator token as
+  a Bearer header, never a session cookie, and only a direct loopback
+  connection with a loopback `Host` and no proxy headers, like the tray
+  hand-off. A missing or wrong token answers `401` and counts toward the
+  sign-in throttle. With operator authentication off, any direct loopback
+  caller may wake the workers.
+- **A hint, never a message.** The body names only topics, and the woken
+  workers re-read the database. A wake that is refused or lost (the daemon
+  is down, listens off loopback, or serves another library) leaves the
+  command's result unchanged and costs at most one backstop interval.
+- **No loops.** The CLI forwards only its own commits. Topics the daemon
+  receives, and other outside news handed to `commit_signal::signal_tables`,
+  are never forwarded again.
+- **No secrets on the command line.** The CLI reads the token from the
+  library's sealed secrets (or `BOOKCLERK_OPERATOR_TOKEN`) when it opens the
+  library, and sends it only in the header. Without a token, CLI writes
+  wait for the backstop.
+- **The token stays on the machine.** The CLI sends the wake to a
+  `127.0.0.1` or `::1` bind from `daemon.listen` (with that bind's own
+  port), or to `127.0.0.1` or `::1` on a wildcard bind's port, and never
+  through a proxy that `HTTP_PROXY` names. A daemon that listens only on
+  other addresses, `127.0.0.2` included, gets no wake.
+
+### The backstop
+
 The backstop covers what no signal on this node reaches: writes by another
-node or by the CLI (a separate process), leases that expire with time, and
-a signal lost to a failed request. A Postgres change feed (`LISTEN`/`NOTIFY`)
+node, a CLI wake that did not arrive, leases that expire with time, and a
+signal lost to a failed request. A Postgres change feed (`LISTEN`/`NOTIFY`)
 can later turn other nodes' commits into the same signals through
-`commit_signal::signal_tables`, and the backstop then only covers leases and
-lost notices.
+`commit_signal::signal_tables`, the same entry the wake route's topics
+take, and the backstop then only covers leases and lost notices.
 
 Control-plane documents read on a timer (the heartbeat's `node.runtime`
 and cache settings, a drop folder's `core.intake` settings) come from a

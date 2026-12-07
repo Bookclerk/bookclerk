@@ -68,6 +68,7 @@ boundary extends it.
 | `browse_revision` | The `since` token on `GET /api/library/works` and the revisions eligible for a conditional response | `bookclerk_library::reconcile_browse_revision` |
 | `linked_works_page` | The `q` search grammar and matching, `after` cursor, sorted linked holdings and `work_ids` attachment selector of `GET /api/config/join/window` | `bookclerk_library::control_plane::WindowSearch::parse`, `matches`, `WindowSnapshot::page`, `attachments` |
 | `unsubscribe_token` | The token in the unsigned `/unsubscribe/{token}` routes and the one-click `POST` body: which patron, address and notification type one click turns off | `bookclerk-library::unsubscribe::open` and `is_one_click_body` |
+| `local_wake_request` | The body of the daemon's local wake route, `POST /api/local/wake`: which topics' workers a local CLI command wakes | `bookclerk-library::commit_signal::parse_wake_request` |
 | `entity_browse_cursor` | The `cursor` query parameter of the Library's series, authors and narrators lists: a token the caller sends back | `bookclerk-library::EntityBrowseCursor::decode` |
 | `notify_cursor` | The `cursor` query parameter of the notification delivery log and a patron's inbox: a token the caller sends back | `bookclerk-library::NotifyCursor::decode` |
 | `event_read` | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds | `bookclerk-plugin-abi::validate_event_read_request` |
@@ -678,6 +679,14 @@ only that. The others check:
   one-result pages against an independent scan of the fixture columns.
   The Library replays the same target and verifies the expected work sets
   recorded in the named search seeds.
+- **`local_wake_request`**: the input is the request body, which any
+  direct loopback caller can send (the route's JSON extractor reads it
+  before the token check). It is accepted exactly when it is one JSON
+  object whose only key, written once, is `topics`, an array of strings each
+  naming a topic (`jobs`, `events`, `deliveries`, `control`, `links`), as
+  an untyped reading of the JSON and the oracle's own name table agree;
+  an accepted body yields exactly the named topics. The shared oracle is
+  `fuzz/oracles/local_wake_request.rs`, replayed from `bookclerk-library`.
 - **`entity_browse_cursor`**: the input is the token. It is accepted
   exactly when it is at most 2048 bytes of unpadded base64url whose bytes
   are one JSON object with the key `id` and at most `name_key` besides
@@ -1213,7 +1222,7 @@ only that. The others check:
 - **`work_split_request`**: reads the body as an untyped JSON value. It
   is accepted exactly when it is one object with no repeated keys and
   exactly the key `expression_ids`, an array of strings each 1 to 64 bytes
-  long, with 1 to 12 distinct values (a repeated id counts once). The
+  long, with 1 to 256 distinct values (a repeated id counts once). The
   parser then returns those ids sorted and distinct, and otherwise refuses
   it as `Invalid`. The shared oracle is `fuzz/oracles/work_split_request.rs`,
   replayed from `bookclerk-library`.

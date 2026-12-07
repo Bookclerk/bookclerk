@@ -195,7 +195,7 @@ where
 /// and typed SQL NULL all round-trip to the **same** `DbValue` variant on
 /// every adapter. Engine storage affinity must not leak: adapters normalize
 /// results from declared column metadata (SQLite decltype, PostgreSQL type
-/// info, D1 `pragma_table_info`), so a declared `BOOLEAN` column reads back
+/// info), so a declared `BOOLEAN` column reads back
 /// [`bookclerk_plugin_abi::DbValue::Boolean`] and a NULL in a declared
 /// `BIGINT` column reads back `Null(Int64)` everywhere.
 async fn typed_universal_value_matrix<F, Fut>(run: &mut F)
@@ -751,7 +751,7 @@ where
     Fut: Future<Output = Result<ExecuteReply, String>>,
 {
     // Two ~160 KiB cells exceed FIRST_PARTY_MAX_RESULT_BYTES (256 KiB aggregate).
-    // SQL stays small so D1 payload / physical statement caps still admit it.
+    // SQL stays small so the minimum payload and statement caps still admit it.
     let pad = LARGE_RESULT_PAD_SQL;
     run(
         typed_request(

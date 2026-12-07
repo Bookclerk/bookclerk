@@ -2,7 +2,7 @@
 //! `[[kv_namespaces]]` binding.
 //!
 //! One row per `(plugin_key, namespace, key)`, written through the SeaORM
-//! entity so every backend (SQLite, PostgreSQL, D1, the adapter proxy) gets
+//! entity so every backend (SQLite, PostgreSQL, the adapter proxy) gets
 //! its own statement shape. Values are stored as base64 text;
 //! expiry is lazy: an expired row reads as absent and is removed by the next
 //! write to the same key or by [`LibraryStore::kv_prune_expired`]. Limits
