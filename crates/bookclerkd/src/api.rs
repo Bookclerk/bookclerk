@@ -2431,7 +2431,9 @@ where
 /// the session themselves, so the request's own span starts fresh. When the
 /// request names a trace, this looks the session up first and runs the
 /// request in that trace only when it is live (see [`in_callers_trace`]);
-/// without a `traceparent` it adds no lookup.
+/// without a `traceparent` it adds no lookup. The lookup is optional, so it
+/// gets at most [`PORTAL_TRACE_LOOKUP_BUDGET`]: a stalled database then
+/// costs the request its trace link, not its answer.
 async fn portal_trace(
     State(state): State<Arc<AppState>>,
     request: Request,
@@ -2441,14 +2443,20 @@ async fn portal_trace(
         return next.run(request).await;
     };
     let library = state.library_snapshot().await;
-    if bookclerk_integrations::portal_identity_from_headers(&library, request.headers())
-        .await
-        .is_none()
-    {
-        return next.run(request).await;
+    let lookup = bookclerk_integrations::portal_identity_from_headers(&library, request.headers());
+    match tokio::time::timeout(PORTAL_TRACE_LOOKUP_BUDGET, lookup).await {
+        Ok(Some(_)) => in_callers_trace(Some(parent), next.run(request)).await,
+        Ok(None) => next.run(request).await,
+        Err(_) => {
+            tracing::debug!("portal session lookup for the caller's trace timed out");
+            next.run(request).await
+        }
     }
-    in_callers_trace(Some(parent), next.run(request)).await
 }
+
+/// Longest [`portal_trace`] waits for the portal session lookup before it
+/// runs the request in its own fresh trace.
+const PORTAL_TRACE_LOOKUP_BUDGET: Duration = Duration::from_secs(1);
 
 /// Header name of the W3C trace context.
 const TRACEPARENT: &str = "traceparent";

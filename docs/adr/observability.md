@@ -109,9 +109,6 @@ Not yet done:
 
 - Spans inside a unit of work (around a guest call, a database batch, a
   media job), and plugin output filed under the guest call that wrote it.
-- Continuing a caller's trace on routes whose handlers check their own
-  credentials (the node API's uploads, artifacts and copies, the portal);
-  branches don't send `traceparent` on those requests yet.
 - Syslog-style lines and a JSON log format switch for the CLI.
 - Changing the level of a running process.
 - An OTLP exporter.
