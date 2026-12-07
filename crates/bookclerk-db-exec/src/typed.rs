@@ -546,14 +546,41 @@ async fn load_and_remember(
         memo_store(unit, key, &loaded);
         return Ok(loaded);
     }
-    let (read_view, read_only) = (IsolationLevel::RepeatableRead, AccessMode::ReadOnly);
-    let Ok(txn) = conn
-        .begin_with_config(Some(read_view), Some(read_only))
-        .await
-    else {
+    let read_view = (IsolationLevel::RepeatableRead, AccessMode::ReadOnly);
+    load_in_read_view(conn, physical, Some(read_view)).await
+}
+
+/// Reads the snapshot key and the snapshot inside one transaction on
+/// `conn`, and remembers the snapshot under that key.
+///
+/// [`load_and_remember`] calls it on Postgres with a read-only
+/// `REPEATABLE READ` transaction. It works on any engine [`snapshot_key`]
+/// reads, so the SQLite adapter's tests drive it too. When the
+/// transaction cannot start, or its key cannot be read, the snapshot is
+/// loaded on `conn` and not remembered.
+///
+/// # Arguments
+///
+/// * `conn` - the autocommit connection the batch runs on.
+/// * `physical` - whether the live physical tables are loaded too.
+/// * `read_view` - the isolation level and access mode of the transaction,
+///   or `None` for the engine's defaults.
+///
+/// # Errors
+///
+/// Returns [`DbErr`] when the catalog or physical snapshot cannot be
+/// loaded, or the transaction cannot commit.
+#[doc(hidden)]
+pub async fn load_in_read_view(
+    conn: &DatabaseConnection,
+    physical: bool,
+    read_view: Option<(IsolationLevel, AccessMode)>,
+) -> Result<(SqlTypeEnv, Option<SqlTypeEnv>), DbErr> {
+    let (isolation, access) = read_view.unzip();
+    let Ok(txn) = conn.begin_with_config(isolation, access).await else {
         return load_snapshot(conn, physical).await;
     };
-    let Some((unit, key)) = postgres_snapshot_key(&txn).await else {
+    let Some((unit, key)) = snapshot_key(&txn).await else {
         let _ = txn.rollback().await;
         return load_snapshot(conn, physical).await;
     };
@@ -3220,10 +3247,8 @@ mod tests {
             Some(("postgres:local:/db/public".into(), "p:c:l".into()))
         );
         assert_eq!(postgres_key_from_cells(row("", "p")), None);
-        assert_eq!(
-            postgres_key_from_cells(row("postgres:local:/db/public", "")),
-            None
-        );
+        let no_physical = row("postgres:local:/db/public", "");
+        assert_eq!(postgres_key_from_cells(no_physical), None);
     }
 
     #[test]

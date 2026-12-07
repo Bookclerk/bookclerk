@@ -155,3 +155,31 @@ async fn a_sqlite_library_has_no_postgres_snapshot_key() {
     let db = bookclerk_plugin_database_sqlite::open(&path).await.unwrap();
     assert_eq!(bookclerk_db_exec::postgres_snapshot_key(&db).await, None);
 }
+
+#[tokio::test]
+async fn a_read_view_loads_the_snapshot_it_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.db");
+    drop(
+        bookclerk_plugin_database_sqlite::open_store(&path)
+            .await
+            .unwrap(),
+    );
+    let db = bookclerk_plugin_database_sqlite::open(&path).await.unwrap();
+    let (catalog, physical) = bookclerk_db_exec::load_in_read_view(&db, true, None)
+        .await
+        .unwrap();
+    assert!(!catalog.is_empty(), "the library's catalog is loaded");
+    assert!(physical.is_some_and(|tables| !tables.is_empty()));
+}
+
+#[tokio::test]
+async fn a_read_view_without_a_key_still_loads() {
+    let db = bookclerk_plugin_database_sqlite::open_memory()
+        .await
+        .unwrap();
+    let (_, physical) = bookclerk_db_exec::load_in_read_view(&db, false, None)
+        .await
+        .unwrap();
+    assert!(physical.is_none(), "physical tables were not asked for");
+}
