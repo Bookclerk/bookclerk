@@ -1,5 +1,7 @@
 //! Windows / macOS tray via `tray-icon` + `winit` (default features off — no GTK).
 
+use std::sync::Arc;
+
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use winit::application::ApplicationHandler;
@@ -45,12 +47,14 @@ impl BookclerkTray {
                 let _ = proxy.send_event(UserEvent::Tray(event));
             }
         }));
-        MenuEvent::set_event_handler(Some({
+        // muda 0.22 keeps one replaceable handler per process, taken as an
+        // `Arc`; the previous handler it returns is always `None` here.
+        let _ = MenuEvent::set_event_handler(Some(Arc::new({
             let proxy = proxy.clone();
             move |event| {
                 let _ = proxy.send_event(UserEvent::Menu(event));
             }
-        }));
+        })));
 
         let mut app = App {
             client: self.config,
