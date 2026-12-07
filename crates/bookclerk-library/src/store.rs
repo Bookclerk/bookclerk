@@ -5560,15 +5560,23 @@ impl LibraryStore {
         };
         // A refinement another request won is looked up again: the wish
         // may now name another track, and this one needs a wish of its own.
-        // A wish that names an edition (an ASIN or ISBN) the library cannot
-        // place yet is not a wish for any recording: its track is unknown
+        // A wish that names an edition (an ASIN or ISBN) whose track the
+        // library does not know (no edition placed yet, or one naming no
+        // recording) is not a wish for any recording: its track is unknown
         // until intake pools the edition, so it joins only a wish whose
         // edition names no track either, never one for a named recording
         // nor another wish whose edition is not placed yet (its recording
         // may differ).
-        let provisional = edition_id.is_none()
-            && (req.asin.as_deref().is_some_and(|a| !a.trim().is_empty())
-                || req.isbn.as_deref().is_some_and(|i| !i.trim().is_empty()));
+        let names_identifier = req.asin.as_deref().is_some_and(|a| !a.trim().is_empty())
+            || req.isbn.as_deref().is_some_and(|i| !i.trim().is_empty());
+        let provisional = names_identifier
+            && match edition_id.as_deref() {
+                None => true,
+                Some(edition) => !self
+                    .wish_tracks(&[edition.to_string()])
+                    .await?
+                    .contains_key(edition),
+            };
         for _ in 0..3 {
             let found = if provisional {
                 self.find_open_trackless_wish(req.identity_id, &work_id)
@@ -5580,6 +5588,11 @@ impl LibraryStore {
             let Some(existing) = found else {
                 break;
             };
+            // The wish was chosen as it read; another request may have
+            // given it a track since, and then it is no longer trackless.
+            if provisional && !self.title_request_is_as_read(&existing).await? {
+                continue;
+            }
             let existing = match self
                 .refine_title_request(&existing, edition_id.as_deref())
                 .await?
@@ -6072,6 +6085,7 @@ impl LibraryStore {
                 sea_orm::sea_query::Expr::value(now_str()),
             )
             .filter(title_requests::Column::Id.eq(existing.id))
+            .filter(title_requests::Column::WorkId.eq(existing.work_id.as_str()))
             .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()));
         update = match existing.edition_id.as_deref() {
             Some(old) => update.filter(title_requests::Column::EditionId.eq(old)),
@@ -6095,6 +6109,36 @@ impl LibraryStore {
             .await?
             .pop()
             .map_or(Refined::Lost, Refined::Changed))
+    }
+
+    /// Whether `existing` is still open and names the work and edition it
+    /// was read with.
+    ///
+    /// The check is a guarded write of the wish's `updated_at`, so it is
+    /// atomic with any other guarded write to the wish.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the write fails.
+    async fn title_request_is_as_read(&self, existing: &TitleRequestRecord) -> Result<bool> {
+        let mut update = title_requests::Entity::update_many()
+            .col_expr(
+                title_requests::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(now_str()),
+            )
+            .filter(title_requests::Column::Id.eq(existing.id))
+            .filter(title_requests::Column::WorkId.eq(existing.work_id.as_str()))
+            .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()));
+        update = match existing.edition_id.as_deref() {
+            Some(edition) => update.filter(title_requests::Column::EditionId.eq(edition)),
+            None => update.filter(title_requests::Column::EditionId.is_null()),
+        };
+        let written = update
+            .exec(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .rows_affected;
+        Ok(written > 0)
     }
 
     /// Open wish of this identity for `work_id` in the kind of recording

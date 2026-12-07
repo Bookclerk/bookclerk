@@ -160,12 +160,14 @@ pub struct Recommendation {
     /// For a card that came from a request-queue entry, true when only
     /// wishes naming [`Self::recording`] belong to it (see
     /// [`RankedQueueEntry::own_track_only`]).
+    #[schema(example = false)]
     #[serde(default)]
     pub own_track_only: bool,
     /// Wishes for other recordings of the card's work whose cards were
     /// folded into this one (their `request_uuid`s): their wishers and
     /// reasons count toward the card, so the stored feed is stale once one
     /// of them is satisfied.
+    #[schema(example = json!(["9c1d4e2a-7b3f-4a6e-8d5c-1f0e2b3a4c5d"]))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folded_request_uuids: Vec<String>,
     /// Storefront that proposed this title (`audible`, `libro`, …).
@@ -308,6 +310,7 @@ pub struct RankedQueueEntry {
     /// the work is wished in several recordings and wishes for any recording
     /// of it are an entry of their own. A client matches its own wish for
     /// any recording to a tracked entry only while this is false.
+    #[schema(example = false)]
     #[serde(default)]
     pub own_track_only: bool,
     /// Identifies the entry: its work and, when its wishes name one, their

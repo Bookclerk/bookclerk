@@ -683,22 +683,28 @@ mod tests {
 
     /// A store listing of the narrated recording of the same book.
     fn narrated_listing() -> bookclerk_resolve::Listing {
+        narrated_listing_of("LIBRO-ASR", "All Systems Red", "9781250214720")
+    }
+
+    /// A narrated store listing of `title` by the same author, sold as
+    /// `product_id` under `isbn`.
+    fn narrated_listing_of(
+        product_id: &str,
+        title: &str,
+        isbn: &str,
+    ) -> bookclerk_resolve::Listing {
         use bookclerk_resolve as resolve;
         let draft = resolve::ListingDraft {
             plugin_key: "libro".into(),
             marketplace: Some("us".into()),
-            product_id: "LIBRO-ASR".into(),
+            product_id: product_id.into(),
             work_kind: Some(resolve::WorkKind::Book),
             expression_kind: Some(resolve::ExpressionKind::Narration),
             media_kind: Some(resolve::MediaKind::Audio),
             language: Some("en".into()),
             abridgement: Some(resolve::Abridgement::Unabridged),
-            title: "All Systems Red".into(),
-            identifiers: vec![(
-                resolve::IdentifierScheme::Isbn,
-                "9781250214720".into(),
-                None,
-            )],
+            title: title.into(),
+            identifiers: vec![(resolve::IdentifierScheme::Isbn, isbn.into(), None)],
             credits: vec![("Martha Wells".into(), resolve::CreditRole::Author, None)],
             ..resolve::ListingDraft::default()
         };
@@ -1362,6 +1368,106 @@ mod tests {
                 .await
                 .unwrap();
             assert_ne!(first.uuid, other.uuid, "{profile:?}");
+
+            // An edition no store lists names no track either: a wish
+            // naming it by ISBN does not join a wish for a named recording.
+            let unlisted_listing =
+                narrated_listing_of("LIBRO-ASR-UNLISTED", "All Systems Red", "9781250214737");
+            store
+                .record_catalog_listing(&unlisted_listing)
+                .await
+                .unwrap();
+            let unlisted = edition_of("LIBRO-ASR-UNLISTED").await;
+            crate::entities::store_listings::Entity::delete_many()
+                .filter(crate::entities::store_listings::Column::ProductId.eq("LIBRO-ASR-UNLISTED"))
+                .exec(&store.db)
+                .await
+                .unwrap();
+            let erin = store
+                .upsert_portal_identity("audiobookshelf", "u5", Some("erin"))
+                .await
+                .unwrap();
+            let erins = |title: &str| crate::NewTitleRequest {
+                identity_id: Some(erin.id),
+                ..request(title)
+            };
+            let erin_dramatised = store
+                .create_title_request_for(&erins("All Systems Red"), Some(&placed))
+                .await
+                .unwrap();
+            let erin_unlisted = store
+                .create_title_request_for(
+                    &crate::NewTitleRequest {
+                        isbn: Some("9781250214737".into()),
+                        ..erins("All Systems Red")
+                    },
+                    Some(&crate::WishWork {
+                        work_id: work.clone(),
+                        edition_id: Some(unlisted.clone()),
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_ne!(erin_unlisted.uuid, erin_dramatised.uuid, "{profile:?}");
+
+            // A refinement checks the work it read: a wish that moved to
+            // another work meanwhile does not take this work's track.
+            let frank = store
+                .upsert_portal_identity("audiobookshelf", "u6", Some("frank"))
+                .await
+                .unwrap();
+            let franks = store
+                .create_title_request_for(
+                    &crate::NewTitleRequest {
+                        identity_id: Some(frank.id),
+                        isbn: None,
+                        ..request("All Systems Red")
+                    },
+                    Some(&crate::WishWork {
+                        work_id: work.clone(),
+                        edition_id: None,
+                    }),
+                )
+                .await
+                .unwrap();
+            let other_book = narrated_listing_of("LIBRO-NE", "Network Effect", "9781250229861");
+            store.record_catalog_listing(&other_book).await.unwrap();
+            let other_work = {
+                let edition = editions::Entity::find_by_id(edition_of("LIBRO-NE").await)
+                    .one(&store.db)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                crate::entities::expressions::Entity::find_by_id(edition.expression_id)
+                    .one(&store.db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .work_id
+            };
+            assert_ne!(other_work, work, "{profile:?}");
+            crate::entities::title_requests::Entity::update_many()
+                .col_expr(
+                    crate::entities::title_requests::Column::WorkId,
+                    sea_orm::sea_query::Expr::value(other_work.clone()),
+                )
+                .filter(crate::entities::title_requests::Column::Uuid.eq(franks.uuid.clone()))
+                .exec(&store.db)
+                .await
+                .unwrap();
+            assert!(
+                matches!(
+                    store
+                        .refine_title_request(&franks, Some(narrated.as_str()))
+                        .await
+                        .unwrap(),
+                    crate::store::Refined::Lost
+                ),
+                "{profile:?}"
+            );
+            let franks_now = read(franks.uuid.clone()).await;
+            assert_eq!(franks_now.work_id, other_work, "{profile:?}");
+            assert_eq!(franks_now.edition_id, None, "{profile:?}");
         }
     }
 }
