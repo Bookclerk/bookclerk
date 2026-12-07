@@ -274,47 +274,58 @@ impl ConnectionLanes {
         Ok(LanePermit { _lane: lane })
     }
 
-    /// Takes a lane only if one is free now.
+    /// Takes a lane for a backup read view, waiting at most
+    /// [`VIEW_LANE_WAIT`].
     ///
-    /// A backup read view opens through this: the host opens views on its
-    /// session loop, where waiting for a lane that only a later close on
-    /// the same loop can free would stall the session.
+    /// A view has no request deadline, and only another view's close frees
+    /// a lane that views hold, so the wait is bounded rather than open-ended.
     ///
     /// # Errors
     ///
-    /// `unavailable` when every lane is taken.
-    pub fn try_enter(&self) -> std::result::Result<LanePermit, PluginError> {
+    /// `unavailable` when no lane frees up in time.
+    pub async fn enter_for_view(&self) -> std::result::Result<LanePermit, PluginError> {
         let lane = match &self.lanes {
             None => None,
-            Some(lanes) => Some(lane_now(lanes)?),
+            Some(lanes) => Some(lane_within(lanes, VIEW_LANE_WAIT).await?),
         };
         Ok(LanePermit { _lane: lane })
     }
 }
 
-/// Takes one of `lanes` if one is free now.
+/// Longest a backup read view waits for a lane before it fails with
+/// `unavailable`.
+pub const VIEW_LANE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Takes one of `lanes`, waiting at most `wait`.
 ///
 /// # Errors
 ///
-/// `unavailable` when every lane is taken.
-fn lane_now(lanes: &Arc<Semaphore>) -> std::result::Result<OwnedSemaphorePermit, PluginError> {
-    Arc::clone(lanes).try_acquire_owned().map_err(|_| {
+/// `unavailable` when no lane frees up within `wait`.
+async fn lane_within(
+    lanes: &Arc<Semaphore>,
+    wait: std::time::Duration,
+) -> std::result::Result<OwnedSemaphorePermit, PluginError> {
+    let busy = || {
         PluginError::unavailable(
-            "every database connection is busy; open the read view again once one frees up",
+            "every database connection stayed busy; open the read view again once one frees up",
         )
-    })
+    };
+    tokio::time::timeout(wait, Arc::clone(lanes).acquire_owned())
+        .await
+        .map_err(|_| busy())?
+        .map_err(|_| busy())
 }
 
 /// Begins the consistent snapshot of a library read view.
 ///
-/// On PostgreSQL the view takes a lane only if one is free now (see
-/// [`ConnectionLanes::try_enter`]); on SQLite it waits for the writer gate
-/// as before.
+/// On PostgreSQL the view waits up to [`VIEW_LANE_WAIT`] for a lane (see
+/// [`ConnectionLanes::enter_for_view`]); on SQLite it waits for the writer
+/// gate as before.
 ///
 /// # Errors
 ///
-/// `unavailable` when every lane is taken, and the engine's begin failure
-/// otherwise.
+/// `unavailable` when no lane frees up in time, and the engine's begin
+/// failure otherwise.
 pub(crate) async fn guest_begin_library_read_view() -> std::result::Result<String, PluginError> {
     if bookclerk_db_exec::consume_begin_injection() {
         return Err(PluginError::internal(
@@ -323,7 +334,7 @@ pub(crate) async fn guest_begin_library_read_view() -> std::result::Result<Strin
     }
     let lanes = SESSION.lock().await.lanes.clone();
     let permit = match lanes {
-        Some(lanes) => LibraryPermit::Lane(lane_now(&lanes)?),
+        Some(lanes) => LibraryPermit::Lane(lane_within(&lanes, VIEW_LANE_WAIT).await?),
         None => LibraryPermit::Writer(txn_gate().lock_owned().await),
     };
     let conn = connection().await.map_err(PluginError::internal)?;
@@ -2558,11 +2569,21 @@ mod tests {
             .await
             .expect_err("a clone shares the lane, which stays taken");
         assert_eq!(err.code, PluginErrorCode::DeadlineExceeded, "{err}");
-        let err = shared.try_enter().expect_err("no lane free right now");
+        let err = lane_within(
+            shared.lanes.as_ref().expect("lanes"),
+            std::time::Duration::from_millis(50),
+        )
+        .await
+        .expect_err("a view's wait for a taken lane is bounded");
         assert_eq!(err.code, PluginErrorCode::Unavailable, "{err}");
-        none.try_enter().expect("no lanes, nothing to take");
+        none.enter_for_view()
+            .await
+            .expect("no lanes, nothing to take");
         drop(held);
-        shared.try_enter().expect("the lane is free again");
+        shared
+            .enter_for_view()
+            .await
+            .expect("the lane is free again");
     }
 
     #[tokio::test]

@@ -9,11 +9,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bookclerk_db_guest::{
     guest_close_handle, guest_execute_on_handle, guest_execute_request, guest_execute_request_on,
-    guest_open_read_view, guest_open_read_view_in_lanes, set_connection, ConnectionLanes,
+    guest_open_read_view, guest_open_read_view_in_lanes, host_session_in_lanes, set_connection,
+    ConnectionLanes,
 };
 use bookclerk_plugin_abi::{
     AdapterExecuteRequest, DbPlanStatementKind, DbResultSelection, ExecuteReply, ExecuteRequest,
-    PluginError, PluginErrorCode, TypedDbStatement,
+    HostAdapterDatabaseSession, PluginError, PluginErrorCode, TypedDbStatement,
 };
 use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
 
@@ -218,14 +219,20 @@ async fn postgres_library_work_overlaps_in_lanes() {
         .await
         .expect_err("no lane frees up before the deadline");
     assert_eq!(err.code, PluginErrorCode::DeadlineExceeded, "{err}");
-    // A third view does not wait for a lane: the host opens views on its
-    // session loop, where only a later close could free one.
-    let err = guest_open_read_view(None)
-        .await
-        .expect_err("no free lane for a third view");
-    assert_eq!(err.code, PluginErrorCode::Unavailable, "{err}");
+    // A third view waits for a lane (bounded) and opens once one frees up.
+    let third = guest_open_read_view(None);
+    tokio::pin!(third);
+    tokio::select! {
+        out = &mut third => panic!("a third view must wait for a lane: {out:?}"),
+        () = tokio::time::sleep(Duration::from_millis(300)) => {}
+    }
     guest_close_handle(&view.id).await.expect("close view");
+    let third = tokio::time::timeout(Duration::from_secs(10), third)
+        .await
+        .expect("the third view opens once a lane frees up")
+        .expect("third view");
     guest_close_handle(&second.id).await.expect("close view");
+    guest_close_handle(&third.id).await.expect("close view");
     let after = run(select(
         "after",
         "SELECT bump FROM bookclerk_slots WHERE slot_key = 'late'",
@@ -240,8 +247,9 @@ async fn postgres_library_work_overlaps_in_lanes() {
 
 /// A binding's dedicated connection gets lanes sized to its own pool, and a
 /// read view on it holds one: with two pooled connections there is one
-/// lane, so a batch waiting for it past its deadline fails before it runs,
-/// and runs once the view closes.
+/// lane, so a batch through the binding's host session that waits for it
+/// past its deadline fails before it runs, a second view waits for it, and
+/// both run once the view closes.
 #[tokio::test]
 #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
 async fn postgres_binding_batches_share_the_binding_lanes() {
@@ -261,6 +269,7 @@ async fn postgres_binding_batches_share_the_binding_lanes() {
         .expect("host schema");
     let lanes = ConnectionLanes::for_connection(&binding);
 
+    let host = host_session_in_lanes(binding.clone(), lanes.clone());
     let view = guest_open_read_view_in_lanes(binding.clone(), &lanes)
         .await
         .expect("read view on the binding");
@@ -269,20 +278,38 @@ async fn postgres_binding_batches_share_the_binding_lanes() {
         "INSERT INTO bookclerk_slots (slot_key, bump) VALUES ('late', 1)",
     );
     late.deadline_unix_ms = unix_ms_after(300);
-    let err = lanes
-        .enter(late.deadline_unix_ms)
+    let err = host
+        .execute(stamp(late.clone()))
         .await
         .expect_err("the view holds the binding's only lane");
     assert_eq!(err.code, PluginErrorCode::DeadlineExceeded, "{err}");
-    let err = guest_open_read_view_in_lanes(binding.clone(), &lanes)
-        .await
-        .expect_err("a second view does not wait for the lane");
-    assert_eq!(err.code, PluginErrorCode::Unavailable, "{err}");
-    guest_close_handle(&view.id).await.expect("close view");
 
-    let _lane = lanes.enter(0).await.expect("the lane is free again");
-    late.deadline_unix_ms = 0;
-    guest_execute_request_on(&binding, stamp(late))
+    // A second view waits for the lane and opens once the first closes.
+    let second = guest_open_read_view_in_lanes(binding.clone(), &lanes);
+    tokio::pin!(second);
+    tokio::select! {
+        out = &mut second => panic!("a second view must wait for the lane: {out:?}"),
+        () = tokio::time::sleep(Duration::from_millis(300)) => {}
+    }
+    guest_close_handle(&view.id).await.expect("close view");
+    let second = tokio::time::timeout(Duration::from_secs(10), second)
         .await
-        .expect("the batch runs in the freed lane");
+        .expect("the second view opens once the lane frees up")
+        .expect("second view");
+    guest_close_handle(&second.id).await.expect("close view");
+
+    late.deadline_unix_ms = unix_ms_after(10_000);
+    host.execute(stamp(late))
+        .await
+        .expect("the batch runs through the session once the lane is free");
+    let rows = guest_execute_request_on(
+        &binding,
+        stamp(select(
+            "binding-after",
+            "SELECT bump FROM bookclerk_slots WHERE slot_key = 'late'",
+        )),
+    )
+    .await
+    .expect("read on the binding");
+    assert_eq!(rows.statements[0].rows.len(), 1, "{rows:?}");
 }

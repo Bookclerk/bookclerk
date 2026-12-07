@@ -127,9 +127,9 @@ async fn register(state: HandleState, replaces_in_place: bool) -> DbUnitHandle {
 ///
 /// # Errors
 ///
-/// `unavailable` when the library runs in lanes (PostgreSQL) and none is
-/// free (a view never waits for one), and the engine's error when the
-/// snapshot transaction cannot begin.
+/// `unavailable` when the library runs in lanes (PostgreSQL) and none frees
+/// up within [`VIEW_LANE_WAIT`](crate::VIEW_LANE_WAIT), and the engine's
+/// error when the snapshot transaction cannot begin.
 pub async fn guest_open_read_view(conn: Option<DatabaseConnection>) -> Result<DbUnitHandle> {
     let txn_id = match conn {
         None => guest_begin_library_read_view().await?,
@@ -153,15 +153,14 @@ pub async fn guest_open_read_view(conn: Option<DatabaseConnection>) -> Result<Db
 ///
 /// # Errors
 ///
-/// `unavailable` when every lane is taken (the view never waits: the host
-/// opens views on its session loop, where a wait only a later close could
-/// end would stall the session), and what [`guest_open_read_view`] returns
-/// otherwise.
+/// `unavailable` when no lane frees up within
+/// [`VIEW_LANE_WAIT`](crate::VIEW_LANE_WAIT), and what
+/// [`guest_open_read_view`] returns otherwise.
 pub async fn guest_open_read_view_in_lanes(
     conn: DatabaseConnection,
     lanes: &ConnectionLanes,
 ) -> Result<DbUnitHandle> {
-    let lane = lanes.try_enter()?;
+    let lane = lanes.enter_for_view().await?;
     let txn_id = guest_begin_on_isolated(conn, IsolationReq::ConsistentSnapshot)
         .await
         .map_err(plugin_error_from_engine)?;

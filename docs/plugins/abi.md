@@ -2688,16 +2688,17 @@ The built-in ids are `sqlite`, `d1` and `postgres` (matching
 The host sends independent calls on one adapter session concurrently, so
 an adapter must not assume one call ends before the next begins.
 
-- `execute`, `executeStreamed`, the host-private envelope `execute` and
-  `executeOnHandle` may all be in flight at once, on the library session
-  and on each binding session.
+- `execute`, `executeStreamed`, the host-private envelope `execute`,
+  `openReadView` and `executeOnHandle` may all be in flight at once, on the
+  library session and on each binding session.
 - Each caller still sends its next call only after the last one answered,
   so the calls of one caller (and the batches on one handle) stay in
   order.
 - Calls on an open `AdapterTransaction`, and its `begin`, `commit` and
   `rollback`, stay one at a time.
 - The host keeps up to 32 calls in flight per guest and queues up to 1,024
-  more. A queued call whose `deadlineUnixMs` passes fails with
+  more. `openReadView` and `executeOnHandle` have 8 lanes of their own, so
+  writes waiting on a view never keep that view's reads from the guest. A queued call whose `deadlineUnixMs` passes fails with
   `deadline_exceeded` before the guest sees it, and one past a full queue
   fails at once with `unavailable`.
 - The adapter bounds its own work: run what the engine can run in

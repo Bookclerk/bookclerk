@@ -27,7 +27,7 @@ pub use session::{
     guest_list_user_relations_on, guest_list_user_relations_on_txn, guest_ping,
     guest_prepare_unit_restore, guest_prepare_unit_restore_on, guest_prepare_unit_restore_on_txn,
     guest_query, guest_query_page, guest_rollback, row_to_dto, set_connection, ConnectionLanes,
-    LanePermit,
+    LanePermit, VIEW_LANE_WAIT,
 };
 pub use sql::{guest_sql, GuestStatement};
 pub use unit_handles::{

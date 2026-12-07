@@ -459,6 +459,47 @@ enum BackupKind {
 impl BackupKind {
     /// True for unit-handle calls, which always run on the adapter session
     /// (never on a vat-held interactive transaction).
+    /// Whether the vat runs this call beside its loop: opening a read view
+    /// and a batch on a handle.
+    fn runs_beside_loop(&self) -> bool {
+        match self {
+            Self::OpenReadView | Self::ExecuteOnHandle { .. } => true,
+            Self::OpenStagedUnit
+            | Self::ExportHandleIdentity(_)
+            | Self::ImportHandleIdentity(..)
+            | Self::AssertHandleConstraints(_)
+            | Self::CommitStagedUnit(_)
+            | Self::CloseHandle(_)
+            | Self::ExportIdentity
+            | Self::ImportIdentity(_)
+            | Self::ListUserRelations
+            | Self::PrepareUnitRestore
+            | Self::DropUserRelations(_)
+            | Self::AssertRestoreConstraints => false,
+        }
+    }
+
+    /// The call's request deadline in Unix milliseconds (`0` = none): only
+    /// a batch on a handle carries one.
+    fn deadline_unix_ms(&self) -> u64 {
+        match self {
+            Self::ExecuteOnHandle { request, .. } => request.request.deadline_unix_ms,
+            Self::OpenReadView
+            | Self::OpenStagedUnit
+            | Self::ExportHandleIdentity(_)
+            | Self::ImportHandleIdentity(..)
+            | Self::AssertHandleConstraints(_)
+            | Self::CommitStagedUnit(_)
+            | Self::CloseHandle(_)
+            | Self::ExportIdentity
+            | Self::ImportIdentity(_)
+            | Self::ListUserRelations
+            | Self::PrepareUnitRestore
+            | Self::DropUserRelations(_)
+            | Self::AssertRestoreConstraints => 0,
+        }
+    }
+
     fn is_handle_call(&self) -> bool {
         match self {
             Self::OpenReadView
@@ -2956,6 +2997,15 @@ pub(crate) const DB_CALL_LANES: usize = 32;
 /// ones as `unavailable`.
 pub(crate) const DB_CALL_QUEUE: usize = 1024;
 
+/// How many read-view calls (`openReadView` and `executeOnHandle`) one vat
+/// sends its guest at once, on lanes of their own.
+///
+/// They never share the lanes of ordinary calls: on SQLite a write waits
+/// for an open view's writer permit, so writes filling the shared lanes
+/// would otherwise keep the view's next read, and so its close, from ever
+/// running.
+pub(crate) const DB_HANDLE_LANES: usize = 8;
+
 /// A vat's database lanes: a bounded number of calls in flight to the guest
 /// and a bounded queue in front of them.
 ///
@@ -2980,7 +3030,10 @@ impl DbLanes {
     /// Admits one more call to the queue, or `None` when [`DB_CALL_QUEUE`]
     /// calls already wait and no lane is free.
     fn admit(&self) -> Option<DbAdmitted> {
-        if self.waiting.get() >= DB_CALL_QUEUE && self.lanes.available_permits() == 0 {
+        // Every admitted call counts until it holds a lane, including those
+        // whose task has not run yet, so the queue never passes its bound
+        // even while lanes are free.
+        if self.waiting.get() >= DB_CALL_QUEUE {
             return None;
         }
         self.waiting.set(self.waiting.get() + 1);
@@ -4142,6 +4195,7 @@ fn vat_thread(
                 > = None;
                 let db_calls = DbCallsInFlight::default();
                 let db_lanes = DbLanes::new(DB_CALL_LANES);
+                let handle_lanes = DbLanes::new(DB_HANDLE_LANES);
                 // Set when the vat was asked to stop (rather than finding its
                 // guest gone or its session fenced): accepted database calls
                 // then get to answer before the guest is asked to stop.
@@ -5150,21 +5204,21 @@ fn vat_thread(
                             binding,
                             kind,
                             reply,
-                        } if matches!(kind, BackupKind::ExecuteOnHandle { .. }) => {
-                            // A batch on a read view or staged unit runs on
-                            // the adapter session, never on a vat-held
-                            // transaction, so it runs beside the loop: a
-                            // backup reading its view holds up nothing else.
+                        } if kind.runs_beside_loop() => {
+                            // Opening a read view and a batch on a view or
+                            // staged unit run on the adapter session, never
+                            // on a vat-held transaction, so they run beside
+                            // the loop on lanes of their own: a backup
+                            // reading its view holds up nothing else, and a
+                            // view waiting for a guest connection never
+                            // keeps another view's close from the guest.
                             let session = match binding.as_deref() {
                                 None => db_session.clone(),
                                 Some(name) => db_bindings.get(name).map(|open| std::rc::Rc::clone(&open.session)),
                             };
-                            let deadline = match &kind {
-                                BackupKind::ExecuteOnHandle { request, .. } => request.request.deadline_unix_ms,
-                                _ => 0,
-                            };
+                            let deadline = kind.deadline_unix_ms();
                             let never = Arc::new(AtomicBool::new(false));
-                            spawn_db_call(&db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), never, reply, async move {
+                            spawn_db_call(&db_calls, &handle_lanes, deadline, Arc::clone(&session_cancel), never, reply, async move {
                                 match session {
                                     Some(s) => backup_on_session(s.as_ref(), kind).await,
                                     None => Err(PluginError::message(match binding {
@@ -6248,6 +6302,60 @@ mod tests {
             assert_eq!(calls.running(), super::DB_CALL_QUEUE);
         })
         .await;
+    }
+
+    #[test]
+    fn admission_counts_calls_not_yet_running_even_with_free_lanes() {
+        let lanes = super::DbLanes::new(1);
+        let admitted = (0..super::DB_CALL_QUEUE)
+            .map(|_| lanes.admit().expect("within the queue bound"))
+            .collect::<Vec<_>>();
+        assert!(
+            lanes.admit().is_none(),
+            "the bound holds while a lane is free"
+        );
+        drop(admitted);
+        assert!(lanes.admit().is_some(), "dropped calls leave the queue");
+    }
+
+    #[test]
+    fn only_view_opens_and_handle_batches_run_beside_the_loop() {
+        let batch = super::BackupKind::ExecuteOnHandle {
+            handle: "h".into(),
+            request: bookclerk_db_exec::stamp_adapter_execute(
+                bookclerk_plugin_abi::ExecuteRequest {
+                    operation_id: "op".into(),
+                    request_hash: String::new(),
+                    statements: vec![],
+                    deadline_unix_ms: 42,
+                },
+                &bookclerk_plugin_abi::SqlTypeEnv::default(),
+            )
+            .expect("stamp"),
+        };
+        assert!(batch.runs_beside_loop());
+        assert_eq!(batch.deadline_unix_ms(), 42);
+        assert!(super::BackupKind::OpenReadView.runs_beside_loop());
+        for kind in [
+            super::BackupKind::OpenStagedUnit,
+            super::BackupKind::CloseHandle("h".into()),
+            super::BackupKind::CommitStagedUnit("h".into()),
+            super::BackupKind::ExportHandleIdentity("h".into()),
+            super::BackupKind::ImportHandleIdentity("h".into(), vec![]),
+            super::BackupKind::AssertHandleConstraints("h".into()),
+            super::BackupKind::ExportIdentity,
+            super::BackupKind::ImportIdentity(vec![]),
+            super::BackupKind::ListUserRelations,
+            super::BackupKind::PrepareUnitRestore,
+            super::BackupKind::DropUserRelations(vec![]),
+            super::BackupKind::AssertRestoreConstraints,
+            super::BackupKind::OpenReadView,
+        ] {
+            assert_eq!(kind.deadline_unix_ms(), 0);
+            if !matches!(kind, super::BackupKind::OpenReadView) {
+                assert!(!kind.runs_beside_loop());
+            }
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
