@@ -32,6 +32,29 @@ describe("myWishFor", () => {
     expect(myWishFor(mine, dramatisedEntry)?.uuid).toBe("w4");
   });
 
+  it("keeps two recordings apart when they share a key", () => {
+    const narrated = { kind: "narration", abridged: false, language: "en" } as const;
+    const dramatised = { kind: "dramatisation", abridged: false, language: "en" } as const;
+    const mine = [{ ...wish("w5", "asin:B0MB", "work-mb"), recording: dramatised }];
+    expect(myWishFor(mine, { ...entry("asin:B0MB", "work-mb"), recording: narrated })).toBe(
+      undefined,
+    );
+    expect(myWishFor(mine, { ...entry("asin:B0MB", null), recording: narrated })).toBe(undefined);
+  });
+
+  it("finds a wish for any recording in the one entry it joined", () => {
+    const dramatised = { kind: "dramatisation", abridged: false, language: "en" } as const;
+    const narrated = { kind: "narration", abridged: false, language: "en" } as const;
+    const mine = [wish("w6", "title:mb", "work-mb")];
+    const joined = { ...entry("asin:B0MB", "work-mb"), recording: dramatised };
+    expect(myWishFor(mine, joined, [joined])?.uuid).toBe("w6");
+    // With two kinds of recording queued, the wish is an entry of its own.
+    const other = { ...entry("asin:B0MBN", "work-mb"), recording: narrated };
+    const own = entry("title:mb", "work-mb");
+    expect(myWishFor(mine, joined, [joined, other, own])).toBeUndefined();
+    expect(myWishFor(mine, own, [joined, other, own])?.uuid).toBe("w6");
+  });
+
   it("finds nothing for another work or an empty key", () => {
     const mine = [wish("w3", "", "work-a")];
     expect(myWishFor(mine, entry("", "work-b"))).toBeUndefined();

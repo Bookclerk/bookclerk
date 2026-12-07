@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { RecordingTrack } from "@/lib/api";
-import { notableRecording, recordingKey, recordingLabel, sameRecording } from "@/lib/recording";
+import {
+  languagesDiffer,
+  notableRecording,
+  recordingKey,
+  recordingLabel,
+  sameRecording,
+} from "@/lib/recording";
 
 const narrated: RecordingTrack = { kind: "narration", abridged: false, language: "en" };
 const dramatised: RecordingTrack = { kind: "dramatisation", abridged: false };
@@ -31,5 +37,18 @@ describe("recording", () => {
     expect(notableRecording(undefined)).toBeNull();
     expect(notableRecording(dramatised, "en")).toBe("Dramatized");
     expect(notableRecording({ ...narrated, abridged: true }, "en")).toBe("Narrated · Abridged");
+    expect(notableRecording({ ...narrated, language: "de" }, "en", true)).toBe("Narrated · German");
+  });
+
+  it("tells when a work's recordings differ by language", () => {
+    const en = { kind: "narration", abridged: false, language: "en" } as const;
+    const items = [
+      { work_id: "w", recording: en },
+      { work_id: "w", recording: { ...en, language: "de" } },
+      { work_id: "x", recording: en },
+    ];
+    expect(languagesDiffer(items, "w")).toBe(true);
+    expect(languagesDiffer(items, "x")).toBe(false);
+    expect(languagesDiffer(items, null)).toBe(false);
   });
 });

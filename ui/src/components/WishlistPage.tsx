@@ -32,7 +32,7 @@ import { cn, pageWidthClass } from "@/lib/utils";
 import { formatDuration } from "@/lib/libraryFilters";
 import { queueDiscoverSearch } from "@/lib/routes";
 import { myWishFor } from "@/lib/myWish";
-import { notableRecording } from "@/lib/recording";
+import { languagesDiffer, notableRecording } from "@/lib/recording";
 
 /**
  * Wishlist view — personal wishes and the global request queue.
@@ -95,7 +95,7 @@ export function WishlistPage({
       setQueue(q);
       const baseMine = w.map((r) => attachWishersFromQueue(catalogTitleFromRequest(r), q));
       const baseQueue = q.map((entry) =>
-        catalogTitleFromQueueEntry(entry, myWishFor(w, entry)?.uuid ?? null),
+        catalogTitleFromQueueEntry(entry, myWishFor(w, entry, q)?.uuid ?? null),
       );
       setMineTitles(baseMine);
       setQueueTitles(baseQueue);
@@ -251,9 +251,14 @@ export function WishlistPage({
                         <p className="text-xs text-ink/70">
                           {[
                             title.authors ?? "Unknown author",
-                            notableRecording(
-                              mine.find((r) => r.uuid === title.wishlist_uuid)?.recording,
-                            ),
+                            (() => {
+                              const wish = mine.find((r) => r.uuid === title.wishlist_uuid);
+                              return notableRecording(
+                                wish?.recording,
+                                undefined,
+                                languagesDiffer(mine, wish?.work_id),
+                              );
+                            })(),
                             title.narrators ? `narr. ${title.narrators}` : null,
                             formatSeriesLabel(title.series, title.series_index),
                             title.length_minutes ? formatDuration(title.length_minutes) : null,
@@ -336,10 +341,14 @@ export function WishlistPage({
                           <p className="text-xs text-ink/70">
                             {[
                               title.authors ?? "Unknown author",
-                              notableRecording(entry?.recording),
+                              notableRecording(
+                                entry?.recording,
+                                undefined,
+                                languagesDiffer(queue, entry?.work_id),
+                              ),
                               formatSeriesLabel(title.series, title.series_index),
                               title.length_minutes ? formatDuration(title.length_minutes) : null,
-                              entry && myWishFor(mine, entry) ? "on your list" : null,
+                              entry && myWishFor(mine, entry, queue) ? "on your list" : null,
                             ]
                               .filter(Boolean)
                               .join(" · ")}

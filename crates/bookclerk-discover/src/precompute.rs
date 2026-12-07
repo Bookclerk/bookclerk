@@ -2398,7 +2398,9 @@ async fn ranked_from_current_inputs(
         // names, even when another recording of its work is held; the
         // queue check below judges those.
         if card.from_request {
-            wished_works.extend(card.work_id.clone());
+            if let Some(work) = card.work_id.clone() {
+                wished_works.insert((work, card.expression_id.clone()));
+            }
         } else {
             works.extend(card.work_id.clone());
         }
@@ -2423,9 +2425,14 @@ async fn ranked_from_current_inputs(
     // Another recording of a shown work moves no card identifier either:
     // a ranking drops every store card whose work the library now holds,
     // and every wish card the library now satisfies.
+    // Only the entries the cards show (a work and its recording): a held
+    // narration beside a shown dramatisation wish is already settled and
+    // must not make every check fail.
     let shown_wishes: Vec<GlobalQueueEntry> = queue
         .into_iter()
-        .filter(|entry| wished_works.contains(&entry.work_id))
+        .filter(|entry| {
+            wished_works.contains(&(entry.work_id.clone(), entry.expression_id.clone()))
+        })
         .collect();
     if !crate::recommend::satisfied_queue_entries(library, &shown_wishes)
         .await?
@@ -7612,9 +7619,10 @@ mod tests {
     const TASTE_BUDGET: (u64, u64, u64) = (32, 50, 16 * 1024);
 
     /// The same for its ranking. Judging wishes by their recording track
-    /// reads each wished work's recordings and holdings, a few round trips
-    /// a pass whatever the number of wishes.
-    const RANKING_BUDGET: (u64, u64, u64) = (40, 50, 64 * 1024);
+    /// reads each wished work's recordings and holdings, and whether a
+    /// store lists each wished edition, a few round trips a pass whatever
+    /// the number of wishes.
+    const RANKING_BUDGET: (u64, u64, u64) = (42, 50, 64 * 1024);
 
     /// The same for its wishlist ranking.
     const WISHLIST_BUDGET: (u64, u64, u64) = (26, 50, 16 * 1024);

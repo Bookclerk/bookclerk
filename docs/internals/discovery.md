@@ -2226,14 +2226,16 @@ recording: its expression kind (`narration`, `dramatisation`,
 `original_audio`, `text` or `graphic`), whether it is abridged (unknown
 counts as unabridged) and its language. Its key reads
 `kind:full|abridged:language`, with `*` for no language, and is compared,
-never parsed (`bookclerk_library::RecordingTrack`).
+never parsed (`bookclerk_library::RecordingTrack`). A stored language of
+`*` counts as none, so two tracks never share a key.
 
 - **Wishes.** A wish that names a store edition wants that edition's
   track, and only a holding of that track grants it: owning the narrated
   book leaves a wish for its dramatisation open. A wanted track with no
-  language accepts any language. A wish with no edition, or whose edition
-  has no known kind, keeps the older rule: any recording of the work
-  grants it.
+  language accepts any language. A wish with no edition, whose edition
+  has no known kind, or whose edition no store lists (the catalog edition
+  a wish typed in by title writes, assumed narrated) keeps the older
+  rule: any recording of the work grants it.
 - **Queue.** The request queue groups wishes by work and track. An
   entry's key (`entry_key`, `bookclerk_library::queue_entry_key`) is the
   work id for a wish with no track, else `{work_id}#{track key}`. A wish
@@ -2242,7 +2244,14 @@ never parsed (`bookclerk_library::RecordingTrack`).
   A person keeps one open wish per work and track. A wish with no track
   and that person's wish for one track are the same wish: wishing for a
   track when a wish for any recording is open points that wish at the
-  named edition, so it takes the track.
+  named edition, so it takes the track. That write applies only while
+  the wish is open and still names what it was read with, so two
+  requests naming different tracks don't overwrite each other: the loser
+  becomes a wish of its own. When a wish's store lookups move it to
+  another work or edition and the person already wishes for that work in
+  the track (or for any recording), it folds into that wish, which takes
+  its track. An entry names the edition of its newest wish that names
+  its track.
 - **Discover.** Discover still never suggests another recording of a
   work the library holds; tracks change only what grants a wish. Catalog
   search shows every recording.
@@ -2502,8 +2511,11 @@ for: adding one resolves its ASIN, ISBN, title and authors the way a scan
 resolves a listing. A book the library does not hold gets a catalog work and
 edition (no listing or holding), with ids derived from what it was resolved
 from, so two people wishing for the same ASIN share one work. Wishes for one
-work are one queue entry, and a person's second wish for a work they already
-wish for returns the first. The wish's `work_key` is derived on read from its
+work in one [recording track](#recording-tracks) are one queue entry, and a
+person's second wish for a work in a track they already wish for (or for any
+recording, when they wish for one track) returns the first. Such a catalog
+edition names no track: nobody picked its recording, so its wish wants any
+recording until a store lists the edition. The wish's `work_key` is derived on read from its
 identifiers, for display matching only. The global queue ranks with
 **overall / operator** taste plus `wish_count × 40`. Every viewer sees the same
 queue order; Discover personalizes the feed (including wishlist items).

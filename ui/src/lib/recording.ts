@@ -70,17 +70,41 @@ export function recordingLabel(track: RecordingTrack, locale?: string): string {
 /**
  * The label to show beside a title when its recording is not the usual one
  * (anything but an unabridged narration), so a dramatised or abridged wish
- * reads differently from the narrated book.
+ * reads differently from the narrated book. With `withLanguage`, the
+ * language is named too, and a plain narration gets a label when it has a
+ * language: for a list where two recordings of one work differ only by it.
  *
  * @param track - The track, if any.
  * @param locale - The reader's locale, for the language name.
+ * @param withLanguage - Whether the language tells this recording apart.
  * @returns The label, or `null` for no track or a plain narration.
  */
 export function notableRecording(
   track: RecordingTrack | null | undefined,
   locale?: string,
+  withLanguage = false,
 ): string | null {
   if (!track) return null;
+  if (withLanguage && track.language) return recordingLabel(track, locale);
   if (track.kind === "narration" && !track.abridged) return null;
   return recordingLabel({ ...track, language: null }, locale);
+}
+
+/**
+ * True when the works' recordings in `items` differ in language for the
+ * work `workId`, so a list must name the language to tell them apart.
+ *
+ * @param items - The list's rows, each with its work and recording.
+ * @param workId - The work to look at.
+ * @returns Whether at least two languages are listed for that work.
+ */
+export function languagesDiffer(
+  items: readonly { work_id?: string | null; recording?: RecordingTrack | null }[],
+  workId: string | null | undefined,
+): boolean {
+  if (!workId) return false;
+  const languages = new Set(
+    items.filter((i) => i.work_id === workId && i.recording).map((i) => i.recording?.language),
+  );
+  return languages.size > 1;
 }

@@ -407,11 +407,37 @@ async fn visible_works(
         .map(|s| (s.id.clone(), s))
         .collect();
     let mut hidden = all_held.len() - held.len().min(all_held.len());
-    let unheld: Vec<String> = work_ids
+    let mut unheld: Vec<String> = work_ids
         .iter()
         .filter(|w| !all_held.contains(*w))
         .cloned()
         .collect();
+    // A work unheld on this track may be held in another recording. The
+    // caller's scope judges a held work by its Library row (library tags
+    // included), which a store card cannot show, so such a work is kept
+    // only when the scoped Library admits it.
+    if let (Some(_), Some(scope)) = (track, scope) {
+        let elsewhere: BTreeSet<String> = library
+            .held_works_among(&unheld, None)
+            .await
+            .map_err(|e| read_failed(route, &e))?
+            .into_iter()
+            .map(|r| r.work_id)
+            .collect();
+        if !elsewhere.is_empty() {
+            let ids: Vec<String> = elsewhere.iter().cloned().collect();
+            let admitted: BTreeSet<String> = library
+                .held_works_among(&ids, Some(scope))
+                .await
+                .map_err(|e| read_failed(route, &e))?
+                .into_iter()
+                .map(|r| r.work_id)
+                .collect();
+            let before = unheld.len();
+            unheld.retain(|w| !elsewhere.contains(w) || admitted.contains(w));
+            hidden += before - unheld.len();
+        }
+    }
     let storefronts = storefront_ids(state).await;
     let now = chrono::Utc::now();
     let cards = match track {
@@ -578,7 +604,7 @@ pub(crate) async fn get_series_page(
         .as_deref()
         .and_then(|key| groups.iter().position(|g| g.track.key() == key))
         .or_else(|| bookclerk_library::default_track(&groups));
-    let group = chosen.and_then(|i| groups.get(i));
+    let mut group = chosen.and_then(|i| groups.get(i));
     let mut visible = visible_works(
         &state,
         &library,
@@ -589,8 +615,35 @@ pub(crate) async fn get_series_page(
         ROUTE,
     )
     .await?;
+    // A track whose every work the caller's scope hides gives way to the
+    // next track they can see anything of; the page is missing only when
+    // they can see nothing of the series on any track.
     if visible.len() == 0 && visible.hidden > 0 {
-        return Err(not_found("series"));
+        let mut found = false;
+        for (i, other) in groups.iter().enumerate() {
+            if Some(i) == chosen {
+                continue;
+            }
+            let next = visible_works(
+                &state,
+                &library,
+                &works,
+                Some(other),
+                scope.as_ref(),
+                sees_prices,
+                ROUTE,
+            )
+            .await?;
+            if next.len() > 0 {
+                group = Some(other);
+                visible = next;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err(not_found("series"));
+        }
     }
     // The caller's own wishes, keyed as the wishlist routes key them; a
     // caller who cannot be resolved to a wisher is shown none.

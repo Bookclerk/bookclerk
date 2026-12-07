@@ -105,7 +105,9 @@ impl RecordingTrack {
     ///
     /// * `kind` - `expressions.kind`.
     /// * `abridgement` - `expressions.abridgement`.
-    /// * `language` - `expressions.language`; blank counts as unknown.
+    /// * `language` - `expressions.language`; blank, or the `*` a
+    ///   [`key`](Self::key) spells no language with, counts as unknown, so
+    ///   two different tracks never share a key.
     ///
     /// # Returns
     ///
@@ -119,7 +121,7 @@ impl RecordingTrack {
             abridged: Abridgement::parse(abridgement) == Some(Abridgement::Abridged),
             language: language
                 .map(str::trim)
-                .filter(|l| !l.is_empty())
+                .filter(|l| !l.is_empty() && *l != "*")
                 .map(str::to_string),
         })
     }
@@ -293,6 +295,45 @@ impl LibraryStore {
             }
         }
         Ok(out)
+    }
+
+    /// The track a wish naming each of `edition_ids` wants: its
+    /// expression's, for an edition a store lists.
+    ///
+    /// A wish typed in by title and author names a catalog edition the
+    /// wish itself wrote, whose expression is assumed to be a narration.
+    /// Nobody picked that recording, so such an edition names no track and
+    /// the wish keeps wanting any recording. Once a store lists the
+    /// edition (a scan or a search found it), its kind is the store's word.
+    ///
+    /// # Returns
+    ///
+    /// Each listed edition whose expression has a known kind, mapped to
+    /// its track.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn wish_tracks(
+        &self,
+        edition_ids: &[String],
+    ) -> Result<BTreeMap<String, RecordingTrack>> {
+        let mut tracks = self.edition_tracks(edition_ids).await?;
+        if tracks.is_empty() {
+            return Ok(tracks);
+        }
+        let ids: Vec<String> = tracks.keys().cloned().collect();
+        let listed: BTreeSet<String> =
+            find_chunked_paged(self, &ids, &[store_listings::Column::Id], |chunk| {
+                store_listings::Entity::find()
+                    .filter(store_listings::Column::EditionId.is_in(chunk.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|l| l.edition_id)
+            .collect();
+        tracks.retain(|edition, _| listed.contains(edition));
+        Ok(tracks)
     }
 
     /// The track of each of `edition_ids`: its expression's.
@@ -499,6 +540,8 @@ mod tests {
         assert_eq!(t.key(), "dramatisation:full:en");
         let t = RecordingTrack::of_expression("narration", "abridged", Some("")).unwrap();
         assert_eq!(t.key(), "narration:abridged:*");
+        let star = RecordingTrack::of_expression("narration", "abridged", Some("*")).unwrap();
+        assert_eq!(star, t, "a literal star is no language");
         assert!(RecordingTrack::of_expression("hologram", "unabridged", None).is_none());
     }
 
@@ -757,6 +800,117 @@ mod tests {
                     .unwrap()
                     .len(),
                 1
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_typed_wish_wants_any_recording_and_a_fold_keeps_the_track() {
+        for profile in crate::test_support::Profile::ALL {
+            let store = store_under(profile).await;
+            store
+                .record_catalog_listing(&dramatised_listing())
+                .await
+                .unwrap();
+            let (work, dramatised) = {
+                use sea_orm::EntityTrait as _;
+                let listing = crate::entities::store_listings::Entity::find()
+                    .one(&store.db)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let edition = editions::Entity::find_by_id(listing.edition_id.clone())
+                    .one(&store.db)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let expression =
+                    crate::entities::expressions::Entity::find_by_id(edition.expression_id.clone())
+                        .one(&store.db)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                (expression.work_id, edition.id)
+            };
+            let request = |title: &str| crate::NewTitleRequest {
+                uuid: None,
+                identity_id: None,
+                title: title.into(),
+                authors: Some("Martha Wells".into()),
+                asin: None,
+                isbn: Some("9780000000001".into()),
+                notes: None,
+                status: crate::RequestStatus::Open,
+                resolved_edition_id: None,
+                cover_url: None,
+            };
+            // A book typed in by title gets a catalog edition nobody picked:
+            // the wish still wants any recording.
+            let typed = store
+                .create_title_request(&request("Artificial Condition"))
+                .await
+                .unwrap();
+            assert!(typed.edition_id.is_some(), "{profile:?}");
+            assert_eq!(typed.recording, None, "{profile:?}");
+
+            // A wish for any recording of the dramatised work, then the typed
+            // wish's lookups move it there: it folds, and the survivor takes
+            // the dramatisation's track.
+            let any = store
+                .create_title_request_for(
+                    &request("All Systems Red"),
+                    Some(&crate::WishWork {
+                        work_id: work.clone(),
+                        edition_id: None,
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(any.recording, None);
+            let moved = store
+                .repoint_title_request(
+                    &typed.uuid,
+                    &crate::WishWork {
+                        work_id: work.clone(),
+                        edition_id: Some(dramatised.clone()),
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(&moved, crate::Repointed::Folded(u) if *u == any.uuid),
+                "{profile:?}: {moved:?}"
+            );
+            let survivor = store
+                .get_title_request_by_uuid(&any.uuid)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                survivor.recording.map(|t| t.kind),
+                Some(RecordingKind::Dramatisation),
+                "{profile:?}"
+            );
+
+            // A refinement read before another changed the wish loses.
+            assert!(matches!(
+                store
+                    .refine_title_request(&any, Some(&dramatised))
+                    .await
+                    .unwrap(),
+                crate::store::Refined::Kept(_) | crate::store::Refined::Lost
+            ));
+            let mut stale = any.clone();
+            stale.edition_id = Some(String::from("another-edition"));
+            assert!(
+                matches!(
+                    store
+                        .refine_title_request(&stale, Some(&dramatised))
+                        .await
+                        .unwrap(),
+                    crate::store::Refined::Lost
+                ),
+                "{profile:?}"
             );
         }
     }

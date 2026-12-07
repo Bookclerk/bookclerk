@@ -251,9 +251,11 @@ impl LibraryStore {
     /// Points an open wish at the work (and edition) the stores placed it
     /// on, once its store lookups are done.
     ///
-    /// When the wisher already has an open wish for that work in the same
-    /// kind of recording, this wish is cancelled instead, since wishing
-    /// twice for one work in one recording is one wish.
+    /// When the wisher already has another open wish for that work in the
+    /// same kind of recording, or one for any recording (which then takes
+    /// this wish's track), this wish is cancelled instead, since wishing
+    /// twice for one work in one recording is one wish. That holds when
+    /// only the edition changes, too.
     /// A change publishes `wishlist_changed` for the wish.
     ///
     /// # Errors
@@ -277,18 +279,43 @@ impl LibraryStore {
             return Ok(Repointed::Unchanged);
         }
         let edition_id = work.edition_id.clone().or(row.edition_id.clone());
-        if row.work_id != work.work_id {
-            // The wish itself is never folded into: a drain that read it
-            // before another moved it would otherwise cancel it in favor
-            // of itself.
-            if let Some(existing) = self
-                .find_open_wishlist(row.identity_id, &work.work_id, edition_id.as_deref())
+        // A new work or a new edition (so perhaps a new track) can meet
+        // another wish of the person's. The wish itself is passed over in
+        // the lookup: a drain that read it before another moved it would
+        // otherwise cancel it in favor of itself, and it must not hide a
+        // sibling that matches.
+        if let Some(existing) = self
+            .find_open_wishlist_except(
+                row.identity_id,
+                &work.work_id,
+                edition_id.as_deref(),
+                Some(uuid),
+            )
+            .await?
+        {
+            // A surviving wish for any recording takes the track this one
+            // resolved to, so the fold keeps what the person asked for.
+            let survivor = match self
+                .refine_title_request(&existing, edition_id.as_deref())
                 .await?
-                .filter(|existing| existing.uuid != uuid)
             {
+                crate::store::Refined::Kept(kept) => Some(kept),
+                crate::store::Refined::Changed(changed) => {
+                    self.publish_wishlist_changed(
+                        &changed.uuid,
+                        changed.identity_id,
+                        RequestStatus::Open.as_str(),
+                    )
+                    .await;
+                    Some(changed)
+                }
+                // The survivor changed first: move this wish instead.
+                crate::store::Refined::Lost => None,
+            };
+            if let Some(survivor) = survivor {
                 self.update_title_request_status(uuid, RequestStatus::Cancelled, None)
                     .await?;
-                return Ok(Repointed::Folded(existing.uuid));
+                return Ok(Repointed::Folded(survivor.uuid));
             }
         }
         let now = Utc::now().to_rfc3339();

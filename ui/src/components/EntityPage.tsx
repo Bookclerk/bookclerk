@@ -170,6 +170,19 @@ function StoreIntro({ store }: { store: EntityStoreText }) {
   );
 }
 
+/** The id of the series page's recording tab panel. */
+const TRACK_PANEL_ID = "series-track-panel";
+
+/**
+ * The id of a series page's recording tab.
+ *
+ * @param index - The tab's place among the tracks.
+ * @returns An id such as `series-track-tab-0`.
+ */
+function trackTabId(index: number): string {
+  return `series-track-tab-${index}`;
+}
+
 /** A link to another series or person page, kept inside the app. */
 function EntityLinkButton({ route, children }: { route: EntityRoute; children: ReactNode }) {
   const open = useOpenEntity();
@@ -245,6 +258,13 @@ export function EntityPage({
     }
   }, [route.kind, route.id, track]);
 
+  // The newest `load`, for work that finishes after the patron may have
+  // picked another track (a wish still saving when its dialog closed).
+  const latestLoad = useRef(load);
+  useEffect(() => {
+    latestLoad.current = load;
+  }, [load]);
+
   // The app mounts a new page for each route, so a load here is either the
   // first or a change of track; the shown page stays until the new one reads.
   useEffect(() => {
@@ -287,7 +307,7 @@ export function EntityPage({
         notes: `Wishlisted from a ${NOUN[route.kind].toLowerCase()} page`,
       });
       setCardOpen(null);
-      await load();
+      await latestLoad.current();
     } catch {
       setNote("Couldn't add that title to your wishlist.");
     } finally {
@@ -386,15 +406,40 @@ export function EntityPage({
         </div>
         <StoreIntro store={page.store} />
         {page.tracks.length > 1 ? (
-          <div role="tablist" aria-label="Recordings" className="flex flex-wrap gap-2">
-            {page.tracks.map((t) => {
+          <div
+            role="tablist"
+            aria-label="Recordings"
+            className="flex flex-wrap gap-2"
+            onKeyDown={(e) => {
+              const keys = page.tracks.map((t) => t.key);
+              const at = keys.indexOf(page.track ?? "");
+              const next =
+                e.key === "ArrowRight" || e.key === "ArrowDown"
+                  ? (at + 1) % keys.length
+                  : e.key === "ArrowLeft" || e.key === "ArrowUp"
+                    ? (at - 1 + keys.length) % keys.length
+                    : e.key === "Home"
+                      ? 0
+                      : e.key === "End"
+                        ? keys.length - 1
+                        : -1;
+              if (next < 0) return;
+              e.preventDefault();
+              setTrack(keys[next]);
+              document.getElementById(trackTabId(next))?.focus();
+            }}
+          >
+            {page.tracks.map((t, i) => {
               const selected = t.key === page.track;
               return (
                 <button
                   key={t.key}
+                  id={trackTabId(i)}
                   type="button"
                   role="tab"
                   aria-selected={selected}
+                  aria-controls={TRACK_PANEL_ID}
+                  tabIndex={selected ? 0 : -1}
                   onClick={() => setTrack(t.key)}
                   className={cn(
                     "rounded-full border px-3 py-1 text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/50",
@@ -412,19 +457,34 @@ export function EntityPage({
             })}
           </div>
         ) : null}
-        <Shelf heading="Reading order">
-          {page.entries.map((entry) => {
-            const position = entry.position ? `#${entry.position}` : null;
-            if (entry.held) return heldTile(entry.held, position);
-            if (!entry.card) return null;
-            const price = priceOf(entry.card);
-            return cardTile(
-              entry.card,
-              [position, price].filter(Boolean).join(" · ") || null,
-              entry.wished,
-            );
-          })}
-        </Shelf>
+        <div
+          {...(page.tracks.length > 1
+            ? {
+                role: "tabpanel",
+                id: TRACK_PANEL_ID,
+                "aria-labelledby": trackTabId(
+                  Math.max(
+                    0,
+                    page.tracks.findIndex((t) => t.key === page.track),
+                  ),
+                ),
+              }
+            : {})}
+        >
+          <Shelf heading="Reading order">
+            {page.entries.map((entry) => {
+              const position = entry.position ? `#${entry.position}` : null;
+              if (entry.held) return heldTile(entry.held, position);
+              if (!entry.card) return null;
+              const price = priceOf(entry.card);
+              return cardTile(
+                entry.card,
+                [position, price].filter(Boolean).join(" · ") || null,
+                entry.wished,
+              );
+            })}
+          </Shelf>
+        </div>
       </div>
     );
   } else {

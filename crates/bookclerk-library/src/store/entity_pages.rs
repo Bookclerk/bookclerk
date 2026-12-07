@@ -856,7 +856,7 @@ impl LibraryStore {
             return Ok(wishes.into_iter().map(|r| r.work_id).collect());
         };
         let editions: Vec<String> = wishes.iter().filter_map(|r| r.edition_id.clone()).collect();
-        let tracks = self.edition_tracks(&editions).await?;
+        let tracks = self.wish_tracks(&editions).await?;
         Ok(wishes
             .into_iter()
             .filter(|r| {
