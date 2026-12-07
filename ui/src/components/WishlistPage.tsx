@@ -110,15 +110,24 @@ export function WishlistPage({
         if (!prev) return prev;
         // The wish the dialog shows, by its uuid: two recordings of one work
         // can share a key, so a key names a title only when no wish does,
-        // and then only a title without a wish (one with a wish may be for
-        // another recording of the work).
+        // and then only a title without a wish of the same edition (another
+        // title of that key may be another recording). When more than one
+        // title still fits, the dialog keeps the title it shows.
         const uuid = prev.wishlist_uuid;
-        const byKey = (r: CatalogTitle) =>
-          !r.wishlist_uuid && !!r.work_key && r.work_key === prev.work_key;
-        const match = uuid
-          ? (enrichedMine.find((r) => r.wishlist_uuid === uuid) ??
-            enrichedQueue.find((r) => r.wishlist_uuid === uuid))
-          : (enrichedMine.find(byKey) ?? enrichedQueue.find(byKey));
+        if (!uuid) {
+          const fits = [...enrichedMine, ...enrichedQueue].filter(
+            (r) =>
+              !r.wishlist_uuid &&
+              !!r.work_key &&
+              r.work_key === prev.work_key &&
+              (r.asin ?? null) === (prev.asin ?? null) &&
+              (r.isbn ?? null) === (prev.isbn ?? null),
+          );
+          return fits.length === 1 ? fits[0] : prev;
+        }
+        const match =
+          enrichedMine.find((r) => r.wishlist_uuid === uuid) ??
+          enrichedQueue.find((r) => r.wishlist_uuid === uuid);
         return match ?? { ...prev, wishlist_uuid: null, wish_work_id: null };
       });
     } catch (err) {
