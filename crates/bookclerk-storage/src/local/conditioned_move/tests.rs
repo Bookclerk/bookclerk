@@ -326,6 +326,55 @@ async fn a_conditioned_delete_removes_a_file_without_metadata_on_disk_and_share(
 }
 
 #[tokio::test]
+async fn a_conditioned_delete_keeps_the_body_when_its_metadata_is_replaced_mid_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = local_backend(&dir);
+    let listed = put_tagged(&backend, "a", b"listed", "listed")
+        .await
+        .if_source_match
+        .unwrap();
+    let sidecar = dir.path().join(bookclerk_meta_sidecar_key("a"));
+    let err = super::delete_racing(&backend, "a", &listed, || {
+        let staged = dir.path().join("staged-meta");
+        std::fs::write(&staged, b"{}").unwrap();
+        std::fs::rename(&staged, &sidecar).unwrap();
+    })
+    .unwrap_err();
+    assert!(matches!(err, crate::StorageError::Conflict(_)), "{err}");
+    // The body never moved, so it still carries its listed identity.
+    assert_eq!(backend.probe("a").await.unwrap().etag.unwrap(), listed);
+    assert_eq!(std::fs::read(&sidecar).unwrap(), b"{}");
+    assert!(!std::fs::read_dir(dir.path()).unwrap().any(|entry| entry
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with(crate::list_index::MOVE_SCRATCH_PREFIX)));
+}
+
+#[tokio::test]
+async fn a_conditioned_delete_keeps_a_file_that_gains_metadata_mid_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let share = LocalFsBackend::new(dir.path().into())
+        .unwrap()
+        .with_fs_kind(crate::fs_kind::FsKind::Remote);
+    for (target, key) in [(&local_backend(&dir), "disk"), (&share, "share")] {
+        std::fs::write(dir.path().join(key), b"dropped").unwrap();
+        let listed = target.probe(key).await.unwrap().etag.unwrap();
+        let sidecar = dir.path().join(bookclerk_meta_sidecar_key(key));
+        let err = super::delete_racing(target, key, &listed, || {
+            std::fs::write(&sidecar, b"{}").unwrap();
+        })
+        .unwrap_err();
+        assert!(
+            matches!(err, crate::StorageError::Conflict(_)),
+            "{key}: {err}"
+        );
+        assert_eq!(std::fs::read(dir.path().join(key)).unwrap(), b"dropped");
+        assert!(sidecar.exists(), "{key}");
+    }
+}
+
+#[tokio::test]
 async fn a_conditioned_delete_through_the_guest_adapter_keeps_a_changed_file() {
     let dir = tempfile::tempdir().unwrap();
     let backend = local_backend(&dir);

@@ -237,6 +237,27 @@ pub(super) fn run(
 /// against its name right before the unlink instead (see
 /// [`verified_unlink`]).
 pub(super) fn delete(backend: &LocalFsBackend, key: &str, expected: &str) -> Result<()> {
+    delete_racing(backend, key, expected, || {})
+}
+
+/// Runs [`delete`], calling `race` once the listed files are open and
+/// before anything is checked against their names, so tests can stand in
+/// for a writer that replaces a file mid-delete.
+///
+/// # Arguments
+///
+/// * `backend`, `key`, `expected` - as for [`delete`].
+/// * `race` - runs after the body and sidecar are opened.
+///
+/// # Errors
+///
+/// As for [`delete`].
+fn delete_racing(
+    backend: &LocalFsBackend,
+    key: &str,
+    expected: &str,
+    race: impl FnOnce(),
+) -> Result<()> {
     if expected.is_empty() {
         return Err(StorageError::InvalidKey(format!(
             "{key}: a conditioned delete needs a listed identity"
@@ -262,6 +283,7 @@ pub(super) fn delete(backend: &LocalFsBackend, key: &str, expected: &str) -> Res
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
         Err(err) => return Err(err.into()),
     };
+    race();
     body.verify_name(&src)?;
     if !kind.is_local() {
         // A rename on a network share is not proven exclusive, so a claim
