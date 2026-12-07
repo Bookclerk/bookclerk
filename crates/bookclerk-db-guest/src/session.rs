@@ -1569,7 +1569,13 @@ async fn txn_worker(
         if expired() {
             break;
         }
-        match until(expires, run_txn_op(&mut stack, op, view_end_unix_ms)).await {
+        // Ending the transaction is never cut short: expiry would roll it
+        // back anyway, and dropping a rollback midway would pop the
+        // transaction off the stack and free the lane before the connection
+        // is idle.
+        let ends_txn = matches!(op, TxnOp::Commit { .. } | TxnOp::Rollback { .. });
+        let deadline = if ends_txn { None } else { expires };
+        match until(deadline, run_txn_op(&mut stack, op, view_end_unix_ms)).await {
             Some(Flow::Continue) => {}
             Some(Flow::Finished) => return,
             None => break,
