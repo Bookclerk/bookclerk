@@ -802,7 +802,8 @@ async fn prepare_catalog_batch(
         )
     };
     let fits = |ids: &[String]| store.admits_read(&retire(ids));
-    for chunk in crate::store::holdings::fitting_chunks(&replaced, store.lookup_chunk(), fits) {
+    for chunk in crate::store::holdings::fitting_chunks(&replaced, store.wide_lookup_chunk(), fits)
+    {
         statements.push(retire(chunk));
     }
     Ok(Ok(PreparedCatalogBatch {
@@ -853,7 +854,7 @@ async fn replaced_holdings(
     };
     let kept_here: std::collections::BTreeSet<&String> = linked.values().collect();
     let mut replaced = Vec::new();
-    for chunk in crate::store::holdings::fitting_chunks(&refs, store.lookup_chunk(), fits) {
+    for chunk in crate::store::holdings::fitting_chunks(&refs, store.wide_lookup_chunk(), fits) {
         let mut after = String::new();
         loop {
             let page = query(chunk, &after)

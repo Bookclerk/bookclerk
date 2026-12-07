@@ -396,3 +396,38 @@ async fn wide_listing_text_is_bounded_to_a_cell_when_written() {
         assert_eq!(read[0].detail.language, None, "{profile:?}");
     }
 }
+
+/// Reading stored listings back costs a few statements whether the answer
+/// named 100 titles or 300: each lookup binds as many ids as the backend
+/// admits instead of the D1-era 90, so no read is cut per 90 ids.
+#[tokio::test]
+async fn reading_listings_back_does_not_grow_per_ninety_ids() {
+    for profile in Profile::ALL {
+        let mut costs = Vec::new();
+        for count in [100usize, 300] {
+            let library = crate::test_support::sqlite::memory(profile).await;
+            let recorded = library
+                .store()
+                .record_catalog_listings(&plain_answer(count))
+                .await
+                .unwrap();
+            let ids: Vec<String> = recorded.ids.into_iter().flatten().collect();
+            assert_eq!(ids.len(), count, "{profile:?}");
+            let before = library.read_tally();
+            let read = library.store().catalog_listings(&ids).await.unwrap();
+            assert_eq!(read.len(), count, "{profile:?}");
+            costs.push(library.read_tally().since(&before).statements);
+        }
+        // The D1-era 90-id lookups cost four statements per lookup for 300
+        // listings, about 13 in all. Under the minimum profile a 300-row
+        // reply can pass the 128 KiB result cap and is read again in
+        // halves, so only the first-party profile stays flat.
+        if profile == Profile::FirstParty {
+            assert_eq!(costs[0], costs[1], "{profile:?}: reads grew: {costs:?}");
+        }
+        assert!(
+            costs[1] <= 8,
+            "{profile:?}: 300 listings cost {costs:?} reads"
+        );
+    }
+}

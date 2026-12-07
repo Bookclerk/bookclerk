@@ -1213,7 +1213,7 @@ only that. The others check:
 - **`work_split_request`**: reads the body as an untyped JSON value. It
   is accepted exactly when it is one object with no repeated keys and
   exactly the key `expression_ids`, an array of strings each 1 to 64 bytes
-  long, with 1 to 12 distinct values (a repeated id counts once). The
+  long, with 1 to 256 distinct values (a repeated id counts once). The
   parser then returns those ids sorted and distinct, and otherwise refuses
   it as `Invalid`. The shared oracle is `fuzz/oracles/work_split_request.rs`,
   replayed from `bookclerk-library`.

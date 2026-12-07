@@ -1,7 +1,7 @@
 //! Durable `(operationId, requestHash)` receipt wrap for guest-authored typed batches.
 //!
 //! Host domain plans already gate DML with `bookclerk_receipts`. Guest
-//! `executeAtomic` must use the same envelope so a D1 (or any) adapter cannot
+//! `executeAtomic` must use the same envelope so an adapter cannot
 //! apply guest mutations twice after an ambiguous commit.
 
 use bookclerk_db_exec::{

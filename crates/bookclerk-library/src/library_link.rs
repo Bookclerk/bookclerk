@@ -4,8 +4,8 @@
 //! types carry its plan to the database as host-compiled SQL batches
 //! ([`crate::DbAtomicParams::LinkListing`] and
 //! [`crate::DbAtomicParams::WriteCredits`]). The link is one atomic batch,
-//! never a read-modify-write across statements, because D1 has no
-//! interactive transactions: every insert is guarded in its own `WHERE`
+//! never a read-modify-write across statements, so it needs no interactive
+//! transaction: every insert is guarded in its own `WHERE`
 //! clause, and the batch answers `retry` when another writer got there
 //! first, so the caller resolves again against the new rows.
 

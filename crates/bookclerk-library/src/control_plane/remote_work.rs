@@ -964,8 +964,7 @@ pub async fn write_back_job_secret(
         &secret_ref.name,
     )?;
     // The checks above read outside any transaction. The write is one
-    // host batch, which every backend runs as a single transaction (D1
-    // included, where interactive transactions are not available): it first
+    // host batch, which every backend runs as a single transaction: it first
     // takes the job row with a fenced update, so a reclaim or a claim by
     // another node either committed before it (and the guards below match
     // nothing) or waits for it, and then updates the secret only while the

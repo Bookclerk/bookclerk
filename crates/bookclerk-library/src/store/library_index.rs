@@ -1603,7 +1603,7 @@ impl LibraryStore {
         let mut remaining = writes;
         let mut batches = Vec::new();
         while !remaining.is_empty() {
-            let mut width = self.lookup_chunk().min(remaining.len());
+            let mut width = self.wide_lookup_chunk().min(remaining.len());
             // The trailer must fit both the adapter's bind limit and its byte
             // budget, including the data that must share this transaction.
             loop {

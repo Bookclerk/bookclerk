@@ -478,3 +478,45 @@ async fn a_patron_holding_acquires_its_edition() {
         );
     }
 }
+
+/// A manifest's member rows share host batches up to the database's
+/// statement and byte limits: 250 members cost three batches where the
+/// D1-era 32 rows per batch cost eight.
+#[tokio::test]
+async fn a_large_manifest_writes_its_members_in_few_batches() {
+    use sea_orm::PaginatorTrait;
+    for profile in Profile::ALL {
+        let kit = sqlite::memory(profile).await;
+        let store = kit.store();
+        let name = profile.name();
+        let owner = store
+            .create_user(UserRole::Owner, Some("Olu"), None)
+            .await
+            .unwrap();
+        let specs: Vec<MemberSpec> = (0..250)
+            .map(|n| spec(&format!("Book/{n:03}.mp3"), 1))
+            .collect();
+        let before = kit.batch_sizes().len();
+        let batch = create_upload_batch(store, owner.id, "node-a", &specs, QUOTA)
+            .await
+            .unwrap()
+            .unwrap();
+        let sizes = kit.batch_sizes()[before..].to_vec();
+        let cap = usize::try_from(kit.capabilities().max_statements).unwrap();
+        assert!(sizes.iter().all(|n| *n <= cap), "{name}: {sizes:?}");
+        // The batch row and its checks, then the members.
+        assert!(
+            sizes.len() <= 4,
+            "{name}: {} batches: {sizes:?}",
+            sizes.len()
+        );
+        let stored = crate::test_support::uncapped(
+            crate::entities::ingest_members::Entity::find()
+                .filter(crate::entities::ingest_members::Column::BatchId.eq(batch.id.as_str()))
+                .count(store.db()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stored, 250, "{name}");
+    }
+}

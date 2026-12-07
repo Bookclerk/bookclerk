@@ -61,7 +61,7 @@ pub type SharedAdapterUnitHandles = Arc<dyn AdapterUnitHandles>;
 
 /// Repoints one logical database at a new adapter unit after a staged
 /// restore committed into it (`replacesInPlace = false`), for example a new
-/// D1 database. The host implements it: config for the library unit, the
+/// database. The host implements it: config for the library unit, the
 /// plugin database registry for a binding.
 #[async_trait::async_trait]
 pub trait UnitRebind: Send + Sync {

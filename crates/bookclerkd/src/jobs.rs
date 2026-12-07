@@ -2434,11 +2434,10 @@ async fn without_missing_copies(
     editions.sort();
     editions.dedup();
     let mut missing = std::collections::BTreeSet::new();
-    for chunk in editions.chunks(200) {
-        for copy in library.copies_of_editions(chunk).await? {
-            if copy.state == bookclerk_library::CopyState::Missing {
-                missing.insert(copy.edition_id);
-            }
+    // The store reads as many editions per statement as the database admits.
+    for copy in library.copies_of_editions(&editions).await? {
+        if copy.state == bookclerk_library::CopyState::Missing {
+            missing.insert(copy.edition_id);
         }
     }
     if missing.is_empty() {

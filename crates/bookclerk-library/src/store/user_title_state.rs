@@ -154,23 +154,22 @@ impl LibraryStore {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let mut out = Vec::new();
-        for part in users.chunks(self.lookup_chunk()) {
-            out.extend(
-                crate::store::keyset::read_keyset(
-                    self,
-                    user_title_state::Entity::find()
-                        .filter(user_title_state::Column::UserId.is_in(part.iter().copied())),
-                    &[
-                        user_title_state::Column::UserId,
-                        user_title_state::Column::WorkId,
-                    ],
-                )
-                .await?
-                .into_iter()
-                .map(map_state),
-            );
-        }
+        let out = super::library_model::find_chunked_paged_by::<_, user_title_state::Entity, _>(
+            self,
+            &users,
+            &[
+                user_title_state::Column::UserId,
+                user_title_state::Column::WorkId,
+            ],
+            |part| {
+                user_title_state::Entity::find()
+                    .filter(user_title_state::Column::UserId.is_in(part.iter().copied()))
+            },
+        )
+        .await?
+        .into_iter()
+        .map(map_state)
+        .collect();
         Ok(out)
     }
 
@@ -248,19 +247,18 @@ impl LibraryStore {
         .into_iter()
         .map(|link| link.identity_id)
         .collect();
-        let mut users = BTreeSet::new();
-        for part in identities.chunks(self.lookup_chunk()) {
-            for identity in crate::store::keyset::read_keyset(
-                self,
-                portal_identities::Entity::find()
-                    .filter(portal_identities::Column::Id.is_in(part.iter().copied())),
-                &[portal_identities::Column::Id],
-            )
-            .await?
-            {
-                users.extend(identity.user_id);
-            }
-        }
+        let users: BTreeSet<i64> = super::library_model::find_chunked_by::<
+            _,
+            portal_identities::Entity,
+            _,
+        >(self, &identities, 1, |part| {
+            portal_identities::Entity::find()
+                .filter(portal_identities::Column::Id.is_in(part.iter().copied()))
+        })
+        .await?
+        .into_iter()
+        .filter_map(|identity| identity.user_id)
+        .collect();
         Ok(users.into_iter().collect())
     }
 }

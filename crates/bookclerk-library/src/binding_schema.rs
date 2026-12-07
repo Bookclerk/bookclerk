@@ -4,7 +4,7 @@
 //! `bookclerk_schema_migrations` (same table shape as the library). Host bootstrap
 //! ([`crate::migrations::binding_bootstrap_ops`]) is the unreleased binding
 //! schema. Progression is ordered, host-mediated BookclerkSQL only — no
-//! `pg_dump`, `VACUUM INTO`, D1 REST migrate, or other backend-native escape
+//! `pg_dump`, `VACUUM INTO`, or other backend-native escape
 //! hatch.
 //!
 //! Retry matches library schema apply: uniqueness / duplicate-object /

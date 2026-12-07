@@ -102,8 +102,8 @@ async fn load_slots(
     let names: Vec<String> = (0..slots(limit))
         .map(|slot| semaphore_slot_lease_name(name, slot))
         .collect();
-    // Read in chunks every backend binds in one statement (D1 caps a
-    // statement at 100 parameters; a semaphore has up to 256 slots).
+    // Read in chunks every backend binds in one statement (at least
+    // `HOST_MIN_BINDS`), so a semaphore's up to 256 slots read in one.
     let mut rows = Vec::new();
     for chunk in names.chunks(SLOT_READ_CHUNK) {
         rows.extend(
