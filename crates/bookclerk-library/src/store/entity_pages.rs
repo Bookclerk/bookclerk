@@ -952,20 +952,40 @@ impl LibraryStore {
                     },
                 )
                 .await?;
-                let mut expression_ids: Vec<String> = Vec::new();
-                for credit in &credited {
-                    if credit.target_kind == "expression" {
-                        expression_ids.push(credit.target_id.clone());
-                    }
-                }
+                let mut edition_ids: Vec<String> = credited
+                    .iter()
+                    .filter(|c| c.target_kind == "edition")
+                    .map(|c| c.target_id.clone())
+                    .collect();
+                edition_ids.sort();
+                edition_ids.dedup();
+                let recording_of: BTreeMap<String, String> = self
+                    .editions_by_id(&edition_ids)
+                    .await?
+                    .into_iter()
+                    .map(|(id, e)| (id, e.expression_id))
+                    .collect();
+                let mut expression_ids: Vec<String> = credited
+                    .iter()
+                    .filter(|c| c.target_kind == "expression")
+                    .map(|c| c.target_id.clone())
+                    .chain(recording_of.values().cloned())
+                    .collect();
                 expression_ids.sort();
                 expression_ids.dedup();
                 let work_of = self.expressions_by_id(&expression_ids).await?;
                 for credit in credited {
+                    let recording = match credit.target_kind.as_str() {
+                        "expression" => Some(&credit.target_id),
+                        "edition" => recording_of.get(&credit.target_id),
+                        _ => None,
+                    };
                     let work = if credit.target_kind == "work" {
                         Some(credit.target_id)
                     } else {
-                        work_of.get(&credit.target_id).map(|x| x.work_id.clone())
+                        recording
+                            .and_then(|r| work_of.get(r))
+                            .map(|x| x.work_id.clone())
                     };
                     if let Some(work) = work {
                         out.entry(credit.contributor_id).or_default().insert(work);
@@ -1033,12 +1053,18 @@ fn series_of_held(scope: Option<&WorkScope>) -> SelectStatement {
         .to_owned()
 }
 
-/// A credit on a held work inside `scope`, or on one of its recordings.
+/// A credit on a held work inside `scope`, on one of its recordings, or on
+/// one of those recordings' editions.
 fn credited_on_held(scope: Option<&WorkScope>) -> Condition {
     let recordings = Query::select()
         .column(expressions::Column::Id)
         .from(expressions::Entity)
         .and_where(expressions::Column::WorkId.in_subquery(held_works_in_scope(scope)))
+        .to_owned();
+    let editions = Query::select()
+        .column(editions::Column::Id)
+        .from(editions::Entity)
+        .and_where(editions::Column::ExpressionId.in_subquery(recordings.clone()))
         .to_owned();
     Condition::any()
         .add(
@@ -1050,6 +1076,11 @@ fn credited_on_held(scope: Option<&WorkScope>) -> Condition {
             Condition::all()
                 .add(credits::Column::TargetKind.eq("expression"))
                 .add(credits::Column::TargetId.in_subquery(recordings)),
+        )
+        .add(
+            Condition::all()
+                .add(credits::Column::TargetKind.eq("edition"))
+                .add(credits::Column::TargetId.in_subquery(editions)),
         )
 }
 

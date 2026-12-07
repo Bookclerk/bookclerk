@@ -4,10 +4,10 @@
 
 use bookclerk_resolve as resolve;
 use chrono::{Duration, TimeZone as _, Utc};
-use sea_orm::{ActiveModelTrait as _, Set};
+use sea_orm::{ActiveModelTrait as _, ColumnTrait as _, EntityTrait as _, QueryFilter as _, Set};
 
 use super::{BrowseKind, EntityBrowseCursor, PersonRole};
-use crate::entities::entity_merges;
+use crate::entities::{credits, editions, entity_merges, expressions};
 use crate::store::library_index::{facet_key, WorkFacet};
 use crate::store::store_entities::{StoreEntityKey, StoreEntityKindKey, StoreEntityProfile};
 use crate::store::{LibraryStore, NewBook};
@@ -401,5 +401,54 @@ async fn browse_lists_count_held_works_inside_the_scope_and_page_by_name() {
         let held = store.held_works_among(&ids, Some(&scope)).await.unwrap();
         assert_eq!(held.len(), 1, "{profile:?}");
         assert_eq!(store.held_works_among(&ids, None).await.unwrap().len(), 3);
+
+        // A narrator credited only on an edition of a held work is still a
+        // Library tile, counting that work.
+        let chiwetel = narrators.rows[0].entity.id.clone();
+        let recordings: Vec<String> = expressions::Entity::find()
+            .filter(expressions::Column::WorkId.eq(ids[2].clone()))
+            .all(&store.db)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|x| x.id)
+            .collect();
+        let edition = editions::Entity::find()
+            .filter(editions::Column::ExpressionId.is_in(recordings))
+            .one(&store.db)
+            .await
+            .unwrap()
+            .expect("a scanned title has an edition");
+        credits::Entity::delete_many()
+            .filter(credits::Column::ContributorId.eq(chiwetel.clone()))
+            .exec(&store.db)
+            .await
+            .unwrap();
+        credits::ActiveModel {
+            target_kind: Set("edition".into()),
+            target_id: Set(edition.id),
+            contributor_id: Set(chiwetel.clone()),
+            role: Set("narrator".into()),
+            position: Set(0),
+            created_at: Set(Utc::now().to_rfc3339()),
+        }
+        .insert(&store.db)
+        .await
+        .unwrap();
+        let narrators = store
+            .library_entities_page(
+                BrowseKind::Person(PersonRole::Narrator),
+                None,
+                10,
+                Some(&scope),
+            )
+            .await
+            .unwrap();
+        let rows: Vec<_> = narrators
+            .rows
+            .iter()
+            .map(|r| (r.entity.id.as_str(), r.works))
+            .collect();
+        assert_eq!(rows, [(chiwetel.as_str(), 1)], "{profile:?}");
     }
 }

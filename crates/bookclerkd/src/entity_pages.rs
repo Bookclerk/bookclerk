@@ -869,8 +869,9 @@ pub(crate) async fn browse_library_narrators(
 /// Reads the series, authors and narrators of one work, so a card or a
 /// title can link its names to their pages.
 ///
-/// Names the caller's scope hides are left out; a work with none reads as
-/// three empty lists.
+/// Names the caller's scope hides are left out, and a work the scope hides
+/// (a held work outside it, or an unheld one whose store card it refuses)
+/// reads as three empty lists, as does a work with no names.
 #[utoipa::path(
     get,
     path = "/api/works/{work_id}/entities",
@@ -890,6 +891,15 @@ pub(crate) async fn get_work_entities(
     let library = state.library_snapshot().await;
     let scope = caller_scope(&state, &library, &headers, ROUTE).await?;
     let one = [work_id];
+    if let Some(scope) = scope.as_ref() {
+        if !work_visible(&library, &one, scope, ROUTE).await? {
+            return Ok(Json(WorkEntitiesJson {
+                series: Vec::new(),
+                authors: Vec::new(),
+                narrators: Vec::new(),
+            }));
+        }
+    }
     let keep = |facet: WorkFacet, e: &EntityRef| {
         scope.as_ref().is_none_or(|s| !s.hides_name(facet, &e.name))
     };
@@ -926,6 +936,45 @@ pub(crate) async fn get_work_entities(
         authors,
         narrators,
     }))
+}
+
+/// Whether a scoped patron may see the work in `one`: a held work when the
+/// scope admits its Library row, an unheld one when the scope admits its
+/// store card. A work that is neither held nor carded is hidden, since
+/// nothing says the scope admits it.
+///
+/// # Errors
+///
+/// Returns the 500 answer when the library or the pool cannot be read.
+async fn work_visible(
+    library: &LibraryStore,
+    one: &[String; 1],
+    scope: &WorkScope,
+    route: &str,
+) -> Result<bool, WorksError> {
+    let held = library
+        .held_works_among(one, None)
+        .await
+        .map_err(|e| read_failed(route, &e))?;
+    if !held.is_empty() {
+        let seen = library
+            .held_works_among(one, Some(scope))
+            .await
+            .map_err(|e| read_failed(route, &e))?;
+        return Ok(!seen.is_empty());
+    }
+    let cards = bookclerk_discover::work_cards(library, one, chrono::Utc::now())
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, route, "store cards could not be read");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorMessage::new("the library could not be read")),
+            )
+        })?;
+    Ok(cards
+        .get(&one[0])
+        .is_some_and(|card| scope.admits_unheld(&card.unheld_item())))
 }
 
 #[cfg(test)]

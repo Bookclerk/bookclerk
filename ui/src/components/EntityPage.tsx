@@ -373,6 +373,7 @@ export function EntityPage({
   } else {
     const page = loaded.page;
     const byWork = new Map(page.others.map((c) => [c.work_id ?? "", c]));
+    const inGenreRow = new Set(page.genres.flatMap((g) => g.work_ids));
     body = (
       <div className="flex flex-col gap-6 px-4 py-6">
         <div className="flex flex-col gap-2">
@@ -403,18 +404,19 @@ export function EntityPage({
             </ul>
           </section>
         ) : null}
-        {page.genres.length > 0 ? (
-          page.genres.map((g) => (
-            <Shelf key={g.name} heading={g.name}>
-              {g.work_ids.flatMap((id) => {
-                const card = byWork.get(id);
-                return card ? [cardTile(card)] : [];
-              })}
-            </Shelf>
-          ))
-        ) : (
-          <Shelf heading="Other books">{page.others.map((c) => cardTile(c))}</Shelf>
-        )}
+        {page.genres.map((g) => (
+          <Shelf key={g.name} heading={g.name}>
+            {g.work_ids.flatMap((id) => {
+              const card = byWork.get(id);
+              return card ? [cardTile(card)] : [];
+            })}
+          </Shelf>
+        ))}
+        <Shelf heading={page.genres.length > 0 ? "More books" : "Other books"}>
+          {page.others
+            .filter((c) => !c.work_id || !inGenreRow.has(c.work_id))
+            .map((c) => cardTile(c))}
+        </Shelf>
         {page.collaborators.length > 0 ? (
           <section className="flex flex-col gap-3">
             <h2 className="font-display text-lg font-semibold text-ink">

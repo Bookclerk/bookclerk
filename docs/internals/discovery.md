@@ -2167,7 +2167,8 @@ stored.
   shows **In your library**, the series of their books (each with how many
   are held), **Other books** newest first and the narrators they work
   with; a narrator page shows the top three genres of their other books
-  instead of the narrators.
+  (each with more than one book) instead of the narrators, then
+  **More books** with the other books no genre row holds.
 - **Store text.** The description, image, store page and book count come
   from the fullest `store_entities` profile of the page's store ids. When
   none is listed, or the newest is more than seven days old, opening the
@@ -2182,9 +2183,13 @@ stored.
   entirely, and store cards are kept only when the scope admits them by
   their own metadata, as on Discover. A patron who may not see prices and
   store links gets cards without them, no missing sum and no store page.
+  A work's names (`/api/works/{work_id}/entities`) read as three empty
+  lists when the scope hides the work: a held work outside it, or an
+  unheld one whose store card it refuses or that has no card.
 - **Library browse.** `GET /api/library/series`, `/authors` and
   `/narrators` list the series and people of the held works inside the
-  caller's scope, by name, with how many of those works each names and one
+  caller's scope (a person credited on the work, a recording or an
+  edition), by name, with how many of those works each names and one
   of their covers, a page at a time (an opaque cursor; the
   `entity_browse_cursor` fuzz target checks its decoding). The Library's
   **Series**, **Authors** and **Narrators** views show them as tiles.

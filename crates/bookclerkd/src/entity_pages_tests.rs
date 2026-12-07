@@ -249,4 +249,18 @@ async fn pages_show_held_books_then_store_cards_and_respect_a_scope() {
     assert_eq!(names(&list["items"]), ["Susanna Clarke"]);
     let (_, names_of) = get_json(&app, Some(&cookie), &format!("/api/works/{dune}/entities")).await;
     assert!(names(&names_of["authors"]).is_empty());
+    // The work itself is hidden, so its narrator, whom no rule names, is
+    // not listed either.
+    assert!(names(&names_of["narrators"]).is_empty(), "{names_of}");
+    assert!(names(&names_of["series"]).is_empty());
+    // A work the scope admits still lists its names.
+    let piranesi = &ids[2];
+    let (_, names_of) = get_json(
+        &app,
+        Some(&cookie),
+        &format!("/api/works/{piranesi}/entities"),
+    )
+    .await;
+    assert_eq!(names(&names_of["authors"]), ["Susanna Clarke"]);
+    assert_eq!(names(&names_of["narrators"]), ["Scott Brick"]);
 }
