@@ -1163,7 +1163,7 @@ mod tests {
             assert_eq!(row.description.as_deref(), Some(description.as_str()));
         }
         // More copies than one lookup takes: the pieces are still read once.
-        let mut rows = vec![row; store.lookup_chunk() * 2 + 1];
+        let mut rows = vec![row; store.wide_lookup_chunk() * 2 + 1];
         store.complete_work_texts(&mut rows).await.unwrap();
         for row in rows {
             assert_eq!(row.description.as_deref(), Some(description.as_str()));

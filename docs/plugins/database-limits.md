@@ -349,6 +349,14 @@ A lookup by a unique key returns at most one row per key, so it reads in
 chunks no wider than one reply's rows. A paged API whose caller passes a
 page size reads that page in keyset pages of one reply each.
 
+Every `IN (...)` list, read or write, starts as wide as the plugin's
+`maxBinds` allows (up to 900 ids, leaving a few binds for the other
+predicates) and is narrowed only until the statement fits `maxPayloadBytes`
+and `maxRequestBytes` (`find_chunked`, `find_chunked_paged` and
+`store::holdings::fitting_chunks`). No host code keeps a fixed narrow width
+sized for the retired D1 adapter, so a large library is read in a tenth of
+the statements a 90-id chunk cost.
+
 These helpers halve a page the plugin refuses as too large and keep the smaller
 size. They page by key, never by `OFFSET`: a row deleted between two page
 reads would shift the later rows, and the next offset would skip one.
@@ -365,7 +373,10 @@ each such text, and readers join them again
 in their rows.
 
 A host write of many statements is cut into batches no larger than the
-plugin's `maxStatements` and request size (`store::write_batches`). When
+plugin's `maxStatements` and request size (`store::write_batches`), never
+into a fixed number of rows per batch. Rows of one table go in as one
+multi-row `INSERT` where the statement fits, rather than one statement per
+row. When
 the statements must commit together with a marker, such as a branch's
 catalog cursor, the marker goes in the last batch, after every statement
 it covers, and each earlier batch is safe to apply twice.

@@ -339,7 +339,7 @@ where
     // The lease table is part of the pack being applied; create it first.
     // Concurrent `CREATE TABLE IF NOT EXISTS` can still collide on
     // PostgreSQL's catalog; the loser retries and finds the table. An
-    // ambiguous failure (D1 lost the commit reply) is settled by reading the
+    // ambiguous failure (a lost commit reply) is settled by reading the
     // table: if it is there, the statement committed.
     let mut attempt = 0;
     loop {

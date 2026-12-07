@@ -315,9 +315,9 @@ impl LibraryStore {
         let schemes: BTreeSet<String> = keys.iter().map(|k| k.scheme.clone()).collect();
         let keys: Vec<StoreEntityKey> = keys.into_iter().collect();
         let wanted_at = now.to_rfc3339();
-        // Six binds per row (the profile columns stay unset, so NULL); the
-        // chunk keeps each insert within the backend's bind limit.
-        for chunk in keys.chunks((self.lookup_chunk() / 6).max(1)) {
+        // Six binds per row (the profile columns stay unset, so NULL); each
+        // insert is as wide as the backend's binds and statement size admit.
+        let insert = |chunk: &[StoreEntityKey]| {
             let rows = chunk.iter().map(|k| store_entities::ActiveModel {
                 kind: Set(k.kind.as_str().to_string()),
                 scheme: Set(k.scheme.clone()),
@@ -327,17 +327,23 @@ impl LibraryStore {
                 wanted_at: Set(wanted_at.clone()),
                 ..Default::default()
             });
-            store_entities::Entity::insert_many(rows)
-                .on_conflict(
-                    OnConflict::columns([
-                        store_entities::Column::Kind,
-                        store_entities::Column::Scheme,
-                        store_entities::Column::Marketplace,
-                        store_entities::Column::Value,
-                    ])
-                    .do_nothing()
-                    .to_owned(),
-                )
+            store_entities::Entity::insert_many(rows).on_conflict(
+                OnConflict::columns([
+                    store_entities::Column::Kind,
+                    store_entities::Column::Scheme,
+                    store_entities::Column::Marketplace,
+                    store_entities::Column::Value,
+                ])
+                .do_nothing()
+                .to_owned(),
+            )
+        };
+        let fits = |part: &[StoreEntityKey]| {
+            crate::control_plane::sea_exec(&insert(part))
+                .map_or(true, |stmt| self.admits_read(&stmt))
+        };
+        for chunk in super::holdings::fitting_chunks(&keys, self.wide_lookup_chunk() / 6, fits) {
+            insert(chunk)
                 .exec_without_returning(&self.db)
                 .await
                 .map_err(LibraryError::from_db_err)?;
@@ -865,11 +871,13 @@ impl LibraryStore {
             "DELETE FROM listing_relations WHERE from_listing_id = ? AND kind = ?",
             vec![batch::text(from_listing_id), batch::text(kind.as_str())],
         )];
-        // Five binds per row; each insert stays within the bind limit.
-        let per = (self.lookup_chunk() / 5).max(1);
-        for (offset, chunk) in (0_i64..).step_by(per).zip(ordered.chunks(per)) {
+        // Five binds per row; each insert is as wide as the backend's binds
+        // and statement size admit, so a store's related list usually
+        // writes in one statement.
+        let insert = |offset: i64, chunk: &[&str]| {
             let mut sql = String::from(
-                "INSERT INTO listing_relations                  (from_listing_id, kind, to_listing_id, rank, observed_at) VALUES ",
+                "INSERT INTO listing_relations \
+                 (from_listing_id, kind, to_listing_id, rank, observed_at) VALUES ",
             );
             let mut binds = Vec::new();
             for (i, (rank, to)) in (offset..).zip(chunk).enumerate() {
@@ -883,7 +891,16 @@ impl LibraryStore {
                 binds.push(batch::int(rank));
                 binds.push(batch::text(&stamp));
             }
-            statements.push(batch::exec(&sql, binds));
+            batch::exec(&sql, binds)
+        };
+        let mut offset = 0_i64;
+        for chunk in
+            super::holdings::fitting_chunks(&ordered, self.wide_lookup_chunk() / 5, |part| {
+                self.admits_statement(&insert(offset, part))
+            })
+        {
+            statements.push(insert(offset, chunk));
+            offset = offset.saturating_add(i64::try_from(chunk.len()).unwrap_or(i64::MAX));
         }
         let operation_id = format!("listing-relations-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))

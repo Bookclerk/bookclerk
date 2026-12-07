@@ -25,8 +25,18 @@ use crate::entities::{editions, expressions, store_listings, works};
 use crate::error::{LibraryError, Result};
 
 /// Most expressions one split moves: the batch's widest statement binds
-/// each id twice, and the minimum database profile allows 32 binds.
-pub const MAX_SPLIT_EXPRESSIONS: usize = 12;
+/// each id twice plus [`SPLIT_FIXED_BINDS`], which stays inside the
+/// BookclerkSQL minimum of 999 binds, and 256 ids of at most
+/// [`MAX_SPLIT_EXPRESSION_ID_BYTES`] keep that statement far under the
+/// minimum payload.
+pub const MAX_SPLIT_EXPRESSIONS: usize = 256;
+
+/// Binds the widest split statement carries besides its two id lists.
+const SPLIT_FIXED_BINDS: usize = 8;
+
+const _: () = assert!(
+    2 * MAX_SPLIT_EXPRESSIONS + SPLIT_FIXED_BINDS <= bookclerk_plugin_abi::HOST_MIN_BINDS as usize
+);
 
 /// Longest expression id a split body may name, in bytes; ids are UUIDs.
 pub const MAX_SPLIT_EXPRESSION_ID_BYTES: usize = 64;
@@ -37,7 +47,7 @@ pub const MAX_SPLIT_EXPRESSION_ID_BYTES: usize = 64;
 // it.
 #[serde(deny_unknown_fields)]
 pub struct WorkSplitBody {
-    /// The expressions to move to the new work (1 to 12 distinct ids, each
+    /// The expressions to move to the new work (1 to 256 distinct ids, each
     /// at most 64 bytes), from the work detail's editions
     /// (`expression_id`).
     #[schema(example = json!(["4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8"]))]
@@ -360,7 +370,7 @@ fn split_statements(p: &SplitWrite<'_>) -> Vec<TypedDbStatement> {
         // batch runs at READ COMMITTED (native Postgres) a concurrent split
         // of the same work waits here, and its guard below then reads the
         // committed state instead of passing on the same snapshot. SQLite
-        // and D1 already serialize writers.
+        // already serializes writers.
         batch::exec(
             "UPDATE works SET updated_at = updated_at WHERE id = ?",
             vec![batch::text(p.work_id)],
@@ -514,20 +524,24 @@ mod tests {
     fn a_split_body_is_validated_like_the_route_reads_it() {
         let ok = parse_work_split_request(br#"{"expression_ids": ["b", "a", "b"]}"#).unwrap();
         assert_eq!(ok.expression_ids(), ["a", "b"], "sorted, distinct");
-        let twelve: Vec<String> = (0..12).map(|i| format!("e{i:02}")).collect();
-        let body = serde_json::json!({ "expression_ids": twelve }).to_string();
+        let most: Vec<String> = (0..MAX_SPLIT_EXPRESSIONS)
+            .map(|i| format!("e{i:03}"))
+            .collect();
+        let body = serde_json::json!({ "expression_ids": most }).to_string();
         assert_eq!(
             parse_work_split_request(body.as_bytes())
                 .unwrap()
                 .expression_ids()
                 .len(),
-            12
+            MAX_SPLIT_EXPRESSIONS
         );
         let longest = serde_json::json!({ "expression_ids": ["x".repeat(64)] }).to_string();
         assert!(parse_work_split_request(longest.as_bytes()).is_ok());
-        let thirteen: Vec<String> = (0..13).map(|i| format!("e{i:02}")).collect();
+        let too_many: Vec<String> = (0..=MAX_SPLIT_EXPRESSIONS)
+            .map(|i| format!("e{i:03}"))
+            .collect();
         for refused in [
-            serde_json::json!({ "expression_ids": thirteen }).to_string(),
+            serde_json::json!({ "expression_ids": too_many }).to_string(),
             serde_json::json!({ "expression_ids": [] }).to_string(),
             serde_json::json!({ "expression_ids": [""] }).to_string(),
             serde_json::json!({ "expression_ids": ["x".repeat(65)] }).to_string(),
@@ -796,6 +810,55 @@ mod tests {
                     .is_none(),
                 "{name}"
             );
+            assert_eq!(work_of(store, &full).await, work, "{name}");
+        }
+    }
+
+    /// The most expressions a split may name, each with the longest id the
+    /// body admits, move in one host batch under every profile: the D1-era
+    /// cap of 12 is gone and the widest statement still fits the minimums.
+    #[tokio::test]
+    async fn the_most_expressions_a_split_names_move_in_one_batch_under_every_profile() {
+        use sea_orm::{ActiveValue::Set, PaginatorTrait};
+        for profile in Profile::ALL {
+            let kit = sqlite::memory(profile).await;
+            let store = kit.store();
+            let name = profile.name();
+            let (work, full, short) = merged(store).await;
+            let extra: Vec<String> = (1..MAX_SPLIT_EXPRESSIONS)
+                .map(|i| format!("{i:0>width$}", width = MAX_SPLIT_EXPRESSION_ID_BYTES))
+                .collect();
+            for part in extra.chunks(64) {
+                expressions::Entity::insert_many(part.iter().map(|id| expressions::ActiveModel {
+                    id: Set(id.clone()),
+                    work_id: Set(work.clone()),
+                    kind: Set("narration".into()),
+                    language: Set(Some("en".into())),
+                    abridgement: Set("unknown".into()),
+                    credit_key: Set(String::new()),
+                    created_at: Set(now_str()),
+                    updated_at: Set(now_str()),
+                }))
+                .exec(&store.db)
+                .await
+                .unwrap();
+            }
+            let mut moved = extra;
+            moved.push(short);
+            assert_eq!(moved.len(), MAX_SPLIT_EXPRESSIONS, "{name}");
+            let batches = kit.batch_sizes().len();
+            let outcome = store.split_work(&work, &moved, None).await.unwrap();
+            assert!(
+                matches!(outcome, SplitOutcome::Split { .. }),
+                "{name}: {outcome:?}"
+            );
+            assert_eq!(kit.batch_sizes().len() - batches, 1, "{name}: one batch");
+            let left = expressions::Entity::find()
+                .filter(expressions::Column::WorkId.eq(work.as_str()))
+                .count(&store.db)
+                .await
+                .unwrap();
+            assert_eq!(left, 1, "{name}: only the unabridged expression stays");
             assert_eq!(work_of(store, &full).await, work, "{name}");
         }
     }

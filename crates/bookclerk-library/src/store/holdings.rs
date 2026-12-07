@@ -55,13 +55,9 @@ fn stored_ids(product_ids: &[String]) -> Vec<String> {
 }
 
 /// Splits `ids` into chunks of at most `width`, halving a chunk until
-/// `fits` admits its statement, so long ids (UUIDs on D1) stay under the
+/// `fits` admits its statement, so long ids or wide rows stay under the
 /// backend's `maxPayloadBytes` where a bind count alone would not.
-pub(crate) fn fitting_chunks(
-    ids: &[String],
-    width: usize,
-    fits: impl Fn(&[String]) -> bool,
-) -> Vec<&[String]> {
+pub(crate) fn fitting_chunks<T>(ids: &[T], width: usize, fits: impl Fn(&[T]) -> bool) -> Vec<&[T]> {
     let mut out = Vec::new();
     let mut width = width.max(1);
     let mut rest = ids;
@@ -343,7 +339,7 @@ impl LibraryStore {
             )
         };
         let mut batches = WriteBatches::new(self.db_capabilities(), "holding stamp");
-        for chunk in fitting_chunks(&product_ids, self.lookup_chunk(), |part| {
+        for chunk in fitting_chunks(&product_ids, self.wide_lookup_chunk(), |part| {
             self.admits_statement(&stamp(part))
         }) {
             if let Some(full) = batches.push(stamp(chunk))? {
@@ -406,7 +402,7 @@ impl LibraryStore {
                     .map(|stmt| self.admits_read(&stmt))
                     .unwrap_or(true)
                 };
-                for chunk in fitting_chunks(&ids, self.lookup_chunk(), fits) {
+                for chunk in fitting_chunks(&ids, self.wide_lookup_chunk(), fits) {
                     total += self
                         .remove_selected(scope, of_products(chunk), DeleteGuard::Id)
                         .await?;
@@ -498,7 +494,7 @@ impl LibraryStore {
                     .unwrap_or(true)
                 };
                 let mut total = 0;
-                for chunk in fitting_chunks(ids, self.lookup_chunk(), fits) {
+                for chunk in fitting_chunks(ids, self.wide_lookup_chunk(), fits) {
                     total += self
                         .remove_selected(
                             Scope::Node(node_id),
@@ -570,7 +566,7 @@ impl LibraryStore {
                         .unwrap_or(true)
                 };
                 let mut out = std::collections::BTreeMap::new();
-                for chunk in fitting_chunks(&ids, self.lookup_chunk(), fits) {
+                for chunk in fitting_chunks(&ids, self.wide_lookup_chunk(), fits) {
                     for listing in query(chunk)
                         .into_model::<ListingSource>()
                         .all(&self.db)
@@ -1282,8 +1278,8 @@ mod tests {
     }
 
     /// Stamping and removing by long product ids (UUIDs) sends only
-    /// statements the backend admits: on D1 a bind-count-wide chunk of
-    /// UUIDs is past `maxPayloadBytes`, so the chunks narrow.
+    /// statements the backend admits: the chunks narrow whenever a
+    /// bind-count-wide chunk of UUIDs would pass `maxPayloadBytes`.
     #[tokio::test]
     async fn long_product_ids_fit_the_payload_cap_under_every_profile() {
         for profile in Profile::ALL {

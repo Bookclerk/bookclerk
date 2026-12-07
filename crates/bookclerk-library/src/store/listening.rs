@@ -20,13 +20,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bookclerk_plugin_abi::{DbType, DbValue, TypedDbStatement};
 use bookclerk_resolve::{normalize_identifier, IdentifierScheme};
-use sea_orm::{ColumnTrait, EntityTrait, FromQueryResult, QueryFilter, QuerySelect};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use super::write_batches::WriteBatches;
 use super::{map_listening, now_str, LibraryStore, NewListeningProgress};
 use crate::control_plane::batch;
 use crate::entities::{edition_identifiers, listening_progress, portal_identities};
-use crate::error::{LibraryError, Result};
+use crate::error::Result;
 use crate::models::ListeningProgressRecord;
 
 /// The identifiers a listening item names its book by, as the provider
@@ -57,15 +57,6 @@ pub struct ListeningProgressWrite {
     /// The row as written: every report for its key merged over `before`
     /// the way [`LibraryStore::upsert_listening_progress`] merges one.
     pub after: NewListeningProgress,
-}
-
-/// One portal identity's external user id and row id.
-#[derive(Debug, FromQueryResult)]
-struct IdentityByUser {
-    /// User id at the provider.
-    external_user_id: String,
-    /// `portal_identities.id`.
-    id: i64,
 }
 
 /// Stored identity of one listening row: provider, external user, item.
@@ -180,22 +171,23 @@ impl LibraryStore {
     ) -> Result<BTreeMap<String, BTreeSet<String>>> {
         let values: Vec<String> = values.iter().cloned().collect();
         let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for part in values.chunks(self.lookup_chunk()) {
-            let rows = super::keyset::read_keyset(
-                self,
+        let rows = super::library_model::find_chunked_paged::<edition_identifiers::Entity, _>(
+            self,
+            &values,
+            &[
+                edition_identifiers::Column::Value,
+                edition_identifiers::Column::EditionId,
+                edition_identifiers::Column::Marketplace,
+            ],
+            |part| {
                 edition_identifiers::Entity::find()
                     .filter(edition_identifiers::Column::Scheme.eq(scheme.as_str()))
-                    .filter(edition_identifiers::Column::Value.is_in(part.iter().cloned())),
-                &[
-                    edition_identifiers::Column::Value,
-                    edition_identifiers::Column::EditionId,
-                    edition_identifiers::Column::Marketplace,
-                ],
-            )
-            .await?;
-            for row in rows {
-                found.entry(row.value).or_default().insert(row.edition_id);
-            }
+                    .filter(edition_identifiers::Column::Value.is_in(part.iter().cloned()))
+            },
+        )
+        .await?;
+        for row in rows {
+            found.entry(row.value).or_default().insert(row.edition_id);
         }
         Ok(found)
     }
@@ -221,20 +213,21 @@ impl LibraryStore {
         external_user_ids: &BTreeSet<String>,
     ) -> Result<BTreeMap<String, i64>> {
         let users: Vec<String> = external_user_ids.iter().cloned().collect();
-        let mut found = BTreeMap::new();
-        for part in users.chunks(self.lookup_chunk()) {
-            let rows = portal_identities::Entity::find()
-                .select_only()
-                .column(portal_identities::Column::ExternalUserId)
-                .column(portal_identities::Column::Id)
-                .filter(portal_identities::Column::Provider.eq(provider))
-                .filter(portal_identities::Column::ExternalUserId.is_in(part.iter().cloned()))
-                .into_model::<IdentityByUser>()
-                .all(&self.db)
-                .await
-                .map_err(LibraryError::Orm)?;
-            found.extend(rows.into_iter().map(|r| (r.external_user_id, r.id)));
-        }
+        // One identity per (provider, external user), so a chunk no wider
+        // than the row cap answers whole.
+        let found = super::library_model::find_chunked::<portal_identities::Entity, _>(
+            self,
+            &users,
+            |part| {
+                portal_identities::Entity::find()
+                    .filter(portal_identities::Column::Provider.eq(provider))
+                    .filter(portal_identities::Column::ExternalUserId.is_in(part.iter().cloned()))
+            },
+        )
+        .await?
+        .into_iter()
+        .map(|r| (r.external_user_id, r.id))
+        .collect();
         Ok(found)
     }
 
@@ -330,25 +323,30 @@ impl LibraryStore {
         }
         let mut found = BTreeMap::new();
         for ((provider, user), items) in items_of {
-            for part in items.chunks(self.lookup_chunk()) {
-                for model in listening_progress::Entity::find()
-                    .filter(listening_progress::Column::Provider.eq(provider))
-                    .filter(listening_progress::Column::ExternalUserId.eq(user))
-                    .filter(listening_progress::Column::ExternalItemId.is_in(part.iter().cloned()))
-                    .all(&self.db)
-                    .await
-                    .map_err(LibraryError::Orm)?
-                {
-                    let record = map_listening(model);
-                    found.insert(
-                        (
-                            record.provider.clone(),
-                            record.external_user_id.clone(),
-                            record.external_item_id.clone(),
-                        ),
-                        record,
-                    );
-                }
+            // One row per (provider, user, item).
+            for model in super::library_model::find_chunked::<listening_progress::Entity, _>(
+                self,
+                &items,
+                |part| {
+                    listening_progress::Entity::find()
+                        .filter(listening_progress::Column::Provider.eq(provider))
+                        .filter(listening_progress::Column::ExternalUserId.eq(user))
+                        .filter(
+                            listening_progress::Column::ExternalItemId.is_in(part.iter().cloned()),
+                        )
+                },
+            )
+            .await?
+            {
+                let record = map_listening(model);
+                found.insert(
+                    (
+                        record.provider.clone(),
+                        record.external_user_id.clone(),
+                        record.external_item_id.clone(),
+                    ),
+                    record,
+                );
             }
         }
         Ok(found)
