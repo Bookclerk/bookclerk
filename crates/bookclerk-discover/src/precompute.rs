@@ -2363,6 +2363,28 @@ fn shown_queue_entries<'a>(
         .collect()
 }
 
+/// Whether the library now satisfies a wish a stored feed's cards show:
+/// one of `shown` (from [`shown_queue_entries`]) is among the `satisfied`
+/// entry keys. A satisfied entry no card shows (a sibling the ranking left
+/// out because it was already held) does not count.
+///
+/// # Arguments
+///
+/// * `shown` - The queue entries the stored wish cards show.
+/// * `satisfied` - Entry keys of queue entries the library satisfies.
+///
+/// # Returns
+///
+/// True when the feed is stale because of a wish it shows.
+fn shown_wish_satisfied(
+    shown: &[GlobalQueueEntry],
+    satisfied: &std::collections::BTreeSet<String>,
+) -> bool {
+    shown
+        .iter()
+        .any(|entry| satisfied.contains(&entry.entry_key()))
+}
+
 /// Whether `stored` was ranked from exactly what a ranking would read
 /// now, so ranking again would store the same feed: it names the subject's
 /// taste input revisions as they stand, the active taste (still activated
@@ -2471,10 +2493,8 @@ async fn ranked_from_current_inputs(
     // and every wish card the library now satisfies.
     let shown_wishes =
         shown_queue_entries(stored.feed.shelves.iter().flat_map(|s| &s.items), queue);
-    if !crate::recommend::satisfied_queue_entries(library, &shown_wishes)
-        .await?
-        .is_empty()
-    {
+    let satisfied = crate::recommend::satisfied_queue_entries(library, &shown_wishes).await?;
+    if shown_wish_satisfied(&shown_wishes, &satisfied) {
         return Ok(false);
     }
     let works: Vec<String> = works.into_iter().collect();
@@ -3375,6 +3395,39 @@ mod tests {
             first_requested_at: Utc::now(),
             last_requested_at: Utc::now(),
         }
+    }
+
+    /// The stored feed's wish check, for a card showing the dramatisation
+    /// with the abridged narration's wish folded in and the unabridged
+    /// narration already held: the held sibling keeps the feed current,
+    /// and holding either the shown or the folded recording makes it stale.
+    #[test]
+    fn a_stored_feed_is_stale_once_a_shown_or_folded_wish_is_held() {
+        let mut abridged = track_entry("w", "narration", "wish-a");
+        abridged.recording =
+            bookclerk_library::RecordingTrack::of_expression("narration", "abridged", Some("en"));
+        let narrated = track_entry("w", "narration", "wish-n");
+        let dramatised = track_entry("w", "dramatisation", "wish-d");
+        let queue = vec![narrated.clone(), dramatised.clone(), abridged.clone()];
+        let card = crate::recommend::Recommendation {
+            work_id: Some("w".into()),
+            from_request: true,
+            request_uuid: Some("wish-d".into()),
+            folded_request_uuids: vec!["wish-a".into()],
+            ..crate::recommend::Recommendation::default()
+        };
+        let card: crate::recommend::Recommendation =
+            serde_json::from_str(&serde_json::to_string(&card).unwrap()).unwrap();
+        let shown = shown_queue_entries([&card], queue);
+        let held = |entries: &[&GlobalQueueEntry]| -> std::collections::BTreeSet<String> {
+            entries.iter().map(|e| e.entry_key()).collect()
+        };
+        assert!(!shown_wish_satisfied(&shown, &held(&[&narrated])));
+        assert!(shown_wish_satisfied(
+            &shown,
+            &held(&[&narrated, &dramatised])
+        ));
+        assert!(shown_wish_satisfied(&shown, &held(&[&narrated, &abridged])));
     }
 
     #[test]
