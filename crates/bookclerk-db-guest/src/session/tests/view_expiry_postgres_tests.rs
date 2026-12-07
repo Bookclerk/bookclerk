@@ -108,45 +108,54 @@ async fn postgres_a_rollback_crossing_expiry_frees_the_lane_after_it_ends() {
     let lane = LanePermit {
         _lane: Some(Arc::clone(&lanes).acquire_owned().await.expect("lane")),
     };
+    let lifetime = std::time::Duration::from_secs(2);
+    let opened = std::time::Instant::now();
     let txn_id = spawn_txn_worker(
         pool.clone(),
         TxnPermit::Lane(lane),
         IsolationReq::ConsistentSnapshot,
-        Some(std::time::Duration::from_millis(400)),
+        Some(lifetime),
     )
     .await
     .expect("view");
-    // The close starts 100 ms before expiry and its rollback is held for
-    // 600 ms, so the view expires while the rollback is under way.
-    PAUSED_ROLLBACKS
-        .lock()
-        .expect("paused rollbacks")
-        .insert(txn_id.clone(), std::time::Duration::from_millis(600));
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let closing = std::time::Instant::now();
-    let watcher = {
-        let lanes = Arc::clone(&lanes);
-        let admin = admin.clone();
-        let db_name = db_name.clone();
-        tokio::spawn(async move {
-            let _next = lanes.acquire().await.expect("lane");
-            (closing.elapsed(), backend_busy(&admin, &db_name).await)
-        })
-    };
-    guest_release_view(txn_id)
-        .await
-        .expect("closing a view at its expiry succeeds");
-    let (freed_after, busy_when_freed) =
-        tokio::time::timeout(std::time::Duration::from_secs(10), watcher)
-            .await
-            .expect("the view's lane frees")
-            .expect("watcher");
-    assert!(
-        freed_after >= std::time::Duration::from_millis(550),
-        "the lane freed {freed_after:?} into a 600 ms rollback"
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    PAUSED_ROLLBACKS.lock().expect("paused rollbacks").insert(
+        txn_id.clone(),
+        RollbackHold {
+            entered: entered_tx,
+            release: release_rx,
+        },
     );
+    let close = tokio::spawn(guest_release_view(txn_id));
+    // The close is inside its rollback well before the view's end.
+    tokio::time::timeout(std::time::Duration::from_secs(1), entered_rx)
+        .await
+        .expect("the close reaches its rollback before expiry")
+        .expect("hold entered");
     assert!(
-        !busy_when_freed,
+        opened.elapsed() < lifetime,
+        "the rollback began before expiry"
+    );
+    // Let the view's end pass while the rollback is held.
+    tokio::time::sleep(lifetime.saturating_sub(opened.elapsed()) + lifetime / 4).await;
+    assert_eq!(
+        lanes.available_permits(),
+        0,
+        "the lane stays held while the rollback runs past the view's end"
+    );
+    let _ = release_tx.send(());
+    tokio::time::timeout(std::time::Duration::from_secs(10), close)
+        .await
+        .expect("the close finishes")
+        .expect("close task")
+        .expect("closing a view whose rollback crossed its expiry succeeds");
+    let _next = tokio::time::timeout(std::time::Duration::from_secs(10), lanes.acquire())
+        .await
+        .expect("the view's lane frees")
+        .expect("lane");
+    assert!(
+        !backend_busy(&admin, &db_name).await,
         "the lane freed before the view's rollback finished"
     );
 }

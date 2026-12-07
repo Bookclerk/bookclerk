@@ -1949,21 +1949,32 @@ async fn pop_finish(
     }
 }
 
-/// Transactions whose rollback a test holds back, with how long, so a
-/// rollback can be made to cross a view's expiry.
+/// A test's hold on one transaction's rollback: the rollback reports that
+/// it has reached the hold, then waits until the test lets it go.
 #[cfg(test)]
-static PAUSED_ROLLBACKS: LazyLock<std::sync::Mutex<HashMap<String, std::time::Duration>>> =
+struct RollbackHold {
+    /// Fired once the rollback reaches the hold.
+    entered: tokio::sync::oneshot::Sender<()>,
+    /// Resolves (or is dropped) when the test lets the rollback go on.
+    release: tokio::sync::oneshot::Receiver<()>,
+}
+
+/// Transactions whose rollback a test holds back, so a rollback can be made
+/// to cross a view's expiry.
+#[cfg(test)]
+static PAUSED_ROLLBACKS: LazyLock<std::sync::Mutex<HashMap<String, RollbackHold>>> =
     LazyLock::new(Default::default);
 
-/// Waits out the pause a test set for `txn_id`'s rollback, if any.
+/// Waits at the hold a test set for `txn_id`'s rollback, if any.
 #[cfg(test)]
 async fn pause_rollback_for_test(txn_id: &str) {
-    let pause = PAUSED_ROLLBACKS
+    let hold = PAUSED_ROLLBACKS
         .lock()
         .ok()
         .and_then(|mut paused| paused.remove(txn_id));
-    if let Some(pause) = pause {
-        tokio::time::sleep(pause).await;
+    if let Some(hold) = hold {
+        let _ = hold.entered.send(());
+        let _ = hold.release.await;
     }
 }
 

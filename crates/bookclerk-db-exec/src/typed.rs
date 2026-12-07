@@ -3482,6 +3482,9 @@ where
                         && backend == sea_orm::DatabaseBackend::Postgres
                         && stmt.kind.wrap_select_limit()
                     {
+                        // The probe gets only the time left, not a fresh
+                        // timeout counted from when the SELECT began.
+                        bound_statement_by_deadline(txn, backend, &session).await?;
                         record_postgres_empty_result_columns(txn, &sql, &stmt.parameters).await?;
                     }
                     statement_result_from_query_results(&engine_rows, stmt.kind, stmt_caps, row_cap)
