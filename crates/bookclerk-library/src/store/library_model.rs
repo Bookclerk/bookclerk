@@ -270,6 +270,33 @@ const CREDIT_RECEIPT_STATEMENTS: usize = 10;
 const CREDIT_BATCH_STATEMENTS: usize =
     bookclerk_plugin_abi::HOST_MIN_STATEMENTS as usize - CREDIT_RECEIPT_STATEMENTS;
 
+/// Most encoded bytes of a credit batch's whole request (receipt and live
+/// bump included): seven eighths of the BookclerkSQL minimum
+/// `maxRequestBytes` every adapter accepts, so the `edition_updated` event
+/// [`announce_credits`] adds to the last batch, and the request's hash and
+/// deadline, still fit.
+const CREDIT_BATCH_BYTES: usize = bookclerk_plugin_abi::HOST_MIN_REQUEST_BYTES as usize / 8 * 7;
+
+/// Whether `batch`, compiled as the `writeCredits` operation it is sent as,
+/// encodes within [`CREDIT_BATCH_BYTES`]. Names run to
+/// [`resolve::listing::MAX_TEXT_BYTES`] and each is bound several times,
+/// so a batch of long names reaches the byte limit well before the
+/// statement cap. A batch that cannot be compiled or encoded is reported
+/// as not fitting.
+fn credit_batch_fits(batch: &CreditBatchParams) -> bool {
+    let operation_id = Uuid::nil().to_string();
+    let params = crate::atomic_ops::DbAtomicParams::WriteCredits(Box::new(batch.clone()));
+    crate::sql_plan::compile_named_request(&operation_id, &params, &now_str())
+        .ok()
+        .and_then(|compiled| {
+            bookclerk_plugin_abi::encoded_execute_request_bytes(
+                &compiled.into_typed_request(operation_id),
+            )
+            .ok()
+        })
+        .is_some_and(|bytes| bytes.len() <= CREDIT_BATCH_BYTES)
+}
+
 /// Most row inserts in one credit batch: one statement of every batch is
 /// kept for the `edition_updated` event the last batch carries
 /// ([`announce_credits`]), so the event commits with the rows it announces.
@@ -986,10 +1013,7 @@ fn credit_batches(
     // (the snapshot's "credited" marker) is committed after the rest of it.
     let mut writes: Vec<&resolve::CreditWrite> = plan.credits.iter().collect();
     writes.sort_by_key(|w| std::cmp::Reverse(w.position));
-    for write in writes {
-        if batch.statement_count() + 2 > CREDIT_ROW_STATEMENTS {
-            batches.push(std::mem::take(&mut batch));
-        }
+    let add_credit = |batch: &mut CreditBatchParams, write: &resolve::CreditWrite| {
         let row = contributor_row(listing, &write.credit, work_id);
         let contributor_id = row.id.clone();
         if !batch.contributors.iter().any(|c| c.id == contributor_id) {
@@ -1002,26 +1026,50 @@ fn credit_batches(
             role: write.credit.role.as_str().to_string(),
             position: i64::from(write.position),
         });
+    };
+    for write in writes {
+        if batch.statement_count() + 2 > CREDIT_ROW_STATEMENTS {
+            batches.push(std::mem::take(&mut batch));
+        }
+        // Long names fill the request before the statement cap: a credit
+        // that would pass the byte budget starts the next batch.
+        let mut grown = batch.clone();
+        add_credit(&mut grown, write);
+        if batch.credits.is_empty() || credit_batch_fits(&grown) {
+            batch = grown;
+        } else {
+            batches.push(std::mem::take(&mut batch));
+            add_credit(&mut batch, write);
+        }
     }
     // A work's series go in one batch: the snapshot treats any stored entry
     // as the whole set, so they must never be part-written.
-    if batch.statement_count() > 0
-        && batch.statement_count() + 2 * plan.series.len() > CREDIT_ROW_STATEMENTS
-    {
-        batches.push(std::mem::take(&mut batch));
-    }
-    for write in &plan.series {
-        let row = series_row(listing, &write.entry, &write.work_id);
-        let series_id = row.id.clone();
-        if !batch.series.iter().any(|s| s.id == series_id) {
-            batch.series.push(row);
+    let add_series = |batch: &mut CreditBatchParams| {
+        for write in &plan.series {
+            let row = series_row(listing, &write.entry, &write.work_id);
+            let series_id = row.id.clone();
+            if !batch.series.iter().any(|s| s.id == series_id) {
+                batch.series.push(row);
+            }
+            batch.series_entries.push(SeriesEntryRow {
+                series_id,
+                work_id: write.work_id.clone(),
+                position: write.entry.position.clone(),
+                sort_position: write.entry.sort_position(),
+            });
         }
-        batch.series_entries.push(SeriesEntryRow {
-            series_id,
-            work_id: write.work_id.clone(),
-            position: write.entry.position.clone(),
-            sort_position: write.entry.sort_position(),
-        });
+    };
+    if !plan.series.is_empty() {
+        let mut grown = batch.clone();
+        add_series(&mut grown);
+        if batch.statement_count() > 0
+            && (grown.statement_count() > CREDIT_ROW_STATEMENTS || !credit_batch_fits(&grown))
+        {
+            batches.push(std::mem::take(&mut batch));
+            add_series(&mut batch);
+        } else {
+            batch = grown;
+        }
     }
     if batch.statement_count() > 0 {
         batches.push(batch);
@@ -4938,6 +4986,35 @@ mod store_tests {
             .all(|b| b.statement_count() <= CREDIT_BATCH_STATEMENTS));
     }
 
+    /// Credits with long names split by request bytes, not only by
+    /// statements (44 credits fit one batch's statement cap, but not its
+    /// bytes): every batch's `writeCredits`
+    /// request stays inside the byte budget, and every credit is planned.
+    #[test]
+    fn long_credit_names_split_by_request_bytes() {
+        let mut draft = dune("audible", "B001");
+        draft.credits = (0..44)
+            .map(|i| {
+                let name = format!("{i:02} {}", "N".repeat(1024));
+                (name, resolve::CreditRole::Cast, None)
+            })
+            .collect();
+        let listing = resolve::Listing::from_draft(&draft).unwrap();
+        let plan = resolve::resolve(
+            &listing,
+            &account("a1"),
+            &resolve::Snapshot::default(),
+            &mut UuidIds::default(),
+        );
+        let batches =
+            announce_credits(credit_batches(&plan, &listing, "w1", true), &listing, &plan);
+        assert!(batches.len() > 1, "long names need several batches");
+        assert!(batches.iter().all(credit_batch_fits));
+        let credits: usize = batches.iter().map(|b| b.credits.len()).sum();
+        assert_eq!(credits, plan.credits.len());
+        assert!(credits >= 44);
+    }
+
     #[test]
     fn flat_rows_become_listings() {
         let mut book = NewBook::minimal("B00X", "a1", "", "Dune &amp; More");
@@ -5405,6 +5482,39 @@ mod store_tests {
                 .await
                 .unwrap();
             assert_eq!(stored, 120, "{profile:?}");
+        }
+    }
+
+    /// A listing whose 44 credits carry 1 KiB names is recorded whole
+    /// under every profile: its credit batches are sized on
+    /// request bytes, so none is refused for its size.
+    #[tokio::test]
+    async fn long_credit_names_record_under_every_profile() {
+        use crate::entities::credits;
+        use crate::test_support::Profile;
+        use sea_orm::PaginatorTrait;
+        for profile in Profile::ALL {
+            let store = crate::test_support::sqlite::memory(profile)
+                .await
+                .into_store();
+            let mut draft = dune("audible", "B001");
+            draft.credits = (0..44)
+                .map(|i| {
+                    let name = format!("{i:02} {}", "N".repeat(1024));
+                    (name, resolve::CreditRole::Cast, None)
+                })
+                .collect();
+            let listing = resolve::Listing::from_draft(&draft).unwrap();
+            store
+                .record_listing(&listing, &account("a1"))
+                .await
+                .unwrap();
+            let cast = credits::Entity::find()
+                .filter(credits::Column::Role.eq(resolve::CreditRole::Cast.as_str()))
+                .count(&store.db)
+                .await
+                .unwrap();
+            assert!(cast >= 44, "{profile:?}: {cast} cast credits");
         }
     }
 }
