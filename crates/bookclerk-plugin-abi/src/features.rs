@@ -16,9 +16,13 @@ pub const FEATURE_STORAGE_MOVE: &str = crate::plugin_capnp::FEATURE_STORAGE_MOVE
 pub const FEATURE_STORAGE_MOVE_MANY: &str = crate::plugin_capnp::FEATURE_STORAGE_MOVE_MANY;
 
 /// Guest enforces [`super::MoveOptions::if_source_match`] on
-/// [`super::Destination::move_object`] atomically, so the host moves a listed
+/// [`super::Destination::move_object`] itself, so the host moves a listed
 /// object natively instead of copying it and calling
 /// [`super::Destination::delete_if_match`].
+///
+/// Where the guest cannot rename atomically it may copy the listed bytes to
+/// the target, keep the source and still answer `conflict`, so a caller
+/// must expect a published target after a conflict.
 pub const FEATURE_STORAGE_CONDITIONED_MOVE: &str =
     crate::plugin_capnp::FEATURE_STORAGE_CONDITIONED_MOVE;
 
