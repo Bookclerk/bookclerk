@@ -645,6 +645,29 @@ fn fuzz_corpus_connections_request_replays() {
     assert!(refused > 0, "every connections_request seed was accepted");
 }
 
+/// The `entity_browse_cursor` oracle, shared with the fuzz target: a browse cursor
+/// is accepted exactly when it is short unpadded base64url of a JSON object
+/// with `id` and optionally `name_key` as strings of at most 1024 bytes.
+#[path = "../../../fuzz/oracles/entity_browse_cursor.rs"]
+mod entity_browse_cursor_oracle;
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_entity_browse_cursor_replays() {
+    let (mut accepted, mut refused) = (0, 0);
+    for path in corpus_files("entity_browse_cursor") {
+        if entity_browse_cursor_oracle::check(&std::fs::read(&path).expect("read")) {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert!(accepted > 0, "no entity_browse_cursor seed was accepted");
+    assert!(refused > 0, "every entity_browse_cursor seed was accepted");
+}
+
 /// The `notify_cursor` oracle, shared with the fuzz target: a page cursor
 /// is accepted exactly when it is short unpadded base64url of a JSON object
 /// with exactly `created_at` and `id` as strings of at most 128 bytes.

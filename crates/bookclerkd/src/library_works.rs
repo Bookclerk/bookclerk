@@ -777,6 +777,13 @@ pub(crate) fn read_failed(route: &str, err: &bookclerk_library::LibraryError) ->
     )
 }
 
+impl WorkSummaryJson {
+    /// Same-origin path of the work's cover, when it has one.
+    pub(crate) fn cover_path(&self) -> Option<&str> {
+        self.cover_path.as_deref()
+    }
+}
+
 /// The wire form of one index row.
 fn summary(row: LibraryWorkRow, cover_path: Option<String>) -> WorkSummaryJson {
     WorkSummaryJson {

@@ -7497,6 +7497,7 @@ pub(crate) mod discover;
 pub(crate) mod edition_copies;
 pub(crate) mod edition_enrichment;
 pub(crate) mod edition_files;
+pub(crate) mod entity_pages;
 pub(crate) mod event_outbox;
 pub(crate) mod holdings;
 pub(crate) mod keyset;

@@ -237,7 +237,10 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    async fn editions_by_id(&self, ids: &[String]) -> Result<BTreeMap<String, editions::Model>> {
+    pub(super) async fn editions_by_id(
+        &self,
+        ids: &[String],
+    ) -> Result<BTreeMap<String, editions::Model>> {
         Ok(find_chunked_paged(self, ids, &[editions::Column::Id], |c| {
             editions::Entity::find().filter(editions::Column::Id.is_in(c.iter().cloned()))
         })
@@ -252,7 +255,7 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    async fn expressions_by_id(
+    pub(super) async fn expressions_by_id(
         &self,
         ids: &[String],
     ) -> Result<BTreeMap<String, expressions::Model>> {

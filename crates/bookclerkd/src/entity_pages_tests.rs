@@ -1,0 +1,268 @@
+//! Route tests for the series, person and Library browse pages, driven
+//! through the router with the operator and with a scoped patron.
+
+use axum::http::{header, StatusCode};
+use bookclerk_library::{
+    CatalogListing, LibraryStore, ListingDetail, ListingOffer, NewBook, OfferAudience,
+};
+use bookclerk_resolve as resolve;
+
+/// Scans `title` onto `acct` by `author` and narrator, in the Audible
+/// series "Dune" (`SDUNE`) at `position` when given; returns its work.
+async fn scan(
+    library: &LibraryStore,
+    asin: &str,
+    title: &str,
+    author: &str,
+    position: Option<&str>,
+) -> String {
+    let mut book = NewBook::minimal(asin, "acct", "us", title);
+    book.authors = Some(author.into());
+    book.narrators = Some("Scott Brick".into());
+    if let Some(position) = position {
+        book.series = Some("Dune".into());
+        book.series_asin = Some("SDUNE".into());
+        book.series_index = Some(position.into());
+    }
+    let saved = library.upsert_book(&book).await.expect("book");
+    library
+        .work_of_holding(&saved.holding_id)
+        .await
+        .expect("work read")
+        .expect("a scanned title has a work")
+}
+
+/// Records book 3 of Dune as an Audible listing the library does not
+/// hold, priced at $14.99.
+async fn pool_book(library: &LibraryStore) {
+    let draft = resolve::ListingDraft {
+        plugin_key: "audible".into(),
+        marketplace: Some("us".into()),
+        product_id: "B003".into(),
+        work_kind: Some(resolve::WorkKind::Book),
+        expression_kind: Some(resolve::ExpressionKind::Narration),
+        media_kind: Some(resolve::MediaKind::Audio),
+        language: Some("en".into()),
+        title: "Children of Dune".into(),
+        credits: vec![("Frank Herbert".into(), resolve::CreditRole::Author, None)],
+        series: vec![("Dune".into(), Some("3".into()))],
+        store_ids: vec![resolve::DraftStoreId {
+            kind: Some(resolve::StoreEntityKind::Series),
+            name: "Dune".into(),
+            value: "SDUNE".into(),
+        }],
+        ..resolve::ListingDraft::default()
+    };
+    library
+        .record_catalog_listings(&[CatalogListing {
+            draft,
+            detail: ListingDetail {
+                authors: Some("Frank Herbert".into()),
+                series: Some("Dune".into()),
+                series_index: Some("3".into()),
+                ..ListingDetail::default()
+            },
+            offers: vec![ListingOffer {
+                audience: OfferAudience::NonMember,
+                price_cents: Some(1499),
+                price_label: Some("$14.99".into()),
+                currency: Some("USD".into()),
+                observed_at: chrono::Utc::now(),
+            }],
+        }])
+        .await
+        .expect("pool listing");
+}
+
+/// GETs `uri` as the operator, or with `cookie`.
+async fn get_json(
+    app: &axum::Router,
+    cookie: Option<&str>,
+    uri: &str,
+) -> (StatusCode, serde_json::Value) {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    let request = axum::http::Request::builder().uri(uri);
+    let request = match cookie {
+        Some(cookie) => request.header(header::COOKIE, cookie),
+        None => request.header(header::AUTHORIZATION, "Bearer op-token-pages"),
+    };
+    let response = app
+        .clone()
+        .oneshot(request.body(axum::body::Body::empty()).expect("request"))
+        .await
+        .expect("response");
+    let status = response.status();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+/// The `name` of every element of `list`.
+fn names(list: &serde_json::Value) -> Vec<String> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v["name"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[tokio::test]
+async fn pages_show_held_books_then_store_cards_and_respect_a_scope() {
+    use bookclerk_library::control_plane::{
+        set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
+    };
+    let (_state, app, library) = crate::auth::tests::phase2_harness("op-token-pages").await;
+    library
+        .upsert_account("audible", "acct", "us", None, true, "audible")
+        .await
+        .expect("account");
+    let ids = vec![
+        scan(&library, "B001", "Dune", "Frank Herbert", Some("1")).await,
+        scan(&library, "B002", "Dune Messiah", "Frank Herbert", Some("2")).await,
+        scan(&library, "B009", "Piranesi", "Susanna Clarke", None).await,
+    ];
+    library.refresh_library_works(&ids).await.expect("refresh");
+    pool_book(&library).await;
+
+    // The Library's series list: one tile, two held books.
+    let (status, list) = get_json(&app, None, "/api/library/series").await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(names(&list["items"]), ["Dune"]);
+    assert_eq!(list["items"][0]["works"], 2);
+    let series_id = list["items"][0]["id"].as_str().expect("id").to_string();
+
+    // The series page: two held entries, then the store's book 3 with its
+    // price, and the sum of what is missing.
+    let (status, page) = get_json(&app, None, &format!("/api/series/{series_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["name"], "Dune");
+    assert_eq!(page["held"], 2);
+    let entries = page["entries"].as_array().expect("entries");
+    let positions: Vec<_> = entries.iter().map(|e| e["position"].clone()).collect();
+    assert_eq!(positions, ["1", "2", "3"], "{page}");
+    assert!(entries[0]["held"].is_object());
+    assert!(entries[2]["card"].is_object());
+    assert_eq!(entries[2]["card"]["title"], "Children of Dune");
+    assert_eq!(entries[2]["wished"], false);
+    assert_eq!(page["missing"]["total_cents"], 1499, "{page}");
+    assert_eq!(page["missing"]["source"], "audible");
+    // The series' Audible id has never been listed, but no listing store
+    // runs here, so nothing is queued.
+    assert_eq!(page["store"]["filling"], false);
+
+    // The names of a work link to the pages.
+    let dune = &ids[0];
+    let (status, names_of) = get_json(&app, None, &format!("/api/works/{dune}/entities")).await;
+    assert_eq!(status, StatusCode::OK, "{names_of}");
+    assert_eq!(names(&names_of["series"]), ["Dune"]);
+    assert_eq!(names(&names_of["authors"]), ["Frank Herbert"]);
+    assert_eq!(names(&names_of["narrators"]), ["Scott Brick"]);
+    let author = names_of["authors"][0]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+
+    // The author page: their held book and their series; the narrator page
+    // of the same work lists it too.
+    let (status, person) = get_json(&app, None, &format!("/api/contributors/{author}")).await;
+    assert_eq!(status, StatusCode::OK, "{person}");
+    assert_eq!(person["role"], "author");
+    assert_eq!(person["held"].as_array().map(Vec::len), Some(1));
+    assert_eq!(names(&person["series"]), ["Dune"]);
+    assert_eq!(names(&person["collaborators"]), ["Scott Brick"]);
+    let narrator = names_of["narrators"][0]["id"].as_str().expect("id");
+    let (status, person) = get_json(
+        &app,
+        None,
+        &format!("/api/contributors/{narrator}?role=narrator"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{person}");
+    assert_eq!(person["held"].as_array().map(Vec::len), Some(1));
+    let (status, _) = get_json(
+        &app,
+        None,
+        &format!("/api/contributors/{narrator}?role=editor"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = get_json(&app, None, "/api/series/nope").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = get_json(&app, None, "/api/contributors/nope").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Authors page by page: Frank Herbert twice (no store id joins the
+    // two scanned works), then Susanna Clarke.
+    let (status, first) = get_json(&app, None, "/api/library/authors?limit=2").await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(names(&first["items"]), ["Frank Herbert", "Frank Herbert"]);
+    let cursor = first["next_cursor"].as_str().expect("a next page");
+    let (_, second) = get_json(
+        &app,
+        None,
+        &format!("/api/library/authors?limit=2&cursor={cursor}"),
+    )
+    .await;
+    assert_eq!(names(&second["items"]), ["Susanna Clarke"]);
+    assert!(second["next_cursor"].is_null());
+    let (status, _) = get_json(&app, None, "/api/library/narrators?cursor=nope").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // A patron whose scope hides Frank Herbert finds neither his series
+    // nor his page, and no tile names them.
+    let cookie = crate::auth::tests::portal_cookie_for(&library, "test", "member-ext").await;
+    let member = library
+        .get_portal_identity("test", "member-ext")
+        .await
+        .expect("read")
+        .expect("identity")
+        .user_id
+        .expect("a member user");
+    set_patron_scope(
+        &library,
+        member,
+        Some(PatronScope {
+            rules: vec![ScopeRule {
+                field: ScopeField::Author,
+                value: "Frank Herbert".into(),
+                effect: RuleEffect::Exclude,
+            }],
+            ..PatronScope::default()
+        }),
+    )
+    .await
+    .expect("scope");
+    let (status, _) = get_json(&app, Some(&cookie), &format!("/api/series/{series_id}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = get_json(&app, Some(&cookie), &format!("/api/contributors/{author}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, list) = get_json(&app, Some(&cookie), "/api/library/series").await;
+    assert_eq!(names(&list["items"]), Vec::<String>::new());
+    let (_, list) = get_json(&app, Some(&cookie), "/api/library/authors").await;
+    assert_eq!(names(&list["items"]), ["Susanna Clarke"]);
+    let (status, names_of) =
+        get_json(&app, Some(&cookie), &format!("/api/works/{dune}/entities")).await;
+    assert_eq!(status, StatusCode::OK);
+    // The work itself is hidden, so its narrator, whom no rule names, is
+    // not listed either.
+    assert_eq!(names_of["authors"], serde_json::json!([]), "{names_of}");
+    assert_eq!(names_of["narrators"], serde_json::json!([]), "{names_of}");
+    assert_eq!(names_of["series"], serde_json::json!([]), "{names_of}");
+    // A work the scope admits still lists its names.
+    let piranesi = &ids[2];
+    let (_, names_of) = get_json(
+        &app,
+        Some(&cookie),
+        &format!("/api/works/{piranesi}/entities"),
+    )
+    .await;
+    assert_eq!(names(&names_of["authors"]), ["Susanna Clarke"]);
+    assert_eq!(names(&names_of["narrators"]), ["Scott Brick"]);
+}

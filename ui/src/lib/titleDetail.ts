@@ -43,6 +43,11 @@ export type TitleDetail = {
    * it: the dialog then loads that work and shows the library's record.
    */
   held_work_id?: string | null;
+  /**
+   * The catalog work a store card names, held or not: only used to link the
+   * dialog's names to their series and person pages.
+   */
+  catalog_work_id?: string | null;
   /** The caller's own state for the library work, when they recorded one. */
   user_state?: WorkState | null;
   /** Whether the caller can keep their own state for the library work. */
@@ -131,6 +136,7 @@ export function titleDetailFromCatalog(
     wishlist_uuid: title.wishlist_uuid,
     wish_work_id: title.wish_work_id,
     held_work_id: title.library_work_id ?? null,
+    catalog_work_id: title.catalog_work_id ?? null,
     store_editions: title.store_editions,
     sources: title.sources,
     purchase_hints: title.purchase_hints,

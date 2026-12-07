@@ -3,6 +3,7 @@ import { RefreshCw, ScanSearch } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { ContinueListening } from "@/components/ContinueListening";
+import { EntityBrowseGrid } from "@/components/EntityBrowseGrid";
 import { LibraryTagsEditor } from "@/components/LibraryTagsEditor";
 import { TitleDetailModal, type TitleMetaSearchKind } from "@/components/TitleDetailModal";
 import { ConvertBookPanel } from "@/components/ConvertBookPanel";
@@ -31,6 +32,7 @@ import {
   triggerScan,
   type AcquireStatus,
   type AuthRole,
+  type EntityKind,
   type EventDeliveryInfo,
   type JobInfo,
   type MeaningStatus,
@@ -73,6 +75,45 @@ import { playWork } from "@/lib/webPlayer";
 import { cn, pageWidthClass } from "@/lib/utils";
 
 const PAGE_SIZE = 40;
+
+/** What the Library lists: its titles, or the series, authors or narrators of them. */
+type BrowseMode = "titles" | EntityKind;
+
+/** The Library's browse modes, in the order the switch shows them. */
+const BROWSE_MODES: { value: BrowseMode; label: string }[] = [
+  { value: "titles", label: "Titles" },
+  { value: "series", label: "Series" },
+  { value: "authors", label: "Authors" },
+  { value: "narrators", label: "Narrators" },
+];
+
+/**
+ * The browse mode the address names (`?browse=series`), so Back from a
+ * series or person page returns to the list it was opened from.
+ *
+ * @returns The mode, `titles` when the address names none.
+ */
+function browseFromLocation(): BrowseMode {
+  const v = new URLSearchParams(window.location.search).get("browse");
+  return v === "series" || v === "authors" || v === "narrators" ? v : "titles";
+}
+
+/**
+ * Writes the browse mode into the address without a history entry.
+ *
+ * @param mode - The mode now shown.
+ */
+function rememberBrowse(mode: BrowseMode): void {
+  const params = new URLSearchParams(window.location.search);
+  if (mode === "titles") params.delete("browse");
+  else params.set("browse", mode);
+  const search = params.toString();
+  window.history.replaceState(
+    window.history.state,
+    "",
+    `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`,
+  );
+}
 
 /** What a title load does; see `loadWorks` in {@link LibraryPage}. */
 type LoadKind = "replace" | "reload" | "append";
@@ -157,6 +198,11 @@ export function LibraryPage({
   const byMeaning = searchMode === "meaning" && meaning?.search === "ready";
   const [statusFilter, setStatusFilter] = useState<AcquireStatus | "all">("all");
   const [mediaFilter, setMediaFilter] = useState<MediaKind | "all">("all");
+  const [browse, setBrowseState] = useState<BrowseMode>(browseFromLocation);
+  const setBrowse = (mode: BrowseMode) => {
+    setBrowseState(mode);
+    rememberBrowse(mode);
+  };
   const [sortKey, setSortKey] = useState<WorkSort>("title");
   const [facet, setFacet] = useState<WorkFacet | "all">("all");
   // The chosen value of `facet`; null until one is chosen.
@@ -546,6 +592,10 @@ export function LibraryPage({
     }
   }, [canAcquire]);
 
+  // Bumped by the header's Refresh so a series, author or narrator list
+  // reads its first page again.
+  const [gridReloads, setGridReloads] = useState(0);
+
   const refresh = useCallback(async () => {
     setFacetReads((n) => n + 1);
     await Promise.all([loadWorks("replace"), refreshMeta(), refreshMeaning()]);
@@ -602,6 +652,8 @@ export function LibraryPage({
     pageOrder,
     otherLibraries.view?.books.length,
     otherLibraries.refreshGeneration,
+    // The title list's sentinel is mounted only in the Titles view.
+    browse,
   ]);
 
   useEffect(() => {
@@ -644,7 +696,8 @@ export function LibraryPage({
       changes.disconnect();
       observer.disconnect();
     };
-  }, [role]);
+    // The rows container is mounted only in the Titles view.
+  }, [role, browse]);
 
   // The open work's detail, read when a row is opened; a detail read for
   // another work is never shown.
@@ -836,7 +889,10 @@ export function LibraryPage({
               ) : (
                 <Button
                   variant="secondary"
-                  onClick={() => void refresh()}
+                  onClick={() => {
+                    setGridReloads((n) => n + 1);
+                    void refresh();
+                  }}
                   disabled={busyKey !== null}
                 >
                   <RefreshCw className="h-4 w-4" />
@@ -845,157 +901,188 @@ export function LibraryPage({
               )
             }
           />
-          <div className="flex flex-col gap-2">
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <Input
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                placeholder={
-                  byMeaning
-                    ? "Describe what you are looking for…"
-                    : "Search title, author:, narrator:, series:, asin:…"
-                }
-              />
-              {meaning && meaning.search !== "no_model" ? (
-                <div
-                  role="group"
-                  aria-label="Search by"
-                  className="flex shrink-0 overflow-hidden rounded-md border border-ink/15 bg-card-strong text-sm shadow-sm"
-                >
-                  {SEARCH_MODES.map((mode) => {
-                    const preparing = mode.value === "meaning" && meaning.search !== "ready";
-                    const on = mode.value === (byMeaning ? "meaning" : "words");
-                    return (
-                      <button
-                        key={mode.value}
-                        type="button"
-                        aria-pressed={on}
-                        disabled={preparing}
-                        title={
-                          preparing
-                            ? "The library is still being prepared for search by meaning"
-                            : mode.hint
-                        }
-                        onClick={() => setSearchMode(mode.value)}
-                        className={cn(
-                          "flex-1 px-3 py-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal/50 disabled:cursor-not-allowed disabled:text-ink/70",
-                          on ? "bg-teal/15 font-semibold text-ink" : "text-ink hover:bg-card-mid",
-                        )}
-                      >
-                        {mode.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null}
-            </div>
-            <div
-              className={cn(
-                "grid grid-cols-1 gap-2 sm:grid-cols-3",
-                otherHosts.length > 0 ? "lg:grid-cols-6" : "lg:grid-cols-5",
-              )}
-            >
-              {otherHosts.length > 0 ? (
-                <select
-                  value={shownPlace}
-                  onChange={(e) => setPlace(e.target.value as LibraryPlace)}
-                  className={selectClassName}
-                  aria-label="Library"
-                >
-                  <option value="all">Every library</option>
-                  <option value="this">This library</option>
-                  <option value="other">Other libraries</option>
-                  <option value="yours">Yours in other libraries</option>
-                  {otherHosts.length > 1 || shownPlace.startsWith("host:")
-                    ? otherHosts.map((host) => (
-                        <option key={host} value={`host:${host}`}>
-                          {host}
-                        </option>
-                      ))
-                    : null}
-                </select>
-              ) : null}
-              <select
-                value={facet}
-                onChange={(e) => {
-                  setFacet(e.target.value as WorkFacet | "all");
-                  setFacetValue(null);
-                }}
-                className={selectClassName}
-                aria-label="Filter by"
+          <div
+            role="group"
+            aria-label="Show"
+            className="flex w-full overflow-hidden rounded-md border border-ink/15 bg-card-strong text-sm shadow-sm sm:w-fit"
+          >
+            {BROWSE_MODES.map((mode) => (
+              <button
+                key={mode.value}
+                type="button"
+                aria-pressed={browse === mode.value}
+                onClick={() => setBrowse(mode.value)}
+                className={cn(
+                  "flex-1 px-3 py-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal/50",
+                  browse === mode.value
+                    ? "bg-teal/15 font-semibold text-ink"
+                    : "text-ink hover:bg-card-mid",
+                )}
               >
-                {FACET_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.value === "all" ? opt.label : `Filter: ${opt.label}`}
-                  </option>
-                ))}
-              </select>
-              {facet !== "all" ? (
-                <select
-                  value={facetValue ?? ""}
-                  onChange={(e) => setFacetValue(e.target.value === "" ? null : e.target.value)}
-                  className={selectClassName}
-                  aria-label="Filter value"
-                  disabled={facetValues === null}
-                >
-                  <option value="">{facetValues === null ? "Loading…" : "Any"}</option>
-                  {facetOptionGroups(facetValues ?? []).map(({ group, options }) => {
-                    const items = options.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ));
-                    return group ? (
-                      <optgroup key={group} label={group}>
-                        {items}
-                      </optgroup>
-                    ) : (
-                      items
-                    );
-                  })}
-                </select>
-              ) : null}
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as AcquireStatus | "all")}
-                className={selectClassName}
-                aria-label="Acquire status"
-              >
-                {STATUS_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={mediaFilter}
-                onChange={(e) => setMediaFilter(e.target.value as MediaKind | "all")}
-                className={selectClassName}
-                aria-label="Format"
-              >
-                {MEDIA_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={debouncedQ ? "relevance" : sortKey}
-                onChange={(e) => setSortKey(e.target.value as WorkSort)}
-                className={selectClassName}
-                aria-label="Sort by"
-                disabled={Boolean(debouncedQ)}
-              >
-                {debouncedQ ? <option value="relevance">Sort: Best match</option> : null}
-                {SORT_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    Sort: {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+                {mode.label}
+              </button>
+            ))}
           </div>
-          {error ? (
+          {browse === "titles" ? (
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Input
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder={
+                    byMeaning
+                      ? "Describe what you are looking for…"
+                      : "Search title, author:, narrator:, series:, asin:…"
+                  }
+                />
+                {meaning && meaning.search !== "no_model" ? (
+                  <div
+                    role="group"
+                    aria-label="Search by"
+                    className="flex shrink-0 overflow-hidden rounded-md border border-ink/15 bg-card-strong text-sm shadow-sm"
+                  >
+                    {SEARCH_MODES.map((mode) => {
+                      const preparing = mode.value === "meaning" && meaning.search !== "ready";
+                      const on = mode.value === (byMeaning ? "meaning" : "words");
+                      return (
+                        <button
+                          key={mode.value}
+                          type="button"
+                          aria-pressed={on}
+                          disabled={preparing}
+                          title={
+                            preparing
+                              ? "The library is still being prepared for search by meaning"
+                              : mode.hint
+                          }
+                          onClick={() => setSearchMode(mode.value)}
+                          className={cn(
+                            "flex-1 px-3 py-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal/50 disabled:cursor-not-allowed disabled:text-ink/70",
+                            on ? "bg-teal/15 font-semibold text-ink" : "text-ink hover:bg-card-mid",
+                          )}
+                        >
+                          {mode.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+              <div
+                className={cn(
+                  "grid grid-cols-1 gap-2 sm:grid-cols-3",
+                  otherHosts.length > 0 ? "lg:grid-cols-6" : "lg:grid-cols-5",
+                )}
+              >
+                {otherHosts.length > 0 ? (
+                  <select
+                    value={shownPlace}
+                    onChange={(e) => setPlace(e.target.value as LibraryPlace)}
+                    className={selectClassName}
+                    aria-label="Library"
+                  >
+                    <option value="all">Every library</option>
+                    <option value="this">This library</option>
+                    <option value="other">Other libraries</option>
+                    <option value="yours">Yours in other libraries</option>
+                    {otherHosts.length > 1 || shownPlace.startsWith("host:")
+                      ? otherHosts.map((host) => (
+                          <option key={host} value={`host:${host}`}>
+                            {host}
+                          </option>
+                        ))
+                      : null}
+                  </select>
+                ) : null}
+                <select
+                  value={facet}
+                  onChange={(e) => {
+                    setFacet(e.target.value as WorkFacet | "all");
+                    setFacetValue(null);
+                  }}
+                  className={selectClassName}
+                  aria-label="Filter by"
+                >
+                  {FACET_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.value === "all" ? opt.label : `Filter: ${opt.label}`}
+                    </option>
+                  ))}
+                </select>
+                {facet !== "all" ? (
+                  <select
+                    value={facetValue ?? ""}
+                    onChange={(e) => setFacetValue(e.target.value === "" ? null : e.target.value)}
+                    className={selectClassName}
+                    aria-label="Filter value"
+                    disabled={facetValues === null}
+                  >
+                    <option value="">{facetValues === null ? "Loading…" : "Any"}</option>
+                    {facetOptionGroups(facetValues ?? []).map(({ group, options }) => {
+                      const items = options.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ));
+                      return group ? (
+                        <optgroup key={group} label={group}>
+                          {items}
+                        </optgroup>
+                      ) : (
+                        items
+                      );
+                    })}
+                  </select>
+                ) : null}
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as AcquireStatus | "all")}
+                  className={selectClassName}
+                  aria-label="Acquire status"
+                >
+                  {STATUS_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={mediaFilter}
+                  onChange={(e) => setMediaFilter(e.target.value as MediaKind | "all")}
+                  className={selectClassName}
+                  aria-label="Format"
+                >
+                  {MEDIA_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={debouncedQ ? "relevance" : sortKey}
+                  onChange={(e) => setSortKey(e.target.value as WorkSort)}
+                  className={selectClassName}
+                  aria-label="Sort by"
+                  disabled={Boolean(debouncedQ)}
+                >
+                  {debouncedQ ? <option value="relevance">Sort: Best match</option> : null}
+                  {SORT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      Sort: {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          ) : null}
+          {browse !== "titles" ? (
+            // Scan and Acquire still report here while a browse list shows.
+            error ? (
+              <p className="text-sm font-medium text-brick-text" role="alert">
+                {error}
+              </p>
+            ) : null
+          ) : error ? (
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-sm font-medium text-brick-text" role="alert">
                 {error}
@@ -1021,81 +1108,92 @@ export function LibraryPage({
 
       <div className="min-h-0 flex-1 overflow-auto">
         <main className={cn("w-full", pageWidthClass)}>
-          {/* Only on the unfiltered library: a search is for finding something else. */}
-          {canListen && !debouncedQ && appliedFacet === "all" ? <ContinueListening /> : null}
-          <div
-            ref={rowsRef}
-            className="animate-[rowIn_500ms_ease-out] bg-card shadow-[inset_0_1px_0_rgba(11,53,83,0.06)]"
-          >
-            {failure ? (
+          {browse !== "titles" ? (
+            <div className="bg-card shadow-[inset_0_1px_0_rgba(11,53,83,0.06)]">
+              <EntityBrowseGrid key={browse} kind={browse} reload={gridReloads} />
+            </div>
+          ) : null}
+          {browse !== "titles" ? null : (
+            <>
+              {/* Only on the unfiltered library: a search is for finding something else. */}
+              {canListen && !debouncedQ && appliedFacet === "all" ? <ContinueListening /> : null}
               <div
-                className="flex flex-wrap items-center gap-2 border-b border-ink/10 px-3 py-2 text-xs text-ink/70 sm:px-4"
-                role="status"
+                ref={rowsRef}
+                className="animate-[rowIn_500ms_ease-out] bg-card shadow-[inset_0_1px_0_rgba(11,53,83,0.06)]"
               >
-                <span>Couldn&apos;t load linked matches. {failure.message}</span>
-                {failure.denied ? null : (
-                  <Button
-                    variant="secondary"
-                    className="h-7 px-2 text-xs"
-                    onClick={retryPageAttachments}
+                {failure ? (
+                  <div
+                    className="flex flex-wrap items-center gap-2 border-b border-ink/10 px-3 py-2 text-xs text-ink/70 sm:px-4"
+                    role="status"
                   >
-                    Retry linked matches
-                  </Button>
-                )}
-              </div>
-            ) : null}
-            {otherLibraries.stale ? (
-              <div
-                className="flex flex-wrap items-center gap-2 border-b border-ink/10 px-3 py-2 text-xs text-ink/70 sm:px-4"
-                role="status"
-              >
-                <span>
-                  Couldn&apos;t refresh the books of {otherHosts.join(", ")}; showing the last ones
-                  read.
-                </span>
-                <Button
-                  variant="secondary"
-                  className="h-7 px-2 text-xs"
-                  onClick={() => void otherLibraries.reload()}
-                >
-                  Try again
-                </Button>
-              </div>
-            ) : null}
-            {listState === "loading" ? (
-              <div className="flex justify-center px-4 py-16" role="status">
-                <WaveformThrobber size="sm" />
-                <span className="sr-only">Loading the library…</span>
-              </div>
-            ) : listState === "failed" ? null : listState === "empty" ? (
-              <p className="px-4 py-16 text-center text-sm text-ink/70">
-                No books match this view.
-                {canAcquire ? " Run a scan or adjust filters." : " Link a store under Accounts."}
-              </p>
-            ) : (
-              items.map((item) =>
-                item.kind === "remote" ? (
-                  <RemoteWorkRow key={`elsewhere:${item.entry.key}`} entry={item.entry} />
+                    <span>Couldn&apos;t load linked matches. {failure.message}</span>
+                    {failure.denied ? null : (
+                      <Button
+                        variant="secondary"
+                        className="h-7 px-2 text-xs"
+                        onClick={retryPageAttachments}
+                      >
+                        Retry linked matches
+                      </Button>
+                    )}
+                  </div>
+                ) : null}
+                {otherLibraries.stale ? (
+                  <div
+                    className="flex flex-wrap items-center gap-2 border-b border-ink/10 px-3 py-2 text-xs text-ink/70 sm:px-4"
+                    role="status"
+                  >
+                    <span>
+                      Couldn&apos;t refresh the books of {otherHosts.join(", ")}; showing the last
+                      ones read.
+                    </span>
+                    <Button
+                      variant="secondary"
+                      className="h-7 px-2 text-xs"
+                      onClick={() => void otherLibraries.reload()}
+                    >
+                      Try again
+                    </Button>
+                  </div>
+                ) : null}
+                {listState === "loading" ? (
+                  <div className="flex justify-center px-4 py-16" role="status">
+                    <WaveformThrobber size="sm" />
+                    <span className="sr-only">Loading the library…</span>
+                  </div>
+                ) : listState === "failed" ? null : listState === "empty" ? (
+                  <p className="px-4 py-16 text-center text-sm text-ink/70">
+                    No books match this view.
+                    {canAcquire
+                      ? " Run a scan or adjust filters."
+                      : " Link a store under Accounts."}
+                  </p>
                 ) : (
-                  <WorkRow
-                    key={item.work.id}
-                    work={item.work}
-                    busy={busyKey !== null}
-                    showAcquire={canAcquire}
-                    onOpen={setSelected}
-                    onPlay={canListen ? (w) => void onPlayWork(w) : undefined}
-                    onAcquire={(w) => void onAcquireWork(w)}
-                    note={
-                      item.elsewhere.length > 0 ? (
-                        <ElsewhereNote entries={item.elsewhere} />
-                      ) : undefined
-                    }
-                  />
-                ),
-              )
-            )}
-            <div ref={sentinelRef} className="h-8" aria-hidden />
-          </div>
+                  items.map((item) =>
+                    item.kind === "remote" ? (
+                      <RemoteWorkRow key={`elsewhere:${item.entry.key}`} entry={item.entry} />
+                    ) : (
+                      <WorkRow
+                        key={item.work.id}
+                        work={item.work}
+                        busy={busyKey !== null}
+                        showAcquire={canAcquire}
+                        onOpen={setSelected}
+                        onPlay={canListen ? (w) => void onPlayWork(w) : undefined}
+                        onAcquire={(w) => void onAcquireWork(w)}
+                        note={
+                          item.elsewhere.length > 0 ? (
+                            <ElsewhereNote entries={item.elsewhere} />
+                          ) : undefined
+                        }
+                      />
+                    ),
+                  )
+                )}
+                <div ref={sentinelRef} className="h-8" aria-hidden />
+              </div>
+            </>
+          )}
         </main>
       </div>
 

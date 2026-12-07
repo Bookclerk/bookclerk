@@ -143,6 +143,92 @@ pub(crate) async fn want_works(
     queue_fills(state, &schemes, trigger, delay).await
 }
 
+/// How long a series or person page's store text stays current: opening
+/// a page whose text is older (or missing) lists it again.
+pub(crate) const PAGE_STALE: chrono::Duration = chrono::Duration::days(7);
+
+/// Wants the store ids of a series or person page listed when their text
+/// is missing or older than [`PAGE_STALE`], and queues a fill at once for
+/// each store with one due. Best effort: a failure is logged and the page
+/// answers with what is stored.
+///
+/// # Arguments
+///
+/// * `state` - Daemon state.
+/// * `library` - The library the page read.
+/// * `keys` - The page's store ids.
+///
+/// # Returns
+///
+/// True when a fill was queued (or one was already waiting), so the page
+/// says it is filling.
+pub(crate) async fn want_page_entities(
+    state: &AppState,
+    library: &LibraryStore,
+    keys: &[bookclerk_library::StoreEntityKey],
+) -> bool {
+    let cap = u64::from(state.config.read().await.discovery.catalog_fill_daily_calls);
+    if keys.is_empty() || cap == 0 {
+        return false;
+    }
+    let now = Utc::now();
+    // A store whose daily calls are spent would run a fill that lists
+    // nothing, and its end would make the page read and queue again: such
+    // a store waits for tomorrow's budget, and the page doesn't say
+    // filling. Its ids are not marked as wanted either, so their stored
+    // text stays on the page until a fill can replace it.
+    let day = now.format("%Y-%m-%d").to_string();
+    let mut fundable = BTreeSet::new();
+    let stores: BTreeSet<&str> = keys.iter().map(|k| k.scheme.as_str()).collect();
+    for scheme in stores {
+        match library.catalog_fill_calls_on(scheme, &day).await {
+            Ok(used) if can_start_target(cap, used) => {
+                fundable.insert(scheme.to_string());
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(error = %err, scheme, "a store's fill budget could not be read");
+            }
+        }
+    }
+    let keys: Vec<bookclerk_library::StoreEntityKey> = keys
+        .iter()
+        .filter(|k| fundable.contains(&k.scheme))
+        .cloned()
+        .collect();
+    if keys.is_empty() {
+        return false;
+    }
+    let schemes = match library
+        .refresh_store_entities(&keys, now, now - PAGE_STALE)
+        .await
+    {
+        Ok(schemes) => schemes,
+        Err(err) => {
+            tracing::warn!(error = %err, "a page's store ids could not be wanted");
+            return false;
+        }
+    };
+    if schemes.is_empty() {
+        return false;
+    }
+    match queue_fills(state, &schemes, JobTrigger::Api, Duration::ZERO).await {
+        Ok(queued) => queued > 0,
+        Err(err) => {
+            tracing::warn!(error = %err, "a page's catalog fill could not be queued");
+            false
+        }
+    }
+}
+
+/// Whether a store with `used` of its `cap` daily calls spent can start
+/// another target: it needs calls enough to list one whole (or the whole
+/// cap, when that is less).
+fn can_start_target(cap: u64, used: u64) -> bool {
+    let remaining = cap.saturating_sub(used);
+    remaining > 0 && remaining >= cap.min(u64::from(bookclerk_discover::MAX_FILL_PAGES))
+}
+
 /// Queues a fill for each local listing storefront whose plugin key is in
 /// `schemes`.
 ///
@@ -323,10 +409,7 @@ pub(crate) async fn run_catalog_fill(
             }
             // A target starts only with calls enough to list it whole
             // (or the whole cap, when that is less).
-            if remaining < cap.min(u64::from(bookclerk_discover::MAX_FILL_PAGES))
-                || remaining == 0
-                || listed >= TARGETS_PER_RUN
-            {
+            if !can_start_target(cap, cap.saturating_sub(remaining)) || listed >= TARGETS_PER_RUN {
                 break 'run;
             }
             tried.insert((
@@ -541,7 +624,7 @@ mod tests {
     use bookclerk_resolve as resolve;
     use bookclerk_source::{CatalogHit, EntityKind, EntityPage, EntityQuery};
 
-    use super::{event_works, run_catalog_fill, want_works};
+    use super::{can_start_target, event_works, run_catalog_fill, want_page_entities, want_works};
 
     /// A storefront that lists one series of two books.
     struct SeriesStore;
@@ -716,6 +799,67 @@ mod tests {
         };
         let none = run_catalog_fill(&state, &elsewhere, None).await.unwrap();
         assert!(none.contains("lists nothing on this node"), "{none}");
+    }
+
+    #[test]
+    fn a_target_starts_only_with_calls_enough_to_list_it() {
+        let pages = u64::from(bookclerk_discover::MAX_FILL_PAGES);
+        assert!(can_start_target(500, 0));
+        assert!(can_start_target(500, 500 - pages));
+        assert!(!can_start_target(500, 500 - pages + 1));
+        assert!(!can_start_target(500, 500));
+        assert!(!can_start_target(500, 900));
+        // A cap below a whole listing still starts with the whole cap.
+        assert!(can_start_target(2, 0));
+        assert!(!can_start_target(2, 1));
+    }
+
+    #[tokio::test]
+    async fn a_page_queues_no_fill_once_the_stores_calls_are_spent() {
+        let files = tempfile::tempdir().unwrap();
+        let (state, library) = crate::node_api::tests::test_state(&files).await;
+        state
+            .sources
+            .write()
+            .await
+            .register(std::sync::Arc::new(SeriesStore));
+        let key = bookclerk_library::StoreEntityKey {
+            kind: bookclerk_library::StoreEntityKindKey::Series,
+            scheme: "audible".into(),
+            marketplace: "us".into(),
+            value: "SERIES1".into(),
+        };
+        // Never listed: the page queues a fill and says it is filling.
+        assert!(want_page_entities(&state, &library, std::slice::from_ref(&key)).await);
+        // With the day's calls spent, a fill would list nothing and its end
+        // would re-read the page; the page waits for tomorrow instead.
+        let cap = state.config.read().await.discovery.catalog_fill_daily_calls;
+        let day = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        library
+            .add_catalog_fill_calls("audible", &day, u64::from(cap))
+            .await
+            .unwrap();
+        assert!(!want_page_entities(&state, &library, std::slice::from_ref(&key)).await);
+        // A stale profile of a store with no calls left stays readable: the
+        // page keeps its text until a fill can replace it.
+        let profile = bookclerk_library::StoreEntityProfile {
+            found: true,
+            name: Some("Dune".into()),
+            ..Default::default()
+        };
+        library
+            .record_store_entity_fill(
+                &key,
+                &profile,
+                chrono::Utc::now() - chrono::Duration::days(8),
+            )
+            .await
+            .unwrap();
+        assert!(!want_page_entities(&state, &library, std::slice::from_ref(&key)).await);
+        assert_eq!(
+            library.store_entity_profile(&key).await.unwrap(),
+            Some(profile)
+        );
     }
 
     #[tokio::test]

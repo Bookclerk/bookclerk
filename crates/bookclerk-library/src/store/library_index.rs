@@ -626,6 +626,21 @@ impl WorkScope {
         self.include.is_empty() && self.exclude.is_empty()
     }
 
+    /// True when the scope hides a series or person by name: an exclude
+    /// value of `facet` matches `name`. Their page is then not found for
+    /// the patron, whatever else the scope admits.
+    ///
+    /// # Arguments
+    ///
+    /// * `facet` - [`WorkFacet::Series`], [`WorkFacet::Author`] or
+    ///   [`WorkFacet::Narrator`].
+    /// * `name` - The series' or person's name.
+    #[must_use]
+    pub fn hides_name(&self, facet: WorkFacet, name: &str) -> bool {
+        let key = facet_key(name);
+        self.exclude.iter().any(|(f, k)| *f == facet && *k == key)
+    }
+
     /// True when a catalog item the library does not hold may be shown to
     /// the patron: Discover shelves and storefront search results.
     ///
@@ -2578,6 +2593,24 @@ pub(super) fn filtered_rows(query: &WorkPageQuery) -> sea_orm::Select<library_wo
         select = select.filter(scope_condition(scope, query.owner_accounts.as_ref()));
     }
     select
+}
+
+/// The held works (`library_work_rows.work_id`) inside `scope`, as a
+/// subquery: what the Library's browse lists count. The scope's key rows
+/// must already be written ([`LibraryStore::ensure_scope_keys`]).
+pub(super) fn held_works_in_scope(
+    scope: Option<&WorkScope>,
+) -> sea_orm::sea_query::SelectStatement {
+    use library_work_rows::Column as C;
+    let mut held = Condition::all().add(C::HoldingCount.gt(0));
+    if let Some(scope) = scope {
+        held = held.add(scope_condition(scope, None));
+    }
+    Query::select()
+        .column(C::WorkId)
+        .from(library_work_rows::Entity)
+        .cond_where(held)
+        .to_owned()
 }
 
 /// The condition a [`WorkScope`] puts on `library_work_rows`; empty (no

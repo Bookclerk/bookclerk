@@ -38,6 +38,7 @@ mod discover_events;
 mod discover_jobs;
 mod download_requests;
 mod embedding;
+mod entity_pages;
 mod event_worker;
 mod file_probes;
 mod heartbeat;

@@ -775,80 +775,12 @@ pub(crate) async fn rank_candidates(
         }
         push_shelf_category(&mut categories, "from_store");
 
-        let mut store_editions = c.store_editions;
-        push_edition(
-            &mut store_editions,
-            StoreEdition::new(&c.source, &c.product_id),
-        );
-
-        let mut purchase_hints = Vec::new();
-        // The price the catalog listed when the candidate was fetched shows
-        // on the card at once, as the store's list price, until the live
-        // lookup refreshes it. Only Audible is linked from its id without a
-        // live check (see `resolve_purchase_hints`); the others carry the
-        // price alone and get their link from the live lookup.
-        if let Some(label) = c.price_label.clone().filter(|s| !s.is_empty()) {
-            let mut hint = if seed_source_is_trusted(&c.source) {
-                seed_purchase_hint(
-                    &c.source,
-                    &c.product_id,
-                    Some(c.title.clone()),
-                    &opts.region,
-                )
-            } else {
-                None
-            }
-            .unwrap_or_else(|| {
-                PurchaseHint::link(
-                    c.source.as_str(),
-                    c.product_id.as_str(),
-                    Some(c.title.clone()),
-                    None,
-                )
-            });
-            hint.price_cents = c.price_cents;
-            hint.list_price_cents = c.price_cents;
-            hint.currency = c.currency.clone();
-            hint.list_price_label = Some(label.clone());
-            hint.price_label = Some(label);
-            purchase_hints.push(hint);
-        }
-        let mut rec = Recommendation {
-            work_id: c.work_id,
-            expression_id: c.expression_id,
-            taste_points: similar.map_or(0.0, |similar| similar.score),
-            taste_axis: similar.and_then(|similar| similar.axis),
-            title: c.title,
-            authors: c.authors,
-            narrators: c.narrators,
-            series: c.series,
-            series_index: c.series_index,
-            asin: c.asin.clone(),
-            isbn: c.isbn.clone(),
-            score,
-            reasons,
-            purchase_hints,
-            from_request: false,
-            request_uuid: None,
-            candidate_source: Some(c.source),
-            candidate_product_id: Some(c.product_id),
-            store_editions,
-            seed_categories: c.seed_categories,
-            categories,
-            work_key: String::new(),
-            cover_url: c.cover_url,
-            subtitle: c.subtitle,
-            description: c.description,
-            publisher: c.publisher,
-            length_minutes: c.length_minutes,
-            published_at: c.published_at,
-            genres: c.categories,
-            language: c.language,
-            is_explicit: c.is_explicit,
-            seed_title: c.seed_title,
-            starter_genre: c.starter_genre,
-            ..Default::default()
-        };
+        let mut rec = listed_card(c, &opts.region);
+        rec.taste_points = similar.map_or(0.0, |similar| similar.score);
+        rec.taste_axis = similar.and_then(|similar| similar.axis);
+        rec.score = score;
+        rec.reasons = reasons;
+        rec.categories = categories;
         rec.work_key = recommendation_map_key(&rec);
         upsert_recommendation(&mut scored, rec);
     }
@@ -1964,6 +1896,91 @@ fn absorb_signals(
     }
 }
 
+/// The card a store's listed candidate reads as before it is scored: its
+/// text, its store edition and the catalog's list price.
+///
+/// The price the catalog listed when the candidate was fetched (its store
+/// text, or its minor units and currency when the store gave no text)
+/// shows on the card at once, as the store's list price, until the live lookup
+/// refreshes it. Only Audible is linked from its id without a live check
+/// (see `resolve_purchase_hints`); the others carry the price alone and get
+/// their link from the live lookup.
+///
+/// # Arguments
+///
+/// * `c` - The candidate.
+/// * `region` - The marketplace links are made for.
+///
+/// # Returns
+///
+/// A card with no score, reasons, shelf categories or taste points, and
+/// its `work_key` set.
+pub(crate) fn listed_card(
+    c: crate::candidates::StorefrontCandidate,
+    region: &str,
+) -> Recommendation {
+    let mut store_editions = c.store_editions;
+    push_edition(
+        &mut store_editions,
+        StoreEdition::new(&c.source, &c.product_id),
+    );
+    let mut purchase_hints = Vec::new();
+    let label = c.price_label.clone().filter(|s| !s.is_empty());
+    // A listing priced in minor units with no store text still carries its
+    // price; only a listing with neither gets no hint here.
+    if label.is_some() || (c.price_cents.is_some() && c.currency.is_some()) {
+        let mut hint = if seed_source_is_trusted(&c.source) {
+            seed_purchase_hint(&c.source, &c.product_id, Some(c.title.clone()), region)
+        } else {
+            None
+        }
+        .unwrap_or_else(|| {
+            PurchaseHint::link(
+                c.source.as_str(),
+                c.product_id.as_str(),
+                Some(c.title.clone()),
+                None,
+            )
+        });
+        hint.price_cents = c.price_cents;
+        hint.list_price_cents = c.price_cents;
+        hint.currency = c.currency.clone();
+        hint.list_price_label.clone_from(&label);
+        hint.price_label = label;
+        purchase_hints.push(hint);
+    }
+    let mut rec = Recommendation {
+        work_id: c.work_id,
+        expression_id: c.expression_id,
+        title: c.title,
+        authors: c.authors,
+        narrators: c.narrators,
+        series: c.series,
+        series_index: c.series_index,
+        asin: c.asin,
+        isbn: c.isbn,
+        purchase_hints,
+        candidate_source: Some(c.source),
+        candidate_product_id: Some(c.product_id),
+        store_editions,
+        seed_categories: c.seed_categories,
+        cover_url: c.cover_url,
+        subtitle: c.subtitle,
+        description: c.description,
+        publisher: c.publisher,
+        length_minutes: c.length_minutes,
+        published_at: c.published_at,
+        genres: c.categories,
+        language: c.language,
+        is_explicit: c.is_explicit,
+        seed_title: c.seed_title,
+        starter_genre: c.starter_genre,
+        ..Default::default()
+    };
+    rec.work_key = recommendation_map_key(&rec);
+    rec
+}
+
 /// Adds `rec` to the ranked cards, folding it into the card for its work
 /// when there is one (see [`card_relation`]).
 ///
@@ -1972,7 +1989,10 @@ fn absorb_signals(
 /// recording of the work add only their taste signals. Two store cards of
 /// one recording merge as before ([`merge_recommendation`]); of one work in
 /// different recordings, the higher-scoring card stays as it is.
-fn upsert_recommendation(map: &mut HashMap<String, Recommendation>, rec: Recommendation) {
+pub(crate) fn upsert_recommendation(
+    map: &mut HashMap<String, Recommendation>,
+    rec: Recommendation,
+) {
     let mut found: Option<(String, CardRelation)> = None;
     for (key, existing) in map.iter() {
         match card_relation(&rec, existing) {

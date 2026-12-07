@@ -1,0 +1,159 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CoverThumb } from "@/components/CoverThumb";
+import { WaveformThrobber } from "@/components/WaveformThrobber";
+import { Button } from "@/components/ui/button";
+import { fetchLibraryEntities, type EntityKind, type EntityTile } from "@/lib/api";
+import { useOpenEntity } from "@/lib/entityNav";
+import { pathForEntity } from "@/lib/routes";
+
+/** Empty-list text for each list. */
+const EMPTY: Record<EntityKind, string> = {
+  series: "No series in the library yet.",
+  authors: "No authors in the library yet.",
+  narrators: "No narrators in the library yet.",
+};
+
+/**
+ * The Library's Series, Authors or Narrators view: a grid of tiles, by
+ * name, each opening its page. Reads a page at a time as it scrolls; a
+ * page that fails to load waits for the patron's retry.
+ *
+ * @param props - Which list to show, and `reload`, a counter whose every
+ *   change reads the first page again (the Library's Refresh).
+ */
+export function EntityBrowseGrid({ kind, reload = 0 }: { kind: EntityKind; reload?: number }) {
+  const open = useOpenEntity();
+  const [items, setItems] = useState<EntityTile[]>([]);
+  const [next, setNext] = useState<string | null>(null);
+  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreFailed, setMoreFailed] = useState(false);
+  const sentinel = useRef<HTMLDivElement | null>(null);
+  // Each first-page read starts a new generation; a read (first page or
+  // later) from an older one is dropped, so a slow answer cannot overwrite
+  // a refresh or append a stale page.
+  const generation = useRef(0);
+
+  const loadFirst = useCallback(async () => {
+    const mine = ++generation.current;
+    setState("loading");
+    setLoadingMore(false);
+    try {
+      const page = await fetchLibraryEntities(kind);
+      if (mine !== generation.current) return;
+      setItems(page.items);
+      setNext(page.next_cursor ?? null);
+      setState("ready");
+    } catch {
+      if (mine !== generation.current) return;
+      setState("failed");
+    }
+  }, [kind]);
+
+  useEffect(() => {
+    setItems([]);
+    setNext(null);
+    setMoreFailed(false);
+    void loadFirst();
+  }, [loadFirst, reload]);
+
+  const loadMore = useCallback(async () => {
+    if (!next || loadingMore) return;
+    const mine = generation.current;
+    setLoadingMore(true);
+    setMoreFailed(false);
+    try {
+      const page = await fetchLibraryEntities(kind, next);
+      if (mine !== generation.current) return;
+      setItems((prev) => [...prev, ...page.items]);
+      setNext(page.next_cursor ?? null);
+    } catch {
+      if (mine !== generation.current) return;
+      // Stop the sentinel from asking again at once: a failing server
+      // would otherwise be called in a loop. The patron retries by hand.
+      setMoreFailed(true);
+    } finally {
+      if (mine === generation.current) setLoadingMore(false);
+    }
+  }, [kind, next, loadingMore]);
+
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el || !next || moreFailed) return;
+    const obs = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) void loadMore();
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [next, loadMore, moreFailed]);
+
+  if (state === "loading") {
+    return (
+      <div className="flex justify-center px-4 py-16" role="status">
+        <WaveformThrobber size="sm" />
+        <span className="sr-only">Loading…</span>
+      </div>
+    );
+  }
+  if (state === "failed") {
+    return (
+      <div className="flex flex-col items-center gap-3 px-4 py-16">
+        <p className="text-sm text-ink/70" role="alert">
+          Couldn&apos;t load this list.
+        </p>
+        <Button variant="secondary" onClick={() => void loadFirst()}>
+          Try again
+        </Button>
+      </div>
+    );
+  }
+  // A page can come back empty while more follow (the database's row cap
+  // ends a page early): keep reading until one has tiles or none follow.
+  if (items.length === 0 && !next) {
+    return <p className="px-4 py-16 text-center text-sm text-ink/70">{EMPTY[kind]}</p>;
+  }
+  return (
+    <div className="px-3 py-4 sm:px-4">
+      <ul className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-6">
+        {items.map((tile) => {
+          const route = { kind, id: tile.id };
+          return (
+            <li key={tile.id} className="min-w-0">
+              <a
+                href={`${pathForEntity(route)}?from=library`}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                  e.preventDefault();
+                  open(route);
+                }}
+                className="group flex flex-col gap-1.5 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/50"
+              >
+                <span className="block aspect-square w-full overflow-hidden rounded-md bg-fold shadow-sm">
+                  <CoverThumb path={tile.cover_path} size={360} className="h-full w-full" />
+                </span>
+                <span className="line-clamp-2 text-sm font-medium text-ink group-hover:underline">
+                  {tile.name}
+                </span>
+                <span className="text-xs text-ink/70">
+                  {tile.works} {tile.works === 1 ? "book" : "books"}
+                </span>
+              </a>
+            </li>
+          );
+        })}
+      </ul>
+      <div ref={sentinel} className="h-8" aria-hidden />
+      {loadingMore ? <p className="text-center text-xs text-ink/70">Loading more…</p> : null}
+      {moreFailed ? (
+        <div className="flex flex-col items-center gap-2">
+          <p className="text-xs text-ink/70" role="alert">
+            Couldn&apos;t load more.
+          </p>
+          <Button variant="secondary" onClick={() => void loadMore()}>
+            Try again
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}

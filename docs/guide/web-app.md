@@ -31,7 +31,10 @@ lists each store's own words. Open a book to mark it
   tags under **Your copy**; these are yours alone, even when you share a
   store account. Press **Play** on a book to listen to it; books you are
   part way through are on the **Continue listening** shelf at the top. See
-  [Listen in the web app](listening.md). People allowed to download books
+  [Listen in the web app](listening.md). Switch from **Titles** to
+  **Series**, **Authors** or **Narrators** to browse the library by them;
+  each tile opens its
+  [page](discover.md#series-author-and-narrator-pages). People allowed to download books
   also see **Scan** and **Acquire pending** here.
 - **Wishlist**: your wishlist and the Global queue everyone shares.
 - **Accounts**: connect and disconnect your store accounts. See

@@ -184,6 +184,8 @@ paths = [
     "fuzz/corpus/linked_works_page/**",
     "fuzz/oracles/linked_works_page.rs",
     "fuzz/oracles/linked_works_search.rs",
+    "fuzz/corpus/entity_browse_cursor/**",
+    "fuzz/oracles/entity_browse_cursor.rs",
     "fuzz/corpus/notify_cursor/**",
     "fuzz/oracles/notify_cursor.rs",
     "fuzz/corpus/unsubscribe_token/**",

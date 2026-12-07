@@ -1727,6 +1727,186 @@ const IMAGES: [RegExp, (match: RegExpExecArray) => Answer][] = [
 ];
 
 /**
+ * The sample id of a series or person: its name as a slug.
+ *
+ * @param prefix - `ser` or `ctb`.
+ * @param name - The name.
+ * @returns An id such as `ser-sherlock-holmes`.
+ */
+function entityId(prefix: "ser" | "ctb", name: string): string {
+  return `${prefix}-${name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/(^-|-$)/g, "")}`;
+}
+
+/**
+ * The names in a comma-separated list.
+ *
+ * @param list - Such as "Theo Marsh, Ada Quill".
+ * @returns The names.
+ */
+function namesIn(list: string | null | undefined): string[] {
+  return (list ?? "")
+    .split(",")
+    .map((n) => n.trim())
+    .filter(Boolean);
+}
+
+/** The store's book 2 of Sherlock Holmes, which the library lacks. */
+const SIGN_OF_FOUR = {
+  work_id: "w-sign",
+  work_key: "sign",
+  title: "The Sign of the Four",
+  authors: "Arthur Conan Doyle",
+  narrators: "Theo Marsh",
+  series: "Sherlock Holmes",
+  series_index: "2",
+  score: 0,
+  reasons: [],
+  purchase_hints: [
+    {
+      source: "libro",
+      product_id: "p-sign",
+      price_cents: 1299,
+      currency: "USD",
+      price_label: "$12.99",
+    },
+  ],
+  from_request: false,
+  store_editions: [{ source: "libro", product_id: "p-sign" }],
+  cover_path: "/api/covers/sign",
+  length_minutes: 270,
+  language: "en",
+  wishers: [],
+  wish_count: 0,
+};
+
+/**
+ * The series and people pages of the sample library.
+ *
+ * @param pathname - Request path.
+ * @param role - The role a person page asks for (`?role=`).
+ * @returns The answer, or undefined for another path.
+ */
+function entityAnswer(pathname: string, role: string | null): Answer | undefined {
+  const names = /^\/api\/works\/([^/]+)\/entities$/.exec(pathname);
+  if (names) {
+    const id = decodeURIComponent(names[1] ?? "");
+    const book = BOOKS.find((b) => b.id === id);
+    const s = SUGGESTIONS.find((x) => x.id === id);
+    const link = (prefix: "ser" | "ctb") => (name: string) => ({
+      id: entityId(prefix, name),
+      name,
+    });
+    return {
+      json: {
+        series: book?.series ? [link("ser")(book.series)] : [],
+        authors: namesIn(book?.authors ?? s?.authors).map(link("ctb")),
+        narrators: namesIn(book?.narrators ?? s?.narrators).map(link("ctb")),
+      },
+    };
+  }
+  const browse = /^\/api\/library\/(series|authors|narrators)$/.exec(pathname);
+  if (browse) {
+    const kind = browse[1];
+    const groups = new Map<string, Book[]>();
+    for (const b of BOOKS) {
+      const keys =
+        kind === "series"
+          ? b.series
+            ? [b.series]
+            : []
+          : namesIn(kind === "authors" ? b.authors : b.narrators);
+      for (const k of keys) groups.set(k, [...(groups.get(k) ?? []), b]);
+    }
+    const items = [...groups.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, books]) => ({
+        id: entityId(kind === "series" ? "ser" : "ctb", name),
+        name,
+        works: books.length,
+        cover_path: `/api/covers/${books[0]!.edition}`,
+      }));
+    return { json: { items } };
+  }
+  const series = /^\/api\/series\/([^/]+)$/.exec(pathname);
+  if (series) {
+    const id = decodeURIComponent(series[1] ?? "");
+    const held = BOOKS.filter((b) => b.series && entityId("ser", b.series) === id);
+    if (held.length === 0) return { status: 404, json: { error: "series not found" } };
+    const entries = [
+      ...held.map((b) => ({
+        work_id: b.id,
+        position: b.position,
+        held: { ...workSummary(b), cover_path: `/api/covers/${b.edition}` },
+        wished: false,
+      })),
+      { work_id: SIGN_OF_FOUR.work_id, position: "2", card: SIGN_OF_FOUR, wished: true },
+    ].sort((a, b) => Number(a.position) - Number(b.position));
+    return {
+      json: {
+        id,
+        name: held[0]!.series,
+        authors: [{ id: entityId("ctb", "Arthur Conan Doyle"), name: "Arthur Conan Doyle" }],
+        store: {
+          description:
+            "The consulting detective of Baker Street and his friend Dr. Watson, in four novels and fifty-six stories.",
+          book_count: 9,
+          filling: false,
+        },
+        entries,
+        held: held.length,
+        missing: { total_cents: 1299, currency: "USD", source: "libro", priced: 1, unpriced: 0 },
+      },
+    };
+  }
+  const person = /^\/api\/contributors\/([^/]+)$/.exec(pathname);
+  if (person) {
+    const id = decodeURIComponent(person[1] ?? "");
+    const narrator = role === "narrator";
+    const credited = (list: string) => namesIn(list).some((n) => entityId("ctb", n) === id);
+    const held = BOOKS.filter((b) => credited(narrator ? b.narrators : b.authors));
+    const others = SUGGESTIONS.map((x, i) => ({ x, i })).filter(({ x }) =>
+      credited(narrator ? x.narrators : x.authors),
+    );
+    const name = [...BOOKS, ...SUGGESTIONS]
+      .flatMap((b) => namesIn(narrator ? b.narrators : b.authors))
+      .find((n) => entityId("ctb", n) === id);
+    if (!name) return { status: 404, json: { error: "person not found" } };
+    const seriesNames = [...new Set(held.flatMap((b) => (b.series ? [b.series] : [])))];
+    const narrators = new Map<string, number>();
+    if (!narrator) {
+      for (const b of held)
+        for (const n of namesIn(b.narrators)) narrators.set(n, (narrators.get(n) ?? 0) + 1);
+    }
+    return {
+      json: {
+        id,
+        name,
+        role: narrator ? "narrator" : "author",
+        store: { filling: false },
+        held: held.map((b) => ({ ...workSummary(b), cover_path: `/api/covers/${b.edition}` })),
+        series: seriesNames.map((n) => ({
+          id: entityId("ser", n),
+          name: n,
+          books: held.filter((b) => b.series === n).length + 1,
+          held: held.filter((b) => b.series === n).length,
+        })),
+        others: others.map(({ x, i }) => suggestion(x, i)),
+        collaborators: [...narrators.entries()].map(([n, works]) => ({
+          id: entityId("ctb", n),
+          name: n,
+          works,
+        })),
+        genres: [],
+      },
+    };
+  }
+  return undefined;
+}
+
+/**
  * The sample answer to one API request.
  *
  * @param viewer - Who the page is rendered for.
@@ -1734,6 +1914,7 @@ const IMAGES: [RegExp, (match: RegExpExecArray) => Answer][] = [
  * @param pathname - Request path.
  * @param body - The request's JSON body, if any.
  * @param scenario - A variation of the sample library the page shows.
+ * @param search - The request's query string (`?role=narrator`).
  * @returns The answer, or undefined when the samples have none (the test
  *   then fails and names the request).
  */
@@ -1743,7 +1924,9 @@ export function answer(
   pathname: string,
   body: unknown = null,
   scenario?: Scenario,
+  search = "",
 ): Answer | undefined {
+  const role = new URLSearchParams(search).get("role");
   const variation: Routes | undefined = scenario ? SCENARIOS[scenario] : undefined;
   const special = variation?.[`${method} ${pathname}`];
   if (special) return special(body);
@@ -1754,6 +1937,8 @@ export function answer(
     }
   }
   if (viewer !== "signed-out") {
+    const entity = method === "GET" ? entityAnswer(pathname, role) : undefined;
+    if (entity) return entity;
     const tags = /^\/api\/library\/works\/([^/]+)\/tags$/.exec(pathname);
     if (method === "GET" && tags) {
       const id = decodeURIComponent(tags[1] ?? "");

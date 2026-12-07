@@ -812,6 +812,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "entity_browse_cursor"
+path = "fuzz_targets/entity_browse_cursor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "notify_cursor"
 path = "fuzz_targets/notify_cursor.rs"
 test = false
