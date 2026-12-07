@@ -3,9 +3,36 @@
 //! Each RPC arrives on a new Tokio task. SQLite's in-process proxy leases an
 //! open `BEGIN` to the task that called `begin`, so routing statements through
 //! a dedicated worker task keeps that lease valid until commit/rollback.
-//! The same worker serializes Postgres connection use. D1 guests use typed
-//! `execute` batches; SQLite and Postgres run named security ops via host IR
-//! envelopes and durable receipts.
+//! D1 guests use typed `execute` batches; SQLite and Postgres run named
+//! security ops via host IR envelopes and durable receipts.
+//!
+//! # Concurrency on the shared library connection
+//!
+//! Work on the shared library connection takes a [`LibraryPermit`] first,
+//! and what that permit is depends on the engine:
+//!
+//! - **SQLite** has one writer connection, so writes and top-level
+//!   transactions take the process-wide writer gate ([`txn_gate`]) and run
+//!   one at a time. A batch of plain `SELECT`s runs beside the writer on a
+//!   read connection instead (see [`reads_beside_writer`]).
+//! - **PostgreSQL** runs each batch or transaction on its own pooled
+//!   connection, so the permit is one of a fixed number of *lanes*, half as
+//!   many as the pool has connections ([`postgres_lane_count`]). Batches,
+//!   streamed batches, autocommit statements and backup read views overlap
+//!   up to that number; past it they queue, and a request whose deadline
+//!   passes while it queues fails with `deadline_exceeded` before it
+//!   reaches the database.
+//!
+//! The writer gate is not what keeps PostgreSQL correct. Several hosts (a
+//! shared branch, the CLI beside the daemon) already run their own guest
+//! processes against one PostgreSQL library, so every invariant is held by
+//! the database itself: guarded statements, `bookclerk_slots` rows and
+//! guest receipts claimed in the same transaction as the work. The state
+//! the gate used to cover inside one process is per batch already: the
+//! request budget (deadline, caps, column metadata) is task-local
+//! ([`bookclerk_db_exec::with_exec_budget`]), sticky begin and commit faults
+//! are recorded only by the SQLite proxy, and a staged restore runs on its
+//! own connection and swaps schemas in one PostgreSQL transaction.
 
 #![allow(
     clippy::missing_errors_doc,
@@ -32,7 +59,7 @@ use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, StreamTrait,
     TransactionSession, TransactionTrait,
 };
-use tokio::sync::{mpsc, oneshot, Mutex, OwnedMutexGuard};
+use tokio::sync::{mpsc, oneshot, Mutex, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 
 /// Guest RPC result; errors are operator-facing strings (no structured code).
 type Result<T> = std::result::Result<T, String>;
@@ -41,6 +68,9 @@ type Result<T> = std::result::Result<T, String>;
 struct Session {
     /// Opened engine connection; `None` until [`set_connection`] runs.
     conn: Option<DatabaseConnection>,
+    /// PostgreSQL library lanes ([`postgres_lane_count`]); `None` on
+    /// SQLite (which uses [`txn_gate`]) and before [`set_connection`].
+    lanes: Option<Arc<Semaphore>>,
     /// Every live txn id (root and nested) routes to its worker.
     routes: HashMap<String, mpsc::Sender<TxnOp>>,
 }
@@ -141,23 +171,290 @@ enum TxnOp {
 static SESSION: LazyLock<Mutex<Session>> = LazyLock::new(|| {
     Mutex::new(Session {
         conn: None,
+        lanes: None,
         routes: HashMap::new(),
     })
 });
 
-/// Mutex that serializes top-level begins so SQLite never interleaves writers.
+/// Mutex that serializes SQLite's library writes and top-level transactions
+/// so its one writer connection never interleaves two of them.
 fn txn_gate() -> Arc<Mutex<()>> {
     static GATE: OnceLock<Arc<Mutex<()>>> = OnceLock::new();
     GATE.get_or_init(|| Arc::new(Mutex::new(()))).clone()
 }
 
+/// What one operation on the shared library connection holds while it runs
+/// (see the module docs).
+pub(crate) enum LibraryPermit {
+    /// SQLite: the process-wide writer gate.
+    Writer(OwnedMutexGuard<()>),
+    /// PostgreSQL: one lane of the pool.
+    Lane(OwnedSemaphorePermit),
+}
+
+/// How many PostgreSQL library operations may run at once: half the pool's
+/// connection limit (at least one).
+///
+/// A batch may hold two pooled connections at once: its transaction, and a
+/// second one to describe the columns of a `SELECT` that returned no rows
+/// (see `record_postgres_empty_result_columns` in `bookclerk-db-exec`). With
+/// half as many lanes as connections, every lane can take both, so lanes
+/// never wait on each other inside the pool.
+fn postgres_lane_count(conn: &DatabaseConnection) -> usize {
+    lanes_for_pool(
+        conn.get_postgres_connection_pool()
+            .options()
+            .get_max_connections(),
+    )
+}
+
+/// Lanes for a pool of `max_connections`: half of them, at least one (see
+/// [`postgres_lane_count`]).
+fn lanes_for_pool(max_connections: u32) -> usize {
+    (usize::try_from(max_connections).unwrap_or(2) / 2).max(1)
+}
+
+/// Lanes of one dedicated PostgreSQL connection (a plugin database
+/// binding), shared by every session the adapter opens on it.
+///
+/// A binding's batches no longer queue behind each other in the host, so
+/// they take a lane here exactly as library batches do: half the binding
+/// pool's connections, so a batch that needs a second connection to
+/// describe an empty `SELECT` always finds one. Other engines get no lanes
+/// (their bindings keep their own rules).
+#[derive(Clone, Debug, Default)]
+pub struct ConnectionLanes {
+    /// Lane semaphore; `None` when `conn` is not PostgreSQL.
+    lanes: Option<Arc<Semaphore>>,
+}
+
+/// A held lane of a [`ConnectionLanes`] (released on drop). Empty when the
+/// connection has no lanes.
+#[derive(Debug)]
+pub struct LanePermit {
+    /// The lane, while held.
+    _lane: Option<OwnedSemaphorePermit>,
+}
+
+impl ConnectionLanes {
+    /// Lanes sized to `conn`'s pool when it is PostgreSQL, none otherwise.
+    #[must_use]
+    pub fn for_connection(conn: &DatabaseConnection) -> Self {
+        Self {
+            lanes: (conn.get_database_backend() == DbBackend::Postgres)
+                .then(|| Arc::new(Semaphore::new(postgres_lane_count(conn)))),
+        }
+    }
+
+    /// Takes a lane, waiting no longer than the request's deadline.
+    ///
+    /// # Arguments
+    ///
+    /// * `deadline_unix_ms` - The request's deadline in Unix milliseconds
+    ///   (`0` = none).
+    ///
+    /// # Errors
+    ///
+    /// `deadline_exceeded` when the deadline passes before a lane frees up
+    /// (the request never reaches the database).
+    pub async fn enter(
+        &self,
+        deadline_unix_ms: u64,
+    ) -> std::result::Result<LanePermit, PluginError> {
+        let lane = match &self.lanes {
+            None => None,
+            Some(lanes) => Some(
+                wait_for_lane(
+                    Arc::clone(lanes),
+                    (deadline_unix_ms > 0).then_some(deadline_unix_ms),
+                )
+                .await?,
+            ),
+        };
+        Ok(LanePermit { _lane: lane })
+    }
+
+    /// Takes a lane for a backup read view, waiting at most
+    /// [`VIEW_LANE_WAIT`].
+    ///
+    /// A view has no request deadline, and only another view's close frees
+    /// a lane that views hold, so the wait is bounded rather than open-ended.
+    ///
+    /// # Errors
+    ///
+    /// `unavailable` when no lane frees up in time.
+    pub async fn enter_for_view(&self) -> std::result::Result<LanePermit, PluginError> {
+        let lane = match &self.lanes {
+            None => None,
+            Some(lanes) => Some(lane_within(lanes, VIEW_LANE_WAIT).await?),
+        };
+        Ok(LanePermit { _lane: lane })
+    }
+}
+
+/// Longest a backup read view waits for a lane before it fails with
+/// `unavailable`.
+pub const VIEW_LANE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Takes one of `lanes`, waiting at most `wait`.
+///
+/// # Errors
+///
+/// `unavailable` when no lane frees up within `wait`.
+async fn lane_within(
+    lanes: &Arc<Semaphore>,
+    wait: std::time::Duration,
+) -> std::result::Result<OwnedSemaphorePermit, PluginError> {
+    let busy = || {
+        PluginError::unavailable(
+            "every database connection stayed busy; open the read view again once one frees up",
+        )
+    };
+    tokio::time::timeout(wait, Arc::clone(lanes).acquire_owned())
+        .await
+        .map_err(|_| busy())?
+        .map_err(|_| busy())
+}
+
+/// Begins the consistent snapshot of a library read view.
+///
+/// The view waits up to [`VIEW_LANE_WAIT`] for its permit: a lane on
+/// PostgreSQL (see [`ConnectionLanes::enter_for_view`]), the writer gate
+/// on SQLite.
+///
+/// # Errors
+///
+/// `unavailable` when no lane frees up in time, and the engine's begin
+/// failure otherwise.
+pub(crate) async fn guest_begin_library_read_view() -> std::result::Result<String, PluginError> {
+    if bookclerk_db_exec::consume_begin_injection() {
+        return Err(PluginError::internal(
+            "database begin failed: injected begin failure",
+        ));
+    }
+    let permit = library_view_permit(VIEW_LANE_WAIT).await?;
+    let conn = connection().await.map_err(PluginError::internal)?;
+    guest_begin_conn(
+        conn,
+        TxnPermit::Library(permit),
+        IsolationReq::ConsistentSnapshot,
+    )
+    .await
+    .map_err(bookclerk_plugin_sdk::database_adapter::plugin_error_from_engine)
+}
+
+/// The library permit a read view holds while open, waiting at most `wait`:
+/// a lane on PostgreSQL, the writer gate on SQLite.
+///
+/// Both waits are bounded: a lane or the gate held by another view is
+/// freed only by that view's close.
+///
+/// # Errors
+///
+/// `unavailable` when no lane (or the gate) frees up within `wait`.
+async fn library_view_permit(
+    wait: std::time::Duration,
+) -> std::result::Result<LibraryPermit, PluginError> {
+    let lanes = SESSION.lock().await.lanes.clone();
+    match lanes {
+        Some(lanes) => Ok(LibraryPermit::Lane(lane_within(&lanes, wait).await?)),
+        None => tokio::time::timeout(wait, txn_gate().lock_owned())
+            .await
+            .map(LibraryPermit::Writer)
+            .map_err(|_| {
+                PluginError::unavailable(
+                    "the library stayed busy with another read view or write; open the \
+                     read view again once it frees up",
+                )
+            }),
+    }
+}
+
+/// Waits for the shared library connection's permit.
+///
+/// # Arguments
+///
+/// * `deadline_unix_ms` - The request's deadline (`None` = none). A wait
+///   that outlives it gives up.
+///
+/// # Errors
+///
+/// `deadline_exceeded` when the deadline passes while waiting (the request
+/// never reaches the database).
+async fn library_permit(
+    deadline_unix_ms: Option<u64>,
+) -> std::result::Result<LibraryPermit, PluginError> {
+    let lanes = SESSION.lock().await.lanes.clone();
+    match lanes {
+        Some(lanes) => wait_for_lane(lanes, deadline_unix_ms)
+            .await
+            .map(LibraryPermit::Lane),
+        None => Ok(LibraryPermit::Writer(txn_gate().lock_owned().await)),
+    }
+}
+
+/// Takes one of `lanes`, waiting no longer than `deadline_unix_ms`.
+///
+/// # Errors
+///
+/// `deadline_exceeded` when the deadline has passed or passes while
+/// waiting, and `internal` if the lanes were closed.
+async fn wait_for_lane(
+    lanes: Arc<Semaphore>,
+    deadline_unix_ms: Option<u64>,
+) -> std::result::Result<OwnedSemaphorePermit, PluginError> {
+    let expired = || {
+        PluginError::deadline_exceeded(
+            "deadline_exceeded: the request's deadline passed while it waited for a \
+             database connection",
+        )
+    };
+    let wait = lanes.acquire_owned();
+    let permit = match deadline_unix_ms.and_then(until_unix_ms) {
+        Some(left) if left.is_zero() => return Err(expired()),
+        Some(left) => tokio::time::timeout(left, wait)
+            .await
+            .map_err(|_| expired())?,
+        None => wait.await,
+    };
+    permit.map_err(|_| PluginError::internal("database lanes closed"))
+}
+
+/// Time left until `deadline_unix_ms`; zero once it has passed, `None` for
+/// no deadline (`0`).
+fn until_unix_ms(deadline_unix_ms: u64) -> Option<std::time::Duration> {
+    if deadline_unix_ms == 0 {
+        return None;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    Some(std::time::Duration::from_millis(
+        deadline_unix_ms.saturating_sub(now),
+    ))
+}
+
+/// [`library_permit`] for the string-error paths.
+async fn library_permit_str(deadline_unix_ms: Option<u64>) -> Result<LibraryPermit> {
+    library_permit(deadline_unix_ms)
+        .await
+        .map_err(|err| err.to_string())
+}
+
 /// Store the opened engine connection for subsequent ping/query/execute calls.
+///
+/// A PostgreSQL connection also sizes the library lanes to its pool (see the
+/// module docs).
 ///
 /// # Arguments
 ///
 /// * `conn` - Opened SeaORM database connection for this guest process.
 pub async fn set_connection(conn: DatabaseConnection) {
-    SESSION.lock().await.conn = Some(conn);
+    let lanes = ConnectionLanes::for_connection(&conn).lanes;
+    let mut session = SESSION.lock().await;
+    session.conn = Some(conn);
+    session.lanes = lanes;
 }
 
 /// Issues a guest `db.ping` RPC against the process-local SeaORM connection.
@@ -170,16 +467,16 @@ pub async fn set_connection(conn: DatabaseConnection) {
 ///
 /// Returns an error string when [`set_connection`] was never called or ping fails.
 pub async fn guest_ping() -> Result<()> {
-    let gate = txn_gate();
-    let _gate = gate.lock().await;
+    let _permit = library_permit_str(None).await?;
     let conn = connection().await?;
     conn.ping().await.map_err(|e| e.to_string())
 }
 
 /// Begins a top-level transaction or a nested savepoint.
 ///
-/// Top-level begins wait until no other transaction is open so SQLite
-/// never interleaves writers. Nested begins run on the parent worker task.
+/// A top-level begin holds the library permit for the transaction's whole
+/// life: on SQLite it waits until no other transaction is open, on
+/// PostgreSQL it takes one lane. Nested begins run on the parent worker task.
 ///
 /// # Arguments
 ///
@@ -233,9 +530,9 @@ pub async fn guest_begin_isolated(
         return Ok(nested_id);
     }
 
-    let permit = txn_gate().lock_owned().await;
+    let permit = library_permit_str(None).await?;
     let conn = connection().await?;
-    guest_begin_conn(conn, permit, isolation).await
+    guest_begin_conn(conn, TxnPermit::Library(permit), isolation).await
 }
 
 /// Begins a top-level transaction on an explicit connection (plugin bindings).
@@ -262,15 +559,21 @@ pub async fn guest_begin_on_isolated(
     if bookclerk_db_exec::consume_begin_injection() {
         return Err("database begin failed: injected begin failure".into());
     }
-    let gate = Arc::new(Mutex::new(()));
-    let permit = gate.lock_owned().await;
-    guest_begin_conn(conn, permit, isolation).await
+    guest_begin_conn(conn, TxnPermit::Own, isolation).await
 }
 
-/// Spawn a transaction worker on `conn`, gated by `permit`.
+/// What a transaction worker holds until its root transaction ends.
+enum TxnPermit {
+    /// The shared library connection's permit.
+    Library(LibraryPermit),
+    /// Nothing: an explicit connection (a binding) is its own.
+    Own,
+}
+
+/// Spawn a transaction worker on `conn`, holding `permit`.
 async fn guest_begin_conn(
     conn: DatabaseConnection,
-    permit: tokio::sync::OwnedMutexGuard<()>,
+    permit: TxnPermit,
     isolation: IsolationReq,
 ) -> Result<String> {
     let (op_tx, op_rx) = mpsc::channel(32);
@@ -626,8 +929,7 @@ pub async fn guest_execute_atomic(
     if reads {
         return bookclerk_db_exec::with_read_snapshot(batch).await;
     }
-    let gate = txn_gate();
-    let _gate = gate.lock().await;
+    let _permit = library_permit(deadline).await?;
     batch.await
 }
 
@@ -690,8 +992,7 @@ pub async fn guest_execute_streamed_request(
     let reply = if reads {
         bookclerk_db_exec::with_read_snapshot(batch).await?
     } else {
-        let gate = txn_gate();
-        let _gate = gate.lock().await;
+        let _permit = library_permit(deadline).await?;
         batch.await?
     };
     ExecuteStream::from_reply(&reply)
@@ -942,8 +1243,7 @@ pub async fn guest_query(dto: GuestStatement) -> Result<GuestQueryResult> {
             .await
             .map_err(|_| "transaction worker closed".to_string())?;
     }
-    let gate = txn_gate();
-    let _gate = gate.lock().await;
+    let _permit = library_permit_str(None).await?;
     let conn = connection().await?;
     query_on(&conn, dto).await
 }
@@ -989,8 +1289,7 @@ pub async fn guest_query_page(dto: GuestStatement, cursor: &str, limit: u32) -> 
             .await
             .map_err(|_| "transaction worker closed".to_string())?;
     }
-    let gate = txn_gate();
-    let _gate = gate.lock().await;
+    let _permit = library_permit_str(None).await?;
     let conn = connection().await?;
     query_page_on(
         &conn,
@@ -1026,8 +1325,7 @@ pub async fn guest_execute(dto: GuestStatement) -> Result<GuestExecResult> {
             .await
             .map_err(|_| "transaction worker closed".to_string())?;
     }
-    let gate = txn_gate();
-    let _gate = gate.lock().await;
+    let _permit = library_permit_str(None).await?;
     let conn = connection().await?;
     execute_on(&conn, dto).await
 }
@@ -1102,7 +1400,7 @@ async fn connection() -> Result<DatabaseConnection> {
 /// Owns one SeaORM transaction and serializes nested ops until the root ends.
 async fn txn_worker(
     conn: DatabaseConnection,
-    _permit: OwnedMutexGuard<()>,
+    _permit: TxnPermit,
     mut ops: mpsc::Receiver<TxnOp>,
     ready: oneshot::Sender<Result<String>>,
     isolation: IsolationReq,
@@ -2226,6 +2524,146 @@ mod tests {
         let rows: Vec<serde_json::Value> = serde_json::from_str(&page.rows_json).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["values"]["x"], "DELETE");
+    }
+
+    #[test]
+    fn postgres_lanes_leave_each_batch_room_for_two_connections() {
+        assert_eq!(lanes_for_pool(10), 5);
+        assert_eq!(lanes_for_pool(5), 2);
+        assert_eq!(lanes_for_pool(1), 1);
+        assert_eq!(lanes_for_pool(0), 1);
+    }
+
+    fn unix_ms_from_now(offset_ms: i64) -> u64 {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis();
+        let now = i64::try_from(now).expect("ms");
+        u64::try_from(now + offset_ms).expect("positive")
+    }
+
+    #[tokio::test]
+    async fn a_library_read_view_opens_and_closes_on_the_shared_connection() {
+        let _lock = SESSION_LOCK.lock().await;
+        set_connection(
+            bookclerk_plugin_database_sqlite::open_memory()
+                .await
+                .unwrap(),
+        )
+        .await;
+        let view = crate::guest_open_read_view(None)
+            .await
+            .expect("library read view");
+        let reply = crate::guest_execute_on_handle(
+            &view.id,
+            stamp_req(typed_select("library-view", "SELECT 1 AS n")).expect("stamp"),
+        )
+        .await
+        .expect("read on the library view");
+        assert_eq!(reply.statements.len(), 1);
+        crate::guest_close_handle(&view.id)
+            .await
+            .expect("close view");
+        execute_stamped(typed_exec(
+            "after-library-view",
+            &["INSERT INTO bookclerk_slots (slot_key, bump) VALUES ('view', 1)"],
+        ))
+        .await
+        .expect("the writer gate is free once the view closes");
+    }
+
+    #[tokio::test]
+    async fn a_sqlite_view_waits_for_the_writer_gate_only_so_long() {
+        use bookclerk_plugin_abi::PluginErrorCode;
+        let _lock = SESSION_LOCK.lock().await;
+        set_connection(
+            bookclerk_plugin_database_sqlite::open_memory()
+                .await
+                .unwrap(),
+        )
+        .await;
+        let view = crate::guest_open_read_view(None)
+            .await
+            .expect("library read view");
+        let err = library_view_permit(std::time::Duration::from_millis(50))
+            .await
+            .map(|_| ())
+            .expect_err("the open view holds the writer gate");
+        assert_eq!(err.code, PluginErrorCode::Unavailable, "{err}");
+        crate::guest_close_handle(&view.id)
+            .await
+            .expect("close view");
+        library_view_permit(std::time::Duration::from_millis(50))
+            .await
+            .map(|_| ())
+            .expect("the gate is free once the view closes");
+    }
+
+    #[tokio::test]
+    async fn binding_lanes_bound_batches_and_skip_engines_without_lanes() {
+        use bookclerk_plugin_abi::PluginErrorCode;
+        let sqlite = bookclerk_plugin_database_sqlite::open_memory()
+            .await
+            .unwrap();
+        let none = ConnectionLanes::for_connection(&sqlite);
+        assert!(none.lanes.is_none(), "only PostgreSQL bindings get lanes");
+        none.enter(unix_ms_from_now(-1_000))
+            .await
+            .expect("no lanes, no wait, even past the deadline");
+
+        let one = ConnectionLanes {
+            lanes: Some(Arc::new(Semaphore::new(1))),
+        };
+        let shared = one.clone();
+        let held = one.enter(0).await.expect("the free lane");
+        let err = shared
+            .enter(unix_ms_from_now(50))
+            .await
+            .expect_err("a clone shares the lane, which stays taken");
+        assert_eq!(err.code, PluginErrorCode::DeadlineExceeded, "{err}");
+        let err = lane_within(
+            shared.lanes.as_ref().expect("lanes"),
+            std::time::Duration::from_millis(50),
+        )
+        .await
+        .expect_err("a view's wait for a taken lane is bounded");
+        assert_eq!(err.code, PluginErrorCode::Unavailable, "{err}");
+        none.enter_for_view()
+            .await
+            .expect("no lanes, nothing to take");
+        drop(held);
+        shared
+            .enter_for_view()
+            .await
+            .expect("the lane is free again");
+    }
+
+    #[tokio::test]
+    async fn a_lane_wait_gives_up_at_the_request_deadline() {
+        use bookclerk_plugin_abi::PluginErrorCode;
+        let lanes = Arc::new(Semaphore::new(1));
+        let held = wait_for_lane(Arc::clone(&lanes), None)
+            .await
+            .expect("a free lane");
+        // Already past: refused without waiting, even before a lane frees.
+        let err = wait_for_lane(Arc::clone(&lanes), Some(unix_ms_from_now(-1)))
+            .await
+            .expect_err("expired");
+        assert_eq!(err.code, PluginErrorCode::DeadlineExceeded, "{err}");
+        // Still ahead, but no lane frees in time.
+        let err = wait_for_lane(Arc::clone(&lanes), Some(unix_ms_from_now(50)))
+            .await
+            .expect_err("no lane in time");
+        assert_eq!(err.code, PluginErrorCode::DeadlineExceeded, "{err}");
+        drop(held);
+        // A deadline ahead and a free lane: taken at once.
+        let _lane = wait_for_lane(Arc::clone(&lanes), Some(unix_ms_from_now(60_000)))
+            .await
+            .expect("a free lane before the deadline");
+        lanes.close();
+        let err = wait_for_lane(lanes, None).await.expect_err("closed");
+        assert_eq!(err.code, PluginErrorCode::Internal, "{err}");
     }
 
     fn typed_select(op: &str, sql: &str) -> ExecuteRequest {

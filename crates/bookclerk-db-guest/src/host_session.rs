@@ -10,7 +10,7 @@ use crate::session::{
     guest_assert_restore_constraints_on_txn, guest_begin_isolated, guest_begin_on_isolated,
     guest_commit, guest_drop_user_relations_on_txn, guest_execute_atomic, guest_execute_atomic_on,
     guest_export_identity_on_txn, guest_import_identity_on_txn, guest_list_user_relations_on_txn,
-    guest_prepare_unit_restore_on_txn, guest_rollback,
+    guest_prepare_unit_restore_on_txn, guest_rollback, ConnectionLanes,
 };
 use bookclerk_plugin_sdk::database_adapter::plugin_error_from_engine;
 
@@ -112,6 +112,8 @@ pub fn host_session() -> GuestHostAdapterSession {
 /// Host-private envelope session bound to one dedicated connection (named bindings).
 pub struct BoundGuestHostAdapterSession {
     conn: DatabaseConnection,
+    /// Lanes of `conn`, shared with the adapter's own sessions on it.
+    lanes: ConnectionLanes,
 }
 
 #[async_trait::async_trait(?Send)]
@@ -124,6 +126,7 @@ impl HostAdapterDatabaseSession for BoundGuestHostAdapterSession {
     }
 
     async fn execute(&self, request: AdapterExecuteRequest) -> Result<ExecuteReply> {
+        let _lane = self.lanes.enter(request.request.deadline_unix_ms).await?;
         guest_execute_atomic_on(&self.conn, request).await
     }
 }
@@ -131,5 +134,17 @@ impl HostAdapterDatabaseSession for BoundGuestHostAdapterSession {
 /// Host envelope session that persists guest receipts on `conn`.
 #[must_use]
 pub fn host_session_on(conn: DatabaseConnection) -> BoundGuestHostAdapterSession {
-    BoundGuestHostAdapterSession { conn }
+    let lanes = ConnectionLanes::for_connection(&conn);
+    host_session_in_lanes(conn, lanes)
+}
+
+/// [`host_session_on`] whose batches take `lanes`, the lanes the adapter's
+/// own sessions on `conn` share, so the binding's batches from both paths
+/// stay within its pool.
+#[must_use]
+pub fn host_session_in_lanes(
+    conn: DatabaseConnection,
+    lanes: ConnectionLanes,
+) -> BoundGuestHostAdapterSession {
+    BoundGuestHostAdapterSession { conn, lanes }
 }

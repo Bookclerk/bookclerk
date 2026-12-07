@@ -2696,6 +2696,31 @@ in first-party guests built with the abi `host` feature.
 The built-in ids are `sqlite` and `postgres` (matching
 `[database].plugin`).
 
+#### Calls arrive side by side
+
+The host sends independent calls on one adapter session concurrently, so
+an adapter must not assume one call ends before the next begins.
+
+- `execute`, `executeStreamed`, the host-private envelope `execute`,
+  `openReadView` and `executeOnHandle` may all be in flight at once, on the
+  library session and on each binding session.
+- Each caller still sends its next call only after the last one answered,
+  so the calls of one caller (and the batches on one handle) stay in
+  order.
+- Calls on an open `AdapterTransaction`, and its `begin`, `commit` and
+  `rollback`, stay one at a time.
+- The host keeps up to 32 calls in flight per guest and queues up to 1,024
+  more. `executeOnHandle` has 8 lanes of its own and `openReadView` 4
+  more, so neither writes nor opens waiting on a view keep that view's
+  reads from the guest. A queued call whose `deadlineUnixMs` passes fails with
+  `deadline_exceeded` before the guest sees it, and one past a full queue
+  fails at once with `unavailable`.
+- The adapter bounds its own work: run what the engine can run in
+  parallel, queue the rest, and count the queue wait against the
+  request's deadline. The first-party PostgreSQL guest runs up to half
+  as many library batches at once as its pool has connections; the SQLite guest
+  runs one write at a time and plain reads beside it.
+
 ### Isolated plugin database bindings
 
 Plugins may declare Workers-style **named database bindings** in the
