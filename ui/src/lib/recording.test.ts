@@ -3,6 +3,7 @@ import type { RecordingTrack } from "@/lib/api";
 import {
   languagesDiffer,
   notableRecording,
+  queueEntryKey,
   recordingKey,
   recordingLabel,
   sameRecording,
@@ -50,5 +51,14 @@ describe("recording", () => {
     expect(languagesDiffer(items, "w")).toBe(true);
     expect(languagesDiffer(items, "x")).toBe(false);
     expect(languagesDiffer(items, null)).toBe(false);
+  });
+
+  it("keys a queue entry by its work and track, apart from its metadata", () => {
+    expect(queueEntryKey({ work_id: "w" })).toBe("w");
+    expect(queueEntryKey({ work_id: "w", recording: null })).toBe("w");
+    expect(queueEntryKey({ work_id: "w", recording: narrated })).toBe("w#narration:full:en");
+    expect(queueEntryKey({ work_id: "w", recording: narrated })).not.toBe(
+      queueEntryKey({ work_id: "w", recording: dramatised }),
+    );
   });
 });

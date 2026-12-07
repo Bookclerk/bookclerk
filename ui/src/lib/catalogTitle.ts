@@ -13,12 +13,18 @@ import type {
   TitleRequest,
 } from "@/lib/api";
 import { myWishFor } from "@/lib/myWish";
+import { queueEntryKey } from "@/lib/recording";
 
 /**
  * Unified title shape for Discover / Wishlist detail dialogs and result rows.
  */
 export type CatalogTitle = {
   work_key: string;
+  /**
+   * The request-queue entry this title shows (its work and recording), when
+   * it came from one; stable across metadata enrichment. Compare, never parse.
+   */
+  entry_key?: string;
   title: string;
   authors: string | null;
   narrators: string | null;
@@ -1094,6 +1100,7 @@ export function catalogTitleFromQueueEntry(
   const sources = editions.length > 0 ? [...new Set(editions.map((e) => e.source))] : [];
   return withAudibleEditionFromAsin({
     work_key: entry.work_key,
+    entry_key: queueEntryKey(entry),
     title: entry.title,
     authors: entry.authors,
     narrators: entry.narrators ?? null,

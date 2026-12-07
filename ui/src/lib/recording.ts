@@ -19,6 +19,23 @@ export function recordingKey(track: RecordingTrack | null | undefined): string {
 }
 
 /**
+ * The key of a request-queue entry: its work and its track, as the server
+ * groups entries. Stable across metadata enrichment; compare, never parse.
+ *
+ * @param entry - The entry's work id and track.
+ * @param entry.work_id - The library work the entry is for.
+ * @param entry.recording - The entry's track; absent for any recording.
+ * @returns The key.
+ */
+export function queueEntryKey(entry: {
+  work_id: string;
+  recording?: RecordingTrack | null;
+}): string {
+  const track = recordingKey(entry.recording);
+  return track ? `${entry.work_id}#${track}` : entry.work_id;
+}
+
+/**
  * True when two tracks name the same kind of recording (both absent counts as
  * the same).
  *

@@ -108,22 +108,15 @@ export function WishlistPage({
       setQueueTitles(enrichedQueue);
       setSelected((prev) => {
         if (!prev) return prev;
-        // The wish the dialog shows, by its uuid: two recordings of one work
-        // can share a key, so a key names a title only when no wish does,
-        // and then only a title without a wish of the same edition (another
-        // title of that key may be another recording). When more than one
-        // title still fits, the dialog keeps the title it shows.
+        // The wish the dialog shows, by its uuid; without one, the queue
+        // entry it shows, by its entry key (recordings of one work share a
+        // work key, and enrichment can add an ASIN or ISBN to one title
+        // only). A title with neither keeps showing as it is.
         const uuid = prev.wishlist_uuid;
         if (!uuid) {
-          const fits = [...enrichedMine, ...enrichedQueue].filter(
-            (r) =>
-              !r.wishlist_uuid &&
-              !!r.work_key &&
-              r.work_key === prev.work_key &&
-              (r.asin ?? null) === (prev.asin ?? null) &&
-              (r.isbn ?? null) === (prev.isbn ?? null),
-          );
-          return fits.length === 1 ? fits[0] : prev;
+          const entry = prev.entry_key;
+          if (!entry) return prev;
+          return enrichedQueue.find((r) => r.entry_key === entry) ?? prev;
         }
         const match =
           enrichedMine.find((r) => r.wishlist_uuid === uuid) ??
@@ -325,7 +318,7 @@ export function WishlistPage({
                 {queueTitles.map((title, i) => {
                   const entry = queue[i];
                   return (
-                    <li key={entry?.entry_key ?? title.work_key}>
+                    <li key={title.entry_key ?? title.work_key}>
                       <button
                         type="button"
                         className="flex w-full gap-2.5 text-left text-sm"

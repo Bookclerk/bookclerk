@@ -5346,8 +5346,6 @@ export interface GlobalQueueEntry {
    * queue.
    */
   own_track_only?: boolean;
-  /** Identifies the entry (its work and recording); compare, never parse. */
-  entry_key?: string;
   title: string;
   authors: string | null;
   asin: string | null;
