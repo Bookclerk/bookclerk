@@ -1,0 +1,80 @@
+# TEMPORARY measurement workflow for the macOS test-build investigation
+# (issue #1702). Removed before the pull request leaves draft.
+name: macOS test build probe
+
+on:
+  push:
+    branches: [claude/project-thread-77rpvy]
+    paths: [.github/workflows/macos-test-probe.yml]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  RUSTFLAGS: "-D warnings"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CI_CARGO_PROFILES: "8feea116acfe4449"
+  CI_BUILD_PLAN_DEBUG: "26d41841a10828f4"
+
+jobs:
+  probe:
+    name: probe ${{ matrix.n }}
+    runs-on: macos-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Read tool pins
+        id: pins
+        run: python scripts/tool_versions.py github-output >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ steps.pins.outputs.rust }}
+          components: rustfmt, clippy
+      - run: python scripts/tool_versions.py prune-rust
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: debug-tests
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
+          cache-on-failure: true
+          save-if: false
+      - run: brew install capnp
+      - name: Hardware
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.perflevel0.physicalcpu hw.memsize || true
+          sysctl vm.swapusage; df -h .; uptime
+      - name: Start sampler
+        run: |
+          nohup bash -c 'while true; do echo "$(date -u +%H:%M:%S) load=$(sysctl -n vm.loadavg) $(sysctl -n vm.swapusage) free=$(vm_stat | awk "/Pages free/ {print \$3}") comp=$(vm_stat | awk "/occupied by compressor/ {print \$5}") swapouts=$(vm_stat | awk "/Swapouts/ {print \$2}") top=$(ps -Ao rss,comm -r | sed -n 2,4p | awk "{printf \"%dM:%s \", \$1/1024, \$2}")"; sleep 20; done' > "$RUNNER_TEMP/samples.txt" 2>&1 &
+      - name: Build every test binary (timed)
+        run: |
+          start=$(date +%s)
+          cargo test --tests --workspace --exclude bookclerk-plugin-e2e --no-run --timings 2>&1 | grep -E 'Finished|warning: linker|error' || true
+          echo "build seconds: $(( $(date +%s) - start ))"
+      - name: Archive size and time
+        run: |
+          start=$(date +%s)
+          cargo nextest archive --tests --workspace --exclude bookclerk-plugin-e2e --archive-file "$RUNNER_TEMP/tests.tar.zst" 2>&1 | tail -3
+          echo "archive seconds: $(( $(date +%s) - start ))"; ls -lh "$RUNNER_TEMP/tests.tar.zst"
+          du -sh target/debug/deps target/debug/build 2>/dev/null || true
+      - name: Samples
+        if: always()
+        run: cat "$RUNNER_TEMP/samples.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: probe-${{ matrix.n }}
+          path: |
+            target/cargo-timings/cargo-timing.html
+            ${{ runner.temp }}/samples.txt
