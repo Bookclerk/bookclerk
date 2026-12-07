@@ -1,0 +1,103 @@
+# TEMPORARY measurement workflow for issue #1702: build the macOS test
+# binaries once, run two partitions from the archive. Removed before the pull
+# request leaves draft.
+name: macOS test archive probe
+
+on:
+  push:
+    branches: [claude/project-thread-77rpvy]
+    paths: [.github/workflows/macos-archive-probe.yml]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  RUSTFLAGS: "-D warnings"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CI_CARGO_PROFILES: "8feea116acfe4449"
+  CI_BUILD_PLAN_DEBUG: "26d41841a10828f4"
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Read tool pins
+        id: pins
+        run: python scripts/tool_versions.py github-output >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ steps.pins.outputs.rust }}
+          components: rustfmt, clippy
+      - run: python scripts/tool_versions.py prune-rust
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: debug-tests
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
+          cache-on-failure: true
+          save-if: false
+      - run: brew install capnp
+      - name: Prerequisites
+        run: |
+          cargo build -p bookclerk-plugin-database-sqlite -p bookclerk-jail -p bookclerk-workerd -p bookclerk-media-worker -p bookclerk-plugin-echo-native-rust -p bookclerk-plugin-database-postgres -p bookclerk-plugin-destination-local -p bookclerk-plugin-source-audible
+          cargo ensure-workerd
+      - name: Archive
+        run: |
+          start=$(date +%s)
+          cargo nextest archive --tests --workspace --exclude bookclerk-plugin-e2e --profile ci-os --archive-file "$RUNNER_TEMP/tests.tar.zst"
+          echo "archive build seconds: $(( $(date +%s) - start ))"
+          ls -lh "$RUNNER_TEMP/tests.tar.zst"
+          tar -tf "$RUNNER_TEMP/tests.tar.zst" | grep -v -E '/deps/|^target/debug/build/' | head -80
+          tar -tf "$RUNNER_TEMP/tests.tar.zst" | wc -l
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-macos
+          path: ${{ runner.temp }}/tests.tar.zst
+          compression-level: 0
+          retention-days: 1
+
+  run:
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Read tool pins
+        id: pins
+        run: python scripts/tool_versions.py github-output >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ steps.pins.outputs.rust }}
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tests-macos
+          path: ${{ runner.temp }}/archive
+      - name: Run part ${{ matrix.part }} of 2
+        env:
+          BOOKCLERK_REQUIRE_TEST_GUESTS: "1"
+          BOOKCLERK_SANDBOX_REQUIRE_ENFORCEMENT: "1"
+          BOOKCLERK_SANDBOX_REQUIRE_SPAWN_ENFORCEMENT: "1"
+        run: |
+          export BOOKCLERK_WORKERD_BIN="$PWD/target/debug/workerd" PATH="$PWD/target/debug:$PATH"
+          cargo nextest run --archive-file "$RUNNER_TEMP/archive/tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite \
+            --profile ci-os --failure-output immediate-final --no-tests warn --partition count:${{ matrix.part }}/2 \
+            -E 'not (binary_id(bookclerk-plugin-catalog::plugin_mutation_lock))'
