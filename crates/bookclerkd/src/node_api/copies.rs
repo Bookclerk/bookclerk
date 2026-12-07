@@ -389,41 +389,45 @@ pub async fn get_file(
             return unavailable();
         }
     };
-    let files_dir = state.config.read().await.paths().files_dir.clone();
-    let this_node = load_or_create_node_identity(&files_dir)
-        .ok()
-        .map(|identity| identity.node_id);
-    if this_node.as_deref() != Some(download.serving_node_id.as_str()) {
-        return refusal(StatusCode::MISDIRECTED_REQUEST, "misdirected");
-    }
-    let Some(file) = index
-        .parse::<usize>()
-        .ok()
-        .and_then(|index| download.files.get(index))
-    else {
-        return refusal(StatusCode::NOT_FOUND, "unknown_file");
-    };
-    let destination: OwnerDestination = match owner_destinations(&state).await {
-        Ok(destinations) => {
-            match destinations
-                .into_iter()
-                .find(|destination| destination.id == download.destination)
-            {
-                Some(destination) => destination,
-                None => return unavailable(),
+    let trace = crate::api::single_traceparent(&parts.headers);
+    crate::api::in_callers_trace(trace, async move {
+        let files_dir = state.config.read().await.paths().files_dir.clone();
+        let this_node = load_or_create_node_identity(&files_dir)
+            .ok()
+            .map(|identity| identity.node_id);
+        if this_node.as_deref() != Some(download.serving_node_id.as_str()) {
+            return refusal(StatusCode::MISDIRECTED_REQUEST, "misdirected");
+        }
+        let Some(file) = index
+            .parse::<usize>()
+            .ok()
+            .and_then(|index| download.files.get(index))
+        else {
+            return refusal(StatusCode::NOT_FOUND, "unknown_file");
+        };
+        let destination: OwnerDestination = match owner_destinations(&state).await {
+            Ok(destinations) => {
+                match destinations
+                    .into_iter()
+                    .find(|destination| destination.id == download.destination)
+                {
+                    Some(destination) => destination,
+                    None => return unavailable(),
+                }
             }
-        }
-        Err(err) => {
-            tracing::warn!(copy_id, error = %err, "no output destination to read a copy from");
-            return unavailable();
-        }
-    };
-    serve_file(
-        destination.backend.as_ref(),
-        &file.key,
-        parts.headers.get(header::RANGE),
-        HeaderValue::from_static("application/octet-stream"),
-    )
+            Err(err) => {
+                tracing::warn!(copy_id, error = %err, "no output destination to read a copy from");
+                return unavailable();
+            }
+        };
+        serve_file(
+            destination.backend.as_ref(),
+            &file.key,
+            parts.headers.get(header::RANGE),
+            HeaderValue::from_static("application/octet-stream"),
+        )
+        .await
+    })
     .await
 }
 

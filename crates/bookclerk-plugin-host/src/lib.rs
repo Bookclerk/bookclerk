@@ -96,6 +96,7 @@ mod spawn_plan;
 mod spawn_stdio;
 mod storage_intent;
 mod user_poll;
+mod vat_admission;
 mod vat_stop;
 mod webhook_binding;
 /// The public webhook route's sans-IO request checks.

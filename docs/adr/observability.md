@@ -99,14 +99,16 @@ In place:
   facility, whatever filter is set, unless the filter names `sql_trace`
   itself. The ring keeps it at DEBUG in every process, so reports carry
   it; the ring holds 1000 events by default.
+- A route whose handler checks the caller's own credentials (a branch's
+  uploads, copy downloads and artifact fetches, the Accounts pages)
+  continues the caller's `traceparent` once the handler has admitted the
+  caller, in an `http.authenticated` span linked to the request's own
+  trace; a branch sends its job's `traceparent` on those requests.
 
 Not yet done:
 
 - Spans inside a unit of work (around a guest call, a database batch, a
   media job), and plugin output filed under the guest call that wrote it.
-- Continuing a caller's trace on routes whose handlers check their own
-  credentials (the node API's uploads, artifacts and copies, the portal);
-  branches don't send `traceparent` on those requests yet.
 - Syslog-style lines and a JSON log format switch for the CLI.
 - Changing the level of a running process.
 - An OTLP exporter.

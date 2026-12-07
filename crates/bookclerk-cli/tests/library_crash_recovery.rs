@@ -20,11 +20,24 @@ use common::{run_bookclerk, stage_sqlite_plugin, stderr, write_config};
 /// uncommitted transaction and the journal holds what they replaced.
 ///
 /// The live write runs on a copy so the test's own connection never holds a
-/// lock on the files the guest opens next.
+/// lock on the files the guest opens next. The copy is a `VACUUM INTO`
+/// snapshot rather than a byte copy of `library.db`: the previous run's
+/// guest can still be finishing (or have been stopped in) a write when the
+/// CLI returns, and a byte copy of the main file alone is then a torn image
+/// that SQLite reads as malformed (seen on slow macOS runners). The
+/// snapshot goes through SQLite's own locking and journal recovery.
 fn plant_hot_journal(files: &Path) {
     let scratch = tempfile::tempdir().unwrap();
     let live = scratch.path().join("library.db");
-    fs::copy(files.join("library.db"), &live).unwrap();
+    {
+        let source = rusqlite::Connection::open(files.join("library.db")).unwrap();
+        source
+            .busy_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        source
+            .execute("VACUUM INTO ?1", [live.to_str().unwrap()])
+            .unwrap();
+    }
     let conn = rusqlite::Connection::open(&live).unwrap();
     // A tiny page cache makes SQLite spill dirty pages into the database file
     // before COMMIT, which is what makes the journal hot.

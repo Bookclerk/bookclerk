@@ -42,6 +42,7 @@ use crate::notify_raiser::NotifyOutbox;
 use crate::queue_producer::QueueOutbox;
 use crate::spawn_plan::{GuestRuntimeKind, SpawnPlan, SpawnTransport};
 use crate::storage_intent::{StorageOp, StorageOpReply};
+use crate::vat_admission::{Admission, Ingress, VatAdmission, VatStop};
 use crate::PluginManifest;
 use crate::{PluginError, Result};
 
@@ -333,26 +334,6 @@ enum Work {
     DbBootstrap {
         reply: oneshot::Sender<Result<bookclerk_plugin_sdk::DbBootstrap>>,
     },
-    DbExecuteRequest {
-        request: bookclerk_plugin_abi::AdapterExecuteRequest,
-        cancel: Arc<AtomicBool>,
-        reply: oneshot::Sender<Result<bookclerk_plugin_sdk::ExecuteReply>>,
-    },
-    DbExecuteEnvelopeRequest {
-        envelope: bookclerk_plugin_abi::AdapterExecuteRequest,
-        cancel: Arc<AtomicBool>,
-        reply: oneshot::Sender<Result<bookclerk_plugin_sdk::ExecuteReply>>,
-    },
-    /// Typed `AdapterDatabaseSession.executeStreamed`, collected on the vat
-    /// thread into one reply under `limits`.
-    DbExecuteStreamedRequest {
-        /// Typed atomic request; the adapter answers it as stream frames.
-        request: bookclerk_plugin_abi::AdapterExecuteRequest,
-        /// Streamed result budget the collected frames must stay within.
-        limits: bookclerk_plugin_abi::ExecuteStreamLimits,
-        cancel: Arc<AtomicBool>,
-        reply: oneshot::Sender<Result<bookclerk_plugin_sdk::ExecuteReply>>,
-    },
     DbTxnExecuteRequest {
         request: bookclerk_plugin_abi::AdapterExecuteRequest,
         cancel: Arc<AtomicBool>,
@@ -365,34 +346,6 @@ enum Work {
         /// Per-binding open values (host-private connect params).
         values: BindingValues,
         reply: oneshot::Sender<Result<bookclerk_plugin_sdk::DbCapabilities>>,
-    },
-    /// Typed execute on a named plugin database binding session.
-    DbExecuteBindingRequest {
-        /// Binding name previously opened with [`Work::DbOpenBinding`].
-        name: String,
-        request: bookclerk_plugin_abi::AdapterExecuteRequest,
-        cancel: Arc<AtomicBool>,
-        reply: oneshot::Sender<Result<bookclerk_plugin_sdk::ExecuteReply>>,
-    },
-    /// Typed `AdapterDatabaseSession.executeStreamed` on a named plugin
-    /// database binding session, collected under `limits`.
-    DbExecuteStreamedBindingRequest {
-        /// Binding name previously opened with [`Work::DbOpenBinding`].
-        name: String,
-        /// Typed atomic request; the adapter answers it as stream frames.
-        request: bookclerk_plugin_abi::AdapterExecuteRequest,
-        /// Streamed result budget the collected frames must stay within.
-        limits: bookclerk_plugin_abi::ExecuteStreamLimits,
-        cancel: Arc<AtomicBool>,
-        reply: oneshot::Sender<Result<bookclerk_plugin_sdk::ExecuteReply>>,
-    },
-    /// Host-private envelope execute on a named plugin database binding.
-    DbExecuteBindingEnvelopeRequest {
-        /// Binding name previously opened with [`Work::DbOpenBinding`].
-        name: String,
-        envelope: bookclerk_plugin_abi::AdapterExecuteRequest,
-        cancel: Arc<AtomicBool>,
-        reply: oneshot::Sender<Result<bookclerk_plugin_sdk::ExecuteReply>>,
     },
     /// Begin a vat-held transaction on a named plugin database binding.
     DbBeginBinding {
@@ -422,8 +375,80 @@ enum Work {
         kind: BackupKind,
         reply: oneshot::Sender<Result<BackupOutcome>>,
     },
-    /// Drop the vat.
-    Shutdown,
+}
+
+/// A database call the vat runs beside its loop, on lanes its admission
+/// already holds (see [`crate::vat_admission`]).
+enum DbWork {
+    /// An autocommit statement batch on the library or a plugin binding.
+    Execute {
+        /// The session the batch runs on.
+        target: DbTarget,
+        /// How the batch is sent and its reply read.
+        mode: DbExecMode,
+        /// Typed atomic request.
+        request: bookclerk_plugin_abi::AdapterExecuteRequest,
+        /// The caller's cancel flag.
+        cancel: Arc<AtomicBool>,
+        /// Reply channel.
+        reply: oneshot::Sender<Result<bookclerk_plugin_sdk::ExecuteReply>>,
+    },
+    /// Opening a read view, or a batch on an open view or staged unit
+    /// ([`BackupKind::beside_loop_ingress`]).
+    Handle {
+        /// Binding name, or `None` for the library session.
+        binding: Option<String>,
+        /// The call.
+        kind: BackupKind,
+        /// Reply channel.
+        reply: oneshot::Sender<Result<BackupOutcome>>,
+    },
+}
+
+/// The adapter session a database call runs on.
+enum DbTarget {
+    /// The library session.
+    Library,
+    /// A named plugin database binding (`plugin.toml` `[[databases]]`).
+    Binding(String),
+}
+
+impl DbTarget {
+    /// The binding name, or `None` for the library.
+    fn binding(&self) -> Option<&str> {
+        match self {
+            Self::Library => None,
+            Self::Binding(name) => Some(name),
+        }
+    }
+
+    /// The error for a call on a session that is not open.
+    fn not_open(&self) -> PluginError {
+        match self {
+            Self::Library => PluginError::message("database session not open"),
+            Self::Binding(name) => {
+                PluginError::message(format!("database binding `{name}` session not open"))
+            }
+        }
+    }
+}
+
+/// How an autocommit batch is sent and its reply read.
+enum DbExecMode {
+    /// `AdapterDatabaseSession.execute`.
+    Plain,
+    /// `AdapterDatabaseSession.executeStreamed`, collected under the budget.
+    Streamed(bookclerk_plugin_abi::ExecuteStreamLimits),
+    /// `HostAdapterDatabaseSession.execute` (host-private envelope).
+    Envelope,
+}
+
+/// A call on its way to the vat with the admission slots it holds.
+struct Admitted<W> {
+    /// The call.
+    work: W,
+    /// Its slots, freed when the call ends.
+    admission: Admission,
 }
 
 enum BackupKind {
@@ -457,13 +482,16 @@ enum BackupKind {
 }
 
 impl BackupKind {
-    /// True for unit-handle calls, which always run on the adapter session
-    /// (never on a vat-held interactive transaction).
-    /// Whether the vat runs this call beside its loop: opening a read view
-    /// and a batch on a handle.
-    fn runs_beside_loop(&self) -> bool {
+    /// The admission a call the vat runs beside its loop needs (opening a
+    /// read view and a batch on a handle), or `None` for one the loop runs
+    /// (on reserved control slots).
+    fn beside_loop_ingress(&self) -> Option<Ingress<'static>> {
         match self {
-            Self::OpenReadView | Self::ExecuteOnHandle { .. } => true,
+            Self::OpenReadView => Some(Ingress::ViewOpen),
+            Self::ExecuteOnHandle { request, .. } => Some(Ingress::Handle {
+                request_bytes: crate::vat_admission::request_bytes(request),
+                deadline_unix_ms: request.request.deadline_unix_ms,
+            }),
             Self::OpenStagedUnit
             | Self::ExportHandleIdentity(_)
             | Self::ImportHandleIdentity(..)
@@ -475,7 +503,7 @@ impl BackupKind {
             | Self::ListUserRelations
             | Self::PrepareUnitRestore
             | Self::DropUserRelations(_)
-            | Self::AssertRestoreConstraints => false,
+            | Self::AssertRestoreConstraints => None,
         }
     }
 
@@ -803,8 +831,14 @@ impl SessionServices {
 
 /// Host-side plugin session (one jailed child + one vat thread).
 pub struct PluginSession {
-    /// Work queue into the vat thread.
-    tx: mpsc::UnboundedSender<Work>,
+    /// Loop work queue into the vat thread, bounded by `admission`.
+    tx: mpsc::Sender<Admitted<Work>>,
+    /// Database calls the vat runs beside its loop, bounded by `admission`.
+    db_tx: mpsc::Sender<Admitted<DbWork>>,
+    /// Asks the vat to stop, apart from the queues.
+    stop: Arc<VatStop>,
+    /// The vat's admission slots, taken before a call is queued.
+    admission: Arc<VatAdmission>,
     /// Provenance-qualified PluginKey (canonical text).
     id: String,
     /// Manifest display alias (`plugin.toml` `id`).
@@ -1087,11 +1121,16 @@ impl PluginSession {
         // only after that handshake.
         note_test_hold_file("BOOKCLERK_TEST_GRANT_REGISTER_HOLD_DIR", "validated");
         wait_test_hold("BOOKCLERK_TEST_GRANT_REGISTER_HOLD_DIR", None).await;
-        let (tx, rx) = mpsc::unbounded_channel();
+        // Both queues hold only admitted calls, so their capacity is every
+        // admission slot and a send never waits or fails while the vat runs.
+        let (tx, rx) = mpsc::channel(VatAdmission::loop_channel_capacity());
+        let (db_tx, db_rx) = mpsc::channel(VatAdmission::db_channel_capacity());
+        let stop = Arc::new(VatStop::default());
+        let admission = Arc::new(VatAdmission::new());
         let (ready_tx, mut ready_rx) =
             oneshot::channel::<Result<(PluginDescribe, ScalarLimits, Vec<String>)>>();
         let vat_account = account_id.to_string();
-        let shutdown_tx = tx.clone();
+        let shutdown_stop = Arc::clone(&stop);
         let authority_fence = {
             let _epoch = crate::authority::lock_grant_epoch();
             if let Err(err) = grant_still_current(&files_dir, plugin, config, &identity) {
@@ -1102,9 +1141,7 @@ impl PluginSession {
                 plugin.plugin_key().canonical(),
                 &identity.grant_revision,
                 &identity.authority_revision,
-                Arc::new(move || {
-                    let _ = shutdown_tx.send(Work::Shutdown);
-                }),
+                Arc::new(move || shutdown_stop.request()),
                 Arc::clone(&cancel),
             )
         };
@@ -1115,13 +1152,13 @@ impl PluginSession {
         let owner = StartupOwner {
             active: true,
             cancel: Arc::clone(&cancel),
-            shutdown: tx.clone(),
+            shutdown: Arc::clone(&stop),
             fence: Some(authority_fence),
         };
         let guard = SpawnGuard {
             spawned: Some(spawned),
         };
-        let stop_tx = tx.clone();
+        let wave_stop = Arc::clone(&stop);
         let registration = crate::vat_stop::register(
             if manifest.primary_family() == bookclerk_plugin_manifest::PluginFamily::Database {
                 crate::vat_stop::StopWave::Database
@@ -1129,13 +1166,17 @@ impl PluginSession {
                 crate::vat_stop::StopWave::Plugins
             },
             Arc::clone(&cancel),
-            Arc::new(move || {
-                let _ = stop_tx.send(Work::Shutdown);
-            }),
+            Arc::new(move || wave_stop.request()),
         );
         // The vat outlives the call that started it, so its lifecycle lines
         // (cancel, exit, errors) sit in a trace of their own.
         let vat_span = bookclerk_config::root_span!("plugin.vat", plugin = %id);
+        let vat_queues = VatQueues {
+            rx,
+            db_rx,
+            stop: Arc::clone(&stop),
+            admission: Arc::clone(&admission),
+        };
         bookclerk_config::task::spawn_thread_detached(
             thread::Builder::new().name(vat_thread_name(&id)),
             move || {
@@ -1158,7 +1199,7 @@ impl PluginSession {
                         ai,
                         host,
                     },
-                    rx,
+                    vat_queues,
                     ready_tx,
                 )
             },
@@ -1201,6 +1242,9 @@ impl PluginSession {
         let authority_fence = owner.disarm();
         Ok(Self {
             tx,
+            db_tx,
+            stop,
+            admission,
             id,
             alias,
             data,
@@ -1325,26 +1369,94 @@ impl PluginSession {
         &self.data
     }
 
-    /// Sends work to the vat thread.
+    /// Sends loop work to the vat thread.
     async fn call<T>(&self, build: impl FnOnce(oneshot::Sender<Result<T>>) -> Work) -> Result<T> {
+        self.call_as(Ingress::Loop, build).await
+    }
+
+    /// Sends loop work to the vat thread once `ingress` is admitted.
+    async fn call_as<T>(
+        &self,
+        ingress: Ingress<'_>,
+        build: impl FnOnce(oneshot::Sender<Result<T>>) -> Work,
+    ) -> Result<T> {
+        self.fence_check()?;
+        let admission = self.admission.admit(ingress, &self.authority_fence).await?;
+        self.send_admitted(&self.tx, admission, build).await
+    }
+
+    /// Sends a database call the vat runs beside its loop once `ingress` is
+    /// admitted.
+    async fn call_db<T>(
+        &self,
+        ingress: Ingress<'_>,
+        build: impl FnOnce(oneshot::Sender<Result<T>>) -> DbWork,
+    ) -> Result<T> {
+        self.fence_check()?;
+        let admission = self.admission.admit(ingress, &self.authority_fence).await?;
+        self.send_admitted(&self.db_tx, admission, build).await
+    }
+
+    /// Fails with the fence, and asks the vat to stop, once the session's
+    /// authority changed.
+    fn fence_check(&self) -> Result<()> {
         if crate::authority::is_fenced(&self.authority_fence) {
-            let _ = self.tx.send(Work::Shutdown);
+            self.stop.request();
             return Err(crate::authority::fenced_error());
         }
+        Ok(())
+    }
+
+    /// Queues an admitted call on `tx` and waits for its reply.
+    ///
+    /// The queue's capacity is every admission slot, so `try_send` fails
+    /// only once the vat has gone.
+    async fn send_admitted<W, T>(
+        &self,
+        tx: &mpsc::Sender<Admitted<W>>,
+        admission: Admission,
+        build: impl FnOnce(oneshot::Sender<Result<T>>) -> W,
+    ) -> Result<T> {
         let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(build(reply))
-            .map_err(|_| PluginError::unavailable("plugin vat thread closed"))?;
+        tx.try_send(Admitted {
+            work: build(reply),
+            admission,
+        })
+        .map_err(|_| PluginError::unavailable("plugin vat thread closed"))?;
         let result = rx
             .await
             .map_err(|_| PluginError::unavailable("plugin vat thread dropped reply"))?;
         // The vat can observe the guest's reply in the same turn the cancel
         // flag is set. Deliver the fence, not a result from a revoked grant.
-        if crate::authority::is_fenced(&self.authority_fence) {
-            let _ = self.tx.send(Work::Shutdown);
-            return Err(crate::authority::fenced_error());
-        }
+        self.fence_check()?;
         result
+    }
+
+    /// Runs an autocommit batch on `target` beside the vat's loop.
+    async fn db_exec(
+        &self,
+        target: DbTarget,
+        mode: DbExecMode,
+        request: bookclerk_plugin_abi::AdapterExecuteRequest,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
+        let ingress = Ingress::DbCall {
+            binding: target.binding(),
+            request_bytes: crate::vat_admission::request_bytes(&request),
+            streamed: matches!(mode, DbExecMode::Streamed(_)),
+            deadline_unix_ms: request.request.deadline_unix_ms,
+            cancel: &cancel,
+        };
+        self.fence_check()?;
+        let admission = self.admission.admit(ingress, &self.authority_fence).await?;
+        self.send_admitted(&self.db_tx, admission, |reply| DbWork::Execute {
+            target,
+            mode,
+            request,
+            cancel,
+            reply,
+        })
+        .await
     }
 
     /// Opens the session's primary entrypoints with the granted binding
@@ -1850,10 +1962,17 @@ impl PluginSession {
                 let _ = reply.send(out);
             })
         });
+        let admission = self
+            .admission
+            .admit(Ingress::Loop, &self.authority_fence)
+            .await?;
         self.tx
-            .send(Work::RemoteLibrary {
-                call: erased,
-                cancel,
+            .try_send(Admitted {
+                work: Work::RemoteLibrary {
+                    call: erased,
+                    cancel,
+                },
+                admission,
             })
             .map_err(|_| PluginError::unavailable("plugin vat thread closed"))?;
         rx.await
@@ -2082,12 +2201,7 @@ impl PluginSession {
         // statement trace.
         let trace = StatementTrace::start(&request.request, false);
         let reply = self
-            .call(|reply| Work::DbExecuteBindingRequest {
-                name,
-                request,
-                cancel,
-                reply,
-            })
+            .db_exec(DbTarget::Binding(name), DbExecMode::Plain, request, cancel)
             .await;
         StatementTrace::end(trace, reply)
     }
@@ -2112,13 +2226,12 @@ impl PluginSession {
         // statement trace.
         let trace = StatementTrace::start(&request.request, false);
         let reply = self
-            .call(|reply| Work::DbExecuteStreamedBindingRequest {
-                name,
+            .db_exec(
+                DbTarget::Binding(name),
+                DbExecMode::Streamed(limits),
                 request,
-                limits,
                 cancel,
-                reply,
-            })
+            )
             .await;
         StatementTrace::end(trace, reply)
     }
@@ -2143,12 +2256,12 @@ impl PluginSession {
         // statement trace.
         let trace = StatementTrace::start(&envelope.request, false);
         let reply = self
-            .call(|reply| Work::DbExecuteBindingEnvelopeRequest {
-                name,
+            .db_exec(
+                DbTarget::Binding(name),
+                DbExecMode::Envelope,
                 envelope,
                 cancel,
-                reply,
-            })
+            )
             .await;
         StatementTrace::end(trace, reply)
     }
@@ -2185,11 +2298,7 @@ impl PluginSession {
         // statement trace.
         let trace = StatementTrace::start(&request.request, false);
         let reply = self
-            .call(|reply| Work::DbExecuteRequest {
-                request,
-                cancel,
-                reply,
-            })
+            .db_exec(DbTarget::Library, DbExecMode::Plain, request, cancel)
             .await;
         StatementTrace::end(trace, reply)
     }
@@ -2215,12 +2324,12 @@ impl PluginSession {
         // statement trace.
         let trace = StatementTrace::start(&request.request, false);
         let reply = self
-            .call(|reply| Work::DbExecuteStreamedRequest {
+            .db_exec(
+                DbTarget::Library,
+                DbExecMode::Streamed(limits),
                 request,
-                limits,
                 cancel,
-                reply,
-            })
+            )
             .await;
         StatementTrace::end(trace, reply)
     }
@@ -2239,11 +2348,7 @@ impl PluginSession {
         // statement trace.
         let trace = StatementTrace::start(&envelope.request, false);
         let reply = self
-            .call(|reply| Work::DbExecuteEnvelopeRequest {
-                envelope,
-                cancel,
-                reply,
-            })
+            .db_exec(DbTarget::Library, DbExecMode::Envelope, envelope, cancel)
             .await;
         StatementTrace::end(trace, reply)
     }
@@ -2263,7 +2368,7 @@ impl PluginSession {
         // statement trace.
         let trace = StatementTrace::start(&request.request, true);
         let reply = self
-            .call(|reply| Work::DbTxnExecuteRequest {
+            .call_as(Ingress::Control, |reply| Work::DbTxnExecuteRequest {
                 request,
                 cancel,
                 reply,
@@ -2287,7 +2392,8 @@ impl PluginSession {
     ///
     /// Returns a plugin error when commit fails.
     pub async fn db_commit(&self) -> Result<()> {
-        self.call(|reply| Work::DbCommit { reply }).await
+        self.call_as(Ingress::Control, |reply| Work::DbCommit { reply })
+            .await
     }
 
     /// Roll back the vat-held transaction.
@@ -2296,7 +2402,8 @@ impl PluginSession {
     ///
     /// Returns a plugin error when rollback fails.
     pub async fn db_rollback(&self) -> Result<()> {
-        self.call(|reply| Work::DbRollback { reply }).await
+        self.call_as(Ingress::Control, |reply| Work::DbRollback { reply })
+            .await
     }
 
     /// Begin a transaction on a named plugin database binding.
@@ -2325,8 +2432,11 @@ impl PluginSession {
     /// Returns when no binding transaction is open or commit fails.
     pub async fn db_commit_binding(&self, name: &str) -> Result<()> {
         let name = name.to_string();
-        self.call(|reply| Work::DbCommitBinding { name, reply })
-            .await
+        self.call_as(Ingress::Control, |reply| Work::DbCommitBinding {
+            name,
+            reply,
+        })
+        .await
     }
 
     /// Roll back a named plugin database binding transaction.
@@ -2336,8 +2446,11 @@ impl PluginSession {
     /// Returns when no binding transaction is open or rollback fails.
     pub async fn db_rollback_binding(&self, name: &str) -> Result<()> {
         let name = name.to_string();
-        self.call(|reply| Work::DbRollbackBinding { name, reply })
-            .await
+        self.call_as(Ingress::Control, |reply| Work::DbRollbackBinding {
+            name,
+            reply,
+        })
+        .await
     }
 
     /// Typed execute on the vat-held binding transaction.
@@ -2356,7 +2469,7 @@ impl PluginSession {
         // statement trace.
         let trace = StatementTrace::start(&request.request, true);
         let reply = self
-            .call(|reply| Work::DbTxnExecuteBindingRequest {
+            .call_as(Ingress::Control, |reply| Work::DbTxnExecuteBindingRequest {
                 name,
                 request,
                 cancel,
@@ -2367,9 +2480,23 @@ impl PluginSession {
     }
 
     /// Adapter backup primitive on the library or binding session (uses the open txn when present).
+    ///
+    /// Opening a read view and a batch on a handle run beside the vat's
+    /// loop on lanes of their own; the rest (handle maintenance and close,
+    /// backup steps on an open transaction) take reserved control slots, so
+    /// a saturated session can still close what it opened.
     async fn db_backup(&self, binding: Option<&str>, kind: BackupKind) -> Result<BackupOutcome> {
         let binding = binding.map(str::to_string);
-        self.call(|reply| Work::DbBackup {
+        if let Some(ingress) = kind.beside_loop_ingress() {
+            return self
+                .call_db(ingress, |reply| DbWork::Handle {
+                    binding,
+                    kind,
+                    reply,
+                })
+                .await;
+        }
+        self.call_as(Ingress::Control, |reply| Work::DbBackup {
             binding,
             kind,
             reply,
@@ -2638,7 +2765,7 @@ impl Drop for PluginSession {
     fn drop(&mut self) {
         self.authority_fence.store(true, Ordering::SeqCst);
         crate::authority::unregister_session(&self.authority_fence);
-        let _ = self.tx.send(Work::Shutdown);
+        self.stop.request();
     }
 }
 
@@ -2906,8 +3033,8 @@ impl bookclerk_plugin_abi::AdapterBackupOps for RpcBackupOps {
     }
 }
 
-/// Runs one autocommit database call on the vat's `LocalSet`, beside the
-/// work loop, and answers `reply` when it ends.
+/// Runs one admitted autocommit database call on the vat's `LocalSet`,
+/// beside the work loop, and answers `reply` when it ends.
 ///
 /// The guest answers calls on its session concurrently (a SQLite adapter
 /// sends reads to its read connections while the writer is busy), so the vat
@@ -2918,17 +3045,26 @@ impl bookclerk_plugin_abi::AdapterBackupOps for RpcBackupOps {
 /// through the dropped connection, and a vat that ends drops the task with
 /// its `reply`, which the caller sees as an unavailable plugin.
 ///
+/// The lanes were taken when the call was admitted, on the caller's side
+/// (see [`crate::vat_admission`]), so nothing waits here. A call whose
+/// caller has gone, whose deadline passed or that was cancelled or fenced
+/// while it sat in the queue never reaches the guest. A call already running
+/// when its caller goes away runs to its end (its caller's cancel flag still
+/// stops it), so an abandoned caller never cuts a statement off mid-flight.
+///
 /// # Arguments
 ///
 /// * `calls` - The vat's count of running calls, which a stopping vat
 ///   drains before it asks the guest to stop ([`drain_db_calls`]).
+/// * `admission` - The call's lanes, held until it ends.
+/// * `deadline_unix_ms` - The request's deadline (`0` = none).
 /// * `session_cancel` - The session's fence; raised, the call answers fenced.
 /// * `cancel` - The caller's cancel flag.
 /// * `reply` - Where the result goes.
 /// * `call` - The adapter call.
 fn spawn_db_call<T, F>(
     calls: &DbCallsInFlight,
-    lanes: &DbLanes,
+    admission: Admission,
     deadline_unix_ms: u64,
     session_cancel: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
@@ -2938,161 +3074,75 @@ fn spawn_db_call<T, F>(
     T: 'static,
     F: std::future::Future<Output = Result<T>> + 'static,
 {
-    let Some(admitted) = lanes.admit() else {
-        let _ = reply.send(Err(PluginError::unavailable(format!(
-            "too many database calls are waiting ({DB_CALL_QUEUE}); try again shortly"
-        ))));
+    let Some(reply) = gate_queued_call(reply, &session_cancel, &cancel, deadline_unix_ms) else {
         return;
     };
     let running = calls.start();
     bookclerk_config::task::spawn_local(async move {
         let _running = running;
-        // Admission: the request waits for a lane, but never past its
-        // deadline, its caller's cancel or the session's fence, and one that
-        // gives up here never reaches the guest.
-        let lane = tokio::select! {
-            biased;
-            () = wait_flag(Arc::clone(&session_cancel)) => Err(crate::authority::fenced_error()),
-            () = wait_flag(Arc::clone(&cancel)) => {
-                Err(PluginError::from_abi(Some("cancelled"), "rpc cancelled"))
-            }
-            () = deadline_passes(deadline_unix_ms) => Err(PluginError::from_abi(
-                Some("deadline_exceeded"),
-                "the request's deadline passed while it waited for a database lane",
-            )),
-            lane = admitted.lane() => Ok(lane),
+        let _admission = admission;
+        // Checked again once the task runs: the caller may have left, or
+        // the deadline passed, since it was spawned. `call` has not been
+        // polled yet, so the guest has seen nothing.
+        let Some(reply) = gate_queued_call(reply, &session_cancel, &cancel, deadline_unix_ms)
+        else {
+            return;
         };
-        // A deadline that ran out in the same turn as the lane came free
-        // still drops the request.
-        let lane = lane.and_then(|lane| match deadline_left(deadline_unix_ms) {
-            Some(left) if left.is_zero() => Err(PluginError::from_abi(
-                Some("deadline_exceeded"),
-                "the request's deadline passed while it waited for a database lane",
-            )),
-            _ => Ok(lane),
-        });
-        let out = match lane {
-            Err(err) => Err(err),
-            Ok(_lane) => tokio::select! {
-                biased;
-                () = wait_flag(session_cancel) => Err(crate::authority::fenced_error()),
-                () = wait_flag(cancel) => {
-                    Err(PluginError::from_abi(Some("cancelled"), "rpc cancelled"))
-                }
-                out = call => out,
-            },
+        let out = tokio::select! {
+            biased;
+            () = wait_flag(session_cancel) => Err(crate::authority::fenced_error()),
+            () = wait_flag(cancel) => Err(crate::vat_admission::cancelled()),
+            out = call => out,
         };
         let _ = reply.send(out);
     });
 }
 
-/// How many database calls one vat sends its guest at once.
+/// Lets a queued call through to the guest, or answers it without the guest
+/// seeing it.
 ///
-/// The guest bounds its own work too (a PostgreSQL guest runs as many
-/// library batches as its pool has connections, SQLite one writer and its
-/// read connections), so this only caps what is in flight over the session.
-pub(crate) const DB_CALL_LANES: usize = 32;
-
-/// How many database calls may wait for a lane before the vat refuses new
-/// ones as `unavailable`.
-pub(crate) const DB_CALL_QUEUE: usize = 1024;
-
-/// How many `executeOnHandle` calls one vat sends its guest at once, on
-/// lanes of their own.
+/// A call whose caller has gone is dropped without an answer; one whose
+/// session was fenced, that was cancelled, or whose deadline passed is
+/// answered with that error.
 ///
-/// They never share the lanes of ordinary calls: on SQLite a write waits
-/// for an open view's writer permit, so writes filling the shared lanes
-/// would otherwise keep the view's next read, and so its close, from ever
-/// running.
-pub(crate) const DB_HANDLE_LANES: usize = 8;
-
-/// How many `openReadView` calls one vat sends its guest at once, on lanes
-/// apart from [`DB_HANDLE_LANES`]: an open waits in the guest for another
-/// view to close, so opens sharing the batch lanes could keep that view's
-/// next read, and so its close, from running.
-pub(crate) const DB_VIEW_OPEN_LANES: usize = 4;
-
-/// A vat's database lanes: a bounded number of calls in flight to the guest
-/// and a bounded queue in front of them.
+/// # Arguments
 ///
-/// Single-threaded like [`DbCallsInFlight`]: the vat and its calls share
-/// one `LocalSet`.
-struct DbLanes {
-    /// One permit per call in flight.
-    lanes: Arc<tokio::sync::Semaphore>,
-    /// Calls admitted but not yet holding a lane.
-    waiting: std::rc::Rc<std::cell::Cell<usize>>,
-}
-
-impl DbLanes {
-    /// Lanes for `count` calls in flight.
-    fn new(count: usize) -> Self {
-        Self {
-            lanes: Arc::new(tokio::sync::Semaphore::new(count)),
-            waiting: std::rc::Rc::default(),
-        }
-    }
-
-    /// Admits one more call to the queue, or `None` when [`DB_CALL_QUEUE`]
-    /// calls already wait and no lane is free.
-    fn admit(&self) -> Option<DbAdmitted> {
-        // Every admitted call counts until it holds a lane, including those
-        // whose task has not run yet, so the queue never passes its bound
-        // even while lanes are free.
-        if self.waiting.get() >= DB_CALL_QUEUE {
-            return None;
-        }
-        self.waiting.set(self.waiting.get() + 1);
-        Some(DbAdmitted {
-            lanes: Arc::clone(&self.lanes),
-            waiting: std::rc::Rc::clone(&self.waiting),
-        })
-    }
-}
-
-/// One admitted call, counted as waiting until it drops or takes a lane.
-struct DbAdmitted {
-    /// The vat's lanes.
-    lanes: Arc<tokio::sync::Semaphore>,
-    /// The vat's waiting count, decremented on drop.
-    waiting: std::rc::Rc<std::cell::Cell<usize>>,
-}
-
-impl DbAdmitted {
-    /// Waits for a lane; the call stops counting as waiting either way.
-    async fn lane(self) -> Option<tokio::sync::OwnedSemaphorePermit> {
-        let permit = Arc::clone(&self.lanes).acquire_owned().await.ok();
-        drop(self);
-        permit
-    }
-}
-
-impl Drop for DbAdmitted {
-    fn drop(&mut self) {
-        self.waiting.set(self.waiting.get().saturating_sub(1));
-    }
-}
-
-/// Time left until `deadline_unix_ms` (zero once it has passed), or `None`
-/// for `0` (no deadline).
-fn deadline_left(deadline_unix_ms: u64) -> Option<Duration> {
-    if deadline_unix_ms == 0 {
+/// * `reply` - Where the call's result goes.
+/// * `session_cancel` - The session's fence.
+/// * `cancel` - The caller's cancel flag.
+/// * `deadline_unix_ms` - The request's deadline (`0` = none).
+///
+/// # Returns
+///
+/// `reply` when the call should run, else `None` (already answered or
+/// abandoned).
+fn gate_queued_call<T>(
+    reply: oneshot::Sender<Result<T>>,
+    session_cancel: &AtomicBool,
+    cancel: &AtomicBool,
+    deadline_unix_ms: u64,
+) -> Option<oneshot::Sender<Result<T>>> {
+    if reply.is_closed() {
+        // The caller gave up while the call was queued.
         return None;
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0);
-    Some(Duration::from_millis(deadline_unix_ms.saturating_sub(now)))
-}
-
-/// Resolves once `deadline_unix_ms` has passed, at once when it already
-/// has, and never for `0` (no deadline).
-async fn deadline_passes(deadline_unix_ms: u64) {
-    match deadline_left(deadline_unix_ms) {
-        None => std::future::pending().await,
-        Some(left) if left.is_zero() => {}
-        Some(left) => tokio::time::sleep(left).await,
+    let refused = if session_cancel.load(Ordering::SeqCst) {
+        Some(crate::authority::fenced_error())
+    } else if cancel.load(Ordering::SeqCst) {
+        Some(crate::vat_admission::cancelled())
+    } else if crate::vat_admission::deadline_left(deadline_unix_ms)
+        .is_some_and(|left| left.is_zero())
+    {
+        Some(crate::vat_admission::deadline_exceeded())
+    } else {
+        None
+    };
+    match refused {
+        Some(err) => {
+            let _ = reply.send(Err(err));
+            None
+        }
+        None => Some(reply),
     }
 }
 
@@ -3885,7 +3935,7 @@ impl Drop for SpawnGuard {
 struct StartupOwner {
     active: bool,
     cancel: Arc<AtomicBool>,
-    shutdown: mpsc::UnboundedSender<Work>,
+    shutdown: Arc<VatStop>,
     fence: Option<Arc<AtomicBool>>,
 }
 
@@ -3905,7 +3955,7 @@ impl Drop for StartupOwner {
             return;
         }
         self.cancel.store(true, Ordering::SeqCst);
-        let _ = self.shutdown.send(Work::Shutdown);
+        self.shutdown.request();
         if let Some(fence) = self.fence.take() {
             crate::authority::unregister_session(&fence);
         }
@@ -4055,14 +4105,185 @@ fn publish_test_hold_facts(
     }
 }
 
+/// What a vat receives from its session: two bounded queues of admitted
+/// calls, the stop signal, and the admission it closes when it ends.
+struct VatQueues {
+    /// Loop calls.
+    rx: mpsc::Receiver<Admitted<Work>>,
+    /// Database calls run beside the loop.
+    db_rx: mpsc::Receiver<Admitted<DbWork>>,
+    /// Asks the vat to stop.
+    stop: Arc<VatStop>,
+    /// Closed when the vat ends, so waiting callers fail at once.
+    admission: Arc<VatAdmission>,
+}
+
+/// Closes a vat's admission when the vat ends, however it ends.
+struct CloseAdmission(Arc<VatAdmission>);
+
+impl Drop for CloseAdmission {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// The adapter sessions a vat holds, shared between its loop (which opens
+/// them and runs transactions) and its database dispatcher (which runs
+/// autocommit calls beside the loop).
+#[derive(Default)]
+struct DbSessions {
+    /// The library session.
+    library: Option<std::rc::Rc<dyn bookclerk_plugin_sdk::AdapterDatabaseSession>>,
+    /// The library session's host-private side.
+    library_host: Option<std::rc::Rc<bookclerk_plugin_abi::HostAdapterDatabaseSessionClient>>,
+    /// Named plugin database binding sessions.
+    bindings: std::collections::HashMap<String, BindingOpen>,
+}
+
+/// One open plugin database binding session.
+struct BindingOpen {
+    /// The binding's adapter session.
+    session: std::rc::Rc<dyn bookclerk_plugin_sdk::AdapterDatabaseSession>,
+    /// Its host-private side.
+    host: std::rc::Rc<bookclerk_plugin_abi::HostAdapterDatabaseSessionClient>,
+}
+
+impl DbSessions {
+    /// The adapter session `target` names, when open.
+    fn session(
+        &self,
+        target: &DbTarget,
+    ) -> Option<std::rc::Rc<dyn bookclerk_plugin_sdk::AdapterDatabaseSession>> {
+        match target {
+            DbTarget::Library => self.library.clone(),
+            DbTarget::Binding(name) => self
+                .bindings
+                .get(name)
+                .map(|open| std::rc::Rc::clone(&open.session)),
+        }
+    }
+
+    /// The host-private session `target` names, when open.
+    fn host(
+        &self,
+        target: &DbTarget,
+    ) -> Option<std::rc::Rc<bookclerk_plugin_abi::HostAdapterDatabaseSessionClient>> {
+        match target {
+            DbTarget::Library => self.library_host.clone(),
+            DbTarget::Binding(name) => self
+                .bindings
+                .get(name)
+                .map(|open| std::rc::Rc::clone(&open.host)),
+        }
+    }
+}
+
+/// Starts one admitted database call beside the vat's loop.
+///
+/// # Arguments
+///
+/// * `admitted` - The call and the lanes its admission holds.
+/// * `sessions` - The vat's open adapter sessions.
+/// * `calls` - The vat's count of running calls.
+/// * `session_cancel` - The session's fence.
+fn dispatch_db_call(
+    admitted: Admitted<DbWork>,
+    sessions: &std::cell::RefCell<DbSessions>,
+    calls: &DbCallsInFlight,
+    session_cancel: &Arc<AtomicBool>,
+) {
+    let Admitted { work, admission } = admitted;
+    match work {
+        DbWork::Execute {
+            target,
+            mode,
+            request,
+            cancel,
+            reply,
+        } => {
+            let deadline = request.request.deadline_unix_ms;
+            let (session, host) = {
+                let open = sessions.borrow();
+                (open.session(&target), open.host(&target))
+            };
+            let call = async move {
+                match mode {
+                    DbExecMode::Plain => match session {
+                        Some(s) => s.execute(request).await.map_err(map_abi),
+                        None => Err(target.not_open()),
+                    },
+                    DbExecMode::Streamed(limits) => match session {
+                        Some(s) => {
+                            collect_streamed(s.execute_streamed(request).await, limits).await
+                        }
+                        None => Err(target.not_open()),
+                    },
+                    DbExecMode::Envelope => match host {
+                        Some(h) => h.execute(request).await.map_err(map_abi),
+                        None => Err(target.not_open()),
+                    },
+                }
+            };
+            spawn_db_call(
+                calls,
+                admission,
+                deadline,
+                Arc::clone(session_cancel),
+                cancel,
+                reply,
+                call,
+            );
+        }
+        DbWork::Handle {
+            binding,
+            kind,
+            reply,
+        } => {
+            // Opening a read view and a batch on a view or staged unit run on
+            // the adapter session, never on a vat-held transaction, so a
+            // backup reading its view holds up nothing else, and a view
+            // waiting for a guest connection never keeps another view's close
+            // from the guest.
+            let target = match binding {
+                Some(name) => DbTarget::Binding(name),
+                None => DbTarget::Library,
+            };
+            let session = sessions.borrow().session(&target);
+            let deadline = kind.deadline_unix_ms();
+            let call = async move {
+                match session {
+                    Some(s) => backup_on_session(s.as_ref(), kind).await,
+                    None => Err(target.not_open()),
+                }
+            };
+            spawn_db_call(
+                calls,
+                admission,
+                deadline,
+                Arc::clone(session_cancel),
+                Arc::new(AtomicBool::new(false)),
+                reply,
+                call,
+            );
+        }
+    }
+}
+
 fn vat_thread(
     mut guard: SpawnGuard,
     manifest: PluginManifest,
     account_id: String,
     hooks: BindingHooks,
-    mut rx: mpsc::UnboundedReceiver<Work>,
+    queues: VatQueues,
     ready: oneshot::Sender<Result<(PluginDescribe, ScalarLimits, Vec<String>)>>,
 ) {
+    let VatQueues {
+        mut rx,
+        mut db_rx,
+        stop,
+        admission,
+    } = queues;
+    let close_admission = CloseAdmission(admission);
     let Some(spawned) = guard.spawned.take() else {
         let _ = ready.send(Err(PluginError::message("plugin spawn already released")));
         return;
@@ -4132,8 +4353,11 @@ fn vat_thread(
                     // Callers send work only once `ready` answers, so what
                     // arrives now is a stop (the shutdown wave or a revoked
                     // grant) or the last sender going away. A database vat's
-                    // stop raises no fence, so without this arm it would wait
-                    // out the describe.
+                    // stop raises no fence, so without these arms it would
+                    // wait out the describe.
+                    () = stop.requested() => {
+                        Err(PluginError::unavailable("plugin stopped during startup"))
+                    }
                     work = rx.recv() => {
                         drop(work);
                         Err(PluginError::unavailable("plugin stopped during startup"))
@@ -4183,26 +4407,42 @@ fn vat_thread(
                     }
                 };
                 let mut primary = PrimaryState::new(hooks);
-                // Shared, like the library session, so a binding's
-                // autocommit calls run beside the loop too.
-                struct BindingOpen {
-                    session: std::rc::Rc<dyn bookclerk_plugin_sdk::AdapterDatabaseSession>,
-                    host: std::rc::Rc<bookclerk_plugin_abi::HostAdapterDatabaseSessionClient>,
-                }
-                let mut db_bindings: std::collections::HashMap<String, BindingOpen> =
-                    std::collections::HashMap::new();
-                // Shared so autocommit statements run beside the loop (see
-                // `spawn_db_call`) instead of one at a time.
-                let mut db_session: Option<
-                    std::rc::Rc<dyn bookclerk_plugin_sdk::AdapterDatabaseSession>,
-                > = None;
-                let mut db_host_session: Option<
-                    std::rc::Rc<bookclerk_plugin_abi::HostAdapterDatabaseSessionClient>,
-                > = None;
+                // Shared with the database dispatcher, so autocommit
+                // statements (library and bindings) run beside the loop (see
+                // `spawn_db_call`) instead of one at a time, and never wait
+                // behind a loop call in the queue.
+                let db = std::rc::Rc::new(std::cell::RefCell::new(DbSessions::default()));
                 let db_calls = DbCallsInFlight::default();
-                let db_lanes = DbLanes::new(DB_CALL_LANES);
-                let handle_lanes = DbLanes::new(DB_HANDLE_LANES);
-                let view_open_lanes = DbLanes::new(DB_VIEW_OPEN_LANES);
+                let dispatcher = bookclerk_config::task::spawn_local({
+                    let db = std::rc::Rc::clone(&db);
+                    let db_calls = db_calls.clone();
+                    let session_cancel = Arc::clone(&session_cancel);
+                    let stop = Arc::clone(&stop);
+                    async move {
+                        loop {
+                            let admitted = tokio::select! {
+                                biased;
+                                () = stop.requested() => break,
+                                admitted = db_rx.recv() => admitted,
+                            };
+                            let Some(admitted) = admitted else { break };
+                            dispatch_db_call(admitted, &db, &db_calls, &session_cancel);
+                        }
+                    }
+                });
+                // A stop closes admission at once, even while the loop is
+                // busy with a call (a `begin` waiting on the writer, say), so
+                // callers waiting for a slot are answered `unavailable`
+                // instead of waiting for the loop to come round. Calls
+                // already admitted keep their slots and run on.
+                let stop_closes_admission = bookclerk_config::task::spawn_local({
+                    let stop = Arc::clone(&stop);
+                    let admission = Arc::clone(&close_admission.0);
+                    async move {
+                        stop.requested().await;
+                        admission.close();
+                    }
+                });
                 // Set when the vat was asked to stop (rather than finding its
                 // guest gone or its session fenced): accepted database calls
                 // then get to answer before the guest is asked to stop.
@@ -4225,27 +4465,33 @@ fn vat_thread(
                         tracing::info!("session cancelled; ending plugin vat");
                         break;
                     }
-                    let work = tokio::select! {
+                    // A stop is watched apart from the queue, so calls queued
+                    // ahead of it never delay it; they are dropped and their
+                    // callers answered unavailable.
+                    let admitted = tokio::select! {
                         biased;
                         () = wait_flag(Arc::clone(&session_cancel)) => {
                             tracing::info!("session cancelled while idle; ending plugin vat");
+                            break;
+                        }
+                        () = stop.requested() => {
+                            stop_requested = true;
                             break;
                         }
                         () = sibling_exit(&mut child, &mut guest) => {
                             tracing::info!("sibling exited while idle; ending plugin vat");
                             break;
                         }
-                        work = rx.recv() => work,
+                        admitted = rx.recv() => admitted,
                     };
-                    let Some(work) = work else {
+                    let Some(Admitted { work, admission }) = admitted else {
                         stop_requested = true;
                         break;
                     };
+                    // Held until the call ends; a call that keeps running
+                    // beside the loop takes it along.
+                    let mut admission = Some(admission);
                     match work {
-                        Work::Shutdown => {
-                            stop_requested = true;
-                            break;
-                        }
                         Work::Describe { reply } => {
                             let described = tokio::select! {
                                 biased;
@@ -4511,7 +4757,11 @@ fn vat_thread(
                                     .ok_or_else(|| missing_entrypoint("storefront"))
                             })
                             .map_err(host_err_to_abi);
-                            bookclerk_config::task::spawn_local(call(opened));
+                            let held = admission.take();
+                            bookclerk_config::task::spawn_local(async move {
+                                let _held = held;
+                                call(opened).await;
+                            });
                         }
                         Work::Metadata { call } => {
                             let open = run_entrypoint_call(
@@ -4958,10 +5208,12 @@ fn vat_thread(
                         }
                         Work::DbOpen { values, reply } => {
                             let out = with_session(&session_cancel, &mut child, &mut guest, async {
-                                let db = open_database_adapter(&client, &account_id, values).await?;
-                                let handle = db.open_session_handle().await.map_err(map_abi)?;
-                                db_session = Some(std::rc::Rc::from(handle.session));
-                                db_host_session = Some(std::rc::Rc::new(handle.host));
+                                let adapter = open_database_adapter(&client, &account_id, values).await?;
+                                let handle = adapter.open_session_handle().await.map_err(map_abi)?;
+                                let mut open = db.borrow_mut();
+                                open.library = Some(std::rc::Rc::from(handle.session));
+                                open.library_host = Some(std::rc::Rc::new(handle.host));
+                                drop(open);
                                 db_txn = None;
                                 Ok(())
                             })
@@ -4981,8 +5233,9 @@ fn vat_thread(
                             let _ = reply.send(out);
                         }
                         Work::DbCapabilities { reply } => {
+                            let session = db.borrow().library.clone();
                             let out = with_session(&session_cancel, &mut child, &mut guest, async {
-                                match db_session.as_deref() {
+                                match session.as_deref() {
                                     Some(s) => s.capabilities().await.map_err(map_abi),
                                     None => Err(PluginError::message("database session not open")),
                                 }
@@ -4991,8 +5244,9 @@ fn vat_thread(
                             let _ = reply.send(out);
                         }
                         Work::DbBootstrap { reply } => {
+                            let session = db.borrow().library.clone();
                             let out = with_session(&session_cancel, &mut child, &mut guest, async {
-                                match db_session.as_deref() {
+                                match session.as_deref() {
                                     Some(s) => s.bootstrap().await.map_err(map_abi),
                                     None => Err(PluginError::message("database session not open")),
                                 }
@@ -5001,8 +5255,9 @@ fn vat_thread(
                             let _ = reply.send(out);
                         }
                         Work::DbBegin { isolation, reply } => {
+                            let host = db.borrow().library_host.clone();
                             let out = with_session(&session_cancel, &mut child, &mut guest, async {
-                                let host = db_host_session.as_ref().ok_or_else(|| {
+                                let host = host.ok_or_else(|| {
                                     PluginError::message("database session not open")
                                 })?;
                                 db_txn = Some(host.begin(isolation).await.map_err(map_abi)?);
@@ -5031,63 +5286,19 @@ fn vat_thread(
                             .await;
                             let _ = reply.send(out);
                         }
-                        Work::DbExecuteRequest {
-                            request,
-                            cancel,
-                            reply,
-                        } => {
-                            let session = db_session.clone();
-                            let deadline = request.request.deadline_unix_ms;
-                            spawn_db_call(&db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), cancel, reply, async move {
-                                match session {
-                                    Some(s) => s.execute(request).await.map_err(map_abi),
-                                    None => {
-                                        Err(PluginError::message("database session not open"))
-                                    }
-                                }
-                            });
-                        }
-                        Work::DbExecuteStreamedRequest {
-                            request,
-                            limits,
-                            cancel,
-                            reply,
-                        } => {
-                            let session = db_session.clone();
-                            let deadline = request.request.deadline_unix_ms;
-                            spawn_db_call(&db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), cancel, reply, async move {
-                                match session {
-                                    Some(s) => {
-                                        collect_streamed(s.execute_streamed(request).await, limits)
-                                            .await
-                                    }
-                                    None => {
-                                        Err(PluginError::message("database session not open"))
-                                    }
-                                }
-                            });
-                        }
-                        Work::DbExecuteEnvelopeRequest {
-                            envelope,
-                            cancel,
-                            reply,
-                        } => {
-                            let host = db_host_session.clone();
-                            let deadline = envelope.request.deadline_unix_ms;
-                            spawn_db_call(&db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), cancel, reply, async move {
-                                match host {
-                                    Some(h) => h.execute(envelope).await.map_err(map_abi),
-                                    None => {
-                                        Err(PluginError::message("database session not open"))
-                                    }
-                                }
-                            });
-                        }
                         Work::DbTxnExecuteRequest {
                             request,
                             cancel,
                             reply,
                         } => {
+                            let Some(reply) = gate_queued_call(
+                                reply,
+                                &session_cancel,
+                                &cancel,
+                                request.request.deadline_unix_ms,
+                            ) else {
+                                continue;
+                            };
                             let out = tokio::select! {
                                 biased;
                                 () = wait_flag(Arc::clone(&session_cancel)) => {
@@ -5118,15 +5329,15 @@ fn vat_thread(
                             reply,
                         } => {
                             let out = with_session(&session_cancel, &mut child, &mut guest, async {
-                                let db = open_database_adapter(&client, &account_id, values).await?;
-                                let handle = db.open_session_handle().await.map_err(map_abi)?;
+                                let adapter = open_database_adapter(&client, &account_id, values).await?;
+                                let handle = adapter.open_session_handle().await.map_err(map_abi)?;
                                 let caps = handle.session.capabilities().await.map_err(map_abi)?;
                                 if !caps.meets_host_minimums() {
                                     return Err(PluginError::message(
                                         caps.capability_failure_reason(),
                                     ));
                                 }
-                                db_bindings.insert(
+                                db.borrow_mut().bindings.insert(
                                     name,
                                     BindingOpen {
                                         session: std::rc::Rc::from(handle.session),
@@ -5138,69 +5349,15 @@ fn vat_thread(
                             .await;
                             let _ = reply.send(out);
                         }
-                        Work::DbExecuteBindingRequest {
-                            name,
-                            request,
-                            cancel,
-                            reply,
-                        } => {
-                            let session = db_bindings.get(&name).map(|open| std::rc::Rc::clone(&open.session));
-                            let deadline = request.request.deadline_unix_ms;
-                            spawn_db_call(&db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), cancel, reply, async move {
-                                match session {
-                                    Some(s) => s.execute(request).await.map_err(map_abi),
-                                    None => Err(PluginError::message(format!(
-                                        "database binding `{name}` session not open",
-                                    ))),
-                                }
-                            });
-                        }
-                        Work::DbExecuteStreamedBindingRequest {
-                            name,
-                            request,
-                            limits,
-                            cancel,
-                            reply,
-                        } => {
-                            let session = db_bindings.get(&name).map(|open| std::rc::Rc::clone(&open.session));
-                            let deadline = request.request.deadline_unix_ms;
-                            spawn_db_call(&db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), cancel, reply, async move {
-                                match session {
-                                    Some(s) => {
-                                        collect_streamed(s.execute_streamed(request).await, limits)
-                                            .await
-                                    }
-                                    None => Err(PluginError::message(format!(
-                                        "database binding `{name}` session not open",
-                                    ))),
-                                }
-                            });
-                        }
-                        Work::DbExecuteBindingEnvelopeRequest {
-                            name,
-                            envelope,
-                            cancel,
-                            reply,
-                        } => {
-                            let host = db_bindings.get(&name).map(|open| std::rc::Rc::clone(&open.host));
-                            let deadline = envelope.request.deadline_unix_ms;
-                            spawn_db_call(&db_calls, &db_lanes, deadline, Arc::clone(&session_cancel), cancel, reply, async move {
-                                match host {
-                                    Some(h) => h.execute(envelope).await.map_err(map_abi),
-                                    None => Err(PluginError::message(format!(
-                                        "database binding `{name}` session not open",
-                                    ))),
-                                }
-                            });
-                        }
                         Work::DbBeginBinding { name, isolation, reply } => {
+                            let host = db.borrow().bindings.get(&name).map(|open| std::rc::Rc::clone(&open.host));
                             let out = with_session(&session_cancel, &mut child, &mut guest, async {
-                                let host = db_bindings.get(&name).ok_or_else(|| {
+                                let host = host.ok_or_else(|| {
                                     PluginError::message(format!(
                                         "database binding `{name}` session not open",
                                     ))
                                 })?;
-                                let txn = host.host.begin(isolation).await.map_err(map_abi)?;
+                                let txn = host.begin(isolation).await.map_err(map_abi)?;
                                 db_binding_txns.insert(name, txn);
                                 Ok(())
                             })
@@ -5211,47 +5368,18 @@ fn vat_thread(
                             binding,
                             kind,
                             reply,
-                        } if kind.runs_beside_loop() => {
-                            // Opening a read view and a batch on a view or
-                            // staged unit run on the adapter session, never
-                            // on a vat-held transaction, so they run beside
-                            // the loop on lanes of their own: a backup
-                            // reading its view holds up nothing else, and a
-                            // view waiting for a guest connection never
-                            // keeps another view's close from the guest.
-                            let session = match binding.as_deref() {
-                                None => db_session.clone(),
-                                Some(name) => db_bindings.get(name).map(|open| std::rc::Rc::clone(&open.session)),
-                            };
-                            let deadline = kind.deadline_unix_ms();
-                            let never = Arc::new(AtomicBool::new(false));
-                            let lanes = if matches!(kind, BackupKind::OpenReadView) {
-                                &view_open_lanes
-                            } else {
-                                &handle_lanes
-                            };
-                            spawn_db_call(&db_calls, lanes, deadline, Arc::clone(&session_cancel), never, reply, async move {
-                                match session {
-                                    Some(s) => backup_on_session(s.as_ref(), kind).await,
-                                    None => Err(PluginError::message(match binding {
-                                        Some(name) => format!("database binding `{name}` session not open"),
-                                        None => "database session not open".to_string(),
-                                    })),
-                                }
-                            });
-                        }
-                        Work::DbBackup {
-                            binding,
-                            kind,
-                            reply,
                         } => {
+                            let library = db.borrow().library.clone();
+                            let bound = binding
+                                .as_deref()
+                                .and_then(|name| db.borrow().bindings.get(name).map(|open| std::rc::Rc::clone(&open.session)));
                             let out = with_session(&session_cancel, &mut child, &mut guest, async {
                                 let handle_call = kind.is_handle_call();
                                 match binding.as_deref() {
                                     None => {
                                         if let (Some(txn), false) = (db_txn.as_mut(), handle_call) {
                                             backup_on_txn(txn.as_mut(), kind).await
-                                        } else if let Some(session) = db_session.as_deref() {
+                                        } else if let Some(session) = library.as_deref() {
                                             backup_on_session(session, kind).await
                                         } else {
                                             Err(PluginError::message("database session not open"))
@@ -5262,8 +5390,8 @@ fn vat_thread(
                                             (db_binding_txns.get_mut(name), handle_call)
                                         {
                                             backup_on_txn(txn.as_mut(), kind).await
-                                        } else if let Some(open) = db_bindings.get_mut(name) {
-                                            backup_on_session(open.session.as_ref(), kind).await
+                                        } else if let Some(session) = bound.as_deref() {
+                                            backup_on_session(session, kind).await
                                         } else {
                                             Err(PluginError::message(format!(
                                                 "database binding `{name}` session not open",
@@ -5305,6 +5433,14 @@ fn vat_thread(
                             cancel,
                             reply,
                         } => {
+                            let Some(reply) = gate_queued_call(
+                                reply,
+                                &session_cancel,
+                                &cancel,
+                                request.request.deadline_unix_ms,
+                            ) else {
+                                continue;
+                            };
                             let out = tokio::select! {
                                 biased;
                                 () = wait_flag(Arc::clone(&session_cancel)) => {
@@ -5329,6 +5465,14 @@ fn vat_thread(
                         }
                     }
                 }
+                // No new database call starts, every caller still waiting
+                // for a slot is answered at once, and every call still queued
+                // is dropped, so its caller is answered `unavailable` now
+                // rather than after the drain below.
+                dispatcher.abort();
+                stop_closes_admission.abort();
+                close_admission.0.close();
+                drop(rx);
                 if stop_requested {
                     let left = drain_db_calls(&db_calls, DB_CALL_DRAIN, &session_cancel).await;
                     if left > 0 {
@@ -6183,7 +6327,7 @@ mod tests {
                 let (reply, answer) = tokio::sync::oneshot::channel();
                 super::spawn_db_call(
                     &calls,
-                    &super::DbLanes::new(1),
+                    crate::vat_admission::Admission::free(),
                     0,
                     std::sync::Arc::clone(&fence),
                     std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -6215,6 +6359,10 @@ mod tests {
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))
     }
 
+    fn raised() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true))
+    }
+
     fn now_ms() -> u64 {
         u64::try_from(
             std::time::SystemTime::now()
@@ -6225,17 +6373,178 @@ mod tests {
         .expect("ms")
     }
 
+    /// Starts a call that records whether it ran, with the given deadline,
+    /// fence and cancel flag, and answers its code.
+    async fn refused_code(
+        deadline_unix_ms: u64,
+        fence: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> (String, bool) {
+        let calls = super::DbCallsInFlight::default();
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = std::rc::Rc::clone(&ran);
+        let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
+        super::spawn_db_call(
+            &calls,
+            crate::vat_admission::Admission::free(),
+            deadline_unix_ms,
+            fence,
+            cancel,
+            reply,
+            async move {
+                seen.set(true);
+                Ok(())
+            },
+        );
+        let err = answer.await.expect("answered").expect_err("refused");
+        tokio::task::yield_now().await;
+        (super::host_err_to_abi(err).code.to_string(), ran.get())
+    }
+
     #[tokio::test(flavor = "current_thread")]
-    async fn a_request_whose_deadline_passed_never_reaches_the_guest() {
+    async fn queued_calls_that_expired_were_cancelled_or_fenced_never_reach_the_guest() {
         on_vat(async {
+            let (code, ran) = refused_code(now_ms() - 1, unset(), unset()).await;
+            assert_eq!(code, "deadline_exceeded");
+            assert!(!ran, "an expired request is dropped before dispatch");
+            let (code, ran) = refused_code(0, unset(), raised()).await;
+            assert_eq!(code, "cancelled");
+            assert!(!ran, "a cancelled request is dropped before dispatch");
+            let (_, ran) = refused_code(0, raised(), unset()).await;
+            assert!(!ran, "a fenced request is dropped before dispatch");
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn every_way_a_database_call_ends_returns_its_lanes() {
+        on_vat(async {
+            let admission = crate::vat_admission::VatAdmission::new();
             let calls = super::DbCallsInFlight::default();
-            let ran = std::rc::Rc::new(std::cell::Cell::new(false));
-            let seen = std::rc::Rc::clone(&ran);
+            let fence = std::sync::atomic::AtomicBool::new(false);
+            let admit = |streamed: bool| {
+                let cancel = std::sync::atomic::AtomicBool::new(false);
+                let admission = &admission;
+                let fence = &fence;
+                async move {
+                    admission
+                        .admit(
+                            crate::vat_admission::Ingress::DbCall {
+                                binding: None,
+                                request_bytes: 4096,
+                                streamed,
+                                deadline_unix_ms: 0,
+                                cancel: &cancel,
+                            },
+                            fence,
+                        )
+                        .await
+                        .expect("admitted")
+                }
+            };
+            let mut answers = Vec::new();
+            // Runs and answers.
             let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
             super::spawn_db_call(
                 &calls,
-                &super::DbLanes::new(4),
-                now_ms() - 1,
+                admit(true).await,
+                0,
+                unset(),
+                unset(),
+                reply,
+                async { Ok(()) },
+            );
+            answers.push(answer);
+            // Abandoned before it runs.
+            let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
+            drop(answer);
+            super::spawn_db_call(
+                &calls,
+                admit(false).await,
+                0,
+                unset(),
+                unset(),
+                reply,
+                async { Ok(()) },
+            );
+            // Abandoned between spawn and its first poll.
+            let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
+            super::spawn_db_call(
+                &calls,
+                admit(true).await,
+                0,
+                unset(),
+                unset(),
+                reply,
+                async { Ok(()) },
+            );
+            drop(answer);
+            // Refused before it runs: expired, cancelled, fenced.
+            for (deadline, cancel, fenced) in [
+                (1, unset(), unset()),
+                (0, raised(), unset()),
+                (0, unset(), raised()),
+            ] {
+                let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
+                super::spawn_db_call(
+                    &calls,
+                    admit(false).await,
+                    deadline,
+                    fenced,
+                    cancel,
+                    reply,
+                    async { Ok(()) },
+                );
+                answers.push(answer);
+            }
+            // Cancelled while it runs.
+            let cancel = unset();
+            let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
+            super::spawn_db_call(
+                &calls,
+                admit(true).await,
+                0,
+                unset(),
+                std::sync::Arc::clone(&cancel),
+                reply,
+                std::future::pending(),
+            );
+            tokio::task::yield_now().await;
+            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            answers.push(answer);
+            for answer in answers {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), answer)
+                    .await
+                    .expect("answered");
+            }
+            let left = super::drain_db_calls(
+                &calls,
+                std::time::Duration::from_secs(5),
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .await;
+            assert_eq!(left, 0);
+            assert!(
+                admission.is_idle(),
+                "every lane, byte, stream and place came back"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_call_whose_caller_left_is_dropped_before_it_runs_not_after() {
+        on_vat(async {
+            let calls = super::DbCallsInFlight::default();
+            // Gone before dispatch: never runs.
+            let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+            let seen = std::rc::Rc::clone(&ran);
+            let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
+            drop(answer);
+            super::spawn_db_call(
+                &calls,
+                crate::vat_admission::Admission::free(),
+                0,
                 unset(),
                 unset(),
                 reply,
@@ -6244,116 +6553,38 @@ mod tests {
                     Ok(())
                 },
             );
-            let err = answer.await.expect("answered").expect_err("expired");
-            assert_eq!(
-                super::host_err_to_abi(err).code,
-                bookclerk_plugin_abi::PluginErrorCode::DeadlineExceeded
-            );
-            assert!(!ran.get(), "an expired request is dropped before dispatch");
-        })
-        .await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_queued_call_waits_for_a_lane_until_its_deadline() {
-        on_vat(async {
-            let calls = super::DbCallsInFlight::default();
-            let lanes = super::DbLanes::new(1);
-            let (release, hold) = tokio::sync::oneshot::channel::<()>();
-            let (first_reply, first) = tokio::sync::oneshot::channel::<super::Result<u8>>();
-            super::spawn_db_call(&calls, &lanes, 0, unset(), unset(), first_reply, async {
-                let _ = hold.await;
-                Ok(1)
-            });
-            // The only lane is taken, so this one waits and gives up.
-            let (late_reply, late) = tokio::sync::oneshot::channel::<super::Result<u8>>();
+            tokio::task::yield_now().await;
+            assert!(!ran.get());
+            assert_eq!(calls.running(), 0);
+            // Gone while running: the statement still runs to its end.
+            let finished = std::rc::Rc::new(std::cell::Cell::new(false));
+            let done = std::rc::Rc::clone(&finished);
+            let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
             super::spawn_db_call(
                 &calls,
-                &lanes,
-                now_ms() + 100,
+                crate::vat_admission::Admission::free(),
+                0,
                 unset(),
                 unset(),
-                late_reply,
-                async { Ok(2) },
+                reply,
+                async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    done.set(true);
+                    Ok(())
+                },
             );
-            let err = late.await.expect("answered").expect_err("no lane in time");
-            assert_eq!(
-                super::host_err_to_abi(err).code,
-                bookclerk_plugin_abi::PluginErrorCode::DeadlineExceeded
-            );
-            // A call with no deadline waits as long as it takes.
-            let (next_reply, next) = tokio::sync::oneshot::channel::<super::Result<u8>>();
-            super::spawn_db_call(&calls, &lanes, 0, unset(), unset(), next_reply, async {
-                Ok(3)
-            });
-            let _ = release.send(());
-            assert_eq!(first.await.expect("answered").expect("first"), 1);
-            assert_eq!(next.await.expect("answered").expect("next"), 3);
-        })
-        .await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_full_queue_refuses_new_calls_at_once() {
-        on_vat(async {
-            let calls = super::DbCallsInFlight::default();
-            let lanes = super::DbLanes::new(0);
-            let mut waiting = Vec::new();
-            for _ in 0..super::DB_CALL_QUEUE {
-                let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
-                super::spawn_db_call(&calls, &lanes, 0, unset(), unset(), reply, async { Ok(()) });
-                waiting.push(answer);
-            }
-            let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
-            super::spawn_db_call(&calls, &lanes, 0, unset(), unset(), reply, async { Ok(()) });
-            let err = answer.await.expect("answered").expect_err("queue full");
-            assert_eq!(
-                super::host_err_to_abi(err).code,
-                bookclerk_plugin_abi::PluginErrorCode::Unavailable
-            );
-            assert_eq!(calls.running(), super::DB_CALL_QUEUE);
-        })
-        .await;
-    }
-
-    #[test]
-    fn admission_counts_calls_not_yet_running_even_with_free_lanes() {
-        let lanes = super::DbLanes::new(1);
-        let admitted = (0..super::DB_CALL_QUEUE)
-            .map(|_| lanes.admit().expect("within the queue bound"))
-            .collect::<Vec<_>>();
-        assert!(
-            lanes.admit().is_none(),
-            "the bound holds while a lane is free"
-        );
-        drop(admitted);
-        assert!(lanes.admit().is_some(), "dropped calls leave the queue");
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn waiting_view_opens_never_hold_up_a_batch_on_an_open_view() {
-        on_vat(async {
-            let calls = super::DbCallsInFlight::default();
-            let opens = super::DbLanes::new(super::DB_VIEW_OPEN_LANES);
-            let handles = super::DbLanes::new(super::DB_HANDLE_LANES);
-            // Every open waits in the guest (behind an open SQLite view).
-            let mut stuck = Vec::new();
-            for _ in 0..super::DB_HANDLE_LANES {
-                let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
-                super::spawn_db_call(&calls, &opens, 0, unset(), unset(), reply, async {
-                    std::future::pending::<super::Result<()>>().await
-                });
-                stuck.push(answer);
-            }
-            let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<()>>();
-            super::spawn_db_call(&calls, &handles, 0, unset(), unset(), reply, async {
-                Ok(())
-            });
-            tokio::time::timeout(std::time::Duration::from_secs(5), answer)
-                .await
-                .expect("the open view's batch is not queued behind the opens")
-                .expect("answered")
-                .expect("batch");
+            assert_eq!(calls.running(), 1);
+            // Let the call start, then leave.
+            tokio::task::yield_now().await;
+            drop(answer);
+            let left = super::drain_db_calls(
+                &calls,
+                std::time::Duration::from_secs(5),
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .await;
+            assert_eq!(left, 0);
+            assert!(finished.get(), "a running statement is never cut off");
         })
         .await;
     }
@@ -6373,9 +6604,11 @@ mod tests {
             )
             .expect("stamp"),
         };
-        assert!(batch.runs_beside_loop());
+        assert!(batch.beside_loop_ingress().is_some());
         assert_eq!(batch.deadline_unix_ms(), 42);
-        assert!(super::BackupKind::OpenReadView.runs_beside_loop());
+        assert!(super::BackupKind::OpenReadView
+            .beside_loop_ingress()
+            .is_some());
         for kind in [
             super::BackupKind::OpenStagedUnit,
             super::BackupKind::CloseHandle("h".into()),
@@ -6393,7 +6626,7 @@ mod tests {
         ] {
             assert_eq!(kind.deadline_unix_ms(), 0);
             if !matches!(kind, super::BackupKind::OpenReadView) {
-                assert!(!kind.runs_beside_loop());
+                assert!(!kind.beside_loop_ingress().is_some());
             }
         }
     }
