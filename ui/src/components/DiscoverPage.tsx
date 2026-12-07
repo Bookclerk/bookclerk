@@ -779,7 +779,7 @@ export function DiscoverPage({
           return prev;
         }
         const next = { ...prev, wishlist_uuid: created.uuid };
-        return queue ? attachWishersFromQueue(next, queue) : next;
+        return queue ? attachWishersFromQueue(next, queue, created) : next;
       });
     } catch (err) {
       setError(userFacingApiError(err, "Couldn't add that title to your wishlist."));
@@ -1406,7 +1406,9 @@ export function DiscoverPage({
       {selected ? (
         <CatalogTitleDetailModal
           title={selected}
-          wishlist={wishlist}
+          // Only the wish already matched to this title: a title match could
+          // otherwise attach a wish for another recording of the work.
+          wishlist={wishlist.filter((r) => r.uuid === selected.wishlist_uuid)}
           busy={busy}
           onClose={() => setSelected(null)}
           onWishlist={(t) => void onWishlistTitle(t)}
