@@ -424,9 +424,36 @@ async fn request_bytes_are_charged_on_entry_and_refused_when_they_do_not_fit() {
     second.abort();
     let _ = second.await;
     drop(held);
-    // A request larger than the budget is clamped to it and admitted once
-    // the bytes are free.
-    let _huge = admit_now(&admission, call_with(None, usize::MAX, false)).await;
+    // Once the bytes are free a request of a binding's whole share fits,
+    // and one past it is refused outright: it could never fit.
+    drop(
+        admit_now(
+            &admission,
+            call_with(None, binding_share(DB_REQUEST_BYTES), false),
+        )
+        .await,
+    );
+    let err = admission
+        .admit(
+            call_with(None, binding_share(DB_REQUEST_BYTES) + 1, false),
+            &UNSET,
+        )
+        .await
+        .err()
+        .expect("larger than the binding's share");
+    assert_eq!(code(err), "payload_too_large");
+    let err = admission
+        .admit(
+            Ingress::Handle {
+                request_bytes: DB_HANDLE_REQUEST_BYTES + 1,
+                deadline_unix_ms: 0,
+            },
+            &UNSET,
+        )
+        .await
+        .err()
+        .expect("larger than the handles' budget");
+    assert_eq!(code(err), "payload_too_large");
 }
 
 #[tokio::test]

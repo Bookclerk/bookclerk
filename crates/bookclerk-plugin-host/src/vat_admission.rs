@@ -421,11 +421,13 @@ impl VatAdmission {
                 let mut permits = Vec::with_capacity(6);
                 permits.push(try_bytes(
                     &share.bytes,
-                    clamp_bytes(request_bytes, binding_share(DB_REQUEST_BYTES)),
+                    request_bytes,
+                    binding_share(DB_REQUEST_BYTES),
                 )?);
                 permits.push(try_bytes(
                     &self.request_bytes,
-                    clamp_bytes(request_bytes, DB_REQUEST_BYTES),
+                    request_bytes,
+                    DB_REQUEST_BYTES,
                 )?);
                 let acquire = async move {
                     // A streamed call waits for its stream before it takes a
@@ -449,10 +451,7 @@ impl VatAdmission {
                         "too many unit-handle calls are waiting ({DB_HANDLE_QUEUE}); try again shortly"
                     )));
                 };
-                let bytes = try_bytes(
-                    &self.handle_bytes,
-                    clamp_bytes(request_bytes, DB_HANDLE_REQUEST_BYTES),
-                )?;
+                let bytes = try_bytes(&self.handle_bytes, request_bytes, DB_HANDLE_REQUEST_BYTES)?;
                 let acquire =
                     async move { Ok(vec![bytes, acquire(&self.handles.lanes, 1).await?]) };
                 bounded_wait(acquire, fence, None, deadline_unix_ms).await
@@ -470,16 +469,27 @@ impl VatAdmission {
     }
 }
 
-/// `bytes` as semaphore permits, at least one and at most `cap`.
-fn clamp_bytes(bytes: usize, cap: usize) -> usize {
-    bytes.clamp(1, cap)
-}
-
-/// Takes `n` byte permits of `sem` now, or answers `unavailable`: when they
-/// do not fit (the call is refused rather than left waiting uncharged) or
-/// once `sem` is closed.
-fn try_bytes(sem: &Arc<Semaphore>, n: usize) -> Result<OwnedSemaphorePermit, PluginError> {
-    let n = u32::try_from(n).unwrap_or(u32::MAX);
+/// Takes `bytes` permits (at least one) of `sem`, whose whole budget is
+/// `budget`, now.
+///
+/// # Errors
+///
+/// `payload_too_large` when `bytes` exceeds the whole budget (it could never
+/// fit; a real request is far smaller, bounded by the guest's
+/// `maxRequestBytes`), `unavailable` when the bytes do not fit now (the call
+/// is refused rather than left waiting uncharged) or once `sem` is closed.
+fn try_bytes(
+    sem: &Arc<Semaphore>,
+    bytes: usize,
+    budget: usize,
+) -> Result<OwnedSemaphorePermit, PluginError> {
+    if bytes > budget {
+        return Err(PluginError::from_abi(
+            Some("payload_too_large"),
+            format!("a database request of about {bytes} bytes exceeds the plugin's {budget}-byte request budget"),
+        ));
+    }
+    let n = u32::try_from(bytes.max(1)).unwrap_or(u32::MAX);
     Arc::clone(sem)
         .try_acquire_many_owned(n)
         .map_err(|err| match err {

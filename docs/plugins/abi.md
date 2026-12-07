@@ -2723,7 +2723,8 @@ an adapter must not assume one call ends before the next begins.
     `execute`) are in flight per guest, and up to 1,024 more wait. Their
     request bytes (64 MiB of SQL and parameters per guest) are counted
     from the moment a call starts waiting, and a call whose bytes don't
-    fit is refused rather than left to wait. At most 16 streamed calls run
+    fit is refused with `unavailable` rather than left to wait (one larger
+    than a binding's whole share fails with `payload_too_large`). At most 16 streamed calls run
     at once, and a streamed call waits for its stream before it takes a
     lane. One binding, the library included, may hold at most three
     quarters of the lanes, the waiting places, the request bytes and the
