@@ -108,6 +108,7 @@ mod tests {
             edition_id: None,
             expression_id: None,
             work_key: format!("soft:{title}"),
+            own_track_only: false,
             work_id: work_id.into(),
             recording: None,
             title: title.into(),

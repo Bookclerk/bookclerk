@@ -44,15 +44,14 @@ describe("myWishFor", () => {
 
   it("finds a wish for any recording in the one entry it joined", () => {
     const dramatised = { kind: "dramatisation", abridged: false, language: "en" } as const;
-    const narrated = { kind: "narration", abridged: false, language: "en" } as const;
     const mine = [wish("w6", "title:mb", "work-mb")];
     const joined = { ...entry("asin:B0MB", "work-mb"), recording: dramatised };
-    expect(myWishFor(mine, joined, [joined])?.uuid).toBe("w6");
-    // With two kinds of recording queued, the wish is an entry of its own.
-    const other = { ...entry("asin:B0MBN", "work-mb"), recording: narrated };
-    const own = entry("title:mb", "work-mb");
-    expect(myWishFor(mine, joined, [joined, other, own])).toBeUndefined();
-    expect(myWishFor(mine, own, [joined, other, own])?.uuid).toBe("w6");
+    expect(myWishFor(mine, joined)?.uuid).toBe("w6");
+    // With two kinds of recording wished, the server marks each tracked
+    // entry, whatever entries the queue leaves out as already held.
+    const tracked = { ...joined, own_track_only: true };
+    expect(myWishFor(mine, tracked)).toBeUndefined();
+    expect(myWishFor(mine, entry("title:mb", "work-mb"))?.uuid).toBe("w6");
   });
 
   it("finds nothing for another work or an empty key", () => {

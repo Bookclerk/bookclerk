@@ -3341,6 +3341,7 @@ mod tests {
             edition_id: None,
             expression_id: Some(format!("x-{kind}")),
             work_key: format!("soft:{work}"),
+            own_track_only: false,
             work_id: work.into(),
             recording: bookclerk_library::RecordingTrack::of_expression(
                 kind,

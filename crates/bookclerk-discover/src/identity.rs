@@ -871,6 +871,10 @@ pub fn merge_recommendation(into: &mut Recommendation, mut from: Recommendation)
         into.work_id = from.work_id.clone();
     }
     if from.from_request {
+        if !into.from_request {
+            into.recording = from.recording.clone();
+            into.own_track_only = from.own_track_only;
+        }
         into.from_request = true;
         if into.request_uuid.is_none() {
             into.request_uuid = from.request_uuid.clone();

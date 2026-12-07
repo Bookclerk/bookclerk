@@ -2241,6 +2241,12 @@ never parsed (`bookclerk_library::RecordingTrack`). A stored language of
   work id for a wish with no track, else `{work_id}#{track key}`. A wish
   with no track joins its work's entry when every other wish for the
   work names the same track, and is its own entry when they name several.
+  In that case each tracked entry carries `own_track_only`, set before
+  the queue leaves out entries the library holds, so a client matching
+  its own wishes never infers membership from the entries it was sent.
+  Discover's wish cards carry the entry's `recording` and
+  `own_track_only` the same way; a store card matches only a wish for
+  its own edition or for any recording of its work.
   A person keeps one open wish per work and track. A wish with no track
   and that person's wish for one track are the same wish: wishing for a
   track when a wish for any recording is open points that wish at the

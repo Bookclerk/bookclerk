@@ -152,6 +152,16 @@ pub struct Recommendation {
     /// Wishlist / title-request UUID when this card came from a request.
     #[schema(example = "7c1e5a2b-3d4f-4e6a-9b8c-0d1e2f3a4b5c")]
     pub request_uuid: Option<String>,
+    /// For a card that came from a request-queue entry, the kind of
+    /// recording the entry's wishes name; absent for a store card and for
+    /// an entry of wishes for any recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording: Option<bookclerk_library::RecordingTrack>,
+    /// For a card that came from a request-queue entry, true when only
+    /// wishes naming [`Self::recording`] belong to it (see
+    /// [`RankedQueueEntry::own_track_only`]).
+    #[serde(default)]
+    pub own_track_only: bool,
     /// Storefront that proposed this title (`audible`, `libro`, …).
     #[schema(example = "libro")]
     pub candidate_source: Option<String>,
@@ -288,6 +298,12 @@ pub struct RankedQueueEntry {
     /// recordings is two entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording: Option<bookclerk_library::RecordingTrack>,
+    /// True when only wishes naming `recording` belong to the entry, because
+    /// the work is wished in several recordings and wishes for any recording
+    /// of it are an entry of their own. A client matches its own wish for
+    /// any recording to a tracked entry only while this is false.
+    #[serde(default)]
+    pub own_track_only: bool,
     /// Identifies the entry: its work and, when its wishes name one, their
     /// kind of recording (`work#narration:full:en`). Compare it; never
     /// parse it.
@@ -360,6 +376,7 @@ impl RankedQueueEntry {
             cover_path: None,
             entry_key: entry.entry_key(),
             recording: entry.recording,
+            own_track_only: entry.own_track_only,
             work_key: entry.work_key,
             work_id: entry.work_id,
             title: entry.title,
@@ -858,6 +875,8 @@ pub(crate) async fn rank_candidates(
             reasons,
             from_request: true,
             request_uuid: entry.sample_uuids.first().cloned(),
+            recording: entry.recording,
+            own_track_only: entry.own_track_only,
             categories,
             work_key: entry.work_key.clone(),
             cover_url: entry.cover_url,
@@ -2805,6 +2824,7 @@ mod tests {
             edition_id: None,
             expression_id: None,
             work_key: "asin:B002V1OF70".into(),
+            own_track_only: false,
             work_id: "work-dune".into(),
             recording: None,
             title: "Dune".into(),
@@ -3160,6 +3180,7 @@ mod tests {
             edition_id: None,
             expression_id: None,
             work_key: String::new(),
+            own_track_only: false,
             work_id,
             recording: None,
             title: title.into(),

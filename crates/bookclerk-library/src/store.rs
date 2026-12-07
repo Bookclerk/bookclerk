@@ -6279,10 +6279,13 @@ impl LibraryStore {
             }
             match by_key.entry(key) {
                 std::collections::hash_map::Entry::Vacant(e) => {
+                    let own_track_only =
+                        recording.is_some() && !sole_track.contains_key(&row.work_id);
                     let mut entry = GlobalQueueEntry {
                         work_key: row.work_key,
                         work_id: row.work_id,
                         recording,
+                        own_track_only,
                         edition_id: row.edition_id,
                         expression_id: None,
                         title: row.title,

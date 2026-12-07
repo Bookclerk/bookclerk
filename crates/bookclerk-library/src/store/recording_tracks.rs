@@ -681,6 +681,30 @@ mod tests {
         resolve::Listing::from_draft(&draft).unwrap()
     }
 
+    /// A store listing of the narrated recording of the same book.
+    fn narrated_listing() -> bookclerk_resolve::Listing {
+        use bookclerk_resolve as resolve;
+        let draft = resolve::ListingDraft {
+            plugin_key: "libro".into(),
+            marketplace: Some("us".into()),
+            product_id: "LIBRO-ASR".into(),
+            work_kind: Some(resolve::WorkKind::Book),
+            expression_kind: Some(resolve::ExpressionKind::Narration),
+            media_kind: Some(resolve::MediaKind::Audio),
+            language: Some("en".into()),
+            abridgement: Some(resolve::Abridgement::Unabridged),
+            title: "All Systems Red".into(),
+            identifiers: vec![(
+                resolve::IdentifierScheme::Isbn,
+                "9781250214720".into(),
+                None,
+            )],
+            credits: vec![("Martha Wells".into(), resolve::CreditRole::Author, None)],
+            ..resolve::ListingDraft::default()
+        };
+        resolve::Listing::from_draft(&draft).unwrap()
+    }
+
     #[tokio::test]
     async fn owning_the_narrated_book_leaves_a_wish_for_the_dramatisation_open() {
         for profile in crate::test_support::Profile::ALL {
@@ -780,6 +804,8 @@ mod tests {
             let queue = store.list_global_request_queue().await.unwrap();
             assert_eq!(queue.len(), 1);
             assert_eq!(queue[0].recording.as_ref(), Some(&wanted));
+            // The work's one tracked entry takes wishes for any recording.
+            assert!(!queue[0].own_track_only, "{profile:?}");
             assert_eq!(
                 queue[0].entry_key(),
                 format!("{work}#dramatisation:full:en"),
@@ -800,6 +826,77 @@ mod tests {
                     .unwrap()
                     .len(),
                 1
+            );
+
+            // Once someone else wishes for the narration, the work is wished
+            // in two tracks: a wish for any recording is an entry of its own
+            // and neither tracked entry takes it.
+            store
+                .record_catalog_listing(&narrated_listing())
+                .await
+                .unwrap();
+            let narrated_edition = {
+                use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
+                crate::entities::store_listings::Entity::find()
+                    .filter(crate::entities::store_listings::Column::ProductId.eq("LIBRO-ASR"))
+                    .one(&store.db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .edition_id
+            };
+            let bob = store
+                .upsert_portal_identity("audiobookshelf", "u2", Some("bob"))
+                .await
+                .unwrap();
+            let carol = store
+                .upsert_portal_identity("audiobookshelf", "u3", Some("carol"))
+                .await
+                .unwrap();
+            let narration = store
+                .create_title_request_for(
+                    &crate::NewTitleRequest {
+                        identity_id: Some(bob.id),
+                        ..request("All Systems Red")
+                    },
+                    Some(&crate::WishWork {
+                        work_id: work.clone(),
+                        edition_id: Some(narrated_edition),
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                narration.recording.as_ref().map(|t| t.kind),
+                Some(RecordingKind::Narration),
+                "{profile:?}"
+            );
+            store
+                .create_title_request_for(
+                    &crate::NewTitleRequest {
+                        identity_id: Some(carol.id),
+                        ..request("All Systems Red")
+                    },
+                    Some(&crate::WishWork {
+                        work_id: work.clone(),
+                        edition_id: None,
+                    }),
+                )
+                .await
+                .unwrap();
+            let queue = store.list_global_request_queue().await.unwrap();
+            let flags: BTreeMap<Option<RecordingKind>, bool> = queue
+                .iter()
+                .map(|e| (e.recording.as_ref().map(|t| t.kind), e.own_track_only))
+                .collect();
+            assert_eq!(
+                flags,
+                BTreeMap::from([
+                    (None, false),
+                    (Some(RecordingKind::Narration), true),
+                    (Some(RecordingKind::Dramatisation), true),
+                ]),
+                "{profile:?}: {queue:?}"
             );
         }
     }

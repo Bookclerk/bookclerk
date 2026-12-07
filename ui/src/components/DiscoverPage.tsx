@@ -69,6 +69,7 @@ import {
   type FeedRead,
   type ShownFeed,
 } from "@/lib/discoverShelves";
+import { myWishFor } from "@/lib/myWish";
 import { LatestRead } from "@/lib/latestRead";
 import { useLiveRefresh } from "@/lib/live";
 import {
@@ -137,36 +138,56 @@ function normalizeIsbn(raw: string): string {
   return raw.replace(/[^0-9Xx]/g, "").toUpperCase();
 }
 
+/**
+ * Whether a wish names the very edition of a card: same ASIN or ISBN. Such a
+ * wish is for the card's recording whatever kind of recording that is.
+ */
+function sameEdition(
+  req: TitleRequest,
+  card: { asin: string | null; isbn: string | null; work_key?: string },
+): boolean {
+  if (card.asin && req.asin && card.asin.toUpperCase() === req.asin.toUpperCase()) return true;
+  if (card.isbn && req.isbn && normalizeIsbn(card.isbn) === normalizeIsbn(req.isbn)) return true;
+  if (!req.work_key) return false;
+  if (card.asin && req.work_key === `asin:${card.asin.toUpperCase()}`) return true;
+  return !!card.isbn && req.work_key === `isbn:${normalizeIsbn(card.isbn)}`;
+}
+
+/**
+ * Whether the viewer's wish is behind a Discover card. A card from a
+ * request-queue entry matches as the entry does ({@link myWishFor}): a wish
+ * for another recording of the work is not behind it. A store card matches
+ * a wish for its own edition, and otherwise only a wish for any recording of
+ * its work, since the card does not say which recording it is.
+ */
 function wishMatchesRec(req: TitleRequest, rec: Recommendation): boolean {
   if (req.status !== "open") return false;
+  if (rec.from_request && rec.work_id) {
+    const entry = {
+      work_id: rec.work_id,
+      work_key: rec.work_key ?? "",
+      recording: rec.recording,
+      own_track_only: rec.own_track_only,
+    };
+    return myWishFor([req], entry) !== undefined;
+  }
+  if (sameEdition(req, rec)) return true;
+  if (req.recording) return false;
   if (req.work_id && rec.work_id && req.work_id === rec.work_id) return true;
   if (req.work_key && rec.work_key && req.work_key === rec.work_key) return true;
-  if (req.work_key && rec.asin) {
-    const key = `asin:${rec.asin.toUpperCase()}`;
-    if (req.work_key === key) return true;
-  }
-  if (req.work_key && rec.isbn) {
-    const key = `isbn:${normalizeIsbn(rec.isbn)}`;
-    if (req.work_key === key) return true;
-  }
-  if (rec.asin && req.asin && rec.asin.toUpperCase() === req.asin.toUpperCase()) {
-    return true;
-  }
-  if (rec.isbn && req.isbn && normalizeIsbn(rec.isbn) === normalizeIsbn(req.isbn)) {
-    return true;
-  }
   return req.title.trim().toLowerCase() === rec.title.trim().toLowerCase();
 }
 
+/**
+ * Whether the viewer's wish is behind a catalog search row. Rows are one per
+ * recording, so a wish for a named recording matches only its own edition;
+ * a wish for any recording also matches by key or title.
+ */
 function wishMatchesHit(req: TitleRequest, hit: CatalogSearchHit): boolean {
   if (req.status !== "open") return false;
+  if (sameEdition(req, hit)) return true;
+  if (req.recording) return false;
   if (req.work_key && hit.work_key && req.work_key === hit.work_key) return true;
-  if (hit.asin && req.asin && hit.asin.toUpperCase() === req.asin.toUpperCase()) {
-    return true;
-  }
-  if (hit.isbn && req.isbn && normalizeIsbn(hit.isbn) === normalizeIsbn(req.isbn)) {
-    return true;
-  }
   return req.title.trim().toLowerCase() === hit.title.trim().toLowerCase();
 }
 
@@ -175,15 +196,15 @@ function wishlistUuidForHit(wishlist: TitleRequest[], hit: CatalogSearchHit): st
 }
 
 /**
- * The viewer's wish for a card, from the wishlist as last read. Shelves stay
- * on screen across wish changes, so the card's own `request_uuid` counts only
- * while that wish is still on the list.
+ * The viewer's wish for a card, from the wishlist as last read. The card's
+ * own `request_uuid` comes first while that wish is still on the list
+ * (shelves stay on screen across wish changes); otherwise the first wish
+ * that matches the card and its recording.
  */
 function wishlistUuidForRec(wishlist: TitleRequest[], rec: Recommendation): string | null {
-  const matched = wishlist.find((r) => wishMatchesRec(r, rec))?.uuid;
-  if (matched) return matched;
   const stored = rec.request_uuid;
-  return stored && wishlist.some((r) => r.uuid === stored) ? stored : null;
+  if (stored && wishlist.some((r) => r.uuid === stored && r.status === "open")) return stored;
+  return wishlist.find((r) => wishMatchesRec(r, rec))?.uuid ?? null;
 }
 
 function parseSortKey(raw: string | undefined): CatalogSortKey {
@@ -1666,7 +1687,7 @@ function ShelfSection({
             key={`${shelf.id}-${r.asin ?? r.isbn ?? r.title}-${i}`}
             rec={r}
             wishlistUuid={wishlistUuidForRec(wishlist, r)}
-            wishlisted={wishlist.some((req) => wishMatchesRec(req, r))}
+            wishlisted={wishlistUuidForRec(wishlist, r) !== null}
             busy={busy}
             active={active}
             onOpen={onOpen}
@@ -1872,7 +1893,7 @@ function ShelfSeeAll({
             key={`${shelfId}-${recKey(r)}-${i}`}
             rec={r}
             wishlistUuid={wishlistUuidForRec(wishlist, r)}
-            wishlisted={wishlist.some((req) => wishMatchesRec(req, r))}
+            wishlisted={wishlistUuidForRec(wishlist, r) !== null}
             busy={busy}
             active
             onOpen={onOpen}

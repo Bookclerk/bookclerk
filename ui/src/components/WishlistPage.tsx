@@ -95,7 +95,7 @@ export function WishlistPage({
       setQueue(q);
       const baseMine = w.map((r) => attachWishersFromQueue(catalogTitleFromRequest(r), q));
       const baseQueue = q.map((entry) =>
-        catalogTitleFromQueueEntry(entry, myWishFor(w, entry, q)?.uuid ?? null),
+        catalogTitleFromQueueEntry(entry, myWishFor(w, entry)?.uuid ?? null),
       );
       setMineTitles(baseMine);
       setQueueTitles(baseQueue);
@@ -348,7 +348,7 @@ export function WishlistPage({
                               ),
                               formatSeriesLabel(title.series, title.series_index),
                               title.length_minutes ? formatDuration(title.length_minutes) : null,
-                              entry && myWishFor(mine, entry, queue) ? "on your list" : null,
+                              entry && myWishFor(mine, entry) ? "on your list" : null,
                             ]
                               .filter(Boolean)
                               .join(" · ")}

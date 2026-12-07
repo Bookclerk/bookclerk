@@ -4989,6 +4989,13 @@ export interface Recommendation {
   purchase_hints: PurchaseHint[];
   from_request: boolean;
   request_uuid: string | null;
+  /**
+   * For a card from a request-queue entry, the kind of recording the entry's
+   * wishes name; absent for a store card and for wishes for any recording.
+   */
+  recording?: RecordingTrack | null;
+  /** For a card from a request-queue entry, as on {@link GlobalQueueEntry}. */
+  own_track_only?: boolean;
   candidate_source: string | null;
   candidate_product_id: string | null;
   store_editions?: StoreEdition[];
@@ -5331,6 +5338,14 @@ export interface GlobalQueueEntry {
   work_id: string;
   /** The kind of recording the entry's wishes name; absent when none. */
   recording?: RecordingTrack | null;
+  /**
+   * True when only wishes naming `recording` belong to the entry: the work is
+   * wished in several recordings, so wishes for any recording of it are an
+   * entry of their own. The server sets it before it leaves out entries the
+   * library already holds, so a client never infers it from the rest of the
+   * queue.
+   */
+  own_track_only?: boolean;
   /** Identifies the entry (its work and recording); compare, never parse. */
   entry_key?: string;
   title: string;

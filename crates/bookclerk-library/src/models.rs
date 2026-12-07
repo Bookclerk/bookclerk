@@ -1218,6 +1218,13 @@ pub struct GlobalQueueEntry {
     /// two tracks (narrated and dramatised) are two entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording: Option<crate::RecordingTrack>,
+    /// True when only wishes naming [`Self::recording`] belong to this
+    /// entry: the work is wished in several recordings, so wishes for any
+    /// recording of it are an entry of their own. False for an entry with
+    /// no recording, and for a work's one tracked entry, which such wishes
+    /// join.
+    #[serde(default)]
+    pub own_track_only: bool,
     /// The edition the newest wish naming one is for (`editions.id`); the
     /// entry's title, identifiers and cover describe that edition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
