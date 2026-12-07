@@ -372,8 +372,9 @@ impl LibraryStore {
             };
             // This wish is cancelled first, guarded on the read: when the
             // person changed it meanwhile, nothing is written, the survivor
-            // included.
-            let now = Utc::now().to_rfc3339();
+            // included. The cancel's own stamp lets a reopen tell it from a
+            // cancel the person makes afterwards, which a reopen must keep.
+            let stamp = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
             let cancel = title_requests::Entity::update_many()
                 .col_expr(
                     title_requests::Column::Status,
@@ -381,7 +382,7 @@ impl LibraryStore {
                 )
                 .col_expr(
                     title_requests::Column::UpdatedAt,
-                    sea_orm::sea_query::Expr::value(now),
+                    sea_orm::sea_query::Expr::value(stamp.clone()),
                 );
             if !self.exec_on_read_wish(cancel, &row).await? {
                 return Ok(Repointed::Unchanged);
@@ -396,7 +397,7 @@ impl LibraryStore {
                 Err(err) => {
                     // No fold happened: this wish is open again, so the
                     // person loses neither wish.
-                    self.reopen_cancelled_wish(uuid).await?;
+                    self.reopen_cancelled_wish(uuid, &stamp).await?;
                     return Err(err);
                 }
             };
@@ -414,7 +415,7 @@ impl LibraryStore {
                 crate::store::Refined::Lost => {
                     // The survivor changed first: this wish is open again
                     // and the lookup reads the survivor afresh.
-                    self.reopen_cancelled_wish(uuid).await?;
+                    self.reopen_cancelled_wish(uuid, &stamp).await?;
                     continue;
                 }
             };
@@ -445,19 +446,25 @@ impl LibraryStore {
     }
 
     /// Opens again a wish this pass cancelled for a fold that did not
-    /// happen.
+    /// happen. Only this pass's cancel (the row still carries `stamp`) is
+    /// undone: a cancel the person made since stands.
     ///
     /// # Errors
     ///
     /// Returns the database error.
-    async fn reopen_cancelled_wish(&self, uuid: &str) -> Result<()> {
+    async fn reopen_cancelled_wish(&self, uuid: &str, stamp: &str) -> Result<()> {
         title_requests::Entity::update_many()
             .col_expr(
                 title_requests::Column::Status,
                 sea_orm::sea_query::Expr::value(RequestStatus::Open.as_str()),
             )
+            .col_expr(
+                title_requests::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(Utc::now().to_rfc3339()),
+            )
             .filter(title_requests::Column::Uuid.eq(uuid))
             .filter(title_requests::Column::Status.eq(RequestStatus::Cancelled.as_str()))
+            .filter(title_requests::Column::UpdatedAt.eq(stamp))
             .exec(&self.db)
             .await
             .map_err(LibraryError::from_db_err)?;
