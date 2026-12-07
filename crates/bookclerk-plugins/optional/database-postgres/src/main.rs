@@ -4,14 +4,13 @@
 
 use async_trait::async_trait;
 use bookclerk_db_guest::{
-    bootstrap_for, capabilities_for, guest_assert_restore_constraints,
-    guest_assert_restore_constraints_on, guest_bootstrap, guest_capabilities,
-    guest_drop_user_relations, guest_drop_user_relations_on, guest_execute_request,
-    guest_execute_request_on, guest_execute_streamed_request, guest_execute_streamed_request_on,
-    guest_export_identity, guest_export_identity_on, guest_import_identity,
-    guest_import_identity_on, guest_list_user_relations, guest_list_user_relations_on,
-    guest_prepare_unit_restore, guest_prepare_unit_restore_on, host_session, host_session_in_lanes,
-    set_connection, StagedUnit,
+    guest_assert_restore_constraints, guest_assert_restore_constraints_on, guest_bootstrap,
+    guest_capabilities, guest_drop_user_relations, guest_drop_user_relations_on,
+    guest_execute_request, guest_execute_request_on, guest_execute_streamed_request,
+    guest_execute_streamed_request_on, guest_export_identity, guest_export_identity_on,
+    guest_import_identity, guest_import_identity_on, guest_list_user_relations,
+    guest_list_user_relations_on, guest_prepare_unit_restore, guest_prepare_unit_restore_on,
+    host_session, host_session_in_lanes, set_connection, StagedUnit,
 };
 use bookclerk_plugin_abi::db::{
     connect_params_from_bindings, DbConnectParams, PostgresConnectionBudget,
@@ -47,7 +46,10 @@ static BUDGET: OnceLock<Arc<ConnectionBudget>> = OnceLock::new();
 /// `invalid_params` when the first settings fail validation.
 fn budget_for(settings: PostgresConnectionBudget) -> Result<Arc<ConnectionBudget>, PluginError> {
     if let Some(budget) = BUDGET.get() {
-        if *budget.settings() != settings {
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if *budget.settings() != settings
+            && !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
             tracing::warn!(
                 plugin = "postgres",
                 "connection budget settings changed; restart the host to apply them"
@@ -368,15 +370,17 @@ impl StagedUnit for PostgresStagedUnit {
 #[async_trait(?Send)]
 impl AdapterDatabaseSession for PostgresSession {
     async fn capabilities(&self) -> Result<DbCapabilities, PluginError> {
-        match self.binding(0).await? {
-            Some(lease) => Ok(capabilities_for(lease.connection())),
+        // A binding's answer depends only on the engine, so it needs no
+        // connection (and must not reopen an idle pool).
+        match &self.dedicated {
+            Some(_) => Ok(DbCapabilities::advertised_postgres()),
             None => guest_capabilities().await,
         }
     }
 
     async fn bootstrap(&self) -> Result<DbBootstrap, PluginError> {
-        match self.binding(0).await? {
-            Some(lease) => Ok(bootstrap_for(lease.connection())),
+        match &self.dedicated {
+            Some(_) => Ok(DbBootstrap::postgres()),
             None => guest_bootstrap().await,
         }
     }

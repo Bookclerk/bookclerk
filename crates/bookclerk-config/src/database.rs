@@ -256,16 +256,16 @@ pub struct PostgresConnectionsConfig {
     /// Most server connections the guest holds at once, every pool and
     /// reserve included (default 20).
     pub max: u32,
-    /// Size of the library pool, at least 1 (default 10).
+    /// Size of the library pool, at least 2 (default 10).
     pub library: u32,
-    /// Most connections one plugin database binding's pool holds, at least 1
+    /// Most connections one plugin database binding's pool holds, at least 2
     /// (default 2).
     pub per_binding: u32,
     /// Connections set aside for creating and dropping binding databases and
     /// staging restores (default 2).
     pub maintenance: u32,
     /// Connections set aside for long-lived notification listeners
-    /// (default 1).
+    /// (default 0: none are opened yet).
     pub listener: u32,
     /// Seconds an idle connection is kept before it is closed; `0` keeps idle
     /// connections open (default 300).
@@ -282,7 +282,7 @@ impl Default for PostgresConnectionsConfig {
             library: 10,
             per_binding: 2,
             maintenance: 2,
-            listener: 1,
+            listener: 0,
             idle_timeout_secs: 300,
             acquire_timeout_secs: 30,
         }
@@ -300,20 +300,20 @@ impl PostgresConnectionsConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigError::Invalid`] when `library`, `per_binding` or
-    /// `acquire_timeout_secs` is 0, or `library + maintenance + listener`
-    /// exceeds `max`.
+    /// Returns [`ConfigError::Invalid`] when `library` or `per_binding` is
+    /// below 2 (a batch can need two connections), `acquire_timeout_secs` is
+    /// 0, or `library + maintenance + listener` exceeds `max`.
     pub fn validate(&self) -> Result<()> {
         let invalid = |what: String| {
             Err(ConfigError::Invalid(format!(
                 "[database.postgres.connections] {what}"
             )))
         };
-        if self.library == 0 {
-            return invalid("library must be at least 1".into());
+        if self.library < 2 {
+            return invalid("library must be at least 2".into());
         }
-        if self.per_binding == 0 {
-            return invalid("per_binding must be at least 1".into());
+        if self.per_binding < 2 {
+            return invalid("per_binding must be at least 2".into());
         }
         if self.acquire_timeout_secs == 0 {
             return invalid("acquire_timeout_secs must be at least 1".into());
@@ -463,7 +463,7 @@ mod tests {
             [postgres.connections]
             max = 10
             library = 6
-            per_binding = 1
+            per_binding = 2
             maintenance = 1
             listener = 1
             idle_timeout_secs = 60
@@ -472,7 +472,7 @@ mod tests {
         )
         .unwrap();
         let c = db.postgres.connections;
-        assert_eq!((c.max, c.library, c.per_binding), (10, 6, 1));
+        assert_eq!((c.max, c.library, c.per_binding), (10, 6, 2));
         assert_eq!((c.maintenance, c.listener), (1, 1));
         assert_eq!((c.idle_timeout_secs, c.acquire_timeout_secs), (60, 5));
         db.validate().unwrap();
@@ -501,12 +501,12 @@ mod tests {
         let base = PostgresConnectionsConfig::default();
         for (bad, needle) in [
             (
-                PostgresConnectionsConfig { library: 0, ..base },
+                PostgresConnectionsConfig { library: 1, ..base },
                 "library must",
             ),
             (
                 PostgresConnectionsConfig {
-                    per_binding: 0,
+                    per_binding: 1,
                     ..base
                 },
                 "per_binding",
@@ -519,21 +519,21 @@ mod tests {
                 "acquire_timeout_secs",
             ),
             (
-                PostgresConnectionsConfig { max: 12, ..base },
-                "(13) exceeds max (12)",
+                PostgresConnectionsConfig { max: 11, ..base },
+                "(12) exceeds max (11)",
             ),
         ] {
             let err = with(bad).validate().unwrap_err().to_string();
             assert!(err.contains(needle), "{err}");
         }
-        let single = PostgresConnectionsConfig {
-            max: 1,
-            library: 1,
+        let smallest = PostgresConnectionsConfig {
+            max: 2,
+            library: 2,
             maintenance: 0,
             listener: 0,
             ..base
         };
-        with(single).validate().unwrap();
+        with(smallest).validate().unwrap();
     }
 
     #[test]

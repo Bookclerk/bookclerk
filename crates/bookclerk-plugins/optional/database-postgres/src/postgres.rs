@@ -42,7 +42,9 @@ pub async fn open(
 async fn warn_if_server_is_smaller_than_budget(db: &DatabaseConnection, budget: &ConnectionBudget) {
     let sql = "SELECT \
                  current_setting('max_connections')::int \
-                   - current_setting('superuser_reserved_connections')::int AS server_room, \
+                   - current_setting('superuser_reserved_connections')::int \
+                   - coalesce(current_setting('reserved_connections', true)::int, 0) \
+                   AS server_room, \
                  (SELECT rolconnlimit FROM pg_roles WHERE rolname = current_user) AS role_limit, \
                  (SELECT count(*)::int FROM pg_stat_activity \
                     WHERE usename = current_user) AS role_open";
@@ -312,7 +314,14 @@ pub async fn open_staged_schema(
              on the database): {err}"
         ))
     })?;
-    match budget.maintenance(url, Some(schema.clone())).await {
+    match budget
+        .maintenance(
+            url,
+            Some(schema.clone()),
+            bookclerk_plugin_abi::MIN_POOL_CONNECTIONS,
+        )
+        .await
+    {
         Ok(db) => Ok((schema, db)),
         Err(err) => {
             let _ = drop_staged_schema(live, &schema).await;
@@ -412,7 +421,7 @@ pub async fn open_binding(
             "invalid binding database name `{database}`"
         )));
     }
-    let maintenance = budget.maintenance(url, None).await?;
+    let maintenance = budget.maintenance(url, None, 1).await?;
     let admin = maintenance.connection();
     if !binding_database_exists(admin, database).await? {
         if let Err(err) = admin
@@ -470,7 +479,7 @@ pub async fn open_binding_existing(
             "invalid binding database name `{database}`"
         )));
     }
-    let maintenance = budget.maintenance(url, None).await?;
+    let maintenance = budget.maintenance(url, None, 1).await?;
     let exists = binding_database_exists(maintenance.connection(), database).await;
     maintenance.close().await;
     if !exists? {
@@ -502,7 +511,7 @@ pub async fn drop_binding(
             "invalid binding database name `{database}`"
         )));
     }
-    let maintenance = budget.maintenance(url, None).await?;
+    let maintenance = budget.maintenance(url, None, 1).await?;
     let admin = maintenance.connection();
     let backend = admin.get_database_backend();
     let terminate = format!(

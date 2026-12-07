@@ -103,20 +103,20 @@ async fn query_binding(budget: &ConnectionBudget, pool: &BindingPool) -> Result<
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
-async fn postgres_budget_a_one_connection_budget_serves_the_library_and_refuses_bindings_at_once() {
+async fn postgres_budget_a_library_only_budget_serves_the_library_and_refuses_bindings_at_once() {
     let url = postgres_test_url();
     let app = unique("bc_one");
     let b = budget(
         &app,
         PostgresConnectionBudget {
-            max: 1,
-            library: 1,
+            max: 2,
+            library: 2,
             maintenance: 0,
             listener: 0,
             ..PostgresConnectionBudget::default()
         },
     );
-    let library = open(&b, &url).await.expect("library on one connection");
+    let library = open(&b, &url).await.expect("library on the smallest pool");
     let admin = Database::connect(url.as_str()).await.expect("admin");
     let stop = Arc::new(AtomicBool::new(false));
     let (peak, watcher) = watch_peak(admin.clone(), vec![app.clone()], Arc::clone(&stop));
@@ -135,11 +135,11 @@ async fn postgres_budget_a_one_connection_budget_serves_the_library_and_refuses_
     for task in tasks {
         task.await
             .unwrap()
-            .expect("library query on a one-connection pool");
+            .expect("library query on the smallest pool");
     }
     stop.store(true, Ordering::Relaxed);
     watcher.await.unwrap();
-    assert!(peak.load(Ordering::Relaxed) <= 1, "peak {peak:?}");
+    assert!(peak.load(Ordering::Relaxed) <= 2, "peak {peak:?}");
 
     let started = std::time::Instant::now();
     let err = open_binding(&b, &url, &unique("pb_one"))
@@ -159,8 +159,8 @@ async fn postgres_budget_many_bindings_share_a_small_budget_without_timeouts() {
     let url = postgres_test_url();
     let app = unique("bc_many");
     let settings = PostgresConnectionBudget {
-        max: 4,
-        library: 1,
+        max: 7,
+        library: 2,
         per_binding: 2,
         maintenance: 1,
         listener: 0,
@@ -213,9 +213,9 @@ async fn postgres_budget_a_busy_binding_pool_is_never_closed_for_another() {
     let b = budget(
         &app,
         PostgresConnectionBudget {
-            max: 2,
-            library: 1,
-            per_binding: 1,
+            max: 4,
+            library: 2,
+            per_binding: 2,
             maintenance: 0,
             listener: 0,
             idle_timeout_secs: 300,
@@ -258,9 +258,9 @@ async fn postgres_budget_a_busy_binding_pool_is_never_closed_for_another() {
 async fn postgres_budget_two_nodes_stay_within_the_sum_of_their_budgets() {
     let url = postgres_test_url();
     let settings = PostgresConnectionBudget {
-        max: 3,
-        library: 1,
-        per_binding: 1,
+        max: 5,
+        library: 2,
+        per_binding: 2,
         maintenance: 1,
         listener: 0,
         idle_timeout_secs: 1,

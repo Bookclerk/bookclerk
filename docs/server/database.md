@@ -212,10 +212,10 @@ every server connection that guest opens comes out of one budget, set in
 ```toml
 [database.postgres.connections]
 max = 20                  # every pool and reserve of this host together
-library = 10              # the library pool
-per_binding = 2           # most connections one plugin database binding holds
+library = 10              # the library pool (at least 2)
+per_binding = 2           # most connections one plugin database binding holds (at least 2)
 maintenance = 2           # set aside to create and drop binding databases and stage restores
-listener = 1              # set aside for a long-lived notification listener
+listener = 0              # set aside for notification listeners (none are opened yet)
 idle_timeout_secs = 300   # close a connection idle this long (0 keeps them)
 acquire_timeout_secs = 30 # wait this long for a connection, then fail with `unavailable`
 ```
@@ -225,12 +225,14 @@ The values shown are the defaults.
 - The library pool holds up to `library` connections. Library batches run
   on them side by side (see
   [How the Postgres guest runs library work](#how-the-postgres-guest-runs-library-work)).
+- Every pool that runs batches has at least 2 connections, because a batch
+  may need a second connection to describe an empty result.
 - `maintenance` and `listener` connections are set aside. When every
   maintenance connection is busy, maintenance borrows unused binding room.
 - Plugin database bindings share what's left
-  (`max - library - maintenance - listener`, 7 by default). A binding's
+  (`max - library - maintenance - listener`, 8 by default). A binding's
   pool opens on first use with up to `per_binding` connections, or fewer
-  when the room is short.
+  (never below 2) when the room is short.
 - When a binding needs room and none is free, the guest closes the least
   recently used binding pool that nothing is using: no batch running, no
   transaction, backup read view or staged restore open. That pool opens
@@ -241,7 +243,8 @@ The values shown are the defaults.
   retry.
 - Connections report `application_name = bookclerk` unless the URL sets
   one, so `pg_stat_activity` shows which connections are Bookclerk's.
-- The budget is read when the guest starts. Restart the host to change it.
+- The budget is read when the guest starts. A config reload that changes
+  it is refused; restart the host to change it.
 - At startup the guest logs a warning when `max` is larger than the
   server's `max_connections` leaves for ordinary roles, or than the role's
   `CONNECTION LIMIT` leaves free.
@@ -265,26 +268,26 @@ connections:
    ```toml
    [database.postgres.connections]
    max = 9
-   library = 5
-   per_binding = 1
+   library = 4
+   per_binding = 2
    maintenance = 1
-   listener = 1
    idle_timeout_secs = 60
    ```
 
-   Each host keeps 5 library connections, sets 2 aside and shares 2 among
-   its plugin databases. A shorter idle timeout gives connections back to
-   the server sooner.
+   Each host keeps 4 library connections, sets 1 aside for maintenance and
+   shares 4 among its plugin databases, two binding pools at a time. A
+   shorter idle timeout gives connections back to the server sooner.
 
 5. Restart both hosts, then check the total with
    `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'bookclerk';`.
 
 The smallest budget that still serves plugin databases is
-`max = 2, library = 1, maintenance = 0, listener = 0`: one library
-connection and one binding connection, which creating a plugin database
-borrows while the binding is idle. Staging a restore of a plugin database
-needs `maintenance = 1` as well. With `max = 1` the library works, but
-plugin databases and restores fail with an error that names
+`max = 4, library = 2, maintenance = 0`: two library connections and one
+binding pool of two, which creating a plugin database borrows while the
+binding is idle. Staging a restore of a plugin database needs 2 more
+connections, from `maintenance = 2` or a larger `max`. With
+`max = 2, library = 2` the library works, but plugin databases and
+restores fail at once with an error that names
 `[database.postgres.connections]`.
 
 ### How the Postgres guest runs library work

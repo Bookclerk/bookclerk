@@ -169,7 +169,7 @@ pub use db::{
 #[cfg(feature = "host")]
 pub use db::{
     binding_values_from_params, connect_params_from_bindings, DbConnectParams,
-    PostgresConnectionBudget, SQLITE_PREVIEW_PATH_ENV,
+    PostgresConnectionBudget, MIN_POOL_CONNECTIONS, SQLITE_PREVIEW_PATH_ENV,
 };
 pub use db_execute::{
     sql_payload_bytes, sql_payload_exceeds, DbBootstrap, DbCapabilities, DbColumn,

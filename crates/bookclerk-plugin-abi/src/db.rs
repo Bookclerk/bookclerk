@@ -121,17 +121,18 @@ pub struct PostgresConnectionBudget {
     /// Most server connections the guest holds at once, every pool and
     /// reserve included. At least `library + maintenance + listener`.
     pub max: u32,
-    /// Size of the library pool (at least 1). Library batches run on up to
-    /// this many connections side by side.
+    /// Size of the library pool (at least [`MIN_POOL_CONNECTIONS`]).
     pub library: u32,
     /// Most connections one plugin database binding's pool holds (at least
-    /// 1). A binding gets fewer when the shared remainder is short.
+    /// [`MIN_POOL_CONNECTIONS`]). A binding gets fewer, never below the
+    /// minimum, when the shared remainder is short.
     pub per_binding: u32,
     /// Connections set aside for maintenance: creating and dropping binding
     /// databases and staging restores. Maintenance may also borrow unused
     /// binding room.
     pub maintenance: u32,
-    /// Connections set aside for long-lived notification listeners.
+    /// Connections set aside for long-lived notification listeners (none
+    /// are opened yet, so the default is 0).
     pub listener: u32,
     /// Seconds an idle connection is kept before it is closed; `0` keeps
     /// idle connections open.
@@ -141,6 +142,14 @@ pub struct PostgresConnectionBudget {
     pub acquire_timeout_secs: u64,
 }
 
+/// Fewest connections any pool that runs batches may hold.
+///
+/// A batch whose `SELECT` returns no rows describes it on a second pooled
+/// connection while its transaction holds the first, so a one-connection
+/// pool would stall that batch until the acquire timeout.
+#[cfg(feature = "host")]
+pub const MIN_POOL_CONNECTIONS: u32 = 2;
+
 #[cfg(feature = "host")]
 impl Default for PostgresConnectionBudget {
     fn default() -> Self {
@@ -149,7 +158,7 @@ impl Default for PostgresConnectionBudget {
             library: 10,
             per_binding: 2,
             maintenance: 2,
-            listener: 1,
+            listener: 0,
             idle_timeout_secs: 300,
             acquire_timeout_secs: 30,
         }
@@ -173,14 +182,19 @@ impl PostgresConnectionBudget {
     /// # Errors
     ///
     /// Returns a message naming the first setting that is out of range:
-    /// `library`, `per_binding` or `acquire_timeout_secs` below 1, or
-    /// `library + maintenance + listener` above `max`.
+    /// `library` or `per_binding` below [`MIN_POOL_CONNECTIONS`],
+    /// `acquire_timeout_secs` below 1, or `library + maintenance + listener`
+    /// above `max`.
     pub fn validate(&self) -> Result<(), String> {
-        if self.library == 0 {
-            return Err("connections.library must be at least 1".into());
+        if self.library < MIN_POOL_CONNECTIONS {
+            return Err(format!(
+                "connections.library must be at least {MIN_POOL_CONNECTIONS}"
+            ));
         }
-        if self.per_binding == 0 {
-            return Err("connections.per_binding must be at least 1".into());
+        if self.per_binding < MIN_POOL_CONNECTIONS {
+            return Err(format!(
+                "connections.per_binding must be at least {MIN_POOL_CONNECTIONS}"
+            ));
         }
         if self.acquire_timeout_secs == 0 {
             return Err("connections.acquire_timeout_secs must be at least 1".into());

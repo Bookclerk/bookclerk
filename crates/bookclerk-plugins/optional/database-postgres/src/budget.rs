@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use bookclerk_db_guest::ConnectionLanes;
-use bookclerk_plugin_abi::PostgresConnectionBudget;
+use bookclerk_plugin_abi::{PostgresConnectionBudget, MIN_POOL_CONNECTIONS};
 use sea_orm::{ConnAcquireErr, ConnectOptions, Database, DatabaseConnection, DbErr};
 use tokio::sync::{Notify, OwnedRwLockReadGuard, OwnedSemaphorePermit, RwLock, Semaphore};
 use tokio::time::Instant;
@@ -161,8 +161,8 @@ impl ConnectionBudget {
         Database::connect(self.options(url, self.settings.library)).await
     }
 
-    /// Opens a one-connection maintenance pool at `url`, held until the
-    /// returned value is dropped.
+    /// Opens a maintenance pool of `size` connections at `url`, held until
+    /// the returned value is dropped.
     ///
     /// Takes a maintenance connection, or borrows binding room (closing an
     /// idle binding pool if it must) when every maintenance connection is in
@@ -172,6 +172,8 @@ impl ConnectionBudget {
     ///
     /// * `url` - Server URL (mediated here).
     /// * `search_path` - Schema search path for the connection, if any.
+    /// * `size` - Connections the pool may hold: 1 for one statement at a
+    ///   time, [`MIN_POOL_CONNECTIONS`] for a pool that runs batches.
     ///
     /// # Errors
     ///
@@ -182,13 +184,14 @@ impl ConnectionBudget {
         self: &Arc<Self>,
         url: &str,
         search_path: Option<String>,
+        size: u32,
     ) -> Result<MaintenanceConnection, DbErr> {
         let deadline = Instant::now() + self.acquire_timeout();
         let permit = self
-            .acquire(1, Some(&self.maintenance), deadline, "maintenance")
+            .acquire(size, size, Some(&self.maintenance), deadline, "maintenance")
             .await?;
         let url = crate::socket_mediate::mediated_connect_url(url).await?;
-        let mut options = self.options(url, 1);
+        let mut options = self.options(url, size);
         if let Some(path) = search_path {
             options.set_schema_search_path(path);
         }
@@ -227,69 +230,80 @@ impl ConnectionBudget {
         }
     }
 
-    /// Takes `want` connections of room (fewer, but at least one, when the
-    /// room is short), from `reserve` first when given.
+    /// Takes `want` connections of room (fewer, but never below `min`, when
+    /// the room is short), from `reserve` first when given.
     ///
-    /// Tries, in order: the reserve; all `want` from the shared room;
-    /// closing an idle binding pool and trying again; whatever shared room
-    /// is free. Then waits for any of them until `deadline`.
+    /// Tries, in order: `min` from the reserve; all `want` from the shared
+    /// room; closing an idle binding pool and trying again; whatever shared
+    /// room is free when that is at least `min`. Then waits for `min` from
+    /// either until `deadline`.
     ///
     /// # Errors
     ///
     /// [`DbErr::ConnectionAcquire`] when nothing frees up by `deadline`, or
-    /// at once when neither the shared room nor `reserve` has any capacity.
+    /// [`DbErr::Custom`] at once when neither the shared room nor `reserve`
+    /// can ever hold `min` connections.
     async fn acquire(
         &self,
         want: u32,
+        min: u32,
         reserve: Option<&Arc<Semaphore>>,
         deadline: Instant,
         purpose: &str,
     ) -> Result<OwnedSemaphorePermit, DbErr> {
-        let reserve_capacity = match reserve {
-            Some(_) => self.settings.maintenance,
-            None => 0,
-        };
-        if self.settings.binding_room() == 0 && reserve_capacity == 0 {
+        let room = self.settings.binding_room();
+        let reserve_capacity = reserve.map_or(0, |_| self.settings.maintenance);
+        if room < min && reserve_capacity < min {
             return Err(exhausted(format!(
-                "[database.postgres.connections] leaves no connections for {purpose}; \
-                 raise max"
+                "[database.postgres.connections] leaves fewer than {min} connections for \
+                 {purpose}; raise max"
             )));
         }
-        let want = want.clamp(1, self.settings.binding_room().max(1));
+        let want = want.max(min).min(room.max(min));
         loop {
             let notified = self.released.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
             if let Some(reserve) = reserve {
-                if let Ok(permit) = Arc::clone(reserve).try_acquire_owned() {
+                if let Ok(permit) = Arc::clone(reserve).try_acquire_many_owned(min) {
                     return Ok(permit);
                 }
             }
-            if let Ok(permit) = Arc::clone(&self.shared).try_acquire_many_owned(want) {
-                return Ok(permit);
-            }
-            if self.evict_idle_binding().await {
-                continue;
-            }
-            let free = u32::try_from(self.shared.available_permits()).unwrap_or(u32::MAX);
-            if free > 0 {
-                if let Ok(permit) = Arc::clone(&self.shared).try_acquire_many_owned(free.min(want))
-                {
+            if room >= min {
+                if let Ok(permit) = Arc::clone(&self.shared).try_acquire_many_owned(want) {
                     return Ok(permit);
+                }
+                if self.evict_idle_binding().await {
+                    continue;
+                }
+                let free = u32::try_from(self.shared.available_permits()).unwrap_or(u32::MAX);
+                if free >= min {
+                    if let Ok(permit) =
+                        Arc::clone(&self.shared).try_acquire_many_owned(free.min(want))
+                    {
+                        return Ok(permit);
+                    }
                 }
             }
             let from_reserve = async {
                 match reserve {
-                    Some(reserve) => Arc::clone(reserve).acquire_owned().await,
-                    None => std::future::pending().await,
+                    Some(reserve) if reserve_capacity >= min => {
+                        Arc::clone(reserve).acquire_many_owned(min).await
+                    }
+                    _ => std::future::pending().await,
+                }
+            };
+            let from_shared = async {
+                if room >= min {
+                    Arc::clone(&self.shared).acquire_many_owned(min).await
+                } else {
+                    std::future::pending().await
                 }
             };
             tokio::select! {
                 () = &mut notified => {}
                 () = tokio::time::sleep(RESCAN_INTERVAL) => {}
-                permit = Arc::clone(&self.shared).acquire_owned() => {
-                    return permit.map_err(|_| closed());
-                }
+                permit = from_shared => return permit.map_err(|_| closed()),
                 permit = from_reserve => return permit.map_err(|_| closed()),
                 () = tokio::time::sleep_until(deadline) => {
                     return Err(DbErr::ConnectionAcquire(ConnAcquireErr::Timeout));
@@ -353,9 +367,9 @@ impl ConnectionBudget {
     }
 }
 
-/// A one-connection pool held out of the budget until it is dropped.
+/// A maintenance pool held out of the budget until it is dropped.
 pub struct MaintenanceConnection {
-    /// The connection pool (one connection at most).
+    /// The connection pool.
     conn: DatabaseConnection,
     /// Budget room it holds.
     _permit: OwnedSemaphorePermit,
@@ -487,6 +501,7 @@ impl BindingPool {
         let permit = budget
             .acquire(
                 budget.settings.per_binding,
+                MIN_POOL_CONNECTIONS,
                 None,
                 deadline,
                 "plugin database bindings",
@@ -579,47 +594,56 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn maintenance_fails_at_once_when_the_budget_leaves_no_room() {
+    async fn maintenance_and_bindings_fail_at_once_when_the_budget_leaves_no_room() {
         let b = budget(PostgresConnectionBudget {
-            max: 1,
-            library: 1,
+            max: 3,
+            library: 2,
             maintenance: 0,
             listener: 0,
             ..PostgresConnectionBudget::default()
         });
+        let far = Instant::now() + Duration::from_secs(5);
         let err = b
-            .acquire(
-                1,
-                Some(&b.maintenance),
-                Instant::now() + Duration::from_secs(5),
-                "maintenance",
-            )
+            .acquire(1, 2, Some(&b.maintenance), far, "maintenance")
             .await
             .unwrap_err();
         assert!(
-            err.to_string().contains("no connections for maintenance"),
+            err.to_string().contains("fewer than 2 connections"),
             "{err}"
         );
+        let err = b
+            .acquire(2, MIN_POOL_CONNECTIONS, None, far, "bindings")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("for bindings"), "{err}");
+        let one = b.acquire(1, 1, Some(&b.maintenance), far, "admin").await;
+        assert_eq!(one.unwrap().num_permits(), 1, "one statement fits the room");
     }
 
     #[tokio::test]
     async fn maintenance_borrows_binding_room_then_waits_until_the_deadline() {
         let b = budget(PostgresConnectionBudget {
-            max: 4,
-            library: 1,
-            per_binding: 2,
+            max: 7,
+            library: 2,
+            per_binding: 3,
             maintenance: 1,
             listener: 0,
             ..PostgresConnectionBudget::default()
         });
         let far = Instant::now() + Duration::from_secs(5);
-        let reserved = b.acquire(1, Some(&b.maintenance), far, "m").await.unwrap();
-        let borrowed = b.acquire(1, Some(&b.maintenance), far, "m").await.unwrap();
-        let rest = b.acquire(2, None, far, "b").await.unwrap();
-        assert_eq!(rest.num_permits(), 1, "short room grants what is left");
+        let reserved = b
+            .acquire(1, 1, Some(&b.maintenance), far, "m")
+            .await
+            .unwrap();
+        let borrowed = b
+            .acquire(1, 1, Some(&b.maintenance), far, "m")
+            .await
+            .unwrap();
+        let rest = b.acquire(3, 2, None, far, "b").await.unwrap();
+        assert_eq!(rest.num_permits(), 3, "a full grant while room lasts");
         let started = Instant::now();
         let err = b
-            .acquire(1, None, Instant::now() + Duration::from_millis(150), "b")
+            .acquire(3, 2, None, Instant::now() + Duration::from_millis(150), "b")
             .await
             .unwrap_err();
         assert!(matches!(
@@ -628,32 +652,68 @@ mod tests {
         ));
         assert!(started.elapsed() >= Duration::from_millis(150));
         drop(borrowed);
-        let again = b.acquire(1, None, far, "b").await.unwrap();
-        assert_eq!(again.num_permits(), 1);
-        drop((reserved, rest, again));
-        assert_eq!(b.shared.available_permits(), 2);
+        assert_eq!(
+            b.shared.available_permits(),
+            1,
+            "one free is below the minimum"
+        );
+        drop(rest);
+        let again = b.acquire(3, 2, None, far, "b").await.unwrap();
+        assert_eq!(again.num_permits(), 3);
+        let short = b.acquire(3, 2, None, Instant::now() + Duration::from_millis(50), "b");
+        assert!(short.await.is_err(), "one free connection is not a pool");
+        drop((reserved, again));
+        assert_eq!(b.shared.available_permits(), 4);
         assert_eq!(b.maintenance.available_permits(), 1);
     }
 
     #[tokio::test]
-    async fn a_waiter_wakes_when_room_is_returned() {
+    async fn short_room_grants_less_but_never_below_the_minimum() {
         let b = budget(PostgresConnectionBudget {
-            max: 2,
-            library: 1,
-            per_binding: 1,
+            max: 7,
+            library: 2,
+            per_binding: 4,
             maintenance: 0,
             listener: 0,
             ..PostgresConnectionBudget::default()
         });
         let far = Instant::now() + Duration::from_secs(5);
-        let held = b.acquire(1, None, far, "b").await.unwrap();
+        let first = b.acquire(4, 2, None, far, "b").await.unwrap();
+        assert_eq!(first.num_permits(), 4);
+        let err = b
+            .acquire(4, 2, None, Instant::now() + Duration::from_millis(50), "b")
+            .await;
+        assert!(err.is_err(), "one free connection is below the minimum");
+        drop(first);
+        let held = b.acquire(3, 2, None, far, "b").await.unwrap();
+        let second = b.acquire(4, 2, None, far, "b").await.unwrap();
+        assert_eq!(second.num_permits(), 2, "the short room is granted");
+        drop((held, second));
+    }
+
+    #[tokio::test]
+    async fn a_waiter_wakes_when_room_is_returned() {
+        let b = budget(PostgresConnectionBudget {
+            max: 4,
+            library: 2,
+            per_binding: 2,
+            maintenance: 0,
+            listener: 0,
+            ..PostgresConnectionBudget::default()
+        });
+        let far = Instant::now() + Duration::from_secs(5);
+        let held = b.acquire(2, 2, None, far, "b").await.unwrap();
         let waiter = {
             let b = Arc::clone(&b);
-            tokio::spawn(async move { b.acquire(1, None, far, "b").await.map(|p| p.num_permits()) })
+            tokio::spawn(async move {
+                b.acquire(2, 2, None, far, "b")
+                    .await
+                    .map(|p| p.num_permits())
+            })
         };
         tokio::time::sleep(Duration::from_millis(20)).await;
         drop(held);
-        assert_eq!(waiter.await.unwrap().unwrap(), 1);
+        assert_eq!(waiter.await.unwrap().unwrap(), 2);
     }
 
     #[test]
@@ -673,8 +733,11 @@ mod tests {
 
     #[test]
     fn listener_slots_are_counted() {
-        let b = budget(PostgresConnectionBudget::default());
-        let slot = b.try_listener_slot().expect("one listener slot by default");
+        let b = budget(PostgresConnectionBudget {
+            listener: 1,
+            ..PostgresConnectionBudget::default()
+        });
+        let slot = b.try_listener_slot().expect("one listener slot");
         assert!(b.try_listener_slot().is_none());
         drop(slot);
         assert!(b.try_listener_slot().is_some());
