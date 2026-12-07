@@ -461,27 +461,30 @@ class ScenarioTests(unittest.TestCase):
         self.assertFalse(p.selected("e2e"))
 
     def test_single_optional_plugin(self) -> None:
-        p = plan("crates/bookclerk-plugins/optional/database-d1/src/lib.rs")
-        self.assertEqual(p.test_packages(), ["bookclerk-plugin-database-d1"])
-        self.assertEqual(p.params("e2e")["scope"], ["d1"])
+        p = plan("crates/bookclerk-plugins/optional/database-postgres/src/lib.rs")
+        # The plugin host replays the adapter against its own tests.
+        self.assertEqual(
+            p.test_packages(), ["bookclerk-plugin-database-postgres", "bookclerk-plugin-host"]
+        )
+        self.assertEqual(p.params("e2e")["scope"], ["postgres"])
         build = next(x for x in p.prereqs("e2e") if x["kind"] == "build")
-        self.assertIn("bookclerk-plugin-database-d1", build["packages"])
+        self.assertIn("bookclerk-plugin-database-postgres", build["packages"])
         self.assertNotIn("bookclerk-plugin-source-audible", build["packages"])
         stage = next(x for x in p.prereqs("e2e") if x["kind"] == "stage_plugins")
-        self.assertEqual(stage["plugins"], ["d1"])
+        self.assertEqual(stage["plugins"], ["postgres"])
         self.assertFalse(p.selected("release"))
-        self.assertFalse(p.selected("postgres"))
+        self.assertTrue(p.selected("postgres"))
         e2e_cmd = [c for key, c in planned_commands(artifact(p), "e2e", CTX) if not key][0]
         self.assertEqual(
             e2e_cmd.argv,
             ["cargo", "test", "-p", E2E_PACKAGE, "--lib", "--test", "staged_plugins", "--test", "installed_plugin_path", "--test", "cold_start", "--test", "workerd_isolate_egress", "--test", "workerd_email_notifier", "--test", "workerd_notifier_routes"],
         )
-        self.assertEqual(e2e_cmd.env["BOOKCLERK_STAGED_PLUGINS"], "d1")
+        self.assertEqual(e2e_cmd.env["BOOKCLERK_STAGED_PLUGINS"], "postgres")
         self.assertEqual(e2e_cmd.env["BOOKCLERK_REQUIRE_STAGED_PLUGINS"], "1")
         stage_cmd = [c.argv for key, c in planned_commands(artifact(p), "e2e", CTX) if key.startswith("stage_plugins")]
         self.assertEqual(
             stage_cmd,
-            [["cargo", "stage-plugins", "--skip-build", "--dest", "/tmp/x/art", "--plugin", "d1"]],
+            [["cargo", "stage-plugins", "--skip-build", "--dest", "/tmp/x/art", "--plugin", "postgres"]],
         )
 
     def test_test_only_file_selects_owner_only(self) -> None:

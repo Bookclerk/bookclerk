@@ -26,8 +26,6 @@ pub enum PhysicalEngine {
     Sqlite,
     /// PostgreSQL 16+ physical engine.
     Postgres,
-    /// Cloudflare D1 (sqlite-family SQL, HTTP batch).
-    D1,
 }
 
 /// Fail closed on SeaORM backends that are not BookclerkSQL engines.
@@ -53,12 +51,6 @@ impl PhysicalEngine {
         Self::Postgres
     }
 
-    /// Cloudflare D1 physical engine.
-    #[must_use]
-    pub const fn d1() -> Self {
-        Self::D1
-    }
-
     /// Adapter-only: the backend of a connection this adapter opened.
     ///
     /// # Panics
@@ -79,7 +71,7 @@ impl PhysicalEngine {
     pub const fn backend(self) -> sea_orm::DatabaseBackend {
         match self {
             Self::Postgres => sea_orm::DatabaseBackend::Postgres,
-            Self::Sqlite | Self::D1 => sea_orm::DatabaseBackend::Sqlite,
+            Self::Sqlite => sea_orm::DatabaseBackend::Sqlite,
         }
     }
 
@@ -88,7 +80,6 @@ impl PhysicalEngine {
     pub const fn timing_source(self) -> &'static str {
         match self {
             Self::Postgres => "postgres_txn",
-            Self::D1 => "d1_txn",
             Self::Sqlite => "sqlite_txn",
         }
     }
@@ -814,9 +805,8 @@ mod tests {
         assert!(SqlExecTarget::InProcess.lowers());
         assert_eq!(PhysicalEngine::postgres().timing_source(), "postgres_txn");
         assert_eq!(PhysicalEngine::sqlite().timing_source(), "sqlite_txn");
-        assert_eq!(PhysicalEngine::d1().timing_source(), "d1_txn");
         assert_eq!(
-            PhysicalEngine::d1().backend(),
+            PhysicalEngine::sqlite().backend(),
             sea_orm::DatabaseBackend::Sqlite
         );
     }

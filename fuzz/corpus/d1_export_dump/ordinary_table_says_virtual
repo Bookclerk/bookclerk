@@ -1,2 +1,0 @@
-CREATE TABLE t (body TEXT DEFAULT 'virtual');
-INSERT INTO t VALUES ('a');

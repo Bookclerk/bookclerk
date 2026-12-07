@@ -258,64 +258,6 @@ pub async fn provision_instance(
     run_provision(session, token, inputs_json, &outputs).await
 }
 
-/// Runs the guided setup of a bootstrap plugin, one configured in
-/// `config.toml` rather than through a library instance (a hosted database
-/// such as Cloudflare D1, which must work before the library opens).
-///
-/// The guest is opened with `settings` (what the caller's configuration
-/// already holds) with `inputs` laid over them, and no secrets.
-///
-/// # Arguments
-///
-/// * `config` - Host configuration, for the spawn.
-/// * `plugin` - The installed plugin.
-/// * `settings` - The plugin's current settings, as a JSON object.
-/// * `token` - The operator's pasted token.
-/// * `inputs` - The operator's choices, keyed by `[provisioning] inputs`.
-///
-/// # Returns
-///
-/// The checked settings, credentials and summary lines, for the caller to
-/// write into its configuration and credential store.
-///
-/// # Errors
-///
-/// Returns a [`ProvisionRunError`] for each way the run can fail.
-pub async fn provision_bootstrap(
-    config: &Config,
-    plugin: &DiscoveredPlugin,
-    settings: &serde_json::Map<String, Value>,
-    token: &ProvisionToken,
-    inputs: &BTreeMap<String, Value>,
-) -> Result<CheckedProvision, ProvisionRunError> {
-    let (outputs, inputs_json) = check_offer(plugin, inputs)?;
-    let mut table = settings.clone();
-    for (key, value) in inputs {
-        table.insert(key.clone(), value.clone());
-    }
-    let table = Value::Object(table);
-    let host = |err: &dyn std::fmt::Display| ProvisionRunError::Host(err.to_string());
-    let session = PluginSession::spawn_with(
-        plugin,
-        config,
-        table.clone(),
-        HOST_SHARED_ACCOUNT,
-        &[],
-        SessionServices::default(),
-    )
-    .await
-    .map_err(|err| host(&err))?;
-    session
-        .open(BindingValues {
-            config: ExtensibleConfig::json(&table),
-            purpose: InvocationPurpose::Provision,
-            ..BindingValues::default()
-        })
-        .await
-        .map_err(|err| host(&err))?;
-    run_provision(session, token, inputs_json, &outputs).await
-}
-
 /// Checks that `plugin` offers a pasted-token guided setup taking
 /// `inputs`.
 ///

@@ -3800,6 +3800,12 @@ class CatalogCapabilities(TypedDict):
         contributorListing: True when `listContributor` answers the books of a
             contributor by the store's own contributor id. The host fills people from
             this store's ids only when set.
+        relatedListing: True when `expandCandidates`, sent a seed that names only one of
+            this store's own product ids (its `source` and `productId`, with no title,
+            people or series), answers that product's related list as the store shows it
+            ("listeners also enjoyed", "you might also like") and nothing else. The
+            host's catalog fill asks only stores that declare it for the related lists
+            of the books the library holds or wishes for.
     """
 
     detailByIsbn: bool
@@ -3809,6 +3815,7 @@ class CatalogCapabilities(TypedDict):
     qualityOffers: bool
     seriesListing: bool
     contributorListing: bool
+    relatedListing: bool
 
 
 class Brand(TypedDict):
@@ -9148,19 +9155,16 @@ class DbCapabilities(TypedDict):
             plugin-owned database bindings (per-binding file / schema / database).
         maxFunctionArgs: Maximum arguments in one physical function call after adapter
             hiding (nested min / max / coalesce). Portable json_object is already ≤ 32
-            arguments (16 pairs), matching D1. `0` is unspecified.
+            arguments (16 pairs). `0` is unspecified.
         maxSchemaColumns: Maximum columns in one CREATE TABLE / result row. `0` is
             unspecified.
         maxPatternBytes: Maximum UTF-8 bytes of a BookclerkSQL LIKE pattern value
             (literals and TEXT binds). Adapters that expand LIKE into GLOB must
             advertise a conservative value that still fits the physical pattern cap. `0`
             is unspecified.
-        maxLoweredStatementBytes: Maximum UTF-8 bytes of sqlite-family lowered SQL the
-            adapter can realize for one statement (INTEGER overflow wraps, LIKE→GLOB,
-            NULLIF, INSERT OR IGNORE, query LIMIT wrap, bytes-placeholder expansion).
-            `0` is unspecified: the host does not enforce a lowered-size ceiling. First-
-            party D1 advertises 100000. Hosts compare a standardized Bookclerk lowering
-            upper bound against this number and must not branch on engine identity.
+        maxLoweredStatementBytes: Retired in BookclerkSQL v2: hosts no longer read it,
+            and adapters send `0`. It bounded the lowered SQL of an engine with a
+            physical statement-length cap. The ordinal stays reserved.
         consistentBackupRead: Adapter can expose one stable logical database state while
             the host reads schema, rows, and identity.
         atomicUnitRestore: Adapter can destructively replace one logical database unit
@@ -9296,7 +9300,7 @@ class Database(Protocol):
         """Physically drop one provisioned binding unit (`unitRef` is adapter-owned).
 
         Args:
-            unit_ref: Adapter-native unit (sqlite path, postgres database, D1 name).
+            unit_ref: Adapter-native unit (sqlite path or postgres database).
 
         Returns:
             ``EmptyReply``

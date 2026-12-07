@@ -34,8 +34,8 @@ missing pairs does a bounded empty `SELECT` and zero dispatch writes. The
 subscriber snapshot an event's first dispatch freezes (so its pages resume
 unchanged after a crash, and a retry that sends the same list replays their
 receipts) covers only that dispatch; a late-join adds deliveries for the
-subscribers it finds now. D1
-dispatch receipts are per pair (`dispatch-{event_id}-{plugin_id}` /
+subscribers it finds now. Dispatch
+receipts are per pair (`dispatch-{event_id}-{plugin_id}` /
 `reconcile-{event_id}-{plugin_id}`). Catalog rows
 follow deployments, not processes: an instance deployed on a node keeps
 its enabled row while its guest is not running, so its deliveries are
@@ -210,7 +210,7 @@ stateDiagram-v2
 | `discover_feed` | `discover_feed:subject={key}` | `network` | `run_discover_feed` (no network; ranks stored candidates) |
 | `discover_embed` | `discover_embed:node={id}` | `network` | `run_discover_embed` on the node whose plugin serves the text embedding model (pinned by `payload.node_id`); embeds works whose vector is missing or stale, then admits every stored feed's `discover_feed` (see [Embedding the library](discovery.md#embedding-the-library)) |
 | `intake_drain` | `intake_drain` | `network` | `run_intake_drain`: asks the stores about wishes saved since the last drain (purchase hints, edition lookups), pools their answers, then points each wish at its work and announces it (see [Batched intake](discovery.md#batched-intake)) |
-| `catalog_fill` | `catalog_fill:store={plugin key}` | `network` | `run_catalog_fill` on a node that runs the storefront instance (pinned by `payload.plugin_instance_id`; one fill per store at a time, so its daily call count has one writer): lists that store's due series and people, pools their books and records the store's profile, within the store's daily call cap (see [Catalog fill](discovery.md#catalog-fill)) |
+| `catalog_fill` | `catalog_fill:store={plugin key}` | `network` | `run_catalog_fill` on a node that runs the storefront instance (pinned by `payload.plugin_instance_id`; one fill per store at a time, so its daily call count has one writer): lists that store's due series, people and related lists, pools their books and records the store's profile and related lists, within the store's daily call cap (see [Catalog fill](discovery.md#catalog-fill)) |
 | `discover_request_queue` | `discover_request_queue` | `network` | `run_discover_request_queue` (no network; ranks the shared request queue) |
 | `cache_sweep` | `cache_sweep:node={id}` | `network` | `run_cache_sweep` (no network; one node's image caches and job scratch) |
 | `search_index_rebuild` | `search_index_rebuild:node={id}` | `network` | `run_search_index_rebuild` (no network; rebuilds one node's search index) |
@@ -530,10 +530,10 @@ cannot false-pass. TOTP enroll/disable atomic conformance
 (`postgres_totp_*`) is not ignored: the same job provisions Postgres and
 runs those tests automatically (`BOOKCLERK_REQUIRE_POSTGRES_TESTS=1`).
 
-Claim (native and D1) marks pending rows with malformed JSON, an unknown kind,
+Claim marks pending rows with malformed JSON, an unknown kind,
 an unknown `resource_class`, or an unsupported envelope version as
 `invalid_job` before class-specific selection, so a bad row cannot occupy
-`max_pending` forever or abort a D1 batch.
+`max_pending` forever or abort a claim batch.
 
 ### Planners and the CLI
 

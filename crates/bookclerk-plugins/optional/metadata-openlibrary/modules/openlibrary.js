@@ -40,6 +40,7 @@ export const SEARCH_FIELDS = [
     "title",
     "subtitle",
     "author_name",
+    "author_key",
     "first_sentence",
     "cover_i",
     "subject",
@@ -108,7 +109,7 @@ export function normalizeIsbn(raw) {
  * Accepts the bare id or its path form (`/books/OL123M`, `/works/OL123W`).
  *
  * @param raw - Id as the caller printed it.
- * @param suffix - `M` for an edition, `W` for a work.
+ * @param suffix - `A` for an author, `M` for an edition, `W` for a work.
  * @returns The bare id, or `undefined` when it is not one.
  */
 export function normalizeOlid(raw, suffix) {
@@ -259,6 +260,39 @@ function texts(value, max) {
     return out;
 }
 /**
+ * The credited authors of one hit, in billing order, each with its Open
+ * Library author id when the hit names one.
+ *
+ * `author_name` and `author_key` are parallel arrays; the ids are trusted
+ * only when the two have the same length, so a short or padded list never
+ * pins one author's id on another. Blank and repeated names are skipped,
+ * at most {@link MAX_AUTHORS} are kept.
+ *
+ * @param names - Untrusted `author_name` value.
+ * @param keys - Untrusted `author_key` value.
+ * @returns The author credits.
+ */
+function authorCredits(names, keys) {
+    if (!Array.isArray(names))
+        return [];
+    const ids = Array.isArray(keys) && keys.length === names.length ? keys : [];
+    const out = [];
+    for (const [i, raw] of names.entries()) {
+        const name = text(raw);
+        if (name === undefined || out.some((c) => c.name === name))
+            continue;
+        const credit = { name, role: "author", level: "roleDefault" };
+        const key = ids[i];
+        const id = typeof key === "string" ? normalizeOlid(key, "A") : undefined;
+        if (id !== undefined)
+            credit.storeContributorId = id;
+        out.push(credit);
+        if (out.length >= MAX_AUTHORS)
+            break;
+    }
+    return out;
+}
+/**
  * Returns `value` when it is a finite number in `min..=max`.
  *
  * @param value - Untrusted JSON value.
@@ -342,11 +376,7 @@ export function recordFromDoc(doc) {
     }
     for (const isbn of isbns)
         identifiers.push({ scheme: "isbn", value: isbn });
-    const credits = texts(d.author_name, MAX_AUTHORS).map((name) => ({
-        name,
-        role: "author",
-        level: "roleDefault",
-    }));
+    const credits = authorCredits(d.author_name, d.author_key);
     const title = text(ed?.title) ?? workTitle;
     const record = {
         title,

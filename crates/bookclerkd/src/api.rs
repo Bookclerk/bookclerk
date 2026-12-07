@@ -2772,12 +2772,10 @@ fn same_connected_database_target(
     match kind {
         Some(DatabasePluginKind::Sqlite) => live.sqlite == candidate.sqlite,
         Some(DatabasePluginKind::Postgres) => live.postgres == candidate.postgres,
-        Some(DatabasePluginKind::D1) => live.d1 == candidate.d1,
         None => {
             live.plugins == candidate.plugins
                 && live.sqlite == candidate.sqlite
                 && live.postgres == candidate.postgres
-                && live.d1 == candidate.d1
         }
     }
 }
@@ -3582,29 +3580,6 @@ fn built_in_plugin_settings(config: &Config, id: &str) -> Vec<PluginSettingOptio
                     .unwrap_or_default(),
                 "string",
             )]
-        }
-        "d1" => {
-            let cfg = &config.database.d1;
-            vec![
-                plugin_setting_option(
-                    format!("{prefix}.account_id"),
-                    "Account ID",
-                    cfg.account_id.clone(),
-                    "string",
-                ),
-                plugin_setting_option(
-                    format!("{prefix}.database_id"),
-                    "Database ID",
-                    cfg.database_id.clone(),
-                    "string",
-                ),
-                plugin_setting_option(
-                    format!("{prefix}.api_base"),
-                    "API Base",
-                    cfg.api_base.clone(),
-                    "string",
-                ),
-            ]
         }
         "postgres" => {
             let cfg = &config.database.postgres;
@@ -9176,11 +9151,7 @@ mod tests {
         use super::same_connected_database_target;
         use bookclerk_config::{DatabaseConfig, DatabasePluginKind};
 
-        for kind in [
-            DatabasePluginKind::Sqlite,
-            DatabasePluginKind::Postgres,
-            DatabasePluginKind::D1,
-        ] {
+        for kind in [DatabasePluginKind::Sqlite, DatabasePluginKind::Postgres] {
             let live = DatabaseConfig {
                 plugin: kind.as_str().into(),
                 ..Default::default()
@@ -9204,7 +9175,6 @@ mod tests {
                 DatabasePluginKind::Postgres => {
                     candidate.postgres.url = Some("postgres://different/library".into())
                 }
-                DatabasePluginKind::D1 => candidate.d1.database_id = "different".into(),
             }
             assert!(!accepts(&candidate));
             let other = DatabaseConfig {
@@ -9241,20 +9211,6 @@ mod tests {
     #[test]
     fn database_groups_keep_their_bootstrap_settings() {
         let cfg = Config::default();
-
-        let d1 = build_database_settings_group(&cfg, "d1", toml::Table::new());
-        assert!(d1
-            .settings
-            .iter()
-            .any(|option| option.key == "database.d1.account_id"));
-        assert!(d1
-            .settings
-            .iter()
-            .any(|option| option.key == "database.d1.database_id"));
-        assert!(d1
-            .settings
-            .iter()
-            .any(|option| option.key == "database.d1.api_base"));
 
         let postgres = build_database_settings_group(&cfg, "postgres", toml::Table::new());
         assert!(postgres
@@ -9321,22 +9277,22 @@ mod tests {
 
         apply_database_enable_updates(
             &mut cfg,
-            &[("database.d1.enabled".into(), "true".into())],
+            &[("database.postgres.enabled".into(), "true".into())],
             &[],
         )
-        .expect("enable d1");
-        assert_eq!(cfg.database.plugin, "d1");
+        .expect("enable postgres");
+        assert_eq!(cfg.database.plugin, "postgres");
 
         apply_database_enable_updates(
             &mut cfg,
             &[
-                ("database.d1.enabled".into(), "false".into()),
-                ("database.postgres.enabled".into(), "true".into()),
+                ("database.postgres.enabled".into(), "false".into()),
+                ("database.sqlite.enabled".into(), "true".into()),
             ],
             &[],
         )
         .expect("switch");
-        assert_eq!(cfg.database.plugin, "postgres");
+        assert_eq!(cfg.database.plugin, "sqlite");
     }
 
     #[test]

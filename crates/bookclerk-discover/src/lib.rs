@@ -57,7 +57,10 @@ pub use candidates::{
     gather_storefront_candidates, select_taste_seeds, CandidateFetchOptions, SeedTitle,
     StorefrontCandidate,
 };
-pub use catalog_fill::{fill_target, FillEnd, FillReport, FILL_PAGE_SIZE, MAX_FILL_PAGES};
+pub use catalog_fill::{
+    fill_target, FillEnd, FillReport, FILL_PAGE_SIZE, MAX_FILL_PAGES, RELATED_LIMIT,
+    RELATED_MAX_AGE,
+};
 pub use catalog_search::{
     catalog_search, catalog_search_page, catalog_search_with_field, CatalogSearchFilters,
     CatalogSearchHit, CatalogSearchPage, CatalogSearchPageOpts,

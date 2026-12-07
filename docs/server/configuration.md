@@ -38,7 +38,7 @@ Classic Libation setting names work as aliases where
 | Table | What it sets |
 | --- | --- |
 | `[library]` | Auto-acquire, scan interval, Audible matching, storage layout fix |
-| `[database]`, `[database.sqlite]`, `[database.d1]`, `[database.postgres]` | The library database plugin (`sqlite` by default, Cloudflare D1 or PostgreSQL) |
+| `[database]`, `[database.sqlite]`, `[database.postgres]` | The library database plugin (`sqlite` by default, or PostgreSQL) |
 | `[auth]` | `[auth].password` to wrap the library key (prefer `BOOKCLERK_AUTH_PASSWORD`), `[auth].key_store` (`file`, `keychain` or `systemd-creds`; see [The key in the OS keychain](database.md#the-key-in-the-os-keychain)), and `[auth.oidc]` sign-in providers |
 | `[media]` | The codec worker pool: concurrency and confinement; see [Media worker](media.md) |
 | `[uploads]` | Upload limits on this node: file size, staging quota, free-disk floor and idle pruning; see [Upload limits](#upload-limits) |
@@ -64,10 +64,9 @@ Environment variables win over `config.toml`. Settings the database owns
 | --- | --- |
 | `BOOKCLERK_FILES_DIR` | The state root: database, plugins, cache and so on |
 | `BOOKCLERK_CONFIG` | Path to `config.toml` |
-| `BOOKCLERK_DATABASE_PLUGIN` | The database plugin: `sqlite` or `d1` |
+| `BOOKCLERK_DATABASE_PLUGIN` | The database plugin: `sqlite` or `postgres` |
 | `BOOKCLERK_DATABASE_SQLITE_PATH` | The SQLite file path |
-| `BOOKCLERK_D1_ACCOUNT_ID`, `BOOKCLERK_D1_DATABASE_ID` | Cloudflare D1 ids |
-| `BOOKCLERK_D1_API_TOKEN` or `CLOUDFLARE_API_TOKEN` | D1 API token; overrides the one `bookclerk config database setup d1` stored |
+| `BOOKCLERK_DATABASE_POSTGRES_URL`, `BOOKCLERK_DATABASE_POSTGRES_URL_FILE` | The PostgreSQL connection URL, or a file that holds it |
 | `BOOKCLERK_DAEMON_LISTEN` | The daemon's listen addresses |
 | `BOOKCLERK_LOG`, `RUST_LOG` | Log filter |
 | `BOOKCLERK_AUTH_PASSWORD` | Wraps `master.key` at rest (preferred over `[auth].password`); needed for legacy `json-encrypted` rows |
@@ -216,9 +215,9 @@ can read `core.events` and `core.output`:
 
 | File or setting | Role |
 | --- | --- |
-| `[database]` and the `BOOKCLERK_DATABASE_*`, D1 and Postgres variables | Which library database to open |
+| `[database]` and the `BOOKCLERK_DATABASE_*` variables | Which library database to open |
 | `master.key`, with `BOOKCLERK_AUTH_PASSWORD` or `[auth].password` | The library's data-encryption key, or a pointer to the OS keychain item that holds it |
-| `database.credential` | A D1 library's API token, sealed with the data-encryption key, or a pointer to the keychain or `systemd-creds` item that holds it; written by `bookclerk config database setup d1` |
+| `database.credential` | A shared branch's PostgreSQL URL, sealed with the data-encryption key, or a pointer to the keychain or `systemd-creds` item that holds it; written when the branch joins |
 | `node-identity.json` | This host's stable id, and the library it joined |
 
 **Adding a second host to an existing database:**

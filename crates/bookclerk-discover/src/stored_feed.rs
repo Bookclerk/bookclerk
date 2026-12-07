@@ -89,6 +89,28 @@ pub struct ScoringContext {
     /// recorded it, which cannot be told current.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inputs: Option<bookclerk_library::TasteInputFence>,
+    /// Digest of the ranking options the feed was ranked with
+    /// (`ranking_options_digest`). `None` for a feed stored before feeds
+    /// recorded it, which is always ranked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranked_with: Option<String>,
+    /// A digest of what the candidate pool showed on the feed's cards
+    /// when it was ranked: their catalog metadata and the prices still
+    /// current then (`shown_digest`). `None` for a feed stored before
+    /// feeds recorded it, which is then ranked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
+    /// A digest of every candidate the ranking read, as it read them
+    /// (`candidates_digest`): authors, series, prices still current and
+    /// all, for cards shown or not. `None` for a feed stored before feeds
+    /// recorded it, which is then ranked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidates: Option<String>,
+    /// A digest of the wishlist queue the ranking read (`queue_digest`):
+    /// its wished works with their store editions and prices. `None` for a
+    /// feed stored before feeds recorded it, which is then ranked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<String>,
 }
 
 impl ScoringContext {
@@ -123,6 +145,49 @@ impl ScoringContext {
             choices_revision,
             ranking_policy: crate::RANKING_POLICY_VERSION,
             inputs: None,
+            ranked_with: None,
+            shown: None,
+            candidates: None,
+            queue: None,
+        }
+    }
+
+    /// This context, of a ranking that read the wishlist queue `queue`
+    /// digests (`queue_digest`).
+    #[must_use]
+    pub fn queued(self, queue: String) -> Self {
+        Self {
+            queue: Some(queue),
+            ..self
+        }
+    }
+
+    /// This context, of a ranking that read the candidates `candidates`
+    /// digests (`candidates_digest`).
+    #[must_use]
+    pub fn reading(self, candidates: String) -> Self {
+        Self {
+            candidates: Some(candidates),
+            ..self
+        }
+    }
+
+    /// This context, of a ranking whose cards the pool showed as `shown`
+    /// (`shown_digest`).
+    #[must_use]
+    pub fn showing(self, shown: String) -> Self {
+        Self {
+            shown: Some(shown),
+            ..self
+        }
+    }
+
+    /// This context, of a ranking with `opts` (`ranking_options_digest`).
+    #[must_use]
+    pub fn ranked_with(self, opts: &crate::RecommendOptions) -> Self {
+        Self {
+            ranked_with: Some(ranking_options_digest(opts)),
+            ..self
         }
     }
 
@@ -145,6 +210,64 @@ impl ScoringContext {
             profile: bookclerk_library::TasteRevision::new(self.profile_revision?),
         })
     }
+}
+
+/// A digest of the ranking options that change what a ranking stores:
+/// 16 hex characters over the card limit, the vector space, the region,
+/// the listening and storefront switches and the GraphicAudio filter.
+///
+/// Options a ranking ignores (hidden shelves, purchase hints, fetch
+/// budgets) are left out, so changing them ranks nothing again.
+#[must_use]
+pub fn ranking_options_digest(opts: &crate::RecommendOptions) -> String {
+    use sha2::Digest as _;
+    let mut digest = sha2::Sha256::new();
+    let mut part = |text: &str| {
+        digest.update(text.as_bytes());
+        digest.update([0]);
+    };
+    part(&opts.limit.to_string());
+    part(&opts.vectors.space.model);
+    part(&opts.vectors.space.revision);
+    part(&opts.vectors.space.packs);
+    part(&opts.region);
+    part(opts.external_user_id.as_deref().unwrap_or(""));
+    part(if opts.include_listening { "1" } else { "0" });
+    for provider in &opts.listening_providers {
+        part(provider);
+    }
+    part("|");
+    part(if opts.fetch_storefront_candidates {
+        "1"
+    } else {
+        "0"
+    });
+    part(if opts.exclude_graphicaudio_series_sets {
+        "1"
+    } else {
+        "0"
+    });
+    part(if opts.embeddings_enabled { "1" } else { "0" });
+    let mut out = hex::encode(digest.finalize());
+    out.truncate(16);
+    out
+}
+
+/// A digest of what a stored feed shows: its shelves, cards and heading
+/// seeds, with what it was scored by left out, so two rankings that
+/// store the same shelves under newer revisions digest alike.
+///
+/// # Returns
+///
+/// `None` when `json` is not a stored feed.
+#[must_use]
+pub fn feed_content_digest(json: &str) -> Option<String> {
+    use sha2::Digest as _;
+    let mut value: serde_json::Value = serde_json::from_str(json).ok()?;
+    value.as_object_mut()?.remove("scored");
+    Some(hex::encode(sha2::Sha256::digest(
+        value.to_string().as_bytes(),
+    )))
 }
 
 /// A stored feed as read back.
@@ -293,6 +416,123 @@ macro_rules! pool_fields {
         $action!(language, language);
         $action!(narrators, narrators);
     };
+}
+
+/// A digest of what `pool` shows on the cards of `feed`: each card's
+/// catalog metadata, length and price as the pool holds them now (a price
+/// older than the pool's offer age is already left off). Stored with a
+/// ranking, it tells a later read that a cover, a description or a price
+/// on a shown card moved although the shelves did not. The count of pooled
+/// rows behind each card is part of it, so a deleted row moves it too.
+///
+/// # Arguments
+///
+/// * `feed` - The feed, stored or just ranked; only its cards' edition
+///   keys are read, so a stripped card digests like the full one.
+/// * `pool` - The subject's candidate pool.
+///
+/// # Returns
+///
+/// 16 hex characters.
+#[must_use]
+pub fn shown_digest(feed: &DiscoverFeed, pool: &CandidatePool) -> String {
+    use sha2::Digest as _;
+    let mut digest = sha2::Sha256::new();
+    let mut part = |text: Option<&str>| {
+        if let Some(text) = text {
+            digest.update([1]);
+            digest.update(text.as_bytes());
+        }
+        digest.update([0]);
+    };
+    for card in feed.shelves.iter().flat_map(|shelf| &shelf.items) {
+        let rows = pool.rows_for(card);
+        // How many pooled rows stand behind the card, so a row deleted
+        // from under a card that shows no pooled field still moves it.
+        part(Some(&rows.len().to_string()));
+        macro_rules! shown {
+            ($field:ident, $from:ident) => {
+                part(pool_value(&rows, |c| c.$from.as_deref()));
+            };
+        }
+        pool_fields!(shown);
+        part(
+            pool_value(&rows, |c| c.length_minutes.as_ref())
+                .map(ToString::to_string)
+                .as_deref(),
+        );
+        part(
+            pool_value(&rows, |c| c.price_cents.as_ref())
+                .map(ToString::to_string)
+                .as_deref(),
+        );
+        part(pool_value(&rows, |c| c.currency.as_deref()));
+        part(pool_value(&rows, |c| c.price_label.as_deref()));
+    }
+    let mut out = hex::encode(digest.finalize());
+    out.truncate(16);
+    out
+}
+
+/// A digest of the candidates a ranking of `scope` reads from `rows` at
+/// `now`: each row of that scope as the ranking sees it (a price older than
+/// the pool's offer age already left off) with its pooled work, in the
+/// order the ranking reads them (the first of two rows that merge wins).
+/// A row written, changed, deleted or moved, or an offer that ages out,
+/// moves it.
+///
+/// # Arguments
+///
+/// * `rows` - The subject's stored candidates joined with their listings.
+/// * `scope` - The seed scope the ranking reads.
+/// * `now` - When the ranking reads them.
+///
+/// # Returns
+///
+/// 16 hex characters.
+#[must_use]
+pub fn candidates_digest(
+    rows: &[StoredCandidate],
+    scope: bookclerk_library::SeedScope,
+    now: chrono::DateTime<chrono::Utc>,
+) -> String {
+    use sha2::Digest as _;
+    // In the order the ranking reads them: where two rows merge into one
+    // card, the first one's fields win, so the order is input too.
+    let mut digest = sha2::Sha256::new();
+    for row in rows.iter().filter(|row| row.seed_scope == scope) {
+        let c = candidate_from_stored(row, now);
+        let text = serde_json::to_string(&(&c, &row.listing.work_id)).unwrap_or_default();
+        digest.update(text.as_bytes());
+        digest.update([0]);
+    }
+    let mut out = hex::encode(digest.finalize());
+    out.truncate(16);
+    out
+}
+
+/// A digest of the wishlist queue a ranking reads: every entry as the
+/// library lists it, prices and store editions included, in its order.
+///
+/// # Arguments
+///
+/// * `queue` - The global request queue
+///   ([`bookclerk_library::LibraryStore::list_global_request_queue`]).
+///
+/// # Returns
+///
+/// 16 hex characters.
+#[must_use]
+pub fn queue_digest(queue: &[bookclerk_library::GlobalQueueEntry]) -> String {
+    use sha2::Digest as _;
+    let mut digest = sha2::Sha256::new();
+    for entry in queue {
+        digest.update(serde_json::to_string(entry).unwrap_or_default().as_bytes());
+        digest.update([0]);
+    }
+    let mut out = hex::encode(digest.finalize());
+    out.truncate(16);
+    out
 }
 
 /// Leaves out of `card` each metadata field the pool gives back unchanged.
@@ -474,7 +714,12 @@ pub fn encode_stored_feed(
     for card in feed.shelves.iter_mut().flat_map(|s| s.items.iter_mut()) {
         strip_card(card, pool);
     }
-    fit_feed_within(feed, budget, |feed| encode_envelope(feed, scored))
+    // The scoring context records what the pool shows on the cards kept,
+    // after any are cut to fit.
+    fit_feed_within(feed, budget, |feed| {
+        let scored = scored.map(|s| s.clone().showing(shown_digest(feed, pool)));
+        encode_envelope(feed, scored.as_ref())
+    })
 }
 
 /// Decodes a stored feed, without its pool metadata yet.
@@ -689,6 +934,120 @@ mod tests {
             serde_json::to_value(&read).unwrap(),
             serde_json::to_value(&original).unwrap()
         );
+    }
+
+    /// What the pool shows on the cards is recorded with the feed, reads
+    /// the same from the stripped stored cards, and moves with a cover.
+    #[test]
+    fn the_stored_context_records_what_the_pool_shows() {
+        let a = candidate("audible", "B001", "Blurb.");
+        let pool = CandidatePool::from_rows(&[row(&a)]);
+        let original = feed(vec![card_from(&a)]);
+        let scored = ScoringContext::of(None, &Default::default());
+        let mut stored = original.clone();
+        let json = encode_stored_feed(&mut stored, &pool, Some(&scored), 192 * 1024).unwrap();
+        let read = decode_stored_feed(&json).unwrap();
+        let shown = shown_digest(&original, &pool);
+        assert_eq!(read.scored.unwrap().shown.as_deref(), Some(shown.as_str()));
+        assert_eq!(shown_digest(&read.feed, &pool), shown);
+
+        let mut recovered = a.clone();
+        recovered.cover_url = Some("https://covers.example/new.jpg".into());
+        let moved = CandidatePool::from_rows(&[row(&recovered)]);
+        assert_ne!(shown_digest(&read.feed, &moved), shown);
+    }
+
+    /// The candidates digest moves with a field no card shows, a deleted
+    /// row and one edition's offer aging out, and not with a row of another
+    /// scope.
+    #[test]
+    fn the_candidates_digest_moves_with_every_row_read() {
+        let now = chrono::Utc::now();
+        let a = candidate("audible", "B001", "Blurb.");
+        let b = candidate("libro", "978001", "Other.");
+        let both = [row(&a), row(&b)];
+        let digest = candidates_digest(&both, SeedScope::Own, now);
+        let mut reordered = both.clone();
+        reordered.reverse();
+        assert_ne!(
+            candidates_digest(&reordered, SeedScope::Own, now),
+            digest,
+            "the order rows merge in is input"
+        );
+        let mut moved = both.clone();
+        moved[1].listing.detail.series = Some("Saga".into());
+        assert_ne!(candidates_digest(&moved, SeedScope::Own, now), digest);
+        assert_ne!(candidates_digest(&both[..1], SeedScope::Own, now), digest);
+        let mut other = both.to_vec();
+        other.push(row(&candidate("chirp", "C1", "Third.")));
+        other[2].seed_scope = SeedScope::Household;
+        assert_eq!(candidates_digest(&other, SeedScope::Own, now), digest);
+
+        // Two priced editions: the older offer ages out while the other
+        // stays fresh, and the digest moves with it.
+        let offer = |age_hours: i64| bookclerk_library::ListingOffer {
+            audience: bookclerk_library::OfferAudience::NonMember,
+            price_cents: Some(1999),
+            price_label: None,
+            currency: Some("USD".into()),
+            observed_at: now - chrono::Duration::hours(age_hours),
+        };
+        let mut priced = both.clone();
+        priced[0].listing.offers = vec![offer(23)];
+        priced[1].listing.offers = vec![offer(1)];
+        let fresh = candidates_digest(&priced, SeedScope::Own, now);
+        assert_eq!(
+            candidates_digest(&priced, SeedScope::Own, now + chrono::Duration::minutes(30)),
+            fresh,
+            "no offer aged out yet"
+        );
+        assert_ne!(
+            candidates_digest(&priced, SeedScope::Own, now + chrono::Duration::hours(2)),
+            fresh,
+            "the first edition's offer aged out"
+        );
+    }
+
+    /// The queue digest moves with any field of a wished work.
+    #[test]
+    fn the_queue_digest_moves_with_the_queue() {
+        let entry = |subtitle: &str| -> bookclerk_library::GlobalQueueEntry {
+            serde_json::from_value(serde_json::json!({
+                "work_key": "k",
+                "work_id": "w1",
+                "title": "Wished",
+                "subtitle": subtitle,
+                "store_editions": [],
+                "purchase_hints": [],
+                "wish_count": 1,
+                "wishers": [],
+                "sample_uuids": [],
+                "first_requested_at": "2026-12-01T00:00:00Z",
+                "last_requested_at": "2026-12-01T00:00:00Z",
+            }))
+            .unwrap()
+        };
+        let digest = queue_digest(&[entry("One")]);
+        assert_eq!(queue_digest(&[entry("One")]), digest);
+        assert_ne!(queue_digest(&[entry("Two")]), digest);
+        assert_ne!(queue_digest(&[]), digest);
+    }
+
+    /// Deleting the pooled row behind a card moves the digest even when the
+    /// row showed no pooled field at all.
+    #[test]
+    fn a_deleted_row_moves_what_the_pool_shows() {
+        let bare: StorefrontCandidate = serde_json::from_value(serde_json::json!({
+            "source": "audible",
+            "product_id": "B009",
+            "title": "Bare",
+            "origin": "related",
+        }))
+        .unwrap();
+        let shown = feed(vec![card_from(&bare)]);
+        let held = shown_digest(&shown, &CandidatePool::from_rows(&[row(&bare)]));
+        let gone = shown_digest(&shown, &CandidatePool::from_rows(&[]));
+        assert_ne!(held, gone);
     }
 
     /// A field whose card value differs from the pool's, such as metadata

@@ -105,7 +105,7 @@ export const PLUGIN_MIGRATION_APPLY_OVERHEAD = 3;
  * The `maxStatements` every adapter advertises at least (the host minimum).
  * A migration that fits it applies on every adapter.
  */
-export const HOST_MIN_STATEMENTS = 40;
+export const HOST_MIN_STATEMENTS = 100;
 
 /**
  * Rejects a registration with a migration whose apply batch does not fit an

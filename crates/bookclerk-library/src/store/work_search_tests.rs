@@ -59,7 +59,7 @@ async fn a_held_work_reads_its_titles_people_series_and_ids() {
 
 #[tokio::test]
 async fn an_unheld_or_missing_work_has_no_document() {
-    let store = store(Profile::D1).await;
+    let store = store(Profile::FirstParty).await;
     let saved = store
         .upsert_book(&NewBook::minimal("B0GONE", "acct", "us", "Gone"))
         .await

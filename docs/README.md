@@ -29,7 +29,7 @@ others go deeper.
 - [Running Bookclerk](server/operations.md): the daemon, systemd, Docker and logs
 - [Configuration](server/configuration.md): `config.toml`, environment variables and plugin settings
 - [Security checklist](server/security.md): keys, TLS, sign-in and isolation before you expose a server
-- [Database](server/database.md): SQLite, PostgreSQL or Cloudflare D1, and encrypted secrets
+- [Database](server/database.md): SQLite or PostgreSQL, and encrypted secrets
 - [Stores reference](server/stores.md): store plugins, formats and settings
 - [Output and destinations reference](server/output.md): local and S3 destinations, naming and packaging
 - [Drop folders](server/drop-folders.md): a watched folder whose books Bookclerk adds to the library
@@ -55,7 +55,7 @@ others go deeper.
 - [Capabilities and consent](plugins/capabilities.md): what a plugin may ask for and how it is approved
 - [Entrypoints, events and the ABI](plugins/abi.md): the Workers RPC surface, events, KV and queues
 - [Plugin registry](plugins/registry.md): crate naming, archives and installing without Rust
-- [SQL contract](plugins/sql-contract/README.md): the canonical SQL that database adapters implement ([v1](plugins/sql-contract/v1.md))
+- [SQL contract](plugins/sql-contract/README.md): the canonical SQL that database adapters implement ([v1](plugins/sql-contract/v1.md), [v2](plugins/sql-contract/v2.md))
 - [Working within database limits](plugins/database-limits.md): what the caps are, how `all()` streams, `iterate()` and `chunk()`
 - [Plugin SDKs](plugins/sdk/README.md): choose an SDK and a runtime
 - [TypeScript plugin SDK](plugins/sdk/typescript/README.md), [Python plugin SDK](plugins/sdk/python/README.md) and [Rust plugin SDK](plugins/sdk/rust/README.md): a guide for each, followed by the reference generated from its code

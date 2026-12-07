@@ -23,7 +23,6 @@
 
 use std::time::{Duration, Instant};
 
-use bookclerk_config::DatabasePluginKind;
 use bookclerk_node_client::{
     apply_shared_branch_bootstrap, authorize_join, bootstrap_database_kind,
     database_guest_installed, inspect_library, install_problem, keep_brought_connections,
@@ -432,17 +431,6 @@ pub async fn join_with_sign_in(
                 anyhow::bail!(
                     "the library's database is {}, and its database plugin is not installed here; install it (cargo stage-plugins --optional), ask the library's owner to remove node {}, and join again",
                     kind.as_str(),
-                    joined.node_id
-                );
-            }
-            // A library that holds its D1 token only in its own environment
-            // sends none; this server then needs one of its own.
-            if kind == DatabasePluginKind::D1
-                && joined.bootstrap.database_credential.is_none()
-                && bookclerk_config::resolve_d1_api_token().is_err()
-            {
-                anyhow::bail!(
-                    "the library's database is Cloudflare D1 and it sent no API token: set BOOKCLERK_D1_API_TOKEN here, ask the library's owner to remove node {}, and join again",
                     joined.node_id
                 );
             }

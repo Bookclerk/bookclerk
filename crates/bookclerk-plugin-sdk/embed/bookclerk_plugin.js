@@ -14421,7 +14421,7 @@ function requirePluginMigrationRegistration(migrations) {
   return migrations;
 }
 var PLUGIN_MIGRATION_APPLY_OVERHEAD = 3;
-var HOST_MIN_STATEMENTS = 40;
+var HOST_MIN_STATEMENTS = 100;
 function requirePluginMigrationApplyFits(migrations, maxStatements = HOST_MIN_STATEMENTS) {
   if (!Array.isArray(migrations) || maxStatements === 0) {
     return Array.isArray(migrations) ? migrations : [];
@@ -16386,6 +16386,11 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
   }
   /**
    * Related-title expansion from a seed title.
+   *
+   * A store that declares `catalog.relatedListing` answers a seed naming
+   * only one of its own product ids (no title, people or series) with that
+   * product's related list and nothing else; the host's catalog fill sends
+   * such seeds for the books the library holds or wishes for.
    *
    * @param _params - Seed title plus limits.
    * @returns Candidate hits.

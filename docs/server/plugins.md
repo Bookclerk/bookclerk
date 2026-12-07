@@ -68,7 +68,7 @@ version answers to.
 - A local archive up to 1 MiB is stored in the database
   (`blob:sha256:<hex>`), so every node can materialize it. It is split into
   chunks small enough for the database plugin's cell, request and result
-  limits, so it fits every adapter, D1 and the host minimums included.
+  limits, so it fits every adapter, the host minimums included.
 - A larger local archive is referenced in place as a `file://` URL. Only
   nodes that see that path (shared storage) can materialize it; the others
   record an `error` observation.
@@ -689,7 +689,7 @@ $FILES_DIR/
   alias scanning skip them. An installed version is found through the
   database, never by walking `plugins/`.
 - `.plugin-mutation.lock` is scoped to the files directory. Two hosts that
-  share one PostgreSQL or D1 database each take their own lock and never
+  share one PostgreSQL database each take their own lock and never
   block each other. Library coordination goes through database rows and
   compare-and-swap, not a shared-database advisory lock.
 

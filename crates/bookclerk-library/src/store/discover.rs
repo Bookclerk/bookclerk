@@ -1966,6 +1966,9 @@ impl LibraryStore {
     /// * `scope` - Seeds it was ranked from.
     /// * `candidates_fetched_at` - Newest candidate fetch it used, when any.
     /// * `guard` - What the ranking read before it started.
+    /// * `announce` - Whether to bump the Discover live topic, so open
+    ///   pages read the feed again; unset when its shelves are the ones
+    ///   already stored and only the revisions it names moved.
     ///
     /// # Returns
     ///
@@ -1982,6 +1985,7 @@ impl LibraryStore {
         scope: SeedScope,
         candidates_fetched_at: Option<DateTime<Utc>>,
         guard: &FeedGuard,
+        announce: bool,
     ) -> Result<bool> {
         let key = subject.key();
         let (inline, version, parts) = self.stage_feed_pieces(&key, feed_json).await?;
@@ -2016,7 +2020,7 @@ impl LibraryStore {
         update.extend(current_binds());
         // The row is created when there is none, then written: the
         // second statement counts 1 exactly when the feed is stored.
-        let statements = vec![
+        let mut statements = vec![
             batch::exec(
                 &format!(
                     "INSERT OR IGNORE INTO discover_feeds (subject_key, feed_json, seed_scope, \
@@ -2033,8 +2037,10 @@ impl LibraryStore {
                 ),
                 update,
             ),
-            crate::control_plane::bump(LiveTopic::Discover),
         ];
+        if announce {
+            statements.push(crate::control_plane::bump(LiveTopic::Discover));
+        }
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("discover-feed-{}", uuid::Uuid::new_v4()),
@@ -2460,7 +2466,7 @@ mod tests {
     /// writes go to the plugin as atomic batches instead.
     #[tokio::test]
     async fn candidates_replace_without_an_interactive_transaction() {
-        let (store, sizes) = batch_store(DbCapabilities::advertised_d1()).await;
+        let (store, sizes) = batch_store(DbCapabilities::advertised_sqlite()).await;
         let alice = DiscoverSubject::User(1);
         let pool = refs(&store, &["a", "b", "c"]).await;
         store
@@ -2511,7 +2517,7 @@ mod tests {
     /// and the replace still keeps only the new rows of that store.
     #[tokio::test]
     async fn candidates_replace_in_batches_past_the_statement_cap() {
-        let mut caps = DbCapabilities::advertised_d1();
+        let mut caps = DbCapabilities::advertised_sqlite();
         caps.max_statements = bookclerk_plugin_abi::HOST_MIN_STATEMENTS;
         let (store, sizes) = batch_store(caps).await;
         let alice = DiscoverSubject::User(1);
@@ -2533,7 +2539,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let names: Vec<String> = (0..60).map(|i| format!("n{i:02}")).collect();
+        let names: Vec<String> = (0..160).map(|i| format!("n{i:03}")).collect();
         let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut fresh = refs(&store, &["kept"]).await;
         fresh.extend(refs(&store, &name_refs).await);
@@ -2548,11 +2554,11 @@ mod tests {
             .await
             .unwrap();
 
-        // 61 upsert pairs and the delete: 123 statements in batches of at most 40.
+        // 161 upsert pairs and the delete: 323 statements in batches of at most 100.
         let sent = sizes.lock().unwrap().clone();
-        assert_eq!(sent.iter().sum::<usize>(), 123);
+        assert_eq!(sent.iter().sum::<usize>(), 323);
         assert!(sent.len() >= 4, "{sent:?}");
-        assert!(sent.iter().all(|n| *n <= 40), "{sent:?}");
+        assert!(sent.iter().all(|n| *n <= 100), "{sent:?}");
         let listed = store.list_discover_candidates(&alice).await.unwrap();
         let mut libro: Vec<&str> = listed
             .iter()
@@ -2560,7 +2566,7 @@ mod tests {
             .map(|c| c.listing.product_id.as_str())
             .collect();
         libro.sort_unstable();
-        assert_eq!(libro.len(), 61);
+        assert_eq!(libro.len(), 161);
         assert!(!libro.contains(&"old"));
         assert!(libro.contains(&"kept"));
         assert!(listed
@@ -2703,7 +2709,7 @@ mod tests {
         let store = sqlite::memory(Profile::Minimum).await.into_store();
         let alice = DiscoverSubject::User(1);
         store
-            .put_discover_feed(&alice, &"x".repeat(20_000), SeedScope::Own, None)
+            .put_discover_feed(&alice, &"x".repeat(200_000), SeedScope::Own, None)
             .await
             .unwrap();
         discover_feed_parts::Entity::delete_many()
@@ -3669,7 +3675,14 @@ mod tests {
                 let alice = &alice;
                 async move {
                     store
-                        .put_discover_feed_if_current(alice, json, SeedScope::Own, None, &guard)
+                        .put_discover_feed_if_current(
+                            alice,
+                            json,
+                            SeedScope::Own,
+                            None,
+                            &guard,
+                            true,
+                        )
                         .await
                         .unwrap()
                 }
@@ -3739,7 +3752,8 @@ mod tests {
                         &wide,
                         SeedScope::Own,
                         None,
-                        &guard(at, 1)
+                        &guard(at, 1),
+                        true
                     )
                     .await
                     .unwrap(),
@@ -3761,7 +3775,8 @@ mod tests {
                         &wide,
                         SeedScope::Own,
                         None,
-                        &guard(at, 2)
+                        &guard(at, 2),
+                        true
                     )
                     .await
                     .unwrap(),

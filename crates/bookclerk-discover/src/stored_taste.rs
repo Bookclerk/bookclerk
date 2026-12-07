@@ -51,8 +51,8 @@ pub(crate) const TASTE_STATEMENT_HEADROOM: usize = 1024;
 /// carry at most `max_payload_bytes` of SQL and binds: the taste is written
 /// as one bind of one statement, so it takes what the statement leaves
 /// after [`TASTE_STATEMENT_HEADROOM`], never more than
-/// [`STORED_TASTE_MAX_BYTES`]. A database with small statements (D1's are
-/// about 3.6 KiB) keeps only the heaviest entries.
+/// [`STORED_TASTE_MAX_BYTES`]. A database with small statements keeps
+/// only the heaviest entries.
 pub(crate) fn taste_budget(max_payload_bytes: u32) -> usize {
     let payload =
         usize::try_from(max_payload_bytes.min(bookclerk_plugin_abi::MAX_SCALAR_BYTES)).unwrap_or(0);
@@ -247,6 +247,9 @@ pub(crate) fn is_fresh(computed_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
 mod tests {
     use super::*;
 
+    /// A statement size that cuts a wide taste down to a few entries.
+    const SMALL_STATEMENT_BYTES: u32 = 3_667;
+
     /// A taste with `n` liked authors weighted by index, and the same
     /// shelf authors.
     fn wide(n: usize) -> StoredTaste {
@@ -268,14 +271,14 @@ mod tests {
     #[test]
     fn the_budget_follows_the_database_statement_size() {
         assert_eq!(taste_budget(u32::MAX), STORED_TASTE_MAX_BYTES);
-        let d1 = taste_budget(bookclerk_plugin_abi::D1_MAX_PAYLOAD_BYTES);
-        assert!(d1 > 0 && d1 < 4 * 1024);
+        let small = taste_budget(SMALL_STATEMENT_BYTES);
+        assert!(small > 0 && small < 4 * 1024);
         assert_eq!(taste_budget(512), 0);
-        // A wide taste still stores under a D1-sized budget, keeping its
+        // A wide taste still stores under a small budget, keeping its
         // heaviest authors.
         let mut taste = wide(500);
-        let json = taste.encode(d1).unwrap();
-        assert!(serde_json::to_string(&json).unwrap().len() <= d1);
+        let json = taste.encode(small).unwrap();
+        assert!(serde_json::to_string(&json).unwrap().len() <= small);
         let back = StoredTaste::decode(&json).unwrap();
         assert!(back
             .scores
@@ -328,8 +331,8 @@ mod tests {
         taste.profile = Some(profile.clone());
         // A budget that cuts the cell to a few entries leaves the profile
         // with every work.
-        let d1 = taste_budget(bookclerk_plugin_abi::D1_MAX_PAYLOAD_BYTES);
-        let json = taste.encode(d1).unwrap();
+        let small = taste_budget(SMALL_STATEMENT_BYTES);
+        let json = taste.encode(small).unwrap();
         assert!(
             !json.contains("axis-work-0000"),
             "the profile is not in the cell"

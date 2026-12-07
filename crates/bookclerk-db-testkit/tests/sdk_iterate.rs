@@ -56,10 +56,11 @@ async fn iterate_all(db: &DatabaseBinding) -> Result<Vec<HashMap<String, DbValue
 async fn iterate_matches_all_under_every_profile() {
     for profile in Profile::ALL {
         // Past every profile's inline result cap, so a streaming profile
-        // must stream and the minimum profile (one row, no stream) fails.
+        // must stream and the minimum profile (1,000 rows, no stream)
+        // fails.
         let (count, body_len) = match profile {
-            Profile::FirstParty | Profile::D1 => (1_500, 400),
-            Profile::Minimum => (3, 16),
+            Profile::FirstParty => (1_500, 400),
+            Profile::Minimum => (1_500, 16),
         };
         let unit = BindingDatabase::open(profile, migrations()).await.unwrap();
         let db = DatabaseBinding::from_session(Arc::new(unit));

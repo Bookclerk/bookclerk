@@ -5,7 +5,7 @@
 //! -- test examples/plugins-echo-native-rust` in the workspace), which runs
 //! this suite once per profile and names the profile in the environment.
 //! Every assertion is sized from the profile's own limits, so the same tests
-//! prove the code on the shipped adapters, on D1 and on the smallest
+//! prove the code on the shipped adapters and on the smallest
 //! advertisement a host accepts.
 
 // Test code: unwrap/expect are fine here.
@@ -35,8 +35,8 @@ async fn all_notes(db: &DatabaseBinding, limit: Option<usize>) -> Result<Vec<Not
 
 /// The most bytes one note may hold under the profile.
 ///
-/// A statement's SQL and binds share `maxPayloadBytes` (3,667 bytes on D1),
-/// and a reply cell is held to `maxCellBytes`.
+/// A statement's SQL and binds share `maxPayloadBytes`, and a reply cell is
+/// held to `maxCellBytes`.
 fn note_budget(served: &Served) -> usize {
     let caps = &served.caps;
     usize::try_from(caps.max_cell_bytes.min(caps.max_payload_bytes)).unwrap()
@@ -172,7 +172,7 @@ async fn five_notes(scripted: Scripted) -> (DatabaseBinding, std::sync::Arc<Scri
 async fn the_reader_halves_a_wide_page_then_grows_back() {
     // Four rows a page with no streamed reads, where note 2 is so wide that
     // it fits a page only alone.
-    let scripted = Scripted::open(Profile::D1)
+    let scripted = Scripted::open(Profile::Minimum)
         .await
         .paging(4)
         .refusing(|after, size| (after < 2 && after + size >= 2 && size > 1).then(too_wide));
@@ -195,7 +195,7 @@ async fn the_reader_halves_a_wide_page_then_grows_back() {
 
 #[tokio::test]
 async fn the_reader_reads_no_page_after_the_caller_stops() {
-    let (db, handle) = five_notes(Scripted::open(Profile::D1).await.paging(2)).await;
+    let (db, handle) = five_notes(Scripted::open(Profile::Minimum).await.paging(2)).await;
     let mut reader = NotesReader::new(&db, None);
     assert_eq!(reader.next().await.unwrap().unwrap().id, 1);
     drop(reader);
@@ -204,7 +204,7 @@ async fn the_reader_reads_no_page_after_the_caller_stops() {
 
 #[tokio::test]
 async fn the_reader_asks_for_no_more_rows_than_its_limit() {
-    let (db, handle) = five_notes(Scripted::open(Profile::D1).await.paging(4)).await;
+    let (db, handle) = five_notes(Scripted::open(Profile::Minimum).await.paging(4)).await;
     let notes = all_notes(&db, Some(3)).await.unwrap();
     assert_eq!(notes.iter().map(|n| n.id).collect::<Vec<_>>(), [1, 2, 3]);
     let sizes: Vec<i64> = handle
@@ -219,7 +219,7 @@ async fn the_reader_asks_for_no_more_rows_than_its_limit() {
 
 #[tokio::test]
 async fn one_row_past_the_cap_or_any_other_error_is_not_retried() {
-    let scripted = Scripted::open(Profile::D1)
+    let scripted = Scripted::open(Profile::Minimum)
         .await
         .paging(1)
         .refusing(|_, _| Some(too_wide()));
@@ -228,7 +228,7 @@ async fn one_row_past_the_cap_or_any_other_error_is_not_retried() {
 
     let broken = PluginError::unavailable("unavailable");
     let failing = broken.clone();
-    let scripted = Scripted::open(Profile::D1)
+    let scripted = Scripted::open(Profile::Minimum)
         .await
         .paging(4)
         .refusing(move |_, _| Some(failing.clone()));

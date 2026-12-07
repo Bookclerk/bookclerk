@@ -68,7 +68,7 @@ pub const PLATFORM_ARTIFACTS: &[PlatformArtifact] = &[
 /// Secret injection, library-path grants, and host-private connect params
 /// require this exact package + manifest id **and** a ledger-backed
 /// provenance. A third-party tree that merely reuses the `sqlite` /
-/// `postgres` / `d1` alias never matches.
+/// `postgres` alias never matches.
 pub const FIRST_PARTY_DATABASE_ADAPTERS: &[PlatformArtifact] = &[
     PlatformArtifact {
         package_name: "bookclerk-plugin-database-sqlite",
@@ -79,12 +79,6 @@ pub const FIRST_PARTY_DATABASE_ADAPTERS: &[PlatformArtifact] = &[
     PlatformArtifact {
         package_name: "bookclerk-plugin-database-postgres",
         manifest_id: "postgres",
-        allowed_entrypoints: &["databaseAdapter"],
-        allowed_bindings: &["config", "work_fs"],
-    },
-    PlatformArtifact {
-        package_name: "bookclerk-plugin-database-d1",
-        manifest_id: "d1",
         allowed_entrypoints: &["databaseAdapter"],
         allowed_bindings: &["config", "work_fs"],
     },

@@ -1403,6 +1403,7 @@ dependencies = [
  "chrono",
  "hex",
  "reqwest",
+ "sea-orm",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -1814,34 +1815,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bookclerk-plugin-database-d1"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "base64 0.23.1",
- "bookclerk-db-exec",
- "bookclerk-db-guest",
- "bookclerk-db-testkit",
- "bookclerk-library",
- "bookclerk-plugin-abi",
- "bookclerk-plugin-database-sqlite",
- "bookclerk-plugin-sdk",
- "bookclerk-storage",
- "chrono",
- "hex",
- "rusqlite",
- "sea-orm",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "url",
- "uuid",
- "wiremock",
-]
-
-[[package]]
 name = "bookclerk-plugin-database-postgres"
 version = "0.1.0"
 dependencies = [
@@ -2203,7 +2176,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "url",
  "uuid",
  "windows-sys 0.61.2",
 ]

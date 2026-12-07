@@ -1435,12 +1435,12 @@ mode = "deny"
     }
 
     #[test]
-    fn discovers_optional_audible_and_d1() {
+    fn discovers_optional_audible_and_postgres() {
         let root = workspace_root();
         let guests = discover_optional(&root).expect("optional");
         let ids: HashSet<_> = guests.iter().map(|g| g.id.as_str()).collect();
         assert!(ids.contains("audible"), "{ids:?}");
-        assert!(ids.contains("d1"), "{ids:?}");
+        assert!(!ids.contains("d1"), "the D1 adapter is retired: {ids:?}");
         assert!(ids.contains("postgres"), "{ids:?}");
         assert!(!ids.contains("sqlite"));
         // A storefront ported to TypeScript keeps the key it had as a crate,

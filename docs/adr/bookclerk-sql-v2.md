@@ -110,13 +110,10 @@ requirement below.
   `DbConnectParams::D1`, the `D1` physical engine, D1 lowering and HTTP
   paths, `Profile::D1`, the `d1_export_dump` fuzz target and its corpus,
   and the D1 pages of the docs.
-- No dedicated migration tool is built, because no release exists. The
-  path off D1 is a recovery point restored onto SQLite or PostgreSQL.
-  **Before any D1 code is deleted**, that path is shown end to end, D1
-  to SQLite and D1 to PostgreSQL: library and plugin databases (including
-  rebinding), identity high-water values, encrypted secrets with
-  master-key recovery, row-level validation, and a failed restore that
-  leaves the source usable. The D1 removal pull request links that run.
+- No migration path is built or proven, because no release ever shipped
+  the D1 adapter and so no D1 library exists to move. (An earlier draft
+  required an end-to-end D1 recovery run before removal; it was dropped
+  on 2026-12-06 for that reason.)
 - Generic pieces that D1 also used stay: the `database.credential`
   keystore item (Postgres on a shared branch uses it), and the unit
   handle methods. Whether to keep `replacesInPlace` and host rebind
@@ -533,9 +530,8 @@ current rule stands, with a pointer to this record.
 - Running the library on Cloudflare means Containers with PostgreSQL,
   not D1.
 - The work this unlocks, in order (independent pieces overlap):
-  1. **Baseline and D1 recovery check.** Measure idle traffic by
-     subsystem, audit the guest session topology, and run the D1 to
-     SQLite and D1 to PostgreSQL recovery described above.
+  1. **Baseline.** Measure idle traffic by subsystem and audit the
+     guest session topology.
   2. **SQLite WAL, polling, multiplexing and catalog reuse.** WAL and
      polling are already under way; end-to-end database multiplexing
      (host dispatch and the guest gate) and catalog reuse, described

@@ -36,6 +36,11 @@ pub const MAX_ARTIFACT_BLOB_BYTES: usize = 1_048_576;
 /// row framing of a result, and the operation id of a request.
 const CHUNK_HEADROOM: usize = 1_024;
 
+/// Bytes kept free under `maxCellBytes`: an adapter measures a blob cell
+/// with a few bytes of framing around its base64 text (the shipped sqlite
+/// adapter counts its JSON form, quotes included).
+const CELL_HEADROOM: usize = 64;
+
 /// Share of the plugin's `maxRequestBytes`, in eighths, that a batch of
 /// several chunk statements fills. The batch is summed from each
 /// statement's own encoding, so the margin covers the framing that summing
@@ -44,12 +49,12 @@ const BATCH_BYTES_EIGHTHS: usize = 7;
 
 /// Bytes per chunk under `caps`.
 ///
-/// The smallest of `maxCellBytes` (a chunk is read back as one cell) and
-/// `maxPayloadBytes`, `maxResultBytes`, `maxAtomicResultBytes`,
-/// `maxRequestBytes`, `maxLoweredStatementBytes` and the ABI's scalar cap
+/// The smallest of `maxCellBytes` less [`CELL_HEADROOM`] (a chunk is read
+/// back as one cell) and `maxPayloadBytes`, `maxResultBytes`, `maxAtomicResultBytes`,
+/// `maxRequestBytes` and the ABI's scalar cap
 /// less [`CHUNK_HEADROOM`], then cut to the share whose base64 form fits:
 /// an adapter may carry or count a blob as base64 text (the shipped sqlite
-/// adapter charges a blob cell its JSON length, and D1 crosses JSON). A cap
+/// adapter charges a blob cell its JSON length). A cap
 /// of `0` is unlimited. Never below one byte.
 pub(crate) fn chunk_bytes(caps: &DbCapabilities) -> usize {
     let less = |cap: u32, headroom: usize| -> usize {
@@ -62,12 +67,11 @@ pub(crate) fn chunk_bytes(caps: &DbCapabilities) -> usize {
         }
     };
     [
-        less(caps.max_cell_bytes, 0),
+        less(caps.max_cell_bytes, CELL_HEADROOM),
         less(caps.max_payload_bytes, CHUNK_HEADROOM),
         less(caps.max_result_bytes, CHUNK_HEADROOM),
         less(caps.max_atomic_result_bytes, CHUNK_HEADROOM),
         less(caps.max_request_bytes, CHUNK_HEADROOM),
-        less(caps.max_lowered_statement_bytes, CHUNK_HEADROOM),
         less(MAX_SCALAR_BYTES, CHUNK_HEADROOM),
     ]
     .into_iter()
@@ -470,7 +474,11 @@ mod tests {
             let chunk = chunk_bytes(&caps);
             let cell = usize::try_from(caps.max_cell_bytes).unwrap();
             let base64 = chunk.div_ceil(3) * 4;
-            assert!(base64 <= cell, "{}: {base64} > cell {cell}", profile.name());
+            assert!(
+                base64 + CELL_HEADROOM <= cell,
+                "{}: {base64} > cell {cell}",
+                profile.name()
+            );
             for cap in [
                 caps.max_payload_bytes,
                 caps.max_result_bytes,
@@ -484,8 +492,18 @@ mod tests {
         }
         assert_eq!(
             chunk_bytes(&DbCapabilities::host_minimum()),
-            usize::try_from(bookclerk_plugin_abi::HOST_MIN_CELL_BYTES).unwrap() / 4 * 3
+            (usize::try_from(bookclerk_plugin_abi::HOST_MIN_CELL_BYTES).unwrap() - CELL_HEADROOM)
+                / 4
+                * 3
         );
+    }
+
+    #[test]
+    fn the_retired_lowered_statement_field_does_not_shrink_a_chunk() {
+        let caps = DbCapabilities::host_minimum();
+        let mut legacy = caps.clone();
+        legacy.max_lowered_statement_bytes = 16;
+        assert_eq!(chunk_bytes(&legacy), chunk_bytes(&caps));
     }
 
     #[test]
@@ -511,13 +529,7 @@ mod tests {
     #[tokio::test]
     async fn an_archive_over_256_kib_round_trips_under_every_profile() {
         for profile in Profile::ALL {
-            // The host minimum moves 768 bytes a round trip; a full 1 MiB
-            // archive there only makes the test slow.
-            let len = match profile {
-                Profile::FirstParty | Profile::D1 => MAX_ARTIFACT_BLOB_BYTES,
-                Profile::Minimum => 300 * 1024,
-            };
-            let bytes = archive(len);
+            let bytes = archive(MAX_ARTIFACT_BLOB_BYTES);
             let sha = sha256_hex(&bytes);
             let kit = crate::test_support::sqlite::memory(profile).await;
             let store = kit.store();
@@ -586,7 +598,7 @@ mod tests {
 
     #[tokio::test]
     async fn chunks_without_a_header_are_not_an_archive_and_a_retry_completes_it() {
-        let kit = crate::test_support::sqlite::memory(Profile::D1).await;
+        let kit = crate::test_support::sqlite::memory(Profile::FirstParty).await;
         let store = kit.store();
         let bytes = archive(600 * 1024);
         let sha = sha256_hex(&bytes);
@@ -623,7 +635,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_or_altered_chunk_is_an_error_not_an_archive() {
-        let kit = crate::test_support::sqlite::memory(Profile::D1).await;
+        let kit = crate::test_support::sqlite::memory(Profile::FirstParty).await;
         let store = kit.store();
         let bytes = archive(300 * 1024);
         let sha = sha256_hex(&bytes);

@@ -57,6 +57,7 @@ export const SEARCH_FIELDS = [
   "title",
   "subtitle",
   "author_name",
+  "author_key",
   "first_sentence",
   "cover_i",
   "subject",
@@ -140,10 +141,10 @@ export function normalizeIsbn(raw: string): string | undefined {
  * Accepts the bare id or its path form (`/books/OL123M`, `/works/OL123W`).
  *
  * @param raw - Id as the caller printed it.
- * @param suffix - `M` for an edition, `W` for a work.
+ * @param suffix - `A` for an author, `M` for an edition, `W` for a work.
  * @returns The bare id, or `undefined` when it is not one.
  */
-export function normalizeOlid(raw: string, suffix: "M" | "W"): string | undefined {
+export function normalizeOlid(raw: string, suffix: "A" | "M" | "W"): string | undefined {
   const last = raw.trim().split("/").pop() ?? "";
   // Checked before upper-casing: `toUpperCase` maps some non-ASCII letters
   // onto ASCII ones.
@@ -291,6 +292,36 @@ function texts(value: unknown, max: number): string[] {
 }
 
 /**
+ * The credited authors of one hit, in billing order, each with its Open
+ * Library author id when the hit names one.
+ *
+ * `author_name` and `author_key` are parallel arrays; the ids are trusted
+ * only when the two have the same length, so a short or padded list never
+ * pins one author's id on another. Blank and repeated names are skipped,
+ * at most {@link MAX_AUTHORS} are kept.
+ *
+ * @param names - Untrusted `author_name` value.
+ * @param keys - Untrusted `author_key` value.
+ * @returns The author credits.
+ */
+function authorCredits(names: unknown, keys: unknown): Credit[] {
+  if (!Array.isArray(names)) return [];
+  const ids = Array.isArray(keys) && keys.length === names.length ? keys : [];
+  const out: Credit[] = [];
+  for (const [i, raw] of names.entries()) {
+    const name = text(raw);
+    if (name === undefined || out.some((c) => c.name === name)) continue;
+    const credit: Credit = { name, role: "author", level: "roleDefault" };
+    const key: unknown = ids[i];
+    const id = typeof key === "string" ? normalizeOlid(key, "A") : undefined;
+    if (id !== undefined) credit.storeContributorId = id;
+    out.push(credit);
+    if (out.length >= MAX_AUTHORS) break;
+  }
+  return out;
+}
+
+/**
  * Returns `value` when it is a finite number in `min..=max`.
  *
  * @param value - Untrusted JSON value.
@@ -374,11 +405,7 @@ export function recordFromDoc(doc: unknown): MetadataRecord | undefined {
   }
   for (const isbn of isbns) identifiers.push({ scheme: "isbn", value: isbn });
 
-  const credits: Credit[] = texts(d.author_name, MAX_AUTHORS).map((name) => ({
-    name,
-    role: "author",
-    level: "roleDefault",
-  }));
+  const credits = authorCredits(d.author_name, d.author_key);
 
   const title = text(ed?.title) ?? workTitle;
   const record: MetadataRecord = {

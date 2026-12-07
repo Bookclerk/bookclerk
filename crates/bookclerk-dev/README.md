@@ -8,7 +8,7 @@ invoked via [`.cargo/config.toml`](../../.cargo/config.toml) aliases.
 | Tier | What | Where |
 | --- | --- | --- |
 | **Platform** | Hosts + jail/workerd/media-worker + `sqlite` + `local` | `default-members` + `crates/bookclerk-plugins/platform/*` → install into `$BOOKCLERK_FILES_DIR/plugins/` |
-| **Optional** | Storefronts, ABS, s3, d1, postgres | `crates/bookclerk-plugins/optional/*` → `cargo stage-plugins --optional` |
+| **Optional** | Storefronts, ABS, s3, postgres | `crates/bookclerk-plugins/optional/*` → `cargo stage-plugins --optional` |
 | **Examples** | Echo under `examples/` | `cargo stage-plugins --examples` — **never packaged** |
 
 Every guest is an **external** (jailed) subprocess. Runtimes are **`native`** or **`workerd`**.
