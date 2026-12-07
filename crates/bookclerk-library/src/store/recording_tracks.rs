@@ -1243,6 +1243,22 @@ mod tests {
             assert_eq!(read(third.uuid.clone()).await.status, "open", "{profile:?}");
             let kept = read(any.uuid.clone()).await;
             assert_eq!(kept.edition_id, any.edition_id, "{profile:?}");
+            // A survivor read on another work misses the guard too, with or
+            // without a track to take.
+            let mut moved_survivor = survivor.clone();
+            moved_survivor.work_id = String::from("another-work");
+            for refine in [Some(dramatised.as_str()), None] {
+                let fold = store
+                    .fold_into_survivor(&third_row, &moved_survivor, refine)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    fold,
+                    crate::store::catalog_intake::Fold::SurvivorChanged,
+                    "{profile:?}"
+                );
+                assert_eq!(read(third.uuid.clone()).await.status, "open", "{profile:?}");
+            }
 
             // With the survivor as read, it takes the track and the wish
             // is cancelled together.
