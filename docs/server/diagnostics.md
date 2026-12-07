@@ -189,7 +189,10 @@ understands it can group the lines without extra setup.
   turn, share the request's trace id, and so do jobs a scheduler pass
   queued. A job queued outside any trace starts a fresh one when it runs.
   A job a branch runs for its library continues the library's trace for
-  it on the branch.
+  it on the branch. The library and search indexes handle deliveries in
+  batches under the first delivery's trace; each other delivery in the
+  batch writes one line in its own trace with the batch's trace id in
+  `batch_trace_id`.
 - **Webhooks.** A webhook request starts a fresh trace, and the stored
   request keeps it. When the plugin pulls the request, the host logs
   `handing a stored webhook request to its plugin` under the pull's
