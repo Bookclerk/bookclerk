@@ -3284,6 +3284,14 @@ entry. So adding a target means adding one there too.
 - A new run-fuzzers image digest must be bumped in the action and in
   `triage` together, and re-tested. The wrapper patches one method of the
   image's Python package, and refuses to fuzz when that method is missing.
+- The run-fuzzers image must be built on the same Ubuntu release as the
+  `base-builder-rust` image in `.clusterfuzzlite/Dockerfile`. The fuzzers
+  link against the builder's glibc, so a builder on a newer release than
+  the runner gives binaries that fail to load with
+  ``version `GLIBC_2.xx' not found``. Dependabot bumps only the builder:
+  when its `v1` tag moves to a new Ubuntu release, bump the run-fuzzers
+  digest (the `v1` tag of `gcr.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers`)
+  in the same pull request. Both are on Ubuntu 24.04 today.
 
 ## Next steps
 
