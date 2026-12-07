@@ -1012,6 +1012,12 @@ pub struct WorkJob {
     /// it. Absent means none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refresh_kept_elsewhere: Vec<String>,
+    /// W3C `traceparent` of the code on the owner that queued the job, so
+    /// the host's run of it joins the same trace. Absent when the job was
+    /// queued outside any trace; the host starts a new trace for a missing
+    /// or malformed value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_parent: Option<String>,
 }
 
 /// [`Body::Fail`] error kind of a handed job whose guest refused an expired
@@ -1869,6 +1875,9 @@ mod tests {
                             sync_token: "t".into(),
                         }],
                         refresh_kept_elsewhere: vec!["a".into()],
+                        trace_parent: Some(
+                            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".into(),
+                        ),
                     },
                     fence: 2,
                     lease_secs: 60,

@@ -831,6 +831,7 @@ fn holding_event(
         batch::text(&payload),
         batch::text(&holding.listing_id),
         batch::text(now),
+        batch::text(&crate::store::current_trace_parent()),
         batch::text(&holding.account_id),
         batch::text(&holding.source),
         batch::text(event_type),
@@ -842,8 +843,8 @@ fn holding_event(
             "INSERT OR IGNORE INTO domain_events (\
                 id, event_type, schema_version, occurred_at, account_id, source, \
                 correlation_id, causation_id, dedup_key, payload, ordering_key, \
-                dispatch_state, created_at, wake_pending\
-             ) SELECT ?, ?, 1, ?, ?, ?, ?, '', ?, ?, ?, 'pending', ?, 1 \
+                dispatch_state, created_at, wake_pending, trace_parent\
+             ) SELECT ?, ?, 1, ?, ?, ?, ?, '', ?, ?, ?, 'pending', ?, 1, ? \
              WHERE NOT EXISTS (\
                 SELECT 1 FROM domain_events \
                 WHERE queue_name = 'core.events' AND account_id = ? AND source = ? \

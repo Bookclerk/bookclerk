@@ -181,8 +181,19 @@ understands it can group the lines without extra setup.
   delivery (`event.deliver`, with `delivery_id` and `event_id`), each pass
   of a background service such as the scheduler or the heartbeat
   (`service.pass`, with `service`) and process start-up
-  (`process.start`, with `daemon.start` under it) start one too. A job a
-  branch runs for its library starts its own trace on the branch.
+  (`process.start`, with `daemon.start` under it) start one too.
+- **Work keeps the trace that queued it.** A job keeps the trace of the
+  code that queued it, and an event keeps the trace of the code that
+  published it; each delivery of the event takes the event's trace. So a
+  job a request queued, and the jobs and deliveries that job causes in
+  turn, share the request's trace id, and so do jobs a scheduler pass
+  queued. A job queued outside any trace starts a fresh one when it runs.
+  A job a branch runs for its library continues the library's trace for
+  it on the branch.
+- **Webhooks.** A webhook request starts a fresh trace, and the stored
+  request keeps it. When the plugin pulls the request, the host logs
+  `handing a stored webhook request to its plugin` under the pull's
+  trace, with the request's trace id in `linked_trace_id`.
 - **Background services and plugin output.** Each background service also
   has a `service` span over its whole life, so a line it writes between
   passes still has ids. A plugin's output lines share a `plugin.output`

@@ -1054,8 +1054,8 @@ pub async fn finish_batch(
                     "INSERT OR IGNORE INTO domain_events (\
                         id, event_type, schema_version, occurred_at, account_id, source, \
                         correlation_id, causation_id, dedup_key, payload, ordering_key, \
-                        dispatch_state, created_at, wake_pending\
-                     ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1 \
+                        dispatch_state, created_at, wake_pending, trace_parent\
+                     ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1, ? \
                      WHERE EXISTS (SELECT 1 FROM ingest_batches \
                          WHERE id = ? AND state = ? AND finished_at = ?)",
                     vec![
@@ -1071,6 +1071,7 @@ pub async fn finish_batch(
                         text(&event.payload),
                         text(&event.ordering_key),
                         text(&now),
+                        text(&crate::store::current_trace_parent()),
                         text(id.as_str()),
                         text(state.as_str()),
                         text(&now),
@@ -1630,8 +1631,8 @@ pub async fn record_ingest_acquired(
             "INSERT INTO domain_events (\
                 id, event_type, schema_version, occurred_at, account_id, source, \
                 correlation_id, causation_id, dedup_key, payload, ordering_key, \
-                dispatch_state, created_at, wake_pending\
-             ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1 \
+                dispatch_state, created_at, wake_pending, trace_parent\
+             ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1, ? \
              WHERE EXISTS (SELECT 1 FROM edition_acquisitions \
                  WHERE edition_id = ? AND holding_id = ? AND status = 'acquired') \
                AND EXISTS (SELECT 1 FROM holdings WHERE id = ? \
@@ -1649,6 +1650,7 @@ pub async fn record_ingest_acquired(
                 text(&event.payload),
                 text(&event.ordering_key),
                 text(&now),
+                text(&crate::store::current_trace_parent()),
                 text(edition_id),
                 text(holding_id),
                 text(holding_id),

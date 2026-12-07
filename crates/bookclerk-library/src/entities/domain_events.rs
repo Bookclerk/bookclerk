@@ -51,6 +51,9 @@ pub struct Model {
     pub content_type: String,
     /// RFC 3339 earliest delivery time for delayed queue messages; empty = now.
     pub deliver_after: String,
+    /// W3C `traceparent` of the span that published the event, copied to
+    /// each delivery; empty when it was published outside any trace.
+    pub trace_parent: String,
 }
 
 /// Declared SeaORM relations (deliveries are queried by `event_id`).

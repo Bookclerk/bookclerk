@@ -51,6 +51,9 @@ pub struct Model {
     pub finished_at: Option<String>,
     /// Per-claim generation used to fence heartbeat and finalization.
     pub lease_generation: i64,
+    /// W3C `traceparent` of the span that queued the job, so its run
+    /// continues that trace; empty when it was queued outside any trace.
+    pub trace_parent: String,
 }
 
 /// Declared SeaORM relations (temp paths are queried by `job_id`, not modeled).

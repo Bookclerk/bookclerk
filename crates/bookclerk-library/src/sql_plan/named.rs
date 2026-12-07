@@ -1194,7 +1194,8 @@ fn event_delivery_json_object_tail() -> &'static str {
         'wake_event_type', COALESCE(wake_event_type, ''), \
         'wake_filter_json', COALESCE(wake_filter_json, ''), \
         'wake_grants_json', COALESCE(wake_grants_json, ''), \
-        'queue_name', COALESCE(queue_name, 'core.events')\
+        'queue_name', COALESCE(queue_name, 'core.events'), \
+        'trace_parent', COALESCE(trace_parent, '')\
      )"
 }
 
@@ -2178,9 +2179,10 @@ fn plan_enqueue_job(
                     id, kind, state, priority, resource_class, payload, progress, \
                     attempt_count, max_attempts, run_after, lease_owner, lease_expires_at, \
                     dedup_key, error_kind, error_message, cancel_requested, \
-                    created_at, updated_at, started_at, finished_at, lease_generation\
+                    created_at, updated_at, started_at, finished_at, lease_generation, \
+                    trace_parent\
                  ) SELECT ?, ?, 'pending', ?, 'network', ?, \
-                    NULL, 0, ?, ?, NULL, NULL, ?, NULL, NULL, 0, ?, ?, NULL, NULL, 0 \
+                    NULL, 0, ?, ?, NULL, NULL, ?, NULL, NULL, 0, ?, ?, NULL, NULL, 0, ? \
                  WHERE NOT EXISTS (\
                     SELECT 1 FROM jobs WHERE dedup_key = ? AND {existing}\
                  ) AND (SELECT COUNT(*) FROM jobs WHERE state IN ('pending', 'running')) < ?"
@@ -2195,6 +2197,7 @@ fn plan_enqueue_job(
             j_str(&dedup),
             j_str(now),
             j_str(now),
+            j_str(&crate::store::current_trace_parent()),
             j_str(&dedup),
             j_i64(max_pending.max(0)),
         ],
@@ -2337,6 +2340,7 @@ fn plan_publish_domain_event(row: &PublishRow<'_>, now: &str) -> AtomicPlan {
         j_str(row.queue_name),
         j_str(row.content_type),
         j_str(row.deliver_after),
+        j_str(&crate::store::current_trace_parent()),
     ];
     insert_binds.extend(dedup_binds());
     let mut status_binds = vec![j_str(row.id)];
@@ -2348,8 +2352,8 @@ fn plan_publish_domain_event(row: &PublishRow<'_>, now: &str) -> AtomicPlan {
                     id, event_type, schema_version, occurred_at, account_id, source, \
                     correlation_id, causation_id, dedup_key, payload, ordering_key, \
                     dispatch_state, created_at, wake_pending, queue_name, content_type, \
-                    deliver_after\
-                 ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1, ?, ?, ? \
+                    deliver_after, trace_parent\
+                 ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1, ?, ?, ?, ? \
                  WHERE NOT EXISTS (\
                     SELECT 1 FROM domain_events \
                     WHERE queue_name = ? AND account_id = ? AND source = ? \
@@ -2478,6 +2482,7 @@ fn plan_set_acquire_status(
         j_str(ordering_key),
         j_str(now),
         j_str(deliver_after),
+        j_str(&crate::store::current_trace_parent()),
         j_str(event_type),
         j_str(event_account_id),
         j_str(source),
@@ -2579,8 +2584,8 @@ fn plan_set_acquire_status(
                 "INSERT INTO domain_events (\
                         id, event_type, schema_version, occurred_at, account_id, source, \
                         correlation_id, causation_id, dedup_key, payload, ordering_key, \
-                        dispatch_state, created_at, wake_pending, deliver_after\
-                     ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, {key_sql}, ?, ?, 'pending', ?, 1, ? \
+                        dispatch_state, created_at, wake_pending, deliver_after, trace_parent\
+                     ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, {key_sql}, ?, ?, 'pending', ?, 1, ?, ? \
                      WHERE ? != '' AND NOT EXISTS (\
                         SELECT 1 FROM domain_events \
                         WHERE queue_name = 'core.events' AND account_id = ? AND source = ? \
@@ -2652,13 +2657,14 @@ fn plan_dispatch_event_deliveries(
                 lease_owner, lease_expires_at, lease_generation, run_after, invocation_sequence, \
                 resume_pending, checkpoint_json, checkpoint_schema_version, ordering_key, \
                 outcome, error_message, created_at, updated_at, cancel_requested, resource_class, \
-                wake_event_type, wake_filter_json, wake_grants_json, queue_name\
+                wake_event_type, wake_filter_json, wake_grants_json, queue_name, trace_parent\
              ) SELECT ?, ?, ?, ?, 'pending', 0, ?, NULL, NULL, 0, \
                 MAX(?, COALESCE((SELECT deliver_after FROM domain_events WHERE id = ?), '')), \
                 0, 0, NULL, 0, \
                 COALESCE((SELECT ordering_key FROM domain_events WHERE id = ?), ''), \
                 NULL, NULL, ?, ?, 0, 'network', '', '', '', \
-                COALESCE((SELECT queue_name FROM domain_events WHERE id = ?), 'core.events') \
+                COALESCE((SELECT queue_name FROM domain_events WHERE id = ?), 'core.events'), \
+                COALESCE((SELECT trace_parent FROM domain_events WHERE id = ?), '') \
              WHERE EXISTS (SELECT 1 FROM domain_events WHERE id = ?) \
              RETURNING id",
             vec![
@@ -2672,6 +2678,7 @@ fn plan_dispatch_event_deliveries(
                 j_str(event_id),
                 j_str(now),
                 j_str(now),
+                j_str(event_id),
                 j_str(event_id),
                 j_str(event_id),
             ],

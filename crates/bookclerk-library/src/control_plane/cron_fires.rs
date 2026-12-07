@@ -205,8 +205,9 @@ pub async fn claim_cron_fire(
                     "INSERT OR IGNORE INTO jobs (
                         id, kind, state, priority, resource_class, payload,
                         attempt_count, max_attempts, run_after, dedup_key,
-                        cancel_requested, created_at, updated_at, lease_generation
-                     ) SELECT ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, 0, ?, ?, 0
+                        cancel_requested, created_at, updated_at, lease_generation,
+                        trace_parent
+                     ) SELECT ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, 0, ?, ?, 0, ?
                          FROM plugin_cron_cursors
                         WHERE plugin_instance_id = ? AND cron = ? AND claim = ?",
                     vec![
@@ -220,6 +221,7 @@ pub async fn claim_cron_fire(
                         text(&dedup_key),
                         text(&now),
                         text(&now),
+                        text(&crate::store::current_trace_parent()),
                         text(plugin_instance_id),
                         text(cron),
                         text(&claim),

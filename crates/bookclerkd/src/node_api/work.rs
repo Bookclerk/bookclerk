@@ -877,6 +877,7 @@ async fn claim(
                     for_node_owner,
                     scan_tokens,
                     refresh_kept_elsewhere,
+                    trace_parent: job.trace_parent.as_ref().map(ToString::to_string),
                 },
                 fence,
                 lease_secs: host.settings.lease_secs,

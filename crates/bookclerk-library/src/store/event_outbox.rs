@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::edition_files::TitleHolding;
 use super::result_cap::is_result_too_large;
-use super::{now_str, parse_dt, parse_dt_opt, LibraryStore};
+use super::{current_trace_parent, now_str, parse_dt, parse_dt_opt, LibraryStore};
 use crate::column_read::SelectColumnExt;
 use crate::control_plane::{bump_if_stamped, bump_on, exec_bumped_via, sea_probe, Bump, LiveTopic};
 use crate::entities::{
@@ -3341,6 +3341,7 @@ pub(crate) async fn publish_domain_event_on<C: ConnectionTrait>(
         queue_name: Set(spec.queue_name),
         content_type: Set(spec.content_type),
         deliver_after: Set(deliver_after),
+        trace_parent: Set(current_trace_parent()),
     };
     match model.insert(db).await {
         Ok(_) => Ok(PublishDomainEventOutcome::Created { id }),
@@ -3596,6 +3597,7 @@ where
             wake_filter_json: Set(String::new()),
             wake_grants_json: Set(String::new()),
             queue_name: Set(event.queue_name.clone()),
+            trace_parent: Set(event.trace_parent.clone()),
         };
         match model.insert(db).await {
             Ok(_) => created += 1,
@@ -4003,6 +4005,7 @@ fn map_delivery(m: event_deliveries::Model) -> Result<EventDeliveryRecord> {
         wake_filter_json: m.wake_filter_json,
         wake_grants_json: m.wake_grants_json,
         queue_name: queue_name_or_bus(&m.queue_name).to_string(),
+        trace_parent: bookclerk_config::trace_context::TraceParent::from_stored(&m.trace_parent),
     })
 }
 

@@ -6892,6 +6892,15 @@ fn now_str() -> String {
     Utc::now().to_rfc3339()
 }
 
+/// The caller's W3C `traceparent` as the text a `trace_parent` column keeps
+/// (empty outside any trace), so a queued job, event or delivery continues
+/// the trace of the code that wrote it.
+pub(crate) fn current_trace_parent() -> String {
+    bookclerk_config::trace_context::TraceParent::to_stored(
+        bookclerk_config::trace_context::current_traceparent().as_ref(),
+    )
+}
+
 /// True when `incoming` is the same OIDC owner as `stored`.
 ///
 /// Exact match, or an alias-era row (`audiobookshelf`) rewritten to that

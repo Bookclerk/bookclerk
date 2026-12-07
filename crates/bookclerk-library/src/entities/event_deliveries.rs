@@ -59,6 +59,9 @@ pub struct Model {
     pub wake_grants_json: String,
     /// Queue of the parent event, copied at dispatch.
     pub queue_name: String,
+    /// W3C `traceparent` of the parent event, copied at dispatch, so the
+    /// delivery continues the publisher's trace; empty for none.
+    pub trace_parent: String,
 }
 
 /// Declared SeaORM relations (parent event is queried by `event_id`).

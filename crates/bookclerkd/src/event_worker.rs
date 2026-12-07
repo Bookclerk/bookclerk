@@ -278,6 +278,10 @@ fn spawn_delivery_worker(state: Arc<AppState>, deliveries: Arc<tokio::sync::Noti
                         plugin_id = %delivery.plugin_id,
                         attempt = delivery.attempt_count,
                     );
+                    // The delivery continues the publisher's trace.
+                    if let Some(parent) = &delivery.trace_parent {
+                        bookclerk_config::trace_context::set_remote_parent(&span, parent);
+                    }
                     run_delivery(&state, &library, delivery, &node_id)
                         .instrument(span)
                         .await;
@@ -1853,6 +1857,7 @@ mod tests {
             wake_filter_json: String::new(),
             wake_grants_json: String::new(),
             queue_name: bookclerk_library::CORE_EVENTS_QUEUE.into(),
+            trace_parent: None,
         }
     }
 
