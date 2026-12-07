@@ -59,17 +59,7 @@ use tokio::sync::watch;
 /// What a background worker waits for: a family of tables whose committed
 /// writes may give it work.
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    PartialOrd,
-    Ord,
-    serde::Deserialize,
-    serde::Serialize,
-    utoipa::ToSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, utoipa::ToSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum CommitTopic {
@@ -453,7 +443,11 @@ fn signal_local(topics: CommitTopics) {
 /// The body of the daemon's local wake route (`POST /api/local/wake`):
 /// the topics a local process committed, whose workers should look for
 /// work now.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize, utoipa::ToSchema)]
+// Read by hand (below) only from a JSON object with exactly the `topics`
+// field, each topic only from its name as a string: the derived readers
+// would also take an array for the struct and a one-key object for a
+// topic. `deny_unknown_fields` stays for the schema.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WakeRequest {
     /// The topics to wake. Repeats fold into one; an empty list wakes
@@ -471,6 +465,57 @@ impl WakeRequest {
             set.insert(*topic);
         }
         set
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for CommitTopic {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// Reads a topic from its name.
+        struct Name;
+        impl serde::de::Visitor<'_> for Name {
+            type Value = CommitTopic;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a topic name")
+            }
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<CommitTopic, E> {
+                CommitTopic::from_name(name).ok_or_else(|| E::unknown_variant(name, &WIRE_NAMES))
+            }
+        }
+        deserializer.deserialize_str(Name)
+    }
+}
+
+/// Every topic's wire name, for error messages.
+const WIRE_NAMES: [&str; 5] = ["jobs", "events", "deliveries", "control", "links"];
+
+impl<'de> serde::Deserialize<'de> for WakeRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// Reads the request from an object only.
+        struct Body;
+        impl<'de> serde::de::Visitor<'de> for Body {
+            type Value = WakeRequest;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object with a `topics` array")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<WakeRequest, A::Error> {
+                let mut topics = None;
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    if key != "topics" {
+                        return Err(serde::de::Error::unknown_field(&key, &["topics"]));
+                    }
+                    if topics.is_some() {
+                        return Err(serde::de::Error::duplicate_field("topics"));
+                    }
+                    topics = Some(map.next_value::<Vec<CommitTopic>>()?);
+                }
+                let topics = topics.ok_or_else(|| serde::de::Error::missing_field("topics"))?;
+                Ok(WakeRequest { topics })
+            }
+        }
+        deserializer.deserialize_map(Body)
     }
 }
 
@@ -713,6 +758,8 @@ mod tests {
             br#"{"topics":["jobs"],"topics":[]}"#,
             br#"{}"#,
             br#"["jobs"]"#,
+            br#"[["jobs"]]"#,
+            br#"{"topics":[{"jobs":null}]}"#,
             b"not json",
         ] {
             assert!(
@@ -725,6 +772,7 @@ mod tests {
 
     #[test]
     fn serde_names_match_the_wire_names() {
+        assert_eq!(WIRE_NAMES, CommitTopic::ALL.map(CommitTopic::as_str));
         for topic in CommitTopic::ALL {
             assert_eq!(
                 serde_json::to_value(topic).expect("serialize"),
