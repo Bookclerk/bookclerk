@@ -109,9 +109,12 @@ export function WishlistPage({
       setSelected((prev) => {
         if (!prev) return prev;
         // The wish the dialog shows, by its uuid: two recordings of one work
-        // can share a key, so a key names a title only when no wish does.
+        // can share a key, so a key names a title only when no wish does,
+        // and then only a title without a wish (one with a wish may be for
+        // another recording of the work).
         const uuid = prev.wishlist_uuid;
-        const byKey = (r: CatalogTitle) => !!r.work_key && r.work_key === prev.work_key;
+        const byKey = (r: CatalogTitle) =>
+          !r.wishlist_uuid && !!r.work_key && r.work_key === prev.work_key;
         const match = uuid
           ? (enrichedMine.find((r) => r.wishlist_uuid === uuid) ??
             enrichedQueue.find((r) => r.wishlist_uuid === uuid))

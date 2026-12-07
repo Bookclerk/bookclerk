@@ -101,6 +101,7 @@ import {
   type PurchaseHint,
   type Recommendation,
   type TitleMeta,
+  type StoreEdition,
   type TitleRequest,
   type UserPreferences,
 } from "@/lib/api";
@@ -139,15 +140,37 @@ function normalizeIsbn(raw: string): string {
 }
 
 /**
- * Whether a wish names the very edition of a card: same ASIN or ISBN. Such a
- * wish is for the card's recording whatever kind of recording that is.
+ * Whether two lists of store editions share a listing: the same store and
+ * product id (ids compared without case).
+ */
+function shareStoreEdition(a: StoreEdition[] | undefined, b: StoreEdition[] | undefined): boolean {
+  if (!a?.length || !b?.length) return false;
+  return a.some((x) =>
+    b.some(
+      (y) =>
+        x.source === y.source &&
+        x.product_id.trim().toUpperCase() === y.product_id.trim().toUpperCase(),
+    ),
+  );
+}
+
+/**
+ * Whether a wish names the very edition of a card: same ASIN or ISBN, or a
+ * store listing both carry. Such a wish is for the card's recording
+ * whatever kind of recording that is.
  */
 function sameEdition(
   req: TitleRequest,
-  card: { asin: string | null; isbn: string | null; work_key?: string },
+  card: {
+    asin: string | null;
+    isbn: string | null;
+    work_key?: string;
+    store_editions?: StoreEdition[];
+  },
 ): boolean {
   if (card.asin && req.asin && card.asin.toUpperCase() === req.asin.toUpperCase()) return true;
   if (card.isbn && req.isbn && normalizeIsbn(card.isbn) === normalizeIsbn(req.isbn)) return true;
+  if (shareStoreEdition(req.store_editions, card.store_editions)) return true;
   if (!req.work_key) return false;
   if (card.asin && req.work_key === `asin:${card.asin.toUpperCase()}`) return true;
   return !!card.isbn && req.work_key === `isbn:${normalizeIsbn(card.isbn)}`;
@@ -197,13 +220,15 @@ function wishlistUuidForHit(wishlist: TitleRequest[], hit: CatalogSearchHit): st
 
 /**
  * The viewer's wish for a card, from the wishlist as last read. The card's
- * own `request_uuid` comes first while that wish is still on the list
- * (shelves stay on screen across wish changes); otherwise the first wish
- * that matches the card and its recording.
+ * own `request_uuid` comes first while that wish is still open on the list
+ * and still covers the card's recording (shelves stay on screen across wish
+ * changes); otherwise the first wish that matches the card and its
+ * recording.
  */
 function wishlistUuidForRec(wishlist: TitleRequest[], rec: Recommendation): string | null {
   const stored = rec.request_uuid;
-  if (stored && wishlist.some((r) => r.uuid === stored && r.status === "open")) return stored;
+  const own = stored ? wishlist.find((r) => r.uuid === stored) : undefined;
+  if (own && wishMatchesRec(own, rec)) return own.uuid;
   return wishlist.find((r) => wishMatchesRec(r, rec))?.uuid ?? null;
 }
 
