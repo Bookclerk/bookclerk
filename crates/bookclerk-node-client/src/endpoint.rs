@@ -508,7 +508,22 @@ impl OwnerEndpoint {
 ///
 /// [`TraceParent`]: bookclerk_config::trace_context::TraceParent
 fn trace_header() -> String {
-    bookclerk_config::trace_context::traceparent_of(&tracing::Span::current())
+    trace_header_for(bookclerk_config::trace_context::traceparent_of(
+        &tracing::Span::current(),
+    ))
+}
+
+/// The `traceparent` header line naming `parent`, or nothing without one.
+///
+/// # Arguments
+///
+/// * `parent` - The trace the request continues, if any.
+///
+/// # Returns
+///
+/// `traceparent: <value>\r\n`, or an empty string when `parent` is `None`.
+fn trace_header_for(parent: Option<bookclerk_config::trace_context::TraceParent>) -> String {
+    parent
         .map(|parent| format!("traceparent: {parent}\r\n"))
         .unwrap_or_default()
 }
@@ -1531,34 +1546,29 @@ mod tests {
         (endpoint, served)
     }
 
-    /// A request made with the branch's credentials names the trace of the
-    /// work that made it; one made outside any trace sends no header.
+    /// An authorized request names the caller's trace in one `traceparent`
+    /// line, and a request made outside any trace carries none.
+    ///
+    /// The traced half checks the header line itself: installing a
+    /// `tracing` subscriber here would end the `log` fallback other tests
+    /// in this binary read their lines through.
     #[tokio::test]
     async fn an_authorized_request_names_the_callers_trace() {
-        use tracing::Instrument as _;
-        use tracing_subscriber::layer::SubscriberExt as _;
-
-        let subscriber = tracing_subscriber::registry()
-            .with(bookclerk_config::trace_context::otel_layer())
-            .with(bookclerk_config::trace_context::trace_id_layer());
-        let _default = tracing::subscriber::set_default(subscriber);
+        let value = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let parent = bookclerk_config::trace_context::TraceParent::parse(value.as_bytes());
+        assert_eq!(
+            trace_header_for(parent),
+            format!("traceparent: {value}\r\n")
+        );
+        assert_eq!(trace_header_for(None), "");
         let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec();
-        let (endpoint, served) = scripted_library(vec![ok.clone(), ok]).await;
-        let work = tracing::info_span!(parent: None, "job");
-        let trace = bookclerk_config::trace_context::traceparent_of(&work).expect("traced");
-        endpoint
-            .get_authorized("/api/node/v1/artifacts/a", "Bookclerk-Node x", 16)
-            .instrument(work)
-            .await
-            .unwrap();
+        let (endpoint, served) = scripted_library(vec![ok]).await;
         endpoint
             .get_authorized("/api/node/v1/artifacts/a", "Bookclerk-Node x", 16)
             .await
             .unwrap();
         let heads = served.await.unwrap();
-        let sent = format!("traceparent: 00-{}-", trace.trace_id_hex());
-        assert!(heads[0].contains(&sent), "{}", heads[0]);
-        assert!(!heads[1].contains("traceparent"), "{}", heads[1]);
+        assert!(!heads[0].contains("traceparent"), "{}", heads[0]);
     }
 
     /// A `200` answer carrying `body`.

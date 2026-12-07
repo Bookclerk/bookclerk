@@ -1689,7 +1689,6 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tracing",
- "tracing-subscriber",
  "url",
  "webpki-roots 1.0.12",
  "zeroize",
