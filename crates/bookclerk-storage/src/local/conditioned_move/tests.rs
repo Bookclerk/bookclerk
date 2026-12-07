@@ -307,6 +307,25 @@ async fn a_conditioned_delete_on_a_network_share_checks_the_pinned_file() {
 }
 
 #[tokio::test]
+async fn a_conditioned_delete_removes_a_file_without_metadata_on_disk_and_share() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = local_backend(&dir);
+    let share = LocalFsBackend::new(dir.path().into())
+        .unwrap()
+        .with_fs_kind(crate::fs_kind::FsKind::Remote);
+    for (target, key) in [(&backend, "plain"), (&share, "shared")] {
+        std::fs::write(dir.path().join(key), b"dropped").unwrap();
+        let listed = target.probe(key).await.unwrap().etag.unwrap();
+        target.delete_if_match(key, &listed).await.unwrap();
+        assert!(!dir.path().join(key).exists(), "{key}");
+        // A second delete finds nothing to remove.
+        target.delete_if_match(key, &listed).await.unwrap();
+    }
+    let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[tokio::test]
 async fn a_conditioned_delete_through_the_guest_adapter_keeps_a_changed_file() {
     let dir = tempfile::tempdir().unwrap();
     let backend = local_backend(&dir);

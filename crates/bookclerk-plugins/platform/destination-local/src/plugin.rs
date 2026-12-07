@@ -379,6 +379,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_conditioned_delete_keeps_a_changed_file_and_removes_the_listed_one() {
+        let _guard = ENV_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = open_at(dir.path());
+        let key = "Title/book.m4b";
+        stage(&dest, key, b"audio", "audio-tok").await;
+        dest.commit(key, "audio-tok").await.unwrap();
+        let listed = dest.backend.probe(key).await.unwrap().etag.unwrap();
+        assert!(dest
+            .delete_if_match(key, &format!("{listed}-stale"))
+            .await
+            .is_err());
+        assert!(dir.path().join(key).exists());
+        dest.delete_if_match(key, &listed).await.unwrap();
+        assert!(!dir.path().join(key).exists());
+        std::env::remove_var("BOOKCLERK_OUTPUT_LOCAL_ROOT");
+    }
+
+    #[tokio::test]
     async fn same_stem_companions_keep_distinct_commit_tokens() {
         let _guard = ENV_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
