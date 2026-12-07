@@ -741,7 +741,7 @@ export function catalogTitleFromRequest(req: TitleRequest): CatalogTitle {
  * @param title - Catalog title, typically from {@link catalogTitleFromRequest}.
  * @param queue - Global request-queue entries.
  * @param wish - The wish the title is for, when known: the entry is then the
- *   one that wish is behind ({@link myWishFor}), never an entry for another
+ *   one that wish is behind (`myWishFor` in `myWish`), never an entry for another
  *   recording of its work.
  * @returns Title with wishers, identifiers, and store editions from the queue.
  */
