@@ -79500,7 +79500,7 @@
           },
           "wished": {
             "type": "boolean",
-            "description": "True when an open wish names the work.",
+            "description": "True when the caller has an open wish for the work (another\npatron's wish does not count).",
             "example": false
           }
         }

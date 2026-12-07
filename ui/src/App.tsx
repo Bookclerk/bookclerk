@@ -212,6 +212,8 @@ export default function App() {
         } else if (me.authenticated) {
           const fromInvite = isInvitePath();
           const next = resolveView(fromInvite ? "/" : window.location.pathname, me.default_view);
+          // Not an entity path: drop a page kept from before signing out.
+          setEntity(null);
           setSession(me);
           setView(next);
           if (fromInvite) {
@@ -357,6 +359,8 @@ export default function App() {
     }
     const fromInvite = isInvitePath();
     const resolved = resolveView(fromInvite ? "/" : window.location.pathname, next.default_view);
+    // Not an entity path: drop a page kept from before signing out.
+    setEntity(null);
     setSession(next);
     setView(resolved);
     if (fromInvite) {

@@ -29,15 +29,23 @@ export function EntityBrowseGrid({ kind, reload = 0 }: { kind: EntityKind; reloa
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreFailed, setMoreFailed] = useState(false);
   const sentinel = useRef<HTMLDivElement | null>(null);
+  // Each first-page read starts a new generation; a read (first page or
+  // later) from an older one is dropped, so a slow answer cannot overwrite
+  // a refresh or append a stale page.
+  const generation = useRef(0);
 
   const loadFirst = useCallback(async () => {
+    const mine = ++generation.current;
     setState("loading");
+    setLoadingMore(false);
     try {
       const page = await fetchLibraryEntities(kind);
+      if (mine !== generation.current) return;
       setItems(page.items);
       setNext(page.next_cursor ?? null);
       setState("ready");
     } catch {
+      if (mine !== generation.current) return;
       setState("failed");
     }
   }, [kind]);
@@ -51,18 +59,21 @@ export function EntityBrowseGrid({ kind, reload = 0 }: { kind: EntityKind; reloa
 
   const loadMore = useCallback(async () => {
     if (!next || loadingMore) return;
+    const mine = generation.current;
     setLoadingMore(true);
     setMoreFailed(false);
     try {
       const page = await fetchLibraryEntities(kind, next);
+      if (mine !== generation.current) return;
       setItems((prev) => [...prev, ...page.items]);
       setNext(page.next_cursor ?? null);
     } catch {
+      if (mine !== generation.current) return;
       // Stop the sentinel from asking again at once: a failing server
       // would otherwise be called in a loop. The patron retries by hand.
       setMoreFailed(true);
     } finally {
-      setLoadingMore(false);
+      if (mine === generation.current) setLoadingMore(false);
     }
   }, [kind, next, loadingMore]);
 

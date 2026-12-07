@@ -821,17 +821,31 @@ impl LibraryStore {
         Ok(named_groups(works_of, &names))
     }
 
-    /// Which of `work_ids` an open wish names.
+    /// Which of `work_ids` an open wish of one wisher names.
+    ///
+    /// # Arguments
+    ///
+    /// * `work_ids` - The works to look for.
+    /// * `identity_id` - The wisher, as the wishlist routes key them: a
+    ///   patron's identity, or `None` for the operator's own wishes.
     ///
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn wished_among(&self, work_ids: &[String]) -> Result<BTreeSet<String>> {
+    pub async fn wished_among(
+        &self,
+        work_ids: &[String],
+        identity_id: Option<i64>,
+    ) -> Result<BTreeSet<String>> {
         Ok(
             find_chunked_paged(self, work_ids, &[title_requests::Column::Id], |chunk| {
-                title_requests::Entity::find()
+                let select = title_requests::Entity::find()
                     .filter(title_requests::Column::Status.eq(RequestStatus::Open.as_str()))
-                    .filter(title_requests::Column::WorkId.is_in(chunk.iter().cloned()))
+                    .filter(title_requests::Column::WorkId.is_in(chunk.iter().cloned()));
+                match identity_id {
+                    Some(id) => select.filter(title_requests::Column::IdentityId.eq(id)),
+                    None => select.filter(title_requests::Column::IdentityId.is_null()),
+                }
             })
             .await?
             .into_iter()

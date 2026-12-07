@@ -6612,7 +6612,7 @@ export interface SeriesEntry {
   held?: WorkSummary;
   /** The store card, when the library does not hold it. */
   card?: Recommendation;
-  /** True when an open wish names the work. */
+  /** True when the caller has an open wish for the work. */
   wished: boolean;
 }
 

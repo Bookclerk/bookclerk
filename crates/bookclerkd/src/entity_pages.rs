@@ -104,7 +104,8 @@ pub(crate) struct SeriesEntryJson {
     /// The store card, when the library does not hold it.
     #[serde(skip_serializing_if = "Option::is_none")]
     card: Option<Recommendation>,
-    /// True when an open wish names the work.
+    /// True when the caller has an open wish for the work (another
+    /// patron's wish does not count).
     #[schema(example = false)]
     wished: bool,
 }
@@ -491,10 +492,18 @@ pub(crate) async fn get_series_page(
     if visible.len() == 0 && visible.hidden > 0 {
         return Err(not_found("series"));
     }
-    let wished = library
-        .wished_among(&visible.cards.keys().cloned().collect::<Vec<_>>())
-        .await
-        .map_err(|e| read_failed(ROUTE, &e))?;
+    // The caller's own wishes, keyed as the wishlist routes key them; a
+    // caller who cannot be resolved to a wisher is shown none.
+    let wished = match crate::auth::caller_portal_identity(&state, &headers).await {
+        Ok(identity) => library
+            .wished_among(
+                &visible.cards.keys().cloned().collect::<Vec<_>>(),
+                identity.map(|i| i.id),
+            )
+            .await
+            .map_err(|e| read_failed(ROUTE, &e))?,
+        Err(_) => BTreeSet::new(),
+    };
     let shown: Vec<String> = works
         .iter()
         .filter(|w| visible.held.contains_key(*w) || visible.cards.contains_key(*w))
