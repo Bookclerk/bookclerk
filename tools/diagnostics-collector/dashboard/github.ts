@@ -317,7 +317,8 @@ async function mintToken(
  * transferred, `reason` "gone").
  */
 export type SummaryWrite =
-  { outcome: "updated" | "created" } | { outcome: "refused"; reason: "locked" | "gone" };
+  | { outcome: "updated" | "created" }
+  | { outcome: "refused"; reason: "locked" | "gone" };
 
 /**
  * Writes an issue's summary comment, for the owner's "Update GitHub now"

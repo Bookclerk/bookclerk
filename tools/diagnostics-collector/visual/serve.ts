@@ -467,7 +467,7 @@ function renderers(): Record<string, () => SafeHtml> {
     "/agents": () =>
       agentsPage(MEMBER, [
         {
-          grantId: "AbCdEfGh_-012345",
+          approvalId: "0123456789abcdef0123456789abcdef",
           clientDomain: "agent.example.com",
           scope: ["reports:read", "sealed:read"],
           createdAt: NOW - 2 * DAY_MS,
@@ -475,7 +475,7 @@ function renderers(): Record<string, () => SafeHtml> {
           lastUsedAt: NOW - 600_000,
         },
         {
-          grantId: "ZyXwVuTs_-987654",
+          approvalId: "fedcba9876543210fedcba9876543210",
           clientDomain: "editor.example.org",
           scope: ["reports:read"],
           createdAt: NOW - 6 * DAY_MS,

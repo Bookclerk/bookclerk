@@ -77,7 +77,7 @@ export const MAX_REPORT_ANSWER_CHARS = 256 * 1024;
 /** Most bytes a sealed archive may unpack to. */
 export const MAX_UNPACKED_BYTES = 32 * 1024 * 1024;
 
-/** How often `mcp_grants.last_used_at` is refreshed, at most. */
+/** How often `mcp_approvals.last_used_at` is refreshed, at most. */
 const LAST_USED_EVERY_MS = 5 * 60_000;
 
 /** How long `tools/list` and `server/discover` answers may be cached, in ms. */
@@ -95,6 +95,8 @@ export type McpCaller = {
   clientDomain: string;
   /** Scopes the token carries. */
   scopes: string[];
+  /** The approval (`mcp_approvals.approval_id`) the token was issued under. */
+  approvalId: string;
 };
 
 /** What the tools read from. */
@@ -311,10 +313,9 @@ export async function callTool(
 async function touchGrant(ctx: McpContext, caller: McpCaller): Promise<void> {
   await run(
     ctx.db,
-    "UPDATE mcp_grants SET last_used_at = ? WHERE user_id = ? AND client_id = ? AND (last_used_at IS NULL OR last_used_at < ?)",
+    "UPDATE mcp_approvals SET last_used_at = ? WHERE approval_id = ? AND (last_used_at IS NULL OR last_used_at < ?)",
     ctx.now,
-    caller.userId,
-    caller.clientId,
+    caller.approvalId,
     ctx.now - LAST_USED_EVERY_MS,
   );
 }

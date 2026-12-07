@@ -2191,4 +2191,6 @@ export async function sweep(db: D1Database, now: number): Promise<void> {
   await run(db, "DELETE FROM sessions WHERE expires_at <= ?", now);
   await run(db, "DELETE FROM access_log WHERE at < ?", now - 90 * DAY_MS);
   await run(db, "DELETE FROM mcp_reads WHERE day < ?", utcDayOf(now - 7 * DAY_MS));
+  // Their grants and tokens have expired in KV too by then.
+  await run(db, "DELETE FROM mcp_approvals WHERE expires_at < ?", now - 30 * DAY_MS);
 }

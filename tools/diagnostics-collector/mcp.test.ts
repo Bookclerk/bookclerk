@@ -12,6 +12,7 @@ import { clearTokenCache } from "./dashboard/github.ts";
 import { SESSION_COOKIE, createSession } from "./dashboard/session.ts";
 import type { DashboardEnv } from "./env.ts";
 import {
+  cleanupRevoked,
   clearMembershipCache,
   formActionSources,
   parseConsentForm,
@@ -142,6 +143,24 @@ function makeEnv(): DashboardEnv {
   };
 }
 
+/**
+ * The test KV namespace with `delete` replaced, to stand for a store that
+ * cannot remove grant records right now.
+ *
+ * @param del - The replacement.
+ * @returns The namespace.
+ */
+function kvWithDelete(del: (key: string) => Promise<void>): KVNamespace {
+  const kv = testEnv.TEST_OAUTH_KV;
+  return {
+    get: kv.get.bind(kv),
+    getWithMetadata: kv.getWithMetadata.bind(kv),
+    put: kv.put.bind(kv),
+    list: kv.list.bind(kv),
+    delete: del,
+  } as unknown as KVNamespace;
+}
+
 /** A context whose background work the test can wait for. */
 function context(): { waitUntil(p: Promise<unknown>): void; settle(): Promise<void> } {
   const pending: Promise<unknown>[] = [];
@@ -228,6 +247,8 @@ async function connect(
     page.headers.get("content-security-policy") ?? "",
     /form-action 'self' http:\/\/127\.0\.0\.1:33418/,
   );
+  // Sealed access is never pre-ticked, even when the client asks for it.
+  assert.doesNotMatch(body, /name="sealed"[^>]*checked/);
   const handle = /name="handle" value="([A-Za-z0-9_-]{43})"/.exec(body)?.[1];
   assert.ok(handle);
   const form = new URLSearchParams({
@@ -587,20 +608,23 @@ describe("MCP server", () => {
     assert.equal(call2.isError, true);
   });
 
-  it("revokes every grant once the member leaves the organization", async () => {
+  it("revokes every approval once the member leaves the organization", async () => {
     const env = makeEnv();
     const access = String((await connect(env)).access_token);
     world.member = false;
     clearMembershipCache();
     const res = await mcp(env, access, "tools/list");
     assert.equal(res.status, 401);
-    assert.equal((await all(env.DASHBOARD_DB, "SELECT * FROM mcp_grants")).length, 0);
+    const rows = await all(env.DASHBOARD_DB, "SELECT revoked_at, cleaned_at FROM mcp_approvals");
+    assert.equal(rows.length, 1);
+    assert.ok(Number(rows[0]?.revoked_at) > 0);
+    assert.ok(Number(rows[0]?.cleaned_at) > 0);
     world.member = true;
     clearMembershipCache();
     assert.equal((await mcp(env, access, "tools/list")).status, 401);
   });
 
-  it("lists and revokes grants on Connected agents", async () => {
+  it("lists and revokes approvals on Connected agents", async () => {
     const env = makeEnv();
     const access = String((await connect(env)).access_token);
     await tool(env, access, "list_reports", {});
@@ -617,9 +641,9 @@ describe("MCP server", () => {
     const html = await page.text();
     assert.match(html, /agent\.example\.test/);
     assert.match(html, /Reports and sealed CI reports/);
-    const grant = /name="grant" value="([A-Za-z0-9_-]{16})"/.exec(html)?.[1];
-    assert.ok(grant);
-    const row = await first(env.DASHBOARD_DB, "SELECT last_used_at FROM mcp_grants");
+    const approval = /name="approval" value="([0-9a-f]{32})"/.exec(html)?.[1];
+    assert.ok(approval);
+    const row = await first(env.DASHBOARD_DB, "SELECT last_used_at FROM mcp_approvals");
     assert.ok(Number(row?.last_used_at) > 0);
     const foreign = await call(env, "/agents/revoke", {
       method: "POST",
@@ -628,7 +652,7 @@ describe("MCP server", () => {
         cookie: session,
         "content-type": "application/x-www-form-urlencoded",
       },
-      body: `grant=${grant}`,
+      body: `approval=${approval}`,
     });
     assert.equal(foreign.status, 403);
     const revoked = await call(env, "/agents/revoke", {
@@ -638,11 +662,101 @@ describe("MCP server", () => {
         cookie: session,
         "content-type": "application/x-www-form-urlencoded",
       },
-      body: `grant=${grant}`,
+      body: `approval=${approval}`,
       redirect: "manual",
     });
     assert.equal(revoked.status, 303);
     assert.equal((await mcp(env, access, "tools/list")).status, 401);
+  });
+
+  it("refuses the same unexpired token on the next sealed request after a revoke, before KV catches up", async () => {
+    // The library's KV records stay as they were (KV can lag 60 s or more);
+    // only D1 knows about the revocation.
+    const frozen = kvWithDelete(async (key) => {
+      if (/^(?:grant|token):/.test(key)) throw new Error("KV unavailable");
+      await testEnv.TEST_OAUTH_KV.delete(key);
+    });
+    const env = { ...makeEnv(), OAUTH_KV: frozen };
+    const access = String((await connect(env)).access_token);
+    const before = await tool(env, access, "list_sealed", {});
+    assert.equal(before.isError, false, JSON.stringify(before));
+    const approval = String(
+      (await first(env.DASHBOARD_DB, "SELECT approval_id FROM mcp_approvals"))?.approval_id,
+    );
+    const session =
+      (
+        await createSession(
+          env.DASHBOARD_DB,
+          { userId: 7, login: "octo", role: "member" },
+          Date.now(),
+        )
+      ).split(";")[0] ?? "";
+    const revoked = await call(env, "/agents/revoke", {
+      method: "POST",
+      headers: {
+        origin: ORIGIN,
+        cookie: session,
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: `approval=${approval}`,
+      redirect: "manual",
+    });
+    assert.equal(revoked.status, 303);
+    assert.equal(
+      (await mcp(env, access, "tools/call", { name: "list_sealed", arguments: {} })).status,
+      401,
+    );
+    const row = await first(env.DASHBOARD_DB, "SELECT revoked_at, cleaned_at FROM mcp_approvals");
+    assert.ok(Number(row?.revoked_at) > 0);
+    assert.equal(row?.cleaned_at, null);
+    // The cron finishes the cleanup once KV answers again.
+    assert.equal(await cleanupRevoked(makeEnv(), env.DASHBOARD_DB, ORIGIN, Date.now()), 1);
+    assert.equal((await mcp(makeEnv(), access, "tools/list")).status, 401);
+  });
+
+  it("ends every approval on Sign out everywhere, even when grant cleanup is delayed", async () => {
+    let kvDown = true;
+    const flaky = kvWithDelete(async (key) => {
+      if (kvDown && /^(?:grant|token):/.test(key)) throw new Error("KV unavailable");
+      await testEnv.TEST_OAUTH_KV.delete(key);
+    });
+    const env = { ...makeEnv(), OAUTH_KV: flaky };
+    const access = String((await connect(env)).access_token);
+    assert.equal((await tool(env, access, "list_sealed", {})).isError, false);
+    const admin =
+      (
+        await createSession(
+          env.DASHBOARD_DB,
+          { userId: 9, login: "owner", role: "admin" },
+          Date.now(),
+        )
+      ).split(";")[0] ?? "";
+    const out = await call(env, "/admin/sign-out-all", {
+      method: "POST",
+      headers: {
+        origin: ORIGIN,
+        cookie: admin,
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: "",
+      redirect: "manual",
+    });
+    assert.equal(out.status, 303, await out.clone().text());
+    assert.equal((await mcp(env, access, "tools/list")).status, 401);
+    const epoch = await first(
+      env.DASHBOARD_DB,
+      "SELECT value FROM sync_state WHERE key = 'mcp_epoch'",
+    );
+    assert.equal(epoch?.value, "1");
+    assert.equal(
+      (await first(env.DASHBOARD_DB, "SELECT cleaned_at FROM mcp_approvals"))?.cleaned_at,
+      null,
+    );
+    kvDown = false;
+    assert.equal(await cleanupRevoked(env, env.DASHBOARD_DB, ORIGIN, Date.now()), 1);
+    // A new approval after the sign-out belongs to the new epoch and works.
+    const fresh = String((await connect(env)).access_token);
+    assert.equal((await mcp(env, fresh, "tools/list")).status, 200);
   });
 
   it("refuses a consent post from another origin", async () => {
@@ -808,8 +922,10 @@ describe("MCP helpers", () => {
     assert.equal(parseConsentForm(type, `handle=${h}&decision=maybe`), null);
     assert.equal(parseConsentForm(type, `handle=${h}&decision=deny&sealed=1`), null);
     assert.equal(parseConsentForm(type, `handle=${h}&decision=deny&x=1`), null);
-    assert.equal(parseRevokeForm(type, "grant=abcdefghijklmnop"), "abcdefghijklmnop");
-    assert.equal(parseRevokeForm(type, "grant=short"), null);
+    const id = "0123456789abcdef0123456789abcdef";
+    assert.equal(parseRevokeForm(type, `approval=${id}`), id);
+    assert.equal(parseRevokeForm(type, `grant=${id}`), null);
+    assert.equal(parseRevokeForm(type, "approval=short"), null);
   });
 
   it("names the redirect target in form-action", () => {

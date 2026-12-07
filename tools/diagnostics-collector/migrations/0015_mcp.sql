@@ -3,25 +3,40 @@
 -- keeps only what the dashboard shows and the limits need.
 --
 -- reports.injection_check: the advisory prompt-injection screen, run the
--- first time an agent reads a report ('suspected' or 'clear'); NULL until
--- then, and while the daily neuron budget is spent.
+-- first time an agent reads a report ('suspected', or 'not_flagged' when the
+-- model found nothing in the part it read); NULL until then, and while the
+-- daily neuron budget is spent.
 ALTER TABLE reports ADD COLUMN injection_check TEXT;
 
 -- access_log.client: the MCP client's domain for rows an agent caused
 -- ("mcp:*" actions); NULL for dashboard rows.
 ALTER TABLE access_log ADD COLUMN client TEXT;
 
--- One row per member and client they approved, so "Sign out everywhere" can
--- find every grant to revoke and the Connected agents page can show when a
--- client last called. last_used_at is written at most every five minutes.
-CREATE TABLE mcp_grants (
+-- One row per approval, the authority on whether an agent may still call.
+-- The OAuth library's grants in KV can take a minute or more to show a
+-- revocation everywhere, so every MCP request also checks its approval here:
+-- it must be unrevoked, unexpired and from the current epoch. The epoch lives
+-- in sync_state under 'mcp_epoch'; "Sign out everywhere" raises it, which ends
+-- every earlier approval in one write. approval_id rides in the grant's
+-- encrypted props. grant_id is learned from the first token the agent uses,
+-- so the cron can revoke the library's grant afterwards (cleaned_at).
+-- last_used_at is written at most every five minutes.
+CREATE TABLE mcp_approvals (
+  approval_id TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL,
-  client_id TEXT NOT NULL,
   login TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  epoch INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
   last_used_at INTEGER,
-  PRIMARY KEY (user_id, client_id)
-) WITHOUT ROWID;
+  grant_id TEXT,
+  revoked_at INTEGER,
+  cleaned_at INTEGER
+);
+CREATE INDEX mcp_approvals_user ON mcp_approvals (user_id, revoked_at);
+CREATE INDEX mcp_approvals_cleanup ON mcp_approvals (cleaned_at, revoked_at);
 
 -- Report and archive reads per member per UTC day, against MCP_DAILY_READS.
 -- The cron sweep deletes days older than a week.

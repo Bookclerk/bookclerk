@@ -13,9 +13,10 @@
  *
  * - `/.well-known/oauth-authorization-server`, `/oauth/token`: the library.
  * - `/.well-known/oauth-protected-resource[/mcp]`, `/mcp`: the library's
- *   resource server, which checks the bearer token; this module then
- *   checks organization membership (cached five minutes) and mcp-server.ts
- *   answers.
+ *   resource server, which checks the bearer token; this module then checks
+ *   the grant's approval in D1 (the authority on revocation, since KV can
+ *   take a minute to show one) and organization membership (cached five
+ *   minutes), and mcp-server.ts answers.
  * - `GET /oauth/authorize`: the consent page; `POST /oauth/consent` its
  *   answer.
  * - `GET /agents`, `POST /agents/revoke`: Connected agents.
@@ -30,7 +31,7 @@ import {
 import type { Background, Env } from "./env.ts";
 import { safeNext } from "./dashboard/auth.ts";
 import { metered } from "./dashboard/budget.ts";
-import { all, logAccess, run } from "./dashboard/db.ts";
+import { all, first, logAccess, run } from "./dashboard/db.ts";
 import { membershipRole, repoRole, type GitHubConfig } from "./dashboard/github.ts";
 import { SECURITY_HEADERS, html, htmlResponse, redirect } from "./dashboard/html.ts";
 import { agentsPage, consentPage } from "./dashboard/mcp-pages.ts";
@@ -60,12 +61,20 @@ export const MEMBERSHIP_CACHE_MS = 5 * 60_000;
 /** Longest consent or revoke form accepted, in characters. */
 export const MAX_FORM_CHARS = 2048;
 
+/** The `sync_state` key holding the approval epoch. */
+export const EPOCH_KEY = "mcp_epoch";
+
+/** Most revoked grants one cleanup call revokes in KV. */
+const CLEANUP_BATCH = 20;
+
 /** What a grant carries (encrypted by the library). */
 export type GrantProps = {
   /** GitHub user id. */
   userId: number;
   /** GitHub login at approval time. */
   login: string;
+  /** The `mcp_approvals` row that must still be live: 32 lowercase hex digits. */
+  approval: string;
 };
 
 /** Paths this module answers. */
@@ -152,9 +161,70 @@ export function grantProps(props: unknown): GrantProps | null {
   const p = props as Record<string, unknown>;
   const userId = p.userId;
   const login = p.login;
+  const approval = p.approval;
   if (typeof userId !== "number" || !Number.isSafeInteger(userId) || userId <= 0) return null;
   if (typeof login !== "string" || !/^[A-Za-z0-9-]{1,39}$/.test(login)) return null;
-  return { userId, login };
+  if (typeof approval !== "string" || !/^[0-9a-f]{32}$/.test(approval)) return null;
+  return { userId, login, approval };
+}
+
+/**
+ * The grant id in a bearer token the library has already accepted: its
+ * tokens read `<userId>:<grantId>:<secret>`.
+ *
+ * @param token - The bearer token.
+ * @returns The grant id, or null when the token has another shape.
+ */
+export function tokenGrantId(token: string): string | null {
+  const parts = token.split(":");
+  const grant = parts[1] ?? "";
+  return parts.length === 3 && /^[A-Za-z0-9_-]{1,64}$/.test(grant) ? grant : null;
+}
+
+/**
+ * Whether an approval still admits calls: its row exists for this user, is
+ * unrevoked and unexpired, belongs to the current epoch, and names this
+ * grant (learned from the first token used, then fixed). D1 answers at once
+ * after a revocation; the library's KV records may lag.
+ *
+ * @param db - Database.
+ * @param props - The grant's props.
+ * @param grantId - The grant the token belongs to.
+ * @param now - Unix ms.
+ * @returns True when the call may go on.
+ */
+export async function approvalLive(
+  db: D1Database,
+  props: GrantProps,
+  grantId: string,
+  now: number,
+): Promise<boolean> {
+  const row = await first<{
+    revoked_at: number | null;
+    epoch: number;
+    expires_at: number;
+    grant_id: string | null;
+    current: number;
+  }>(
+    db,
+    `SELECT a.revoked_at, a.epoch, a.expires_at, a.grant_id,
+       COALESCE((SELECT CAST(value AS INTEGER) FROM sync_state WHERE key = '${EPOCH_KEY}'), 0) AS current
+     FROM mcp_approvals a WHERE a.approval_id = ? AND a.user_id = ?`,
+    props.approval,
+    props.userId,
+  );
+  if (!row || row.revoked_at !== null || Number(row.expires_at) <= now) return false;
+  if (Number(row.epoch) !== Number(row.current)) return false;
+  if (row.grant_id === null) {
+    await run(
+      db,
+      "UPDATE mcp_approvals SET grant_id = ? WHERE approval_id = ? AND grant_id IS NULL",
+      grantId,
+      props.approval,
+    );
+    return true;
+  }
+  return row.grant_id === grantId;
 }
 
 /**
@@ -173,40 +243,109 @@ export function clientDomain(clientId: string): string {
 }
 
 /**
- * Revokes every grant a user holds and forgets their rows.
+ * Revokes every approval a user holds, at once (D1); the library's grants
+ * follow in {@link cleanupRevoked}.
+ *
+ * @param db - Database.
+ * @param userId - GitHub user id.
+ * @param now - Unix ms.
+ */
+export async function revokeUserApprovals(
+  db: D1Database,
+  userId: number,
+  now: number,
+): Promise<void> {
+  await run(
+    db,
+    "UPDATE mcp_approvals SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+    now,
+    userId,
+  );
+}
+
+/**
+ * Ends every approval ("Sign out everywhere"): raises the epoch, which
+ * refuses every earlier approval from the next request on, and marks them
+ * revoked so the cleanup finds them. One batch, run before sessions end.
+ *
+ * @param db - Database.
+ * @param now - Unix ms.
+ */
+export async function endAllApprovals(db: D1Database, now: number): Promise<void> {
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO sync_state (key, value) VALUES ('${EPOCH_KEY}', '1')
+         ON CONFLICT (key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)`,
+      )
+      .bind(),
+    db.prepare("UPDATE mcp_approvals SET revoked_at = ? WHERE revoked_at IS NULL").bind(now),
+  ]);
+}
+
+/**
+ * Revokes, in the library's KV store, the grants of approvals already
+ * revoked in D1. Calls stop at once either way; this removes the tokens
+ * themselves. An approval whose grant id was never learned (no token used)
+ * is found by the approval id in the grant's metadata. A failure leaves the
+ * row for the next run (the cron).
  *
  * @param env - Bindings (with `OAUTH_KV`).
  * @param db - Database.
  * @param origin - This Worker's origin.
- * @param userId - GitHub user id.
+ * @param now - Unix ms.
+ * @returns How many approvals were cleaned up.
  */
-export async function revokeAllFor(
+export async function cleanupRevoked(
   env: Env,
   db: D1Database,
   origin: string,
-  userId: number,
-): Promise<void> {
+  now: number,
+): Promise<number> {
+  if (!env.OAUTH_KV) return 0;
+  const rows = await all<{ approval_id: string; user_id: number; grant_id: string | null }>(
+    db,
+    `SELECT approval_id, user_id, grant_id FROM mcp_approvals
+     WHERE cleaned_at IS NULL AND revoked_at IS NOT NULL ORDER BY revoked_at LIMIT ?`,
+    CLEANUP_BATCH,
+  );
   const api = authorizationServer(origin).getOAuthApi(env);
-  let cursor: string | undefined;
-  do {
-    const page = await api.listUserGrants(String(userId), cursor === undefined ? {} : { cursor });
-    for (const g of page.items) await api.revokeGrant(g.id, String(userId));
-    cursor = page.cursor;
-  } while (cursor);
-  await run(db, "DELETE FROM mcp_grants WHERE user_id = ?", userId);
-}
-
-/**
- * Revokes every member's grants ("Sign out everywhere").
- *
- * @param env - Bindings.
- * @param db - Database.
- * @param origin - This Worker's origin.
- */
-export async function revokeAllGrants(env: Env, db: D1Database, origin: string): Promise<void> {
-  if (!env.OAUTH_KV) return;
-  const users = await all<{ user_id: number }>(db, "SELECT DISTINCT user_id FROM mcp_grants");
-  for (const u of users) await revokeAllFor(env, db, origin, Number(u.user_id));
+  const listed = new Map<number, Map<string, string>>();
+  let done = 0;
+  for (const r of rows) {
+    const userId = Number(r.user_id);
+    try {
+      let grant = r.grant_id;
+      if (grant === null) {
+        let byApproval = listed.get(userId);
+        if (!byApproval) {
+          byApproval = new Map();
+          const page = await api.listUserGrants(String(userId), { limit: 100 });
+          for (const g of page.items) {
+            const meta: unknown = g.metadata;
+            const a =
+              typeof meta === "object" && meta !== null
+                ? (meta as Record<string, unknown>).approval
+                : null;
+            if (typeof a === "string") byApproval.set(a, g.id);
+          }
+          listed.set(userId, byApproval);
+        }
+        grant = byApproval.get(r.approval_id) ?? null;
+      }
+      if (grant !== null) await api.revokeGrant(grant, String(userId));
+    } catch {
+      continue;
+    }
+    await run(
+      db,
+      "UPDATE mcp_approvals SET cleaned_at = ? WHERE approval_id = ?",
+      now,
+      r.approval_id,
+    );
+    done++;
+  }
+  return done;
 }
 
 /** The consent form, parsed. */
@@ -275,12 +414,12 @@ export function parseConsentForm(contentType: string | null, body: string): Cons
  *
  * @param contentType - `Content-Type` header.
  * @param body - Body text.
- * @returns The grant id (16 characters the library generates), or null.
+ * @returns The approval id (32 lowercase hex digits), or null.
  */
 export function parseRevokeForm(contentType: string | null, body: string): string | null {
-  const f = form(contentType, body, ["grant"]);
-  const grant = f?.get("grant") ?? "";
-  return /^[A-Za-z0-9_-]{16}$/.test(grant) ? grant : null;
+  const f = form(contentType, body, ["approval"]);
+  const approval = f?.get("approval") ?? "";
+  return /^[0-9a-f]{32}$/.test(approval) ? approval : null;
 }
 
 /** Schemes the consent page never names as a form target. */
@@ -373,9 +512,12 @@ export async function mcpOAuthFetch(
       validateToken: (bindings) => async (resource, token) => {
         const v = await as.validateToken<unknown>(resource, token, bindings);
         const props = v ? grantProps(v.props) : null;
-        if (!v || !props) return null;
+        const grantId = tokenGrantId(token);
+        if (!v || !props || grantId === null) return null;
+        if (!(await approvalLive(db, props, grantId, deps.now))) return null;
         if (!(await stillMember(cfg, props, deps.now))) {
-          ctx.waitUntil(revokeAllFor(bindings, db, origin, props.userId).catch(() => undefined));
+          await revokeUserApprovals(db, props.userId, deps.now);
+          ctx.waitUntil(cleanupRevoked(bindings, db, origin, deps.now).catch(() => 0));
           return null;
         }
         return {
@@ -392,6 +534,7 @@ export async function mcpOAuthFetch(
           const caller: McpCaller = {
             userId: c.props.userId,
             login: c.props.login,
+            approvalId: c.props.approval,
             clientId: c.auth.clientId ?? "",
             clientDomain: clientDomain(c.auth.clientId ?? ""),
             scopes: c.auth.scope,
@@ -447,16 +590,38 @@ export async function mcpOAuthFetch(
   }
   if (path === "/agents") {
     if (request.method !== "GET") return methodNotAllowed("GET");
-    return agents(env, db, member, origin);
+    return agents(db, member, deps.now);
   }
   // /agents/revoke
   if (request.method !== "POST") return methodNotAllowed("POST");
   if (!sameOrigin(request)) return refused();
-  const grant = parseRevokeForm(request.headers.get("content-type"), await request.text());
-  if (!grant)
+  const approval = parseRevokeForm(request.headers.get("content-type"), await request.text());
+  if (!approval)
     return htmlResponse(messagePage("Bad request", html`<p>That form was not valid.</p>`), 400);
-  await as.getOAuthApi(env).revokeGrant(grant, String(member.userId));
-  await logAccess(db, member, "mcp:revoke", null, deps.now);
+  const row = await first<{ client_id: string }>(
+    db,
+    "SELECT client_id FROM mcp_approvals WHERE approval_id = ? AND user_id = ?",
+    approval,
+    member.userId,
+  );
+  // D1 first: the next request with any of this approval's tokens is refused
+  // from here on, whatever KV still holds.
+  await run(
+    db,
+    "UPDATE mcp_approvals SET revoked_at = ? WHERE approval_id = ? AND user_id = ? AND revoked_at IS NULL",
+    deps.now,
+    approval,
+    member.userId,
+  );
+  await cleanupRevoked(env, db, origin, deps.now).catch(() => 0);
+  await logAccess(
+    db,
+    member,
+    "mcp:revoke",
+    null,
+    deps.now,
+    row ? clientDomain(row.client_id) : undefined,
+  );
   return redirect("/agents");
 }
 
@@ -619,23 +784,38 @@ async function consent(
     return expired();
   }
   const domain = clientDomain(approved.request.clientId);
-  const props: GrantProps = { userId: member.userId, login: member.login };
+  const approval = [...crypto.getRandomValues(new Uint8Array(16))]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  const props: GrantProps = { userId: member.userId, login: member.login, approval };
+  // The library revokes this client's earlier grants for the member; their
+  // approvals end here first, so their tokens stop at once.
+  await run(
+    db,
+    "UPDATE mcp_approvals SET revoked_at = ? WHERE user_id = ? AND client_id = ? AND revoked_at IS NULL",
+    now,
+    member.userId,
+    approved.request.clientId,
+  );
   const { redirectTo } = await api.completeAuthorization({
     request: approved.request,
     userId: String(member.userId),
-    metadata: { login: member.login, clientDomain: domain },
+    metadata: { login: member.login, clientDomain: domain, approval },
     scope,
     props,
     revokeExistingGrants: true,
   });
   await run(
     db,
-    `INSERT INTO mcp_grants (user_id, client_id, login, created_at, last_used_at) VALUES (?, ?, ?, ?, NULL)
-     ON CONFLICT (user_id, client_id) DO UPDATE SET login = excluded.login, created_at = excluded.created_at`,
+    `INSERT INTO mcp_approvals (approval_id, user_id, login, client_id, scope, epoch, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, COALESCE((SELECT CAST(value AS INTEGER) FROM sync_state WHERE key = '${EPOCH_KEY}'), 0), ?, ?)`,
+    approval,
     member.userId,
-    approved.request.clientId,
     member.login,
+    approved.request.clientId,
+    scope.join(" "),
     now,
+    now + REFRESH_TOKEN_SECONDS * 1000,
   );
   await logAccess(db, member, "mcp:approve", null, now, domain);
   const headers = new Headers(approved.headers);
@@ -644,33 +824,41 @@ async function consent(
 }
 
 /**
- * `GET /agents`.
+ * `GET /agents`: the member's live approvals, read from D1, the
+ * authority for revocation.
  *
- * @param env - Bindings.
  * @param db - Database.
  * @param member - The member.
- * @param origin - This Worker's origin.
+ * @param now - Unix ms.
  * @returns The page.
  */
-async function agents(env: Env, db: D1Database, member: Member, origin: string): Promise<Response> {
-  const api = authorizationServer(origin).getOAuthApi(env);
-  const grants = (await api.listUserGrants(String(member.userId), { limit: 100 })).items;
-  const used = await all<{ client_id: string; last_used_at: number | null }>(
+async function agents(db: D1Database, member: Member, now: number): Promise<Response> {
+  const rows = await all<{
+    approval_id: string;
+    client_id: string;
+    scope: string;
+    created_at: number;
+    expires_at: number;
+    last_used_at: number | null;
+  }>(
     db,
-    "SELECT client_id, last_used_at FROM mcp_grants WHERE user_id = ?",
+    `SELECT approval_id, client_id, scope, created_at, expires_at, last_used_at FROM mcp_approvals
+     WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?
+       AND epoch = COALESCE((SELECT CAST(value AS INTEGER) FROM sync_state WHERE key = '${EPOCH_KEY}'), 0)
+     ORDER BY created_at DESC LIMIT 100`,
     member.userId,
+    now,
   );
-  const lastUsed = new Map(used.map((u) => [u.client_id, u.last_used_at]));
   return htmlResponse(
     agentsPage(
       member,
-      grants.map((g) => ({
-        grantId: g.id,
-        clientDomain: clientDomain(g.clientId),
-        scope: g.scope,
-        createdAt: g.createdAt * 1000,
-        expiresAt: g.expiresAt === undefined ? null : g.expiresAt * 1000,
-        lastUsedAt: lastUsed.get(g.clientId) ?? null,
+      rows.map((r) => ({
+        approvalId: r.approval_id,
+        clientDomain: clientDomain(r.client_id),
+        scope: r.scope.split(" "),
+        createdAt: Number(r.created_at),
+        expiresAt: Number(r.expires_at),
+        lastUsedAt: r.last_used_at === null ? null : Number(r.last_used_at),
       })),
     ),
   );

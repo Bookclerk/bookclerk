@@ -52,8 +52,12 @@ export function consentPage(d: ConsentData): SafeHtml {
           <li>list and read diagnostics reports, their issue links and the reports an issue tracks;</li>
           ${
             d.maintainer
-              ? html`<li><label><input type="checkbox" name="sealed" form="consent"${d.sealedRequested ? " checked" : ""}>
-                  also read sealed CI reports (unfixed security findings), while you hold the maintain or admin role on ${d.repository}</label></li>`
+              ? html`<li><label><input type="checkbox" name="sealed" form="consent">
+                  also read sealed CI reports, while you hold the maintain or admin role on ${d.repository}</label>
+                  <p class="notice">${d.sealedRequested ? "The agent asks for this. " : ""}Leave it unticked unless
+                  you mean to share them: sealed reports hold fuzz crashes, triage output and unpublished OSV
+                  findings, and the agent and the provider of the model it runs on will receive what it reads.
+                  Allowing with the box unticked grants ordinary access only.</p></li>`
               : ""
           }
         </ul>
@@ -72,8 +76,8 @@ export function consentPage(d: ConsentData): SafeHtml {
 
 /** One approved client on Connected agents. */
 export type AgentRow = {
-  /** Grant id, posted back to revoke it. */
-  grantId: string;
+  /** Approval id (32 hex), posted back to revoke it. */
+  approvalId: string;
   /** Host of the client id URL. */
   clientDomain: string;
   /** Scopes granted. */
@@ -109,7 +113,7 @@ export function agentsPage(member: Member, rows: AgentRow[]): SafeHtml {
                 <td class="num" data-label="Connected">${fmtTime(r.createdAt)} UTC</td>
                 <td class="num" data-label="Last used">${r.lastUsedAt === null ? "never" : html`${fmtTime(r.lastUsedAt)} UTC`}</td>
                 <td class="num" data-label="Ends">${r.expiresAt === null ? "" : html`${fmtTime(r.expiresAt)} UTC`}</td>
-                <td><form method="post" action="/agents/revoke" class="inline"><input type="hidden" name="grant" value="${r.grantId}"><button class="button small danger" type="submit">Revoke</button></form></td></tr>`,
+                <td><form method="post" action="/agents/revoke" class="inline"><input type="hidden" name="approval" value="${r.approvalId}"><button class="button small danger" type="submit">Revoke</button></form></td></tr>`,
               )
             : html`<tr><td colspan="6" class="empty">No agent is connected. Point an MCP client at this site's /mcp address to connect one.</td></tr>`
         }</tbody></table></div>

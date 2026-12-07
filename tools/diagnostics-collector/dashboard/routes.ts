@@ -124,7 +124,7 @@ import {
   type Member,
 } from "./session.ts";
 import { readStoredReport, type B2Access } from "./storage.ts";
-import { revokeAllGrants } from "../mcp-oauth.ts";
+import { cleanupRevoked, endAllApprovals } from "../mcp-oauth.ts";
 import {
   indexSubmitted,
   reindexSlice,
@@ -594,9 +594,13 @@ export async function dashboardFetch(
     }
     if (path === "/admin/sign-out-all") {
       await logAccess(db, member, "sign-out-all", null, now);
+      // Agents first: one batch raises the approval epoch and marks every
+      // approval revoked, so no token works on its next request even if a
+      // later step fails. Removing the library's grants from KV is cleanup
+      // the cron retries.
+      await endAllApprovals(db, now);
       await endAllSessions(db);
-      // Agents too: every MCP grant ends with the sessions.
-      await revokeAllGrants(env, db, new URL(request.url).origin);
+      await cleanupRevoked(env, db, new URL(request.url).origin, now).catch(() => 0);
       await closeAllLive(env);
       return redirect("/");
     }

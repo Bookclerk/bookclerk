@@ -96,7 +96,7 @@ import {
 } from "./checkin.ts";
 import { sweepDemoRuns } from "./demo-runs.ts";
 import { lookupFetch } from "./lookup.ts";
-import { authorizationServer, mcpOAuthFetch } from "./mcp-oauth.ts";
+import { authorizationServer, cleanupRevoked, mcpOAuthFetch } from "./mcp-oauth.ts";
 import { sealedFetch } from "./dashboard/sealed.ts";
 import { parseSealKey, sealedCiFetch, sweepSealed, type SealedStore } from "./sealed-reports.ts";
 import { newAccessCode, pruneAccess, storeAccess } from "./report-access.ts";
@@ -440,6 +440,13 @@ export default {
             .catch((err: unknown) => {
               console.error(`MCP token purge failed: ${errorText(err)}`);
             }),
+        );
+        // Grants of approvals revoked in D1 whose removal from KV failed
+        // or has not run yet (calls already stop at the D1 check).
+        ctx.waitUntil(
+          cleanupRevoked(env, db, "https://diagnostics.invalid", now).catch((err: unknown) => {
+            console.error(`MCP grant cleanup failed: ${errorText(err)}`);
+          }),
         );
       }
       ctx.waitUntil(

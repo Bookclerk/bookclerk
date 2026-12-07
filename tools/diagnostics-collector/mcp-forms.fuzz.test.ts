@@ -7,7 +7,7 @@
 //
 // - parseConsentForm decides whether a member approves an agent, and whether
 //   it gets sealed report access.
-// - parseRevokeForm decides which grant a member revokes.
+// - parseRevokeForm decides which approval a member revokes.
 // - formActionSources puts client-chosen text into a response header.
 
 import assert from "node:assert/strict";
@@ -123,8 +123,9 @@ function checkConsent(body: string, label: string): void {
  */
 function checkRevoke(body: string, label: string): void {
   const got = parseRevokeForm(FORM, body);
-  const f = fields(body, ["grant"]);
-  assert.equal(got, f && B64URL(f.grant ?? "", 16) ? f.grant : null, label);
+  const f = fields(body, ["approval"]);
+  const want = f && /^[0-9a-f]{32}$/.test(f.approval ?? "") ? f.approval : null;
+  assert.equal(got, want, label);
   assert.equal(parseRevokeForm("multipart/form-data", body), null, label);
 }
 
@@ -167,6 +168,9 @@ const FRAGMENTS = [
   "decision=",
   "sealed=",
   "grant=",
+  "approval=",
+  "0123456789abcdef",
+  "ABCDEF",
   "scope=",
   "approve",
   "deny",
@@ -242,8 +246,18 @@ describe("consent form", () => {
 
 describe("revoke form", () => {
   it("reads the seeds as documented", () => {
-    assert.equal(parseRevokeForm(FORM, seed("revoke_form", "grant.txt")), "AbCdEfGh_-012345");
-    for (const off of ["repeated.txt", "encoded_slash.txt", "long.txt", "extra_key.txt"]) {
+    assert.equal(
+      parseRevokeForm(FORM, seed("revoke_form", "approval.txt")),
+      "0123456789abcdef0123456789abcdef",
+    );
+    for (const off of [
+      "repeated.txt",
+      "encoded_slash.txt",
+      "long.txt",
+      "extra_key.txt",
+      "upper_hex.txt",
+      "old_field.txt",
+    ]) {
       assert.equal(parseRevokeForm(FORM, seed("revoke_form", off)), null, off);
     }
   });
