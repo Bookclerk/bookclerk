@@ -264,7 +264,10 @@ pub async fn run_library_index_deliveries(
             }
         };
         match library.get_domain_event(&delivery.event_id).await {
-            Ok(Some(event)) => batch.push((event, delivery)),
+            Ok(Some(event)) => {
+                crate::event_worker::note_batched_delivery(&delivery);
+                batch.push((event, delivery));
+            }
             Ok(None) => {
                 let _ = library
                     .dead_letter_event_delivery(&delivery.fence(), "parent event missing")
