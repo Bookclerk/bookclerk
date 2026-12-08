@@ -54,6 +54,7 @@ mod json;
 mod manifest_caps;
 pub mod mux;
 pub mod net;
+pub mod otlp;
 mod pass_fd;
 pub mod protocol;
 pub mod resume;
@@ -185,12 +186,23 @@ pub use bookclerk_plugin_abi::{
     MAX_HOST_FILE_BYTES, MAX_HOST_FILE_ENTRIES,
 };
 pub use bookclerk_plugin_abi::{
+    MetricsTemporality, ObservabilityBatch, ObservabilityDestination,
+    ObservabilityDestinationClient, ObservabilityEncoding, ObservabilityOutcome,
+    ObservabilityPartial, ObservabilityRetry, ObservabilitySignal, MAX_OBSERVABILITY_BATCH_BYTES,
+    MAX_OBSERVABILITY_MESSAGE_BYTES, MAX_OBSERVABILITY_RETRY_AFTER_MS,
+    OBSERVABILITY_CALL_DEADLINE_MS,
+};
+pub use bookclerk_plugin_abi::{
     NetworkGrant, SettingGrantState, SettingNetwork, SettingNetworkGrant, MAX_NETWORK_GRANT_ENTRIES,
 };
 pub use bookclerk_plugin_abi::{
     WebhookAckRequest, WebhookDelivered, WebhookDelivery, WebhookHandler, WebhookHeader,
     WebhookPullPage, WebhookPullRequest, Webhooks, MAX_WEBHOOK_PULL_BATCH,
     MAX_WEBHOOK_VISIBILITY_MS,
+};
+pub use otlp::{
+    otlp_outcome, outcome_from_network_error, parse_partial_success, parse_retry_after,
+    OtlpPartialSuccess,
 };
 
 /// Serves a [`PluginWorker`] on stdin/stdout (Cap'n Proto RPC).

@@ -17166,6 +17166,86 @@ var NotifierEntrypoint = class extends NamedEntrypoint {
     return Promise.reject(unsupported("checkDeliverability"));
   }
 };
+var ObservabilityDestinationEntrypoint = class extends NamedEntrypoint {
+  static bookclerkMethods = Object.freeze(["health", "logs", "traces", "metrics"]);
+  /**
+   * Reports whether the platform can be reached with the current settings.
+   *
+   * @returns Health flag plus detail.
+   */
+  health() {
+    return Promise.resolve({ ok: true, detail: "" });
+  }
+  /**
+   * Sends one batch of log records.
+   *
+   * @param _batch - One OTLP `ExportLogsServiceRequest` and its attempt.
+   * @returns What became of the batch.
+   */
+  logs(_batch) {
+    return Promise.reject(unsupported("logs"));
+  }
+  /**
+   * Sends one batch of spans.
+   *
+   * @param _batch - One OTLP `ExportTraceServiceRequest` and its attempt.
+   * @returns What became of the batch.
+   */
+  traces(_batch) {
+    return Promise.reject(unsupported("traces"));
+  }
+  /**
+   * Sends one batch of metric data points.
+   *
+   * @param _batch - One OTLP `ExportMetricsServiceRequest` and its attempt.
+   * @returns What became of the batch.
+   */
+  metrics(_batch) {
+    return Promise.reject(unsupported("metrics"));
+  }
+};
+var observabilityOutcome = Object.freeze({
+  /**
+   * The platform took every record.
+   *
+   * @returns The `ok` outcome.
+   */
+  ok() {
+    return { kind: "ok" };
+  },
+  /**
+   * The platform took the batch but refused some records for good (OTLP
+   * partial success); never retried.
+   *
+   * @param rejectedRecords - Records the platform refused.
+   * @param message - The platform's reason.
+   * @returns The `partial` outcome.
+   */
+  partial(rejectedRecords, message) {
+    return { kind: "partial", value: { rejectedRecords, message } };
+  },
+  /**
+   * The batch was not taken and may succeed later (OTLP 408, 429, 502, 503,
+   * 504 or a network failure).
+   *
+   * @param retryAfterMs - The platform's `Retry-After`, in milliseconds; omit
+   *   to let the host back off.
+   * @param message - Why.
+   * @returns The `retry` outcome.
+   */
+  retry(retryAfterMs, message) {
+    return { kind: "retry", value: { retryAfterMs, message } };
+  },
+  /**
+   * The batch was refused for good.
+   *
+   * @param message - Why.
+   * @returns The `failed` outcome.
+   */
+  failed(message) {
+    return { kind: "failed", value: message };
+  }
+});
 var IngressEntrypoint = class extends NamedEntrypoint {
   static bookclerkMethods = Object.freeze(["start", "health", "stop"]);
   /**
@@ -17208,7 +17288,8 @@ var ENTRYPOINT_BINDINGS = Object.freeze({
   notifier: "PLUGIN_NOTIFIER",
   ingress: "PLUGIN_INGRESS",
   ai: "PLUGIN_AI",
-  provisioning: "PLUGIN_PROVISIONING"
+  provisioning: "PLUGIN_PROVISIONING",
+  observabilityDestination: "PLUGIN_OBSERVABILITY_DESTINATION"
 });
 var ENTRYPOINT_CLASSES = Object.freeze({
   storefront: "Storefront",
@@ -17223,7 +17304,8 @@ var ENTRYPOINT_CLASSES = Object.freeze({
   notifier: "Notifier",
   ingress: "Ingress",
   ai: "Ai",
-  provisioning: "Provisioning"
+  provisioning: "Provisioning",
+  observabilityDestination: "ObservabilityDestination"
 });
 var AUTHOR_DISPATCH_METHODS = Object.freeze([
   "bookclerkDescribe",
@@ -21290,6 +21372,7 @@ export {
   NamedEntrypoint,
   NotifierEntrypoint,
   ObjectStoreDestination,
+  ObservabilityDestinationEntrypoint,
   OidcEntrypoint,
   PLUGIN_MIGRATION_APPLY_OVERHEAD,
   PRODUCT_API_VERSION,
@@ -21362,6 +21445,7 @@ export {
   languageRank,
   normalizeIdentifier,
   normalizeLanguage,
+  observabilityOutcome,
   orderChanges,
   packEmbeddingVectors,
   parseDbValue,

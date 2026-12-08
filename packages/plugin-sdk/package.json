@@ -59,6 +59,7 @@
     "test:fetch-stream": "node scripts/test-fetch-stream.mjs",
     "test:object-store": "node scripts/test-object-store.mjs",
     "test:webhooks": "node scripts/test-webhooks.mjs",
+    "test:otlp": "node scripts/test-otlp.mjs",
     "test:db-adapter": "node scripts/test-db-adapter.mjs",
     "test:plugin-migrations": "node scripts/test-plugin-migrations.mjs",
     "test:entrypoints": "node scripts/test-entrypoints.mjs",

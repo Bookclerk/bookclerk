@@ -99,6 +99,8 @@ from ._abi import (  # noqa: E402  (re-export)
     MAX_CHANGES_PAGE,
     MAX_CHECKPOINT_BYTES,
     MAX_LIST_PAGE,
+    MAX_OBSERVABILITY_MESSAGE_BYTES,
+    MAX_OBSERVABILITY_RETRY_AFTER_MS,
     MAX_PLUGIN_MIGRATION_OPS,
     MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES,
     MAX_PLUGIN_MIGRATION_TOTAL_OPS,
@@ -165,6 +167,17 @@ __all__ = [
     "AiBinding",
     "AiEntrypoint",
     "NotifierEntrypoint",
+    "ObservabilityDestinationEntrypoint",
+    "gzip_body",
+    "observability_failed",
+    "observability_ok",
+    "observability_partial",
+    "observability_retry",
+    "otlp_outcome",
+    "outcome_from_network_error",
+    "outcome_from_otlp_response",
+    "parse_partial_success",
+    "parse_retry_after",
     "NotifyBinding",
     "pack_embedding_vectors",
     "unpack_embedding_vectors",
@@ -3550,6 +3563,374 @@ class NotifierEntrypoint(NamedEntrypoint):
         default accepts the address as given.
         """
         return {"addressJson": params["addressJson"]}
+
+
+class ObservabilityDestinationEntrypoint(NamedEntrypoint):
+    """``observabilityDestination`` entrypoint: sends logs, traces and metrics.
+
+    The host taps its own telemetry after redaction, batches it per signal
+    and calls one handler per batch; each batch's ``body`` is one OTLP export
+    request in the ``[observability] encoding`` the manifest chose. The host
+    owns retries: return :func:`observability_retry` (or raise
+    ``unavailable`` / ``rate_limited``) for a failure worth retrying, and
+    :func:`otlp_outcome` turns an OTLP/HTTP answer into the right outcome.
+    """
+
+    bookclerk_methods = ("health", "logs", "traces", "metrics")
+
+    async def health(self) -> abi.HealthOk:
+        """Report whether the platform can be reached (``HealthOk``)."""
+        return {"ok": True, "detail": ""}
+
+    async def logs(self, _batch: abi.ObservabilityBatch) -> abi.ObservabilityOutcome:
+        """Send one ``ExportLogsServiceRequest`` (``ObservabilityOutcome``)."""
+        raise _unsupported("logs")
+
+    async def traces(self, _batch: abi.ObservabilityBatch) -> abi.ObservabilityOutcome:
+        """Send one ``ExportTraceServiceRequest`` (``ObservabilityOutcome``)."""
+        raise _unsupported("traces")
+
+    async def metrics(self, _batch: abi.ObservabilityBatch) -> abi.ObservabilityOutcome:
+        """Send one ``ExportMetricsServiceRequest`` (``ObservabilityOutcome``)."""
+        raise _unsupported("metrics")
+
+
+_OTLP_RETRYABLE_STATUSES = frozenset({408, 429, 502, 503, 504})
+"""HTTP statuses the OTLP/HTTP specification says to retry."""
+
+
+def observability_ok() -> abi.ObservabilityOutcome:
+    """The platform took every record.
+
+    Returns:
+        The ``ok`` outcome.
+    """
+    return {"kind": "ok"}
+
+
+def observability_partial(
+    rejected_records: int, message: str | None = None
+) -> abi.ObservabilityOutcome:
+    """The platform took the batch but refused some records for good.
+
+    Args:
+        rejected_records: Records the platform refused.
+        message: The platform's reason.
+
+    Returns:
+        The ``partial`` outcome; never retried.
+    """
+    value: abi.ObservabilityPartial = {"rejectedRecords": rejected_records}
+    if message:
+        value["message"] = _clip_message(message)
+    return {"kind": "partial", "value": value}
+
+
+def observability_retry(
+    retry_after_ms: int | None = None, message: str | None = None
+) -> abi.ObservabilityOutcome:
+    """The batch was not taken and may succeed later.
+
+    Args:
+        retry_after_ms: The platform's ``Retry-After`` in milliseconds; ``None``
+            lets the host back off on its own.
+        message: Why.
+
+    Returns:
+        The ``retry`` outcome.
+    """
+    value: abi.ObservabilityRetry = {}
+    if retry_after_ms is not None:
+        value["retryAfterMs"] = min(max(0, retry_after_ms), MAX_OBSERVABILITY_RETRY_AFTER_MS)
+    if message:
+        value["message"] = _clip_message(message)
+    return {"kind": "retry", "value": value}
+
+
+def observability_failed(message: str) -> abi.ObservabilityOutcome:
+    """The batch was refused for good.
+
+    Args:
+        message: Why.
+
+    Returns:
+        The ``failed`` outcome.
+    """
+    return {"kind": "failed", "value": _clip_message(message)}
+
+
+def otlp_outcome(
+    status: int,
+    retry_after: str | None,
+    content_type: str | None,
+    body: bytes,
+    now: float | None = None,
+) -> abi.ObservabilityOutcome:
+    """Turn one OTLP/HTTP answer into an outcome.
+
+    ``2xx`` is ``ok``, or ``partial`` when its ``partial_success`` rejected
+    records; ``408``, ``429``, ``502``, ``503`` and ``504`` are ``retry``
+    with the receiver's ``Retry-After``; anything else is ``failed`` with the
+    receiver's message.
+
+    Args:
+        status: The HTTP status code.
+        retry_after: The ``Retry-After`` header, or ``None``.
+        content_type: The ``Content-Type`` header, or ``None``.
+        body: The response body.
+        now: The current Unix time in seconds, for an HTTP-date
+            ``Retry-After``; defaults to the clock.
+
+    Returns:
+        What became of the batch.
+    """
+    if 200 <= status < 300:
+        partial = parse_partial_success(content_type, body)
+        if partial is not None and partial[0] > 0:
+            return observability_partial(partial[0], partial[1] or None)
+        return observability_ok()
+    reason = f"HTTP {status}{_otlp_status_message(content_type, body)}"
+    if status in _OTLP_RETRYABLE_STATUSES:
+        return observability_retry(
+            parse_retry_after(retry_after, time.time() if now is None else now), reason
+        )
+    return observability_failed(reason)
+
+
+async def outcome_from_otlp_response(resp: Any) -> abi.ObservabilityOutcome:
+    """Read a ``fetch`` answer from an OTLP/HTTP receiver; see :func:`otlp_outcome`.
+
+    Args:
+        resp: The receiver's response (a JS ``Response`` or anything with
+            ``status``, ``headers.get`` and ``arrayBuffer()``). Its body is
+            consumed.
+
+    Returns:
+        What became of the batch.
+    """
+    headers = resp.headers
+    body = bytes(await resp.arrayBuffer()) if hasattr(resp, "arrayBuffer") else b""
+    return otlp_outcome(
+        int(resp.status), headers.get("retry-after"), headers.get("content-type"), body
+    )
+
+
+def outcome_from_network_error(error: BaseException) -> abi.ObservabilityOutcome:
+    """Turn a failed ``fetch`` (no answer at all) into a ``retry``.
+
+    Args:
+        error: What ``fetch`` raised.
+
+    Returns:
+        A ``retry`` outcome that lets the host back off.
+    """
+    return observability_retry(None, f"network: {error}")
+
+
+def gzip_body(body: bytes) -> bytes:
+    """Compress a body with gzip, for ``Content-Encoding: gzip``.
+
+    Args:
+        body: The bytes to compress.
+
+    Returns:
+        The gzip stream's bytes.
+    """
+    import gzip
+
+    return gzip.compress(body, mtime=0)
+
+
+def parse_retry_after(value: str | None, now: float) -> int | None:
+    """Parse a ``Retry-After`` header: delay seconds or an HTTP date.
+
+    Args:
+        value: The header, or ``None``.
+        now: The current Unix time in seconds.
+
+    Returns:
+        The wait in milliseconds, capped at ``MAX_OBSERVABILITY_RETRY_AFTER_MS``,
+        or ``None`` when the header is absent or unreadable.
+    """
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.isascii() and text.isdigit():
+        wait_ms = int(text[:12]) * 1000 if len(text) <= 12 else MAX_OBSERVABILITY_RETRY_AFTER_MS
+    else:
+        from email.utils import parsedate_to_datetime
+
+        try:
+            at = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=UTC)
+        wait_ms = round((at.timestamp() - now) * 1000)
+    return min(max(0, wait_ms), MAX_OBSERVABILITY_RETRY_AFTER_MS)
+
+
+def parse_partial_success(content_type: str | None, body: bytes) -> tuple[int, str] | None:
+    """Read the ``partial_success`` of an OTLP export response.
+
+    The three signals share its layout: field 1 holds the rejected count,
+    field 2 the message.
+
+    Args:
+        content_type: The ``Content-Type`` header, or ``None``.
+        body: The response body.
+
+    Returns:
+        ``(rejected, message)``, or ``None`` when the body has none or cannot
+        be read (an unreadable ``2xx`` body still means the batch was taken).
+    """
+    if not body:
+        return None
+    if _is_json_content(content_type):
+        try:
+            parsed = json.loads(body)
+        except (ValueError, UnicodeDecodeError):
+            return None
+        partial = parsed.get("partialSuccess") if isinstance(parsed, dict) else None
+        if not isinstance(partial, dict):
+            return None
+        rejected = 0
+        for key in ("rejectedLogRecords", "rejectedSpans", "rejectedDataPoints"):
+            raw = partial.get(key)
+            try:
+                count = int(raw) if isinstance(raw, (int, str)) and not isinstance(raw, bool) else 0
+            except ValueError:
+                count = 0
+            if count > 0:
+                rejected = count
+        message = partial.get("errorMessage")
+        return rejected, message if isinstance(message, str) else ""
+    outer = _protobuf_fields(body)
+    if outer is None:
+        return None
+    inner = next((v for n, v in outer if n == 1 and isinstance(v, bytes)), None)
+    if inner is None:
+        return None
+    fields = _protobuf_fields(inner)
+    if fields is None:
+        return None
+    rejected, message = 0, ""
+    for number, value in fields:
+        if number == 1 and isinstance(value, int):
+            rejected = value
+        elif number == 2 and isinstance(value, bytes):
+            message = value.decode("utf-8", errors="replace")
+    return rejected, message
+
+
+def _is_json_content(content_type: str | None) -> bool:
+    """Whether a content type is ``application/json`` (parameters ignored)."""
+    return (content_type or "").split(";")[0].strip().lower() == "application/json"
+
+
+def _protobuf_fields(data: bytes) -> list[tuple[int, int | bytes]] | None:
+    """Split a protobuf message into varint and length-delimited fields.
+
+    Fixed-width fields are skipped.
+
+    Args:
+        data: The message bytes.
+
+    Returns:
+        ``(field number, value)`` pairs, or ``None`` when the message is
+        malformed.
+    """
+    fields: list[tuple[int, int | bytes]] = []
+    at = 0
+    while at < len(data):
+        key = _read_varint(data, at)
+        if key is None:
+            return None
+        tag, at = key
+        number, wire = tag >> 3, tag & 7
+        if number == 0:
+            return None
+        if wire == 0:
+            value = _read_varint(data, at)
+            if value is None:
+                return None
+            fields.append((number, value[0]))
+            at = value[1]
+        elif wire == 2:
+            length = _read_varint(data, at)
+            if length is None or length[0] > len(data) - length[1]:
+                return None
+            end = length[1] + length[0]
+            fields.append((number, data[length[1] : end]))
+            at = end
+        elif wire in (1, 5):
+            at += 8 if wire == 1 else 4
+            if at > len(data):
+                return None
+        else:
+            return None
+    return fields
+
+
+def _read_varint(data: bytes, at: int) -> tuple[int, int] | None:
+    """Read one base-128 varint.
+
+    Args:
+        data: The message bytes.
+        at: Where the varint starts.
+
+    Returns:
+        ``(value, offset after it)``, or ``None`` past the end or ten bytes.
+    """
+    value = 0
+    for i in range(10):
+        if at + i >= len(data):
+            return None
+        byte = data[at + i]
+        value |= (byte & 0x7F) << (7 * i)
+        if not byte & 0x80:
+            return value & 0xFFFF_FFFF_FFFF_FFFF, at + i + 1
+    return None
+
+
+def _otlp_status_message(content_type: str | None, body: bytes) -> str:
+    """Read the message of an error body (``google.rpc.Status``), if any.
+
+    Args:
+        content_type: The ``Content-Type`` header, or ``None``.
+        body: The response body.
+
+    Returns:
+        ``": <message>"``, or an empty string.
+    """
+    if not body:
+        return ""
+    kind = (content_type or "").lower()
+    if _is_json_content(content_type):
+        try:
+            parsed = json.loads(body)
+        except (ValueError, UnicodeDecodeError):
+            return ""
+        message = parsed.get("message") if isinstance(parsed, dict) else None
+        return f": {message}" if isinstance(message, str) and message else ""
+    if kind.startswith("application/x-protobuf"):
+        fields = _protobuf_fields(body) or []
+        message = next((v for n, v in fields if n == 2 and isinstance(v, bytes)), None)
+        return "" if message is None else f": {message.decode('utf-8', errors='replace')}"
+    if kind.startswith("text/"):
+        text = body[:MAX_OBSERVABILITY_MESSAGE_BYTES].decode("utf-8", errors="ignore").strip()
+        return f": {text}" if text else ""
+    return ""
+
+
+def _clip_message(message: str) -> str:
+    """Cut a message to ``MAX_OBSERVABILITY_MESSAGE_BYTES`` UTF-8 bytes on a character boundary."""
+    raw = message.encode("utf-8")
+    if len(raw) <= MAX_OBSERVABILITY_MESSAGE_BYTES:
+        return message
+    return raw[:MAX_OBSERVABILITY_MESSAGE_BYTES].decode("utf-8", errors="ignore")
 
 
 class ProvisioningEntrypoint(NamedEntrypoint):

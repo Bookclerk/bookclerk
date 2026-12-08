@@ -1314,6 +1314,7 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             "test:testkit-bindings",
             "test:tcp",
             "test:webhooks",
+            "test:otlp",
             "test:db-adapter",
             "test:plugin-migrations",
             "test:entrypoints",
