@@ -43,6 +43,8 @@ Bookclerk on your own computer first, see
 - [Backups, updates, import and export](backups.md): native backups,
   schema backups, updating, Libation and PostgreSQL export.
 - [Diagnostics](diagnostics.md): opt-in error reports.
+- [Observability](observability.md): send logs, traces and metrics to
+  an observability platform through destination plugins.
 - [CLI reference](cli-reference.md): every built-in `bookclerk` command
   and option (generated).
 - [Web API](api/README.md): every route the daemon serves, with example

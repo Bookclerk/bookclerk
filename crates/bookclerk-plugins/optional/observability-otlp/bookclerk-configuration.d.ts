@@ -10,7 +10,28 @@ import type { BookclerkEnv } from "@bookclerk/plugin-sdk/workerd";
 export interface Env extends BookclerkEnv {
   /** `[[settings]]` values (defaults merged with the instance document) decoded from the granted config payload. */
   CONFIG: {
-    preset: "custom" | "axiom" | "better-stack" | "coralogix" | "datadog" | "dynatrace" | "elastic" | "grafana-cloud" | "honeycomb" | "hyperdx" | "loki" | "mimir" | "new-relic" | "openobserve" | "prometheus" | "sentry" | "signoz" | "splunk-observability" | "sumo-logic" | "uptrace" | "victoriametrics";
+    preset:
+      | "custom"
+      | "axiom"
+      | "better-stack"
+      | "coralogix"
+      | "datadog"
+      | "dynatrace"
+      | "elastic"
+      | "grafana-cloud"
+      | "honeycomb"
+      | "hyperdx"
+      | "loki"
+      | "mimir"
+      | "new-relic"
+      | "openobserve"
+      | "prometheus"
+      | "sentry"
+      | "signoz"
+      | "splunk-observability"
+      | "sumo-logic"
+      | "uptrace"
+      | "victoriametrics";
     endpoint: string | undefined;
     instance_id: string | undefined;
     dataset: string | undefined;

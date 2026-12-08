@@ -51,6 +51,7 @@ extending its base:
 | `entrypoints = ["notifier"]` | `Notifier` | `NotifierEntrypoint` |
 | `entrypoints = ["ingress"]` | `Ingress` | `IngressEntrypoint` |
 | `entrypoints = ["provisioning"]` | `Provisioning` | `ProvisioningEntrypoint` |
+| `entrypoints = ["observabilityDestination"]` | `ObservabilityDestination` | `ObservabilityDestinationEntrypoint` |
 | `entrypoints = ["ai"]` | `Ai` | `AiEntrypoint` |
 
 ```ts

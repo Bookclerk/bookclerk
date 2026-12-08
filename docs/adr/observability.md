@@ -3,7 +3,9 @@
 - **Status:** Accepted; partly implemented (see [Status of the work](#status-of-the-work)); decision 2 amended 2026-11-19 (see [Amendment: what the ring keeps](#amendment-what-the-ring-keeps))
 - **Date:** 2026-10-24
 - **Related:** [Diagnostics](../server/diagnostics.md),
-  [Operations](../server/operations.md)
+  [Operations](../server/operations.md),
+  [Observability destinations](observability-destinations.md) (sending
+  the same logs and traces, plus metrics, to observability platforms)
 
 ## Context
 

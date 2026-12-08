@@ -4,7 +4,7 @@
  * Every preset is only values a custom destination could also be given: a
  * base URL (or none, when each account has its own), a path per signal and
  * how the token travels. A signal a platform does not take has no path.
- * Sources: each vendor's OTLP/HTTP ingest documentation, as listed in
+ * Sources: each vendor's OTLP/HTTP ingest documentation, summarized in
  * `docs/server/observability.md`.
  */
 /** The OTLP/HTTP default paths. */

@@ -1003,7 +1003,9 @@ function validateObservability(m: Manifest): void {
     return;
   }
   if (!exported) {
-    throw new Error("plugin.toml: `[observability]` needs the `observabilityDestination` entrypoint");
+    throw new Error(
+      "plugin.toml: `[observability]` needs the `observabilityDestination` entrypoint",
+    );
   }
   for (const key of Object.keys(table)) {
     if (!OBSERVABILITY_KEYS.has(key)) {
@@ -1012,7 +1014,9 @@ function validateObservability(m: Manifest): void {
   }
   const signals = table.signals;
   if (!Array.isArray(signals) || !signals.every((s) => OBSERVABILITY_SIGNALS.has(String(s)))) {
-    throw new Error("plugin.toml: `[observability].signals` must list `logs`, `traces` or `metrics`");
+    throw new Error(
+      "plugin.toml: `[observability].signals` must list `logs`, `traces` or `metrics`",
+    );
   }
   if (signals.length === 0) {
     throw new Error("plugin.toml: `[observability].signals` is empty");
@@ -1020,10 +1024,20 @@ function validateObservability(m: Manifest): void {
   if (new Set(signals).size !== signals.length) {
     throw new Error("plugin.toml: `[observability].signals` names a signal twice");
   }
-  if (table.encoding != null && table.encoding !== "otlp-json" && table.encoding !== "otlp-protobuf") {
-    throw new Error('plugin.toml: `[observability].encoding` must be "otlp-json" or "otlp-protobuf"');
+  if (
+    table.encoding != null &&
+    table.encoding !== "otlp-json" &&
+    table.encoding !== "otlp-protobuf"
+  ) {
+    throw new Error(
+      'plugin.toml: `[observability].encoding` must be "otlp-json" or "otlp-protobuf"',
+    );
   }
-  if (table.temporality != null && table.temporality !== "cumulative" && table.temporality !== "delta") {
+  if (
+    table.temporality != null &&
+    table.temporality !== "cumulative" &&
+    table.temporality !== "delta"
+  ) {
     throw new Error('plugin.toml: `[observability].temporality` must be "cumulative" or "delta"');
   }
   const batchBytes = observabilityNumber(table, "max_batch_bytes", MAX_OBSERVABILITY_BATCH_BYTES);
@@ -1038,7 +1052,9 @@ function validateObservability(m: Manifest): void {
   }
   const recordBytes = observabilityNumber(table, "max_record_bytes", 262144);
   if (recordBytes < 1024 || recordBytes > batchBytes) {
-    throw new Error("plugin.toml: `[observability].max_record_bytes` must be 1024..=max_batch_bytes");
+    throw new Error(
+      "plugin.toml: `[observability].max_record_bytes` must be 1024..=max_batch_bytes",
+    );
   }
   const flush = observabilityNumber(table, "flush_interval", 10);
   if (flush < 1 || flush > 60) {

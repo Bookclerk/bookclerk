@@ -474,6 +474,24 @@ third-party model plugin that asks for network access, treat it as a
 service that receives your library's descriptions and your patrons'
 search queries.
 
+### Plugins that receive observability data
+
+An [observability destination](abi.md#observability-destinations) asks
+for one grant per signal it lists under
+[`[observability].signals`](manifest.md#observability-observability-destinations):
+`observability:logs`, `observability:traces` and
+`observability:metrics`, shown in the consent summary as observability
+signals. Without the grant the host sends that signal nothing.
+
+What it receives is the host's own logs, spans and metrics after
+redaction (registered secrets and email addresses are always removed;
+the destination's `reports` redaction also hides titles, paths and
+account ids). Before approving a third-party destination, treat it as a
+service that sees what your server is doing. The manifest rules keep a
+destination to this one job, and a destination that binds a database
+may have no network grant, so what it keeps cannot leave the machine
+through it.
+
 ## Consent before enable (and every spawn)
 
 Third-party (and newly installed) plugins need an explicit permission
