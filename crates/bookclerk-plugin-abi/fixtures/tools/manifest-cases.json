@@ -1420,6 +1420,83 @@
       "name": "host env binding is reserved",
       "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n\n[[databases]]\nbinding = \"HOST_ENV\"\n",
       "error": "plugin.toml: [[databases]] binding `HOST_ENV` is reserved for the host grants"
+    },
+    {
+      "name": "observability destination",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\nencoding = \"otlp-json\"\ntemporality = \"delta\"\n",
+      "error": null
+    },
+    {
+      "name": "observability destination without its table",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "error": "plugin.toml: `[observability]` is required for a plugin with the `observabilityDestination` entrypoint"
+    },
+    {
+      "name": "observability table without the entrypoint",
+      "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\n",
+      "error": "plugin.toml: `[observability]` needs the `observabilityDestination` entrypoint"
+    },
+    {
+      "name": "observability with no signals",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = []\n",
+      "error": "plugin.toml: `[observability].signals` is empty"
+    },
+    {
+      "name": "observability signal twice",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\", \"logs\"]\n",
+      "error": "plugin.toml: `[observability].signals` names a signal twice"
+    },
+    {
+      "name": "observability batch bytes too small",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\nmax_batch_bytes = 1000\n",
+      "error": "plugin.toml: `[observability].max_batch_bytes` must be 65536..=8388608"
+    },
+    {
+      "name": "observability batch records zero",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\nmax_batch_records = 0\n",
+      "error": "plugin.toml: `[observability].max_batch_records` must be 1..=100000"
+    },
+    {
+      "name": "observability record bytes too small",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\nmax_record_bytes = 100\n",
+      "error": "plugin.toml: `[observability].max_record_bytes` must be 1024..=max_batch_bytes"
+    },
+    {
+      "name": "observability flush interval zero",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\nflush_interval = 0\n",
+      "error": "plugin.toml: `[observability].flush_interval` must be 1..=60"
+    },
+    {
+      "name": "observability destination with another entrypoint",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\", \"cli\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\n",
+      "error": "plugin.toml: an observability destination exports only `observabilityDestination` (and `provisioning`)"
+    },
+    {
+      "name": "observability destination producing events",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\n[[events.producers]]\ntype = \"thing_done\"\n",
+      "error": "plugin.toml: an observability destination takes no events, queues, jobs, crons, webhooks, sockets, notifications or model calls"
+    },
+    {
+      "name": "observability destination with a database and network",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"outbound\"\ndomains = [\"otlp.example.com\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\n[[databases]]\nbinding = \"DB\"\n",
+      "error": "plugin.toml: an observability destination binds a database only with no network access"
+    },
+    {
+      "name": "observability destination with a database and no network",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\n[[databases]]\nbinding = \"DB\"\n",
+      "error": null
     }
   ]
 }

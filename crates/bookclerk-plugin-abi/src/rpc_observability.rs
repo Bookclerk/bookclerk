@@ -162,3 +162,114 @@ impl ObservabilityDestination for ObservabilityDestinationClient {
         .map_err(from_capnp)?
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::missing_panics_doc)]
+mod tests {
+    use super::*;
+    use crate::generated::{ObservabilityPartial, ObservabilityRetry, ObservabilitySignal};
+    use crate::PluginErrorCode;
+
+    /// A destination that answers logs with a retry and traces with a
+    /// partial success, and keeps the defaults for the rest.
+    struct Platform;
+
+    #[async_trait::async_trait(?Send)]
+    impl ObservabilityDestination for Platform {
+        async fn logs(&self, batch: ObservabilityBatch) -> Result<ObservabilityOutcome> {
+            assert_eq!(batch.body, b"logs");
+            Ok(ObservabilityOutcome::Retry(ObservabilityRetry {
+                retry_after_ms: Some(1_500),
+                message: Some("busy".into()),
+            }))
+        }
+
+        async fn traces(&self, batch: ObservabilityBatch) -> Result<ObservabilityOutcome> {
+            Ok(ObservabilityOutcome::Partial(ObservabilityPartial {
+                rejected_records: u64::from(batch.record_count),
+                message: None,
+            }))
+        }
+    }
+
+    /// A destination that keeps every default.
+    struct Defaults;
+
+    #[async_trait::async_trait(?Send)]
+    impl ObservabilityDestination for Defaults {}
+
+    /// A host-side client for `inner`.
+    fn client_for(inner: Arc<dyn ObservabilityDestination>) -> ObservabilityDestinationClient {
+        ObservabilityDestinationClient::new(capnp_rpc::new_client(ObservabilityDestinationServer {
+            inner,
+        }))
+    }
+
+    /// A batch of `signal` with `body`.
+    fn batch(signal: ObservabilitySignal, body: &[u8]) -> ObservabilityBatch {
+        ObservabilityBatch {
+            signal,
+            body: body.to_vec(),
+            record_count: 4,
+            attempt: 1,
+            ..ObservabilityBatch::default()
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn batches_and_replies_cross_the_connection() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let client = client_for(Arc::new(Platform));
+                assert!(client.health().await.expect("healthy").ok);
+                assert_eq!(
+                    client
+                        .logs(batch(ObservabilitySignal::Logs, b"logs"))
+                        .await
+                        .expect("answered"),
+                    ObservabilityOutcome::Retry(ObservabilityRetry {
+                        retry_after_ms: Some(1_500),
+                        message: Some("busy".into()),
+                    })
+                );
+                assert_eq!(
+                    client
+                        .traces(batch(ObservabilitySignal::Traces, b"spans"))
+                        .await
+                        .expect("answered"),
+                    ObservabilityOutcome::Partial(ObservabilityPartial {
+                        rejected_records: 4,
+                        message: None,
+                    })
+                );
+                let unsupported = client
+                    .metrics(batch(ObservabilitySignal::Metrics, b"points"))
+                    .await
+                    .expect_err("no metrics handler");
+                assert_eq!(unsupported.code, PluginErrorCode::Unsupported);
+
+                let defaults = client_for(Arc::new(Defaults));
+                assert!(defaults.health().await.expect("healthy").ok);
+                for (signal, result) in [
+                    (
+                        ObservabilitySignal::Logs,
+                        defaults.logs(batch(ObservabilitySignal::Logs, b"")).await,
+                    ),
+                    (
+                        ObservabilitySignal::Traces,
+                        defaults
+                            .traces(batch(ObservabilitySignal::Traces, b""))
+                            .await,
+                    ),
+                ] {
+                    assert_eq!(
+                        result.expect_err("unsupported").code,
+                        PluginErrorCode::Unsupported,
+                        "{signal:?}"
+                    );
+                }
+            })
+            .await;
+    }
+}

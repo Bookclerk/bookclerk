@@ -414,3 +414,153 @@ pub(crate) async fn put_observability_domain(
             .into_response()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config_authority::{control_plane_test_state, tests::enrolled};
+    use bookclerk_plugin_abi::{MetricsTemporality, ObservabilityEncoding, ObservabilitySignal};
+    use http_body_util::BodyExt;
+
+    /// A one-record logs batch.
+    fn batch() -> ObservabilityBatch {
+        ObservabilityBatch {
+            signal: ObservabilitySignal::Logs,
+            encoding: ObservabilityEncoding::OtlpJson,
+            body: b"{}".to_vec(),
+            record_count: 1,
+            attempt: 1,
+            dropped_records: None,
+            temporality: MetricsTemporality::Cumulative,
+            first_time_unix_nano: 1,
+            last_time_unix_nano: 1,
+        }
+    }
+
+    /// The JSON body of an error response.
+    async fn body_of(response: Response) -> (StatusCode, serde_json::Value) {
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn the_domain_reads_defaults_then_applies_and_refuses_stale_writes() {
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        let (store, _session, mut config, files) = enrolled().await;
+        config.paths = Some(bookclerk_config::Paths::from_files_dir(
+            files.path().to_path_buf(),
+        ));
+        let state = Arc::new(control_plane_test_state(store, config));
+
+        let Json(current) = get_observability_domain(State(state.clone()))
+            .await
+            .unwrap();
+        let current = serde_json::to_value(&current).unwrap();
+        assert_eq!(current["revision"], 0);
+        assert!(current.get("updated_at").is_none());
+        assert_eq!(current["settings"]["enabled"], false);
+
+        let invalid: PutObservabilityDomainRequest = serde_json::from_value(serde_json::json!({
+            "expected_revision": 0,
+            "settings": {"head_sampling_rate": 2.0}
+        }))
+        .unwrap();
+        let (status, body) = body_of(
+            put_observability_domain(State(state.clone()), Json(invalid))
+                .await
+                .unwrap_err(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body["error"]
+            .as_str()
+            .unwrap()
+            .contains("head_sampling_rate"));
+
+        let unknown: PutObservabilityDomainRequest = serde_json::from_value(serde_json::json!({
+            "expected_revision": 0,
+            "settings": {"enabled": true, "logs": {"destinations": ["nowhere"]}}
+        }))
+        .unwrap();
+        let (status, body) = body_of(
+            put_observability_domain(State(state.clone()), Json(unknown))
+                .await
+                .unwrap_err(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            body["error"].as_str().unwrap().contains("nowhere"),
+            "{body}"
+        );
+
+        let request = || -> PutObservabilityDomainRequest {
+            serde_json::from_value(serde_json::json!({
+                "expected_revision": 0,
+                "settings": {"enabled": true, "head_sampling_rate": 0.5}
+            }))
+            .unwrap()
+        };
+        let Json(applied) = put_observability_domain(State(state.clone()), Json(request()))
+            .await
+            .unwrap();
+        let applied = serde_json::to_value(&applied).unwrap();
+        assert_eq!(applied["revision"], 1);
+        assert_eq!(applied["updated_by"], "operator");
+        assert_eq!(applied["settings"]["head_sampling_rate"], 0.5);
+
+        let Json(read) = get_observability_domain(State(state.clone()))
+            .await
+            .unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap()["revision"], 1);
+
+        let (status, body) = body_of(
+            put_observability_domain(State(state.clone()), Json(request()))
+                .await
+                .unwrap_err(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body,
+            serde_json::json!({"error": "revision_conflict", "current_revision": 1})
+        );
+    }
+
+    #[tokio::test]
+    async fn batches_for_instances_not_running_here_are_refused() {
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        let (store, _session, mut config, files) = enrolled().await;
+        config.paths = Some(bookclerk_config::Paths::from_files_dir(
+            files.path().to_path_buf(),
+        ));
+        let state = Arc::new(control_plane_test_state(store, config));
+        let key = DestinationKey("missing".into());
+        let sender = IntegrationSender {
+            state: Arc::downgrade(&state),
+        };
+        let err = sender.send(&key, batch()).await.unwrap_err();
+        assert!(err.to_string().contains("not running"), "{err}");
+        assert!(sender.is_awake(&key));
+        {
+            let _writer = state.integrations.write().await;
+            assert!(sender.is_awake(&key), "a registry being rebuilt is awake");
+        }
+        let library = state.library_snapshot().await;
+        assert!(running_destinations(&state, &library)
+            .await
+            .unwrap()
+            .is_empty());
+        let resource = resource_base(&state, &library).await;
+        assert_eq!(resource.service_version, env!("CARGO_PKG_VERSION"));
+        assert!(!resource.library_id.is_empty());
+        assert_eq!(resource.host_name, host_name());
+        // No pipeline was started in this process: nothing to refresh.
+        refresh(&state).await.unwrap();
+        drop(state);
+        let err = sender.send(&key, batch()).await.unwrap_err();
+        assert!(err.to_string().contains("stopping"), "{err}");
+        assert!(sender.is_awake(&key));
+    }
+}

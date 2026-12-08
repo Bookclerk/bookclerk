@@ -940,4 +940,116 @@ mod tests {
         assert!(LogLevel::Warn.admits(tracing::Level::ERROR));
         assert!(!LogLevel::Warn.admits(tracing::Level::INFO));
     }
+
+    #[test]
+    fn every_key_sets_its_field() {
+        let mut settings = ObservabilitySettingsV1::default();
+        for (key, value) in [
+            ("head_sampling_rate", "0.5"),
+            ("logs.enabled", "off"),
+            ("logs.head_sampling_rate", "0.25"),
+            ("logs.invocation_logs", "no"),
+            ("logs.level", "TRACE"),
+            ("logs.targets", "bookclerk_library=debug, hyper=error"),
+            ("logs.persist", "0"),
+            ("traces.enabled", "yes"),
+            ("traces.persist", "false"),
+            ("traces.destinations", "tempo"),
+            ("metrics.enabled", "on"),
+            ("metrics.interval", "30"),
+            ("metrics.built_in", "1"),
+            ("metrics.persist", "false"),
+            ("metrics.destinations", "a:cumulative,b"),
+            ("destinations.tempo.service_name", "shelf"),
+            ("destinations.tempo.environment", "prod"),
+            ("destinations.tempo.host_name", "true"),
+        ] {
+            settings.set_key(key, value).unwrap();
+        }
+        settings.validate().unwrap();
+        assert!((settings.head_sampling_rate - 0.5).abs() < f64::EPSILON);
+        assert!(!settings.logs.enabled && !settings.logs.invocation_logs && !settings.logs.persist);
+        assert_eq!(settings.logs.head_sampling_rate, Some(0.25));
+        assert_eq!(settings.logs.level, LogLevel::Trace);
+        assert_eq!(settings.logs.targets.len(), 2);
+        assert!(settings.traces.enabled && !settings.traces.persist);
+        assert_eq!(settings.traces.destinations, vec!["tempo"]);
+        assert!(settings.metrics.enabled && settings.metrics.built_in && !settings.metrics.persist);
+        assert_eq!(settings.metrics.interval, 30);
+        assert_eq!(
+            settings.metrics.destinations[0].temporality(),
+            Some(TemporalityKind::Cumulative)
+        );
+        assert_eq!(settings.metrics.destinations[1].temporality(), None);
+        let tempo = settings.options_for("tempo");
+        assert_eq!(tempo.service_name.as_deref(), Some("shelf"));
+        assert_eq!(tempo.environment.as_deref(), Some("prod"));
+        assert!(tempo.host_name);
+        settings
+            .set_key("destinations.tempo.environment", "")
+            .unwrap();
+        assert_eq!(settings.options_for("tempo").environment, None);
+        for (key, value, needle) in [
+            ("head_sampling_rate", "", "needs a value"),
+            ("logs.head_sampling_rate", "half", "number from 0 to 1"),
+            ("logs.level", "loud", "trace, debug"),
+            ("metrics.interval", "soon", "number of seconds"),
+            ("destinations.tempo.redaction", "none", "secrets or reports"),
+            (
+                "destinations.tempo.colour",
+                "red",
+                "not an observability setting",
+            ),
+            ("destinations.tempo", "x", "not an observability setting"),
+            ("destinations.tempo.host_name", "maybe", "true or false"),
+        ] {
+            let err = settings.set_key(key, value).unwrap_err();
+            assert!(err.0.contains(needle), "{key}: {err}");
+        }
+    }
+
+    #[test]
+    fn levels_parse_and_map_from_tracing() {
+        for (name, level) in [
+            ("trace", LogLevel::Trace),
+            ("debug", LogLevel::Debug),
+            ("info", LogLevel::Info),
+            ("warning", LogLevel::Warn),
+            ("error", LogLevel::Error),
+        ] {
+            assert_eq!(LogLevel::parse(name), Some(level));
+        }
+        assert_eq!(LogLevel::of(tracing::Level::TRACE), LogLevel::Trace);
+        assert_eq!(LogLevel::of(tracing::Level::DEBUG), LogLevel::Debug);
+        assert_eq!(LogLevel::of(tracing::Level::INFO), LogLevel::Info);
+        assert_eq!(LogLevel::of(tracing::Level::WARN), LogLevel::Warn);
+        assert_eq!(LogLevel::of(tracing::Level::ERROR), LogLevel::Error);
+        assert_eq!(Temporality::Cumulative.kind(), TemporalityKind::Cumulative);
+        assert_eq!(Temporality::Delta.kind(), TemporalityKind::Delta);
+    }
+
+    #[test]
+    fn oversized_lists_and_bad_names_are_refused() {
+        let mut settings = ObservabilitySettingsV1::default();
+        settings.logs.targets = (0..=MAX_TARGET_DIRECTIVES)
+            .map(|n| format!("t{n}=info"))
+            .collect();
+        assert!(settings.validate().unwrap_err().0.contains("more than"));
+        settings.logs.targets = vec!["bad target!=info".into()];
+        assert!(settings
+            .validate()
+            .unwrap_err()
+            .0
+            .contains("no valid target"));
+        settings.logs.targets.clear();
+        settings.logs.destinations = (0..=MAX_SIGNAL_DESTINATIONS)
+            .map(|n| format!("d{n}"))
+            .collect();
+        assert!(settings.validate().unwrap_err().0.contains("more than"));
+        settings.logs.destinations.clear();
+        settings
+            .set_key("destinations.x.environment", "a\nb")
+            .unwrap();
+        assert!(settings.validate().unwrap_err().0.contains("environment"));
+    }
 }

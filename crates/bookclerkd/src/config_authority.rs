@@ -3734,7 +3734,7 @@ pub(crate) mod tests {
         }
     }
 
-    async fn enrolled() -> (
+    pub(crate) async fn enrolled() -> (
         LibraryStore,
         bookclerk_library::control_plane::ControlPlaneSession,
         Config,

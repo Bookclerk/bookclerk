@@ -1968,6 +1968,11 @@ async fn observability_settings_start_absent_and_commit_under_compare_and_swap()
             current_revision: 2
         }
     );
+    // The same operation sent again reports the revision it made.
+    let replayed = replace_observability_settings(&store, &operator(), 1, &body, "obs-3")
+        .await
+        .unwrap();
+    assert_eq!(replayed, ObservabilityReplace::Replayed { revision: 2 });
     body.head_sampling_rate = 2.0;
     let invalid = replace_observability_settings(&store, &operator(), 2, &body, "obs-5")
         .await

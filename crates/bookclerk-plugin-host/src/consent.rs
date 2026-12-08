@@ -6308,6 +6308,70 @@ mode = "deny"
     }
 
     #[test]
+    fn observability_grants_follow_the_manifest() {
+        use bookclerk_plugin_manifest::ObservabilitySignalKind;
+        let parse = |entrypoints: &str, tables: &str| {
+            PluginManifest::parse(&format!(
+                r#"
+api_version = 3
+id = "otlp"
+runtime = "workerd"
+entrypoints = [{entrypoints}]
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+
+[capabilities.network]
+mode = "deny"
+{tables}
+"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(
+            observability_grant(ObservabilitySignalKind::Traces),
+            "observability:traces"
+        );
+        let baseline = consent_request_alias(&parse(
+            "\"observabilityDestination\"",
+            "[observability]\nsignals = [\"logs\", \"traces\"]\n",
+        ));
+        assert!(baseline.bindings.contains("observability:logs"));
+        let approved = validate_approved_grant(&baseline, &baseline).expect("declared signals");
+        let effective = effective_grant(&approved, &baseline);
+        assert!(effective.allows_observability(ObservabilitySignalKind::Logs));
+        assert!(effective.allows_observability(ObservabilitySignalKind::Traces));
+        assert!(!effective.allows_observability(ObservabilitySignalKind::Metrics));
+        let summary = consent_summary(&approved).join("\n");
+        assert!(
+            summary.contains("Receives the library's logs, traces after redaction"),
+            "{summary}"
+        );
+
+        // Narrowing drops a signal; it is then not granted.
+        let mut narrowed = baseline.clone();
+        narrowed.bindings.remove("observability:traces");
+        let narrowed = validate_approved_grant(&narrowed, &baseline).expect("narrow");
+        assert!(!effective_grant(&narrowed, &baseline)
+            .allows_observability(ObservabilitySignalKind::Traces));
+
+        // A plugin that declares no signal cannot be granted one.
+        let plain = consent_request_alias(&parse("\"cli\"", ""));
+        let mut widened = plain.clone();
+        widened
+            .bindings
+            .insert(observability_grant(ObservabilitySignalKind::Metrics));
+        let err = validate_approved_grant(&widened, &plain)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("grant observability signal `observability:metrics` is not declared"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn host_value_grants_follow_the_manifest_and_show_their_reasons() {
         let parse = |tables: &str| {
             PluginManifest::parse(&format!(

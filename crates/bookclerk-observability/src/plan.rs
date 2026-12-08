@@ -260,4 +260,14 @@ mod tests {
         assert!(!plan.admits(tracing::Level::INFO, "bookclerk_library::scan"));
         assert!(plan.admits(tracing::Level::INFO, "hyper"));
     }
+
+    #[test]
+    fn a_destination_named_only_for_a_signal_that_is_off_gets_nothing() {
+        let settings: ObservabilitySettingsV1 =
+            serde_json::from_str(r#"{"enabled":true,"traces":{"destinations":["loki"]}}"#).unwrap();
+        let (plan, notes) = Plan::resolve(&settings, ResourceBase::default(), find);
+        assert!(plan.destinations.is_empty());
+        assert!(notes[0].contains("receives nothing"), "{notes:?}");
+        assert_eq!(DestinationKey("inst-loki".into()).to_string(), "inst-loki");
+    }
 }

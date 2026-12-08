@@ -241,7 +241,7 @@ pub fn data_points(request: &ExportMetricsServiceRequest) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use opentelemetry::trace::{
         SpanContext, SpanId, SpanKind, Status, TraceFlags, TraceId, TraceState,
@@ -310,5 +310,74 @@ mod tests {
         assert!(metrics.collect(TemporalityKind::Delta).is_none());
         assert!(metrics.collect(TemporalityKind::Cumulative).is_some());
         assert!(metrics.collect(TemporalityKind::Cumulative).is_some());
+    }
+
+    #[test]
+    fn plugin_calls_and_jobs_carry_their_dimensions() {
+        let metrics = BuiltInMetrics::default();
+        metrics.record_span(&finished(
+            "plugin.call",
+            vec![
+                KeyValue::new("plugin", "libro"),
+                KeyValue::new("method", "storefront"),
+            ],
+        ));
+        metrics.record_span(&finished(
+            "job",
+            vec![KeyValue::new("job_kind", "library.scan")],
+        ));
+        metrics.record_span(&finished("event.deliver", vec![]));
+        metrics.record_span(&finished("http.request", vec![]));
+        metrics.record_dropped("grafana", "logs", 0);
+        let request = metrics.collect(TemporalityKind::Delta).unwrap();
+        let json = serde_json::to_string(&request).unwrap();
+        for needle in [
+            "libro",
+            "storefront",
+            "library.scan",
+            "bookclerk.job.duration",
+            "event",
+        ] {
+            assert!(json.contains(needle), "{needle}");
+        }
+        assert!(!json.contains("bookclerk.observability.dropped"));
+        let mut rm = ResourceMetrics::default();
+        let reader = SharedReader(Arc::new(ManualReader::builder().build()));
+        assert!(reader.collect(&mut rm).is_err(), "unregistered reader");
+        let _ = reader.force_flush();
+    }
+
+    #[test]
+    fn every_kind_of_metric_counts_its_points() {
+        use opentelemetry_proto::tonic::metrics::v1::{
+            metric::Data, ExponentialHistogram, ExponentialHistogramDataPoint, Gauge, Metric,
+            NumberDataPoint, ResourceMetrics as Rm, ScopeMetrics, Summary, SummaryDataPoint,
+        };
+        let metric = |data| Metric {
+            data,
+            ..Metric::default()
+        };
+        let request = ExportMetricsServiceRequest {
+            resource_metrics: vec![Rm {
+                scope_metrics: vec![ScopeMetrics {
+                    metrics: vec![
+                        metric(Some(Data::Gauge(Gauge {
+                            data_points: vec![NumberDataPoint::default(); 2],
+                        }))),
+                        metric(Some(Data::ExponentialHistogram(ExponentialHistogram {
+                            data_points: vec![ExponentialHistogramDataPoint::default()],
+                            aggregation_temporality: 0,
+                        }))),
+                        metric(Some(Data::Summary(Summary {
+                            data_points: vec![SummaryDataPoint::default(); 3],
+                        }))),
+                        metric(None),
+                    ],
+                    ..ScopeMetrics::default()
+                }],
+                ..Rm::default()
+            }],
+        };
+        assert_eq!(data_points(&request), 6);
     }
 }

@@ -409,4 +409,214 @@ mod tests {
         );
         assert_eq!(InvocationKind::of_span("db.batch"), None);
     }
+
+    use crate::metrics::tests::finished;
+    use opentelemetry::trace::Event;
+    use opentelemetry::KeyValue as OtelKeyValue;
+
+    /// The string value of attribute `key` of an OTLP log record.
+    fn log_attribute(log: &ScopedLog, key: &str) -> Option<any_value::Value> {
+        log.record
+            .attributes
+            .iter()
+            .find(|kv| kv.key == key)
+            .and_then(|kv| kv.value.clone())
+            .and_then(|v| v.value)
+    }
+
+    /// The body of an OTLP log record as text.
+    fn body(log: &ScopedLog) -> String {
+        match log.record.body.clone().and_then(|b| b.value) {
+            Some(any_value::Value::StringValue(text)) => text,
+            other => panic!("a string body, not {other:?}"),
+        }
+    }
+
+    #[test]
+    fn every_kind_and_outcome_has_its_cloudflare_name() {
+        for (name, kind, text) in [
+            ("http.request", InvocationKind::Request, "request"),
+            ("job", InvocationKind::Job, "job"),
+            ("event.deliver", InvocationKind::Event, "event"),
+            ("service.pass", InvocationKind::Scheduled, "scheduled"),
+            ("scheduler.scan", InvocationKind::Scheduled, "scheduled"),
+            ("plugin.call", InvocationKind::PluginCall, "plugin_call"),
+        ] {
+            assert_eq!(InvocationKind::of_span(name), Some(kind));
+            assert_eq!(kind.as_str(), text);
+        }
+        assert_eq!(Outcome::Ok.as_str(), "ok");
+        assert_eq!(Outcome::Exception.as_str(), "exception");
+        assert_eq!(Outcome::Canceled.as_str(), "canceled");
+        assert_eq!(Outcome::ExceededDeadline.as_str(), "exceededDeadline");
+    }
+
+    #[test]
+    fn a_recorded_outcome_wins_over_the_status() {
+        for (recorded, outcome) in [
+            ("cancelled", Outcome::Canceled),
+            ("canceled", Outcome::Canceled),
+            ("timed_out", Outcome::ExceededDeadline),
+            ("deadline_exceeded", Outcome::ExceededDeadline),
+            ("exceededDeadline", Outcome::ExceededDeadline),
+            ("failed", Outcome::Exception),
+            ("error", Outcome::Exception),
+            ("succeeded", Outcome::Ok),
+            ("done", Outcome::Ok),
+            ("ok", Outcome::Ok),
+        ] {
+            let mut span = finished("job", vec![OtelKeyValue::new("outcome", recorded)]);
+            span.status = Status::error("ignored");
+            assert_eq!(Outcome::of_span(&span), outcome, "{recorded}");
+        }
+        let mut unknown = finished("job", vec![OtelKeyValue::new("outcome", "odd")]);
+        assert_eq!(Outcome::of_span(&unknown), Outcome::Ok);
+        unknown.status = Status::error("boom");
+        assert_eq!(Outcome::of_span(&unknown), Outcome::Exception);
+        let served = finished("http.request", vec![OtelKeyValue::new("status", "502")]);
+        assert_eq!(status_code(&served), Some(502));
+        assert_eq!(Outcome::of_span(&served), Outcome::Exception);
+        let fine = finished("http.request", vec![OtelKeyValue::new("status", 200_i64)]);
+        assert_eq!(Outcome::of_span(&fine), Outcome::Ok);
+    }
+
+    #[test]
+    fn every_level_has_a_severity() {
+        assert_eq!(severity(Level::TRACE), SeverityNumber::Trace);
+        assert_eq!(severity(Level::DEBUG), SeverityNumber::Debug);
+        assert_eq!(severity(Level::INFO), SeverityNumber::Info);
+        assert_eq!(severity(Level::WARN), SeverityNumber::Warn);
+        assert_eq!(severity(Level::ERROR), SeverityNumber::Error);
+    }
+
+    #[test]
+    fn times_before_the_epoch_are_zero() {
+        assert_eq!(nanos(UNIX_EPOCH - Duration::from_secs(1)), 0);
+        assert_eq!(nanos(UNIX_EPOCH + Duration::from_nanos(9)), 9);
+    }
+
+    #[test]
+    fn the_reports_level_hides_paths_in_span_attributes_and_events() {
+        let mut data = finished(
+            "job",
+            vec![
+                OtelKeyValue::new("path", "/home/patron/books/Dune.m4b"),
+                OtelKeyValue::new("count", 3_i64),
+            ],
+        );
+        data.events.events.push(Event::new(
+            "copied",
+            data.start_time,
+            vec![OtelKeyValue::new("title", "Dune")],
+            0,
+        ));
+        let kept = span(data.clone(), Redaction::Secrets);
+        let kept = serde_json::to_string(&kept).unwrap();
+        assert!(kept.contains("/home/patron/books/Dune.m4b"), "{kept}");
+        assert!(kept.contains("Dune"), "{kept}");
+        let hidden = span(data, Redaction::Reports);
+        assert_eq!(hidden.attributes.len(), 2);
+        let hidden = serde_json::to_string(&hidden).unwrap();
+        assert!(!hidden.contains("/home/patron"), "{hidden}");
+        assert!(!hidden.contains("\"Dune\""), "{hidden}");
+    }
+
+    #[test]
+    fn other_spans_have_no_invocation_log() {
+        assert!(invocation_log(&finished("db.batch", vec![]), Redaction::Secrets).is_none());
+    }
+
+    #[test]
+    fn a_request_log_names_its_route_status_and_plugin() {
+        let data = finished(
+            "http.request",
+            vec![
+                OtelKeyValue::new("method", "GET"),
+                OtelKeyValue::new("route", "/api/works/{id}"),
+                OtelKeyValue::new("status", 200_i64),
+                OtelKeyValue::new("plugin", "libro"),
+            ],
+        );
+        let log = invocation_log(&data, Redaction::Secrets).unwrap();
+        assert_eq!(log.scope, INVOCATION_SCOPE);
+        assert_eq!(body(&log), "GET /api/works/{id}");
+        assert_eq!(log.record.event_name, "invocation");
+        assert_eq!(log.record.severity_number, SeverityNumber::Info as i32);
+        assert_eq!(log.record.trace_id, vec![7; 16]);
+        assert_eq!(log.record.span_id, vec![8; 8]);
+        assert_eq!(
+            log_attribute(&log, "status"),
+            Some(any_value::Value::IntValue(200))
+        );
+        assert_eq!(
+            log_attribute(&log, PLUGIN_ATTRIBUTE),
+            Some(any_value::Value::StringValue("libro".into()))
+        );
+        assert_eq!(
+            log_attribute(&log, "kind"),
+            Some(any_value::Value::StringValue("request".into()))
+        );
+        match log_attribute(&log, "duration_ms") {
+            Some(any_value::Value::DoubleValue(ms)) => assert!((ms - 250.0).abs() < 1.0),
+            other => panic!("a duration, not {other:?}"),
+        }
+    }
+
+    #[test]
+    fn each_kind_of_work_names_itself_in_the_body() {
+        let cases = [
+            (
+                finished("job", vec![OtelKeyValue::new("job_kind", "library.scan")]),
+                "job library.scan",
+            ),
+            (
+                finished("event.deliver", vec![OtelKeyValue::new("event_id", "e-1")]),
+                "e-1",
+            ),
+            (
+                finished(
+                    "event.deliver",
+                    vec![OtelKeyValue::new("event_type", "book.added")],
+                ),
+                "book.added",
+            ),
+            (
+                finished(
+                    "service.pass",
+                    vec![OtelKeyValue::new("service", "discover")],
+                ),
+                "discover",
+            ),
+            (finished("scheduler.scan", vec![]), "scheduler.scan"),
+            (
+                finished(
+                    "plugin.call",
+                    vec![OtelKeyValue::new("method", "storefront")],
+                ),
+                "plugin.call storefront",
+            ),
+            (finished("http.request", vec![]), "? ?"),
+        ];
+        for (data, expected) in cases {
+            let log = invocation_log(&data, Redaction::Secrets).unwrap();
+            assert!(
+                body(&log).contains(expected),
+                "{} vs {expected}",
+                body(&log)
+            );
+            assert_eq!(log_attribute(&log, "status"), None);
+        }
+    }
+
+    #[test]
+    fn a_failed_unit_of_work_logs_a_warning() {
+        let mut data = finished("job", vec![]);
+        data.status = Status::error("boom");
+        let log = invocation_log(&data, Redaction::Reports).unwrap();
+        assert_eq!(log.record.severity_number, SeverityNumber::Warn as i32);
+        assert_eq!(
+            log_attribute(&log, "outcome"),
+            Some(any_value::Value::StringValue("exception".into()))
+        );
+    }
 }

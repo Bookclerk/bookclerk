@@ -287,4 +287,35 @@ mod tests {
             assert!(body.len() <= budget + 1024, "{encoding:?}");
         }
     }
+
+    #[test]
+    fn an_environment_is_sent_and_requests_carry_the_resource() {
+        let with_env = resource(
+            &base(),
+            &DestinationOptions {
+                environment: Some("staging".into()),
+                ..DestinationOptions::default()
+            },
+        );
+        assert!(with_env
+            .attributes
+            .contains(&string_kv("deployment.environment.name", "staging")));
+        let traces = traces_request(with_env.clone(), vec![Span::default()]);
+        assert_eq!(traces.resource_spans[0].resource.as_ref(), Some(&with_env));
+        assert_eq!(traces.resource_spans[0].scope_spans[0].spans.len(), 1);
+        let metrics = metrics_request(
+            with_env.clone(),
+            ExportMetricsServiceRequest {
+                resource_metrics: vec![Default::default(), Default::default()],
+            },
+        );
+        assert!(metrics
+            .resource_metrics
+            .iter()
+            .all(|rm| rm.resource.as_ref() == Some(&with_env)));
+        let mut counter = Counter(0);
+        std::io::Write::write_all(&mut counter, b"abc").unwrap();
+        std::io::Write::flush(&mut counter).unwrap();
+        assert_eq!(counter.0, 3);
+    }
 }

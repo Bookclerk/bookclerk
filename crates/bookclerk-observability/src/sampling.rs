@@ -84,4 +84,10 @@ mod tests {
             .count();
         assert!((800..1200).contains(&kept), "{kept}");
     }
+
+    #[test]
+    fn a_record_without_a_trace_is_sampled_at_random() {
+        let kept = (0..2000).filter(|_| keep(None, 0.5)).count();
+        assert!((600..1400).contains(&kept), "{kept}");
+    }
 }
