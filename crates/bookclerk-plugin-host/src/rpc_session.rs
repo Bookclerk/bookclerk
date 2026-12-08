@@ -4241,12 +4241,22 @@ impl Batch {
     ///
     /// The batch's reply.
     async fn run(
-        self,
+        mut self,
         send: impl std::future::Future<Output = Result<bookclerk_plugin_sdk::ExecuteReply>>,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
         let reply = tracing::Instrument::instrument(send, self.span.clone()).await;
         let _entered = self.span.enter();
-        StatementTrace::end(self.trace, reply)
+        StatementTrace::end(self.trace.take(), reply)
+    }
+}
+
+impl Drop for Batch {
+    /// Ends a batch whose caller gave up before the reply (a deadline, a
+    /// dropped request) inside its span, so the statement trace's
+    /// `abandoned` event keeps the batch's fields.
+    fn drop(&mut self) {
+        let _entered = self.span.enter();
+        drop(self.trace.take());
     }
 }
 
@@ -4255,7 +4265,8 @@ impl Batch {
 ///
 /// The span carries only what the statement trace may: which session, how
 /// the batch is sent, and how many statements it holds. Never the SQL, a
-/// value, or the operation id.
+/// value, or the operation id. It uses the statement trace's `sql_trace`
+/// target, so it follows the same switch.
 ///
 /// # Arguments
 ///
@@ -4274,7 +4285,10 @@ fn begin_batch(
     request: &bookclerk_plugin_sdk::ExecuteRequest,
     in_transaction: bool,
 ) -> Batch {
+    // The span shares the statement trace's target, so every sink that
+    // shows the `sql_trace` event (it is on by default) shows its batch.
     let span = tracing::debug_span!(
+        target: crate::host::statement_trace::TARGET,
         "db.batch",
         binding = binding.unwrap_or("library"),
         mode,
@@ -6517,7 +6531,12 @@ mod tests {
         };
         let batch = super::begin_batch(Some("cache"), "plain", &request, true);
         batch.span.in_scope(|| tracing::info!("inside-the-batch"));
-        drop(batch);
+        // A caller that gives up while the batch is in flight drops it: the
+        // statement trace's `abandoned` event still lands inside the batch.
+        let mut run = Box::pin(batch.run(std::future::pending()));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(std::future::Future::poll(run.as_mut(), &mut cx).is_pending());
+        drop(run);
         let text = String::from_utf8(bytes.lock().expect("log buf").clone()).expect("utf-8 log");
         let line = text
             .lines()
@@ -6530,6 +6549,12 @@ mod tests {
         assert_eq!(batch["mode"], "plain");
         assert_eq!(batch["statements"], 2);
         assert_eq!(batch["in_transaction"], true);
+        let abandoned = text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|v| v["fields"]["outcome"].as_str() == Some("abandoned"))
+            .expect("the abandoned statement trace was written");
+        assert_eq!(abandoned["spans"][0]["name"], "db.batch", "{abandoned}");
         for leaked in ["secret-value", "op-person-42", "who@example.com"] {
             assert!(!text.contains(leaked), "{leaked} reached the log: {text}");
         }

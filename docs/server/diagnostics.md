@@ -217,13 +217,17 @@ understands it can group the lines without extra setup.
 - **Database batches and media jobs.** Each batch the host sends to a
   database plugin runs in a `db.batch` span (with `binding`, `mode`,
   `statements` and `in_transaction`, never the SQL or a value), so its
-  `sql_trace` event and the plugin call that runs it sit together. A
+  `sql_trace` event and the plugin call that runs it sit together. The
+  span uses the `sql_trace` target, so it appears wherever that trace
+  does and `sql_trace=off` drops both. A
   named library operation (a sign-in claim, an event dispatch) runs in a
   `db.operation` span named by its `op`. Each media job (packaging a
   book, a cover, a tag read, a player stream, a sample) runs in a
   `media.job` span (with `job`, and `bytes` where the input size is
-  known), and the media worker's stderr lines for a packaging job are
-  filed under it. Paths are left out, since they can name a book.
+  known), and the media worker's stderr lines for a packaging job or a
+  player stream are filed under it. The long-lived cover and tag
+  workers serve many jobs, so their stderr goes to a service trace of its
+  own (`media.cover_worker.stderr`, `media.tag_worker.stderr`). Paths are left out, since they can name a book.
 - **Following a request.** Every response from the daemon names its
   trace in a `traceparent` header (for example
   `00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01`; the second

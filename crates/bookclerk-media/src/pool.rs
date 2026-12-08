@@ -610,7 +610,7 @@ impl MediaPool {
                 }
             })?;
         if let Some(stderr) = child.stderr.take() {
-            forward_worker_stderr(label, stderr);
+            forward_worker_stderr(label, stderr, StderrScope::Job);
         }
 
         // Close stdin after the single request so the worker sees EOF and does
@@ -656,7 +656,17 @@ impl MediaPool {
 ///
 /// The pipe is read on its own thread ([`ThreadPipe`]), so a long-lived
 /// worker's stderr never holds a runtime's blocking pool open.
-pub(crate) fn forward_worker_stderr(job: &'static str, stderr: tokio::process::ChildStderr) {
+///
+/// # Arguments
+///
+/// * `job` - The worker's job label, recorded on each line.
+/// * `stderr` - The worker's stderr pipe.
+/// * `scope` - Whose trace the lines belong to.
+pub(crate) fn forward_worker_stderr(
+    job: &'static str,
+    stderr: tokio::process::ChildStderr,
+    scope: StderrScope,
+) {
     let stderr = match ThreadPipe::spawn(format!("media-{job}-stderr"), stderr) {
         Ok(pipe) => pipe,
         Err(err) => {
@@ -664,7 +674,7 @@ pub(crate) fn forward_worker_stderr(job: &'static str, stderr: tokio::process::C
             return;
         }
     };
-    bookclerk_config::task::spawn(async move {
+    let forward = async move {
         let mut lines = BufReader::new(stderr).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             let line = bookclerk_config::strip_ansi_escapes(&line);
@@ -673,7 +683,27 @@ pub(crate) fn forward_worker_stderr(job: &'static str, stderr: tokio::process::C
             }
             tracing::info!(job, "{line}");
         }
-    });
+    };
+    match scope {
+        StderrScope::Job => {
+            bookclerk_config::task::spawn(forward);
+        }
+        StderrScope::SharedWorker(service) => {
+            bookclerk_config::task::spawn_service(service, forward);
+        }
+    }
+}
+
+/// Whose trace a media worker's stderr lines are filed under.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum StderrScope {
+    /// The worker runs one job and exits, so its lines belong to the
+    /// caller's `media.job` span.
+    Job,
+    /// The worker is shared by many jobs and outlives the one that started
+    /// it, so its lines go to a service span of their own (named here)
+    /// rather than to the first job's trace.
+    SharedWorker(&'static str),
 }
 
 /// Decide what a worker's reply means, given how its process ended.
