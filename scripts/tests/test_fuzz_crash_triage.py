@@ -251,17 +251,63 @@ class BoundariesTest(unittest.TestCase):
                 triage.load_boundaries(path)
 
 
+def _runner_ref(dockerfile: Path) -> str:
+    """Return the run-fuzzers image a ClusterFuzzLite action builds from.
+
+    Args:
+        dockerfile: The action's Dockerfile.
+
+    Returns:
+        The ``name:tag@sha256:<hex>`` reference on its only ``FROM`` line.
+    """
+    found = re.findall(
+        r"^FROM (gcr\.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers:[^@\s]+@sha256:[0-9a-f]{64})$",
+        dockerfile.read_text(encoding="utf-8"),
+        re.MULTILINE,
+    )
+    if len(found) != 1:
+        raise AssertionError(f"{dockerfile}: expected one pinned FROM line, found {found}")
+    return found[0]
+
+
 class WorkflowTest(unittest.TestCase):
     def test_one_runner_image(self) -> None:
         """Triage reproduces in the image the fuzzers ran in, and pull
         requests fuzz in that image too (both patch the same methods)."""
-        pattern = r"gcr\.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers@sha256:[0-9a-f]{64}"
-        action = (ROOT / ".github" / "actions" / "cflite-private-run" / "action.yml").read_text(encoding="utf-8")
-        pr_action = (ROOT / ".github" / "actions" / "cflite-run-fuzzers" / "action.yml").read_text(encoding="utf-8")
-        workflow = (ROOT / ".github" / "workflows" / "cflite-batch.yml").read_text(encoding="utf-8")
-        images = set(re.findall(pattern, action)) | set(re.findall(pattern, pr_action)) | set(re.findall(pattern, workflow))
-        self.assertEqual(len(images), 1, images)
-        self.assertIn(images.pop(), pr_action)
+        github = ROOT / ".github"
+        refs = set()
+        for name in ("cflite-run-fuzzers", "cflite-private-run"):
+            action = (github / "actions" / name / "action.yml").read_text(encoding="utf-8")
+            self.assertIn("\n  image: Dockerfile\n", action, name)
+            self.assertNotIn("docker://", action, name)
+            refs.add(_runner_ref(github / "actions" / name / "Dockerfile"))
+        self.assertEqual(len(refs), 1, refs)
+        workflow = (github / "workflows" / "cflite-batch.yml").read_text(encoding="utf-8")
+        self.assertNotIn("clusterfuzzlite-run-fuzzers", workflow)
+        self.assertIn(
+            "RUNNER_IMAGE=\"$(sed -n 's/^FROM //p' .github/actions/cflite-private-run/Dockerfile)\"",
+            workflow,
+        )
+
+    def test_runner_moves_with_the_builder(self) -> None:
+        """The runner tracks the builder's tag, Dependabot bumps both in one
+        group, and that bump runs the pull-request fuzzing."""
+        builder = re.search(
+            r"^FROM gcr\.io/oss-fuzz-base/base-builder-rust:([^@\s]+)@sha256:[0-9a-f]{64}$",
+            (ROOT / ".clusterfuzzlite" / "Dockerfile").read_text(encoding="utf-8"),
+            re.MULTILINE,
+        )
+        self.assertIsNotNone(builder)
+        runner = _runner_ref(ROOT / ".github" / "actions" / "cflite-private-run" / "Dockerfile")
+        self.assertEqual(runner.split(":", 1)[1].split("@", 1)[0], builder.group(1))
+        config = (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+        docker = config.split("package-ecosystem: docker", 1)[1].split("package-ecosystem:", 1)[0]
+        for directory in ("/.clusterfuzzlite", "/.github/actions/cflite-run-fuzzers", "/.github/actions/cflite-private-run"):
+            self.assertIn(f'      - "{directory}"\n', docker, directory)
+        self.assertIn("base-images:\n        patterns:\n          - \"*\"", docker)
+        pr = (ROOT / ".github" / "workflows" / "cflite-pr.yml").read_text(encoding="utf-8")
+        self.assertIn('      - ".clusterfuzzlite/**"\n', pr)
+        self.assertIn('      - ".github/actions/cflite-*/**"\n', pr)
 
     def test_no_fuzzing_uses_the_unbounded_artifact_lookup(self) -> None:
         """The stock run_fuzzers action can page through every artifact."""

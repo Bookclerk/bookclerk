@@ -45,6 +45,8 @@ on:
       - "crates/bookclerk-player-api/**"
       - ".clusterfuzzlite/**"
       - ".github/workflows/cflite-*.yml"
+      # The run-fuzzers image is pinned in these actions' Dockerfiles.
+      - ".github/actions/cflite-*/**"
   workflow_dispatch:
 
 permissions:

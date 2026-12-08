@@ -72,12 +72,15 @@ updates:
 
   # Base images, pinned by digest: the production image, the Dev Container
   # (same rust and node images, so the toolchains stay aligned), the
-  # ClusterFuzzLite builder and the Audiobookshelf integration test image.
+  # ClusterFuzzLite builder and run image (one group, so they stay on the
+  # same Ubuntu release) and the Audiobookshelf integration test image.
   - package-ecosystem: docker
     directories:
       - "/packaging/docker"
       - "/.devcontainer"
       - "/.clusterfuzzlite"
+      - "/.github/actions/cflite-run-fuzzers"
+      - "/.github/actions/cflite-private-run"
       - "/tests/abs-integration"
     schedule:
       interval: weekly
@@ -97,7 +100,7 @@ updates:
       - dependency-name: "node"
         update-types: ["version-update:semver-major"]
     groups:
-      # One PR per round across all four directories, so an image used in
+      # One PR per round across all directories, so an image used in
       # several Dockerfiles moves to the same digest everywhere at once.
       base-images:
         patterns:

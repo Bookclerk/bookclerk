@@ -156,12 +156,11 @@ jobs:
       - name: Reproduce, minimize and dedupe
         id: reproduce
         if: steps.find.outputs.found == 'true'
-        env:
-          # Same image (and so the same sanitizer runtime and symbolizer) the
-          # fuzzers ran in; keep in sync with .github/actions/cflite-private-run.
-          RUNNER_IMAGE: gcr.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers@sha256:729cd282b38b0d4256f123996dad248fd99b26f1d7ca25482c34908e608b2ea1
         run: |
           set -euo pipefail
+          # Same image (and so the same sanitizer runtime and symbolizer) the
+          # fuzzers ran in: the one .github/actions/cflite-private-run pins.
+          RUNNER_IMAGE="$(sed -n 's/^FROM //p' .github/actions/cflite-private-run/Dockerfile)"
           crashes="$RUNNER_TEMP/fuzz-crashes"
           triage="$RUNNER_TEMP/fuzz-triage"
           mkdir -p "$triage"
