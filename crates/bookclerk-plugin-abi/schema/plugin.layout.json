@@ -8488,6 +8488,24 @@
         }
       ]
     },
+    "HostAdapterDatabaseSession.retiredBegin$Params": {
+      "name": "HostAdapterDatabaseSession.retiredBegin$Params",
+      "file": "plugin_host.capnp",
+      "dataWords": 0,
+      "pointerCount": 0,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": []
+    },
+    "HostAdapterDatabaseSession.retiredBegin$Results": {
+      "name": "HostAdapterDatabaseSession.retiredBegin$Results",
+      "file": "plugin_host.capnp",
+      "dataWords": 0,
+      "pointerCount": 0,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": []
+    },
     "HostValue": {
       "name": "HostValue",
       "file": "plugin.capnp",
@@ -20698,8 +20716,14 @@
       "file": "plugin_host.capnp",
       "methods": [
         {
-          "name": "execute",
+          "name": "retiredBegin",
           "ordinal": 0,
+          "params": "HostAdapterDatabaseSession.retiredBegin$Params",
+          "results": "HostAdapterDatabaseSession.retiredBegin$Results"
+        },
+        {
+          "name": "execute",
+          "ordinal": 1,
           "params": "HostAdapterDatabaseSession.execute$Params",
           "results": "HostAdapterDatabaseSession.execute$Results"
         }

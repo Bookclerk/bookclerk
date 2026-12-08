@@ -259,8 +259,8 @@ static HANDLES: LazyLock<Mutex<HashMap<String, HandleEntry>>> =
 enum HandleTarget {
     /// Read view or snapshot: its snapshot transaction id.
     Snapshot(String),
-    /// Read-write transaction: its transaction id and lifetime end.
-    Transaction(String, tokio::time::Instant),
+    /// Read-write transaction: its transaction id.
+    Transaction(String),
     /// Staged unit: its connection and whether it is the library unit.
     Staged(DatabaseConnection, bool),
 }
@@ -286,14 +286,23 @@ async fn target(scope: &SessionScope, id: &str) -> Result<HandleTarget> {
             HandleKind::ReadView { txn_id } | HandleKind::Snapshot { txn_id, .. } => {
                 HandleTarget::Snapshot(txn_id.clone())
             }
-            HandleKind::Transaction { txn_id, expires } => {
-                HandleTarget::Transaction(txn_id.clone(), *expires)
-            }
+            HandleKind::Transaction { txn_id, .. } => HandleTarget::Transaction(txn_id.clone()),
             HandleKind::Staged(unit) => {
                 HandleTarget::Staged(unit.connection().clone(), unit.is_library())
             }
         }),
         _ => Err(unknown_handle(id)),
+    }
+}
+
+/// Why a transaction handle's worker is gone: `deadline_exceeded` when its
+/// lifetime ended it (it rolled back), `internal` when it was lost
+/// (the outcome of nothing is in doubt: no commit was sent).
+async fn txn_gone(txn_id: &str) -> PluginError {
+    if crate::session::txn_expired(txn_id).await {
+        PluginError::deadline_exceeded("the transaction's lifetime passed; it was rolled back")
+    } else {
+        PluginError::internal("the transaction's worker was lost; it was rolled back")
     }
 }
 
@@ -596,12 +605,10 @@ pub async fn guest_execute_on_handle(
             request.isolation = IsolationReq::NestedSavepoint;
             guest_execute_atomic_on_txn_envelope(txn_id, request).await
         }
-        HandleTarget::Transaction(txn_id, expires) => {
+        HandleTarget::Transaction(txn_id) => {
             if !txn_is_live(&txn_id).await {
                 take(scope, id).await;
-                return Err(PluginError::deadline_exceeded(
-                    "the transaction's lifetime passed; it was rolled back",
-                ));
+                return Err(txn_gone(&txn_id).await);
             }
             request.isolation = IsolationReq::NestedSavepoint;
             match guest_execute_atomic_on_txn_envelope(txn_id.clone(), request).await {
@@ -616,17 +623,12 @@ pub async fn guest_execute_on_handle(
                     aborted.details = err.details;
                     Err(aborted)
                 }
-                // A worker that stopped mid-batch after the lifetime ended
-                // expired and rolled back; one that stopped before it was
-                // lost, and keeps the internal error.
-                Err(err)
-                    if crate::session::is_worker_closed(&err)
-                        && tokio::time::Instant::now() >= expires =>
-                {
+                // The worker went away while the batch was queued or ran,
+                // or between the liveness check and the dispatch: the
+                // worker itself recorded whether its lifetime ended it.
+                Err(err) if crate::session::is_txn_gone(&err) => {
                     take(scope, id).await;
-                    Err(PluginError::deadline_exceeded(
-                        "the transaction's lifetime passed while the batch ran; it was rolled back",
-                    ))
+                    Err(txn_gone(&txn_id).await)
                 }
                 other => other,
             }
@@ -908,6 +910,12 @@ mod tests {
         bookclerk_plugin_database_sqlite::open_memory()
             .await
             .expect("memory database")
+    }
+
+    #[tokio::test]
+    async fn a_transaction_gone_without_expiring_was_lost() {
+        let err = txn_gone("never-begun").await;
+        assert_eq!(err.code, PluginErrorCode::Internal, "{err:?}");
     }
 
     #[tokio::test]

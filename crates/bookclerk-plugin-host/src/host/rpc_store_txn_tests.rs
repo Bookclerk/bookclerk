@@ -254,6 +254,10 @@ async fn failed_statements_and_abandoned_handles_roll_back_through_sqlite_guest(
     .with_deadline(std::time::Duration::from_secs(10));
     let inserted = Arc::new(tokio::sync::Notify::new());
     let signal = Arc::clone(&inserted);
+    // The handle's 10-second lifetime starts after this instant, so a next
+    // writer that gets in before 10 seconds have passed since it was freed
+    // by the rollback, not by the lifetime running out.
+    let cancelled_at = std::time::Instant::now();
     {
         let run = store.run_store_transaction(
             &op,
@@ -286,10 +290,15 @@ async fn failed_statements_and_abandoned_handles_roll_back_through_sqlite_guest(
     .await
     .expect("the cancelled attempt's rollback freed the writer before its lifetime")
     .expect("the writer is free again");
+    assert!(
+        cancelled_at.elapsed() < std::time::Duration::from_secs(10),
+        "the writer got in before the cancelled handle's lifetime could end it"
+    );
     assert_eq!(slot_rows(&store, "cancelled").await, 0);
 
     // A proxy transaction dropped without commit or rollback closes its
-    // handle.
+    // handle. Its lifetime (the adapter maximum) starts after this instant.
+    let dropped_at = std::time::Instant::now();
     {
         let txn = store.db().begin().await.expect("begin opens a handle");
         insert_raw(&txn, "dropped").await;
@@ -301,6 +310,13 @@ async fn failed_statements_and_abandoned_handles_roll_back_through_sqlite_guest(
     insert_slot(&store, &StoreOperationId::new(), "after", None, &runs)
         .await
         .expect("the writer is free again");
+    assert!(
+        dropped_at.elapsed()
+            < std::time::Duration::from_millis(u64::from(
+                bookclerk_plugin_abi::HOST_MAX_TRANSACTION_MILLIS
+            )),
+        "the dropped handle was closed, not left to its lifetime"
+    );
     assert_eq!(slot_rows(&store, "cancelled").await, 0);
     assert_eq!(slot_rows(&store, "dropped").await, 0);
 }

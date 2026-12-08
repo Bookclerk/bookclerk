@@ -249,13 +249,7 @@ async fn an_expired_transaction_is_rolled_back() {
     let late = guest_execute_on_handle(&scope, &txn.id, read("expired"))
         .await
         .expect_err("refused after expiry");
-    assert!(
-        matches!(
-            late.code,
-            PluginErrorCode::DeadlineExceeded | PluginErrorCode::NotFound
-        ),
-        "{late:?}"
-    );
+    assert_eq!(late.code, PluginErrorCode::DeadlineExceeded, "{late:?}");
     let commit = guest_commit_transaction(&scope, &txn.id)
         .await
         .expect_err("no commit after expiry");

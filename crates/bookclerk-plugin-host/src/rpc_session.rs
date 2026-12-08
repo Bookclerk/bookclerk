@@ -364,6 +364,11 @@ enum DbWork {
         kind: BackupKind,
         /// Reply channel.
         reply: oneshot::Sender<Result<BackupOutcome>>,
+        /// For a snapshot or transaction open: resolves once the caller
+        /// has taken the handle out of `reply`. Dropped instead (the caller
+        /// left after the reply was sent but before it read it), the vat
+        /// closes the handle rather than leave it open for nobody.
+        adopted: Option<oneshot::Receiver<()>>,
     },
 }
 
@@ -2366,6 +2371,7 @@ impl PluginSession {
                     binding,
                     kind,
                     reply,
+                    adopted: None,
                 })
                 .await;
         }
@@ -2375,6 +2381,42 @@ impl PluginSession {
             reply,
         })
         .await
+    }
+
+    /// Opens a snapshot or transaction handle beside the vat loop, and
+    /// tells the vat once the handle is in this caller's hands, so a caller
+    /// that leaves after the vat replied (but before it read the reply)
+    /// does not leave the handle open until its lifetime ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the session is closed or the adapter refuses the open.
+    async fn db_open_handle(
+        &self,
+        binding: Option<&str>,
+        kind: BackupKind,
+    ) -> Result<bookclerk_plugin_abi::DbUnitHandle> {
+        let binding = binding.map(str::to_string);
+        let (adopt, adopted) = oneshot::channel();
+        let ingress = kind
+            .beside_loop_ingress()
+            .ok_or_else(|| PluginError::message("not a handle open"))?;
+        let out = self
+            .call_db(ingress, |reply| DbWork::Handle {
+                binding,
+                kind,
+                reply,
+                adopted: Some(adopted),
+            })
+            .await?;
+        match out {
+            BackupOutcome::Handle(handle) => {
+                // The vat may already have gone; the handle went with it.
+                let _ = adopt.send(());
+                Ok(handle)
+            }
+            _ => Err(PluginError::message("unexpected backup reply")),
+        }
     }
 
     /// Identity high-water from the adapter (open txn if any).
@@ -2649,13 +2691,8 @@ impl PluginSession {
         binding: Option<&str>,
         options: bookclerk_plugin_abi::SnapshotOptions,
     ) -> Result<bookclerk_plugin_abi::DbUnitHandle> {
-        match self
-            .db_backup(binding, BackupKind::OpenSnapshot(options))
-            .await?
-        {
-            BackupOutcome::Handle(handle) => Ok(handle),
-            _ => Err(PluginError::message("unexpected backup reply")),
-        }
+        self.db_open_handle(binding, BackupKind::OpenSnapshot(options))
+            .await
     }
 
     /// Begins an adapter-held serializable transaction
@@ -2672,13 +2709,8 @@ impl PluginSession {
         binding: Option<&str>,
         options: bookclerk_plugin_abi::TransactionOptions,
     ) -> Result<bookclerk_plugin_abi::DbUnitHandle> {
-        match self
-            .db_backup(binding, BackupKind::BeginTransaction(options))
-            .await?
-        {
-            BackupOutcome::Handle(handle) => Ok(handle),
-            _ => Err(PluginError::message("unexpected backup reply")),
-        }
+        self.db_open_handle(binding, BackupKind::BeginTransaction(options))
+            .await
     }
 
     /// Commits a transaction handle (`commitTransaction`).
@@ -3054,17 +3086,28 @@ struct DbCallEnd<T> {
     /// the handle, its connection and the writer free at once rather than
     /// when the adapter's lifetime timer ends.
     must_run: bool,
-    /// Called with a result no caller is left to receive: an opened
-    /// snapshot or transaction is closed here, so it never stays open for
-    /// nobody.
-    orphan: Option<Box<dyn FnOnce(Result<T>)>>,
+    /// Given a result, answers what undoes it if no caller ever takes it:
+    /// for an opened snapshot or transaction, closing the handle, so it
+    /// never stays open for nobody.
+    orphan: Option<OrphanUndo<T>>,
+    /// Resolves once the caller took the result out of its reply channel;
+    /// dropped instead, the [`Self::orphan`] undo runs even though the
+    /// reply was sent.
+    adopted: Option<oneshot::Receiver<()>>,
 }
+
+/// Work that undoes a result nobody took (closing an opened handle).
+type Undo = Box<dyn FnOnce()>;
+
+/// Answers the [`Undo`] for a result, or `None` when it needs none.
+type OrphanUndo<T> = Box<dyn FnOnce(&T) -> Option<Undo>>;
 
 impl<T> Default for DbCallEnd<T> {
     fn default() -> Self {
         Self {
             must_run: false,
             orphan: None,
+            adopted: None,
         }
     }
 }
@@ -3111,9 +3154,23 @@ fn spawn_db_call_ending<T, F>(
             () = wait_flag(cancel) => Err(crate::vat_admission::cancelled()),
             out = call => out,
         };
-        if let Err(unsent) = reply.send(out) {
-            if let Some(orphan) = end.orphan {
-                orphan(unsent);
+        let undo = match (end.orphan, &out) {
+            (Some(orphan), Ok(value)) => orphan(value),
+            _ => None,
+        };
+        let sent = reply.send(out).is_ok();
+        let Some(undo) = undo else {
+            return;
+        };
+        if !sent {
+            undo();
+            return;
+        }
+        if let Some(adopted) = end.adopted {
+            // The reply is in the channel, but the caller can still leave
+            // before reading it: undo unless it says it took the result.
+            if adopted.await.is_err() {
+                undo();
             }
         }
     });
@@ -4357,6 +4414,7 @@ fn dispatch_db_call(
             binding,
             kind,
             reply,
+            adopted,
         } => {
             // Opening a read view and a batch on a view or staged unit run on
             // the adapter session, never on a vat-held transaction, so a
@@ -4369,7 +4427,7 @@ fn dispatch_db_call(
             };
             let session = sessions.borrow().session(&target);
             let deadline = kind.deadline_unix_ms();
-            let end = handle_call_end(&kind, session.clone());
+            let end = handle_call_end(&kind, session.clone(), adopted);
             let call = async move {
                 let _in_flight = in_flight;
                 match session {
@@ -4396,28 +4454,26 @@ fn dispatch_db_call(
 fn handle_call_end(
     kind: &BackupKind,
     session: Option<std::rc::Rc<dyn bookclerk_plugin_sdk::AdapterDatabaseSession>>,
+    adopted: Option<oneshot::Receiver<()>>,
 ) -> DbCallEnd<BackupOutcome> {
     match kind {
         BackupKind::CommitTransaction(_) | BackupKind::RollbackTransaction(_) => DbCallEnd {
             must_run: true,
             orphan: None,
+            adopted: None,
         },
         BackupKind::OpenSnapshot(_) | BackupKind::BeginTransaction(_) => DbCallEnd {
             must_run: false,
             orphan: session.map(|session| {
-                Box::new(move |out: Result<BackupOutcome>| {
-                    if let Ok(BackupOutcome::Handle(handle)) = out {
-                        drop(bookclerk_config::task::spawn_local(async move {
-                            if let Err(err) = session.close_handle(&handle.id).await {
-                                tracing::warn!(
-                                    error = %err,
-                                    "could not close a handle opened for a caller that left"
-                                );
-                            }
-                        }));
-                    }
-                }) as Box<dyn FnOnce(Result<BackupOutcome>)>
+                Box::new(move |out: &BackupOutcome| {
+                    let BackupOutcome::Handle(handle) = out else {
+                        return None;
+                    };
+                    let id = handle.id.clone();
+                    Some(Box::new(move || close_unclaimed_handle(session, id)) as Undo)
+                }) as OrphanUndo<BackupOutcome>
             }),
+            adopted,
         },
         BackupKind::OpenReadView
         | BackupKind::OpenStagedUnit
@@ -4434,6 +4490,22 @@ fn handle_call_end(
         | BackupKind::DropUserRelations(_)
         | BackupKind::AssertRestoreConstraints => DbCallEnd::default(),
     }
+}
+
+/// Closes a handle that was opened for a caller that left, in the
+/// background on the vat.
+fn close_unclaimed_handle(
+    session: std::rc::Rc<dyn bookclerk_plugin_sdk::AdapterDatabaseSession>,
+    id: String,
+) {
+    drop(bookclerk_config::task::spawn_local(async move {
+        if let Err(err) = session.close_handle(&id).await {
+            tracing::warn!(
+                error = %err,
+                "could not close a handle opened for a caller that left"
+            );
+        }
+    }));
 }
 
 fn vat_thread(
@@ -6554,6 +6626,7 @@ mod tests {
             binding: None,
             kind: BackupKind::ListUserRelations,
             reply: reply(),
+            adopted: None,
         };
         labels.push(handle.label());
         let distinct: std::collections::BTreeSet<&str> = labels.iter().copied().collect();
@@ -6652,6 +6725,80 @@ mod tests {
         let err = answer.await.expect("answered").expect_err("refused");
         tokio::task::yield_now().await;
         (super::host_err_to_abi(err).code.to_string(), ran.get())
+    }
+
+    /// Runs an open-like call whose result a caller handles as `take` says,
+    /// and answers whether the result was undone.
+    ///
+    /// * `take` - `None`: the caller leaves before the reply is sent;
+    ///   `Some(false)`: it leaves after the reply is sent, without reading
+    ///   it; `Some(true)`: it reads the reply and adopts it.
+    async fn undone_when(take: Option<bool>) -> bool {
+        let calls = super::DbCallsInFlight::default();
+        let undone = std::rc::Rc::new(std::cell::Cell::new(false));
+        let mark = std::rc::Rc::clone(&undone);
+        let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<u32>>();
+        let (adopt, adopted) = tokio::sync::oneshot::channel();
+        let (release, gate) = tokio::sync::oneshot::channel::<()>();
+        let end = super::DbCallEnd {
+            must_run: false,
+            orphan: Some(Box::new(move |_: &u32| {
+                Some(Box::new(move || mark.set(true)) as super::Undo)
+            }) as super::OrphanUndo<u32>),
+            adopted: Some(adopted),
+        };
+        super::spawn_db_call_ending(
+            &calls,
+            crate::vat_admission::Admission::free(),
+            0,
+            unset(),
+            unset(),
+            reply,
+            async move {
+                let _ = gate.await;
+                Ok(7)
+            },
+            end,
+        );
+        tokio::task::yield_now().await;
+        match take {
+            None => {
+                drop(answer);
+                drop(adopt);
+                let _ = release.send(());
+            }
+            Some(read) => {
+                let _ = release.send(());
+                // Let the call finish and its reply land in the channel.
+                for _ in 0..4 {
+                    tokio::task::yield_now().await;
+                }
+                if read {
+                    assert_eq!(answer.await.expect("answered").expect("ok"), 7);
+                    adopt.send(()).expect("adopted");
+                } else {
+                    drop(answer);
+                    drop(adopt);
+                }
+            }
+        }
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        undone.get()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_open_nobody_takes_is_undone_even_after_its_reply_was_sent() {
+        on_vat(async {
+            assert!(undone_when(None).await, "the caller left before the reply");
+            assert!(
+                undone_when(Some(false)).await,
+                "the caller left after the reply was sent but before reading it"
+            );
+            assert!(!undone_when(Some(true)).await, "the caller adopted it");
+        })
+        .await;
     }
 
     #[tokio::test(flavor = "current_thread")]

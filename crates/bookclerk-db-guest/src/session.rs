@@ -73,7 +73,15 @@ struct Session {
     lanes: Option<Arc<Semaphore>>,
     /// Every live txn id (root and nested) routes to its worker.
     routes: HashMap<String, mpsc::Sender<TxnOp>>,
+    /// Root txn ids whose worker ended because its lifetime passed, kept
+    /// for [`EXPIRED_TXN_TOMBSTONE`] after the route is retired, so a call
+    /// that raced the expiry is told why its transaction is gone (expired,
+    /// not lost).
+    expired: HashMap<String, tokio::time::Instant>,
 }
+
+/// How long [`Session::expired`] remembers an expired transaction.
+const EXPIRED_TXN_TOMBSTONE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Work item sent to a dedicated transaction worker task.
 enum TxnOp {
@@ -185,6 +193,7 @@ static SESSION: LazyLock<Mutex<Session>> = LazyLock::new(|| {
         conn: None,
         lanes: None,
         routes: HashMap::new(),
+        expired: HashMap::new(),
     })
 });
 
@@ -691,7 +700,7 @@ async fn spawn_txn_worker(
             budget: None,
         },
         TxnMode::Req(isolation),
-        lifetime,
+        lifetime.map(|lifetime| tokio::time::Instant::now() + lifetime),
     )
     .await
 }
@@ -725,12 +734,15 @@ pub(crate) struct WorkerHold {
 }
 
 /// Spawns a transaction worker holding `hold` that begins in `mode` and
-/// ends its root transaction after `lifetime`.
+/// ends its root transaction at `expires`.
+///
+/// `expires` is an instant, not a duration, so a worker the scheduler
+/// starts late still ends at the deadline its caller was granted.
 async fn spawn_txn_worker_with(
     conn: DatabaseConnection,
     hold: WorkerHold,
     mode: TxnMode,
-    lifetime: Option<std::time::Duration>,
+    expires: Option<tokio::time::Instant>,
 ) -> Result<String> {
     let (op_tx, op_rx) = mpsc::channel(32);
     let (ready_tx, ready_rx) = oneshot::channel();
@@ -741,7 +753,7 @@ async fn spawn_txn_worker_with(
     // and a transaction handle always stays on the writer.
     let on_reader = matches!(hold.permit, TxnPermit::Library(LibraryPermit::ReadSnapshot))
         || (hold.budget.is_some() && mode == TxnMode::Req(IsolationReq::ConsistentSnapshot));
-    let worker = txn_worker(conn, hold, op_rx, ready_tx, mode, lifetime);
+    let worker = txn_worker(conn, hold, op_rx, ready_tx, mode, expires);
     if on_reader {
         // Every statement of the view, its `BEGIN` included, runs on one
         // pooled read connection for the view's whole life.
@@ -1603,11 +1615,13 @@ async fn txn_worker(
     mut ops: mpsc::Receiver<TxnOp>,
     mut ready: oneshot::Sender<Result<String>>,
     mode: TxnMode,
-    lifetime: Option<std::time::Duration>,
+    expires: Option<tokio::time::Instant>,
 ) {
-    // The lifetime runs from the call, not from the end of `BEGIN`: a begin
-    // that waits (for SQLite's writer, say) spends the lifetime rather than
-    // extending it past the deadline the caller was granted.
+    // The lifetime ends at an instant fixed by the caller, not after a
+    // duration counted from `BEGIN` or from when this worker first ran: a
+    // begin that waits (for SQLite's writer, say) or a worker started late
+    // spends the lifetime rather than extending it past the deadline the
+    // caller was granted.
     let started = tokio::time::Instant::now();
     let started_unix_ms = now_unix_ms();
     // A caller that stops waiting for the view (its open timed out) is
@@ -1633,13 +1647,13 @@ async fn txn_worker(
     // A snapshot view lives no longer than `VIEW_MAX_LIFETIME`: an open read
     // transaction pins a connection, and on SQLite it also keeps WAL
     // checkpoints from reaching past its snapshot.
-    let expires = lifetime.map(|lifetime| started + lifetime);
     // The same end as a request deadline, so the engine stops a statement
     // still running at expiry (dropping the future alone does not stop
     // SQLite work on a blocking thread, nor a PostgreSQL statement on the
     // server).
-    let view_end_unix_ms = lifetime.map(|lifetime| {
-        started_unix_ms.saturating_add(u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX))
+    let view_end_unix_ms = expires.map(|at| {
+        let left = at.saturating_duration_since(started);
+        started_unix_ms.saturating_add(u64::try_from(left.as_millis()).unwrap_or(u64::MAX))
     });
     let expired = || expires.is_some_and(|at| tokio::time::Instant::now() >= at);
     // The lifetime bounds the operations as well as the waits between them:
@@ -1675,8 +1689,17 @@ async fn txn_worker(
         }
     }
     // Expired: retire the route so later calls find no worker, then end the
-    // transaction within a bounded wait.
-    SESSION.lock().await.routes.remove(&root_id);
+    // transaction within a bounded wait. The id is remembered as expired in
+    // the same step, so no call can see it gone without seeing why.
+    {
+        let mut session = SESSION.lock().await;
+        session.routes.remove(&root_id);
+        let now = tokio::time::Instant::now();
+        session
+            .expired
+            .retain(|_, at| now.saturating_duration_since(*at) < EXPIRED_TXN_TOMBSTONE);
+        session.expired.insert(root_id, now);
+    }
     abandon_stack(&mut stack).await;
 }
 
@@ -2156,7 +2179,6 @@ pub(crate) async fn guest_begin_handle(
             (conn, permit)
         }
     };
-    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
     let begin = spawn_txn_worker_with(
         conn,
         WorkerHold {
@@ -2164,7 +2186,7 @@ pub(crate) async fn guest_begin_handle(
             budget: Some(budget),
         },
         mode,
-        Some(left),
+        Some(deadline),
     );
     match tokio::time::timeout_at(deadline, begin).await {
         Ok(begun) => {
@@ -2217,6 +2239,19 @@ pub(crate) async fn guest_commit_handle(txn_id: &str) -> std::result::Result<(),
 /// Whether the transaction worker behind `txn_id` is still running.
 pub(crate) async fn txn_is_live(txn_id: &str) -> bool {
     SESSION.lock().await.routes.contains_key(txn_id)
+}
+
+/// Whether `txn_id`'s worker ended because its lifetime passed (within the
+/// last [`EXPIRED_TXN_TOMBSTONE`]), as opposed to being lost.
+pub(crate) async fn txn_expired(txn_id: &str) -> bool {
+    SESSION.lock().await.expired.contains_key(txn_id)
+}
+
+/// Whether `err` says a call found no live worker for its transaction: the
+/// worker stopped while the call was queued or running, or its route was
+/// already retired when the call looked it up.
+pub(crate) fn is_txn_gone(err: &PluginError) -> bool {
+    is_worker_closed(err) || err.message.starts_with("unknown txn ")
 }
 
 /// Returns the savepoint matching `txn_id`, or errors if it is unknown.
@@ -3335,6 +3370,77 @@ mod tests {
         guest_release_view("never-opened".into())
             .await
             .expect("a view with no route is already released");
+    }
+
+    /// A worker its lifetime ended is remembered as expired; one closed on
+    /// purpose is not, and a call that finds no worker is recognised either
+    /// way.
+    #[tokio::test]
+    async fn an_expired_worker_is_told_apart_from_a_lost_one() {
+        let conn = bookclerk_plugin_database_sqlite::open_memory()
+            .await
+            .expect("sqlite");
+        let expired = spawn_txn_worker(
+            conn.clone(),
+            TxnPermit::Own,
+            IsolationReq::ConsistentSnapshot,
+            Some(std::time::Duration::from_millis(30)),
+        )
+        .await
+        .expect("view");
+        let released = spawn_txn_worker(
+            conn,
+            TxnPermit::Own,
+            IsolationReq::ConsistentSnapshot,
+            Some(std::time::Duration::from_secs(30)),
+        )
+        .await
+        .expect("view");
+        guest_release_view(released.clone()).await.expect("release");
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while txn_is_live(&expired).await {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the view expires");
+        assert!(txn_expired(&expired).await, "its lifetime ended it");
+        assert!(!txn_expired(&released).await, "it was closed, not expired");
+        assert!(is_txn_gone(&PluginError::internal(unknown_txn("x"))));
+        assert!(is_txn_gone(&PluginError::internal(WORKER_CLOSED)));
+        assert!(!is_txn_gone(&PluginError::internal("syntax error")));
+    }
+
+    /// A worker the scheduler starts after its caller's deadline still ends
+    /// at that deadline: the commit that follows is refused, not sent.
+    #[tokio::test]
+    async fn a_late_started_worker_keeps_its_callers_deadline() {
+        let conn = bookclerk_plugin_database_sqlite::open_memory()
+            .await
+            .expect("sqlite");
+        // The deadline passed before the worker ever ran, as if scheduling
+        // had held it back that long.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(20);
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        let begun = spawn_txn_worker_with(
+            conn,
+            WorkerHold {
+                permit: TxnPermit::Own,
+                budget: None,
+            },
+            TxnMode::Serializable,
+            Some(deadline),
+        )
+        .await
+        .expect("BEGIN itself is not bounded by the lifetime");
+        let err = guest_commit_handle(&begun)
+            .await
+            .expect_err("a commit after the deadline is refused");
+        assert_eq!(
+            err.code,
+            bookclerk_plugin_abi::PluginErrorCode::DeadlineExceeded,
+            "{err:?}"
+        );
     }
 
     #[test]
