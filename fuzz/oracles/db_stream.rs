@@ -16,11 +16,17 @@
 //! - a streaming decoder (the one a row-at-a-time `iterate()` reads with)
 //!   fed the same chunks accepts exactly what one push accepts, hands out
 //!   every row of it once and in order, and finishes with the same reply
-//!   minus its rows.
+//!   minus its rows;
+//! - a relay (`ExecuteStreamRelay`, what the host and the launcher forward
+//!   an adapter's stream through) fed the same chunks forwards only a
+//!   prefix of the input, and what it forwards, ended with its `Err` frame
+//!   when it failed, decodes to the same reply one push accepts, or fails
+//!   where one push fails.
 
 use bookclerk_plugin_abi::{
-    decode_execute_stream, encode_execute_stream, DbCapabilities, DbRow, ExecuteReply,
-    ExecuteStreamDecoder, ExecuteStreamFrame, ExecuteStreamLimits, PluginError, PluginErrorCode,
+    decode_execute_stream, encode_execute_stream, encode_execute_stream_error, DbCapabilities,
+    DbRow, ExecuteReply, ExecuteStreamDecoder, ExecuteStreamFrame, ExecuteStreamLimits,
+    ExecuteStreamRelay, PluginError, PluginErrorCode, FINAL_ERR_ALLOWANCE_BYTES,
     FIRST_PARTY_MAX_STREAMED_RESULT_BYTES,
 };
 
@@ -78,7 +84,10 @@ pub fn limits_for(selector: u8) -> ExecuteStreamLimits {
 /// budget's typed byte limit.
 pub fn check_raw_ceiling(selector: u8) {
     let limits = limits_for(selector);
-    let ceiling = usize::try_from(limits.raw_ceiling()).unwrap_or(usize::MAX);
+    // A frame may end past the raw ceiling only if it is a final `Err`
+    // (a relay's trailer), so bytes are buffered up to that allowance more.
+    let ceiling =
+        usize::try_from(limits.raw_ceiling() + FINAL_ERR_ALLOWANCE_BYTES).unwrap_or(usize::MAX);
     let mut decoder = ExecuteStreamDecoder::new(limits);
     // Under the ceiling, plain zero bytes are an incomplete frame header,
     // which the decoder holds for more bytes rather than rejecting.
@@ -152,6 +161,8 @@ pub fn check(data: &[u8]) {
         }
     }
 
+    check_relay(stream, limits, chunk, whole.as_ref().ok());
+
     match (whole, split) {
         (Ok(whole), Ok(split)) => {
             assert_eq!(whole, split, "chunked decode must agree with one push");
@@ -220,4 +231,69 @@ fn stream_rows(
         }
     }
     Ok((rows, decoder.finish()?))
+}
+
+/// Checks the relay against one push: fed `stream` in `chunk`-byte pieces,
+/// it forwards a prefix of the input, and the forwarded bytes (ended with
+/// the relay's `Err` frame when it failed) decode to `whole`, or fail when
+/// `whole` is `None`.
+///
+/// # Arguments
+///
+/// * `stream` - The frame bytes.
+/// * `limits` - Budget the relay holds the stream to.
+/// * `chunk` - Bytes per push.
+/// * `whole` - What one push decoded, when it accepted the stream.
+///
+/// # Panics
+///
+/// When the relay forwards bytes it did not receive, or what it forwards
+/// does not decode to what one push decoded.
+fn check_relay(
+    stream: &[u8],
+    limits: ExecuteStreamLimits,
+    chunk: usize,
+    whole: Option<&ExecuteReply>,
+) {
+    let mut relay = ExecuteStreamRelay::new(limits);
+    let mut out = Vec::new();
+    let mut failure = None;
+    for piece in stream.chunks(chunk) {
+        if let Err(err) = relay.push(piece, &mut out) {
+            failure = Some(err);
+            break;
+        }
+    }
+    let failure = failure.or_else(|| relay.finish().err());
+    assert!(
+        stream.starts_with(&out),
+        "a relay forwards only bytes it received, in order"
+    );
+    // What it forwarded is whole frames a fresh decoder accepts, so the
+    // `Err` frame appended below starts at a frame boundary.
+    let mut prefix = ExecuteStreamDecoder::streaming(limits);
+    let mut frames = Vec::new();
+    if let Err(err) = prefix.push_frames(&out, &mut frames) {
+        panic!("the forwarded frames decode: {err}");
+    }
+    assert_eq!(
+        prefix.consumed(),
+        u64::try_from(out.len()).unwrap_or(u64::MAX),
+        "a relay forwards whole frames only"
+    );
+    if let Some(err) = &failure {
+        out.extend(
+            encode_execute_stream_error(err)
+                .unwrap_or_else(|err| panic!("an error frame encodes: {err}")),
+        );
+    }
+    match (whole, decode_execute_stream(&out, limits)) {
+        (Some(whole), Ok(relayed)) => {
+            assert!(failure.is_none(), "a relay fails nothing one push accepts");
+            assert_eq!(&relayed, whole, "relayed frames decode to the same reply");
+        }
+        (None, Err(_)) => {}
+        (Some(_), Err(err)) => panic!("relayed frames of an accepted stream were refused: {err}"),
+        (None, Ok(_)) => panic!("a relay in chunks of {chunk} passed a stream one push refuses"),
+    }
 }

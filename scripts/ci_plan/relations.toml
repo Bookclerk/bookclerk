@@ -200,6 +200,8 @@ paths = [
     "fuzz/oracles/local_wake_request.rs",
     "fuzz/corpus/guest_sql_authz/**",
     "fuzz/oracles/guest_sql_authz.rs",
+    "fuzz/corpus/guest_read_relay/**",
+    "fuzz/oracles/guest_read_relay.rs",
     "fuzz/corpus/plan_authz/**",
     "fuzz/oracles/plan_authz.rs",
     "fuzz/corpus/instance_config/**",

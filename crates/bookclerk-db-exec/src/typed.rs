@@ -10,6 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
+use futures::TryStreamExt;
+
 use bookclerk_plugin_abi::{
     apply_schema_action_to_env, apply_schema_sql_to_env, assert_proof_matches_sql,
     catalog_companions_for_action, encoded_execute_reply_bytes, encoded_statement_result_bytes,
@@ -2352,6 +2354,23 @@ fn statement_result_from_query_results(
             LimitExceeded::new("maxResultRows", u64::from(row_cap), used).to_message(),
         ));
     }
+    let mut db_columns = result_columns_for(engine_rows)?;
+    let db_rows = db_rows_from_query_results(engine_rows, &db_columns, caps)?;
+    infer_unspecified_column_types(&mut db_columns, &db_rows);
+    let mut result = StatementResult::from_rows(db_columns, db_rows).map_err(DbErr::Custom)?;
+    result.rows_affected = rows_affected_for_kind(kind, result.rows.len());
+    let encoded_len = reject_statement_result_bytes(&result, caps.max_result_bytes)?;
+    Ok((result, encoded_len))
+}
+
+/// Result columns of a statement whose first rows are `engine_rows`: the
+/// metadata the engine recorded for it, else the names and types of the
+/// first row, with Postgres' anonymous columns made unique.
+///
+/// # Errors
+///
+/// Returns when two columns share a name.
+fn result_columns_for(engine_rows: &[QueryResult]) -> Result<Vec<DbColumn>, DbErr> {
     let mut db_columns = take_positional_result_columns().unwrap_or_else(|| {
         engine_rows
             .first()
@@ -2360,9 +2379,24 @@ fn statement_result_from_query_results(
     });
     uniquify_postgres_anonymous_columns(&mut db_columns);
     reject_duplicate_column_names(&db_columns)?;
+    Ok(db_columns)
+}
+
+/// Converts engine rows to wire rows under `db_columns`, holding each cell
+/// to `caps.max_cell_bytes`.
+///
+/// # Errors
+///
+/// Returns when a cell cannot be read as its column's type or is larger
+/// than `maxCellBytes`.
+fn db_rows_from_query_results(
+    engine_rows: &[QueryResult],
+    db_columns: &[DbColumn],
+    caps: ExecCaps,
+) -> Result<Vec<DbRow>, DbErr> {
     let mut db_rows = Vec::with_capacity(engine_rows.len());
     for engine in engine_rows {
-        let values = db_values_from_query_result(engine, &db_columns)?;
+        let values = db_values_from_query_result(engine, db_columns)?;
         if caps.max_cell_bytes > 0 {
             let cap = usize::try_from(caps.max_cell_bytes).unwrap_or(usize::MAX);
             for (col, cell) in db_columns.iter().zip(values.iter()) {
@@ -2380,11 +2414,32 @@ fn statement_result_from_query_results(
         }
         db_rows.push(DbRow { values });
     }
+    Ok(db_rows)
+}
+
+/// Gives each column still typed `Unspecified` the type of its first
+/// non-NULL cell in `db_rows`, else the type its first row's NULL carries.
+fn infer_unspecified_column_types(db_columns: &mut [DbColumn], db_rows: &[DbRow]) {
+    infer_unspecified_column_types_from_values(db_columns, db_rows);
+    for (i, col) in db_columns.iter_mut().enumerate() {
+        if col.db_type == DbType::Unspecified {
+            if let Some(DbValue::Null(ty)) = db_rows.first().and_then(|r| r.values.get(i)) {
+                col.db_type = *ty;
+            }
+        }
+    }
+}
+
+/// Fills in `Unspecified` column types from the first non-NULL cell of each
+/// column in `db_rows`, leaving a column with only NULL cells `Unspecified`
+/// (the first page of a streamed read: later pages may still carry a
+/// value, and a NULL's engine tag is only a fallback).
+fn infer_unspecified_column_types_from_values(db_columns: &mut [DbColumn], db_rows: &[DbRow]) {
     for (i, col) in db_columns.iter_mut().enumerate() {
         if col.db_type != DbType::Unspecified {
             continue;
         }
-        for row in &db_rows {
+        for row in db_rows {
             if let Some(cell) = row.values.get(i) {
                 if !matches!(cell, DbValue::Null(_)) {
                     col.db_type = db_type_of(cell);
@@ -2392,16 +2447,351 @@ fn statement_result_from_query_results(
                 }
             }
         }
-        if col.db_type == DbType::Unspecified {
-            if let Some(DbValue::Null(ty)) = db_rows.first().and_then(|r| r.values.get(i)) {
-                col.db_type = *ty;
+    }
+}
+
+/// Engine rows a streaming read converts and sends at once, at most.
+const STREAM_PAGE_ROWS: usize = 64;
+
+/// Encoded bytes a streaming read gathers before it sends a page; a page
+/// becomes about one `Rows` frame.
+const STREAM_PAGE_BYTES: usize = 64 * 1024;
+
+/// Runs one row-returning read and sends its rows to `sink` as the engine
+/// produces them, a page at a time, instead of collecting the result.
+///
+/// The `Statement` frame goes out with the first page, so the columns come
+/// from the engine's metadata or that page (see [`result_columns_for`]; a
+/// column the engine leaves untyped whose first page is all NULL is
+/// advertised with the type its NULLs carry, while every cell keeps its own
+/// type tag). Every page is converted under the engine's columns, as the
+/// collected path converts its rows. The statement is held to `row_cap` and
+/// `caps.max_result_bytes` as it streams: a page that would pass either is
+/// refused before it is sent, which a reader sees as the stream's error
+/// after the pages that fit.
+///
+/// # Returns
+///
+/// The statement's columns with no rows, and the encoded bytes it sent for
+/// the batch budget.
+///
+/// # Errors
+///
+/// Returns the engine's error, a limit error, or `cancelled` once the
+/// sink's reader has gone away.
+#[allow(clippy::too_many_arguments)]
+async fn stream_query_statement<C>(
+    conn: &C,
+    backend: sea_orm::DatabaseBackend,
+    sea_stmt: Statement,
+    sql: &str,
+    params: &[DbValue],
+    wrap_limit: bool,
+    caps: ExecCaps,
+    row_cap: u32,
+    index: u32,
+    sink: &bookclerk_plugin_abi::ExecuteStreamWriter,
+    deadline_unix_ms: Option<u64>,
+) -> Result<(StatementResult, usize), DbErr>
+where
+    C: ConnectionTrait + StreamTrait,
+{
+    let to_db = |err: bookclerk_plugin_abi::PluginError| DbErr::Custom(err.to_string());
+    let mut source = Some(RowSource::open(conn, backend, sea_stmt).await?);
+    let mut page: Vec<QueryResult> = Vec::new();
+    let mut page_bytes = 0usize;
+    // The columns as the engine reports them, which every page converts
+    // under (as the collected path converts all its rows), and the columns
+    // sent, whose `Unspecified` types the first page filled in.
+    let mut columns: Option<(Vec<DbColumn>, Vec<DbColumn>)> = None;
+    let mut seen = 0usize;
+    let mut sent = 0usize;
+    // The statement's encoded envelope (its columns), charged ahead of the
+    // rows so each page is checked against what the final admission counts.
+    let mut reserved = 0usize;
+    // Encodes `rows` and refuses them before they leave when they would take
+    // the statement past `maxResultBytes`, so no row past the cap is sent.
+    let checked = |rows: &[DbRow], sent: usize| {
+        let encoded =
+            bookclerk_plugin_abi::ExecuteStreamWriter::encode_rows(rows).map_err(to_db)?;
+        reject_streamed_bytes(
+            sent.saturating_add(add_sent(encoded.bytes())),
+            caps.max_result_bytes,
+        )?;
+        Ok::<_, DbErr>(encoded)
+    };
+    while let Some(rows) = source.as_mut() {
+        let next = tokio::select! {
+            row = rows.next() => row?,
+            () = sink.closed() => return Err(to_db(bookclerk_plugin_abi::PluginError::cancelled(
+                "the streamed reply's reader went away",
+            ))),
+            () = deadline_passes(deadline_unix_ms) => return Err(stream_deadline_err()),
+        };
+        let end = next.is_none();
+        if end {
+            // A PostgreSQL cursor holds the transaction's connection until
+            // it is dropped, and the empty-result probe below needs it.
+            source = None;
+        }
+        if let Some(row) = next {
+            // A SQLite proxy row was charged to the request's row budget
+            // where the proxy read it; only an engine row (PostgreSQL) is
+            // charged here, so no row counts twice.
+            if row.try_as_proxy_row().is_none() {
+                let _ = crate::note_query_row();
             }
+            seen = seen.saturating_add(1);
+            if exceeds_result_row_cap(seen, row_cap) {
+                let used = u64::try_from(seen).unwrap_or(u64::MAX);
+                return Err(DbErr::Custom(
+                    LimitExceeded::new("maxResultRows", u64::from(row_cap), used).to_message(),
+                ));
+            }
+            page_bytes = page_bytes.saturating_add(crate::exec::row_payload_len(&row));
+            page.push(row);
+        }
+        let flush = page.len() >= STREAM_PAGE_ROWS
+            || page_bytes >= STREAM_PAGE_BYTES
+            || (end && (columns.is_none() || !page.is_empty()));
+        if flush {
+            let (raw, cols) = match columns.take() {
+                Some(cols) => cols,
+                None => {
+                    if page.is_empty()
+                        && backend == sea_orm::DatabaseBackend::Postgres
+                        && wrap_limit
+                    {
+                        record_postgres_empty_result_columns(conn, sql, params).await?;
+                    }
+                    let raw = result_columns_for(&page)?;
+                    let rows = db_rows_from_query_results(&page, &raw, caps)?;
+                    let mut cols = raw.clone();
+                    if end {
+                        // The whole result: typed as the collected path types it.
+                        infer_unspecified_column_types(&mut cols, &rows);
+                    } else {
+                        // More pages follow, so a column with only NULLs
+                        // so far stays `Unspecified` rather than taking the
+                        // engine's NULL tag.
+                        infer_unspecified_column_types_from_values(&mut cols, &rows);
+                    }
+                    // Checked here, as `StatementResult::from_rows` would.
+                    let envelope = StatementResult::from_rows(cols.clone(), Vec::new())
+                        .map_err(DbErr::Custom)?;
+                    reserved = reject_statement_result_bytes(&envelope, 0)?;
+                    let encoded = checked(&rows, reserved.saturating_add(sent))?;
+                    within_deadline(deadline_unix_ms, sink.statement(index, &cols, 0))
+                        .await?
+                        .map_err(to_db)?;
+                    let rows_sent = within_deadline(deadline_unix_ms, sink.send_rows(encoded))
+                        .await?
+                        .map_err(to_db)?;
+                    sent = sent.saturating_add(add_sent(rows_sent));
+                    page.clear();
+                    page_bytes = 0;
+                    columns = Some((raw, cols));
+                    if end {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            let rows = db_rows_from_query_results(&page, &raw, caps)?;
+            let encoded = checked(&rows, reserved.saturating_add(sent))?;
+            let rows_sent = within_deadline(deadline_unix_ms, sink.send_rows(encoded))
+                .await?
+                .map_err(to_db)?;
+            sent = sent.saturating_add(add_sent(rows_sent));
+            page.clear();
+            page_bytes = 0;
+            columns = Some((raw, cols));
+        }
+        if end {
+            break;
         }
     }
-    let mut result = StatementResult::from_rows(db_columns, db_rows).map_err(DbErr::Custom)?;
-    result.rows_affected = rows_affected_for_kind(kind, result.rows.len());
-    let encoded_len = reject_statement_result_bytes(&result, caps.max_result_bytes)?;
-    Ok((result, encoded_len))
+    let result = StatementResult {
+        rows: Vec::new(),
+        columns: columns.map(|(_, cols)| cols).unwrap_or_default(),
+        rows_affected: 0,
+    };
+    let envelope = reject_statement_result_bytes(&result, 0)?;
+    Ok((result, envelope.saturating_add(sent)))
+}
+
+/// Resolves once `deadline_unix_ms` has passed; never without one.
+async fn deadline_passes(deadline_unix_ms: Option<u64>) {
+    match crate::exec::remaining_deadline_ms(deadline_unix_ms) {
+        Some(ms) => tokio::time::sleep(std::time::Duration::from_millis(ms)).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The error a streamed read ends with at its deadline, so it rolls back
+/// itself (keeping its connection and lane until then) rather than being
+/// dropped mid-transaction.
+fn stream_deadline_err() -> DbErr {
+    DbErr::Custom("deadline_exceeded: the streamed read did not finish before its deadline".into())
+}
+
+/// Runs `fut` (a send to a reader that may have stopped reading) unless the
+/// deadline passes first.
+///
+/// # Errors
+///
+/// [`stream_deadline_err`] at the deadline; otherwise `fut`'s own result,
+/// nested.
+async fn within_deadline<T>(
+    deadline_unix_ms: Option<u64>,
+    fut: impl std::future::Future<Output = T>,
+) -> Result<T, DbErr> {
+    tokio::select! {
+        out = fut => Ok(out),
+        () = deadline_passes(deadline_unix_ms) => Err(stream_deadline_err()),
+    }
+}
+
+/// Rows of one streamed query as the engine produces them.
+enum RowSource<'a> {
+    /// A driver that streams rows itself (PostgreSQL through sqlx).
+    Engine(futures::stream::BoxStream<'a, Result<QueryResult, DbErr>>),
+    /// An engine proxy (SQLite) that sends pages through the request
+    /// budget's page sink ([`ExecBudget::set_row_pages`]) while its query
+    /// runs; a proxy that does not stream returns its rows from the query.
+    Pages {
+        /// Pages the proxy sent.
+        pages: tokio::sync::mpsc::Receiver<Vec<sea_orm::ProxyRow>>,
+        /// The query, until it returns.
+        query: Option<futures::future::BoxFuture<'a, Result<Vec<QueryResult>, DbErr>>>,
+        /// The request budget holding the page sink.
+        budget: Option<Arc<ExecBudget>>,
+        /// Rows received and not handed out yet.
+        ready: std::collections::VecDeque<QueryResult>,
+        /// Rows the query returned itself (a proxy that did not stream),
+        /// handed out after every page.
+        returned: Vec<QueryResult>,
+    },
+}
+
+/// Pages an engine proxy may have sent that the streamed read has not taken
+/// yet; past it the proxy waits.
+const STREAM_PROXY_PAGES: usize = 2;
+
+impl<'a> RowSource<'a> {
+    /// Starts `sea_stmt` on `conn`.
+    ///
+    /// # Errors
+    ///
+    /// The engine's error when the query cannot start.
+    async fn open<C>(
+        conn: &'a C,
+        backend: sea_orm::DatabaseBackend,
+        sea_stmt: Statement,
+    ) -> Result<Self, DbErr>
+    where
+        C: ConnectionTrait + StreamTrait,
+    {
+        if backend == sea_orm::DatabaseBackend::Postgres {
+            let stream = conn.stream_raw(sea_stmt).await?;
+            return Ok(Self::Engine(Box::pin(stream)));
+        }
+        let (tx, rx) = tokio::sync::mpsc::channel(STREAM_PROXY_PAGES);
+        let budget = crate::proxy_txn::current_exec_budget();
+        if let Some(budget) = budget.as_ref() {
+            budget.set_row_pages(tx);
+        }
+        Ok(Self::Pages {
+            pages: rx,
+            query: Some(Box::pin(conn.query_all_raw(sea_stmt))),
+            budget,
+            ready: std::collections::VecDeque::new(),
+            returned: Vec::new(),
+        })
+    }
+
+    /// The next row, or `None` after the last.
+    ///
+    /// # Errors
+    ///
+    /// The engine's error.
+    async fn next(&mut self) -> Result<Option<QueryResult>, DbErr> {
+        match self {
+            Self::Engine(stream) => stream.try_next().await,
+            Self::Pages {
+                pages,
+                query,
+                budget,
+                ready,
+                returned,
+            } => loop {
+                if let Some(row) = ready.pop_front() {
+                    return Ok(Some(row));
+                }
+                if let Some(running) = query.as_mut() {
+                    tokio::select! {
+                        biased;
+                        page = pages.recv() => {
+                            if let Some(page) = page {
+                                ready.extend(page.into_iter().map(QueryResult::from));
+                                continue;
+                            }
+                            // Every sender is gone, so the proxy has sent its
+                            // last page: only the query's own return is left.
+                            budget.take();
+                            if let Some(rest) = query.take() {
+                                *returned = rest.await?;
+                            }
+                        }
+                        done = running => {
+                            *query = None;
+                            // A proxy that did not take the sink leaves it in
+                            // the budget; dropping it ends the page channel.
+                            if let Some(budget) = budget.take() {
+                                drop(budget.take_row_pages());
+                            }
+                            *returned = done?;
+                        }
+                    }
+                    continue;
+                }
+                if let Some(page) = pages.recv().await {
+                    ready.extend(page.into_iter().map(QueryResult::from));
+                    continue;
+                }
+                if returned.is_empty() {
+                    return Ok(None);
+                }
+                ready.extend(std::mem::take(returned));
+            },
+        }
+    }
+}
+
+/// Encoded bytes a send reported, as `usize`.
+fn add_sent(bytes: u64) -> usize {
+    usize::try_from(bytes).unwrap_or(usize::MAX)
+}
+
+/// Fails once a streaming statement has sent more than `max_result_bytes`
+/// (`0` = unlimited).
+///
+/// # Errors
+///
+/// A `maxResultBytes` limit error, which [`BatchByteBudget::rewrite`]
+/// renames when the whole-batch budget is the one that binds.
+fn reject_streamed_bytes(sent: usize, max_result_bytes: u32) -> Result<(), DbErr> {
+    if max_result_bytes == 0 {
+        return Ok(());
+    }
+    let cap = usize::try_from(max_result_bytes).unwrap_or(usize::MAX);
+    if sent > cap {
+        let used = u64::try_from(sent).unwrap_or(u64::MAX);
+        return Err(DbErr::Custom(
+            LimitExceeded::new("maxResultBytes", u64::from(max_result_bytes), used).to_message(),
+        ));
+    }
+    Ok(())
 }
 
 /// Records column names/types for a Postgres `SELECT` that returned no rows.
@@ -2965,6 +3355,99 @@ pub async fn execute_typed_envelope(
     .await
 }
 
+/// True when `envelope` may stream its rows as the engine produces them:
+/// every statement is a `SELECT` returning rows and no guest receipt is
+/// written, so nothing the batch reports can depend on a commit that has
+/// not happened yet. Any other batch is answered only once it committed.
+#[must_use]
+pub fn streams_incrementally(envelope: &AdapterExecuteRequest) -> bool {
+    envelope.guest_receipt.is_absent()
+        && !envelope.request.statements.is_empty()
+        && envelope.request.statements.iter().all(|stmt| {
+            let select = match stmt.kind {
+                DbPlanStatementKind::Select => true,
+                DbPlanStatementKind::Execute | DbPlanStatementKind::Returning => false,
+            };
+            let rows = match stmt.result_selection {
+                DbResultSelection::Rows => true,
+                DbResultSelection::Discard | DbResultSelection::AffectedRows => false,
+            };
+            select && rows
+        })
+}
+
+/// [`execute_typed_envelope`] for a read-only batch
+/// ([`streams_incrementally`]) that sends its frames to `sink` as the engine
+/// produces rows: the head, then each statement and its rows a page at a
+/// time. The caller sends the final frame: `End` with the returned reply's
+/// timing, or `Err`.
+///
+/// # Returns
+///
+/// The batch's reply with every statement's columns and no rows (they went
+/// to `sink`).
+///
+/// # Errors
+///
+/// Returns [`DbErr`] when the batch writes or writes a receipt, when proofs
+/// are missing, a statement fails, a result passes the caps, or `sink`'s
+/// reader has gone away.
+pub async fn execute_typed_envelope_streamed(
+    engine: PhysicalEngine,
+    db: &DatabaseConnection,
+    envelope: &AdapterExecuteRequest,
+    timing_source: &str,
+    caps: impl Into<ExecCaps>,
+    session: AtomicSession,
+    sink: &bookclerk_plugin_abi::ExecuteStreamWriter,
+) -> Result<ExecuteReply, DbErr> {
+    if !streams_incrementally(envelope) {
+        return Err(DbErr::Custom(
+            "only a batch of reads without a receipt streams its rows before commit".into(),
+        ));
+    }
+    if envelope.proofs.len() != envelope.request.statements.len() {
+        return Err(DbErr::Custom(format!(
+            "host execute envelope proofs must match statement count ({} proofs, {} statements)",
+            envelope.proofs.len(),
+            envelope.request.statements.len()
+        )));
+    }
+    envelope
+        .require_proofs()
+        .map_err(|err| DbErr::Custom(err.to_string()))?;
+    let req = &envelope.request;
+    reject_nonportable_text(req)?;
+    let caps = caps.into();
+    session.check(AtomicInterruptPhase::BeforeBegin)?;
+    let budget = ExecBudget::with_result_caps(
+        session.deadline_unix_ms,
+        caps.max_result_rows,
+        caps.max_result_bytes,
+        session.cancel.clone(),
+    );
+    let seen_budget = Arc::clone(&budget);
+    let result = with_exec_budget(Arc::clone(&budget), || {
+        execute_typed_body(
+            engine,
+            db,
+            req,
+            timing_source,
+            caps,
+            session,
+            None::<fn(ExecuteReply) -> Result<Vec<TypedDbStatement>, DbErr>>,
+            None,
+            &envelope.proofs,
+            true,
+            Some(sink),
+            &envelope.commit_notices,
+        )
+    })
+    .await;
+    record_query_rows_seen(seen_budget.rows_seen());
+    result
+}
+
 /// [`execute_typed_envelope`] selecting the physical engine from `db`.
 ///
 /// In-process sqlite/postgres tests call this instead of naming
@@ -3053,6 +3536,7 @@ async fn execute_typed_on_session_proofs(
                 None,
                 stamped,
                 require_stamped,
+                None,
                 notices,
             )
         })
@@ -3169,6 +3653,7 @@ where
             guest_hash,
             stamped,
             require_stamped,
+            None,
             notices,
         )
     })
@@ -3649,6 +4134,7 @@ async fn execute_typed_body<F>(
     guest_hash: Option<String>,
     stamped: &[ResolvedStatement],
     require_stamped: bool,
+    sink: Option<&bookclerk_plugin_abi::ExecuteStreamWriter>,
     notices: &[DbCommitNotice],
 ) -> Result<ExecuteReply, DbErr>
 where
@@ -3665,6 +4151,7 @@ where
         guest_hash,
         stamped,
         require_stamped,
+        sink,
         notices,
     )))
     .await
@@ -3687,6 +4174,7 @@ async fn execute_typed_body_in_scope<F>(
     guest_hash: Option<String>,
     stamped: &[ResolvedStatement],
     require_stamped: bool,
+    sink: Option<&bookclerk_plugin_abi::ExecuteStreamWriter>,
     notices: &[DbCommitNotice],
 ) -> Result<ExecuteReply, DbErr>
 where
@@ -3747,6 +4235,27 @@ where
             }
         }
     }
+    if let Some(sink) = sink {
+        // Streamed statements carry wire indices, so a batch the adapter
+        // edge expanded (host schema DDL, never a read) cannot stream.
+        let head = if req.statements.len() == wire.statements.len()
+            && schema_groups.iter().all(|g| *g == 1)
+        {
+            let count = u32::try_from(wire.statements.len()).unwrap_or(u32::MAX);
+            sink.head(&wire.operation_id, count)
+                .await
+                .map_err(|err| DbErr::Custom(err.to_string()))
+        } else {
+            Err(DbErr::Custom(
+                "a batch the adapter expands cannot stream its results".into(),
+            ))
+        };
+        if let Err(err) = head {
+            let _ = txn.rollback().await;
+            let _ = take_txn_fault();
+            return Err(err);
+        }
+    }
     let reconcile = guest_hash.is_some();
     let mut statements = Vec::with_capacity(req.statements.len());
     // Guest-typed wrap only: host library plans also SELECT a prior receipt
@@ -3801,7 +4310,8 @@ where
             }
         };
         let sea_stmt = Statement::from_sql_and_values(backend, &sql, values);
-        let (stmt_result, encoded_len) = match stmt.result_selection {
+        let mut streamed_here = false;
+        let (mut stmt_result, encoded_len) = match stmt.result_selection {
             DbResultSelection::Rows => {
                 if matches!(stmt.kind, DbPlanStatementKind::Execute) {
                     let exec = match txn.execute_raw(sea_stmt).await {
@@ -3815,6 +4325,38 @@ where
                     let result = StatementResult::from_affected(exec.rows_affected());
                     match reject_statement_result_bytes(&result, stmt_caps.max_result_bytes) {
                         Ok(encoded_len) => (result, encoded_len),
+                        Err(err) => {
+                            let _ = txn.rollback().await;
+                            let _ = take_txn_fault();
+                            return Err(budget.rewrite(err));
+                        }
+                    }
+                } else if let (Some(sink), DbPlanStatementKind::Select) = (sink, stmt.kind) {
+                    streamed_here = true;
+                    // Each streamed statement is held to the time left, not
+                    // a timeout set when the batch began.
+                    if let Err(err) = bound_statement_by_deadline(&txn, backend, &session).await {
+                        let _ = txn.rollback().await;
+                        let _ = take_txn_fault();
+                        return Err(err);
+                    }
+                    let index = u32::try_from(idx).unwrap_or(u32::MAX);
+                    match stream_query_statement(
+                        &txn,
+                        backend,
+                        sea_stmt,
+                        &sql,
+                        &stmt.parameters,
+                        stmt.kind.wrap_select_limit(),
+                        stmt_caps,
+                        row_cap,
+                        index,
+                        sink,
+                        session.deadline_unix_ms,
+                    )
+                    .await
+                    {
+                        Ok(streamed) => streamed,
                         Err(err) => {
                             let _ = txn.rollback().await;
                             let _ = take_txn_fault();
@@ -3892,6 +4434,24 @@ where
             let _ = txn.rollback().await;
             let _ = take_txn_fault();
             return Err(err);
+        }
+        if let (Some(sink), false) = (sink, streamed_here) {
+            // A statement that did not stream row by row still goes out in
+            // order, so the reader sees every statement of the batch.
+            let index = u32::try_from(idx).unwrap_or(u32::MAX);
+            let forwarded = match sink
+                .statement(index, &stmt_result.columns, stmt_result.rows_affected)
+                .await
+            {
+                Ok(()) => sink.rows(&stmt_result.rows).await.map(|_| ()),
+                Err(err) => Err(err),
+            };
+            if let Err(err) = forwarded {
+                let _ = txn.rollback().await;
+                let _ = take_txn_fault();
+                return Err(DbErr::Custom(err.to_string()));
+            }
+            stmt_result.rows.clear();
         }
         if let Err(err) = apply_binding_companions(
             &txn,
@@ -4048,6 +4608,36 @@ mod schema_revision_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A first streamed page of only NULLs leaves an undeclared column
+    /// `Unspecified`; the whole result still takes the NULL's tag.
+    #[test]
+    fn a_null_only_first_page_does_not_fix_the_column_type() {
+        let column = || {
+            vec![DbColumn {
+                name: "n".into(),
+                db_type: DbType::Unspecified,
+            }]
+        };
+        let rows = vec![DbRow {
+            values: vec![DbValue::Null(DbType::Text)],
+        }];
+        let mut page = column();
+        infer_unspecified_column_types_from_values(&mut page, &rows);
+        assert_eq!(page[0].db_type, DbType::Unspecified);
+        let mut whole = column();
+        infer_unspecified_column_types(&mut whole, &rows);
+        assert_eq!(whole[0].db_type, DbType::Text);
+        let mut valued = column();
+        let with_value = vec![
+            rows[0].clone(),
+            DbRow {
+                values: vec![DbValue::Int64(1)],
+            },
+        ];
+        infer_unspecified_column_types_from_values(&mut valued, &with_value);
+        assert_eq!(valued[0].db_type, DbType::Int64);
+    }
 
     #[tokio::test]
     async fn an_empty_postgres_select_is_described_by_a_probe_on_its_own_connection() {
