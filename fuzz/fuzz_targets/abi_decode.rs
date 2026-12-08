@@ -4,7 +4,9 @@
 //! the hand-written reply helpers every payload-free guest reply and guest
 //! error goes through (`read_empty`, `read_error`), and the unit-handle
 //! replies backup and restore read (`DbUnitHandleReply`,
-//! `StagedUnitCommitReply`).
+//! `StagedUnitCommitReply`), and the subscription replies the commit feed
+//! reads (`DbSubscriptionReply`, `DbNotificationsReply`), whose decoded
+//! values must encode back to themselves.
 //!
 //! The first input byte selects the decoder; the rest is the unpacked
 //! single-segment message. Each decoder runs with the traversal budget the
@@ -20,7 +22,9 @@
 use bookclerk_plugin_abi::{
     decode_db_capabilities_reply_bytes, decode_db_value_bytes, decode_empty_reply_bytes,
     decode_execute_request_bytes, decode_execute_result_reply_bytes, decode_plugin_error_bytes,
-    decode_staged_commit_reply_bytes, decode_unit_handle_reply_bytes, read_any_message,
+    decode_notifications_reply_bytes, decode_staged_commit_reply_bytes,
+    decode_subscription_reply_bytes, decode_unit_handle_reply_bytes,
+    encoded_notifications_reply_bytes, encoded_subscription_reply_bytes, read_any_message,
     LimitExceeded, PluginError, READ_ANY_COUNT,
 };
 use libfuzzer_sys::fuzz_target;
@@ -30,7 +34,7 @@ const HAND_WRITTEN: u8 = 6;
 
 /// Hand-written decoders after the generated table (appended so existing
 /// seeds keep their selectors).
-const TRAILING: u8 = 2;
+const TRAILING: u8 = 4;
 
 /// Largest message worth decoding; the wire caps replies far below this.
 const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -76,16 +80,67 @@ fuzz_target!(|data: &[u8]| {
             Ok(handle) => assert!(!handle.id.is_empty(), "a decoded handle has an id"),
             Err(err) => check_limit_parsers(&err),
         },
-        trailing if trailing > total => {
+        trailing if trailing == total + 1 => {
             if let Err(err) = decode_staged_commit_reply_bytes(bytes) {
                 check_limit_parsers(&err);
             }
         }
+        trailing if trailing == total + 2 => match decode_subscription_reply_bytes(bytes) {
+            Ok(id) => {
+                assert!(!id.as_str().is_empty(), "a decoded subscription has an id");
+                let again = encoded_subscription_reply_bytes(Ok(id.clone())).expect("re-encode");
+                assert_eq!(
+                    decode_subscription_reply_bytes(&again).expect("decode again"),
+                    id
+                );
+            }
+            Err(err) => check_limit_parsers(&err),
+        },
+        trailing if trailing > total + 2 => match decode_notifications_reply_bytes(bytes) {
+            Ok(heard) => {
+                let bound = usize::try_from(bookclerk_plugin_abi::db_notify::MAX_SUBSCRIPTION_CHANNELS)
+                    .unwrap_or(usize::MAX);
+                assert!(heard.channels.len() <= bound, "channel count is bounded");
+                let again =
+                    encoded_notifications_reply_bytes(Ok(heard.clone())).expect("re-encode");
+                assert_eq!(
+                    decode_notifications_reply_bytes(&again).expect("decode again"),
+                    heard
+                );
+                check_admission(&heard);
+            }
+            Err(err) => check_limit_parsers(&err),
+        },
         generated => {
             let _ = read_any_message(generated - HAND_WRITTEN, bytes);
         }
     }
 });
+
+/// The host admits a guest's notifications answer
+/// ([`bookclerk_plugin_abi::DbNotifications::admit`]) exactly when an
+/// independent membership and uniqueness check over the channel names
+/// accepts it, and admitting changes nothing. The subscribed set is the
+/// host's commit topics.
+fn check_admission(heard: &bookclerk_plugin_abi::DbNotifications) {
+    const SUBSCRIBED: [&str; 5] = ["jobs", "events", "deliveries", "control", "links"];
+    let subscribed: Vec<_> = SUBSCRIBED
+        .iter()
+        .map(|name| bookclerk_plugin_abi::SubscriptionChannel::parse(name).expect("valid name"))
+        .collect();
+    let names: Vec<&str> = heard.channels.iter().map(|c| c.as_str()).collect();
+    let mut seen = std::collections::HashSet::new();
+    let expected = names
+        .iter()
+        .all(|name| SUBSCRIBED.contains(name) && seen.insert(*name));
+    match heard.clone().admit(&subscribed) {
+        Ok(admitted) => {
+            assert!(expected, "admitted an answer the oracle refuses: {names:?}");
+            assert_eq!(&admitted, heard, "admitting changes nothing");
+        }
+        Err(_) => assert!(!expected, "refused an answer the oracle accepts: {names:?}"),
+    }
+}
 
 /// Runs the host-side limit parsers over a guest-produced error.
 fn check_limit_parsers(err: &PluginError) {

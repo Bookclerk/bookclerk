@@ -211,6 +211,31 @@ impl ConnectionBudget {
         Arc::clone(&self.listener).try_acquire_owned().ok()
     }
 
+    /// Opens the long-lived listener connection: one server connection
+    /// outside every pool, held in the budget's listener reserve until the
+    /// returned value is dropped.
+    ///
+    /// # Errors
+    ///
+    /// [`DbErr::ConnectionAcquire`] at once when the listener reserve is
+    /// empty (`listener = 0`, or the one connection is already open), and
+    /// connect errors.
+    pub async fn listener(&self, url: &str) -> Result<ListenerConnection, DbErr> {
+        let Some(permit) = self.try_listener_slot() else {
+            return Err(DbErr::ConnectionAcquire(ConnAcquireErr::Timeout));
+        };
+        let url = crate::socket_mediate::mediated_connect_url(url).await?;
+        let mut options = self.options(url, 1);
+        // The listener holds its connection checked out for good; an idle
+        // timeout would only close it between reconnects.
+        options.idle_timeout(None);
+        let conn = Database::connect(options).await?;
+        Ok(ListenerConnection {
+            conn,
+            _permit: permit,
+        })
+    }
+
     /// A lazily opened pool for the binding database at `url`.
     ///
     /// Nothing connects until the first [`BindingPool::lease`].
@@ -386,6 +411,25 @@ impl MaintenanceConnection {
     pub async fn close(self) {
         let Self { conn, _permit } = self;
         let _ = conn.close().await;
+    }
+}
+
+/// The listener's one-connection pool, held in the listener reserve until
+/// it is dropped.
+pub struct ListenerConnection {
+    /// The one-connection pool the listener takes its connection from (and
+    /// reconnects through).
+    conn: DatabaseConnection,
+    /// Listener reserve it holds.
+    _permit: OwnedSemaphorePermit,
+}
+
+impl ListenerConnection {
+    /// The one-connection pool the listener connects and reconnects
+    /// through; the reserve permit stays held while this value lives.
+    #[must_use]
+    pub fn connection(&self) -> &DatabaseConnection {
+        &self.conn
     }
 }
 
@@ -745,6 +789,24 @@ mod tests {
         assert!(b.try_listener_slot().is_some());
     }
 
+    /// A listener asked for while the reserve is taken fails at once,
+    /// before any connection is tried.
+    #[tokio::test]
+    async fn a_taken_listener_reserve_refuses_another_listener() {
+        let b = budget(PostgresConnectionBudget {
+            listener: 1,
+            ..PostgresConnectionBudget::default()
+        });
+        let _slot = b.try_listener_slot().expect("one listener slot");
+        let Err(err) = b.listener("postgres://u@127.0.0.1:1/db").await else {
+            panic!("the reserve is taken");
+        };
+        assert!(matches!(
+            err,
+            DbErr::ConnectionAcquire(ConnAcquireErr::Timeout)
+        ));
+    }
+
     #[test]
     fn pool_options_name_the_connection_unless_the_url_does() {
         let b = budget(PostgresConnectionBudget::default());
@@ -884,7 +946,7 @@ mod tests {
             "not the 30 s timeout"
         );
         assert!(pool.slot.open.try_write().is_ok(), "the slot is free again");
-        assert_eq!(b.shared.available_permits(), 8, "the room came back");
+        assert_eq!(b.shared.available_permits(), 7, "the room came back");
         drop(silent);
     }
 
@@ -904,7 +966,7 @@ mod tests {
         assert!(pool.lease(b.deadline(0)).await.is_err());
         assert!(pool.slot.open.read().await.is_none(), "nothing stays open");
         assert!(started.elapsed() < Duration::from_secs(10));
-        assert_eq!(b.shared.available_permits(), 8, "every permit came back");
+        assert_eq!(b.shared.available_permits(), 7, "every permit came back");
         assert_eq!(b.maintenance.available_permits(), 2);
     }
 }

@@ -34,6 +34,7 @@ _CAPS = {
     "maxLoweredStatementBytes": 100_000,
     "consistentBackupRead": True,
     "atomicUnitRestore": True,
+    "nativeSubscriptions": False,
 }
 
 

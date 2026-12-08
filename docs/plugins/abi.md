@@ -2693,6 +2693,9 @@ which every first-party adapter passes.
 | `AdapterDatabaseSession.assertHandleConstraints` | Fails with `conflict` unless every constraint of a staged unit holds |
 | `AdapterDatabaseSession.commitStagedUnit` | Atomically makes a staged unit the live unit and closes the handle. On failure the live unit is unchanged. Answers the committed `unitRef` |
 | `AdapterDatabaseSession.closeHandle` | Releases a read view or discards an uncommitted staged unit. Unknown ids are success |
+| `AdapterDatabaseSession.subscribe` | Starts listening for post-commit hints on up to 16 channels and answers a `DbSubscription` once listening. Required with `nativeSubscriptions`; others answer `unsupported`. See [native subscriptions](sql-contract/v2.md#native-subscriptions) |
+| `AdapterDatabaseSession.awaitNotifications` | Waits up to `waitMs` (at most 30,000) for hints on a subscription and answers `DbNotifications`: the channels other processes' commits published since the last answer, each once, and `resynced` when hints may have been lost |
+| `AdapterDatabaseSession.unsubscribe` | Ends a subscription. Unknown ids are success |
 
 Some methods are host-private: never visible to plugin authors, and only
 in first-party guests built with the abi `host` feature.
@@ -2738,8 +2741,10 @@ an adapter must not assume one call ends before the next begins.
     request bytes of its own, and `openReadView` 4 lanes and 64 waiting
     places more, so neither autocommit calls nor opens waiting on a view
     keep that view's reads from the guest.
+  - `subscribe` and `awaitNotifications` have 4 lanes and 4 waiting places
+    of their own, so a long wait for hints never holds up other calls.
   - `commit`, `rollback`, statements on an open transaction and handle
-    upkeep (`closeHandle`, `commitStagedUnit` and the like) use reserved
+    upkeep (`closeHandle`, `commitStagedUnit`, `unsubscribe` and the like) use reserved
     slots, so a guest whose lanes are full can still finish what it began.
   - An autocommit call, handle batch or statement on an open transaction
     whose deadline (`deadlineUnixMs`) passes, or that is cancelled, fenced

@@ -532,6 +532,7 @@ const caps = {
   maxLoweredStatementBytes: 100001,
   consistentBackupRead: true,
   atomicUnitRestore: true,
+  nativeSubscriptions: true,
 };
 assert.deepEqual(decodeDbCapabilitiesReply(encodeDbCapabilitiesReply({ ok: caps })), caps);
 try {

@@ -544,6 +544,17 @@ enum BackupKind {
     CommitStagedUnit(String),
     /// `AdapterDatabaseSession.closeHandle`.
     CloseHandle(String),
+    /// `AdapterDatabaseSession.subscribe`.
+    Subscribe(Vec<bookclerk_plugin_abi::SubscriptionChannel>),
+    /// `AdapterDatabaseSession.awaitNotifications`.
+    AwaitNotifications {
+        /// Subscription from this session.
+        subscription: bookclerk_plugin_abi::DbSubscriptionId,
+        /// Longest wait in milliseconds.
+        wait_ms: u32,
+    },
+    /// `AdapterDatabaseSession.unsubscribe`.
+    Unsubscribe(bookclerk_plugin_abi::DbSubscriptionId),
 }
 
 impl BackupKind {
@@ -557,12 +568,16 @@ impl BackupKind {
                 request_bytes: crate::vat_admission::request_bytes(request),
                 deadline_unix_ms: request.request.deadline_unix_ms,
             }),
+            // A subscribe can wait for the listener to connect and a wait
+            // holds its lane for seconds: never on the loop.
+            Self::Subscribe(_) | Self::AwaitNotifications { .. } => Some(Ingress::Subscription),
             Self::OpenStagedUnit
             | Self::ExportHandleIdentity(_)
             | Self::ImportHandleIdentity(..)
             | Self::AssertHandleConstraints(_)
             | Self::CommitStagedUnit(_)
             | Self::CloseHandle(_)
+            | Self::Unsubscribe(_)
             | Self::ExportIdentity
             | Self::ImportIdentity(_)
             | Self::ListUserRelations
@@ -584,6 +599,9 @@ impl BackupKind {
             | Self::AssertHandleConstraints(_)
             | Self::CommitStagedUnit(_)
             | Self::CloseHandle(_)
+            | Self::Subscribe(_)
+            | Self::AwaitNotifications { .. }
+            | Self::Unsubscribe(_)
             | Self::ExportIdentity
             | Self::ImportIdentity(_)
             | Self::ListUserRelations
@@ -602,7 +620,10 @@ impl BackupKind {
             | Self::ImportHandleIdentity(..)
             | Self::AssertHandleConstraints(_)
             | Self::CommitStagedUnit(_)
-            | Self::CloseHandle(_) => true,
+            | Self::CloseHandle(_)
+            | Self::Subscribe(_)
+            | Self::AwaitNotifications { .. }
+            | Self::Unsubscribe(_) => true,
             Self::ExportIdentity
             | Self::ImportIdentity(_)
             | Self::ListUserRelations
@@ -623,6 +644,10 @@ enum BackupOutcome {
     Reply(bookclerk_plugin_sdk::ExecuteReply),
     /// Where a committed staged unit now lives.
     Commit(bookclerk_plugin_abi::StagedUnitCommit),
+    /// An opened subscription.
+    Subscription(bookclerk_plugin_abi::DbSubscriptionId),
+    /// Commit hints since the previous wait.
+    Notifications(bookclerk_plugin_abi::DbNotifications),
 }
 
 /// Isolation key: different accounts never share a plugin isolate.
@@ -2801,6 +2826,65 @@ impl PluginSession {
             _ => Err(PluginError::message("unexpected backup reply")),
         }
     }
+
+    /// Subscribes the library session to commit hints on `channels`
+    /// (`subscribe`); answers once the adapter listens.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the session is closed or the adapter refuses
+    /// (`unsupported` without `nativeSubscriptions`).
+    pub async fn db_subscribe(
+        &self,
+        channels: Vec<bookclerk_plugin_abi::SubscriptionChannel>,
+    ) -> Result<bookclerk_plugin_abi::DbSubscriptionId> {
+        match self
+            .db_backup(None, BackupKind::Subscribe(channels))
+            .await?
+        {
+            BackupOutcome::Subscription(id) => Ok(id),
+            _ => Err(PluginError::message("unexpected subscribe reply")),
+        }
+    }
+
+    /// Waits up to `wait_ms` for commit hints on a library subscription
+    /// (`awaitNotifications`).
+    ///
+    /// # Errors
+    ///
+    /// Returns when the session is closed or the adapter refuses.
+    pub async fn db_await_notifications(
+        &self,
+        subscription: &bookclerk_plugin_abi::DbSubscriptionId,
+        wait_ms: u32,
+    ) -> Result<bookclerk_plugin_abi::DbNotifications> {
+        let kind = BackupKind::AwaitNotifications {
+            subscription: subscription.clone(),
+            wait_ms,
+        };
+        match self.db_backup(None, kind).await? {
+            BackupOutcome::Notifications(answer) => Ok(answer),
+            _ => Err(PluginError::message("unexpected awaitNotifications reply")),
+        }
+    }
+
+    /// Ends a library subscription (`unsubscribe`).
+    ///
+    /// # Errors
+    ///
+    /// Returns when the session is closed or the adapter fails to release it.
+    pub async fn db_unsubscribe(
+        &self,
+        subscription: &bookclerk_plugin_abi::DbSubscriptionId,
+    ) -> Result<()> {
+        match self
+            .db_backup(None, BackupKind::Unsubscribe(subscription.clone()))
+            .await?
+        {
+            BackupOutcome::Unit => Ok(()),
+            _ => Err(PluginError::message("unexpected unsubscribe reply")),
+        }
+    }
 }
 
 impl Drop for PluginSession {
@@ -2946,6 +3030,22 @@ async fn backup_on_session(
             session.close_handle(&handle).await.map_err(map_abi)?;
             Ok(BackupOutcome::Unit)
         }
+        BackupKind::Subscribe(channels) => Ok(BackupOutcome::Subscription(
+            session.subscribe(&channels).await.map_err(map_abi)?,
+        )),
+        BackupKind::AwaitNotifications {
+            subscription,
+            wait_ms,
+        } => Ok(BackupOutcome::Notifications(
+            session
+                .await_notifications(&subscription, wait_ms)
+                .await
+                .map_err(map_abi)?,
+        )),
+        BackupKind::Unsubscribe(subscription) => {
+            session.unsubscribe(&subscription).await.map_err(map_abi)?;
+            Ok(BackupOutcome::Unit)
+        }
     }
 }
 
@@ -2983,8 +3083,11 @@ async fn backup_on_txn(
         | BackupKind::ImportHandleIdentity(..)
         | BackupKind::AssertHandleConstraints(_)
         | BackupKind::CommitStagedUnit(_)
-        | BackupKind::CloseHandle(_) => Err(PluginError::message(
-            "database unit handles run on the adapter session, not a transaction",
+        | BackupKind::CloseHandle(_)
+        | BackupKind::Subscribe(_)
+        | BackupKind::AwaitNotifications { .. }
+        | BackupKind::Unsubscribe(_) => Err(PluginError::message(
+            "database unit handles and subscriptions run on the adapter session, not a transaction",
         )),
     }
 }

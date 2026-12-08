@@ -8,11 +8,12 @@ use crate::plugin_capnp::{
     adapter_receipt as adapter_receipt_capnp, adapter_statement as adapter_statement_capnp,
     create_table_schema as create_table_schema_capnp, db_bootstrap as db_bootstrap_capnp,
     db_bootstrap_reply, db_capabilities as db_caps_capnp, db_capabilities_reply,
-    db_column as db_column_capnp, db_row as db_row_capnp, db_statement as db_statement_capnp,
-    db_timing as db_timing_capnp, db_unit_handle_reply, db_value as db_value_capnp,
-    execute_reply as execute_reply_capnp, execute_request as execute_request_capnp,
-    execute_result_reply, execute_stream_frame as execute_stream_frame_capnp,
-    identity_export_reply, identity_high_water as identity_high_water_capnp,
+    db_column as db_column_capnp, db_notifications_reply, db_row as db_row_capnp,
+    db_statement as db_statement_capnp, db_subscription_reply, db_timing as db_timing_capnp,
+    db_unit_handle_reply, db_value as db_value_capnp, execute_reply as execute_reply_capnp,
+    execute_request as execute_request_capnp, execute_result_reply,
+    execute_stream_frame as execute_stream_frame_capnp, identity_export_reply,
+    identity_high_water as identity_high_water_capnp,
     integer_arith_site as integer_arith_site_capnp, named_sql_type as named_sql_type_capnp,
     optional_column_reference as optional_column_reference_capnp,
     resolved_statement as resolved_statement_capnp, schema_action as schema_action_capnp,
@@ -439,6 +440,7 @@ pub(super) fn write_db_capabilities(mut b: db_caps_capnp::Builder<'_>, caps: &Db
     b.set_max_lowered_statement_bytes(caps.max_lowered_statement_bytes);
     b.set_max_streamed_result_bytes(caps.max_streamed_result_bytes);
     b.set_max_streamed_result_rows(caps.max_streamed_result_rows);
+    b.set_native_subscriptions(caps.native_subscriptions);
 }
 
 /// Decodes negotiated database capabilities from a Cap'n Proto reader.
@@ -472,6 +474,7 @@ pub(super) fn read_db_capabilities(r: db_caps_capnp::Reader<'_>) -> Result<DbCap
         max_lowered_statement_bytes: r.get_max_lowered_statement_bytes(),
         max_streamed_result_bytes: r.get_max_streamed_result_bytes(),
         max_streamed_result_rows: r.get_max_streamed_result_rows(),
+        native_subscriptions: r.get_native_subscriptions(),
     })
 }
 
@@ -749,6 +752,53 @@ pub fn encoded_staged_commit_reply_bytes(outcome: Result<StagedUnitCommit>) -> R
     encode_single_segment(|message| write_staged_commit_reply(message.init_root(), outcome.clone()))
 }
 
+/// Encodes a standalone Cap'n `DbSubscriptionReply` message (fuzz seeds and
+/// tests).
+///
+/// # Errors
+///
+/// Returns [`PluginError::internal`] when the message cannot be serialized.
+pub fn encoded_subscription_reply_bytes(
+    outcome: Result<crate::db_notify::DbSubscriptionId>,
+) -> Result<Vec<u8>> {
+    encode_single_segment(|message| write_subscription_reply(message.init_root(), outcome.clone()))
+}
+
+/// Decodes a standalone Cap'n `DbSubscriptionReply` message, as the host
+/// reads a guest's `subscribe` answer.
+///
+/// # Errors
+///
+/// Returns the guest [`PluginError`] on `err`, or a decode failure (an empty
+/// or oversized id included) on `ok`.
+pub fn decode_subscription_reply_bytes(bytes: &[u8]) -> Result<crate::db_notify::DbSubscriptionId> {
+    let reader = read_unpacked_message(bytes)?;
+    read_subscription_reply(reader.get_root().map_err(from_capnp)?)
+}
+
+/// Encodes a standalone Cap'n `DbNotificationsReply` message (fuzz seeds and
+/// tests).
+///
+/// # Errors
+///
+/// Returns [`PluginError::internal`] when the message cannot be serialized.
+pub fn encoded_notifications_reply_bytes(
+    outcome: Result<crate::db_notify::DbNotifications>,
+) -> Result<Vec<u8>> {
+    encode_single_segment(|message| write_notifications_reply(message.init_root(), outcome.clone()))
+}
+
+/// Decodes a standalone Cap'n `DbNotificationsReply` message, as the host
+/// reads a guest's `awaitNotifications` answer.
+///
+/// # Errors
+///
+/// Returns the guest [`PluginError`] on `err`, or a decode failure on `ok`.
+pub fn decode_notifications_reply_bytes(bytes: &[u8]) -> Result<crate::db_notify::DbNotifications> {
+    let reader = read_unpacked_message(bytes)?;
+    read_notifications_reply(reader.get_root().map_err(from_capnp)?)
+}
+
 /// Decodes a standalone Cap'n `StagedUnitCommitReply` message, as the host
 /// reads a guest's `commitStagedUnit` answer.
 ///
@@ -879,7 +929,75 @@ pub(super) fn write_adapter_execute_request(
             }
         }
     }
+    write_commit_notices(b, &req.commit_notices)
+}
+
+/// Writes `AdapterExecuteRequest.commitNotices`.
+///
+/// # Errors
+///
+/// `invalid_params` when a list length does not fit the wire.
+fn write_commit_notices(
+    b: adapter_execute_request_capnp::Builder<'_>,
+    notices: &[crate::db_notify::DbCommitNotice],
+) -> Result<()> {
+    if notices.is_empty() {
+        return Ok(());
+    }
+    let count = u32::try_from(notices.len())
+        .map_err(|_| PluginError::invalid_params("too many commit notices"))?;
+    let mut list = b.init_commit_notices(count);
+    for (i, notice) in (0..count).zip(notices) {
+        let mut item = list.reborrow().get(i);
+        item.set_channel(notice.channel.as_str());
+        let len = u32::try_from(notice.statements.len())
+            .map_err(|_| PluginError::invalid_params("too many commit notice statements"))?;
+        let mut statements = item.init_statements(len);
+        for (j, index) in (0..len).zip(&notice.statements) {
+            statements.set(j, *index);
+        }
+    }
     Ok(())
+}
+
+/// Reads and checks `AdapterExecuteRequest.commitNotices` for a request of
+/// `statement_count` statements ([`crate::db_notify::validate_commit_notices`]).
+///
+/// # Errors
+///
+/// `invalid_params` when a notice is malformed or a list is past its bound.
+fn read_commit_notices(
+    r: adapter_execute_request_capnp::Reader<'_>,
+    statement_count: usize,
+) -> Result<Vec<crate::db_notify::DbCommitNotice>> {
+    if !r.has_commit_notices() {
+        return Ok(Vec::new());
+    }
+    let list = r.get_commit_notices().map_err(from_capnp)?;
+    if list.len() > crate::db_notify::MAX_COMMIT_NOTICES_PER_REQUEST {
+        return Err(PluginError::invalid_params(format!(
+            "at most {} commit notices per request",
+            crate::db_notify::MAX_COMMIT_NOTICES_PER_REQUEST
+        )));
+    }
+    let mut notices = Vec::with_capacity(list.len() as usize);
+    for item in list.iter() {
+        let channel = crate::db_notify::SubscriptionChannel::parse(&text_of(
+            item.get_channel().map_err(from_capnp)?,
+        ))?;
+        let indexes = item.get_statements().map_err(from_capnp)?;
+        if usize::try_from(indexes.len()).map_or(true, |n| n > statement_count) {
+            return Err(PluginError::invalid_params(format!(
+                "commit notice `{channel}` lists more statements than the request has"
+            )));
+        }
+        notices.push(crate::db_notify::DbCommitNotice {
+            channel,
+            statements: indexes.iter().collect(),
+        });
+    }
+    crate::db_notify::validate_commit_notices(&notices, statement_count)?;
+    Ok(notices)
 }
 
 /// # Errors
@@ -906,6 +1024,7 @@ pub(super) fn read_adapter_execute_request(
             .map_err(|_| PluginError::unsupported("unknown IsolationReq"))?,
     )?;
     let guest_receipt = read_adapter_receipt(r.get_receipt().map_err(from_capnp)?)?;
+    let commit_notices = read_commit_notices(r, statements.len())?;
     Ok(AdapterExecuteRequest {
         request: ExecuteRequest {
             operation_id: text_of(r.get_operation_id().map_err(from_capnp)?),
@@ -916,6 +1035,7 @@ pub(super) fn read_adapter_execute_request(
         guest_receipt,
         proofs,
         isolation,
+        commit_notices,
     })
 }
 
@@ -1547,6 +1667,99 @@ pub(super) fn read_unit_handle_reply(
             })
         }
         db_unit_handle_reply::Err(err) => Err(read_error(err.map_err(from_capnp)?)),
+    }
+}
+
+/// Writes a `subscribe` answer.
+pub(super) fn write_subscription_reply(
+    result: db_subscription_reply::Builder<'_>,
+    outcome: Result<crate::db_notify::DbSubscriptionId>,
+) {
+    match outcome {
+        Ok(id) => result.init_ok().set_id(id.as_str()),
+        Err(err) => write_error(result.init_err(), &err),
+    }
+}
+
+/// Reads a guest's `subscribe` answer.
+///
+/// # Errors
+///
+/// The guest [`PluginError`] on `err`; `internal` for an empty id or one
+/// longer than `maxIdentifierBytes`.
+pub(super) fn read_subscription_reply(
+    result: db_subscription_reply::Reader<'_>,
+) -> Result<crate::db_notify::DbSubscriptionId> {
+    match result.which().map_err(from_capnp)? {
+        db_subscription_reply::Ok(ok) => {
+            let id = text_of(ok.map_err(from_capnp)?.get_id().map_err(from_capnp)?);
+            let max =
+                usize::try_from(crate::plugin_capnp::MAX_IDENTIFIER_BYTES).unwrap_or(usize::MAX);
+            if id.is_empty() || id.len() > max {
+                return Err(PluginError::internal(format!(
+                    "adapter answered a subscription id of {} bytes (1-{max} allowed)",
+                    id.len()
+                )));
+            }
+            Ok(crate::db_notify::DbSubscriptionId(id))
+        }
+        db_subscription_reply::Err(err) => Err(read_error(err.map_err(from_capnp)?)),
+    }
+}
+
+/// Writes an `awaitNotifications` answer.
+pub(super) fn write_notifications_reply(
+    result: db_notifications_reply::Builder<'_>,
+    outcome: Result<crate::db_notify::DbNotifications>,
+) {
+    match outcome {
+        Ok(answer) => {
+            let mut ok = result.init_ok();
+            ok.set_resynced(answer.resynced);
+            let count = u32::try_from(answer.channels.len()).unwrap_or(u32::MAX);
+            let mut list = ok.init_channels(count);
+            for (i, channel) in (0..count).zip(&answer.channels) {
+                list.set(i, channel.as_str());
+            }
+        }
+        Err(err) => write_error(result.init_err(), &err),
+    }
+}
+
+/// Reads a guest's `awaitNotifications` answer. The host still checks it
+/// against what it subscribed to ([`crate::DbNotifications::admit`]).
+///
+/// # Errors
+///
+/// The guest [`PluginError`] on `err`; `internal` when the answer carries
+/// more than `maxSubscriptionChannels` channels or a malformed name.
+pub(super) fn read_notifications_reply(
+    result: db_notifications_reply::Reader<'_>,
+) -> Result<crate::db_notify::DbNotifications> {
+    match result.which().map_err(from_capnp)? {
+        db_notifications_reply::Ok(ok) => {
+            let ok = ok.map_err(from_capnp)?;
+            let list = ok.get_channels().map_err(from_capnp)?;
+            if list.len() > crate::db_notify::MAX_SUBSCRIPTION_CHANNELS {
+                return Err(PluginError::internal(format!(
+                    "adapter answered {} hint channels (at most {})",
+                    list.len(),
+                    crate::db_notify::MAX_SUBSCRIPTION_CHANNELS
+                )));
+            }
+            let mut channels = Vec::with_capacity(list.len() as usize);
+            for name in list.iter() {
+                let name = text_of(name.map_err(from_capnp)?);
+                channels.push(crate::db_notify::SubscriptionChannel::parse(&name).map_err(
+                    |err| PluginError::internal(format!("adapter hint: {}", err.message)),
+                )?);
+            }
+            Ok(crate::db_notify::DbNotifications {
+                channels,
+                resynced: ok.get_resynced(),
+            })
+        }
+        db_notifications_reply::Err(err) => Err(read_error(err.map_err(from_capnp)?)),
     }
 }
 
