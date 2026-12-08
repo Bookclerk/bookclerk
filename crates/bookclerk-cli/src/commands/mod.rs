@@ -16,6 +16,7 @@ pub mod library;
 pub mod media;
 pub mod migrate;
 pub mod nodes;
+pub mod observability;
 pub mod plugin_installs;
 pub mod plugins;
 pub(crate) mod queued;

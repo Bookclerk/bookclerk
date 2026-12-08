@@ -27,6 +27,7 @@ serde = { version = "1", features = ["derive"] }
 chrono = "0.4"
 bookclerk-plugin-abi = { path = "../crates/bookclerk-plugin-abi", features = ["host"] }
 bookclerk-plugin-manifest = { path = "../crates/bookclerk-plugin-manifest" }
+bookclerk-observability = { path = "../crates/bookclerk-observability" }
 bookclerk-db-exec = { path = "../crates/bookclerk-db-exec" }
 bookclerk-mp4 = { path = "../crates/bookclerk-mp4" }
 bookclerk-workerd = { path = "../crates/bookclerk-workerd" }
@@ -240,6 +241,27 @@ bench = false
 [[bin]]
 name = "notifier_reply"
 path = "fuzz_targets/notifier_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "observability_settings"
+path = "fuzz_targets/observability_settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "otlp_response"
+path = "fuzz_targets/otlp_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "observability_reply"
+path = "fuzz_targets/observability_reply.rs"
 test = false
 doc = false
 bench = false

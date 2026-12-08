@@ -343,6 +343,7 @@ fn spawn_delivery_worker(state: Arc<AppState>, deliveries: Arc<tokio::sync::Noti
                         event_id = %delivery.event_id,
                         plugin_id = %delivery.plugin_id,
                         attempt = delivery.attempt_count,
+                        outcome = tracing::field::Empty,
                     );
                     // The delivery continues the publisher's trace.
                     if let Some(parent) = &delivery.trace_parent {
@@ -1271,6 +1272,7 @@ async fn run_delivery(
         .ok()
         .flatten()
     else {
+        record_delivery_outcome("exception");
         let _ = library
             .dead_letter_event_delivery(&fence, "parent event missing")
             .await;
@@ -1298,6 +1300,7 @@ async fn run_delivery(
     };
     let Some(integration) = integration else {
         let restore_resume = delivery.checkpoint_json.is_some();
+        record_delivery_outcome("canceled");
         let _ = library
             .release_unexecuted_event_delivery(&fence, restore_resume)
             .await;
@@ -1314,6 +1317,7 @@ async fn run_delivery(
             plugin = %delivery.plugin_id,
             "local catalog does not match claimed event; releasing unused claim"
         );
+        record_delivery_outcome("canceled");
         let _ = library
             .release_unexecuted_event_delivery(&fence, restore_resume)
             .await;
@@ -1357,6 +1361,7 @@ async fn run_delivery(
                     delivery_id = %delivery.id,
                     "event delivery cancelled by operator"
                 );
+                record_delivery_outcome("canceled");
                 let _ = library
                     .reject_event_delivery(&fence, "cancelled by operator")
                     .await;
@@ -1367,6 +1372,7 @@ async fn run_delivery(
                     delivery_id = %delivery.id,
                     "event delivery fence lost; ignoring handler result"
                 );
+                record_delivery_outcome("canceled");
                 return;
             }
             warn!(
@@ -1375,6 +1381,7 @@ async fn run_delivery(
                 error = %err,
                 "event delivery invocation failed"
             );
+            record_delivery_outcome("exception");
             let _ = library.fail_event_delivery(&fence, &err.to_string()).await;
             return;
         }
@@ -1388,6 +1395,7 @@ async fn run_delivery(
             delivery_id = %delivery.id,
             "event delivery cancelled by operator"
         );
+        record_delivery_outcome("canceled");
         let _ = library
             .reject_event_delivery(&fence, "cancelled by operator")
             .await;
@@ -1398,6 +1406,7 @@ async fn run_delivery(
             delivery_id = %delivery.id,
             "event delivery fence lost; ignoring handler result"
         );
+        record_delivery_outcome("canceled");
         return;
     }
     let persist = match result {
@@ -1425,6 +1434,7 @@ async fn run_delivery(
                     attempts = delivery.attempt_count,
                     "event delivery retry exhausted"
                 );
+                record_delivery_outcome("exception");
             } else {
                 info!(
                     delivery_id = %delivery.id,
@@ -1444,6 +1454,7 @@ async fn run_delivery(
                 %reason,
                 "event delivery rejected"
             );
+            record_delivery_outcome("exception");
             library.reject_event_delivery(&fence, &reason).await
         }
         EventResult::DeadLetter { reason } => {
@@ -1454,6 +1465,7 @@ async fn run_delivery(
                 %reason,
                 "event delivery dead-lettered"
             );
+            record_delivery_outcome("exception");
             library.dead_letter_event_delivery(&fence, &reason).await
         }
         EventResult::Suspended {
@@ -1474,6 +1486,7 @@ async fn run_delivery(
                     plugin = %delivery.plugin_id,
                     "event suspend not advertised; treating as reject"
                 );
+                record_delivery_outcome("exception");
                 library
                     .reject_event_delivery(&fence, "suspend not advertised for this event type")
                     .await
@@ -1491,6 +1504,7 @@ async fn run_delivery(
                             reason,
                             "wake grant rejected; treating as reject"
                         );
+                        record_delivery_outcome("exception");
                         library.reject_event_delivery(&fence, reason).await
                     }
                     Ok(grants) => {
@@ -1639,6 +1653,7 @@ async fn run_queue_delivery(
         .await;
     if operator_cancel.load(Ordering::SeqCst) {
         warn!(delivery_id = %delivery.id, "queue delivery cancelled by operator");
+        record_delivery_outcome("canceled");
         let _ = library
             .reject_event_delivery(&fence, "cancelled by operator")
             .await;
@@ -1649,6 +1664,7 @@ async fn run_queue_delivery(
             delivery_id = %delivery.id,
             "queue delivery fence lost; ignoring handler result"
         );
+        record_delivery_outcome("canceled");
         return;
     }
     let result = match outcome {
@@ -1685,6 +1701,7 @@ async fn run_queue_delivery(
                     forward_to_dead_letter_queue(library, event, &dlq).await;
                 }
             }
+            record_delivery_outcome("exception");
             let _ = library.fail_event_delivery(&fence, &err.to_string()).await;
             return;
         }
@@ -1712,6 +1729,7 @@ async fn run_queue_delivery(
                     attempts = delivery.attempt_count,
                     "queue delivery retry exhausted"
                 );
+                record_delivery_outcome("exception");
                 if let Some(dlq) = subscription
                     .as_ref()
                     .and_then(|s| s.dead_letter_queue.clone())
@@ -1746,6 +1764,21 @@ async fn run_queue_delivery(
     if let Err(err) = persist {
         warn!(delivery_id = %delivery.id, error = %err, "queue delivery persist failed");
     }
+}
+
+/// Records how a delivery ended on the current `event.deliver` span.
+///
+/// The span's invocation log and the built-in invocation metrics read this
+/// field, so a delivery that failed, was dead-lettered or rejected
+/// (`exception`) or called off (`canceled`) is not counted as `ok`. A
+/// delivery that records nothing (acked, suspended or retried within its
+/// attempts) is `ok`.
+///
+/// # Arguments
+///
+/// * `outcome` - the outcome name the observability records understand.
+fn record_delivery_outcome(outcome: &'static str) {
+    tracing::Span::current().record("outcome", outcome);
 }
 
 /// Copies an exhausted queue message onto its consumer's dead-letter queue.
@@ -3452,6 +3485,36 @@ message_retention_period = 120
         );
     }
 
+    /// Keeps the last `outcome` a span recorded.
+    #[derive(Clone, Default)]
+    struct RecordedOutcome(std::sync::Arc<std::sync::Mutex<Option<String>>>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for RecordedOutcome {
+        fn on_record(
+            &self,
+            _span: &tracing::span::Id,
+            values: &tracing::span::Record<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            /// Copies the `outcome` field out of a record.
+            struct Visit<'a>(&'a std::sync::Mutex<Option<String>>);
+            impl tracing::field::Visit for Visit<'_> {
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    if field.name() == "outcome" {
+                        *self.0.lock().unwrap() = Some(value.to_owned());
+                    }
+                }
+                fn record_debug(
+                    &mut self,
+                    _field: &tracing::field::Field,
+                    _value: &dyn std::fmt::Debug,
+                ) {
+                }
+            }
+            values.record(&mut Visit(&self.0));
+        }
+    }
+
     /// A queue consumer whose every invocation fails (the trait's default
     /// `deliver_queue_batch_cancelable`).
     struct FailingConsumer;
@@ -3539,7 +3602,21 @@ message_retention_period = 120
         let mut consumer = EventCatalogSubscription::queue("echo");
         consumer.dead_letter_queue = Some("echo-dlq".into());
 
-        run_queue_delivery(&store, &FailingConsumer, &event, &delivery, &[consumer]).await;
+        let outcome = RecordedOutcome::default();
+        let subscriber = {
+            use tracing_subscriber::layer::SubscriberExt as _;
+            tracing_subscriber::registry().with(outcome.clone())
+        };
+        let _default = tracing::subscriber::set_default(subscriber);
+        let span = tracing::info_span!("event.deliver", outcome = tracing::field::Empty);
+        run_queue_delivery(&store, &FailingConsumer, &event, &delivery, &[consumer])
+            .instrument(span)
+            .await;
+        assert_eq!(
+            outcome.0.lock().unwrap().as_deref(),
+            Some("exception"),
+            "a failed delivery must not count as ok"
+        );
 
         let row = store
             .get_event_delivery(&delivery.id)

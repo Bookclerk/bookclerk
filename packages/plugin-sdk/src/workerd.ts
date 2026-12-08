@@ -76,6 +76,8 @@ export {
   NamedEntrypoint,
   AiEntrypoint,
   NotifierEntrypoint,
+  ObservabilityDestinationEntrypoint,
+  observabilityOutcome,
   packEmbeddingVectors,
   unpackEmbeddingVectors,
   OidcEntrypoint,
@@ -285,6 +287,10 @@ export type {
   NotifySent,
   NotifyValidateParams,
   NotifyValidated,
+  ObservabilityBatch,
+  ObservabilityOutcome,
+  ObservabilityPartial,
+  ObservabilityRetry,
   DeprovisionRequest,
   ProvisionGrant,
   Provisioned,
@@ -398,6 +404,17 @@ export {
   writeChunksOperationId,
 } from "./db-execute.js";
 export { scanPage } from "./scan-page.js";
+export {
+  OTLP_JSON_CONTENT_TYPE,
+  OTLP_PROTOBUF_CONTENT_TYPE,
+  gzip,
+  otlpOutcome,
+  outcomeFromNetworkError,
+  outcomeFromOtlpResponse,
+  parsePartialSuccess,
+  parseRetryAfter,
+} from "./otlp.js";
+export type { OtlpPartialSuccess } from "./otlp.js";
 export {
   SCAN_DELTA_RETENTION_SECONDS,
   SCAN_STATE_BINDING,

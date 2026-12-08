@@ -1,0 +1,570 @@
+[
+  {
+    "bodyHex": "3c68313e6f6f70733c2f68313e",
+    "contentType": "text/html",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "failed",
+      "value": "HTTP 500: <h1>oops</h1>"
+    },
+    "retryAfter": null,
+    "seed": "failed_html_body",
+    "status": 500
+  },
+  {
+    "bodyHex": "",
+    "contentType": null,
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "failed",
+      "value": "HTTP 100"
+    },
+    "retryAfter": null,
+    "seed": "failed_informational",
+    "status": 100
+  },
+  {
+    "bodyHex": "746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520746f6f206c6172676520",
+    "contentType": "text/plain; charset=utf-8",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "failed",
+      "value": "HTTP 413: too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too large too "
+    },
+    "retryAfter": null,
+    "seed": "failed_long_text",
+    "status": 413
+  },
+  {
+    "bodyHex": "0001",
+    "contentType": "application/octet-stream",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "failed",
+      "value": "HTTP 500"
+    },
+    "retryAfter": null,
+    "seed": "failed_octet_body",
+    "status": 500
+  },
+  {
+    "bodyHex": "",
+    "contentType": null,
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "failed",
+      "value": "HTTP 307"
+    },
+    "retryAfter": null,
+    "seed": "failed_redirect",
+    "status": 307
+  },
+  {
+    "bodyHex": "7b226d657373616765223a22227d",
+    "contentType": "application/json",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "failed",
+      "value": "HTTP 400"
+    },
+    "retryAfter": null,
+    "seed": "failed_status_json_empty_message",
+    "status": 400
+  },
+  {
+    "bodyHex": "08031210696e76616c696420617267756d656e74",
+    "contentType": "application/x-protobuf",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "failed",
+      "value": "HTTP 400: invalid argument"
+    },
+    "retryAfter": null,
+    "seed": "failed_status_protobuf",
+    "status": 400
+  },
+  {
+    "bodyHex": "08031200",
+    "contentType": "application/x-protobuf",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "failed",
+      "value": "HTTP 400"
+    },
+    "retryAfter": null,
+    "seed": "failed_status_protobuf_empty_message",
+    "status": 400
+  },
+  {
+    "bodyHex": "626164206b65790a",
+    "contentType": "text/plain; charset=utf-8",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "failed",
+      "value": "HTTP 401: bad key"
+    },
+    "retryAfter": null,
+    "seed": "failed_text",
+    "status": 401
+  },
+  {
+    "bodyHex": "3c68746d6c3e6f6b3c2f68746d6c3e",
+    "contentType": "application/json",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "ok"
+    },
+    "retryAfter": null,
+    "seed": "json_body_not_json",
+    "status": 200
+  },
+  {
+    "bodyHex": "000a020803",
+    "contentType": "application/x-protobuf",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "ok"
+    },
+    "retryAfter": null,
+    "seed": "malformed_field_zero",
+    "status": 200
+  },
+  {
+    "bodyHex": "0b0a020803",
+    "contentType": "application/x-protobuf",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "ok"
+    },
+    "retryAfter": null,
+    "seed": "malformed_group_wire",
+    "status": 200
+  },
+  {
+    "bodyHex": "8080808080808080808080",
+    "contentType": "application/x-protobuf",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "ok"
+    },
+    "retryAfter": null,
+    "seed": "malformed_long_varint",
+    "status": 200
+  },
+  {
+    "bodyHex": "0a0b08031207746f6f206f",
+    "contentType": "application/x-protobuf",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "ok"
+    },
+    "retryAfter": null,
+    "seed": "malformed_truncated",
+    "status": 200
+  },
+  {
+    "bodyHex": "",
+    "contentType": "application/x-protobuf",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "ok"
+    },
+    "retryAfter": null,
+    "seed": "ok_empty",
+    "status": 200
+  },
+  {
+    "bodyHex": "0a00",
+    "contentType": "application/x-protobuf",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "ok"
+    },
+    "retryAfter": null,
+    "seed": "ok_no_partial",
+    "status": 200
+  },
+  {
+    "bodyHex": "66696e65",
+    "contentType": "text/plain; charset=utf-8",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "ok"
+    },
+    "retryAfter": null,
+    "seed": "ok_upper_2xx",
+    "status": 299
+  },
+  {
+    "bodyHex": "7b227061727469616c53756363657373223a7b2272656a656374656444617461506f696e7473223a3165337d7d",
+    "contentType": "application/json",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "partial",
+      "value": {
+        "rejectedRecords": 1000
+      }
+    },
+    "retryAfter": null,
+    "seed": "partial_json_exponent",
+    "status": 200
+  },
+  {
+    "bodyHex": "7b227061727469616c53756363657373223a7b2272656a656374656444617461506f696e7473223a322e352c226572726f724d657373616765223a2268616c66227d7d",
+    "contentType": "application/json",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "ok"
+    },
+    "retryAfter": null,
+    "seed": "partial_json_fraction",
+    "status": 200
+  },
+  {
+    "bodyHex": "7b227061727469616c53756363657373223a7b2272656a65637465645370616e73223a22313233343536373839303132333435363738393031323334353637383930222c2272656a656374656444617461506f696e7473223a31383434363734343037333730393535313631357d7d",
+    "contentType": "application/json",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "partial",
+      "value": {
+        "rejectedRecords": 9007199254740991
+      }
+    },
+    "retryAfter": null,
+    "seed": "partial_json_huge",
+    "status": 200
+  },
+  {
+    "bodyHex": "7b227061727469616c53756363657373223a7b2272656a65637465644c6f675265636f726473223a2231222c2272656a65637465645370616e73223a2230222c2272656a656374656444617461506f696e7473223a2232227d7d",
+    "contentType": "application/json",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "partial",
+      "value": {
+        "rejectedRecords": 2
+      }
+    },
+    "retryAfter": null,
+    "seed": "partial_json_last_wins",
+    "status": 200
+  },
+  {
+    "bodyHex": "7b227061727469616c53756363657373223a7b2272656a65637465645370616e73223a2d327d7d",
+    "contentType": "application/json",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "ok"
+    },
+    "retryAfter": null,
+    "seed": "partial_json_negative",
+    "status": 200
+  },
+  {
+    "bodyHex": "7b227061727469616c53756363657373223a5b312c325d7d",
+    "contentType": "application/json",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "ok"
+    },
+    "retryAfter": null,
+    "seed": "partial_json_not_object",
+    "status": 200
+  },
+  {
+    "bodyHex": "7b227061727469616c53756363657373223a207b2272656a65637465645370616e73223a20397d7d",
+    "contentType": "Application/JSON; charset=utf-8",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "partial",
+      "value": {
+        "rejectedRecords": 9
+      }
+    },
+    "retryAfter": null,
+    "seed": "partial_json_number",
+    "status": 200
+  },
+  {
+    "bodyHex": "7b227061727469616c53756363657373223a7b2272656a65637465645370616e73223a222b35222c2272656a65637465644c6f675265636f726473223a222036227d7d",
+    "contentType": "application/json",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "ok"
+    },
+    "retryAfter": null,
+    "seed": "partial_json_signed_string",
+    "status": 200
+  },
+  {
+    "bodyHex": "7b227061727469616c53756363657373223a207b2272656a65637465644c6f675265636f726473223a202234222c20226572726f724d657373616765223a2022647570227d7d",
+    "contentType": "application/json",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "partial",
+      "value": {
+        "message": "dup",
+        "rejectedRecords": 4
+      }
+    },
+    "retryAfter": null,
+    "seed": "partial_json_string",
+    "status": 200
+  },
+  {
+    "bodyHex": "7b227061727469616c53756363657373223a7b2272656a656374656444617461506f696e7473223a352e307d7d",
+    "contentType": "application/json",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "partial",
+      "value": {
+        "rejectedRecords": 5
+      }
+    },
+    "retryAfter": null,
+    "seed": "partial_json_whole_float",
+    "status": 200
+  },
+  {
+    "bodyHex": "0a0b08031207746f6f206f6c64",
+    "contentType": "application/x-protobuf",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "partial",
+      "value": {
+        "message": "too old",
+        "rejectedRecords": 3
+      }
+    },
+    "retryAfter": null,
+    "seed": "partial_protobuf",
+    "status": 200
+  },
+  {
+    "bodyHex": "0a0c080212086f6bfffe20656e64",
+    "contentType": "application/x-protobuf",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "partial",
+      "value": {
+        "message": "ok�� end",
+        "rejectedRecords": 2
+      }
+    },
+    "retryAfter": null,
+    "seed": "partial_protobuf_bad_utf8",
+    "status": 200
+  },
+  {
+    "bodyHex": "0a0e08ffffffffffffffffff01120178",
+    "contentType": "application/x-protobuf",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "partial",
+      "value": {
+        "message": "x",
+        "rejectedRecords": 9007199254740991
+      }
+    },
+    "retryAfter": null,
+    "seed": "partial_protobuf_huge_count",
+    "status": 200
+  },
+  {
+    "bodyHex": "0afd0a080212f80ac3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9",
+    "contentType": "application/x-protobuf",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "partial",
+      "value": {
+        "message": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "rejectedRecords": 2
+      }
+    },
+    "retryAfter": null,
+    "seed": "partial_protobuf_long_message",
+    "status": 200
+  },
+  {
+    "bodyHex": "0a020801",
+    "contentType": null,
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "partial",
+      "value": {
+        "rejectedRecords": 1
+      }
+    },
+    "retryAfter": null,
+    "seed": "partial_protobuf_no_message",
+    "status": 202
+  },
+  {
+    "bodyHex": "0a0a08020805120161120162",
+    "contentType": "application/x-protobuf",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "partial",
+      "value": {
+        "message": "b",
+        "rejectedRecords": 5
+      }
+    },
+    "retryAfter": null,
+    "seed": "partial_protobuf_repeated",
+    "status": 200
+  },
+  {
+    "bodyHex": "19000000000000000025000000000a05080712016d",
+    "contentType": "application/x-protobuf",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "partial",
+      "value": {
+        "message": "m",
+        "rejectedRecords": 7
+      }
+    },
+    "retryAfter": null,
+    "seed": "partial_protobuf_skips_fixed",
+    "status": 200
+  },
+  {
+    "bodyHex": "0a100800120c7761726e696e67206f6e6c79",
+    "contentType": "application/octet-stream",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "ok"
+    },
+    "retryAfter": null,
+    "seed": "partial_protobuf_zero",
+    "status": 200
+  },
+  {
+    "bodyHex": "7b227061727469616c53756363657373223a7b2272656a65637465645370616e73223a2d302c2272656a656374656444617461506f696e7473223a2d302e307d7d",
+    "contentType": "application/json",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "ok"
+    },
+    "retryAfter": null,
+    "seed": "regression_json_negative_zero",
+    "status": 200
+  },
+  {
+    "bodyHex": "",
+    "contentType": null,
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "retry",
+      "value": {
+        "message": "HTTP 408"
+      }
+    },
+    "retryAfter": "   ",
+    "seed": "retry_blank",
+    "status": 408
+  },
+  {
+    "bodyHex": "",
+    "contentType": null,
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "retry",
+      "value": {
+        "message": "HTTP 502",
+        "retryAfterMs": 0
+      }
+    },
+    "retryAfter": "Mon, 07 Dec 2026 23:00:00 GMT",
+    "seed": "retry_date_past",
+    "status": 502
+  },
+  {
+    "bodyHex": "6c61746572",
+    "contentType": "text/plain; charset=utf-8",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "retry",
+      "value": {
+        "message": "HTTP 503: later",
+        "retryAfterMs": 60000
+      }
+    },
+    "retryAfter": "Tue, 08 Dec 2026 00:01:00 GMT",
+    "seed": "retry_http_date",
+    "status": 503
+  },
+  {
+    "bodyHex": "",
+    "contentType": null,
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "retry",
+      "value": {
+        "message": "HTTP 503",
+        "retryAfterMs": 300000
+      }
+    },
+    "retryAfter": "99999999999999999999",
+    "seed": "retry_over_cap",
+    "status": 503
+  },
+  {
+    "bodyHex": "736c6f7720646f776e",
+    "contentType": "text/plain; charset=utf-8",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "retry",
+      "value": {
+        "message": "HTTP 429: slow down",
+        "retryAfterMs": 3000
+      }
+    },
+    "retryAfter": "3",
+    "seed": "retry_seconds",
+    "status": 429
+  },
+  {
+    "bodyHex": "7b22636f6465223a31342c226d657373616765223a22756e617661696c61626c65227d",
+    "contentType": "application/json",
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "retry",
+      "value": {
+        "message": "HTTP 503: unavailable"
+      }
+    },
+    "retryAfter": null,
+    "seed": "retry_status_json",
+    "status": 503
+  },
+  {
+    "bodyHex": "",
+    "contentType": null,
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "retry",
+      "value": {
+        "message": "HTTP 504"
+      }
+    },
+    "retryAfter": "soon",
+    "seed": "retry_unreadable",
+    "status": 504
+  },
+  {
+    "bodyHex": "",
+    "contentType": null,
+    "nowMs": 1796688000000,
+    "outcome": {
+      "kind": "retry",
+      "value": {
+        "message": "HTTP 503",
+        "retryAfterMs": 0
+      }
+    },
+    "retryAfter": "0",
+    "seed": "retry_zero",
+    "status": 503
+  }
+]

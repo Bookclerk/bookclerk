@@ -1460,6 +1460,10 @@ fn operator_only_routes() -> OpenApiRouter<Arc<AppState>> {
             crate::config_authority::put_output_domain
         ))
         .routes(routes!(
+            crate::observability::get_observability_domain,
+            crate::observability::put_observability_domain
+        ))
+        .routes(routes!(
             crate::config_authority::get_plugin_instances,
             crate::config_authority::post_plugin_instance
         ))
@@ -2140,8 +2144,15 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
             TraceLayer::new_for_http()
                 .make_span_with(move |request: &Request| request_span(request, &signed_in))
                 // `log_request_outcome` logs slow responses and server errors
-                // with the route; the trace layer adds nothing per response.
-                .on_response(())
+                // with the route; the trace layer only records the status on
+                // the span, for invocation logs and request metrics.
+                .on_response(
+                    |response: &axum::http::Response<_>,
+                     _latency: Duration,
+                     span: &tracing::Span| {
+                        span.record("status", response.status().as_u16());
+                    },
+                )
                 .on_failure(
                     |failure: ServerErrorsFailureClass,
                      latency: Duration,
@@ -2236,6 +2247,7 @@ fn request_span(request: &Request, signed_in: &SignedInRoutes) -> tracing::Span 
         method = %request.method(),
         path = traced_path(request.uri().path()),
         route = request_route(request),
+        status = tracing::field::Empty,
     );
     if signed_in.contains(request.uri().path()) {
         if let Some(parent) = trusted_traceparent(request.headers()) {
@@ -2249,6 +2261,14 @@ fn request_span(request: &Request, signed_in: &SignedInRoutes) -> tracing::Span 
 /// with `{token}` in place of the token and nothing after it.
 const TRACED_SIGN_IN_PATH: &str = "/api/portal/sign-in/{token}";
 
+/// Prefix of every inbound webhook URL (`/hooks/{token}/{name}`).
+const WEBHOOK_PATH_PREFIX: &str = "/hooks/";
+
+/// The path an `http.request` span records for any inbound webhook URL:
+/// its token is a capability, and the span can leave the host through an
+/// observability destination.
+const TRACED_WEBHOOK_PATH: &str = "/hooks/{token}/{name}";
+
 /// The path an `http.request` span records for any one-click unsubscribe
 /// link, in place of the token in it.
 const TRACED_UNSUBSCRIBE_PATH: &str = "/unsubscribe/{token}";
@@ -2259,7 +2279,9 @@ const TRACED_UNSUBSCRIBE_PATH: &str = "/unsubscribe/{token}";
 /// page is live while the person signs in, so its span records
 /// [`TRACED_SIGN_IN_PATH`] instead. A one-click unsubscribe path's segment
 /// is a bearer credential, so its span records [`TRACED_UNSUBSCRIBE_PATH`]
-/// and logs never hold a usable link. Every other path is recorded as sent.
+/// and logs never hold a usable link; an inbound webhook URL records
+/// [`TRACED_WEBHOOK_PATH`] for the same reason. Every other path is
+/// recorded as sent.
 ///
 /// # Arguments
 ///
@@ -2269,6 +2291,8 @@ fn traced_path(path: &str) -> &str {
         TRACED_SIGN_IN_PATH
     } else if path.starts_with(bookclerk_library::notifications::UNSUBSCRIBE_PATH) {
         TRACED_UNSUBSCRIBE_PATH
+    } else if path.starts_with(WEBHOOK_PATH_PREFIX) {
+        TRACED_WEBHOOK_PATH
     } else {
         path
     }
@@ -4017,7 +4041,7 @@ fn instance_settings_group(
 }
 
 /// Discovers plugins on a blocking thread with a 2s timeout; returns empty on failure.
-async fn discover_plugins_for_settings(
+pub(crate) async fn discover_plugins_for_settings(
     config: &Config,
 ) -> Vec<bookclerk_plugin_host::DiscoveredPlugin> {
     const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -10007,6 +10031,10 @@ default_port = 5432
         assert_eq!(super::traced_path("/unsubscribe/"), "/unsubscribe/{token}");
         assert_eq!(super::traced_path("/api/status"), "/api/status");
         assert_eq!(super::traced_path("/unsubscribed"), "/unsubscribed");
+        assert_eq!(
+            super::traced_path("/hooks/q3J9Xb2LmN8vR4tY7wZ1aC5dE0fG6hJ2kL9mN3pQ7rS/events"),
+            "/hooks/{token}/{name}"
+        );
     }
 
     /// A response names its request's trace; a request with credentials

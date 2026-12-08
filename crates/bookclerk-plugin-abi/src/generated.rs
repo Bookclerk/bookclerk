@@ -98,6 +98,9 @@ pub enum Entrypoint {
     Ai,
     /// Guided setup: `provision` and `deprovision` (`Provisioning`).
     Provisioning,
+    /// Observability destination: `logs`, `traces` and `metrics`
+    /// (`ObservabilityDestination`).
+    ObservabilityDestination,
 }
 
 impl Entrypoint {
@@ -118,6 +121,7 @@ impl Entrypoint {
             Self::Ingress => "ingress",
             Self::Ai => "ai",
             Self::Provisioning => "provisioning",
+            Self::ObservabilityDestination => "observabilityDestination",
         }
     }
 
@@ -138,6 +142,7 @@ impl Entrypoint {
             "ingress" => Some(Self::Ingress),
             "ai" => Some(Self::Ai),
             "provisioning" => Some(Self::Provisioning),
+            "observabilityDestination" => Some(Self::ObservabilityDestination),
             _ => None,
         }
     }
@@ -159,6 +164,7 @@ impl From<Entrypoint> for plugin_capnp::Entrypoint {
             Entrypoint::Ingress => Self::Ingress,
             Entrypoint::Ai => Self::Ai,
             Entrypoint::Provisioning => Self::Provisioning,
+            Entrypoint::ObservabilityDestination => Self::ObservabilityDestination,
         }
     }
 }
@@ -179,6 +185,7 @@ impl From<plugin_capnp::Entrypoint> for Entrypoint {
             plugin_capnp::Entrypoint::Ingress => Self::Ingress,
             plugin_capnp::Entrypoint::Ai => Self::Ai,
             plugin_capnp::Entrypoint::Provisioning => Self::Provisioning,
+            plugin_capnp::Entrypoint::ObservabilityDestination => Self::ObservabilityDestination,
         }
     }
 }
@@ -2023,6 +2030,163 @@ impl From<plugin_capnp::ProvisionGrantKind> for ProvisionGrantKind {
             plugin_capnp::ProvisionGrantKind::None => Self::None,
             plugin_capnp::ProvisionGrantKind::ApiToken => Self::ApiToken,
             plugin_capnp::ProvisionGrantKind::OauthAccessToken => Self::OauthAccessToken,
+        }
+    }
+}
+
+/// One of the three observability signals, as Cloudflare Workers
+/// Observability separates them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ObservabilitySignal {
+    /// Log records: invocation logs, custom logs and errors.
+    #[default]
+    Logs,
+    /// Spans from automatic instrumentation.
+    Traces,
+    /// Metric data points: built-in metrics and custom metrics.
+    Metrics,
+}
+
+impl ObservabilitySignal {
+    /// Wire name of this enumerant (matches the TypeScript / Python SDK literal).
+    #[must_use]
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Logs => "logs",
+            Self::Traces => "traces",
+            Self::Metrics => "metrics",
+        }
+    }
+
+    /// Parse a wire name; `None` for unknown strings.
+    #[must_use]
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        match name {
+            "logs" => Some(Self::Logs),
+            "traces" => Some(Self::Traces),
+            "metrics" => Some(Self::Metrics),
+            _ => None,
+        }
+    }
+}
+
+impl From<ObservabilitySignal> for plugin_capnp::ObservabilitySignal {
+    fn from(value: ObservabilitySignal) -> Self {
+        match value {
+            ObservabilitySignal::Logs => Self::Logs,
+            ObservabilitySignal::Traces => Self::Traces,
+            ObservabilitySignal::Metrics => Self::Metrics,
+        }
+    }
+}
+
+impl From<plugin_capnp::ObservabilitySignal> for ObservabilitySignal {
+    fn from(value: plugin_capnp::ObservabilitySignal) -> Self {
+        match value {
+            plugin_capnp::ObservabilitySignal::Logs => Self::Logs,
+            plugin_capnp::ObservabilitySignal::Traces => Self::Traces,
+            plugin_capnp::ObservabilitySignal::Metrics => Self::Metrics,
+        }
+    }
+}
+
+/// How `ObservabilityBatch.body` is encoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ObservabilityEncoding {
+    /// OTLP/HTTP JSON (`application/json`), as Cloudflare destinations send.
+    #[default]
+    OtlpJson,
+    /// OTLP/HTTP binary protobuf (`application/x-protobuf`).
+    OtlpProtobuf,
+}
+
+impl ObservabilityEncoding {
+    /// Wire name of this enumerant (matches the TypeScript / Python SDK literal).
+    #[must_use]
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::OtlpJson => "otlpJson",
+            Self::OtlpProtobuf => "otlpProtobuf",
+        }
+    }
+
+    /// Parse a wire name; `None` for unknown strings.
+    #[must_use]
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        match name {
+            "otlpJson" => Some(Self::OtlpJson),
+            "otlpProtobuf" => Some(Self::OtlpProtobuf),
+            _ => None,
+        }
+    }
+}
+
+impl From<ObservabilityEncoding> for plugin_capnp::ObservabilityEncoding {
+    fn from(value: ObservabilityEncoding) -> Self {
+        match value {
+            ObservabilityEncoding::OtlpJson => Self::OtlpJson,
+            ObservabilityEncoding::OtlpProtobuf => Self::OtlpProtobuf,
+        }
+    }
+}
+
+impl From<plugin_capnp::ObservabilityEncoding> for ObservabilityEncoding {
+    fn from(value: plugin_capnp::ObservabilityEncoding) -> Self {
+        match value {
+            plugin_capnp::ObservabilityEncoding::OtlpJson => Self::OtlpJson,
+            plugin_capnp::ObservabilityEncoding::OtlpProtobuf => Self::OtlpProtobuf,
+        }
+    }
+}
+
+/// Aggregation temporality of the sums and histograms in a metrics batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MetricsTemporality {
+    /// Totals since the process started.
+    #[default]
+    Cumulative,
+    /// Totals since the previous collection.
+    Delta,
+}
+
+impl MetricsTemporality {
+    /// Wire name of this enumerant (matches the TypeScript / Python SDK literal).
+    #[must_use]
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Cumulative => "cumulative",
+            Self::Delta => "delta",
+        }
+    }
+
+    /// Parse a wire name; `None` for unknown strings.
+    #[must_use]
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        match name {
+            "cumulative" => Some(Self::Cumulative),
+            "delta" => Some(Self::Delta),
+            _ => None,
+        }
+    }
+}
+
+impl From<MetricsTemporality> for plugin_capnp::MetricsTemporality {
+    fn from(value: MetricsTemporality) -> Self {
+        match value {
+            MetricsTemporality::Cumulative => Self::Cumulative,
+            MetricsTemporality::Delta => Self::Delta,
+        }
+    }
+}
+
+impl From<plugin_capnp::MetricsTemporality> for MetricsTemporality {
+    fn from(value: plugin_capnp::MetricsTemporality) -> Self {
+        match value {
+            plugin_capnp::MetricsTemporality::Cumulative => Self::Cumulative,
+            plugin_capnp::MetricsTemporality::Delta => Self::Delta,
         }
     }
 }
@@ -5254,6 +5418,93 @@ pub struct EventAckParams {
     /// `ExternalUser.externalUserId` of each user the host passed on.
     #[serde(default)]
     pub external_user_ids: Vec<String>,
+}
+
+/// One batch of one signal, handed to an `ObservabilityDestination`
+/// handler.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservabilityBatch {
+    /// Which signal the body carries; matches the handler called.
+    #[serde(default)]
+    pub signal: ObservabilitySignal,
+    /// How the body is encoded: the plugin's `\[observability\] encoding`.
+    #[serde(default)]
+    pub encoding: ObservabilityEncoding,
+    /// One OTLP export request (`ExportLogsServiceRequest`,
+    /// `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in
+    /// `encoding`, already redacted. At most `maxObservabilityBatchBytes`.
+    #[serde(default, with = "crate::json_bytes::b64")]
+    pub body: Vec<u8>,
+    /// Log records, spans or metric data points in `body`.
+    #[serde(default)]
+    pub record_count: u32,
+    /// Which send of this batch this is: 1 for the first, higher on a retry.
+    #[serde(default)]
+    pub attempt: u32,
+    /// Records of this signal the host dropped for this destination since its
+    /// previous batch (buffer full, record too large, batch given up); zero
+    /// when none.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped_records: Option<u64>,
+    /// Temporality of the sums and histograms in a metrics batch; `cumulative`
+    /// for logs and traces.
+    #[serde(default)]
+    pub temporality: MetricsTemporality,
+    /// Time of the batch's oldest record (a log's time, a span's start, a
+    /// data point's time), in nanoseconds since the Unix epoch.
+    #[serde(default)]
+    pub first_time_unix_nano: u64,
+    /// Time of the batch's newest record, in nanoseconds since the Unix epoch.
+    #[serde(default)]
+    pub last_time_unix_nano: u64,
+}
+
+/// Some records of a batch were refused for good (OTLP partial success).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservabilityPartial {
+    /// Records the platform refused.
+    #[serde(default)]
+    pub rejected_records: u64,
+    /// The platform's reason, at most `maxObservabilityMessageBytes`.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// The platform asked for the batch again later.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservabilityRetry {
+    /// How long to wait first, in milliseconds (an HTTP `Retry-After`); zero
+    /// when the platform did not say, and the host backs off on its own. At
+    /// most `maxObservabilityRetryAfterMs`.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u32>,
+    /// Why, at most `maxObservabilityMessageBytes`.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// What became of one batch.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub enum ObservabilityOutcome {
+    /// The platform took every record.
+    #[default]
+    Ok,
+    /// The platform took the batch but refused some records; never retried.
+    Partial(ObservabilityPartial),
+    /// The batch was not taken and may succeed later (OTLP 408, 429, 502,
+    /// 503, 504 or a network failure).
+    Retry(ObservabilityRetry),
+    /// The batch was refused for good; the reason, at most
+    /// `maxObservabilityMessageBytes`.
+    Failed(String),
 }
 
 /// Encode a [`EventConsumerSpec`] onto a Cap'n Proto builder.
@@ -12597,9 +12848,193 @@ pub fn read_event_ack_params(
     })
 }
 
+/// Encode a [`ObservabilityBatch`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_observability_batch(
+    mut b: plugin_capnp::observability_batch::Builder<'_>,
+    v: &ObservabilityBatch,
+) -> capnp::Result<()> {
+    b.set_signal(v.signal.into());
+    b.set_encoding(v.encoding.into());
+    b.set_body(&v.body);
+    b.set_record_count(v.record_count);
+    b.set_attempt(v.attempt);
+    if let Some(value) = v.dropped_records {
+        b.set_dropped_records(value);
+    }
+    b.set_temporality(v.temporality.into());
+    b.set_first_time_unix_nano(v.first_time_unix_nano);
+    b.set_last_time_unix_nano(v.last_time_unix_nano);
+    Ok(())
+}
+
+/// Decode a [`ObservabilityBatch`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_observability_batch(
+    r: plugin_capnp::observability_batch::Reader<'_>,
+) -> capnp::Result<ObservabilityBatch> {
+    Ok(ObservabilityBatch {
+        signal: r.get_signal()?.into(),
+        encoding: r.get_encoding()?.into(),
+        body: r.get_body()?.to_vec(),
+        record_count: r.get_record_count(),
+        attempt: r.get_attempt(),
+        dropped_records: opt_num(r.get_dropped_records()),
+        temporality: r.get_temporality()?.into(),
+        first_time_unix_nano: r.get_first_time_unix_nano(),
+        last_time_unix_nano: r.get_last_time_unix_nano(),
+    })
+}
+
+/// Encode a [`ObservabilityPartial`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_observability_partial(
+    mut b: plugin_capnp::observability_partial::Builder<'_>,
+    v: &ObservabilityPartial,
+) -> capnp::Result<()> {
+    b.set_rejected_records(v.rejected_records);
+    if let Some(value) = &v.message {
+        b.set_message(value);
+    }
+    Ok(())
+}
+
+/// Decode a [`ObservabilityPartial`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_observability_partial(
+    r: plugin_capnp::observability_partial::Reader<'_>,
+) -> capnp::Result<ObservabilityPartial> {
+    Ok(ObservabilityPartial {
+        rejected_records: r.get_rejected_records(),
+        message: opt_text(r.get_message()?)?,
+    })
+}
+
+/// Encode a [`ObservabilityRetry`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_observability_retry(
+    mut b: plugin_capnp::observability_retry::Builder<'_>,
+    v: &ObservabilityRetry,
+) -> capnp::Result<()> {
+    if let Some(value) = v.retry_after_ms {
+        b.set_retry_after_ms(value);
+    }
+    if let Some(value) = &v.message {
+        b.set_message(value);
+    }
+    Ok(())
+}
+
+/// Decode a [`ObservabilityRetry`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_observability_retry(
+    r: plugin_capnp::observability_retry::Reader<'_>,
+) -> capnp::Result<ObservabilityRetry> {
+    Ok(ObservabilityRetry {
+        retry_after_ms: opt_num(r.get_retry_after_ms()),
+        message: opt_text(r.get_message()?)?,
+    })
+}
+
+/// Encode a `ObservabilityOutcome` union.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a nested field cannot be encoded.
+pub fn write_observability_outcome(
+    mut b: plugin_capnp::observability_outcome::Builder<'_>,
+    v: &ObservabilityOutcome,
+) -> capnp::Result<()> {
+    match v {
+        ObservabilityOutcome::Ok => b.set_ok(()),
+        ObservabilityOutcome::Partial(value) => {
+            write_observability_partial(b.init_partial(), value)?;
+        }
+        ObservabilityOutcome::Retry(value) => {
+            write_observability_retry(b.init_retry(), value)?;
+        }
+        ObservabilityOutcome::Failed(value) => {
+            b.set_failed(value);
+        }
+    }
+    Ok(())
+}
+
+/// Decode a `ObservabilityOutcome` union.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+pub fn read_observability_outcome(
+    r: plugin_capnp::observability_outcome::Reader<'_>,
+) -> capnp::Result<ObservabilityOutcome> {
+    Ok(match r.which()? {
+        plugin_capnp::observability_outcome::Ok(()) => ObservabilityOutcome::Ok,
+        plugin_capnp::observability_outcome::Partial(value) => {
+            ObservabilityOutcome::Partial(read_observability_partial(value?)?)
+        }
+        plugin_capnp::observability_outcome::Retry(value) => {
+            ObservabilityOutcome::Retry(read_observability_retry(value?)?)
+        }
+        plugin_capnp::observability_outcome::Failed(value) => {
+            ObservabilityOutcome::Failed(value?.to_string()?)
+        }
+    })
+}
+
+/// Encode a `ObservabilityReply` union from a typed result.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a nested field cannot be encoded.
+pub fn write_observability_reply(
+    b: plugin_capnp::observability_reply::Builder<'_>,
+    v: &Result<ObservabilityOutcome, crate::PluginError>,
+) -> capnp::Result<()> {
+    match v {
+        Ok(ok) => write_observability_outcome(b.init_ok(), ok),
+        Err(err) => {
+            crate::rpc::write_error(b.init_err(), err);
+            Ok(())
+        }
+    }
+}
+
+/// Decode a `ObservabilityReply` union into a typed result.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+pub fn read_observability_reply(
+    r: plugin_capnp::observability_reply::Reader<'_>,
+) -> capnp::Result<Result<ObservabilityOutcome, crate::PluginError>> {
+    match r.which()? {
+        plugin_capnp::observability_reply::Ok(ok) => Ok(Ok(read_observability_outcome(ok?)?)),
+        plugin_capnp::observability_reply::Err(err) => Ok(Err(crate::rpc::read_error(err?))),
+    }
+}
+
 /// Number of root structs [`read_any_message`] can decode; selectors are
 /// `0..READ_ANY_COUNT` in schema order.
-pub const READ_ANY_COUNT: u8 = 198;
+pub const READ_ANY_COUNT: u8 = 203;
 
 /// Decodes `bytes` as an unpacked single-segment Cap'n Proto message whose
 /// root is the struct `selector` names, through that struct's `read_*`
@@ -13519,6 +13954,31 @@ pub fn read_any_message(selector: u8, bytes: &[u8]) -> capnp::Result<()> {
         197 => {
             let _ = read_event_ack_params(
                 reader.get_root::<plugin_capnp::event_ack_params::Reader<'_>>()?,
+            )?;
+        }
+        198 => {
+            let _ = read_observability_batch(
+                reader.get_root::<plugin_capnp::observability_batch::Reader<'_>>()?,
+            )?;
+        }
+        199 => {
+            let _ = read_observability_partial(
+                reader.get_root::<plugin_capnp::observability_partial::Reader<'_>>()?,
+            )?;
+        }
+        200 => {
+            let _ = read_observability_retry(
+                reader.get_root::<plugin_capnp::observability_retry::Reader<'_>>()?,
+            )?;
+        }
+        201 => {
+            let _ = read_observability_outcome(
+                reader.get_root::<plugin_capnp::observability_outcome::Reader<'_>>()?,
+            )?;
+        }
+        202 => {
+            let _ = read_observability_reply(
+                reader.get_root::<plugin_capnp::observability_reply::Reader<'_>>()?,
             )?;
         }
         _ => {
@@ -22039,6 +22499,226 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                     // needs to reproduce the difference.
                     return Err(RoundTripFailure::Codec(
                         "round trip changed the decoded EventAckParams value".to_string(),
+                    ));
+                }
+            }
+        }
+        198 => {
+            let first = read_observability_batch(
+                reader.get_root::<plugin_capnp::observability_batch::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_observability_batch(
+                message.init_root::<plugin_capnp::observability_batch::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_observability_batch(
+                    again.get_root::<plugin_capnp::observability_batch::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_observability_batch(
+                    message.init_root::<plugin_capnp::observability_batch::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded ObservabilityBatch value".to_string(),
+                    ));
+                }
+            }
+        }
+        199 => {
+            let first = read_observability_partial(
+                reader.get_root::<plugin_capnp::observability_partial::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_observability_partial(
+                message.init_root::<plugin_capnp::observability_partial::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_observability_partial(
+                    again.get_root::<plugin_capnp::observability_partial::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_observability_partial(
+                    message.init_root::<plugin_capnp::observability_partial::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded ObservabilityPartial value".to_string(),
+                    ));
+                }
+            }
+        }
+        200 => {
+            let first = read_observability_retry(
+                reader.get_root::<plugin_capnp::observability_retry::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_observability_retry(
+                message.init_root::<plugin_capnp::observability_retry::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_observability_retry(
+                    again.get_root::<plugin_capnp::observability_retry::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_observability_retry(
+                    message.init_root::<plugin_capnp::observability_retry::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded ObservabilityRetry value".to_string(),
+                    ));
+                }
+            }
+        }
+        201 => {
+            let first = read_observability_outcome(
+                reader.get_root::<plugin_capnp::observability_outcome::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_observability_outcome(
+                message.init_root::<plugin_capnp::observability_outcome::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_observability_outcome(
+                    again.get_root::<plugin_capnp::observability_outcome::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_observability_outcome(
+                    message.init_root::<plugin_capnp::observability_outcome::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded ObservabilityOutcome value".to_string(),
+                    ));
+                }
+            }
+        }
+        202 => {
+            let first = read_observability_reply(
+                reader.get_root::<plugin_capnp::observability_reply::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_observability_reply(
+                message.init_root::<plugin_capnp::observability_reply::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_observability_reply(
+                    again.get_root::<plugin_capnp::observability_reply::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_observability_reply(
+                    message.init_root::<plugin_capnp::observability_reply::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded ObservabilityReply value".to_string(),
                     ));
                 }
             }

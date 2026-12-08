@@ -94,6 +94,7 @@ ENTRYPOINT_SERVICE_BINDINGS: dict[str, tuple[str, str]] = {
     "ingress": ("PLUGIN_INGRESS", "Ingress"),
     "provisioning": ("PLUGIN_PROVISIONING", "Provisioning"),
     "ai": ("PLUGIN_AI", "Ai"),
+    "observabilityDestination": ("PLUGIN_OBSERVABILITY_DESTINATION", "ObservabilityDestination"),
 }
 """``(binding, exported class)`` the adapter receives per manifest entrypoint."""
 

@@ -3,7 +3,8 @@
 //! Each submodule exposes a single [`NAME`](health::NAME) constant equal to
 //! the corresponding `ContentSource` / `RemoteLibrary` / `Oidc` /
 //! `MetadataProvider` / `MediaDownloader` / `MetadataFiles` / `Notifier` /
-//! `NotificationRaiser` / `AiModels` / `AiRunner` / `Provisioning` / `Cli` /
+//! `NotificationRaiser` / `AiModels` / `AiRunner` / `Provisioning` /
+//! `ObservabilityDestination` / `Cli` /
 //! `EventConsumer` / `EventPublisher` / `QueueConsumer` / `QueueProducer` /
 //! `PluginWorker` method in
 //! `schema/plugin.capnp`. Prefer these constants over string literals when
@@ -325,6 +326,32 @@ pub mod provision {
 pub mod deprovision {
     /// Wire method name `"deprovision"`.
     pub const NAME: &str = "deprovision";
+}
+
+/// Send one batch of log records (Cap'n Proto
+/// `ObservabilityDestination.logs`).
+///
+/// Params: [`crate::ObservabilityBatch`]. Result: [`crate::ObservabilityOutcome`].
+pub mod logs {
+    /// Wire method name `"logs"`.
+    pub const NAME: &str = "logs";
+}
+
+/// Send one batch of spans (Cap'n Proto `ObservabilityDestination.traces`).
+///
+/// Params: [`crate::ObservabilityBatch`]. Result: [`crate::ObservabilityOutcome`].
+pub mod traces {
+    /// Wire method name `"traces"`.
+    pub const NAME: &str = "traces";
+}
+
+/// Send one batch of metric data points (Cap'n Proto
+/// `ObservabilityDestination.metrics`).
+///
+/// Params: [`crate::ObservabilityBatch`]. Result: [`crate::ObservabilityOutcome`].
+pub mod metrics {
+    /// Wire method name `"metrics"`.
+    pub const NAME: &str = "metrics";
 }
 
 /// Plugin-provided OIDC client templates (Cap'n Proto `Oidc.clients`).

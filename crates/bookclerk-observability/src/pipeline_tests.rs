@@ -1,0 +1,821 @@
+//! Tests for the pipeline's lanes, batching and retries.
+
+use super::*;
+use crate::plan::RunningDestination;
+use crate::settings::{DestinationOptions, ObservabilitySettingsV1};
+use bookclerk_plugin_abi::{ObservabilityPartial, ObservabilityRetry};
+use bookclerk_plugin_manifest::ObservabilityManifest;
+use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
+use prost::Message as _;
+
+/// A sender that records batches and answers from a script.
+#[derive(Default)]
+struct Script {
+    /// Batches received.
+    batches: Mutex<Vec<ObservabilityBatch>>,
+    /// Answers, first to last; `Ok` once they run out.
+    answers: Mutex<VecDeque<Result<ObservabilityOutcome, PluginError>>>,
+    /// Whether the destination is awake.
+    awake: AtomicBool,
+}
+
+#[async_trait]
+impl Sender for Script {
+    async fn send(
+        &self,
+        _destination: &DestinationKey,
+        batch: ObservabilityBatch,
+    ) -> Result<ObservabilityOutcome, PluginError> {
+        self.batches.lock().unwrap().push(batch);
+        self.answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Ok(ObservabilityOutcome::Ok))
+    }
+
+    fn is_awake(&self, _destination: &DestinationKey) -> bool {
+        self.awake.load(Ordering::Relaxed)
+    }
+}
+
+/// A logs-only plan to `sink`, with `records` per batch and a 2 s flush.
+fn plan(records: u32, encoding: ObservabilityEncodingKind) -> Plan {
+    let settings: ObservabilitySettingsV1 = serde_json::from_str(
+        r#"{"enabled":true,"logs":{"invocation_logs":false,"destinations":["sink"]},"metrics":{"enabled":false}}"#,
+    )
+    .unwrap();
+    Plan::resolve(&settings, encode::ResourceBase::default(), |_| {
+        Some(RunningDestination {
+            key: DestinationKey("inst".into()),
+            manifest: ObservabilityManifest {
+                signals: vec![ObservabilitySignalKind::Logs],
+                encoding,
+                temporality: TemporalityKind::Cumulative,
+                max_batch_bytes: 64 * 1024,
+                max_batch_records: records,
+                max_record_bytes: 4096,
+                flush_interval: 2,
+            },
+        })
+    })
+    .0
+}
+
+/// A tapped INFO line.
+fn line(n: usize, message: &str) -> TapLog {
+    TapLog {
+        time_unix_nano: u64::try_from(n).unwrap() + 1,
+        level: Level::INFO,
+        target: "bookclerk::test".into(),
+        message: message.into(),
+        fields: Vec::new(),
+        trace_id: None,
+        span_id: None,
+        plugin: None,
+    }
+}
+
+/// Lets the lane tasks run until they wait again.
+async fn settle() {
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// The records in a protobuf logs batch.
+fn records(batch: &ObservabilityBatch) -> usize {
+    ExportLogsServiceRequest::decode(batch.body.as_slice())
+        .unwrap()
+        .resource_logs[0]
+        .scope_logs
+        .iter()
+        .map(|s| s.log_records.len())
+        .sum()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_batch_goes_at_once_and_the_rest_after_the_flush_interval() {
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan(3, ObservabilityEncodingKind::OtlpProtobuf));
+    assert!(pipeline.wants_log(&Level::INFO, "bookclerk::test"));
+    assert!(!pipeline.wants_log(&Level::DEBUG, "bookclerk::test"));
+    for n in 0..4 {
+        pipeline.log(line(n, "hello"));
+    }
+    settle().await;
+    {
+        let batches = script.batches.lock().unwrap();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].record_count, 3);
+        assert_eq!(records(&batches[0]), 3);
+        assert_eq!(batches[0].first_time_unix_nano, 1);
+        assert_eq!(batches[0].last_time_unix_nano, 3);
+        assert_eq!(batches[0].encoding, ObservabilityEncoding::OtlpProtobuf);
+    }
+    tokio::time::advance(Duration::from_secs(3)).await;
+    settle().await;
+    assert_eq!(script.batches.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sleeping_destination_gets_its_batch_after_a_minute() {
+    let script = Arc::new(Script::default());
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan(100, ObservabilityEncodingKind::OtlpJson));
+    pipeline.log(line(0, "quiet"));
+    settle().await;
+    tokio::time::advance(Duration::from_secs(30)).await;
+    settle().await;
+    assert!(script.batches.lock().unwrap().is_empty());
+    tokio::time::advance(Duration::from_secs(31)).await;
+    settle().await;
+    let batches = script.batches.lock().unwrap();
+    assert_eq!(batches.len(), 1);
+    let json: serde_json::Value = serde_json::from_slice(&batches[0].body).unwrap();
+    assert!(
+        json["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["body"]["stringValue"]
+            .as_str()
+            .is_some_and(|body| body == "quiet")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn retries_resend_the_same_batch_and_partials_are_not_retried() {
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    script.answers.lock().unwrap().extend([
+        Ok(ObservabilityOutcome::Retry(ObservabilityRetry {
+            retry_after_ms: Some(2_000),
+            message: None,
+        })),
+        Err(PluginError::unavailable("down")),
+        Ok(ObservabilityOutcome::Partial(ObservabilityPartial {
+            rejected_records: 1,
+            message: Some("bad".into()),
+        })),
+    ]);
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan(1, ObservabilityEncodingKind::OtlpProtobuf));
+    pipeline.log(line(0, "once"));
+    settle().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle().await;
+    let batches = script.batches.lock().unwrap();
+    let attempts: Vec<u32> = batches.iter().map(|b| b.attempt).collect();
+    assert_eq!(attempts, vec![1, 2, 3]);
+    assert!(batches.windows(2).all(|w| w[0].body == w[1].body));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_batch_is_reported_as_dropped_in_the_next_one() {
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    script
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(Ok(ObservabilityOutcome::Failed("no".into())));
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan(2, ObservabilityEncodingKind::OtlpProtobuf));
+    pipeline.log(line(0, "a"));
+    pipeline.log(line(1, "b"));
+    settle().await;
+    pipeline.log(line(2, &"x".repeat(5000)));
+    pipeline.log(line(3, "c"));
+    pipeline.log(line(4, "d"));
+    settle().await;
+    let batches = script.batches.lock().unwrap();
+    assert_eq!(batches.len(), 2);
+    assert_eq!(batches[0].dropped_records, None);
+    // Two lost with the failed batch, one too large to queue.
+    assert_eq!(batches[1].dropped_records, Some(3));
+}
+
+#[tokio::test(start_paused = true)]
+async fn records_a_partial_success_rejects_are_reported_as_dropped() {
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    script
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(Ok(ObservabilityOutcome::Partial(ObservabilityPartial {
+            rejected_records: 1,
+            message: Some("too old".into()),
+        })));
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan(2, ObservabilityEncodingKind::OtlpProtobuf));
+    pipeline.log(line(0, "a"));
+    pipeline.log(line(1, "b"));
+    settle().await;
+    pipeline.log(line(2, "c"));
+    pipeline.log(line(3, "d"));
+    settle().await;
+    {
+        let batches = script.batches.lock().unwrap();
+        assert_eq!(batches.len(), 2, "a partial success is not sent again");
+        assert_eq!(batches[1].dropped_records, Some(1));
+    }
+    assert_eq!(dropped_total(&pipeline), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_that_would_outlive_the_age_limit_drops_the_batch() {
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    script.answers.lock().unwrap().extend((0..5).map(|_| {
+        Ok(ObservabilityOutcome::Retry(ObservabilityRetry {
+            retry_after_ms: Some(300_000),
+            message: None,
+        }))
+    }));
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan(1, ObservabilityEncodingKind::OtlpProtobuf));
+    pipeline.log(line(0, "late"));
+    settle().await;
+    for _ in 0..4 {
+        tokio::time::advance(Duration::from_secs(300)).await;
+        settle().await;
+    }
+    // Sent at 0, 5 and 10 minutes; a wait to 15 minutes reaches the limit.
+    assert_eq!(script.batches.lock().unwrap().len(), 3);
+    assert_eq!(dropped_total(&pipeline), 1);
+}
+
+/// The `bookclerk.observability.dropped` total in a cumulative collection.
+fn dropped_total(pipeline: &Pipeline) -> u64 {
+    use opentelemetry_proto::tonic::metrics::v1::{metric::Data, number_data_point::Value};
+    let Some(request) = pipeline.inner.metrics.collect(TemporalityKind::Cumulative) else {
+        return 0;
+    };
+    request
+        .resource_metrics
+        .iter()
+        .flat_map(|rm| &rm.scope_metrics)
+        .flat_map(|sm| &sm.metrics)
+        .filter(|m| m.name == "bookclerk.observability.dropped")
+        .filter_map(|m| match &m.data {
+            Some(Data::Sum(sum)) => Some(sum.data_points.iter()),
+            _ => None,
+        })
+        .flatten()
+        .map(|point| match point.value {
+            Some(Value::AsInt(v)) => u64::try_from(v).unwrap_or(0),
+            Some(Value::AsDouble(_)) | None => 0,
+        })
+        .sum()
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_lost_record_is_metered_once() {
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    script
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(Ok(ObservabilityOutcome::Failed("no".into())));
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan(2, ObservabilityEncodingKind::OtlpProtobuf));
+    pipeline.log(line(0, "a"));
+    pipeline.log(line(1, "b"));
+    settle().await;
+    pipeline.log(line(2, &"x".repeat(5000)));
+    pipeline.log(line(3, "c"));
+    pipeline.log(line(4, "d"));
+    settle().await;
+    pipeline.log(line(5, "e"));
+    pipeline.log(line(6, "f"));
+    settle().await;
+    assert_eq!(script.batches.lock().unwrap().len(), 3);
+    // Two with the failed batch and one too large: three, not five.
+    assert_eq!(dropped_total(&pipeline), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retired_destination_still_sends_what_it_holds() {
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan(100, ObservabilityEncodingKind::OtlpProtobuf));
+    pipeline.log(line(0, "last words"));
+    pipeline.apply(Plan::off(encode::ResourceBase::default()));
+    settle().await;
+    assert_eq!(script.batches.lock().unwrap().len(), 1);
+    assert!(!pipeline.wants_log(&Level::ERROR, "bookclerk::test"));
+    pipeline.log(line(1, "unheard"));
+    settle().await;
+    assert_eq!(script.batches.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn split_metrics_halves_by_metric() {
+    use opentelemetry_proto::tonic::metrics::v1::{Metric, ResourceMetrics, ScopeMetrics};
+    let metric = |name: &str| Metric {
+        name: name.into(),
+        ..Metric::default()
+    };
+    let request = ExportMetricsServiceRequest {
+        resource_metrics: vec![ResourceMetrics {
+            resource: None,
+            scope_metrics: vec![ScopeMetrics {
+                scope: None,
+                metrics: vec![metric("a"), metric("b"), metric("c")],
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        }],
+    };
+    let parts = split_metrics(request);
+    let names: Vec<Vec<String>> = parts
+        .iter()
+        .map(|p| {
+            p.resource_metrics[0].scope_metrics[0]
+                .metrics
+                .iter()
+                .map(|m| m.name.clone())
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        vec![vec!["a".to_string()], vec!["b".into(), "c".into()]]
+    );
+}
+
+#[test]
+fn backoff_doubles_to_a_minute() {
+    assert_eq!(backoff(1), Duration::from_secs(1));
+    assert_eq!(backoff(3), Duration::from_secs(4));
+    assert_eq!(backoff(30), Duration::from_secs(60));
+}
+
+/// A plan from `settings` to one destination `sink` carrying `signals`,
+/// with batches of at most `max_batch_bytes` and records of at most
+/// `max_record_bytes`.
+fn plan_for(
+    settings: &str,
+    signals: Vec<ObservabilitySignalKind>,
+    max_batch_bytes: u32,
+    max_record_bytes: u32,
+) -> Plan {
+    let settings: ObservabilitySettingsV1 = serde_json::from_str(settings).unwrap();
+    Plan::resolve(&settings, encode::ResourceBase::default(), |_| {
+        Some(RunningDestination {
+            key: DestinationKey("inst".into()),
+            manifest: ObservabilityManifest {
+                signals: signals.clone(),
+                encoding: ObservabilityEncodingKind::OtlpProtobuf,
+                temporality: TemporalityKind::Delta,
+                max_batch_bytes,
+                max_batch_records: 100,
+                max_record_bytes,
+                flush_interval: 1,
+            },
+        })
+    })
+    .0
+}
+
+/// Every signal on, to `sink`, with invocation logs and a 10 s metrics
+/// interval.
+const ALL_SIGNALS: &str = r#"{"enabled":true,"logs":{"destinations":["sink"]},"traces":{"enabled":true,"destinations":["sink"]},"metrics":{"interval":10,"destinations":["sink"]}}"#;
+
+/// The batches the script received for `signal`.
+fn batches_of(script: &Script, signal: ObservabilitySignal) -> Vec<ObservabilityBatch> {
+    script
+        .batches
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|b| b.signal == signal)
+        .cloned()
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finished_request_becomes_an_invocation_log_a_span_and_metrics() {
+    use opentelemetry::KeyValue;
+    use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    assert!(format!("{pipeline:?}").starts_with("Pipeline"));
+    assert!(!pipeline.wants_spans());
+    let signals = vec![
+        ObservabilitySignalKind::Logs,
+        ObservabilitySignalKind::Traces,
+        ObservabilitySignalKind::Metrics,
+    ];
+    pipeline.apply(plan_for(ALL_SIGNALS, signals.clone(), 64 * 1024, 4096));
+    // Applying it again keeps the lanes and takes the new limits.
+    pipeline.apply(plan_for(ALL_SIGNALS, signals, 64 * 1024, 4096));
+    assert!(pipeline.wants_spans());
+    pipeline.span(crate::metrics::tests::finished(
+        "http.request",
+        vec![
+            KeyValue::new("method", "GET"),
+            KeyValue::new("route", "/api/works"),
+            KeyValue::new("status", 200_i64),
+        ],
+    ));
+    pipeline.span(crate::metrics::tests::finished("db.batch", vec![]));
+    settle().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle().await;
+    let logs = batches_of(&script, ObservabilitySignal::Logs);
+    assert_eq!(logs.len(), 1);
+    assert_eq!(records(&logs[0]), 1);
+    let traces = batches_of(&script, ObservabilitySignal::Traces);
+    assert_eq!(traces.len(), 1);
+    let spans = ExportTraceServiceRequest::decode(traces[0].body.as_slice()).unwrap();
+    assert_eq!(spans.resource_spans[0].scope_spans[0].spans.len(), 2);
+    assert!(batches_of(&script, ObservabilitySignal::Metrics).is_empty());
+    tokio::time::advance(Duration::from_secs(10)).await;
+    settle().await;
+    let metrics = batches_of(&script, ObservabilitySignal::Metrics);
+    assert_eq!(metrics.len(), 1);
+    assert_eq!(metrics[0].temporality, MetricsTemporality::Delta);
+    let request = ExportMetricsServiceRequest::decode(metrics[0].body.as_slice()).unwrap();
+    assert!(data_points(&request) >= 3);
+    // Nothing new in the next interval: a delta collection is empty.
+    tokio::time::advance(Duration::from_secs(10)).await;
+    settle().await;
+    assert_eq!(batches_of(&script, ObservabilitySignal::Metrics).len(), 1);
+    pipeline.shutdown().await;
+    tokio::time::advance(Duration::from_secs(10)).await;
+    settle().await;
+    assert_eq!(batches_of(&script, ObservabilitySignal::Metrics).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn metrics_too_large_for_one_batch_go_in_pieces() {
+    use opentelemetry::KeyValue;
+    let spans = || {
+        let mut spans: Vec<SpanData> = [("GET", "/a"), ("POST", "/b"), ("PUT", "/c")]
+            .into_iter()
+            .map(|(method, route)| {
+                crate::metrics::tests::finished(
+                    "http.request",
+                    vec![
+                        KeyValue::new("method", method),
+                        KeyValue::new("route", route),
+                        KeyValue::new("status", 200_i64),
+                    ],
+                )
+            })
+            .collect();
+        spans.push(crate::metrics::tests::finished(
+            "job",
+            vec![KeyValue::new("job_kind", "library.scan")],
+        ));
+        spans
+    };
+    // The whole interval's size, and its largest single metric's.
+    let probe = BuiltInMetrics::new();
+    for span in spans() {
+        probe.record_span(&span);
+    }
+    let whole = probe.collect(TemporalityKind::Delta).unwrap();
+    let size = |request: &ExportMetricsServiceRequest| {
+        encode::metrics_request(
+            encode::resource(
+                &encode::ResourceBase::default(),
+                &DestinationOptions::default(),
+            ),
+            request.clone(),
+        )
+        .encoded_len()
+    };
+    let largest = whole.resource_metrics[0].scope_metrics[0]
+        .metrics
+        .iter()
+        .map(|metric| {
+            let mut one = whole.clone();
+            one.resource_metrics[0].scope_metrics[0].metrics = vec![metric.clone()];
+            size(&one)
+        })
+        .max()
+        .unwrap();
+    let limit = u32::try_from(largest.max(size(&whole) / 2) + 64).unwrap();
+    assert!(limit < u32::try_from(size(&whole)).unwrap());
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan_for(
+        r#"{"enabled":true,"metrics":{"interval":10,"destinations":["sink"]}}"#,
+        vec![ObservabilitySignalKind::Metrics],
+        limit,
+        4096,
+    ));
+    for span in spans() {
+        pipeline.span(span);
+    }
+    settle().await;
+    tokio::time::advance(Duration::from_secs(11)).await;
+    settle().await;
+    let metrics = batches_of(&script, ObservabilitySignal::Metrics);
+    assert!(metrics.len() > 1, "{} batches", metrics.len());
+    assert!(metrics
+        .iter()
+        .all(|b| b.body.len() <= usize::try_from(limit).unwrap()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sleeping_metrics_destination_is_held_like_any_other() {
+    let script = Arc::new(Script::default());
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan_for(
+        r#"{"enabled":true,"metrics":{"interval":10,"destinations":["sink"]}}"#,
+        vec![ObservabilitySignalKind::Metrics],
+        64 * 1024,
+        4096,
+    ));
+    pipeline.span(crate::metrics::tests::finished(
+        "job",
+        vec![opentelemetry::KeyValue::new("job_kind", "library.scan")],
+    ));
+    settle().await;
+    tokio::time::advance(Duration::from_secs(11)).await;
+    settle().await;
+    assert!(batches_of(&script, ObservabilitySignal::Metrics).is_empty());
+    tokio::time::advance(Duration::from_secs(61)).await;
+    settle().await;
+    assert_eq!(batches_of(&script, ObservabilitySignal::Metrics).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_data_point_over_the_record_limit_is_dropped_and_reported() {
+    use opentelemetry::KeyValue;
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan_for(
+        r#"{"enabled":true,"metrics":{"interval":10,"destinations":["sink"]}}"#,
+        vec![ObservabilitySignalKind::Metrics],
+        64 * 1024,
+        1024,
+    ));
+    let long = "X".repeat(4096);
+    for method in ["GET", long.as_str()] {
+        pipeline.span(crate::metrics::tests::finished(
+            "http.request",
+            vec![
+                KeyValue::new("method", method.to_owned()),
+                KeyValue::new("route", "/api/works"),
+                KeyValue::new("status", 200_i64),
+            ],
+        ));
+    }
+    settle().await;
+    tokio::time::advance(Duration::from_secs(11)).await;
+    settle().await;
+    let metrics = batches_of(&script, ObservabilitySignal::Metrics);
+    assert_eq!(metrics.len(), 1);
+    let batch = &metrics[0];
+    assert!(!batch.body.windows(long.len()).any(|w| w == long.as_bytes()));
+    let request = ExportMetricsServiceRequest::decode(batch.body.as_slice()).unwrap();
+    assert!(data_points(&request) > 0, "the small points still go");
+    assert!(batch.dropped_records.is_some_and(|n| n > 0));
+    assert_eq!(batch.dropped_records, Some(dropped_total(&pipeline)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_record_too_large_for_any_batch_is_dropped_and_reported() {
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan_for(
+        r#"{"enabled":true,"logs":{"invocation_logs":false,"destinations":["sink"]},"metrics":{"enabled":false}}"#,
+        vec![ObservabilitySignalKind::Logs],
+        4097,
+        8192,
+    ));
+    pipeline.log(line(0, &"y".repeat(4090)));
+    settle().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle().await;
+    assert!(script.batches.lock().unwrap().is_empty());
+    assert_eq!(dropped_total(&pipeline), 1);
+    pipeline.log(line(1, "small"));
+    settle().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle().await;
+    let batches = script.batches.lock().unwrap();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].dropped_records, Some(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_record_is_metered_without_a_batch() {
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan_for(
+        r#"{"enabled":true,"logs":{"invocation_logs":false,"destinations":["sink"]},"metrics":{"enabled":false}}"#,
+        vec![ObservabilitySignalKind::Logs],
+        64 * 1024,
+        1024,
+    ));
+    pipeline.log(line(0, &"z".repeat(2048)));
+    settle().await;
+    assert!(script.batches.lock().unwrap().is_empty());
+    assert_eq!(dropped_total(&pipeline), 1);
+    pipeline.log(line(1, "small"));
+    settle().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle().await;
+    let batches = script.batches.lock().unwrap();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].dropped_records, Some(1));
+    drop(batches);
+    assert_eq!(dropped_total(&pipeline), 1, "metered once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_buffer_drops_its_oldest_records() {
+    let script = Arc::new(Script::default());
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan(100_000, ObservabilityEncodingKind::OtlpProtobuf));
+    // Sixteen MiB of lines into an eight MiB buffer, before the lane runs.
+    let message = "z".repeat(3900);
+    for n in 0..4400 {
+        pipeline.log(line(n, &message));
+    }
+    settle().await;
+    tokio::time::advance(Duration::from_secs(61)).await;
+    for _ in 0..400 {
+        settle().await;
+    }
+    let batches = script.batches.lock().unwrap();
+    let dropped: u64 = batches.iter().filter_map(|b| b.dropped_records).sum();
+    assert!(dropped > 1000, "{dropped} dropped");
+    assert_eq!(batches[0].first_time_unix_nano, dropped + 1);
+}
+
+/// A sender that never answers its first call.
+#[derive(Default)]
+struct Hangs {
+    /// Calls received.
+    calls: Mutex<Vec<u32>>,
+}
+
+#[async_trait]
+impl Sender for Hangs {
+    async fn send(
+        &self,
+        _destination: &DestinationKey,
+        batch: ObservabilityBatch,
+    ) -> Result<ObservabilityOutcome, PluginError> {
+        let first = {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(batch.attempt);
+            calls.len() == 1
+        };
+        if first {
+            std::future::pending::<()>().await;
+        }
+        Ok(ObservabilityOutcome::Ok)
+    }
+
+    fn is_awake(&self, _destination: &DestinationKey) -> bool {
+        true
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_send_that_never_answers_is_retried_after_the_guard() {
+    let sender = Arc::new(Hangs::default());
+    let pipeline = Pipeline::start(sender.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan(1, ObservabilityEncodingKind::OtlpProtobuf));
+    pipeline.log(line(0, "stuck"));
+    settle().await;
+    tokio::time::advance(SEND_GUARD + Duration::from_secs(1)).await;
+    settle().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle().await;
+    assert_eq!(*sender.calls.lock().unwrap(), vec![1, 2]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_sends_what_sleeping_lanes_hold() {
+    let script = Arc::new(Script::default());
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan(100, ObservabilityEncodingKind::OtlpProtobuf));
+    pipeline.log(line(0, "goodbye"));
+    settle().await;
+    pipeline.shutdown().await;
+    assert_eq!(script.batches.lock().unwrap().len(), 1);
+    pipeline.log(line(1, "after"));
+    settle().await;
+    assert_eq!(script.batches.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_gives_up_after_its_deadline() {
+    let sender = Arc::new(Hangs::default());
+    let pipeline = Pipeline::start(sender.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan(1, ObservabilityEncodingKind::OtlpProtobuf));
+    pipeline.log(line(0, "stuck"));
+    settle().await;
+    tokio::time::timeout(SHUTDOWN_FLUSH * 2, pipeline.shutdown())
+        .await
+        .unwrap();
+}
+
+#[test]
+fn signals_and_temporalities_map_to_the_abi() {
+    assert_eq!(
+        abi_signal(ObservabilitySignalKind::Traces),
+        ObservabilitySignal::Traces
+    );
+    assert_eq!(
+        abi_signal(ObservabilitySignalKind::Metrics),
+        ObservabilitySignal::Metrics
+    );
+    assert_eq!(
+        abi_temporality(TemporalityKind::Delta),
+        MetricsTemporality::Delta
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn metrics_batches_keep_the_record_limit() {
+    use opentelemetry::KeyValue;
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    let mut plan = plan_for(
+        r#"{"enabled":true,"metrics":{"interval":10,"destinations":["sink"]}}"#,
+        vec![ObservabilitySignalKind::Metrics],
+        64 * 1024,
+        4096,
+    );
+    plan.destinations[0].manifest.max_batch_records = 1;
+    pipeline.apply(plan);
+    for route in ["/a", "/b", "/c"] {
+        pipeline.span(crate::metrics::tests::finished(
+            "http.request",
+            vec![
+                KeyValue::new("method", "GET"),
+                KeyValue::new("route", route),
+            ],
+        ));
+    }
+    settle().await;
+    tokio::time::advance(Duration::from_secs(11)).await;
+    for _ in 0..20 {
+        settle().await;
+    }
+    let metrics = batches_of(&script, ObservabilitySignal::Metrics);
+    assert!(metrics.len() > 3, "{} batches", metrics.len());
+    assert!(metrics.iter().all(|b| b.record_count == 1));
+    assert!(
+        metrics
+            .iter()
+            .all(|b| b.first_time_unix_nano > 0 && b.last_time_unix_nano > 0),
+        "split pieces keep the collection's time"
+    );
+    let points: usize = metrics
+        .iter()
+        .map(|b| data_points(&ExportMetricsServiceRequest::decode(b.body.as_slice()).unwrap()))
+        .sum();
+    assert_eq!(points, metrics.len());
+    assert_eq!(dropped_total(&pipeline), 0);
+}
+
+#[test]
+fn a_single_point_cannot_be_split() {
+    use opentelemetry_proto::tonic::metrics::v1::{
+        metric::Data, Gauge, Metric, NumberDataPoint, ResourceMetrics, ScopeMetrics,
+    };
+    let request = |points: usize| ExportMetricsServiceRequest {
+        resource_metrics: vec![ResourceMetrics {
+            scope_metrics: vec![ScopeMetrics {
+                metrics: vec![Metric {
+                    data: Some(Data::Gauge(Gauge {
+                        data_points: vec![NumberDataPoint::default(); points],
+                    })),
+                    ..Metric::default()
+                }],
+                ..ScopeMetrics::default()
+            }],
+            ..ResourceMetrics::default()
+        }],
+    };
+    assert_eq!(split_metrics(request(1)).len(), 1);
+    let parts = split_metrics(request(3));
+    assert_eq!(
+        parts.iter().map(data_points).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(
+        split_metrics(ExportMetricsServiceRequest::default()).len(),
+        1
+    );
+}

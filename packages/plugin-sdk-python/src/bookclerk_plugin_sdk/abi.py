@@ -61,6 +61,7 @@ Entrypoint = Literal[
     "ingress",
     "ai",
     "provisioning",
+    "observabilityDestination",
 ]
 """Named entrypoint a plugin exports (Cloudflare Workers named-entrypoint
 analogue). Each value is a capability the host calls over RPC; triggers on
@@ -233,6 +234,17 @@ differently from the documents it is matched against.
 
 ProvisionGrantKind = Literal["none", "apiToken", "oauthAccessToken"]
 """What kind of grant the operator gave a guided setup (`ProvisionGrant`)."""
+
+ObservabilitySignal = Literal["logs", "traces", "metrics"]
+"""One of the three observability signals, as Cloudflare Workers
+Observability separates them.
+"""
+
+ObservabilityEncoding = Literal["otlpJson", "otlpProtobuf"]
+"""How `ObservabilityBatch.body` is encoded."""
+
+MetricsTemporality = Literal["cumulative", "delta"]
+"""Aggregation temporality of the sums and histograms in a metrics batch."""
 
 DbType = Literal["unspecified", "bool", "int64", "float64", "text", "bytes"]
 """Universal database cell/parameter domain. Engine-native arrays, enums,
@@ -992,6 +1004,8 @@ class Entrypoints(TypedDict):
             Null when the guest does not export this capability.
         provisioning: `provisioning` entrypoint: guided setup. Null when the guest does
             not export this capability.
+        observabilityDestination: `observabilityDestination` entrypoint: logs, traces
+            and metrics out. Null when the guest does not export this capability.
     """
 
     eventConsumer: NotRequired[EventConsumer | None]
@@ -1013,6 +1027,7 @@ class Entrypoints(TypedDict):
     ai: NotRequired[AiModels | None]
     webhookHandler: NotRequired[WebhookHandler | None]
     provisioning: NotRequired[Provisioning | None]
+    observabilityDestination: NotRequired[ObservabilityDestination | None]
 
 
 class EntrypointsReplyOk(TypedDict):
@@ -3025,6 +3040,60 @@ class Provisioning(Protocol):
 
         Returns:
             ``EmptyReply``
+        """
+        ...
+
+
+class ObservabilityDestination(Protocol):
+    """`observabilityDestination` entrypoint: sends one signal's batches to one
+    observability platform, in the manner of a Cloudflare Workers
+    observability destination. The host taps its own logs, traces and
+    metrics after redaction, buffers them in memory per destination and
+    signal, and calls one handler per batch; the plugin only sends. A batch
+    is OTLP in the encoding the plugin's `[observability] encoding` asked
+    for. The host owns retries: `ObservabilityOutcome.retry` is sent again
+    after its wait (or the host's backoff), and every other outcome ends the
+    batch. Each call may run `observabilityCallDeadlineMs`.
+    """
+
+    async def health(self) -> HealthReply:
+        """Liveness / readiness probe: credentials and reachability.
+
+        Returns:
+            ``HealthReply``
+        """
+        ...
+
+    async def logs(self, batch: ObservabilityBatch) -> ObservabilityReply:
+        """Send one batch of log records (`signal = logs`).
+
+        Args:
+            batch: OTLP logs and their attempt.
+
+        Returns:
+            ``ObservabilityReply``
+        """
+        ...
+
+    async def traces(self, batch: ObservabilityBatch) -> ObservabilityReply:
+        """Send one batch of spans (`signal = traces`).
+
+        Args:
+            batch: OTLP traces and their attempt.
+
+        Returns:
+            ``ObservabilityReply``
+        """
+        ...
+
+    async def metrics(self, batch: ObservabilityBatch) -> ObservabilityReply:
+        """Send one batch of metric data points (`signal = metrics`).
+
+        Args:
+            batch: OTLP metrics and their attempt.
+
+        Returns:
+            ``ObservabilityReply``
         """
         ...
 
@@ -8255,6 +8324,174 @@ class EventAckParams(TypedDict):
     externalUserIds: list[str]
 
 
+class ObservabilityBatch(TypedDict):
+    """One batch of one signal, handed to an `ObservabilityDestination`
+    handler.
+
+    Attributes:
+        signal: Which signal the body carries; matches the handler called.
+        encoding: How the body is encoded: the plugin's `[observability] encoding`.
+        body: One OTLP export request (`ExportLogsServiceRequest`,
+            `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in `encoding`,
+            already redacted. At most `maxObservabilityBatchBytes`.
+        recordCount: Log records, spans or metric data points in `body`.
+        attempt: Which send of this batch this is: 1 for the first, higher on a retry.
+        droppedRecords: Records of this signal the host dropped for this destination
+            since its previous batch (buffer full, record too large, batch given up);
+            zero when none. Omitted when absent (wire zero value).
+        temporality: Temporality of the sums and histograms in a metrics batch;
+            `cumulative` for logs and traces.
+        firstTimeUnixNano: Time of the batch's oldest record (a log's time, a span's
+            start, a data point's time), in nanoseconds since the Unix epoch.
+        lastTimeUnixNano: Time of the batch's newest record, in nanoseconds since the
+            Unix epoch.
+    """
+
+    signal: ObservabilitySignal
+    encoding: ObservabilityEncoding
+    body: bytes
+    recordCount: int
+    attempt: int
+    droppedRecords: NotRequired[int]
+    temporality: MetricsTemporality
+    firstTimeUnixNano: int
+    lastTimeUnixNano: int
+
+
+class ObservabilityPartial(TypedDict):
+    """Some records of a batch were refused for good (OTLP partial success).
+
+    Attributes:
+        rejectedRecords: Records the platform refused.
+        message: The platform's reason, at most `maxObservabilityMessageBytes`. Omitted
+            when absent (wire zero value).
+    """
+
+    rejectedRecords: int
+    message: NotRequired[str]
+
+
+class ObservabilityRetry(TypedDict):
+    """The platform asked for the batch again later.
+
+    Attributes:
+        retryAfterMs: How long to wait first, in milliseconds (an HTTP `Retry-After`);
+            zero when the platform did not say, and the host backs off on its own. At
+            most `maxObservabilityRetryAfterMs`. Omitted when absent (wire zero value).
+        message: Why, at most `maxObservabilityMessageBytes`. Omitted when absent (wire
+            zero value).
+    """
+
+    retryAfterMs: NotRequired[int]
+    message: NotRequired[str]
+
+
+class ObservabilityOutcomeOk(TypedDict):
+    """``ObservabilityOutcome`` member ``ok``.
+
+    The platform took every record.
+
+    Attributes:
+        kind: Always ``"ok"``.
+    """
+
+    kind: Literal["ok"]
+
+
+class ObservabilityOutcomePartial(TypedDict):
+    """``ObservabilityOutcome`` member ``partial``.
+
+    The platform took the batch but refused some records; never retried.
+
+    Attributes:
+        kind: Always ``"partial"``.
+        value: The platform took the batch but refused some records; never retried.
+    """
+
+    kind: Literal["partial"]
+    value: ObservabilityPartial
+
+
+class ObservabilityOutcomeRetry(TypedDict):
+    """``ObservabilityOutcome`` member ``retry``.
+
+    The batch was not taken and may succeed later (OTLP 408, 429, 502,
+    503, 504 or a network failure).
+
+    Attributes:
+        kind: Always ``"retry"``.
+        value: The batch was not taken and may succeed later (OTLP 408, 429, 502, 503,
+            504 or a network failure).
+    """
+
+    kind: Literal["retry"]
+    value: ObservabilityRetry
+
+
+class ObservabilityOutcomeFailed(TypedDict):
+    """``ObservabilityOutcome`` member ``failed``.
+
+    The batch was refused for good; the reason, at most
+    `maxObservabilityMessageBytes`.
+
+    Attributes:
+        kind: Always ``"failed"``.
+        value: The batch was refused for good; the reason, at most
+            `maxObservabilityMessageBytes`.
+    """
+
+    kind: Literal["failed"]
+    value: str
+
+
+ObservabilityOutcome = Union[
+    ObservabilityOutcomeOk,
+    ObservabilityOutcomePartial,
+    ObservabilityOutcomeRetry,
+    ObservabilityOutcomeFailed,
+]
+"""What became of one batch."""
+
+
+class ObservabilityReplyOk(TypedDict):
+    """``ObservabilityReply`` member ``ok``.
+
+    The batch's outcome.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: The batch's outcome.
+    """
+
+    kind: Literal["ok"]
+    value: ObservabilityOutcome
+
+
+class ObservabilityReplyErr(TypedDict):
+    """``ObservabilityReply`` member ``err``.
+
+    Typed failure of the plugin itself (the host treats `unavailable`,
+    `rate_limited`, `deadline_exceeded` and `cancelled` as a retry, any
+    other code as `failed`).
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure of the plugin itself (the host treats `unavailable`,
+            `rate_limited`, `deadline_exceeded` and `cancelled` as a retry, any other
+            code as `failed`).
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+ObservabilityReply = Union[
+    ObservabilityReplyOk,
+    ObservabilityReplyErr,
+]
+"""Result union of the `ObservabilityDestination` handlers."""
+
+
 class FetchedStream(TypedDict):
     """One file of a fetched title, streamed to the host. The host drains the
     files one at a time in list order, each to `done`, so a guest holds at
@@ -10188,6 +10425,9 @@ __all__ = [
     "AiTask",
     "AiTextRole",
     "ProvisionGrantKind",
+    "ObservabilitySignal",
+    "ObservabilityEncoding",
+    "MetricsTemporality",
     "DbType",
     "DbStatementKind",
     "DbResultSelection",
@@ -10355,6 +10595,7 @@ __all__ = [
     "Origin",
     "Ingress",
     "Provisioning",
+    "ObservabilityDestination",
     "Webhooks",
     "WebhookHandler",
     "ContentSource",
@@ -10662,6 +10903,17 @@ __all__ = [
     "DeprovisionRequest",
     "EventPollParams",
     "EventAckParams",
+    "ObservabilityBatch",
+    "ObservabilityPartial",
+    "ObservabilityRetry",
+    "ObservabilityOutcomeOk",
+    "ObservabilityOutcomePartial",
+    "ObservabilityOutcomeRetry",
+    "ObservabilityOutcomeFailed",
+    "ObservabilityOutcome",
+    "ObservabilityReplyOk",
+    "ObservabilityReplyErr",
+    "ObservabilityReply",
     "FetchedStream",
     "PlainFetch",
     "FetchTitleReplyOk",

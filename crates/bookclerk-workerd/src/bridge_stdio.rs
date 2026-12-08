@@ -37,13 +37,14 @@ use bookclerk_plugin_abi::{
     HealthOk, HostBindings, Ingress, IngressClient, Invocation, JobController, JobOutcome,
     JobRunner, JobRunnerClient, ListOptions, ListPage, MediaDownloadParams, MediaDownloader,
     MediaDownloaderClient, MetadataFiles, MetadataFilesClient, MetadataProvider,
-    MetadataProviderClient, Notifier, NotifierClient, ObjectMetadata, Oidc, OidcClient,
-    OpenedEntrypoints, PluginCapabilities, PluginCli, PluginCliClient, PluginClient,
-    PluginDescribe, PluginMigration, PluginWorker, Provisioning, ProvisioningClient, PutResult,
-    QueueConsumer, QueueConsumerClient, ReadResult, RemoteLibrary, RemoteLibraryClient,
-    ScheduledController, ScheduledHandler, ScheduledHandlerClient, SocketHandler,
-    SocketHandlerClient, WebhookHandler, WebhookHandlerClient, WriteOptions, MAX_SCALAR_BYTES,
-    MAX_STREAM_WINDOW_BYTES, PRODUCT_API_VERSION,
+    MetadataProviderClient, Notifier, NotifierClient, ObjectMetadata, ObservabilityDestination,
+    ObservabilityDestinationClient, Oidc, OidcClient, OpenedEntrypoints, PluginCapabilities,
+    PluginCli, PluginCliClient, PluginClient, PluginDescribe, PluginMigration, PluginWorker,
+    Provisioning, ProvisioningClient, PutResult, QueueConsumer, QueueConsumerClient, ReadResult,
+    RemoteLibrary, RemoteLibraryClient, ScheduledController, ScheduledHandler,
+    ScheduledHandlerClient, SocketHandler, SocketHandlerClient, WebhookHandler,
+    WebhookHandlerClient, WriteOptions, MAX_SCALAR_BYTES, MAX_STREAM_WINDOW_BYTES,
+    PRODUCT_API_VERSION,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -556,6 +557,11 @@ impl WorkerdRoot {
         if self.exports(Entrypoint::Provisioning) {
             exported.provisioning = Some(Box::new(ProvisioningClient::new(invoke.typed())));
         }
+        if self.exports(Entrypoint::ObservabilityDestination) {
+            exported.observability_destination = Some(Box::new(
+                ObservabilityDestinationClient::new(invoke.typed()),
+            ));
+        }
         if self.capabilities.sockets {
             exported.socket_handler = Some(Box::new(SocketHandlerClient::new(invoke.typed())));
         }
@@ -607,6 +613,7 @@ fn native_entrypoints(opened: OpenedEntrypoints, allowed: &[&str]) -> Entrypoint
         ingress,
         ai,
         provisioning,
+        observability_destination,
     } = opened;
     Entrypoints {
         event_consumer: event_consumer
@@ -666,6 +673,9 @@ fn native_entrypoints(opened: OpenedEntrypoints, allowed: &[&str]) -> Entrypoint
         provisioning: provisioning
             .filter(|_| allow(Entrypoint::Provisioning.wire_name()))
             .map(|c| Box::new(c) as Box<dyn Provisioning>),
+        observability_destination: observability_destination
+            .filter(|_| allow(Entrypoint::ObservabilityDestination.wire_name()))
+            .map(|c| Box::new(c) as Box<dyn ObservabilityDestination>),
     }
 }
 

@@ -29,6 +29,11 @@
       "import": "./dist/workerd.js",
       "default": "./dist/workerd.js"
     },
+    "./otlp": {
+      "types": "./dist/otlp.d.ts",
+      "import": "./dist/otlp.js",
+      "default": "./dist/otlp.js"
+    },
     "./sparse-workerd": {
       "types": "./dist/sparse-workerd/index.d.ts",
       "import": "./dist/sparse-workerd/index.js",
@@ -59,6 +64,7 @@
     "test:fetch-stream": "node scripts/test-fetch-stream.mjs",
     "test:object-store": "node scripts/test-object-store.mjs",
     "test:webhooks": "node scripts/test-webhooks.mjs",
+    "test:otlp": "node scripts/test-otlp.mjs",
     "test:db-adapter": "node scripts/test-db-adapter.mjs",
     "test:plugin-migrations": "node scripts/test-plugin-migrations.mjs",
     "test:entrypoints": "node scripts/test-entrypoints.mjs",

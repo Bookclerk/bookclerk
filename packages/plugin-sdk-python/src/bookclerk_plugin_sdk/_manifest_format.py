@@ -20,6 +20,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from ._abi import MAX_OBSERVABILITY_BATCH_BYTES as _MAX_OBSERVABILITY_BATCH_BYTES
 from ._toml_exact import TomlDatetime
 
 Table = dict[str, Any]
@@ -313,6 +314,31 @@ def _provisioning(src: Table | None) -> Any:
             ("inputs", _non_empty_strings(src, "inputs")),
             ("outputs", _strings(src, "outputs")),
             ("deprovision", _bool(src, "deprovision")),
+        ]
+    )
+
+
+def _observability(src: Table | None) -> Any:
+    """Return the ``[observability]`` table in the host's field order.
+
+    Args:
+        src: The parsed ``[observability]`` table, or None when absent.
+
+    Returns:
+        ``_SKIP`` when the table is absent, otherwise the ordered table with
+        every default written, as the host serializes it.
+    """
+    if src is None:
+        return _SKIP
+    return _table(
+        [
+            ("signals", _strings(src, "signals")),
+            ("encoding", _str(src, "encoding", "otlp-json")),
+            ("temporality", _str(src, "temporality", "cumulative")),
+            ("max_batch_bytes", _int(src, "max_batch_bytes", _MAX_OBSERVABILITY_BATCH_BYTES)),
+            ("max_batch_records", _int(src, "max_batch_records", 10_000)),
+            ("max_record_bytes", _int(src, "max_record_bytes", 256 * 1024)),
+            ("flush_interval", _int(src, "flush_interval", 10)),
         ]
     )
 
@@ -828,6 +854,7 @@ def canonical_manifest(m: Table) -> Table:
                 else {"kind": _str(_table_at(m, "ingress") or {}, "kind")},
             ),
             ("provisioning", _provisioning(_table_at(m, "provisioning"))),
+            ("observability", _observability(_table_at(m, "observability"))),
             (
                 "ai",
                 _non_empty_table(

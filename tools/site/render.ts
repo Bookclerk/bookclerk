@@ -152,6 +152,7 @@ export const NAV: NavSpec[] = [
       "server/player-apps",
       "server/backups",
       "server/diagnostics",
+      "server/observability",
       "server/cli-reference",
       "server/api/README",
     ],
@@ -257,6 +258,7 @@ export const NAV: NavSpec[] = [
       "adr/sealed-ci-reports",
       "adr/diagnostics-mcp",
       "adr/entity-identity",
+      "adr/observability-destinations",
     ],
   },
 ];

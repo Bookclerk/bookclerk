@@ -39,6 +39,8 @@ export {
   NamedEntrypoint,
   AiEntrypoint,
   NotifierEntrypoint,
+  ObservabilityDestinationEntrypoint,
+  observabilityOutcome,
   packEmbeddingVectors,
   unpackEmbeddingVectors,
   OidcEntrypoint,
@@ -89,6 +91,16 @@ export {
   MAX_CHANGES_CURSOR_BYTES,
 } from "./plugin.js";
 export { scanPage } from "./scan-page.js";
+export {
+  OTLP_JSON_CONTENT_TYPE,
+  OTLP_PROTOBUF_CONTENT_TYPE,
+  gzip,
+  otlpOutcome,
+  outcomeFromNetworkError,
+  outcomeFromOtlpResponse,
+  parsePartialSuccess,
+  parseRetryAfter,
+} from "./otlp.js";
 export {
   SCAN_DELTA_RETENTION_SECONDS,
   SCAN_STATE_BINDING,
@@ -199,6 +211,7 @@ export type {
   Received,
 } from "./queue-feed.js";
 export type { FetchStorePage, StorePage } from "./scan-page.js";
+export type { OtlpPartialSuccess } from "./otlp.js";
 export { decodeDbValue, encodeDbValue, parseDbValue } from "./db-value.js";
 export type { DbType, DbValue } from "./db-value.js";
 export { limitExceededMessage, parseLimitExceeded } from "./errors.js";

@@ -450,6 +450,47 @@ The guided setup runs under the plugin's normal
 API host must be listed there. See
 [Guided setup](abi.md#guided-setup-provisioning) for the methods.
 
+### `[observability]` (observability destinations)
+
+A plugin with the `observabilityDestination` entrypoint says which
+signals it carries and how it wants its batches. The table is required
+for that entrypoint, and every other plugin must leave it out.
+
+```toml
+entrypoints = ["observabilityDestination"]
+
+[observability]
+signals = ["logs", "traces", "metrics"]
+encoding = "otlp-protobuf"      # or "otlp-json" (the default)
+temporality = "cumulative"      # or "delta": metrics sums and histograms
+max_batch_bytes = 491520        # 64 KiB to 480 KiB (the default)
+max_batch_records = 10000       # 1 to 100000; default 10000
+max_record_bytes = 262144       # 1 KiB to max_batch_bytes; default 256 KiB
+flush_interval = 10             # seconds, 1 to 60; default 10
+```
+
+- `signals`: `logs`, `traces` and `metrics`, each at most once and at
+  least one. Each is a grant the operator approves (see
+  [Plugins that receive observability data](capabilities.md#plugins-that-receive-observability-data)).
+- `encoding`: how the host encodes each batch's OTLP export request.
+- `temporality`: what the plugin's platform expects for metrics, when the
+  observability settings do not choose for a destination.
+- `max_batch_bytes`, `max_batch_records`: the platform's request limits;
+  the host never sends a larger batch.
+- `max_record_bytes`: a larger record (a log record, a span or one metric
+  data point) is dropped and counted.
+- `flush_interval`: longest a record waits before its batch is sent.
+
+A destination does only this job: besides `observabilityDestination`
+it may export only `provisioning`, and it consumes and produces no events
+or queues, runs no jobs or crons, serves no webhooks or sockets, raises
+no notifications and calls no models. It may bind a database only when it
+has no network grant at all.
+
+See [Observability destinations](abi.md#observability-destinations) for
+the handlers and [Observability](../server/observability.md) for the
+settings.
+
 ### `[ai]` (models)
 
 `[ai]` says which model tasks a plugin serves and which it calls.

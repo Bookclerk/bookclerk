@@ -25,6 +25,8 @@ import {
   AiModelsHealthResultsCodec,
   NotifierHealthParamsCodec,
   NotifierHealthResultsCodec,
+  ObservabilityDestinationHealthParamsCodec,
+  ObservabilityDestinationHealthResultsCodec,
   RemoteLibraryHealthParamsCodec,
   RemoteLibraryHealthResultsCodec,
   decodeMessage,
@@ -52,7 +54,8 @@ export type HealthInterface =
   | "MediaDownloader"
   | "MetadataFiles"
   | "Notifier"
-  | "AiModels";
+  | "AiModels"
+  | "ObservabilityDestination";
 
 /** `health` params / results codecs per probed interface. */
 const HEALTH_CODECS: Readonly<
@@ -87,6 +90,10 @@ const HEALTH_CODECS: Readonly<
   Notifier: {
     params: NotifierHealthParamsCodec,
     results: NotifierHealthResultsCodec,
+  },
+  ObservabilityDestination: {
+    params: ObservabilityDestinationHealthParamsCodec,
+    results: ObservabilityDestinationHealthResultsCodec,
   },
   AiModels: {
     params: AiModelsHealthParamsCodec,
@@ -166,6 +173,7 @@ const HEALTH_ENTRYPOINTS: readonly (readonly [string, HealthInterface])[] = [
   ["metadataFiles", "MetadataFiles"],
   ["notifier", "Notifier"],
   ["ai", "AiModels"],
+  ["observabilityDestination", "ObservabilityDestination"],
 ];
 
 /**

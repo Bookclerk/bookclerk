@@ -53,6 +53,7 @@ pub fn spawn_config_reconciler(state: Arc<AppState>) {
             if let Err(err) = reconcile_output(&state).await {
                 tracing::warn!(error = %err, "core.output reconcile failed");
             }
+            crate::observability::wake();
         },
     );
 }
@@ -3733,7 +3734,7 @@ pub(crate) mod tests {
         }
     }
 
-    async fn enrolled() -> (
+    pub(crate) async fn enrolled() -> (
         LibraryStore,
         bookclerk_library::control_plane::ControlPlaneSession,
         Config,

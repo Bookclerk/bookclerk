@@ -66,6 +66,7 @@ mod node_api;
 mod node_queue;
 mod notifications_api;
 mod notify_jobs;
+mod observability;
 mod oidc;
 mod oidc_rp;
 mod oidc_verify;
@@ -784,6 +785,9 @@ async fn assemble_host(
         tracing::warn!(error = %err, "initial plugin deployment reconcile failed");
     }
     start_integration_watchers(&state).await;
+    // Observability destinations are integrations: start the pipeline once
+    // they are, so its first plan finds them.
+    observability::start(&state);
     if let Err(err) = crate::oidc::sync_plugin_oidc_clients(&state).await {
         tracing::warn!(error = %err, "failed to sync plugin OIDC clients");
     }
@@ -949,6 +953,8 @@ async fn serve_listeners(host: HostParts) -> anyhow::Result<()> {
         tracing::info!("HTTP listeners shut down for rebind");
     }
 
+    // Send what the observability pipeline holds while destinations still run.
+    observability::shutdown().await;
     // Best-effort stop of integration watchers on process exit.
     state.integrations.read().await.stop_all().await;
     stop_plugin_vats().await;

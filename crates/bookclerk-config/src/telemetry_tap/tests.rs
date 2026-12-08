@@ -1,0 +1,126 @@
+//! Tests for the observability tap.
+
+use super::*;
+use crate::trace_context::{otel_layer, trace_id_layer};
+use std::sync::Mutex;
+use tracing_subscriber::layer::SubscriberExt as _;
+
+/// A copied span's name and its string attributes.
+type KeptSpan = (String, Vec<(String, String)>);
+
+/// A sink that keeps what it is given.
+#[derive(Default)]
+struct Keep {
+    /// Copied logs.
+    logs: Mutex<Vec<TapLog>>,
+    /// Copied span names and their attributes.
+    spans: Mutex<Vec<KeptSpan>>,
+}
+
+impl TelemetrySink for Keep {
+    fn wants_log(&self, level: &Level, _target: &str) -> bool {
+        *level <= Level::INFO
+    }
+
+    fn log(&self, record: TapLog) {
+        self.logs.lock().expect("logs").push(record);
+    }
+
+    fn wants_spans(&self) -> bool {
+        true
+    }
+
+    fn span(&self, span: SpanData) {
+        let attributes = span
+            .attributes
+            .iter()
+            .map(|kv| (kv.key.to_string(), kv.value.to_string()))
+            .collect();
+        self.spans
+            .lock()
+            .expect("spans")
+            .push((span.name.to_string(), attributes));
+    }
+}
+
+/// The tap's sink is process-wide, so tests that install one take turns.
+static TURNS: Mutex<()> = Mutex::new(());
+
+#[test]
+fn nothing_is_copied_without_a_sink_and_events_are_redacted_with_one() {
+    let _turn = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+    let subscriber = tracing_subscriber::registry()
+        .with(otel_layer())
+        .with(trace_id_layer())
+        .with(TapLayer);
+    tracing::subscriber::with_default(subscriber, || {
+        install_sink(None);
+        tracing::info!("before any sink");
+        let keep = Arc::new(Keep::default());
+        install_sink(Some(keep.clone()));
+        let span = crate::root_span!("job", kind = "library.scan");
+        span.in_scope(|| {
+            tracing::info!(token = "abc123", count = 3, "scanned");
+            tracing::debug!("too quiet");
+        });
+        drop(span);
+        tracing::info!(plugin = "pk-1", "a plugin line");
+        install_sink(None);
+        let logs = keep.logs.lock().expect("logs");
+        assert_eq!(logs.len(), 2, "{logs:?}");
+        assert_eq!(logs[0].message, "scanned");
+        assert!(logs[0].trace_id.is_some() && logs[0].span_id.is_some());
+        assert!(logs[0]
+            .fields
+            .iter()
+            .any(|(k, v)| k == "token" && v != "abc123"));
+        assert!(logs[0].fields.iter().any(|(k, v)| k == "count" && v == "3"));
+        assert_eq!(logs[1].plugin.as_deref(), Some("pk-1"));
+        assert!(logs[1].trace_id.is_none());
+        let spans = keep.spans.lock().expect("spans");
+        assert!(spans.iter().any(|(name, _)| name == "job"), "{spans:?}");
+    });
+}
+
+#[test]
+fn sending_is_never_copied() {
+    let _turn = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+    let subscriber = tracing_subscriber::registry()
+        .with(otel_layer())
+        .with(trace_id_layer())
+        .with(TapLayer);
+    tracing::subscriber::with_default(subscriber, || {
+        let keep = Arc::new(Keep::default());
+        install_sink(Some(keep.clone()));
+        send_span().in_scope(|| {
+            tracing::info!("sending a batch");
+            tracing::info_span!("plugin.call", method = "logs").in_scope(|| {
+                tracing::warn!("the destination said no");
+            });
+        });
+        install_sink(None);
+        assert!(keep.logs.lock().expect("logs").is_empty());
+        assert!(keep.spans.lock().expect("spans").is_empty());
+    });
+}
+
+#[test]
+fn span_attributes_are_redacted_under_their_key() {
+    let mut attributes = vec![
+        KeyValue::new("api_key", "hunter2"),
+        KeyValue::new("method", "logs"),
+        KeyValue::new("count", 3),
+    ];
+    redact_attributes(&mut attributes);
+    assert_ne!(attributes[0].value.as_str(), "hunter2");
+    assert_eq!(attributes[1].value.as_str(), "logs");
+    assert_eq!(attributes[2].value, Value::I64(3));
+}
+
+#[test]
+fn hex_ids_parse_only_at_their_length() {
+    assert_eq!(hex_bytes::<2>("0aff"), Some([0x0a, 0xff]));
+    assert_eq!(hex_bytes::<2>("0af"), None);
+    assert_eq!(hex_bytes::<2>("zzzz"), None);
+    assert_ne!(random_bytes::<8>(), [0u8; 8]);
+}

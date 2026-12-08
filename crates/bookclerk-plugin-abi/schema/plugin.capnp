@@ -126,6 +126,20 @@ const maxDeliverabilityAdvice :UInt32 = 32;
 # Longest `Notifier.checkDeliverability` may run, in milliseconds: checkers
 # that read a delivered message need time for it to arrive.
 const deliverabilityCheckDeadlineMs :UInt32 = 120000;
+# Largest `ObservabilityBatch.body` the host sends, in bytes (480 KiB); a
+# destination may declare a smaller `[observability] max_batch_bytes`. The
+# call that carries it, envelope included, stays under the 512 KiB a call to
+# a workerd guest may hold.
+const maxObservabilityBatchBytes :UInt32 = 491520;
+# Longest one `ObservabilityDestination` handler call may run, in
+# milliseconds; a call past it is cancelled and its batch retried.
+const observabilityCallDeadlineMs :UInt32 = 30000;
+# Longest message in an `ObservabilityOutcome`, in UTF-8 bytes; the host
+# keeps the first this many.
+const maxObservabilityMessageBytes :UInt32 = 1024;
+# Longest wait an `ObservabilityOutcome.retry` may ask for, in milliseconds;
+# a longer `retryAfterMs` is cut to it.
+const maxObservabilityRetryAfterMs :UInt32 = 300000;
 # Most `GenreLabel` paths one title record carries; the host keeps the first
 # this many.
 const maxGenreLabels :UInt32 = 64;
@@ -891,6 +905,8 @@ struct Entrypoints {
   webhookHandler @17 :WebhookHandler;
   # `provisioning` entrypoint: guided setup.
   provisioning @18 :Provisioning;
+  # `observabilityDestination` entrypoint: logs, traces and metrics out.
+  observabilityDestination @19 :ObservabilityDestination;
 }
 
 # Result union of `PluginWorker.open`.
@@ -1762,6 +1778,32 @@ interface Provisioning {
   ) -> (result :EmptyReply);
 }
 
+# `observabilityDestination` entrypoint: sends one signal's batches to one
+# observability platform, in the manner of a Cloudflare Workers
+# observability destination. The host taps its own logs, traces and
+# metrics after redaction, buffers them in memory per destination and
+# signal, and calls one handler per batch; the plugin only sends. A batch
+# is OTLP in the encoding the plugin's `[observability] encoding` asked
+# for. The host owns retries: `ObservabilityOutcome.retry` is sent again
+# after its wait (or the host's backoff), and every other outcome ends the
+# batch. Each call may run `observabilityCallDeadlineMs`.
+interface ObservabilityDestination {
+  # Liveness / readiness probe: credentials and reachability.
+  health @0 () -> (result :HealthReply);
+  # Send one batch of log records (`signal = logs`).
+  logs @1 (
+      batch :ObservabilityBatch  # OTLP logs and their attempt.
+  ) -> (result :ObservabilityReply);
+  # Send one batch of spans (`signal = traces`).
+  traces @2 (
+      batch :ObservabilityBatch  # OTLP traces and their attempt.
+  ) -> (result :ObservabilityReply);
+  # Send one batch of metric data points (`signal = metrics`).
+  metrics @3 (
+      batch :ObservabilityBatch  # OTLP metrics and their attempt.
+  ) -> (result :ObservabilityReply);
+}
+
 # Host-served inbound webhooks, granted through `Bindings.webhooks`.
 #
 # The host serves each `[[webhooks]]` row at a secret URL under the
@@ -2182,6 +2224,9 @@ enum Entrypoint {
   ai @11;
   # Guided setup: `provision` and `deprovision` (`Provisioning`).
   provisioning @12;
+  # Observability destination: `logs`, `traces` and `metrics`
+  # (`ObservabilityDestination`).
+  observabilityDestination @13;
 }
 
 # One declared event consumer: a `[[events.consumers]]` row the default
@@ -5177,6 +5222,108 @@ struct EventPollParams {
 struct EventAckParams {
   # `ExternalUser.externalUserId` of each user the host passed on.
   externalUserIds @0 :List(Text);
+}
+
+# One of the three observability signals, as Cloudflare Workers
+# Observability separates them.
+enum ObservabilitySignal {
+  # Log records: invocation logs, custom logs and errors.
+  logs @0;
+  # Spans from automatic instrumentation.
+  traces @1;
+  # Metric data points: built-in metrics and custom metrics.
+  metrics @2;
+}
+
+# How `ObservabilityBatch.body` is encoded.
+enum ObservabilityEncoding {
+  # OTLP/HTTP JSON (`application/json`), as Cloudflare destinations send.
+  otlpJson @0;
+  # OTLP/HTTP binary protobuf (`application/x-protobuf`).
+  otlpProtobuf @1;
+}
+
+# Aggregation temporality of the sums and histograms in a metrics batch.
+enum MetricsTemporality {
+  # Totals since the process started.
+  cumulative @0;
+  # Totals since the previous collection.
+  delta @1;
+}
+
+# One batch of one signal, handed to an `ObservabilityDestination`
+# handler.
+struct ObservabilityBatch {
+  # Which signal the body carries; matches the handler called.
+  signal @0 :ObservabilitySignal;
+  # How the body is encoded: the plugin's `[observability] encoding`.
+  encoding @1 :ObservabilityEncoding;
+  # One OTLP export request (`ExportLogsServiceRequest`,
+  # `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in
+  # `encoding`, already redacted. At most `maxObservabilityBatchBytes`.
+  body @2 :Data;
+  # Log records, spans or metric data points in `body`.
+  recordCount @3 :UInt32;
+  # Which send of this batch this is: 1 for the first, higher on a retry.
+  attempt @4 :UInt32;
+  # Records of this signal the host dropped for this destination since its
+  # previous batch (buffer full, record too large, batch given up); zero
+  # when none.
+  droppedRecords @5 :UInt64 $optional;
+  # Temporality of the sums and histograms in a metrics batch; `cumulative`
+  # for logs and traces.
+  temporality @6 :MetricsTemporality;
+  # Time of the batch's oldest record (a log's time, a span's start, a
+  # data point's time), in nanoseconds since the Unix epoch.
+  firstTimeUnixNano @7 :UInt64;
+  # Time of the batch's newest record, in nanoseconds since the Unix epoch.
+  lastTimeUnixNano @8 :UInt64;
+}
+
+# Some records of a batch were refused for good (OTLP partial success).
+struct ObservabilityPartial {
+  # Records the platform refused.
+  rejectedRecords @0 :UInt64;
+  # The platform's reason, at most `maxObservabilityMessageBytes`.
+  message @1 :Text $optional;
+}
+
+# The platform asked for the batch again later.
+struct ObservabilityRetry {
+  # How long to wait first, in milliseconds (an HTTP `Retry-After`); zero
+  # when the platform did not say, and the host backs off on its own. At
+  # most `maxObservabilityRetryAfterMs`.
+  retryAfterMs @0 :UInt32 $optional;
+  # Why, at most `maxObservabilityMessageBytes`.
+  message @1 :Text $optional;
+}
+
+# What became of one batch.
+struct ObservabilityOutcome {
+  union {
+    # The platform took every record.
+    ok @0 :Void;
+    # The platform took the batch but refused some records; never retried.
+    partial @1 :ObservabilityPartial;
+    # The batch was not taken and may succeed later (OTLP 408, 429, 502,
+    # 503, 504 or a network failure).
+    retry @2 :ObservabilityRetry;
+    # The batch was refused for good; the reason, at most
+    # `maxObservabilityMessageBytes`.
+    failed @3 :Text;
+  }
+}
+
+# Result union of the `ObservabilityDestination` handlers.
+struct ObservabilityReply {
+  union {
+    # The batch's outcome.
+    ok @0 :ObservabilityOutcome;
+    # Typed failure of the plugin itself (the host treats `unavailable`,
+    # `rate_limited`, `deadline_exceeded` and `cancelled` as a retry, any
+    # other code as `failed`).
+    err @1 :PluginError;
+  }
 }
 
 # --- rust-generated: end ---

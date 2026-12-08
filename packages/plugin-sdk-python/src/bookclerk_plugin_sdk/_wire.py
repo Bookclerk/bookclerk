@@ -894,6 +894,9 @@ def _write_entrypoints(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("provisioning") is not None:
         if v["provisioning"] is not None:
             s.set_cap(18, caps.export_cap(v["provisioning"]))
+    if v.get("observabilityDestination") is not None:
+        if v["observabilityDestination"] is not None:
+            s.set_cap(19, caps.export_cap(v["observabilityDestination"]))
 
 
 def _read_entrypoints(s: _StructReader, caps: _CapTable) -> Any:
@@ -956,18 +959,21 @@ def _read_entrypoints(s: _StructReader, caps: _CapTable) -> Any:
     provisioning = caps.import_cap(s.get_cap_index(18))
     if not (provisioning is None):
         out["provisioning"] = provisioning
+    observability_destination = caps.import_cap(s.get_cap_index(19))
+    if not (observability_destination is None):
+        out["observabilityDestination"] = observability_destination
     return out
 
 
-_entrypoints_codec = _Codec(0, 19, _write_entrypoints, _read_entrypoints)
-"""Wire codec for ``Entrypoints`` (0 data words, 19 pointers)."""
+_entrypoints_codec = _Codec(0, 20, _write_entrypoints, _read_entrypoints)
+"""Wire codec for ``Entrypoints`` (0 data words, 20 pointers)."""
 
 
 def _write_entrypoints_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     kind = v["kind"]
     if kind == "ok":
         s.set_u16(0, 0)
-        _entrypoints_codec.write(s.init_struct(0, 0, 19), v["value"], caps)
+        _entrypoints_codec.write(s.init_struct(0, 0, 20), v["value"], caps)
     elif kind == "err":
         s.set_u16(0, 1)
         _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
@@ -978,7 +984,7 @@ def _write_entrypoints_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 def _read_entrypoints_reply(s: _StructReader, caps: _CapTable) -> Any:
     disc = s.get_u16(0)
     if disc == 0:
-        return {"kind": "ok", "value": _entrypoints_codec.read(s.get_struct(0, 0, 19), caps)}
+        return {"kind": "ok", "value": _entrypoints_codec.read(s.get_struct(0, 0, 20), caps)}
     elif disc == 1:
         return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
     raise ValueError(f"unknown EntrypointsReply union member: {disc}")
@@ -7029,6 +7035,142 @@ _event_ack_params_codec = _Codec(0, 1, _write_event_ack_params, _read_event_ack_
 """Wire codec for ``EventAckParams`` (0 data words, 1 pointers)."""
 
 
+def _write_observability_batch(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u16(0, _ord(A.OBSERVABILITY_SIGNALS, v["signal"], "ObservabilitySignal"))
+    s.set_u16(1, _ord(A.OBSERVABILITY_ENCODINGS, v["encoding"], "ObservabilityEncoding"))
+    s.set_data(0, v["body"])
+    s.set_u32(1, v["recordCount"])
+    s.set_u32(2, v["attempt"])
+    if v.get("droppedRecords") is not None:
+        s.set_u64(2, v["droppedRecords"])
+    s.set_u16(6, _ord(A.METRICS_TEMPORALITYS, v["temporality"], "MetricsTemporality"))
+    s.set_u64(3, v["firstTimeUnixNano"])
+    s.set_u64(4, v["lastTimeUnixNano"])
+
+
+def _read_observability_batch(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "signal": _from_ord(A.OBSERVABILITY_SIGNALS, s.get_u16(0), "ObservabilitySignal"),
+        "encoding": _from_ord(A.OBSERVABILITY_ENCODINGS, s.get_u16(1), "ObservabilityEncoding"),
+        "body": s.get_data(0),
+        "recordCount": s.get_u32(1),
+        "attempt": s.get_u32(2),
+        "temporality": _from_ord(A.METRICS_TEMPORALITYS, s.get_u16(6), "MetricsTemporality"),
+        "firstTimeUnixNano": s.get_u64(3),
+        "lastTimeUnixNano": s.get_u64(4),
+    }
+    dropped_records = s.get_u64(2)
+    if not (dropped_records == 0):
+        out["droppedRecords"] = dropped_records
+    return out
+
+
+_observability_batch_codec = _Codec(5, 1, _write_observability_batch, _read_observability_batch)
+"""Wire codec for ``ObservabilityBatch`` (5 data words, 1 pointers)."""
+
+
+def _write_observability_partial(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u64(0, v["rejectedRecords"])
+    if v.get("message") is not None:
+        s.set_text(0, v["message"])
+
+
+def _read_observability_partial(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "rejectedRecords": s.get_u64(0),
+    }
+    message = s.get_text(0)
+    if not (message == ""):
+        out["message"] = message
+    return out
+
+
+_observability_partial_codec = _Codec(1, 1, _write_observability_partial, _read_observability_partial)
+"""Wire codec for ``ObservabilityPartial`` (1 data words, 1 pointers)."""
+
+
+def _write_observability_retry(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("retryAfterMs") is not None:
+        s.set_u32(0, v["retryAfterMs"])
+    if v.get("message") is not None:
+        s.set_text(0, v["message"])
+
+
+def _read_observability_retry(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+    }
+    retry_after_ms = s.get_u32(0)
+    if not (retry_after_ms == 0):
+        out["retryAfterMs"] = retry_after_ms
+    message = s.get_text(0)
+    if not (message == ""):
+        out["message"] = message
+    return out
+
+
+_observability_retry_codec = _Codec(1, 1, _write_observability_retry, _read_observability_retry)
+"""Wire codec for ``ObservabilityRetry`` (1 data words, 1 pointers)."""
+
+
+def _write_observability_outcome(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+    elif kind == "partial":
+        s.set_u16(0, 1)
+        _observability_partial_codec.write(s.init_struct(0, 1, 1), v["value"], caps)
+    elif kind == "retry":
+        s.set_u16(0, 2)
+        _observability_retry_codec.write(s.init_struct(0, 1, 1), v["value"], caps)
+    elif kind == "failed":
+        s.set_u16(0, 3)
+        s.set_text(0, v["value"])
+    else:
+        raise ValueError(f"unknown ObservabilityOutcome union member: {kind}")
+
+
+def _read_observability_outcome(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok"}
+    elif disc == 1:
+        return {"kind": "partial", "value": _observability_partial_codec.read(s.get_struct(0, 1, 1), caps)}
+    elif disc == 2:
+        return {"kind": "retry", "value": _observability_retry_codec.read(s.get_struct(0, 1, 1), caps)}
+    elif disc == 3:
+        return {"kind": "failed", "value": s.get_text(0)}
+    raise ValueError(f"unknown ObservabilityOutcome union member: {disc}")
+
+
+_observability_outcome_codec = _Codec(1, 1, _write_observability_outcome, _read_observability_outcome)
+"""Wire codec for ``ObservabilityOutcome`` (1 data words, 1 pointers)."""
+
+
+def _write_observability_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _observability_outcome_codec.write(s.init_struct(0, 1, 1), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown ObservabilityReply union member: {kind}")
+
+
+def _read_observability_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _observability_outcome_codec.read(s.get_struct(0, 1, 1), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown ObservabilityReply union member: {disc}")
+
+
+_observability_reply_codec = _Codec(1, 1, _write_observability_reply, _read_observability_reply)
+"""Wire codec for ``ObservabilityReply`` (1 data words, 1 pointers)."""
+
+
 def _write_fetched_stream(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["key"])
     s.set_u16(0, _ord(A.FETCHED_FILE_ROLES, v["role"], "FetchedFileRole"))
@@ -9689,6 +9831,123 @@ def _read_provisioning_deprovision_results(s: _StructReader, caps: _CapTable) ->
 
 _provisioning_deprovision_results_codec = _Codec(0, 1, _write_provisioning_deprovision_results, _read_provisioning_deprovision_results)
 """Wire codec for ``ProvisioningDeprovisionResults`` (0 data words, 1 pointers)."""
+
+
+def _write_observability_destination_health_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    pass
+
+
+def _read_observability_destination_health_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {}
+
+
+_observability_destination_health_params_codec = _Codec(0, 0, _write_observability_destination_health_params, _read_observability_destination_health_params)
+"""Wire codec for ``ObservabilityDestinationHealthParams`` (0 data words, 0 pointers)."""
+
+
+def _write_observability_destination_health_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _health_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_observability_destination_health_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _health_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_observability_destination_health_results_codec = _Codec(0, 1, _write_observability_destination_health_results, _read_observability_destination_health_results)
+"""Wire codec for ``ObservabilityDestinationHealthResults`` (0 data words, 1 pointers)."""
+
+
+def _write_observability_destination_logs_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("batch") is not None:
+        _observability_batch_codec.write(s.init_struct(0, 5, 1), v["batch"], caps)
+
+
+def _read_observability_destination_logs_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "batch": _observability_batch_codec.read(s.get_struct(0, 5, 1), caps),
+    }
+
+
+_observability_destination_logs_params_codec = _Codec(0, 1, _write_observability_destination_logs_params, _read_observability_destination_logs_params)
+"""Wire codec for ``ObservabilityDestinationLogsParams`` (0 data words, 1 pointers)."""
+
+
+def _write_observability_destination_logs_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _observability_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_observability_destination_logs_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _observability_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_observability_destination_logs_results_codec = _Codec(0, 1, _write_observability_destination_logs_results, _read_observability_destination_logs_results)
+"""Wire codec for ``ObservabilityDestinationLogsResults`` (0 data words, 1 pointers)."""
+
+
+def _write_observability_destination_traces_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("batch") is not None:
+        _observability_batch_codec.write(s.init_struct(0, 5, 1), v["batch"], caps)
+
+
+def _read_observability_destination_traces_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "batch": _observability_batch_codec.read(s.get_struct(0, 5, 1), caps),
+    }
+
+
+_observability_destination_traces_params_codec = _Codec(0, 1, _write_observability_destination_traces_params, _read_observability_destination_traces_params)
+"""Wire codec for ``ObservabilityDestinationTracesParams`` (0 data words, 1 pointers)."""
+
+
+def _write_observability_destination_traces_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _observability_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_observability_destination_traces_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _observability_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_observability_destination_traces_results_codec = _Codec(0, 1, _write_observability_destination_traces_results, _read_observability_destination_traces_results)
+"""Wire codec for ``ObservabilityDestinationTracesResults`` (0 data words, 1 pointers)."""
+
+
+def _write_observability_destination_metrics_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("batch") is not None:
+        _observability_batch_codec.write(s.init_struct(0, 5, 1), v["batch"], caps)
+
+
+def _read_observability_destination_metrics_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "batch": _observability_batch_codec.read(s.get_struct(0, 5, 1), caps),
+    }
+
+
+_observability_destination_metrics_params_codec = _Codec(0, 1, _write_observability_destination_metrics_params, _read_observability_destination_metrics_params)
+"""Wire codec for ``ObservabilityDestinationMetricsParams`` (0 data words, 1 pointers)."""
+
+
+def _write_observability_destination_metrics_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _observability_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_observability_destination_metrics_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _observability_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_observability_destination_metrics_results_codec = _Codec(0, 1, _write_observability_destination_metrics_results, _read_observability_destination_metrics_results)
+"""Wire codec for ``ObservabilityDestinationMetricsResults`` (0 data words, 1 pointers)."""
 
 
 def _write_webhooks_url_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

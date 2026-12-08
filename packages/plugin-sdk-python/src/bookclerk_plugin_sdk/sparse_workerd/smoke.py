@@ -68,6 +68,7 @@ _HEALTH_INTERFACES: tuple[tuple[str, str], ...] = (
     ("metadataFiles", "MetadataFiles"),
     ("notifier", "Notifier"),
     ("ai", "AiModels"),
+    ("observabilityDestination", "ObservabilityDestination"),
 )
 
 
@@ -110,7 +111,8 @@ def _health_codecs(iface: str) -> tuple[Any, Any]:
 
     Args:
         iface: ``ContentSource``, ``RemoteLibrary``, ``MetadataProvider``,
-            ``MediaDownloader``, ``MetadataFiles``, ``Notifier`` or ``AiModels``.
+            ``MediaDownloader``, ``MetadataFiles``, ``Notifier``, ``AiModels`` or
+            ``ObservabilityDestination``.
 
     Returns:
         The ``(params, results)`` struct codecs.
@@ -149,6 +151,10 @@ def _health_codecs(iface: str) -> tuple[Any, Any]:
             _wire._ai_models_health_params_codec,
             _wire._ai_models_health_results_codec,
         ),
+        "ObservabilityDestination": (
+            _wire._observability_destination_health_params_codec,
+            _wire._observability_destination_health_results_codec,
+        ),
     }
     if iface not in codecs:
         raise ValueError(f"{iface} has no health probe")
@@ -162,7 +168,7 @@ def _invoke_health(base: str, iface: str, token: str) -> Any:
         base: Bridge base URL.
         iface: Cap'n interface name (``ContentSource``, ``RemoteLibrary``,
             ``MetadataProvider``, ``MediaDownloader``, ``MetadataFiles``,
-            ``Notifier`` or ``AiModels``).
+            ``Notifier``, ``AiModels`` or ``ObservabilityDestination``).
         token: Bridge bearer token.
 
     Returns:

@@ -61,6 +61,9 @@ boundary extends it.
 | `fetch_resume` | A streamed fetched file's start offset, validator, declared size and the bytes it sends: when the host appends guest bytes to a file it kept from an earlier attempt | `bookclerk-plugin-abi::fetch_resume` |
 | `metadata_file_record` | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields | `bookclerk-plugin-abi::validate_metadata_file_record` |
 | `notifier_reply` | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries | `bookclerk-plugin-abi::notifications` |
+| `observability_reply` | An observability destination's `logs`, `traces` or `metrics` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message) | `bookclerk-plugin-abi::observability` |
+| `observability_settings` | The library's `observability` settings document an operator sends to `PUT /api/config/domains/core.observability`: its tables, options, rates, levels, destination names and routes | `bookclerk-observability::parse_settings` |
+| `otlp_response` | An OTLP/HTTP receiver's answer to an observability destination: the status, `Retry-After`, content type and the export response or error body, read into the outcome the host acts on. The TypeScript and Python SDKs replay the same seeds as shared vectors against their own readers | `bookclerk-plugin-sdk::otlp::otlp_outcome` |
 | `notify_raise` | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert | `bookclerk-plugin-abi::notifications::check_raise_params` |
 | `ai_run_reply` | A model plugin's reply to a run (vector count, length, finite values, revision and fallback indexes, against the run it answers) and its model listing | `bookclerk-plugin-abi::ai::check_run_output`, `check_models` |
 | `ai_run` | A plugin's `AI.run`: the `/ai/run` JSON body and the Cap'n Proto run, their model name and the input for one task | `bookclerk-plugin-abi::ai::check_binding_run_params` |
@@ -622,6 +625,49 @@ only that. The others check:
   within the field cap, `skipped` advice is shown as `warning`, and at most
   8 sources are kept. The shared oracle is
   `fuzz/oracles/notifier_reply.rs`, replayed from `bookclerk-plugin-abi`.
+- **`observability_reply`**: four bytes of record count (little endian),
+  then an `ObservabilityReply` message. A reply is delivered exactly when
+  it is the `ok` arm; a partial success refuses at most the batch's record
+  count and is never retried; it is retried exactly for the `retry` arm and
+  the `unavailable`, `rate_limited`, `deadline_exceeded` and `cancelled`
+  errors, waiting only when the platform gave a non-zero wait and never
+  past five minutes; every other error fails the batch. Every message is
+  the text with control characters blanked, cut to the longest prefix
+  within 1,024 bytes. The reply round-trips through the codec. The shared
+  oracle is `fuzz/oracles/observability_reply.rs`, replayed from
+  `bookclerk-plugin-abi`.
+- **`observability_settings`**: the bytes of a settings document. It is
+  accepted exactly when an independent reading of the JSON value agrees:
+  the document, every signal block, the destinations table and each of its
+  entries are objects, no object writes a key twice, no unknown key
+  appears, rates lie in 0 to 1, levels and redaction modes are known
+  words, the metrics interval lies in 10 to 3600 seconds, each signal
+  routes to at most 16 names and the destinations table holds at most 64
+  entries. An accepted document reads the same values the oracle reads,
+  round-trips through serialisation, and passes the routing check against
+  a fixed set of installed destinations exactly when every route names one
+  instance that carries the signal. The shared oracle is
+  `fuzz/oracles/observability_settings.rs`, replayed from
+  `bookclerk-observability`.
+- **`otlp_response`**: two bytes of status (little endian, modulo 600),
+  a byte choosing the content type, a byte of `Retry-After` length (`0xFF`
+  for none) and that header, then the body. The outcome equals a
+  restatement that reads the body with its own protobuf field walker and
+  rejected-count rule: a 2xx is `ok`, or `partial` when its
+  `partial_success` (protobuf, or JSON for `application/json`) rejects
+  records, the count read from a varint, a string of ASCII digits or a
+  whole non-negative JSON number and capped at 2^53 - 1; 408, 429, 502,
+  503 and 504 retry, waiting the `Retry-After` seconds or HTTP date up to
+  five minutes; anything else fails. Every message starts with
+  `HTTP <status>`, carries the body's message when one is readable and
+  is cut on a character boundary within 1,024 bytes. The shared oracle
+  is `fuzz/oracles/otlp_response.rs`, replayed from
+  `bookclerk-plugin-sdk`, which also pins
+  `packages/plugin-sdk/scripts/fixtures/otlp-response-vectors.json` (the
+  Rust outcome of every seed). The TypeScript (`test:otlp`) and Python
+  (`test_otlp_outcome.py`) SDKs read the vectors to the same outcome and,
+  on every run, hold the outcome's bounds over a fixed set of mutants
+  derived from them with a seeded generator.
 - **`notify_raise`**: byte 0 modulo 2 picks the bridge's JSON body (0) or a
   Cap'n Proto `NotifyRaiseParams` (1). The raise is accepted exactly when
   an independent restatement agrees: a local type id, at most 25 fields

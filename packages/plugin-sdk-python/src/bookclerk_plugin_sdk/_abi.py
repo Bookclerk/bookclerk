@@ -148,6 +148,28 @@ DELIVERABILITY_CHECK_DEADLINE_MS: int = 120000
 that read a delivered message need time for it to arrive.
 """
 
+MAX_OBSERVABILITY_BATCH_BYTES: int = 491520
+"""Largest `ObservabilityBatch.body` the host sends, in bytes (480 KiB); a
+destination may declare a smaller `[observability] max_batch_bytes`. The
+call that carries it, envelope included, stays under the 512 KiB a call to
+a workerd guest may hold.
+"""
+
+OBSERVABILITY_CALL_DEADLINE_MS: int = 30000
+"""Longest one `ObservabilityDestination` handler call may run, in
+milliseconds; a call past it is cancelled and its batch retried.
+"""
+
+MAX_OBSERVABILITY_MESSAGE_BYTES: int = 1024
+"""Longest message in an `ObservabilityOutcome`, in UTF-8 bytes; the host
+keeps the first this many.
+"""
+
+MAX_OBSERVABILITY_RETRY_AFTER_MS: int = 300000
+"""Longest wait an `ObservabilityOutcome.retry` may ask for, in milliseconds;
+a longer `retryAfterMs` is cut to it.
+"""
+
 MAX_GENRE_LABELS: int = 64
 """Most `GenreLabel` paths one title record carries; the host keeps the first
 this many.
@@ -440,7 +462,7 @@ code.
 Wire strings of ``PluginErrorCode`` in ordinal order (snake_case ``Text`` codes).
 """
 
-ENTRYPOINTS: tuple[str, ...] = ("storefront", "storage", "databaseAdapter", "remoteLibrary", "cli", "oidc", "metadata", "mediaDownload", "metadataFiles", "notifier", "ingress", "ai", "provisioning")
+ENTRYPOINTS: tuple[str, ...] = ("storefront", "storage", "databaseAdapter", "remoteLibrary", "cli", "oidc", "metadata", "mediaDownload", "metadataFiles", "notifier", "ingress", "ai", "provisioning", "observabilityDestination")
 """Named entrypoint a plugin exports (Cloudflare Workers named-entrypoint
 analogue). Each value is a capability the host calls over RPC; triggers on
 the default entrypoint (`event`, `job`) are declared separately.
@@ -635,6 +657,25 @@ PROVISION_GRANT_KINDS: tuple[str, ...] = ("none", "apiToken", "oauthAccessToken"
 Ordinal-ordered ``ProvisionGrantKind`` wire names (index = Cap'n Proto ordinal).
 """
 
+OBSERVABILITY_SIGNALS: tuple[str, ...] = ("logs", "traces", "metrics")
+"""One of the three observability signals, as Cloudflare Workers
+Observability separates them.
+
+Ordinal-ordered ``ObservabilitySignal`` wire names (index = Cap'n Proto ordinal).
+"""
+
+OBSERVABILITY_ENCODINGS: tuple[str, ...] = ("otlpJson", "otlpProtobuf")
+"""How `ObservabilityBatch.body` is encoded.
+
+Ordinal-ordered ``ObservabilityEncoding`` wire names (index = Cap'n Proto ordinal).
+"""
+
+METRICS_TEMPORALITYS: tuple[str, ...] = ("cumulative", "delta")
+"""Aggregation temporality of the sums and histograms in a metrics batch.
+
+Ordinal-ordered ``MetricsTemporality`` wire names (index = Cap'n Proto ordinal).
+"""
+
 DB_TYPES: tuple[str, ...] = ("unspecified", "bool", "int64", "float64", "text", "bytes")
 """Universal database cell/parameter domain. Engine-native arrays, enums,
 unsigned integers, and JSON text sentinels are not baseline ABI values.
@@ -711,6 +752,10 @@ __all__ = [
     "MAX_DELIVERABILITY_CHECKS",
     "MAX_DELIVERABILITY_ADVICE",
     "DELIVERABILITY_CHECK_DEADLINE_MS",
+    "MAX_OBSERVABILITY_BATCH_BYTES",
+    "OBSERVABILITY_CALL_DEADLINE_MS",
+    "MAX_OBSERVABILITY_MESSAGE_BYTES",
+    "MAX_OBSERVABILITY_RETRY_AFTER_MS",
     "MAX_GENRE_LABELS",
     "MAX_GENRE_LABEL_PIECES",
     "MAX_GENRE_LABEL_PIECE_BYTES",
@@ -816,6 +861,9 @@ __all__ = [
     "AI_TASKS",
     "AI_TEXT_ROLES",
     "PROVISION_GRANT_KINDS",
+    "OBSERVABILITY_SIGNALS",
+    "OBSERVABILITY_ENCODINGS",
+    "METRICS_TEMPORALITYS",
     "DB_TYPES",
     "DB_STATEMENT_KINDS",
     "DB_RESULT_SELECTIONS",

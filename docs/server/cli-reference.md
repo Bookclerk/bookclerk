@@ -39,6 +39,7 @@ These options work with every command. Some commands have their own option of th
 - [`bookclerk libraries`](#bookclerk-libraries): Owner libraries this install hosts for, and consent to their plugins
 - [`bookclerk ingress`](#bookclerk-ingress): The library's public address from an ingress plugin
 - [`bookclerk nodes`](#bookclerk-nodes): Library nodes: liveness, capacity, budgets, and placement labels
+- [`bookclerk observability`](#bookclerk-observability): Observability: which logs, traces and metrics go to which observability destinations
 - [`bookclerk users`](#bookclerk-users): The library's people: patron scopes, member controls and Administrator switches
 - [`bookclerk queues`](#bookclerk-queues): Plugin-owned queues on the outbox: counters, consumers, messages
 - [`bookclerk media`](#bookclerk-media): What this build's media worker reads and writes
@@ -2161,6 +2162,44 @@ bookclerk nodes revoke [OPTIONS] <NODE>
 Arguments:
 
 - `<NODE>`: Branch node id
+
+## `bookclerk observability`
+
+Observability: which logs, traces and metrics go to which observability destinations
+
+```text
+bookclerk observability [OPTIONS] <COMMAND>
+```
+
+Commands:
+
+- [`bookclerk observability get`](#bookclerk-observability-get): Print the settings document, or one key of it
+- [`bookclerk observability set`](#bookclerk-observability-set): Change one key. Lists are comma-separated; an empty value clears a list or an optional value. A metrics destination is `name` or `name:delta`
+
+### `bookclerk observability get`
+
+Print the settings document, or one key of it
+
+```text
+bookclerk observability get [OPTIONS] [KEY]
+```
+
+Arguments:
+
+- `[KEY]`: Dotted key (`traces.head_sampling_rate`); the whole document when absent
+
+### `bookclerk observability set`
+
+Change one key. Lists are comma-separated; an empty value clears a list or an optional value. A metrics destination is `name` or `name:delta`
+
+```text
+bookclerk observability set [OPTIONS] <KEY> <VALUE>
+```
+
+Arguments:
+
+- `<KEY>`: Dotted key (`logs.destinations`, `destinations.grafana.redaction`)
+- `<VALUE>`: New value
 
 ## `bookclerk users`
 
