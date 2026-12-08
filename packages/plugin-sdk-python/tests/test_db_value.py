@@ -530,6 +530,7 @@ class DbValueGoldens(unittest.TestCase):
             "maxLoweredStatementBytes": 100_001,
             "consistentBackupRead": True,
             "atomicUnitRestore": True,
+            "nativeSubscriptions": False,
         }
         self.assertEqual(decode_db_capabilities_reply(encode_db_capabilities_reply(caps)), caps)
         with self.assertRaises(PluginError) as ctx:
