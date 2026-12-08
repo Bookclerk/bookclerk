@@ -1801,13 +1801,18 @@ async fn refresh_follow_origins(
             starter_genre: None,
         })
         .collect();
-    if added.is_empty() && !stored.iter().any(|c| from_a_follow(&c.origin)) {
-        return Ok(());
-    }
     let followed_origin: HashMap<&str, &str> = followed
         .iter()
         .map(|f| (f.listing.id.as_str(), f.origin.as_str()))
         .collect();
+    // A stored row changes when it names a follow (the part is rewritten)
+    // or a follow now names its listing (the part is added).
+    let changes = stored
+        .iter()
+        .any(|c| from_a_follow(&c.origin) || followed_origin.contains_key(c.listing.id.as_str()));
+    if added.is_empty() && !changes {
+        return Ok(());
+    }
     let mut rows: Vec<CandidateRef> = stored
         .into_iter()
         .filter_map(|c| {
@@ -7507,6 +7512,30 @@ mod tests {
                 .map(|c| c.origin)
                 .collect::<Vec<_>>()
         };
+        // A stored row from a deal gains the part of a follow naming it.
+        library
+            .replace_discover_candidates(
+                &subject,
+                key,
+                SeedScope::Household,
+                &[stored("rel deals")],
+            )
+            .await
+            .unwrap();
+        refresh_follow_origins(
+            &library,
+            &subject,
+            key,
+            SeedScope::Household,
+            &store_followed(&followed, "rel", "us"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(origins().await, ["rel deals; you follow Saga"]);
+        library
+            .replace_discover_candidates(&subject, key, SeedScope::Household, &[])
+            .await
+            .unwrap();
         // A followed listing not stored yet comes in from the pool.
         let listed = store_followed(&followed, "rel", "us");
         assert_eq!(listed.len(), 1);
