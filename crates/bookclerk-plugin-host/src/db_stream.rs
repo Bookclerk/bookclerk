@@ -11,9 +11,12 @@
 //! until it is dropped, and no call lane, so open streams never keep other
 //! calls from the guest. Its life is bounded by the request's deadline, the
 //! caller's cancel flag and the session's authority fence: past any of them
-//! the next read fails and the source is dropped, which cancels the guest's
-//! producer through the released `ByteSource`.
+//! a read fails, a pending one included, and the source is dropped, which
+//! cancels the guest's producer through the released `ByteSource`. A request
+//! without a deadline is held to
+//! [`DB_STREAM_MAX_LIFE`](bookclerk_plugin_abi::DB_STREAM_MAX_LIFE).
 
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -32,7 +35,8 @@ pub struct DbStream {
     stream: ExecuteStream,
     /// The budget the frames are held to.
     limits: ExecuteStreamLimits,
-    /// The request deadline in Unix milliseconds (`0` = none).
+    /// The stream's deadline in Unix milliseconds: the request's, or
+    /// `DB_STREAM_MAX_LIFE` from opening when it set none.
     deadline_unix_ms: u64,
 }
 
@@ -65,12 +69,13 @@ impl DbStream {
                 _slots: slots,
                 cancel,
                 fence,
+                recheck: None,
             })),
         };
         Self {
             stream,
             limits,
-            deadline_unix_ms,
+            deadline_unix_ms: bookclerk_plugin_abi::stream_deadline_unix_ms(deadline_unix_ms),
         }
     }
 
@@ -125,7 +130,13 @@ struct Bounded {
     cancel: Arc<AtomicBool>,
     /// The session's authority fence.
     fence: Arc<AtomicBool>,
+    /// Wakes a pending read to look at the flags again, which nothing else
+    /// signals.
+    recheck: Option<Pin<Box<tokio::time::Sleep>>>,
 }
+
+/// How often a pending read looks at the cancel flag and the fence.
+const FLAG_RECHECK: std::time::Duration = std::time::Duration::from_millis(20);
 
 impl AsyncRead for Bounded {
     fn poll_read(
@@ -143,6 +154,23 @@ impl AsyncRead for Bounded {
                 bookclerk_plugin_abi::PluginError::cancelled("rpc cancelled"),
             )));
         }
-        self.inner.as_mut().poll_read(cx, buf)
+        match self.inner.as_mut().poll_read(cx, buf) {
+            Poll::Pending => {
+                let recheck = self
+                    .recheck
+                    .get_or_insert_with(|| Box::pin(tokio::time::sleep(FLAG_RECHECK)));
+                if recheck.as_mut().poll(cx).is_ready() {
+                    // Polled again at once: the flags are read first, then a
+                    // fresh timer is armed while the read stays pending.
+                    self.recheck = None;
+                    cx.waker().wake_by_ref();
+                }
+                Poll::Pending
+            }
+            ready => {
+                self.recheck = None;
+                ready
+            }
+        }
     }
 }

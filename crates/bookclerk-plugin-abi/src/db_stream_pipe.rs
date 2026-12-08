@@ -50,6 +50,25 @@ pub const DB_STREAM_WINDOW_BYTES: u32 = MAX_SCALAR_BYTES;
 /// reader puts on the producer.
 pub const DB_STREAM_BUFFERED_FRAMES: usize = 4;
 
+/// Longest an open stream lives when its request set no deadline, so a
+/// reader that holds a stream without reading cannot keep an adapter's
+/// transaction, lane or buffer, or a host's stream slot, forever.
+pub const DB_STREAM_MAX_LIFE: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// The deadline a stream opened now is held to: the request's own
+/// `deadline_unix_ms`, or [`DB_STREAM_MAX_LIFE`] from now when it set none
+/// (`0`) or a later one.
+#[must_use]
+pub fn stream_deadline_unix_ms(deadline_unix_ms: u64) -> u64 {
+    let max_life = u64::try_from(DB_STREAM_MAX_LIFE.as_millis()).unwrap_or(u64::MAX);
+    let cap = now_unix_ms().saturating_add(max_life);
+    if deadline_unix_ms == 0 {
+        cap
+    } else {
+        deadline_unix_ms.min(cap)
+    }
+}
+
 /// Milliseconds since the Unix epoch.
 fn now_unix_ms() -> u64 {
     std::time::SystemTime::now()
@@ -183,12 +202,38 @@ impl ExecuteStreamWriter {
     /// `cancelled` when the reader has gone away, or an encoding error (a
     /// TEXT cell carrying U+0000).
     pub async fn rows(&self, rows: &[DbRow]) -> Result<u64> {
-        let mut sent = 0u64;
-        for frame in encode_rows_frames(rows)? {
-            sent = sent.saturating_add(u64::try_from(frame.len()).unwrap_or(u64::MAX));
+        self.send_rows(Self::encode_rows(rows)?).await
+    }
+
+    /// Encodes `rows` as the `Rows` frames [`Self::send_rows`] sends, so a
+    /// producer can check their size against its budget before any of them
+    /// leaves.
+    ///
+    /// # Errors
+    ///
+    /// An encoding error (a TEXT cell carrying U+0000).
+    pub fn encode_rows(rows: &[DbRow]) -> Result<EncodedRows> {
+        let frames = encode_rows_frames(rows)?;
+        let bytes = frames.iter().fold(0u64, |sum, frame| {
+            sum.saturating_add(u64::try_from(frame.len()).unwrap_or(u64::MAX))
+        });
+        Ok(EncodedRows { frames, bytes })
+    }
+
+    /// Sends rows [`Self::encode_rows`] encoded, in order.
+    ///
+    /// # Returns
+    ///
+    /// The encoded bytes sent.
+    ///
+    /// # Errors
+    ///
+    /// `cancelled` when the reader has gone away.
+    pub async fn send_rows(&self, rows: EncodedRows) -> Result<u64> {
+        for frame in rows.frames {
             self.send(frame).await?;
         }
-        Ok(sent)
+        Ok(rows.bytes)
     }
 
     /// Sends the final `End` frame: the batch committed.
@@ -252,6 +297,24 @@ impl ExecuteStreamWriter {
     /// engine can stop without waiting for its next send.
     pub async fn closed(&self) {
         self.tx.closed().await;
+    }
+}
+
+/// `Rows` frames encoded by [`ExecuteStreamWriter::encode_rows`], not sent
+/// yet.
+#[derive(Debug)]
+pub struct EncodedRows {
+    /// The frames, in order.
+    frames: Vec<Vec<u8>>,
+    /// Their total encoded size.
+    bytes: u64,
+}
+
+impl EncodedRows {
+    /// Total encoded bytes of the frames.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.bytes
     }
 }
 

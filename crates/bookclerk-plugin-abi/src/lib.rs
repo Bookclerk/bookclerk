@@ -276,8 +276,9 @@ pub use db_stream::{
     ExecuteStreamLimits, STREAM_FRAME_TARGET_BYTES,
 };
 pub use db_stream_pipe::{
-    execute_stream_channel, ExecuteFrames, ExecuteStreamRelay, ExecuteStreamWriter,
-    DB_STREAM_BUFFERED_FRAMES, DB_STREAM_WINDOW_BYTES,
+    execute_stream_channel, stream_deadline_unix_ms, EncodedRows, ExecuteFrames,
+    ExecuteStreamRelay, ExecuteStreamWriter, DB_STREAM_BUFFERED_FRAMES, DB_STREAM_MAX_LIFE,
+    DB_STREAM_WINDOW_BYTES,
 };
 pub use entity_listing::{
     decode_entity_listing_bytes, encode_entity_listing_bytes, validate_entity_listing,

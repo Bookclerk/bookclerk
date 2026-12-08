@@ -345,6 +345,25 @@ fn unavailable(message: String) -> PluginError {
     PluginError::unavailable(message)
 }
 
+/// What the inline path makes of a whole `reply` to `wrapped`, the
+/// receipt-wrapped form of the read `guest`: validated against the wrapped
+/// request and `caps`, then unwrapped to the guest's statements. A
+/// [`GuestReadRelay`] fed the same reply's frames agrees with it.
+///
+/// # Errors
+///
+/// As [`super::execute_guest_atomic_with`] after its executor returns.
+pub fn check_guest_read_reply(
+    wrapped: &ExecuteRequest,
+    guest: &ExecuteRequest,
+    reply: bookclerk_plugin_abi::ExecuteReply,
+    caps: &DbCapabilities,
+) -> Result<bookclerk_plugin_abi::ExecuteReply, PluginError> {
+    crate::validate_execute_reply(wrapped, &reply, caps)
+        .map_err(super::guest_reply_validation_error)?;
+    unwrap_guest_typed_reply(reply, guest, caps)
+}
+
 /// Answers a guest's `executeStreamed`: authorizes and wraps `req` as
 /// [`super::execute_guest_atomic_with`] does, opens the adapter's stream
 /// with `open`, and relays a read as it arrives.
@@ -567,9 +586,7 @@ mod tests {
         reply: &ExecuteReply,
         caps: &DbCapabilities,
     ) -> Result<ExecuteReply, PluginError> {
-        crate::validate_execute_reply(&wrapped(guest), reply, caps)
-            .map_err(super::super::guest_reply_validation_error)?;
-        unwrap_guest_typed_reply(reply.clone(), guest, caps)
+        check_guest_read_reply(&wrapped(guest), guest, reply.clone(), caps)
     }
 
     /// What relaying `reply`'s frames makes of it, reassembled.

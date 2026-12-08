@@ -343,6 +343,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "guest_read_relay"
+path = "fuzz_targets/guest_read_relay.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "guest_sql_authz"
 path = "fuzz_targets/guest_sql_authz.rs"
 test = false

@@ -2452,10 +2452,13 @@ const STREAM_PAGE_BYTES: usize = 64 * 1024;
 ///
 /// The `Statement` frame goes out with the first page, so the columns come
 /// from the engine's metadata or that page (see [`result_columns_for`]; a
-/// column whose first page is all NULL takes the type its NULLs carry). The
-/// statement is held to `row_cap` and `caps.max_result_bytes` as it
-/// streams; past either it fails, after the pages already sent, which a
-/// reader sees as the stream's error.
+/// column the engine leaves untyped whose first page is all NULL is
+/// advertised with the type its NULLs carry, while every cell keeps its own
+/// type tag). Every page is converted under the engine's columns, as the
+/// collected path converts its rows. The statement is held to `row_cap` and
+/// `caps.max_result_bytes` as it streams: a page that would pass either is
+/// refused before it is sent, which a reader sees as the stream's error
+/// after the pages that fit.
 ///
 /// # Returns
 ///
@@ -2483,20 +2486,42 @@ where
     C: ConnectionTrait + StreamTrait,
 {
     let to_db = |err: bookclerk_plugin_abi::PluginError| DbErr::Custom(err.to_string());
-    let mut source = RowSource::open(conn, backend, sea_stmt).await?;
+    let mut source = Some(RowSource::open(conn, backend, sea_stmt).await?);
     let mut page: Vec<QueryResult> = Vec::new();
     let mut page_bytes = 0usize;
-    let mut columns: Option<Vec<DbColumn>> = None;
+    // The columns as the engine reports them, which every page converts
+    // under (as the collected path converts all its rows), and the columns
+    // sent, whose `Unspecified` types the first page filled in.
+    let mut columns: Option<(Vec<DbColumn>, Vec<DbColumn>)> = None;
     let mut seen = 0usize;
     let mut sent = 0usize;
+    // Encodes `rows` and refuses them before they leave when they would take
+    // the statement past `maxResultBytes`, so no row past the cap is sent.
+    let checked = |rows: &[DbRow], sent: usize| {
+        let encoded =
+            bookclerk_plugin_abi::ExecuteStreamWriter::encode_rows(rows).map_err(to_db)?;
+        reject_streamed_bytes(
+            sent.saturating_add(add_sent(encoded.bytes())),
+            caps.max_result_bytes,
+        )?;
+        Ok::<_, DbErr>(encoded)
+    };
     loop {
+        let Some(rows) = source.as_mut() else {
+            break;
+        };
         let next = tokio::select! {
-            row = source.next() => row?,
+            row = rows.next() => row?,
             () = sink.closed() => return Err(to_db(bookclerk_plugin_abi::PluginError::cancelled(
                 "the streamed reply's reader went away",
             ))),
         };
         let end = next.is_none();
+        if end {
+            // A PostgreSQL cursor holds the transaction's connection until
+            // it is dropped, and the empty-result probe below needs it.
+            source = None;
+        }
         if let Some(row) = next {
             let _ = crate::note_query_row();
             seen = seen.saturating_add(1);
@@ -2513,7 +2538,7 @@ where
             || page_bytes >= STREAM_PAGE_BYTES
             || (end && (columns.is_none() || !page.is_empty()));
         if flush {
-            let cols = match columns.take() {
+            let (raw, cols) = match columns.take() {
                 Some(cols) => cols,
                 None => {
                     if page.is_empty()
@@ -2522,29 +2547,31 @@ where
                     {
                         record_postgres_empty_result_columns(conn, sql, params).await?;
                     }
-                    let mut cols = result_columns_for(&page)?;
-                    let rows = db_rows_from_query_results(&page, &cols, caps)?;
+                    let raw = result_columns_for(&page)?;
+                    let rows = db_rows_from_query_results(&page, &raw, caps)?;
+                    let mut cols = raw.clone();
                     infer_unspecified_column_types(&mut cols, &rows);
                     // Checked here, as `StatementResult::from_rows` would.
                     StatementResult::from_rows(cols.clone(), Vec::new()).map_err(DbErr::Custom)?;
+                    let encoded = checked(&rows, sent)?;
                     sink.statement(index, &cols, 0).await.map_err(to_db)?;
-                    sent = sent.saturating_add(add_sent(sink.rows(&rows).await.map_err(to_db)?));
+                    sent = sent
+                        .saturating_add(add_sent(sink.send_rows(encoded).await.map_err(to_db)?));
                     page.clear();
                     page_bytes = 0;
-                    reject_streamed_bytes(sent, caps.max_result_bytes)?;
-                    columns = Some(cols);
+                    columns = Some((raw, cols));
                     if end {
                         break;
                     }
                     continue;
                 }
             };
-            let rows = db_rows_from_query_results(&page, &cols, caps)?;
-            sent = sent.saturating_add(add_sent(sink.rows(&rows).await.map_err(to_db)?));
+            let rows = db_rows_from_query_results(&page, &raw, caps)?;
+            let encoded = checked(&rows, sent)?;
+            sent = sent.saturating_add(add_sent(sink.send_rows(encoded).await.map_err(to_db)?));
             page.clear();
             page_bytes = 0;
-            reject_streamed_bytes(sent, caps.max_result_bytes)?;
-            columns = Some(cols);
+            columns = Some((raw, cols));
         }
         if end {
             break;
@@ -2552,7 +2579,7 @@ where
     }
     let result = StatementResult {
         rows: Vec::new(),
-        columns: columns.unwrap_or_default(),
+        columns: columns.map(|(_, cols)| cols).unwrap_or_default(),
         rows_affected: 0,
     };
     let envelope = reject_statement_result_bytes(&result, 0)?;

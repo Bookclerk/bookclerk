@@ -1120,7 +1120,7 @@ pub async fn guest_execute_streamed_request(
         let _permit = library_permit(deadline).await?;
         batch.await?
     };
-    Ok(spawn_buffered_reply(reply, buffered))
+    Ok(spawn_buffered_reply(reply, buffered, deadline))
 }
 
 /// [`guest_execute_atomic_on`] answered as a streamed reply (per-binding
@@ -1163,16 +1163,18 @@ pub async fn guest_execute_streamed_request_on(
     } else {
         batch.await?
     };
-    Ok(spawn_buffered_reply(reply, buffered))
+    Ok(spawn_buffered_reply(reply, buffered, deadline))
 }
 
-/// Bytes of finished streamed replies (batches that write, framed after
-/// their commit) this guest process holds at once.
+/// Bytes of streamed replies to batches that write (framed after their
+/// commit) this guest process holds at once.
 ///
-/// Each such batch reserves its whole streamed budget before it runs, so
-/// at most two budget-sized replies wait for slow readers together; a read
-/// streams instead and reserves nothing here.
-pub const GUEST_BUFFERED_STREAM_BYTES: usize = 128 * 1024 * 1024;
+/// Each such batch reserves its whole streamed budget before it runs, so at
+/// most four budget-sized batches run together, and gives back all but its
+/// reply's encoded size once it commits; the rest is held until its reader
+/// has every frame, at most until the stream's deadline. A read streams
+/// instead and reserves nothing here.
+pub const GUEST_BUFFERED_STREAM_BYTES: usize = 256 * 1024 * 1024;
 
 /// The process-wide budget behind [`GUEST_BUFFERED_STREAM_BYTES`].
 static BUFFERED_STREAM_BYTES: LazyLock<Arc<Semaphore>> =
@@ -1205,14 +1207,30 @@ async fn buffered_stream_budget(
 }
 
 /// Answers a finished `reply` as a stream: a task frames it into the
-/// channel as the reader takes frames, and gives back `budget` once the
-/// last frame is out or the reader has gone away.
-fn spawn_buffered_reply(reply: ExecuteReply, budget: OwnedSemaphorePermit) -> ExecuteStream {
+/// channel as the reader takes frames.
+///
+/// `budget` shrinks to the reply's encoded size at once and is given back
+/// once the last frame is out, the reader has gone away, or the stream's
+/// deadline ([`bookclerk_plugin_abi::stream_deadline_unix_ms`] of
+/// `deadline_unix_ms`) passes; the batch has committed either way.
+fn spawn_buffered_reply(
+    reply: ExecuteReply,
+    mut budget: OwnedSemaphorePermit,
+    deadline_unix_ms: Option<u64>,
+) -> ExecuteStream {
+    let held = bookclerk_plugin_abi::encoded_execute_reply_bytes(&reply)
+        .map_or(budget.num_permits(), |bytes| bytes.len().max(1));
+    if held < budget.num_permits() {
+        drop(budget.split(budget.num_permits() - held));
+    }
+    let deadline = bookclerk_plugin_abi::stream_deadline_unix_ms(deadline_unix_ms.unwrap_or(0));
     let (writer, stream) = bookclerk_plugin_abi::execute_stream_channel();
     tokio::spawn(async move {
         let _budget = budget;
-        // A reader that went away is the only failure; nothing waits for it.
-        let _ = writer.reply(&reply).await;
+        // A reader that went away, or one too slow for the deadline, only
+        // loses the frames; nothing waits for it.
+        let left = until_unix_ms(deadline).unwrap_or_default();
+        drop(tokio::time::timeout(left, writer.reply(&reply)).await);
     });
     stream
 }
@@ -1221,8 +1239,9 @@ fn spawn_buffered_reply(reply: ExecuteReply, budget: OwnedSemaphorePermit) -> Ex
 /// page of rows as the engine produces it, then the `End` frame once the
 /// read transaction ends.
 ///
-/// The stream's life is bounded by the request deadline, slow reader
-/// included: a batch still running or still waiting for its reader then is
+/// The stream's life is bounded by the request deadline, or
+/// [`bookclerk_plugin_abi::DB_STREAM_MAX_LIFE`] when it set none, slow
+/// reader included: a batch still running or still waiting for its reader then is
 /// stopped and the stream ends with `deadline_exceeded`. A reader that goes
 /// away stops the batch at its next row or send. Either way the read
 /// transaction is rolled back and `permit` (a PostgreSQL lane, or the
@@ -1237,7 +1256,11 @@ fn spawn_streamed_read(
     reads_beside_writer: bool,
 ) -> ExecuteStream {
     let (writer, stream) = bookclerk_plugin_abi::execute_stream_channel();
-    let deadline = session.deadline_unix_ms;
+    // Bounded even when the request set no deadline, so a reader that holds
+    // the stream without reading cannot keep the transaction and lane.
+    let deadline = Some(bookclerk_plugin_abi::stream_deadline_unix_ms(
+        session.deadline_unix_ms.unwrap_or(0),
+    ));
     tokio::spawn(async move {
         let outcome = {
             let _permit = permit;
