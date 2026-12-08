@@ -37,12 +37,13 @@ use bookclerk_plugin_abi::{
     CliInvokeParams, ContentSource, CopyResult, Database, DbCapabilities, DbColumn,
     DbPlanStatementKind, DbResultSelection, DbRow, DbTiming, DbType, DbValue, Destination,
     DestinationClient, DomainEvent, Entrypoint, EventConsumer, EventConsumerClient, EventPublisher,
-    EventReadPage, EventReadRequest, EventResult, ExecuteReply, ExecuteRequest, GuestDatabase,
-    GuestReceiptPersist, HostBindings, Invocation, JobInvocation, JobOutcome, ListOptions,
-    ListPage, LoginParams, ObjectMetadata, PluginCli, PluginClient, PluginError, PluginErrorCode,
-    PluginEvent, ProgressSink, PublishOk, PurchaseHintParams, PutResult, ReadResult,
-    ResolvedStatement, RevokeAccountParams, SearchCatalogParams, Source, StatementResult,
-    TypedDbStatement, WriteOptions, MAX_EVENT_PAYLOAD_BYTES, PRODUCT_API_VERSION,
+    EventReadPage, EventReadRequest, EventResult, ExecuteReply, ExecuteRequest, ExecuteStreamFrame,
+    ExecuteStreamLimits, GuestDatabase, GuestReceiptPersist, HostBindings, Invocation,
+    JobInvocation, JobOutcome, ListOptions, ListPage, LoginParams, ObjectMetadata, PluginCli,
+    PluginClient, PluginError, PluginErrorCode, PluginEvent, ProgressSink, PublishOk,
+    PurchaseHintParams, PutResult, ReadResult, ResolvedStatement, RevokeAccountParams,
+    SearchCatalogParams, Source, StatementResult, TypedDbStatement, WriteOptions,
+    MAX_EVENT_PAYLOAD_BYTES, MAX_SCALAR_BYTES, PRODUCT_API_VERSION,
 };
 use bookclerk_workerd::pin::binary_name;
 use tokio::io::AsyncReadExt;
@@ -2439,9 +2440,13 @@ async fn workerd_author_database_adapter_vectors() {
                 .expect("open");
             let adapter = opened.database_adapter.expect("database adapter");
             let session = adapter.open_session().await.expect("second session");
-            assert_eq!(
-                session.bootstrap().await.expect("bootstrap").engine,
-                "memory opened=2 closed=1",
+            assert!(
+                session
+                    .bootstrap()
+                    .await
+                    .expect("bootstrap")
+                    .engine
+                    .starts_with("memory opened=2 closed=1 "),
                 "sessions are isolate objects with their own lifecycle"
             );
             let err = session
@@ -2458,6 +2463,154 @@ async fn workerd_author_database_adapter_vectors() {
             let _ = child.kill().await;
         })
         .await;
+}
+
+/// An isolate adapter's streamed read leaves the isolate as it runs: the
+/// frames pass one scalar and arrive as a `ByteSource` the launcher reads
+/// from the bridge, in order, and a reader that stops early ends the query
+/// in the isolate (its cursor stops and the read rolls back).
+#[tokio::test(flavor = "current_thread")]
+async fn workerd_author_database_adapter_streams_reads() {
+    let workerd = require_workerd();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dbadapter");
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (mut child, client) =
+                spawn_author(&workerd, &fixture, tmp.path(), "dbadapter_fixture").await;
+            let opened = client
+                .open(
+                    &Invocation {
+                        id: "database-stream".into(),
+                        ..Default::default()
+                    },
+                    HostBindings::default(),
+                )
+                .await
+                .expect("open");
+            let session = opened
+                .database_adapter
+                .expect("database adapter")
+                .open_session()
+                .await
+                .expect("session");
+            let caps = session.capabilities().await.expect("capabilities");
+            assert_eq!(
+                caps.max_streamed_result_bytes,
+                64 * 1024 * 1024,
+                "an isolate adapter's streamed budget reaches the host as advertised"
+            );
+            let limits = ExecuteStreamLimits::from_capabilities(&caps);
+
+            let stream = session
+                .execute_streamed(select_big_request("stream-whole"))
+                .await
+                .expect("executeStreamed");
+            let bytes = stream.into_bytes(limits).await.expect("frames");
+            assert!(
+                bytes.len() > MAX_SCALAR_BYTES as usize,
+                "the read passes one scalar: {} bytes",
+                bytes.len()
+            );
+            let reply =
+                bookclerk_plugin_abi::decode_execute_stream(&bytes, limits).expect("frames decode");
+            assert_eq!(reply.operation_id, "stream-whole");
+            let rows = &reply.statements[0].rows;
+            assert_eq!(rows.len(), 4000, "every row arrives");
+            for (i, row) in rows.iter().enumerate() {
+                assert_eq!(
+                    row.values[0],
+                    DbValue::Int64(i as i64),
+                    "rows arrive in order"
+                );
+            }
+            // The read is tried inline first, stopped at one scalar and
+            // rolled back, then run whole on the host's read.
+            let count = |engine: &str, name: &str| -> u32 {
+                engine
+                    .split_whitespace()
+                    .find_map(|part| part.strip_prefix(name)?.strip_prefix('='))
+                    .and_then(|n| n.parse().ok())
+                    .expect("engine count")
+            };
+            let engine = session.bootstrap().await.expect("bootstrap").engine;
+            assert_eq!(
+                count(&engine, "commits"),
+                1,
+                "a whole read commits: {engine}"
+            );
+            assert_eq!(
+                count(&engine, "rollbacks"),
+                1,
+                "only the inline attempt rolls back: {engine}"
+            );
+            let inline_pages = count(&engine, "pages") - 40;
+            assert!(
+                (1..40).contains(&inline_pages),
+                "the inline attempt stops at one scalar: {engine}"
+            );
+
+            let stream = session
+                .execute_streamed(select_big_request("stream-abandoned"))
+                .await
+                .expect("executeStreamed");
+            let before = session.bootstrap().await.expect("bootstrap").engine;
+            let mut frames = stream.frames(limits);
+            let first = frames.next().await.expect("a frame").expect("head");
+            assert!(
+                matches!(first, ExecuteStreamFrame::Head { .. }),
+                "{first:?}"
+            );
+            drop(frames);
+            // The isolate rolls the read back when the cancel reaches it;
+            // when workerd ends the reading request first, it closes that
+            // request's connections instead and the cursor simply stops.
+            // Either way the read stops early and never commits.
+            let pages = |engine: &str| count(engine, "pages") - count(&before, "pages");
+            let rolled_back =
+                |engine: &str| count(engine, "rollbacks") > count(&before, "rollbacks");
+            let mut engine = session.bootstrap().await.expect("bootstrap").engine;
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let now = session.bootstrap().await.expect("bootstrap").engine;
+                let settled = now == engine;
+                engine = now;
+                if rolled_back(&engine) || (settled && pages(&engine) > 0) {
+                    break;
+                }
+            }
+            assert!(
+                engine.contains(" commits=1 "),
+                "an abandoned read never commits: {engine}"
+            );
+            assert!(
+                pages(&engine) < 40,
+                "an abandoned read stops its cursor early: {engine} (before: {before})"
+            );
+            session.close().await.expect("close");
+            let _ = child.kill().await;
+        })
+        .await;
+}
+
+/// A proven `SELECT big` the memory fixture streams through its cursor.
+fn select_big_request(operation_id: &str) -> AdapterExecuteRequest {
+    let sql = "SELECT big";
+    let request = ExecuteRequest {
+        operation_id: operation_id.into(),
+        request_hash: String::new(),
+        statements: vec![TypedDbStatement {
+            sql: sql.into(),
+            parameters: Vec::new(),
+            kind: DbPlanStatementKind::Select,
+            max_rows: 0,
+            result_selection: DbResultSelection::Rows,
+        }],
+        deadline_unix_ms: 0,
+    };
+    AdapterExecuteRequest::new(request, GuestReceiptPersist::default())
+        .with_proofs(vec![ResolvedStatement::bound_empty(sql)])
 }
 
 /// A proven `SELECT 2` the memory fixture refuses.

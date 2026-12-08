@@ -1064,6 +1064,71 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(frames, b"frames")
 
+    async def test_execute_streamed_past_one_scalar_or_lazy_travels_as_a_stream(self) -> None:
+        """Large or lazy frames stay in the isolate behind a marker the bridge opens later."""
+        from bookclerk_plugin_sdk._abi import MAX_SCALAR_BYTES
+
+        made: list[str] = []
+
+        class Streaming(AdapterDatabaseSession):
+            async def executeStreamed(self, request: dict[str, object]) -> object:
+                op = request["operationId"]
+                if op == "big":
+                    return b"\x07" * (MAX_SCALAR_BYTES + 1)
+                if op == "fake":
+                    return {"byteLength": 4}
+
+                async def chunks() -> object:
+                    made.append(str(op))
+                    yield b"\x09\x08"
+                    yield b"\x07"
+
+                return chunks
+
+        class DatabaseAdapter(DatabaseAdapterEntrypoint):
+            async def openSession(self) -> Streaming:
+                return Streaming()
+
+        adapter = DatabaseAdapter()
+        session_id = await adapter.bookclerkInvoke({"invocation": {"id": "inv-l"}}, "openSession")
+
+        def request(op: str) -> dict[str, object]:
+            return {"operationId": op, "statements": [], "receipt": {"guestLen": 0}}
+
+        async def streamed(op: str) -> object:
+            return await adapter.bookclerkInvoke(
+                {}, "session", session_id, "executeStreamed", request(op)
+            )
+
+        big = await streamed("big")
+        self.assertIsInstance(big, dict)
+        self.assertIs(big.get("pinned"), True, "committed frames are pinned")
+        self.assertNotIn("pinned", await streamed("lazy-unread"), "a read is not pinned")
+        opened = await adapter.bookclerkInvoke(None, "openFetchStream", big["fetchStream"])
+        self.assertEqual(opened["ok"], b"\x07" * (MAX_SCALAR_BYTES + 1))
+
+        lazy = await streamed("lazy")
+        self.assertEqual(made, [], "lazy frames are made on the host's read, not before")
+        opened = await adapter.bookclerkInvoke(None, "openFetchStream", lazy["fetchStream"])
+        body = b"".join([chunk async for chunk in opened["ok"]])
+        self.assertEqual(body, b"\x09\x08\x07")
+        self.assertEqual(made, ["lazy"])
+        again = await adapter.bookclerkInvoke(None, "openFetchStream", lazy["fetchStream"])
+        self.assertEqual(again["err"]["code"], "not_found", "a stream opens once")
+
+        unread = await streamed("dropped")
+        await adapter.bookclerkInvoke(None, "releaseFetchStreams", [unread["fetchStream"]])
+        gone = await adapter.bookclerkInvoke(None, "openFetchStream", unread["fetchStream"])
+        self.assertEqual(gone["err"]["code"], "not_found")
+        self.assertEqual(made, ["lazy"], "a released stream never runs its query")
+        self.assertIsNone(
+            await adapter.bookclerkInvoke(None, "fetchStreamFailure", lazy["fetchStream"])
+        )
+
+        with self.assertRaises(PluginError) as ctx:
+            await streamed("fake")
+        self.assertEqual(ctx.exception.code, "internal")
+
     async def test_open_session_unsupported_by_default(self) -> None:
         with self.assertRaises(PluginError) as ctx:
             await DatabaseAdapterEntrypoint().bookclerkInvoke({}, "openSession")

@@ -114,7 +114,7 @@ def _sweep(now: float) -> None:
         _forget(key, entry)
 
 
-def register_fetch_reply(openers: list[Opener]) -> list[str]:
+def register_fetch_reply(openers: list[Opener], *, pinned: bool = False) -> list[str]:
     """Register one reply's bodies together and return their ids, in order.
 
     Either every body registers or none does. When the registry is full, the
@@ -124,17 +124,22 @@ def register_fetch_reply(openers: list[Opener]) -> list[str]:
 
     Args:
         openers: The reply's bodies.
+        pinned: The reply answers work that already committed (a database
+            write's frames): it is registered even past
+            :data:`MAX_PENDING_FETCH_STREAMS` and never dropped to make room,
+            so the host is not told a committed batch failed. It still
+            expires unread after :data:`FETCH_STREAM_TTL_SECONDS`.
 
     Returns:
         One id per opener.
 
     Raises:
         PluginError: ``unavailable`` when replies the host is reading leave
-            too little room.
+            too little room (never for a pinned reply).
     """
     now = time.monotonic()
     _sweep(now)
-    if len(_pending) + len(openers) > MAX_PENDING_FETCH_STREAMS:
+    if not pinned and len(_pending) + len(openers) > MAX_PENDING_FETCH_STREAMS:
         droppable = sum(len(old.ids) for old in _replies.values() if not old.reading)
         if len(_pending) - droppable + len(openers) > MAX_PENDING_FETCH_STREAMS:
             raise PluginError(
@@ -146,7 +151,8 @@ def register_fetch_reply(openers: list[Opener]) -> list[str]:
                 break
             if not old.reading:
                 _forget_reply(old)
-    reply = _Reply()
+    # A pinned reply counts as one the host is reading: never dropped for room.
+    reply = _Reply(reading=pinned)
     ids = []
     for opener in openers:
         stream_id = str(uuid.uuid4())

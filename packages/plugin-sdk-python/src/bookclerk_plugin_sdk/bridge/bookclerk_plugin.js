@@ -775,10 +775,12 @@ function sweep(now) {
       forget(id, entry);
   }
 }
-function registerFetchReply(entries, release, keep) {
+function registerFetchReply(entries, release, keep, pinned = false) {
   const now = Date.now();
   sweep(now);
   flushReleasesLater();
+  if (pinned)
+    return addReply(entries, now, release, true);
   if (release && unconfirmed.size >= MAX_UNCONFIRMED_RELEASES) {
     throw PluginError.fromWire("unavailable", `the storefront has not confirmed releasing ${unconfirmed.size} fetched files`);
   }
@@ -814,7 +816,10 @@ function registerFetchReply(entries, release, keep) {
       forgetReply(old);
     flushReleasesLater();
   }
-  const reply = { reading: false, ids: /* @__PURE__ */ new Set() };
+  return addReply(entries, now, release, false);
+}
+function addReply(entries, now, release, pinned) {
+  const reply = { reading: pinned, ids: /* @__PURE__ */ new Set() };
   if (release)
     reply.releaseRemote = release;
   const refs = entries.map((body) => {
@@ -826,6 +831,12 @@ function registerFetchReply(entries, release, keep) {
   if (reply.ids.size > 0)
     replies.add(reply);
   return refs;
+}
+function registerFetchStream(open, startOffset) {
+  const [ref] = registerFetchReply([{ open, startOffset }]);
+  if (!ref)
+    throw PluginError.fromWire("internal", "no fetched file stream registered");
+  return ref;
 }
 async function openFetchStream(id) {
   sweep(Date.now());
@@ -1217,9 +1228,6 @@ function releaseFetchStreams(ids) {
       forget(id, entry);
   }
 }
-
-// dist/plugin.js
-import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
 
 // dist/db-capnp.js
 var WORD = 8;
@@ -13720,6 +13728,490 @@ function readStatement(s) {
   };
 }
 
+// dist/db-adapter.js
+var GUEST_RECEIPT_WRAP_PREFIX = 1;
+var GUEST_RECEIPT_PRIOR_INDEX = 0;
+var GUEST_RECEIPT_STUB_SUFFIX = 1;
+var GUEST_REPLAY_PAYLOAD_MAX_BYTES = 65536;
+var GUEST_READ_ONLY_REPLAY_PAYLOAD = '{"readOnly":true}';
+var GUEST_RECEIPT_RESULT_LOST = "guest receipt committed without payload; original response lost";
+var GUEST_RECEIPT_CLAIM_LOST = "guest receipt claimed by a concurrent attempt; retry to replay it";
+var STREAM_FRAME_TARGET_BYTES = 64 * 1024;
+var STATUS_CLAIMED = "claimed";
+var FINALIZE_SQL = "UPDATE bookclerk_receipts SET payload = ?, status = 'ok' WHERE operation_id = ? AND status IN ('claimed', 'applied')";
+async function executeAdapterBatch(request, begin, options) {
+  return inTransaction(begin, (txn) => runAdapterBatch(request, txn, options));
+}
+function streamsIncrementally(request) {
+  return request.receipt.guestLen === 0 && request.statements.length > 0 && request.statements.every((s) => s.kind === "select" && s.resultSelection === "rows");
+}
+async function executeAdapterBatchStreamed(request, begin, options) {
+  if (streamsIncrementally(request)) {
+    const small = await readWithin(readBatchFrames(request, begin, options), MAX_SCALAR_BYTES);
+    return small ?? (() => streamReadBatch(request, begin, options));
+  }
+  return inTransaction(begin, async (txn) => {
+    const reply = await runAdapterBatch(request, txn, options);
+    const frames = encodeExecuteStream(reply, STREAM_FRAME_TARGET_BYTES);
+    decodeExecuteStream(frames, options.limits);
+    requireReplyWithinBudget(reply, options.limits);
+    return frames;
+  });
+}
+async function readWithin(chunks, maxBytes) {
+  const parts = [];
+  let total = 0;
+  for await (const part of chunks) {
+    total += part.byteLength;
+    if (total > maxBytes)
+      return void 0;
+    parts.push(part);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.byteLength;
+  }
+  return out;
+}
+function streamReadBatch(request, begin, options) {
+  return framesStream(readBatchFrames(request, begin, options));
+}
+async function* readBatchFrames(request, begin, options) {
+  const started = Date.now();
+  const { limits } = options;
+  let txn;
+  let finished = false;
+  let sent = 0;
+  const counted = (part) => {
+    sent += part.byteLength;
+    if (limits.maxBytes > 0 && sent > limits.maxBytes) {
+      throw PluginError.limitExceeded({
+        limit: limits.bytesLimit,
+        cap: limits.maxBytes,
+        used: sent
+      });
+    }
+    return part;
+  };
+  try {
+    yield counted(frame({
+      kind: "head",
+      value: { operationId: request.operationId, statementCount: request.statements.length }
+    }));
+    txn = await begin();
+    for (const [index, statement] of request.statements.entries()) {
+      const result = txn.stream ? await txn.stream(statement) : await statementCursor(txn.run(statement));
+      yield counted(frame({ kind: "statement", value: { index, columns: result.columns, rowsAffected: 0 } }));
+      let rows = 0;
+      for await (const page of result.rows) {
+        rows += page.length;
+        if (limits.maxRows > 0 && rows > limits.maxRows) {
+          throw PluginError.limitExceeded({
+            limit: limits.rowsLimit,
+            cap: limits.maxRows,
+            used: rows
+          });
+        }
+        for (const row of page) {
+          if (row.values.length !== result.columns.length) {
+            throw PluginError.fromWire("invalid_params", `statement ${index} row has ${row.values.length} cells for ${result.columns.length} columns`);
+          }
+          row.values.forEach(validateCell);
+        }
+        for (const part of rowsFrames(page))
+          yield counted(part);
+      }
+    }
+    const elapsed = Math.max(0, Date.now() - started) * 1e3;
+    const end = frame({
+      kind: "end",
+      value: {
+        attemptElapsedUs: elapsed,
+        dbExecutionUs: elapsed,
+        dbTimingSource: options.timingSource
+      }
+    });
+    await txn.commit();
+    finished = true;
+    yield end;
+  } catch (err) {
+    yield frame({ kind: "err", value: settledFailure(err) });
+  } finally {
+    if (txn && !finished) {
+      try {
+        await txn.rollback();
+      } catch {
+      }
+    }
+  }
+}
+async function statementCursor(result) {
+  const done = await result;
+  return {
+    columns: done.columns,
+    rows: (async function* () {
+      yield done.rows;
+    })()
+  };
+}
+function rowsFrames(rows) {
+  const parts = [];
+  const push = (part) => {
+    parts.push(part);
+  };
+  let start = 0;
+  let size = 0;
+  rows.forEach((row, i) => {
+    const estimate = rowSizeEstimate(row);
+    if (size > 0 && size + estimate > STREAM_FRAME_TARGET_BYTES) {
+      pushRowsFrames(push, rows.slice(start, i));
+      start = i;
+      size = 0;
+    }
+    size += estimate;
+  });
+  pushRowsFrames(push, rows.slice(start));
+  return parts;
+}
+function framesStream(chunks) {
+  return new ReadableStream({
+    type: "bytes",
+    async pull(controller) {
+      for (; ; ) {
+        const next = await chunks.next();
+        if (next.done) {
+          controller.close();
+          controller.byobRequest?.respond(0);
+          return;
+        }
+        if (next.value.byteLength > 0) {
+          controller.enqueue(new Uint8Array(next.value));
+          return;
+        }
+      }
+    },
+    async cancel() {
+      await chunks.return?.(void 0);
+    }
+  });
+}
+function requireReplyWithinBudget(reply, limits) {
+  if (limits.maxBytes === 0) {
+    return;
+  }
+  const used = encodeExecuteReply(reply).length;
+  if (used > limits.maxBytes) {
+    throw PluginError.limitExceeded({ limit: limits.bytesLimit, cap: limits.maxBytes, used });
+  }
+}
+async function inTransaction(begin, body) {
+  const txn = await begin();
+  let result;
+  try {
+    result = await body(txn);
+    await txn.commit();
+  } catch (err) {
+    try {
+      await txn.rollback();
+    } catch {
+    }
+    throw err;
+  }
+  return result;
+}
+async function runAdapterBatch(request, txn, options) {
+  const started = Date.now();
+  const total = request.statements.length;
+  const guestLen = request.receipt.guestLen;
+  const guestHash = request.receipt.guestHash;
+  const statements = [];
+  for (const statement of request.statements) {
+    statements.push(await txn.run(statement));
+    if (guestLen > 0 && shouldSkipRemainingGuestWork(statements, total, guestHash)) {
+      while (statements.length < total) {
+        statements.push(affected(0));
+      }
+      break;
+    }
+  }
+  const timing = () => {
+    const elapsed = Math.max(0, Date.now() - started) * 1e3;
+    return {
+      attemptElapsedUs: elapsed,
+      dbExecutionUs: elapsed,
+      dbTimingSource: options.timingSource
+    };
+  };
+  for (const result of statements) {
+    for (const row of result.rows) {
+      row.values.forEach(validateCell);
+    }
+  }
+  if (guestLen > 0) {
+    const prior = statements[GUEST_RECEIPT_PRIOR_INDEX];
+    const stub = statements[statements.length - 1];
+    if (prior !== void 0 && prior.rows.length === 0 && stub?.rowsAffected === 0) {
+      throw PluginError.fromWire("unavailable", GUEST_RECEIPT_CLAIM_LOST);
+    }
+    const partial = {
+      operationId: request.operationId,
+      statements,
+      timing: timing()
+    };
+    const readOnly = guestBatchIsReadOnly(request.statements, guestLen);
+    for (const statement of guestReceiptFinalizeStatements(partial, guestLen, guestHash, readOnly)) {
+      await txn.run(statement);
+    }
+  }
+  return { operationId: request.operationId, statements, timing: timing() };
+}
+function guestBatchIsReadOnly(statements, guestLen) {
+  const end = GUEST_RECEIPT_WRAP_PREFIX + guestLen;
+  if (guestLen === 0 || end > statements.length) {
+    return false;
+  }
+  return statements.slice(GUEST_RECEIPT_WRAP_PREFIX, end).every((s) => s.kind === "select");
+}
+function guestReceiptFinalizeStatements(partial, guestLen, guestHash, readOnly) {
+  const expected = GUEST_RECEIPT_WRAP_PREFIX + guestLen + GUEST_RECEIPT_STUB_SUFFIX;
+  if (partial.statements.length !== expected) {
+    throw PluginError.fromWire("internal", `guest atomic receipt wrap returned ${partial.statements.length} statements; expected ${expected}`);
+  }
+  const prior = partial.statements[GUEST_RECEIPT_PRIOR_INDEX];
+  const priorHash = prior ? receiptHash(prior) : void 0;
+  if (prior && priorHash !== void 0) {
+    if (priorHash !== guestHash) {
+      return [];
+    }
+    if (receiptText(prior, "payload", 3) !== void 0) {
+      return [];
+    }
+    const claimed = receiptText(prior, "status", 2) === STATUS_CLAIMED;
+    const stubAffected = partial.statements[partial.statements.length - 1]?.rowsAffected ?? 0;
+    if (!claimed && stubAffected === 0) {
+      throw PluginError.fromWire("unavailable", GUEST_RECEIPT_RESULT_LOST);
+    }
+    if (claimed && stubAffected === 0) {
+      return [];
+    }
+  }
+  const payload = readOnly ? GUEST_READ_ONLY_REPLAY_PAYLOAD : guestReplayPayload({
+    operationId: partial.operationId,
+    statements: partial.statements.slice(GUEST_RECEIPT_WRAP_PREFIX, GUEST_RECEIPT_WRAP_PREFIX + guestLen),
+    timing: partial.timing
+  });
+  return [
+    {
+      sql: FINALIZE_SQL,
+      parameters: [
+        { kind: "text", value: payload },
+        { kind: "text", value: partial.operationId }
+      ],
+      kind: "execute",
+      maxRows: 0,
+      resultSelection: "affectedRows"
+    }
+  ];
+}
+function shouldSkipRemainingGuestWork(results, total, guestHash) {
+  if (results.length !== GUEST_RECEIPT_WRAP_PREFIX || total <= GUEST_RECEIPT_WRAP_PREFIX) {
+    return false;
+  }
+  const prior = results[GUEST_RECEIPT_PRIOR_INDEX];
+  const priorHash = prior ? receiptHash(prior) : void 0;
+  if (!prior || priorHash === void 0) {
+    return false;
+  }
+  const sameHash = priorHash === guestHash;
+  const resumesClaim = sameHash && receiptText(prior, "status", 2) === STATUS_CLAIMED;
+  const readOnlyReplay = sameHash && receiptText(prior, "payload", 3) === GUEST_READ_ONLY_REPLAY_PAYLOAD;
+  return !resumesClaim && !readOnlyReplay;
+}
+function guestReplayPayload(reply) {
+  const statements = reply.statements.map(statementJson).join(",");
+  const t = reply.timing;
+  const text2 = `{"operation_id":${JSON.stringify(reply.operationId)},"statements":[${statements}],"timing":{"attemptElapsedUs":${uint(t.attemptElapsedUs)},"dbExecutionUs":${uint(t.dbExecutionUs)},"dbTimingSource":${JSON.stringify(t.dbTimingSource)}}}`;
+  const bytes = new TextEncoder().encode(text2).byteLength;
+  if (bytes > GUEST_REPLAY_PAYLOAD_MAX_BYTES) {
+    throw PluginError.fromWire("internal", `guest replay payload is ${bytes} bytes; max is ${GUEST_REPLAY_PAYLOAD_MAX_BYTES}`);
+  }
+  return text2;
+}
+function encodeExecuteStream(reply, frameTargetBytes = STREAM_FRAME_TARGET_BYTES, maxBytes = Number.POSITIVE_INFINITY) {
+  const parts = [];
+  let total = 0;
+  const push = (part) => {
+    total += part.byteLength;
+    if (total > maxBytes) {
+      throw PluginError.limitExceeded({ limit: "maxScalarBytes", cap: maxBytes, used: total });
+    }
+    parts.push(part);
+  };
+  push(frame({
+    kind: "head",
+    value: { operationId: reply.operationId, statementCount: reply.statements.length }
+  }));
+  reply.statements.forEach((stmt, index) => {
+    push(frame({
+      kind: "statement",
+      value: { index, columns: stmt.columns, rowsAffected: stmt.rowsAffected }
+    }));
+    let start = 0;
+    let size = 0;
+    stmt.rows.forEach((row, i) => {
+      const estimate = rowSizeEstimate(row);
+      if (size > 0 && size + estimate > frameTargetBytes) {
+        pushRowsFrames(push, stmt.rows.slice(start, i));
+        start = i;
+        size = 0;
+      }
+      size += estimate;
+    });
+    pushRowsFrames(push, stmt.rows.slice(start));
+  });
+  push(frame({ kind: "end", value: reply.timing }));
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.byteLength;
+  }
+  return out;
+}
+function pushRowsFrames(push, rows) {
+  if (rows.length === 0) {
+    return;
+  }
+  const encoded = frame({ kind: "rows", value: rows });
+  if (encoded.byteLength > MAX_SCALAR_BYTES && rows.length > 1) {
+    const mid = Math.floor(rows.length / 2);
+    pushRowsFrames(push, rows.slice(0, mid));
+    pushRowsFrames(push, rows.slice(mid));
+    return;
+  }
+  push(encoded);
+}
+function frame(value) {
+  return encodeMessage(ExecuteStreamFrameCodec, value);
+}
+function rowSizeEstimate(row) {
+  let size = 16;
+  for (const value of row.values) {
+    if (value.kind === "text") {
+      size += new TextEncoder().encode(value.value).byteLength + 24;
+    } else if (value.kind === "bytes") {
+      size += value.value.byteLength + 24;
+    } else {
+      size += 24;
+    }
+  }
+  return size;
+}
+function receiptHash(prior) {
+  const cell = receiptCell(prior, "request_hash", 1);
+  return cell?.kind === "text" ? cell.value : void 0;
+}
+function receiptText(prior, column, fallback) {
+  const cell = receiptCell(prior, column, fallback);
+  return cell?.kind === "text" && cell.value !== "" ? cell.value : void 0;
+}
+function receiptCell(prior, column, fallback) {
+  const row = prior.rows[0];
+  if (!row) {
+    return void 0;
+  }
+  const named2 = prior.columns.findIndex((c) => c.name.toLowerCase() === column);
+  return row.values[named2 >= 0 ? named2 : fallback];
+}
+function affected(n) {
+  return { rows: [], columns: [], rowsAffected: n };
+}
+function statementJson(stmt) {
+  const rows = stmt.rows.map((row) => `{"values":[${row.values.map(valueJson).join(",")}]}`);
+  const columns = stmt.columns.map(columnJson);
+  return `{"rows":[${rows.join(",")}],"columns":[${columns.join(",")}],"rowsAffected":${uint(stmt.rowsAffected)}}`;
+}
+function columnJson(column) {
+  return `{"name":${JSON.stringify(column.name)},"dbType":${JSON.stringify(column.dbType)}}`;
+}
+function valueJson(value) {
+  switch (value.kind) {
+    case "null":
+      return `{"kind":"null","value":${JSON.stringify(value.value)}}`;
+    case "boolean":
+      return `{"kind":"boolean","value":${value.value ? "true" : "false"}}`;
+    case "int64":
+      return `{"kind":"int64","value":${BigInt(value.value).toString()}}`;
+    case "float64":
+      if (!Number.isFinite(value.value)) {
+        throw PluginError.fromWire("internal", "guest replay payload has a non-finite float");
+      }
+      return `{"kind":"float64","value":${Object.is(value.value, -0) ? "-0.0" : JSON.stringify(value.value)}}`;
+    case "text":
+      return `{"kind":"text","value":${JSON.stringify(value.value)}}`;
+    case "bytes":
+      return `{"kind":"bytes","value":[${Array.from(value.value).join(",")}]}`;
+  }
+}
+function uint(n) {
+  if (!Number.isSafeInteger(n) || n < 0) {
+    throw PluginError.fromWire("internal", `guest replay payload counter ${n} is not a u64`);
+  }
+  return String(n);
+}
+
+// dist/db-stream-reply.js
+function prepareStreamedFrames(value) {
+  if (value instanceof Uint8Array) {
+    if (value.byteLength <= MAX_SCALAR_BYTES)
+      return value;
+    const bytes = value;
+    const [ref] = registerFetchReply([{ open: () => bytes, startOffset: 0 }], void 0, void 0, true);
+    if (!ref)
+      throw PluginError.fromWire("internal", "no streamed frames registered");
+    return { fetchStream: ref.id, pinned: true };
+  }
+  if (typeof value === "function") {
+    const make = value;
+    return { fetchStream: registerFetchStream(async () => bodyOf(await make()), 0).id };
+  }
+  throw PluginError.fromWire("internal", "executeStreamed must return a Uint8Array of frames or a function that makes them");
+}
+function adoptStreamedFrames(crossed, open, release) {
+  if (crossed instanceof Uint8Array)
+    return crossed;
+  const marker = crossed;
+  const id = marker?.fetchStream;
+  if (typeof id !== "string" || !id) {
+    throw PluginError.fromWire("internal", "executeStreamed must return a Uint8Array of frames or a function that makes them");
+  }
+  let refs;
+  try {
+    refs = registerFetchReply([{ open: () => open(id), startOffset: 0, remoteId: id }], release, /* @__PURE__ */ new Set([id]), marker?.pinned === true);
+  } catch (err) {
+    if (release)
+      void release([id]).catch(() => void 0);
+    throw err;
+  }
+  const [ref] = refs;
+  if (!ref)
+    throw PluginError.fromWire("internal", "no streamed frames registered");
+  return ref;
+}
+function bodyOf(source) {
+  if (source instanceof Uint8Array || source instanceof ReadableStream)
+    return source;
+  if (source && typeof source[Symbol.asyncIterator] === "function") {
+    return framesStream(source[Symbol.asyncIterator]());
+  }
+  throw PluginError.fromWire("internal", "streamed frames must be a ReadableStream, an async iterable or a Uint8Array");
+}
+
+// dist/plugin.js
+import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
+
 // dist/invoke.js
 var InvokeError = class extends PluginError {
   /** HTTP status the bridge answers with. */
@@ -14417,7 +14909,7 @@ var METHODS = {
     // so a streamed budget above one scalar could not be delivered; the
     // advertisement is clamped so the host's budget is one the adapter can
     // honour before it commits.
-    capabilities: session("capabilities", AdapterDatabaseSessionCapabilitiesParamsCodec, AdapterDatabaseSessionCapabilitiesResultsCodec, (value) => okValue(clampIsolateStreamedCaps(value))),
+    capabilities: session("capabilities", AdapterDatabaseSessionCapabilitiesParamsCodec, AdapterDatabaseSessionCapabilitiesResultsCodec, (value) => okValue(value)),
     execute: session("execute", AdapterDatabaseSessionExecuteParamsCodec, AdapterDatabaseSessionExecuteResultsCodec, (value) => okValue(value)),
     close: session("close", AdapterDatabaseSessionCloseParamsCodec, AdapterDatabaseSessionCloseResultsCodec, okEmpty),
     bootstrap: session("bootstrap", AdapterDatabaseSessionBootstrapParamsCodec, AdapterDatabaseSessionBootstrapResultsCodec, (value) => okValue(value)),
@@ -14427,11 +14919,24 @@ var METHODS = {
     prepareUnitRestore: session("prepareUnitRestore", AdapterDatabaseSessionPrepareUnitRestoreParamsCodec, AdapterDatabaseSessionPrepareUnitRestoreResultsCodec, okEmpty),
     dropUserRelations: session("dropUserRelations", AdapterDatabaseSessionDropUserRelationsParamsCodec, AdapterDatabaseSessionDropUserRelationsResultsCodec, okEmpty),
     assertRestoreConstraints: session("assertRestoreConstraints", AdapterDatabaseSessionAssertRestoreConstraintsParamsCodec, AdapterDatabaseSessionAssertRestoreConstraintsResultsCodec, okEmpty),
-    // An isolate adapter answers with the frames in memory, which travel as
-    // the `inline` member of the invoke reply; frames past one scalar cannot
-    // cross that reply, so they become a typed limit error instead of a
-    // transport failure.
-    executeStreamed: session("executeStreamed", AdapterDatabaseSessionExecuteStreamedParamsCodec, AdapterDatabaseSessionExecuteStreamedResultsCodec, (value) => inlineStreamReply(value)),
+    // Frames within one scalar travel inline in the invoke reply. Larger
+    // frames, and frames the adapter makes on the host's read, stay in the
+    // adapter's isolate behind a marker and go out as a `ByteSource` the
+    // launcher reads from `GET /fetch/stream`, opened through the adapter's
+    // own `openFetchStream` (and dropped there through `releaseFetchStreams`).
+    executeStreamed: spec({
+      params: AdapterDatabaseSessionExecuteStreamedParamsCodec,
+      results: AdapterDatabaseSessionExecuteStreamedResultsCodec,
+      stub: "databaseAdapter",
+      call: async (s, p, cx) => {
+        const crossed = await sessionCall("executeStreamed")(s, p, cx);
+        const opener = {};
+        return adoptStreamedFrames(crossed, async (id) => withRemoteFailure(openedFetchBody(await named(s, opener, "openFetchStream", [id])), () => named(s, opener, "fetchStreamFailure", [id])), async (ids) => {
+          await named(s, opener, "releaseFetchStreams", [ids]);
+        });
+      },
+      ok: (value) => streamReply(value)
+    }),
     openReadView: session("openReadView", AdapterDatabaseSessionOpenReadViewParamsCodec, AdapterDatabaseSessionOpenReadViewResultsCodec, (value) => okValue(value)),
     openStagedUnit: session("openStagedUnit", AdapterDatabaseSessionOpenStagedUnitParamsCodec, AdapterDatabaseSessionOpenStagedUnitResultsCodec, (value) => okValue(value)),
     executeOnHandle: session("executeOnHandle", AdapterDatabaseSessionExecuteOnHandleParamsCodec, AdapterDatabaseSessionExecuteOnHandleResultsCodec, (value) => okValue(value)),
@@ -14496,28 +15001,24 @@ function replyCapTable(caps) {
     }
   };
 }
-function clampIsolateStreamedCaps(caps) {
-  const bytes = caps.maxStreamedResultBytes ?? 0;
-  if (bytes <= MAX_SCALAR_BYTES) {
-    return caps;
+function streamReply(value) {
+  if (value instanceof FetchStreamRef) {
+    return { kind: "stream", value };
   }
-  return { ...caps, maxStreamedResultBytes: MAX_SCALAR_BYTES };
-}
-function inlineStreamReply(frames) {
-  if (!(frames instanceof Uint8Array)) {
+  if (!(value instanceof Uint8Array)) {
     throw new InvokeError(500, "internal", "executeStreamed must return a Uint8Array of frames");
   }
-  if (frames.byteLength > MAX_SCALAR_BYTES) {
+  if (value.byteLength > MAX_SCALAR_BYTES) {
     return {
       kind: "err",
       value: wireError(PluginError.limitExceeded({
         limit: "maxScalarBytes",
         cap: MAX_SCALAR_BYTES,
-        used: frames.byteLength
+        used: value.byteLength
       }))
     };
   }
-  return { kind: "inline", value: frames };
+  return { kind: "inline", value };
 }
 function wireError(err) {
   const e = err;
@@ -15411,17 +15912,22 @@ var AdapterDatabaseSession = class extends RpcTarget {
   }
   /**
    * The same atomic batch as {@link AdapterDatabaseSession.execute}, answered
-   * as concatenated `ExecuteStreamFrame` messages counted against the
-   * advertised `maxStreamedResultBytes` / `maxStreamedResultRows`; optional.
-   * Adapters that advertise `0` for both leave the default, which answers
-   * `unsupported`. An isolate adapter's frames travel inside one invoke
-   * reply, so its streamed budget is clamped to `MAX_SCALAR_BYTES` (256 KiB)
-   * and larger frames are a `limit_exceeded` (`maxScalarBytes`) error.
-   * `executeAdapterBatchStreamed` runs the batch, stores the replay receipt
-   * and checks that bound before it commits.
+   * as `ExecuteStreamFrame` messages counted against the advertised
+   * `maxStreamedResultBytes` / `maxStreamedResultRows`; optional. Adapters
+   * that advertise `0` for both leave the default, which answers
+   * `unsupported`.
+   *
+   * Return the frames whole as a `Uint8Array`, or a {@link StreamedFrames}
+   * function the SDK calls when the host reads the reply, so a read runs and
+   * leaves the isolate while the host drains it. Frames past one scalar
+   * (`MAX_SCALAR_BYTES`) travel as a stream either way. A batch that writes
+   * must commit before it answers, so no tentative row is ever sent.
+   * `executeAdapterBatchStreamed` does both: it answers a small read-only
+   * batch inline, streams a larger one, and commits any other batch, with
+   * its replay receipt, first.
    *
    * @param _request - Proven statements plus isolation and receipt.
-   * @returns Every frame of the committed reply, concatenated.
+   * @returns The frames, or a function that makes them on the host's read.
    */
   executeStreamed(_request) {
     return Promise.reject(unsupported("executeStreamed"));
@@ -16516,6 +17022,22 @@ var STOREFRONT_METHODS = Object.freeze([
   "diagnose",
   "health"
 ]);
+var STREAM_BODY_VERBS = /* @__PURE__ */ new Set([
+  "openFetchStream",
+  "releaseFetchStreams",
+  "fetchStreamFailure"
+]);
+function streamBodyVerb(method, args) {
+  if (method === "openFetchStream") {
+    return settleOpenFetchStream(String(args[0] ?? ""));
+  }
+  if (method === "releaseFetchStreams") {
+    const ids = Array.isArray(args[0]) ? args[0].map(String) : [];
+    releaseFetchStreams(ids);
+    return null;
+  }
+  return takeFetchStreamFailure(String(args[0] ?? ""));
+}
 var StorefrontEntrypoint = class extends NamedEntrypoint {
   static bookclerkMethods = STOREFRONT_METHODS;
   /**
@@ -16533,17 +17055,8 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
    * @internal
    */
   async bookclerkInvoke(context, method, ...args) {
-    if (method === "openFetchStream") {
-      return settleOpenFetchStream(String(args[0] ?? ""));
-    }
-    if (method === "releaseFetchStreams") {
-      const ids = Array.isArray(args[0]) ? args[0].map(String) : [];
-      releaseFetchStreams(ids);
-      return null;
-    }
-    if (method === "fetchStreamFailure") {
-      return takeFetchStreamFailure(String(args[0] ?? ""));
-    }
+    if (STREAM_BODY_VERBS.has(method))
+      return streamBodyVerb(method, args);
     const result = await super.bookclerkInvoke(context, method, ...args);
     return method === "fetchTitle" ? prepareFetchReply(result) : result;
   }
@@ -17120,10 +17633,13 @@ var DatabaseAdapterEntrypoint = class extends NamedEntrypoint {
   }
   /**
    * Adapter dispatch: `openSession` → session id; `dropUnit`; `session` → call
-   * on a retained session (`args` = `[id, method, ...params]`).
+   * on a retained session (`args` = `[id, method, ...params]`). A streamed
+   * answer past one scalar, or made on the host's read, stays in this isolate
+   * behind a marker, and `openFetchStream`, `releaseFetchStreams` and
+   * `fetchStreamFailure` serve it as they serve a storefront's files.
    *
    * @param context - Granted bindings for this invocation.
-   * @param method - `openSession`, `dropUnit`, or `session`.
+   * @param method - `openSession`, `dropUnit`, `session`, or a stream body verb.
    * @param args - Method arguments.
    * @returns Session id for `openSession`, else the session method result.
    * @internal
@@ -17158,12 +17674,15 @@ var DatabaseAdapterEntrypoint = class extends NamedEntrypoint {
       applyInvocationEnv(this, context);
       this.invocation = invocationOf(context);
       try {
-        return await target.apply(session2, params);
+        const result = await target.apply(session2, params);
+        return name === "executeStreamed" ? prepareStreamedFrames(result) : result;
       } finally {
         if (name === "close")
           ADAPTER_SESSIONS.delete(id);
       }
     }
+    if (STREAM_BODY_VERBS.has(method))
+      return streamBodyVerb(method, args);
     return super.bookclerkInvoke(context, method, ...args);
   }
 };
@@ -18902,294 +19421,6 @@ function createInvocationAdapter() {
       await this.#author().bookclerkShutdown();
     }
   };
-}
-
-// dist/db-adapter.js
-var GUEST_RECEIPT_WRAP_PREFIX = 1;
-var GUEST_RECEIPT_PRIOR_INDEX = 0;
-var GUEST_RECEIPT_STUB_SUFFIX = 1;
-var GUEST_REPLAY_PAYLOAD_MAX_BYTES = 65536;
-var GUEST_READ_ONLY_REPLAY_PAYLOAD = '{"readOnly":true}';
-var GUEST_RECEIPT_RESULT_LOST = "guest receipt committed without payload; original response lost";
-var GUEST_RECEIPT_CLAIM_LOST = "guest receipt claimed by a concurrent attempt; retry to replay it";
-var STREAM_FRAME_TARGET_BYTES = 64 * 1024;
-var STATUS_CLAIMED = "claimed";
-var FINALIZE_SQL = "UPDATE bookclerk_receipts SET payload = ?, status = 'ok' WHERE operation_id = ? AND status IN ('claimed', 'applied')";
-async function executeAdapterBatch(request, begin, options) {
-  return inTransaction(begin, (txn) => runAdapterBatch(request, txn, options));
-}
-async function executeAdapterBatchStreamed(request, begin, options) {
-  return inTransaction(begin, async (txn) => {
-    const reply = await runAdapterBatch(request, txn, options);
-    const frames = encodeExecuteStream(reply, STREAM_FRAME_TARGET_BYTES, MAX_SCALAR_BYTES);
-    decodeExecuteStream(frames, options.limits);
-    requireReplyWithinBudget(reply, options.limits);
-    return frames;
-  });
-}
-function requireReplyWithinBudget(reply, limits) {
-  if (limits.maxBytes === 0) {
-    return;
-  }
-  const used = encodeExecuteReply(reply).length;
-  if (used > limits.maxBytes) {
-    throw PluginError.limitExceeded({ limit: limits.bytesLimit, cap: limits.maxBytes, used });
-  }
-}
-async function inTransaction(begin, body) {
-  const txn = await begin();
-  let result;
-  try {
-    result = await body(txn);
-    await txn.commit();
-  } catch (err) {
-    try {
-      await txn.rollback();
-    } catch {
-    }
-    throw err;
-  }
-  return result;
-}
-async function runAdapterBatch(request, txn, options) {
-  const started = Date.now();
-  const total = request.statements.length;
-  const guestLen = request.receipt.guestLen;
-  const guestHash = request.receipt.guestHash;
-  const statements = [];
-  for (const statement of request.statements) {
-    statements.push(await txn.run(statement));
-    if (guestLen > 0 && shouldSkipRemainingGuestWork(statements, total, guestHash)) {
-      while (statements.length < total) {
-        statements.push(affected(0));
-      }
-      break;
-    }
-  }
-  const timing = () => {
-    const elapsed = Math.max(0, Date.now() - started) * 1e3;
-    return {
-      attemptElapsedUs: elapsed,
-      dbExecutionUs: elapsed,
-      dbTimingSource: options.timingSource
-    };
-  };
-  for (const result of statements) {
-    for (const row of result.rows) {
-      row.values.forEach(validateCell);
-    }
-  }
-  if (guestLen > 0) {
-    const prior = statements[GUEST_RECEIPT_PRIOR_INDEX];
-    const stub = statements[statements.length - 1];
-    if (prior !== void 0 && prior.rows.length === 0 && stub?.rowsAffected === 0) {
-      throw PluginError.fromWire("unavailable", GUEST_RECEIPT_CLAIM_LOST);
-    }
-    const partial = {
-      operationId: request.operationId,
-      statements,
-      timing: timing()
-    };
-    const readOnly = guestBatchIsReadOnly(request.statements, guestLen);
-    for (const statement of guestReceiptFinalizeStatements(partial, guestLen, guestHash, readOnly)) {
-      await txn.run(statement);
-    }
-  }
-  return { operationId: request.operationId, statements, timing: timing() };
-}
-function guestBatchIsReadOnly(statements, guestLen) {
-  const end = GUEST_RECEIPT_WRAP_PREFIX + guestLen;
-  if (guestLen === 0 || end > statements.length) {
-    return false;
-  }
-  return statements.slice(GUEST_RECEIPT_WRAP_PREFIX, end).every((s) => s.kind === "select");
-}
-function guestReceiptFinalizeStatements(partial, guestLen, guestHash, readOnly) {
-  const expected = GUEST_RECEIPT_WRAP_PREFIX + guestLen + GUEST_RECEIPT_STUB_SUFFIX;
-  if (partial.statements.length !== expected) {
-    throw PluginError.fromWire("internal", `guest atomic receipt wrap returned ${partial.statements.length} statements; expected ${expected}`);
-  }
-  const prior = partial.statements[GUEST_RECEIPT_PRIOR_INDEX];
-  const priorHash = prior ? receiptHash(prior) : void 0;
-  if (prior && priorHash !== void 0) {
-    if (priorHash !== guestHash) {
-      return [];
-    }
-    if (receiptText(prior, "payload", 3) !== void 0) {
-      return [];
-    }
-    const claimed = receiptText(prior, "status", 2) === STATUS_CLAIMED;
-    const stubAffected = partial.statements[partial.statements.length - 1]?.rowsAffected ?? 0;
-    if (!claimed && stubAffected === 0) {
-      throw PluginError.fromWire("unavailable", GUEST_RECEIPT_RESULT_LOST);
-    }
-    if (claimed && stubAffected === 0) {
-      return [];
-    }
-  }
-  const payload = readOnly ? GUEST_READ_ONLY_REPLAY_PAYLOAD : guestReplayPayload({
-    operationId: partial.operationId,
-    statements: partial.statements.slice(GUEST_RECEIPT_WRAP_PREFIX, GUEST_RECEIPT_WRAP_PREFIX + guestLen),
-    timing: partial.timing
-  });
-  return [
-    {
-      sql: FINALIZE_SQL,
-      parameters: [
-        { kind: "text", value: payload },
-        { kind: "text", value: partial.operationId }
-      ],
-      kind: "execute",
-      maxRows: 0,
-      resultSelection: "affectedRows"
-    }
-  ];
-}
-function shouldSkipRemainingGuestWork(results, total, guestHash) {
-  if (results.length !== GUEST_RECEIPT_WRAP_PREFIX || total <= GUEST_RECEIPT_WRAP_PREFIX) {
-    return false;
-  }
-  const prior = results[GUEST_RECEIPT_PRIOR_INDEX];
-  const priorHash = prior ? receiptHash(prior) : void 0;
-  if (!prior || priorHash === void 0) {
-    return false;
-  }
-  const sameHash = priorHash === guestHash;
-  const resumesClaim = sameHash && receiptText(prior, "status", 2) === STATUS_CLAIMED;
-  const readOnlyReplay = sameHash && receiptText(prior, "payload", 3) === GUEST_READ_ONLY_REPLAY_PAYLOAD;
-  return !resumesClaim && !readOnlyReplay;
-}
-function guestReplayPayload(reply) {
-  const statements = reply.statements.map(statementJson).join(",");
-  const t = reply.timing;
-  const text2 = `{"operation_id":${JSON.stringify(reply.operationId)},"statements":[${statements}],"timing":{"attemptElapsedUs":${uint(t.attemptElapsedUs)},"dbExecutionUs":${uint(t.dbExecutionUs)},"dbTimingSource":${JSON.stringify(t.dbTimingSource)}}}`;
-  const bytes = new TextEncoder().encode(text2).byteLength;
-  if (bytes > GUEST_REPLAY_PAYLOAD_MAX_BYTES) {
-    throw PluginError.fromWire("internal", `guest replay payload is ${bytes} bytes; max is ${GUEST_REPLAY_PAYLOAD_MAX_BYTES}`);
-  }
-  return text2;
-}
-function encodeExecuteStream(reply, frameTargetBytes = STREAM_FRAME_TARGET_BYTES, maxBytes = Number.POSITIVE_INFINITY) {
-  const parts = [];
-  let total = 0;
-  const push = (part) => {
-    total += part.byteLength;
-    if (total > maxBytes) {
-      throw PluginError.limitExceeded({ limit: "maxScalarBytes", cap: maxBytes, used: total });
-    }
-    parts.push(part);
-  };
-  push(frame({
-    kind: "head",
-    value: { operationId: reply.operationId, statementCount: reply.statements.length }
-  }));
-  reply.statements.forEach((stmt, index) => {
-    push(frame({
-      kind: "statement",
-      value: { index, columns: stmt.columns, rowsAffected: stmt.rowsAffected }
-    }));
-    let start = 0;
-    let size = 0;
-    stmt.rows.forEach((row, i) => {
-      const estimate = rowSizeEstimate(row);
-      if (size > 0 && size + estimate > frameTargetBytes) {
-        pushRowsFrames(push, stmt.rows.slice(start, i));
-        start = i;
-        size = 0;
-      }
-      size += estimate;
-    });
-    pushRowsFrames(push, stmt.rows.slice(start));
-  });
-  push(frame({ kind: "end", value: reply.timing }));
-  const out = new Uint8Array(total);
-  let at = 0;
-  for (const part of parts) {
-    out.set(part, at);
-    at += part.byteLength;
-  }
-  return out;
-}
-function pushRowsFrames(push, rows) {
-  if (rows.length === 0) {
-    return;
-  }
-  const encoded = frame({ kind: "rows", value: rows });
-  if (encoded.byteLength > MAX_SCALAR_BYTES && rows.length > 1) {
-    const mid = Math.floor(rows.length / 2);
-    pushRowsFrames(push, rows.slice(0, mid));
-    pushRowsFrames(push, rows.slice(mid));
-    return;
-  }
-  push(encoded);
-}
-function frame(value) {
-  return encodeMessage(ExecuteStreamFrameCodec, value);
-}
-function rowSizeEstimate(row) {
-  let size = 16;
-  for (const value of row.values) {
-    if (value.kind === "text") {
-      size += new TextEncoder().encode(value.value).byteLength + 24;
-    } else if (value.kind === "bytes") {
-      size += value.value.byteLength + 24;
-    } else {
-      size += 24;
-    }
-  }
-  return size;
-}
-function receiptHash(prior) {
-  const cell = receiptCell(prior, "request_hash", 1);
-  return cell?.kind === "text" ? cell.value : void 0;
-}
-function receiptText(prior, column, fallback) {
-  const cell = receiptCell(prior, column, fallback);
-  return cell?.kind === "text" && cell.value !== "" ? cell.value : void 0;
-}
-function receiptCell(prior, column, fallback) {
-  const row = prior.rows[0];
-  if (!row) {
-    return void 0;
-  }
-  const named2 = prior.columns.findIndex((c) => c.name.toLowerCase() === column);
-  return row.values[named2 >= 0 ? named2 : fallback];
-}
-function affected(n) {
-  return { rows: [], columns: [], rowsAffected: n };
-}
-function statementJson(stmt) {
-  const rows = stmt.rows.map((row) => `{"values":[${row.values.map(valueJson).join(",")}]}`);
-  const columns = stmt.columns.map(columnJson);
-  return `{"rows":[${rows.join(",")}],"columns":[${columns.join(",")}],"rowsAffected":${uint(stmt.rowsAffected)}}`;
-}
-function columnJson(column) {
-  return `{"name":${JSON.stringify(column.name)},"dbType":${JSON.stringify(column.dbType)}}`;
-}
-function valueJson(value) {
-  switch (value.kind) {
-    case "null":
-      return `{"kind":"null","value":${JSON.stringify(value.value)}}`;
-    case "boolean":
-      return `{"kind":"boolean","value":${value.value ? "true" : "false"}}`;
-    case "int64":
-      return `{"kind":"int64","value":${BigInt(value.value).toString()}}`;
-    case "float64":
-      if (!Number.isFinite(value.value)) {
-        throw PluginError.fromWire("internal", "guest replay payload has a non-finite float");
-      }
-      return `{"kind":"float64","value":${Object.is(value.value, -0) ? "-0.0" : JSON.stringify(value.value)}}`;
-    case "text":
-      return `{"kind":"text","value":${JSON.stringify(value.value)}}`;
-    case "bytes":
-      return `{"kind":"bytes","value":[${Array.from(value.value).join(",")}]}`;
-  }
-}
-function uint(n) {
-  if (!Number.isSafeInteger(n) || n < 0) {
-    throw PluginError.fromWire("internal", `guest replay payload counter ${n} is not a u64`);
-  }
-  return String(n);
 }
 
 // dist/scan-page.js
@@ -21648,6 +21879,7 @@ export {
   statementResultToD1Result,
   streamCopy,
   streamCopyCommitToken,
+  streamsIncrementally,
   streamsResults,
   toBridgeJson,
   translateForObjectStore,

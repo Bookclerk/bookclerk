@@ -1781,6 +1781,12 @@ class AdapterTransaction(Protocol):
     finalize statements it adds (canonical SQL with ``?`` placeholders, lowered
     by the adapter like any other statement), then :meth:`commit`, or
     :meth:`rollback` when any step failed.
+
+    A transaction may also offer ``async def stream(statement) ->
+    StreamedStatement`` (optional, so not part of this protocol): a ``SELECT``
+    as a cursor, for a read-only ``executeStreamed`` batch. Without it,
+    :meth:`run` answers each statement whole and its rows go out once it
+    returns.
     """
 
     async def run(self, statement: TypedDbStatement) -> StatementResult:
@@ -1832,22 +1838,72 @@ async def execute_adapter_batch(
     return await _in_transaction(begin, body)
 
 
+class StreamedStatement(TypedDict):
+    """One statement's result as a cursor, from an optional ``stream`` method.
+
+    Attributes:
+        columns: Column metadata aligned with each row.
+        rows: The rows, a page (a list of rows) at a time, in order.
+    """
+
+    columns: list[dict[str, Any]]
+    rows: AsyncIterable[list[dict[str, Any]]]
+
+
+StreamedFrames = Callable[[], Any]
+"""Frames an isolate adapter hands back lazily: a function the SDK calls in
+the request where the host first reads the reply, returning ``bytes``, an
+async iterable of ``bytes`` chunks, or (inside the isolate) a JavaScript
+``ReadableStream``. workerd does not let one request use I/O another request
+opened, so the function opens its own connection or transaction."""
+
+
+def streams_incrementally(request: AdapterBatchRequest) -> bool:
+    """True when a batch can stream while it runs.
+
+    It carries no guest receipt and every statement is a ``SELECT`` returning
+    rows, so there is nothing to commit and no tentative result to hide.
+    Everything else commits first.
+
+    Args:
+        request: The adapter request.
+
+    Returns:
+        Whether :func:`execute_adapter_batch_streamed` streams it.
+    """
+    statements = request["statements"]
+    return (
+        int(request["receipt"].get("guestLen", 0)) == 0
+        and len(statements) > 0
+        and all(s["kind"] == "select" and s["resultSelection"] == "rows" for s in statements)
+    )
+
+
 async def execute_adapter_batch_streamed(
     request: AdapterBatchRequest,
     begin: Callable[[], Awaitable[AdapterTransaction]],
     timing_source: str,
     limits: ExecuteStreamLimits,
-) -> bytes:
-    """Run one host batch for ``executeStreamed``; commit only when the host can take it.
+) -> bytes | StreamedFrames:
+    """Run one host batch for ``executeStreamed``.
 
-    An isolate adapter's frames cross the invoke reply as one scalar. The
-    frames are encoded inside the transaction: encoding stops with
-    ``limit_exceeded`` (``maxScalarBytes``) as soon as they pass
-    ``MAX_SCALAR_BYTES``, the finished frames are decoded under ``limits`` the
-    way the host decodes them, and the reassembled reply's encoded size is
-    held to ``limits.max_bytes`` the way the host validates it (the decoder
-    alone allows framing slack past the budget). Any failure rolls the batch
-    back, so nothing commits that the host would refuse.
+    A read-only batch (:func:`streams_incrementally`) whose frames fit one
+    scalar (``MAX_SCALAR_BYTES``) answers inline, read whole in this call.
+    A larger one is stopped there and rolled back, and the result is a
+    :data:`StreamedFrames` function that runs it again when the host reads
+    the reply, sending each statement's rows in frames
+    of about :data:`STREAM_FRAME_TARGET_BYTES` as they come (through the
+    transaction's ``stream`` cursor when it has one). It stops with an
+    ``err`` frame once the frames pass ``limits`` (bytes, or rows in one
+    statement), and rolls back when the host stops reading.
+
+    Any other batch commits first: the frames are encoded inside the
+    transaction, decoded under ``limits`` the way the host decodes them, and
+    the reassembled reply's encoded size is held to ``limits.max_bytes`` the
+    way the host validates it (the decoder alone allows framing slack past
+    the budget). Any failure rolls the batch back, so nothing commits that the
+    host would refuse and no tentative row is ever sent. The SDK sends frames
+    past one scalar as a stream.
 
     Args:
         request: The adapter request (``executeStreamed``).
@@ -1857,21 +1913,201 @@ async def execute_adapter_batch_streamed(
             (``execute_stream_limits(caps)``).
 
     Returns:
-        Every frame of the committed reply, concatenated.
+        The lazy frames of a read, or every frame of the committed reply.
 
     Raises:
-        PluginError: ``limit_exceeded`` when the frames do not fit one scalar
-            or ``limits``, or what :func:`execute_adapter_batch` raises.
+        PluginError: ``limit_exceeded`` when a write's frames do not fit
+            ``limits``, or what :func:`execute_adapter_batch` raises.
     """
+    if streams_incrementally(request):
+        small = await _read_within(
+            read_batch_frames(request, begin, timing_source, limits), MAX_SCALAR_BYTES
+        )
+        if small is not None:
+            return small
+        return lambda: read_batch_frames(request, begin, timing_source, limits)
 
     async def body(txn: AdapterTransaction) -> bytes:
         reply = await run_adapter_batch(request, txn, timing_source)
-        frames = encode_execute_stream(reply, max_bytes=MAX_SCALAR_BYTES)
+        frames = encode_execute_stream(reply)
         decode_execute_stream(frames, limits)
         _require_reply_within_budget(reply, limits)
         return frames
 
     return await _in_transaction(begin, body)
+
+
+async def _read_within(chunks: AsyncIterator[bytes], max_bytes: int) -> bytes | None:
+    """Read generated frames whole while they fit ``max_bytes``.
+
+    Args:
+        chunks: The frames (an async generator, closed on the way out, which
+            rolls its read back when it stopped early).
+        max_bytes: Most bytes to hold.
+
+    Returns:
+        Every frame, or ``None`` once they pass ``max_bytes``.
+    """
+    parts: list[bytes] = []
+    total = 0
+    async with contextlib.aclosing(chunks):  # type: ignore[type-var]
+        async for part in chunks:
+            total += len(part)
+            if total > max_bytes:
+                return None
+            parts.append(part)
+    return b"".join(parts)
+
+
+async def read_batch_frames(
+    request: AdapterBatchRequest,
+    begin: Callable[[], Awaitable[AdapterTransaction]],
+    timing_source: str,
+    limits: ExecuteStreamLimits,
+) -> AsyncIterator[bytes]:
+    """Generate the frames of a read-only batch as it runs.
+
+    ``head``, each statement and its rows, then ``end``; a failure ends the
+    frames with an ``err`` frame instead of raising, so the host gets the
+    typed error after the body started. The transaction opens after the
+    ``head`` frame and is rolled back when the reader stops early.
+
+    Args:
+        request: A read-only adapter request.
+        begin: Opens a transaction on the adapter's engine.
+        timing_source: Observability source on the reply timing.
+        limits: The advertised streamed budget.
+
+    Yields:
+        Encoded frames.
+    """
+    started = time.monotonic()
+    txn: AdapterTransaction | None = None
+    finished = False
+    sent = 0
+
+    def counted(frame: bytes) -> bytes:
+        nonlocal sent
+        sent += len(frame)
+        if limits.max_bytes > 0 and sent > limits.max_bytes:
+            raise _plugin_error().limit_exceeded(
+                LimitExceeded(limits.bytes_limit, limits.max_bytes, sent)
+            )
+        return frame
+
+    try:
+        statements = request["statements"]
+        yield counted(
+            _stream_frame(
+                "head", {"operationId": request["operationId"], "statementCount": len(statements)}
+            )
+        )
+        txn = await begin()
+        stream = getattr(txn, "stream", None)
+        for index, statement in enumerate(statements):
+            if callable(stream):
+                cursor = await stream(statement)
+                columns, pages = cursor["columns"], cursor["rows"]
+            else:
+                done = await txn.run(statement)
+                columns, pages = done["columns"], _one_page(done["rows"])
+            yield counted(
+                _stream_frame("statement", {"index": index, "columns": columns, "rowsAffected": 0})
+            )
+            rows_seen = 0
+            try:
+                async for page in pages:
+                    rows_seen += len(page)
+                    if limits.max_rows > 0 and rows_seen > limits.max_rows:
+                        raise _plugin_error().limit_exceeded(
+                            LimitExceeded(limits.rows_limit, limits.max_rows, rows_seen)
+                        )
+                    for row in page:
+                        if len(row["values"]) != len(columns):
+                            raise _plugin_error().from_wire(
+                                "invalid_params",
+                                f"statement {index} row has {len(row['values'])} cells"
+                                f" for {len(columns)} columns",
+                            )
+                        for cell in row["values"]:
+                            _validate_cell(cell)
+                    for frame in _rows_frames(page):
+                        yield counted(frame)
+            finally:
+                # ``async for`` does not close a cursor it leaves early.
+                close = getattr(pages, "aclose", None)
+                if close is not None:
+                    with contextlib.suppress(Exception):
+                        await close()
+        elapsed = max(0, int((time.monotonic() - started) * 1_000_000))
+        end = _stream_frame(
+            "end",
+            {
+                "attemptElapsedUs": elapsed,
+                "dbExecutionUs": elapsed,
+                "dbTimingSource": timing_source,
+            },
+        )
+        await txn.commit()
+        finished = True
+        yield end
+    except Exception as err:  # noqa: BLE001 - every failure becomes the err frame
+        yield _stream_frame("err", _settled_failure(err))
+    finally:
+        if txn is not None and not finished:
+            with contextlib.suppress(Exception):
+                await txn.rollback()
+
+
+async def _one_page(rows: list[dict[str, Any]]) -> AsyncIterator[list[dict[str, Any]]]:
+    """A finished statement's rows as one page.
+
+    Args:
+        rows: The rows.
+
+    Yields:
+        The rows, once.
+    """
+    yield rows
+
+
+def _rows_frames(rows: list[dict[str, Any]]) -> list[bytes]:
+    """Encode one page of rows as ``rows`` frames of about one window each.
+
+    Args:
+        rows: Rows of the open statement.
+
+    Returns:
+        The frames.
+    """
+    frames: list[bytes] = []
+    start = 0
+    size = 0
+    for i, row in enumerate(rows):
+        estimate = _row_size_estimate(row)
+        if size > 0 and size + estimate > STREAM_FRAME_TARGET_BYTES:
+            _push_rows_frames(frames.append, rows[start:i])
+            start = i
+            size = 0
+        size += estimate
+    _push_rows_frames(frames.append, rows[start:])
+    return frames
+
+
+def _settled_failure(err: BaseException) -> dict[str, str]:
+    """A failure as the wire ``PluginError`` an ``err`` frame carries.
+
+    Args:
+        err: The failure.
+
+    Returns:
+        ``{"code", "message", "details"}``; ``internal`` for an error that
+        names no wire code.
+    """
+    plugin_error = _plugin_error()
+    if isinstance(err, plugin_error):
+        return {"code": err.wire_code, "message": str(err), "details": err.details_text}
+    return {"code": "internal", "message": str(err), "details": ""}
 
 
 def _require_reply_within_budget(reply: ExecuteReply, limits: ExecuteStreamLimits) -> None:

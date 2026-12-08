@@ -15,11 +15,10 @@
  * part once for every isolate adapter: they run the wrapped statements on the
  * adapter's transaction, skip the guest work a completed prior receipt
  * already covers, run the finalize `UPDATE` that stores the replay payload,
- * and commit only when the reply can be delivered. An isolate adapter's
- * streamed frames cross the invoke reply as one scalar, so the streamed
- * variant measures the encoded frames against `MAX_SCALAR_BYTES` before it
- * commits and rolls the batch back with `limit_exceeded` when they do not
- * fit: a reply the host can never receive never commits.
+ * and commit only when the reply can be delivered. The streamed variant
+ * streams a read-only batch while it runs and commits any other batch
+ * first, checking its frames against the advertised streamed budget so a
+ * reply the host would refuse never commits.
  *
  * The receipt logic mirrors `bookclerk_db_exec::guest_receipt` in the host,
  * and the payload is the same JSON envelope the host decodes on replay.
@@ -36,6 +35,7 @@ import {
 import type { DbValue } from "./db-value.js";
 import { decodeExecuteStream, validateCell, type ExecuteStreamLimits } from "./db-stream.js";
 import { PluginError } from "./errors.js";
+import { settledFailure } from "./fetch-stream.js";
 import type { AdapterReceipt, AdapterStatement, ExecuteStreamFrame } from "./generated.js";
 import { ExecuteStreamFrameCodec, encodeMessage } from "./generated-wire.js";
 
@@ -123,6 +123,15 @@ export interface AdapterTransaction {
    * @returns Resolves once nothing of the batch remains.
    */
   rollback(): Promise<void>;
+  /**
+   * Runs one `SELECT` as a cursor, for a read-only `executeStreamed` batch;
+   * optional. Without it, {@link AdapterTransaction.run} answers each
+   * statement whole and its rows go out once it returns.
+   *
+   * @param statement - Canonical `SELECT` to lower and execute.
+   * @returns The columns, then the rows a page at a time.
+   */
+  stream?(statement: AdapterBatchStatement): Promise<StreamedStatement>;
 }
 
 /** Options shared by the batch runners. */
@@ -160,35 +169,304 @@ export async function executeAdapterBatch(
 }
 
 /**
- * Runs one host batch for `executeStreamed` and commits it only when the
- * host can receive its frames.
+ * Frames an isolate adapter hands back lazily: a function the SDK calls in
+ * the request where the host first reads the reply, so the query runs and
+ * its rows leave the isolate while the host drains them. It returns the
+ * frame bytes as a byte-oriented `ReadableStream`, an async iterable of
+ * chunks, or one `Uint8Array`.
  *
- * The frames are encoded inside the transaction. Encoding stops with
- * `limit_exceeded` (`maxScalarBytes`) as soon as they pass one invoke
- * scalar, the finished frames are decoded under `options.limits` the way
- * the host decodes them, and the reassembled reply's encoded size is held to
+ * workerd does not let one request use I/O another request opened, so the
+ * function must open its own connection or transaction; anything it captures
+ * from the `executeStreamed` call is only read, never awaited on.
+ */
+export type StreamedFrames = () => StreamedFramesSource | Promise<StreamedFramesSource>;
+
+/** What a {@link StreamedFrames} function returns. */
+export type StreamedFramesSource =
+  ReadableStream<Uint8Array> | AsyncIterable<Uint8Array> | Uint8Array;
+
+/** One statement's result as a cursor: its columns, then pages of rows. */
+export interface StreamedStatement {
+  /** Column metadata aligned with each row. */
+  columns: DbColumn[];
+  /** The rows, a page at a time, in order. */
+  rows: AsyncIterable<DbRow[]>;
+}
+
+/**
+ * True when a batch can stream while it runs: it carries no guest receipt
+ * and every statement is a `SELECT` returning rows, so there is nothing to
+ * commit and no tentative result to hide. Everything else commits first.
+ *
+ * @param request - The adapter request.
+ * @returns Whether {@link executeAdapterBatchStreamed} streams it.
+ */
+export function streamsIncrementally(request: AdapterBatchRequest): boolean {
+  return (
+    request.receipt.guestLen === 0 &&
+    request.statements.length > 0 &&
+    request.statements.every((s) => s.kind === "select" && s.resultSelection === "rows")
+  );
+}
+
+/**
+ * Runs one host batch for `executeStreamed`.
+ *
+ * A read-only batch ({@link streamsIncrementally}) runs here first, and
+ * answers its frames whole when they fit one scalar. A larger read is
+ * rolled back and answered with a {@link StreamedFrames} function instead,
+ * which runs it again when the host reads the reply and sends each
+ * statement's rows in frames of about {@link STREAM_FRAME_TARGET_BYTES} as
+ * they come, through {@link AdapterTransaction.stream} when the adapter
+ * offers a cursor. Either way the read ends with an `err` frame once the
+ * frames pass `options.limits` (bytes, or rows in one statement), and the
+ * streamed run rolls back when the host stops reading.
+ *
+ * Any other batch commits first: the frames are encoded inside the
+ * transaction, decoded under `options.limits` the way the host decodes them,
+ * and the reassembled reply's encoded size is held to
  * `options.limits.maxBytes` the way the host validates it (the decoder alone
  * allows framing slack past the budget). Any failure rolls the batch back,
- * so nothing commits that the host would refuse.
+ * so nothing commits that the host would refuse, and no tentative row is
+ * ever sent. The SDK sends frames past one scalar as a stream.
  *
  * @param request - The adapter request (`executeStreamed`).
  * @param begin - Opens a transaction on the adapter's engine.
  * @param options - Timing source and the advertised streamed budget.
- * @returns Every frame of the committed reply, concatenated.
- * @throws `PluginError` `limit_exceeded` when the frames do not fit one
- *   scalar or the budget, or whatever {@link executeAdapterBatch} throws.
+ * @returns The lazy frames of a read, or every frame of the committed reply.
+ * @throws `PluginError` `limit_exceeded` when a write's frames do not fit
+ *   the budget, or whatever {@link executeAdapterBatch} throws.
  */
 export async function executeAdapterBatchStreamed(
   request: AdapterBatchRequest,
   begin: () => Promise<AdapterTransaction>,
   options: AdapterBatchStreamedOptions,
-): Promise<Uint8Array> {
+): Promise<Uint8Array | StreamedFrames> {
+  if (streamsIncrementally(request)) {
+    const small = await readWithin(readBatchFrames(request, begin, options), MAX_SCALAR_BYTES);
+    return small ?? (() => streamReadBatch(request, begin, options));
+  }
   return inTransaction(begin, async (txn) => {
     const reply = await runAdapterBatch(request, txn, options);
-    const frames = encodeExecuteStream(reply, STREAM_FRAME_TARGET_BYTES, MAX_SCALAR_BYTES);
+    const frames = encodeExecuteStream(reply, STREAM_FRAME_TARGET_BYTES);
     decodeExecuteStream(frames, options.limits);
     requireReplyWithinBudget(reply, options.limits);
     return frames;
+  });
+}
+
+/**
+ * Reads generated frames whole while they fit `maxBytes`, so a small read
+ * answers inline in the call that asked for it.
+ *
+ * @param chunks - The frames.
+ * @param maxBytes - Most bytes to hold.
+ * @returns Every frame, or `undefined` once they pass `maxBytes` (the
+ *   generator is closed, which rolls its read back).
+ */
+async function readWithin(
+  chunks: AsyncGenerator<Uint8Array>,
+  maxBytes: number,
+): Promise<Uint8Array | undefined> {
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for await (const part of chunks) {
+    total += part.byteLength;
+    if (total > maxBytes) return undefined;
+    parts.push(part);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.byteLength;
+  }
+  return out;
+}
+
+/**
+ * The frames of a read-only batch as it runs: `head`, each statement and its
+ * rows, then `end`, or an `err` frame where it fails. The transaction opens
+ * on the first pull and is rolled back when the reader cancels.
+ *
+ * @param request - A read-only adapter request.
+ * @param begin - Opens a transaction on the adapter's engine.
+ * @param options - Timing source and the advertised streamed budget.
+ * @returns A byte stream of frames.
+ */
+function streamReadBatch(
+  request: AdapterBatchRequest,
+  begin: () => Promise<AdapterTransaction>,
+  options: AdapterBatchStreamedOptions,
+): ReadableStream<Uint8Array> {
+  return framesStream(readBatchFrames(request, begin, options));
+}
+
+/**
+ * Generates the frames of a read-only batch, ending with `err` instead of
+ * throwing so the host gets the typed error after the `200`.
+ *
+ * @param request - A read-only adapter request.
+ * @param begin - Opens a transaction on the adapter's engine.
+ * @param options - Timing source and the advertised streamed budget.
+ * @yields Encoded frames.
+ */
+async function* readBatchFrames(
+  request: AdapterBatchRequest,
+  begin: () => Promise<AdapterTransaction>,
+  options: AdapterBatchStreamedOptions,
+): AsyncGenerator<Uint8Array> {
+  const started = Date.now();
+  const { limits } = options;
+  let txn: AdapterTransaction | undefined;
+  let finished = false;
+  let sent = 0;
+  const counted = (part: Uint8Array): Uint8Array => {
+    sent += part.byteLength;
+    if (limits.maxBytes > 0 && sent > limits.maxBytes) {
+      throw PluginError.limitExceeded({
+        limit: limits.bytesLimit,
+        cap: limits.maxBytes,
+        used: sent,
+      });
+    }
+    return part;
+  };
+  try {
+    yield counted(
+      frame({
+        kind: "head",
+        value: { operationId: request.operationId, statementCount: request.statements.length },
+      }),
+    );
+    txn = await begin();
+    for (const [index, statement] of request.statements.entries()) {
+      const result = txn.stream
+        ? await txn.stream(statement)
+        : await statementCursor(txn.run(statement));
+      yield counted(
+        frame({ kind: "statement", value: { index, columns: result.columns, rowsAffected: 0 } }),
+      );
+      let rows = 0;
+      for await (const page of result.rows) {
+        rows += page.length;
+        if (limits.maxRows > 0 && rows > limits.maxRows) {
+          throw PluginError.limitExceeded({
+            limit: limits.rowsLimit,
+            cap: limits.maxRows,
+            used: rows,
+          });
+        }
+        for (const row of page) {
+          if (row.values.length !== result.columns.length) {
+            throw PluginError.fromWire(
+              "invalid_params",
+              `statement ${index} row has ${row.values.length} cells for ${result.columns.length} columns`,
+            );
+          }
+          row.values.forEach(validateCell);
+        }
+        for (const part of rowsFrames(page)) yield counted(part);
+      }
+    }
+    const elapsed = Math.max(0, Date.now() - started) * 1000;
+    const end = frame({
+      kind: "end",
+      value: {
+        attemptElapsedUs: elapsed,
+        dbExecutionUs: elapsed,
+        dbTimingSource: options.timingSource,
+      },
+    });
+    await txn.commit();
+    finished = true;
+    yield end;
+  } catch (err) {
+    yield frame({ kind: "err", value: settledFailure(err) });
+  } finally {
+    if (txn && !finished) {
+      try {
+        await txn.rollback();
+      } catch {
+        // The read changed nothing; the reader already has its answer.
+      }
+    }
+  }
+}
+
+/**
+ * A finished statement result as a cursor of one page.
+ *
+ * @param result - The statement's result.
+ * @returns Its columns and rows.
+ */
+async function statementCursor(result: Promise<StatementResult>): Promise<StreamedStatement> {
+  const done = await result;
+  return {
+    columns: done.columns,
+    rows: (async function* () {
+      yield done.rows;
+    })(),
+  };
+}
+
+/**
+ * Encodes one page of rows as `rows` frames of about
+ * {@link STREAM_FRAME_TARGET_BYTES} each.
+ *
+ * @param rows - Rows of the open statement.
+ * @returns The frames.
+ */
+function rowsFrames(rows: DbRow[]): Uint8Array[] {
+  const parts: Uint8Array[] = [];
+  const push = (part: Uint8Array): void => {
+    parts.push(part);
+  };
+  let start = 0;
+  let size = 0;
+  rows.forEach((row, i) => {
+    const estimate = rowSizeEstimate(row);
+    if (size > 0 && size + estimate > STREAM_FRAME_TARGET_BYTES) {
+      pushRowsFrames(push, rows.slice(start, i));
+      start = i;
+      size = 0;
+    }
+    size += estimate;
+  });
+  pushRowsFrames(push, rows.slice(start));
+  return parts;
+}
+
+/**
+ * A byte stream over generated chunks: pulled one chunk at a time, and a
+ * cancel ends the generator (running its `finally`).
+ *
+ * @param chunks - The chunks.
+ * @returns The byte stream.
+ */
+export function framesStream(chunks: AsyncIterator<Uint8Array>): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    type: "bytes",
+    async pull(controller) {
+      // An empty chunk is skipped: a pull that enqueues nothing is not
+      // called again, and the reader would wait forever.
+      for (;;) {
+        const next = await chunks.next();
+        if (next.done) {
+          controller.close();
+          (controller as ReadableByteStreamController).byobRequest?.respond(0);
+          return;
+        }
+        if (next.value.byteLength > 0) {
+          // A copy: enqueuing hands the buffer to the stream.
+          controller.enqueue(new Uint8Array(next.value));
+          return;
+        }
+      }
+    },
+    async cancel() {
+      await chunks.return?.(undefined);
+    },
   });
 }
 

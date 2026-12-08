@@ -15,9 +15,7 @@ import unittest
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from unittest import mock
 
-from bookclerk_plugin_sdk import db_value
 from bookclerk_plugin_sdk._abi import MAX_SCALAR_BYTES
 from bookclerk_plugin_sdk.db_value import (
     GUEST_READ_ONLY_REPLAY_PAYLOAD,
@@ -199,6 +197,16 @@ def _run(coro: Any) -> Any:
     return asyncio.run(coro)
 
 
+async def _frames(lazy: Any) -> bytes:
+    """Every frame a streamed read answers: inline bytes, or a lazy read to the end."""
+    if isinstance(lazy, bytes):
+        return lazy
+    out = bytearray()
+    async for chunk in lazy():
+        out.extend(chunk)
+    return bytes(out)
+
+
 class FinalizeParityTest(unittest.TestCase):
     def test_finalize_matches_the_host(self) -> None:
         f = FIXTURE["finalize"]
@@ -271,18 +279,170 @@ class BatchTest(unittest.TestCase):
         retry = _run(execute_adapter_batch(_request("readOnly"), engine.begin, SOURCE))
         self.assertEqual(len(retry["statements"][1]["rows"]), 2)
 
-    def test_oversized_streamed_read_rolls_back_before_limit_exceeded(self) -> None:
+    def test_read_streams_while_it_runs(self) -> None:
+        """A read-only batch runs on the host's read, past one scalar too."""
         engine = self._engine()
         _run(execute_adapter_batch(_request("write"), engine.begin, SOURCE))
         wide = "w" * (150 * 1024)
         engine.db.execute("INSERT INTO notes (id, body) VALUES (2, ?), (3, ?)", (wide, wide))
-        with self.assertRaises(PluginError) as caught:
-            _run(execute_adapter_batch_streamed(_request("readOnly"), engine.begin, SOURCE, LIMITS))
-        self.assertEqual(caught.exception.code, "limit_exceeded")
-        self.assertIn("maxScalarBytes", str(caught.exception))
-        self.assertIn(str(MAX_SCALAR_BYTES), str(caught.exception))
+        commits = engine.commits
+        engine.ran = []
+
+        async def go() -> bytes:
+            lazy = await execute_adapter_batch_streamed(
+                _request("readOnly"), engine.begin, SOURCE, LIMITS
+            )
+            self.assertTrue(callable(lazy), "a read past one scalar answers lazily")
+            self.assertEqual(engine.rollbacks, 1, "the inline attempt stopped and rolled back")
+            engine.ran = []
+            chunks = lazy()
+            self.assertEqual(engine.ran, [], "the read runs again when the host reads the reply")
+            out = bytearray()
+            async for chunk in chunks:
+                out.extend(chunk)
+            return bytes(out)
+
+        frames = _run(go())
+        self.assertGreater(len(frames), MAX_SCALAR_BYTES)
+        streamed = decode_execute_stream(frames, LIMITS)
+        inline = _run(execute_adapter_batch(_request("readOnly"), engine.begin, SOURCE))
+        self.assertEqual(
+            [s["rows"] for s in streamed["statements"]],
+            [s["rows"] for s in inline["statements"]],
+        )
+        self.assertEqual(len(streamed["statements"][1]["rows"]), 3)
+        self.assertEqual(streamed["timing"]["dbTimingSource"], SOURCE)
         self.assertEqual(engine.rollbacks, 1)
+        self.assertGreater(engine.commits, commits)
         self.assertIsNone(engine.receipt("fixture-read"))
+
+    def test_read_cursor_pages_and_abandoned_reader_rolls_back(self) -> None:
+        """A cursor's pages go out as they come; a reader that stops rolls back."""
+        engine = self._engine()
+        _run(execute_adapter_batch(_request("write"), engine.begin, SOURCE))
+        pages: list[int] = []
+
+        class _CursorTxn(_Txn):
+            async def stream(self, statement: dict[str, Any]) -> dict[str, Any]:
+                done = self.engine.run(statement)
+                notes = statement["sql"].startswith("SELECT id, body FROM notes")
+
+                async def rows() -> Any:
+                    if not notes:
+                        yield done["rows"]
+                        return
+                    for i in range(40):
+                        pages.append(i)
+                        yield [
+                            {
+                                "values": [
+                                    {"kind": "int64", "value": i},
+                                    {"kind": "text", "value": "p" * (8 * 1024)},
+                                ]
+                            }
+                        ]
+
+                return {"columns": done["columns"], "rows": rows()}
+
+        async def begin() -> _Txn:
+            engine.db.execute("BEGIN")
+            return _CursorTxn(engine)
+
+        async def whole() -> bytes:
+            lazy = await execute_adapter_batch_streamed(_request("readOnly"), begin, SOURCE, LIMITS)
+            return await _frames(lazy)
+
+        reply = decode_execute_stream(_run(whole()), LIMITS)
+        self.assertEqual(len(reply["statements"][1]["rows"]), 40)
+        self.assertEqual(reply["statements"][1]["rows"][39]["values"][0]["value"], 39)
+
+        async def abandoned() -> None:
+            nonlocal rollbacks
+            lazy = await execute_adapter_batch_streamed(_request("readOnly"), begin, SOURCE, LIMITS)
+            self.assertLess(len(pages), 40, "the inline attempt stops at one scalar")
+            pages.clear()
+            rollbacks = engine.rollbacks
+            chunks = lazy()
+            await chunks.__anext__()
+            await chunks.__anext__()
+            await chunks.aclose()
+
+        pages.clear()
+        rollbacks = 0
+        _run(abandoned())
+        self.assertLess(len(pages), 40, "an abandoned read stops early")
+        self.assertEqual(engine.rollbacks, rollbacks + 1, "an abandoned read rolls back")
+
+    def test_cursor_row_of_the_wrong_width_ends_with_an_err_frame(self) -> None:
+        """A cursor row whose cells do not match the columns is refused and closed."""
+        engine = self._engine()
+        _run(execute_adapter_batch(_request("write"), engine.begin, SOURCE))
+        opened: list[bool] = []
+        closed: list[bool] = []
+
+        class _WideTxn(_Txn):
+            async def stream(self, statement: dict[str, Any]) -> dict[str, Any]:
+                done = self.engine.run(statement)
+                opened.append(True)
+
+                async def rows() -> Any:
+                    try:
+                        yield [{"values": [*r["values"], {"kind": "null"}]} for r in done["rows"]]
+                        yield done["rows"]
+                    finally:
+                        closed.append(True)
+
+                return {"columns": done["columns"], "rows": rows()}
+
+        async def begin() -> _Txn:
+            engine.db.execute("BEGIN")
+            return _WideTxn(engine)
+
+        rollbacks = engine.rollbacks
+        frames = _run(execute_adapter_batch_streamed(_request("readOnly"), begin, SOURCE, LIMITS))
+        with self.assertRaises(PluginError) as caught:
+            decode_execute_stream(frames, LIMITS)
+        self.assertEqual(caught.exception.code, "invalid_params")
+        self.assertIn("cells for", str(caught.exception))
+        self.assertEqual(closed, opened, "every cursor is closed, the failing one too")
+        self.assertEqual(engine.rollbacks, rollbacks + 1)
+
+    def test_read_past_its_budget_ends_with_an_err_frame(self) -> None:
+        """Rows or bytes past the budget, or a failing statement, end with ``err``."""
+        engine = self._engine()
+        _run(execute_adapter_batch(_request("write"), engine.begin, SOURCE))
+        engine.db.execute("INSERT INTO notes (id, body) VALUES (2, 'second')")
+
+        def frames_under(limits: ExecuteStreamLimits) -> bytes:
+            async def go() -> bytes:
+                lazy = await execute_adapter_batch_streamed(
+                    _request("readOnly"), engine.begin, SOURCE, limits
+                )
+                return await _frames(lazy)
+
+            return _run(go())
+
+        small_read = _run(
+            execute_adapter_batch_streamed(_request("readOnly"), engine.begin, SOURCE, LIMITS)
+        )
+        self.assertIsInstance(small_read, bytes, "a read within one scalar answers inline")
+        self.assertEqual(len(decode_execute_stream(small_read, LIMITS)["statements"][1]["rows"]), 2)
+        rows = frames_under(dataclasses.replace(LIMITS, max_rows=1))
+        with self.assertRaises(PluginError) as caught:
+            decode_execute_stream(rows, LIMITS)
+        self.assertEqual(caught.exception.code, "limit_exceeded")
+        self.assertIn("maxStreamedResultRows", str(caught.exception))
+        self.assertEqual(engine.rollbacks, 1)
+        small = frames_under(dataclasses.replace(LIMITS, max_bytes=64))
+        with self.assertRaises(PluginError) as caught:
+            decode_execute_stream(small, LIMITS)
+        self.assertIn("maxStreamedResultBytes", str(caught.exception))
+        engine.fail_on = "FROM notes"
+        failed = frames_under(LIMITS)
+        with self.assertRaises(PluginError) as caught:
+            decode_execute_stream(failed, LIMITS)
+        self.assertIn("fail on FROM notes", str(caught.exception))
+        self.assertEqual(engine.rollbacks, 3)
 
     def test_write_whose_reply_cannot_be_recorded_rolls_back(self) -> None:
         engine = self._engine()
@@ -404,23 +564,21 @@ class BatchTest(unittest.TestCase):
         self.assertEqual(engine.commits, 0)
         self.assertEqual(engine.rollbacks, 1)
 
-    def test_write_past_one_scalar_rolls_back_then_commits_once(self) -> None:
+    def test_batch_past_one_scalar_commits_first(self) -> None:
+        """A host ``RETURNING`` (not a plain read) commits, then answers every frame."""
         engine = self._engine()
-        # The replay payload cap keeps a real write's frames far below one
-        # scalar, so shrink the scalar to reach the post-write check.
-        with (
-            mock.patch.object(db_value, "MAX_SCALAR_BYTES", 64),
-            self.assertRaises(PluginError) as caught,
-        ):
-            _run(execute_adapter_batch_streamed(_request("write"), engine.begin, SOURCE, LIMITS))
-        self.assertEqual(caught.exception.code, "limit_exceeded")
-        self.assertIn("maxScalarBytes", str(caught.exception))
-        self.assertEqual(engine.commits, 0)
-        self.assertFalse(engine.has_notes())
-        self.assertIsNone(engine.receipt("fixture-write"))
-        for _ in range(2):
-            _run(execute_adapter_batch_streamed(_request("write"), engine.begin, SOURCE, LIMITS))
-        self.assertEqual(engine.note_count(), 1)
+        _run(execute_adapter_batch(_request("write"), engine.begin, SOURCE))
+        wide = "w" * (150 * 1024)
+        engine.db.execute("INSERT INTO notes (id, body) VALUES (2, ?), (3, ?)", (wide, wide))
+        commits = engine.commits
+        request = _request("readOnly")
+        request["statements"][1]["kind"] = "returning"
+        frames = _run(execute_adapter_batch_streamed(request, engine.begin, SOURCE, LIMITS))
+        self.assertIsInstance(frames, bytes)
+        self.assertGreater(len(frames), MAX_SCALAR_BYTES)
+        reply = decode_execute_stream(frames, LIMITS)
+        self.assertEqual(len(reply["statements"][1]["rows"]), 3)
+        self.assertEqual(engine.commits, commits + 1)
 
     def test_receipt_without_its_reply_is_unavailable(self) -> None:
         engine = self._engine()

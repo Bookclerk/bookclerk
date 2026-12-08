@@ -94,9 +94,12 @@ and similar fields.
 
 A database adapter runs each host batch through `executeAdapterBatch` or
 `executeAdapterBatchStreamed`, which stores the guest's replay receipt
-before `COMMIT` and, for a streamed reply, rolls back when the frames do
-not fit one scalar or the adapter's advertised streamed budget
-(`executeStreamLimits(caps)`) (see
+before `COMMIT`. For a streamed reply it answers a read-only batch within
+one scalar inline, streams a larger one while the host reads it, and
+commits any other batch first, rolling back when
+the frames do not fit the adapter's advertised streamed budget
+(`executeStreamLimits(caps)`). Frames past one scalar travel as a stream
+(see
 [Isolate adapter batches](../../sql-contract/v1.md#isolate-adapter-batches-and-replay-receipts)).
 
 ## Triggers

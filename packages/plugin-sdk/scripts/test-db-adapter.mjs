@@ -291,26 +291,191 @@ assert.match(embed, /export \{[^}]*\bexecuteAdapterBatch,[^}]*\bexecuteAdapterBa
   assert.equal(retry.statements[1].rows.length, 2, "reads ran again");
 }
 
-// #761: a streamed read whose frames do not fit one scalar rolls back
-// before `limit_exceeded` is answered, so its receipt never commits.
+// Every frame a streamed read answers: inline bytes, or a lazy read to the
+// end.
+async function readFrames(answer) {
+  if (answer instanceof Uint8Array) return answer;
+  assert.equal(typeof answer, "function", "a read answers bytes or a function");
+  return new Uint8Array(await new Response(await answer()).arrayBuffer());
+}
+
+// A read-only batch past one scalar streams while it runs: the inline
+// attempt stops at one scalar and rolls back, the read runs again when the
+// host reads the reply, and the frames decode to the reply the inline
+// runner returns.
 {
   const engine = new Engine();
   await executeAdapterBatch(request("write"), engine.begin, OPTIONS);
   const wide = "w".repeat(150 * 1024);
   engine.db.prepare("INSERT INTO notes (id, body) VALUES (?, ?), (?, ?)").run(2n, wide, 3n, wide);
-  await rejectsWith(
-    executeAdapterBatchStreamed(request("readOnly"), engine.begin, STREAMED),
-    "limit_exceeded",
-    /maxScalarBytes/,
+  const commits = engine.commits;
+  engine.ran = [];
+  const lazy = await executeAdapterBatchStreamed(request("readOnly"), engine.begin, STREAMED);
+  assert.equal(typeof lazy, "function", "a read past one scalar answers lazily");
+  assert.equal(engine.rollbacks, 1, "the inline attempt stopped and rolled back");
+  engine.ran = [];
+  const body = lazy();
+  assert.deepEqual(engine.ran, [], "the read runs again when the host reads the reply");
+  const frames = new Uint8Array(await new Response(await body).arrayBuffer());
+  assert.ok(frames.byteLength > MAX_SCALAR_BYTES, "a read past one scalar streams");
+  const streamed = decodeExecuteStream(frames, LIMITS);
+  const inline = await executeAdapterBatch(request("readOnly"), engine.begin, OPTIONS);
+  assert.deepEqual(
+    streamed.statements.map((s) => s.rows),
+    inline.statements.map((s) => s.rows),
+  );
+  assert.equal(streamed.statements[1].rows.length, 3);
+  assert.equal(streamed.timing.dbTimingSource, "sqlite_txn");
+  assert.equal(engine.rollbacks, 1);
+  assert.equal(engine.receipt("fixture-read"), undefined, "a read claims no receipt");
+  assert.ok(engine.commits > commits);
+}
+
+// A transaction with a cursor sends each page as it comes, in frames of
+// about one window, and a reader that stops early rolls the read back.
+{
+  const engine = new Engine();
+  await executeAdapterBatch(request("write"), engine.begin, OPTIONS);
+  const pages = [];
+  const begin = async () => {
+    const txn = await engine.begin();
+    txn.stream = async (statement) => {
+      const done = engine.run(statement);
+      const notes = statement.sql.startsWith("SELECT id, body FROM notes");
+      return {
+        columns: done.columns,
+        rows: (async function* () {
+          if (!notes) {
+            yield done.rows;
+            return;
+          }
+          for (let i = 0; i < 40; i++) {
+            pages.push(i);
+            yield [
+              {
+                values: [
+                  { kind: "int64", value: BigInt(i) },
+                  { kind: "text", value: "p".repeat(8 * 1024) },
+                ],
+              },
+            ];
+          }
+        })(),
+      };
+    };
+    return txn;
+  };
+  const whole = decodeExecuteStream(
+    await readFrames(await executeAdapterBatchStreamed(request("readOnly"), begin, STREAMED)),
+    LIMITS,
+  );
+  assert.equal(whole.statements[1].rows.length, 40, "every page arrives");
+  assert.equal(whole.statements[1].rows[39].values[0].value, 39n);
+
+  pages.length = 0;
+  const again = await executeAdapterBatchStreamed(request("readOnly"), begin, STREAMED);
+  assert.ok(pages.length < 40, "the inline attempt stops at one scalar");
+  pages.length = 0;
+  const rollbacks = engine.rollbacks;
+  const stream = await again();
+  const reader = stream.getReader();
+  await reader.read();
+  await reader.read();
+  await reader.cancel();
+  assert.ok(pages.length < 40, `an abandoned read stops early (${pages.length} pages)`);
+  assert.equal(engine.rollbacks, rollbacks + 1, "an abandoned read rolls back");
+}
+
+// A cursor row whose cells do not match its columns ends the read with an
+// `err` frame, and every cursor is closed.
+{
+  const engine = new Engine();
+  await executeAdapterBatch(request("write"), engine.begin, OPTIONS);
+  let opened = 0;
+  let closed = 0;
+  const begin = async () => {
+    const txn = await engine.begin();
+    txn.stream = async (statement) => {
+      const done = engine.run(statement);
+      opened += 1;
+      return {
+        columns: done.columns,
+        rows: (async function* () {
+          try {
+            yield done.rows.map((r) => ({ values: [...r.values, { kind: "null" }] }));
+            yield done.rows;
+          } finally {
+            closed += 1;
+          }
+        })(),
+      };
+    };
+    return txn;
+  };
+  const rollbacks = engine.rollbacks;
+  const frames = await readFrames(
+    await executeAdapterBatchStreamed(request("readOnly"), begin, STREAMED),
+  );
+  assert.throws(
+    () => decodeExecuteStream(frames, LIMITS),
+    (err) => err.wireCode === "invalid_params" && /cells for/.test(err.message),
+  );
+  assert.equal(closed, opened, "every cursor is closed, the failing one too");
+  assert.equal(engine.rollbacks, rollbacks + 1);
+}
+
+// A read past the streamed budget ends with a typed `err` frame and rolls
+// back; so does a failing statement.
+{
+  const engine = new Engine();
+  await executeAdapterBatch(request("write"), engine.begin, OPTIONS);
+  engine.db.exec("INSERT INTO notes (id, body) VALUES (2, 'second')");
+  const inline = await executeAdapterBatchStreamed(request("readOnly"), engine.begin, STREAMED);
+  assert.ok(inline instanceof Uint8Array, "a read within one scalar answers inline");
+  assert.equal(decodeExecuteStream(inline, LIMITS).statements[1].rows.length, 2);
+  const tight = { ...OPTIONS, limits: { ...LIMITS, maxRows: 1 } };
+  const rows = await readFrames(
+    await executeAdapterBatchStreamed(request("readOnly"), engine.begin, tight),
+  );
+  assert.throws(
+    () => decodeExecuteStream(rows, LIMITS),
+    (err) => err.wireCode === "limit_exceeded" && /maxStreamedResultRows/.test(err.message),
   );
   assert.equal(engine.rollbacks, 1);
-  assert.equal(engine.receipt("fixture-read"), undefined);
-  const err = await executeAdapterBatchStreamed(request("readOnly"), engine.begin, STREAMED).catch(
-    (e) => e,
+  const small = { ...OPTIONS, limits: { ...LIMITS, maxBytes: 64 } };
+  const bytes = await readFrames(
+    await executeAdapterBatchStreamed(request("readOnly"), engine.begin, small),
   );
-  assert.equal(err.details.limit, "maxScalarBytes");
-  assert.equal(err.details.cap, MAX_SCALAR_BYTES);
-  assert.ok(err.details.used > MAX_SCALAR_BYTES);
+  assert.throws(
+    () => decodeExecuteStream(bytes, LIMITS),
+    (err) => err.wireCode === "limit_exceeded" && /maxStreamedResultBytes/.test(err.message),
+  );
+  engine.failOn = "FROM notes";
+  const failed = await readFrames(
+    await executeAdapterBatchStreamed(request("readOnly"), engine.begin, STREAMED),
+  );
+  assert.throws(() => decodeExecuteStream(failed, LIMITS), /fail on FROM notes/);
+  assert.equal(engine.rollbacks, 3);
+}
+
+// A batch that is not a plain read (here a host `RETURNING`, no receipt)
+// commits first and answers every frame, past one scalar too: the SDK sends
+// frames that large as a stream.
+{
+  const engine = new Engine();
+  await executeAdapterBatch(request("write"), engine.begin, OPTIONS);
+  const wide = "w".repeat(150 * 1024);
+  engine.db.prepare("INSERT INTO notes (id, body) VALUES (?, ?), (?, ?)").run(2n, wide, 3n, wide);
+  const commits = engine.commits;
+  const returning = request("readOnly", (r) => {
+    r.statements[1].kind = "returning";
+    return r;
+  });
+  const frames = await executeAdapterBatchStreamed(returning, engine.begin, STREAMED);
+  assert.ok(frames instanceof Uint8Array, "it answers its committed frames");
+  assert.ok(frames.byteLength > MAX_SCALAR_BYTES);
+  assert.equal(decodeExecuteStream(frames, LIMITS).statements[1].rows.length, 3);
+  assert.equal(engine.commits, commits + 1);
 }
 
 // #761: a write whose reply cannot be recorded rolls back whole: the guest
