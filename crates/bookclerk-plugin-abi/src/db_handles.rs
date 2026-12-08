@@ -185,6 +185,7 @@ pub fn encode_unit_handle_reply_bytes(reply: Result<crate::DbUnitHandle>) -> Vec
 }
 
 #[cfg(test)]
+#[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::*;
 
