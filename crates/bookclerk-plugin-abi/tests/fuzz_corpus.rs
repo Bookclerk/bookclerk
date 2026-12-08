@@ -1148,17 +1148,32 @@ fn limit_error_envelope_seeds_are_current() {
     let results_absent = message_bytes(|m| {
         m.init_root::<CommitResults<'_>>();
     });
+    // An `EmptyReply` union member this build does not know: the
+    // discriminant is the first data word of the reply struct, after the
+    // segment table, the root pointer and the results' `result` pointer.
+    let mut results_unknown_member = results_ok.clone();
+    assert_eq!(results_unknown_member[24..26], [0, 0], "ok discriminant");
+    results_unknown_member[24] = 7;
     assert!(bookclerk_plugin_abi::decode_commit_reply_bytes(&results_ok).is_ok());
     for (bytes, code) in [
         (&results_aborted, PluginErrorCode::TransactionAborted),
         (&results_no_code, PluginErrorCode::OutcomeUnknown),
         (&results_absent, PluginErrorCode::OutcomeUnknown),
+        (&results_unknown_member, PluginErrorCode::OutcomeUnknown),
     ] {
         let err = bookclerk_plugin_abi::decode_commit_reply_bytes(bytes).expect_err("not done");
         assert_eq!(err.code, code);
         commit_reply_oracle::check(bytes);
     }
-    let commit_selector = ABI_DECODE_HAND_WRITTEN + bookclerk_plugin_abi::READ_ANY_COUNT + 2;
+    // `total + 4`: the last trailing arm of `abi_decode` (`> total + 3`).
+    let commit_selector = ABI_DECODE_HAND_WRITTEN + bookclerk_plugin_abi::READ_ANY_COUNT + 4;
+    assert_eq!(
+        commit_selector
+            % (ABI_DECODE_HAND_WRITTEN
+                + bookclerk_plugin_abi::READ_ANY_COUNT
+                + ABI_DECODE_TRAILING),
+        commit_selector
+    );
     assert_eq!(
         bookclerk_plugin_abi::decode_plugin_error_bytes(&error_details)
             .expect("plugin error")
@@ -1196,6 +1211,11 @@ fn limit_error_envelope_seeds_are_current() {
             "commit_results_absent.bin",
             commit_selector,
             &results_absent,
+        ),
+        (
+            "commit_results_unknown_member.bin",
+            commit_selector,
+            &results_unknown_member,
         ),
         ("plugin_error_limit_details.bin", 5u8, &error_details),
         ("plugin_error_array_details.bin", 5u8, &error_bad_details),
