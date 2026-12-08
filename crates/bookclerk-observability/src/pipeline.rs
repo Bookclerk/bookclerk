@@ -656,16 +656,19 @@ impl Pipeline {
                 }
                 Ok(_) | Err(_) => {
                     let records: u64 = items.iter().map(|q| u64::from(q.records)).sum();
-                    let split = match items.pop() {
+                    // The pieces keep the collection's time and queue age.
+                    let (split, time_unix_nano, at) = match items.pop() {
                         Some(Queued {
                             item: Item::Metrics(request),
+                            time_unix_nano,
+                            at,
                             ..
-                        }) => split_metrics(request),
+                        }) => (split_metrics(request), time_unix_nano, at),
                         Some(Queued {
                             item: Item::Log(_) | Item::Span(_),
                             ..
                         })
-                        | None => Vec::new(),
+                        | None => (Vec::new(), 0, Instant::now()),
                     };
                     if split.len() > 1 {
                         let pieces = split
@@ -674,8 +677,8 @@ impl Pipeline {
                                 records: u32::try_from(data_points(&request)).unwrap_or(u32::MAX),
                                 bytes: record_size(&request, config.encoding),
                                 item: Item::Metrics(request),
-                                time_unix_nano: 0,
-                                at: Instant::now(),
+                                time_unix_nano,
+                                at,
                             })
                             .collect();
                         lane.put_back(pieces);
@@ -752,9 +755,12 @@ impl Pipeline {
                     });
                     return;
                 }
+                // A retry whose wait would carry the batch past its age
+                // limit is not waited for: the batch is dropped now.
                 BatchDecision::Retry { after, message }
                     if attempt < MAX_ATTEMPTS
-                        && queued_at.elapsed() < MAX_RETRY_AGE
+                        && queued_at.elapsed() + after.unwrap_or_else(|| backoff(attempt))
+                            < MAX_RETRY_AGE
                         && !lane
                             .state
                             .lock()

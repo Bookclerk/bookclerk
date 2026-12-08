@@ -224,6 +224,29 @@ async fn records_a_partial_success_rejects_are_reported_as_dropped() {
     assert_eq!(dropped_total(&pipeline), 1);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_retry_that_would_outlive_the_age_limit_drops_the_batch() {
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    script.answers.lock().unwrap().extend((0..5).map(|_| {
+        Ok(ObservabilityOutcome::Retry(ObservabilityRetry {
+            retry_after_ms: Some(300_000),
+            message: None,
+        }))
+    }));
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan(1, ObservabilityEncodingKind::OtlpProtobuf));
+    pipeline.log(line(0, "late"));
+    settle().await;
+    for _ in 0..4 {
+        tokio::time::advance(Duration::from_secs(300)).await;
+        settle().await;
+    }
+    // Sent at 0, 5 and 10 minutes; a wait to 15 minutes reaches the limit.
+    assert_eq!(script.batches.lock().unwrap().len(), 3);
+    assert_eq!(dropped_total(&pipeline), 1);
+}
+
 /// The `bookclerk.observability.dropped` total in a cumulative collection.
 fn dropped_total(pipeline: &Pipeline) -> u64 {
     use opentelemetry_proto::tonic::metrics::v1::{metric::Data, number_data_point::Value};
@@ -667,6 +690,12 @@ async fn metrics_batches_keep_the_record_limit() {
     let metrics = batches_of(&script, ObservabilitySignal::Metrics);
     assert!(metrics.len() > 3, "{} batches", metrics.len());
     assert!(metrics.iter().all(|b| b.record_count == 1));
+    assert!(
+        metrics
+            .iter()
+            .all(|b| b.first_time_unix_nano > 0 && b.last_time_unix_nano > 0),
+        "split pieces keep the collection's time"
+    );
     let points: usize = metrics
         .iter()
         .map(|b| data_points(&ExportMetricsServiceRequest::decode(b.body.as_slice()).unwrap()))
