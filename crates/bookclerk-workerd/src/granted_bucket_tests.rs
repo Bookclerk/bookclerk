@@ -139,13 +139,18 @@ async fn exchange(cmds: mpsc::Sender<super::GrantedCmd>, request: Vec<u8>) -> St
     let (client, server) = tokio::io::duplex(1 << 16);
     let serve = tokio::task::spawn_local(async move { handle_conn(server, "bridge", cmds).await });
     let (mut reader, mut writer) = tokio::io::split(client);
-    writer.write_all(&request).await.expect("write request");
+    // The server may answer and hang up before reading a large body, so
+    // the write runs beside the read and a broken pipe is not a failure.
+    let write = tokio::task::spawn_local(async move {
+        let _ = writer.write_all(&request).await;
+        writer
+    });
     let mut reply = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), reader.read_to_end(&mut reply))
         .await
         .expect("reply in time")
         .expect("read reply");
-    drop(writer);
+    drop(write.await);
     let _ = serve.await;
     String::from_utf8_lossy(&reply).into_owned()
 }
@@ -320,6 +325,14 @@ async fn bucket_routes_answer_every_refusal_on_the_connection() {
             let refused = exchange(cmds.clone(), put("key=refused", "Content-Length: 1\r\n", "x")).await;
             assert!(refused.starts_with("HTTP/1.1 413"), "{refused}");
             assert!(refused.contains("payload_too_large"), "{refused}");
+            let large = "x".repeat(1 << 20);
+            let refused_large = exchange(
+                cmds.clone(),
+                put("key=refused", &format!("Content-Length: {}\r\n", large.len()), &large),
+            )
+            .await;
+            assert!(refused_large.starts_with("HTTP/1.1 413"), "{refused_large}");
+            assert!(refused_large.contains("payload_too_large"), "{refused_large}");
             let broken = exchange(
                 cmds.clone(),
                 put("key=broken", "Transfer-Encoding: chunked\r\n", "zz\r\nnot hex\r\n0\r\n\r\n"),

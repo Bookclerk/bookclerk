@@ -2828,11 +2828,17 @@ where
         drop(body_tx);
         let put = resp_rx.await.context("granted bucket put dropped")?;
         if let Err(err) = pumped {
-            let Some((status, reason)) = body_error_response(&err) else {
-                return Err(err);
+            if let Some((status, reason)) = body_error_response(&err) {
+                write_status(writer, status, &reason).await?;
+                return Ok(());
+            }
+            // The destination refused before reading the whole body and
+            // dropped its receiver: its typed refusal is the answer, not
+            // the closed channel.
+            return match put {
+                Err(refusal) => write_plugin_error(writer, &refusal).await,
+                Ok(_) => Err(err),
             };
-            write_status(writer, status, &reason).await?;
-            return Ok(());
         }
         return match put {
             Ok(put) => {
