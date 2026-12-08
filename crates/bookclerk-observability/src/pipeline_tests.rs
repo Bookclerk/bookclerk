@@ -527,6 +527,29 @@ async fn metrics_too_large_for_one_batch_go_in_pieces() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_sleeping_metrics_destination_is_held_like_any_other() {
+    let script = Arc::new(Script::default());
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan_for(
+        r#"{"enabled":true,"metrics":{"interval":10,"destinations":["sink"]}}"#,
+        vec![ObservabilitySignalKind::Metrics],
+        64 * 1024,
+        4096,
+    ));
+    pipeline.span(crate::metrics::tests::finished(
+        "job",
+        vec![opentelemetry::KeyValue::new("job_kind", "library.scan")],
+    ));
+    settle().await;
+    tokio::time::advance(Duration::from_secs(11)).await;
+    settle().await;
+    assert!(batches_of(&script, ObservabilitySignal::Metrics).is_empty());
+    tokio::time::advance(Duration::from_secs(61)).await;
+    settle().await;
+    assert_eq!(batches_of(&script, ObservabilitySignal::Metrics).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_record_too_large_for_any_batch_is_dropped_and_reported() {
     let script = Arc::new(Script::default());
     script.awake.store(true, Ordering::Relaxed);

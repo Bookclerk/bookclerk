@@ -231,7 +231,7 @@ with `current_revision`. Both need the operator (see the
   split by metric, then by data point, and goes out in several batches.
 - A batch is sent when it reaches the plugin's size or count limit, or
   after its flush interval. A sleeping destination plugin is woken at
-  most once a minute for its batches.
+  most once a minute for its batches, metrics included.
 - A batch is sent at most five times, and not once its records are older
   than 15 minutes.
 - Records lost to a full buffer, an oversized record, a failed batch or a

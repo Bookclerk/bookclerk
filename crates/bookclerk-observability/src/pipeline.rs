@@ -594,14 +594,19 @@ impl Pipeline {
                     }
                     None
                 } else {
+                    let awake = self.inner.sender.is_awake(&lane.key);
+                    // A metrics collection already waited out its interval,
+                    // so it goes at once to a running plugin; a sleeping
+                    // one is held like any other batch.
                     let full = state.bytes.saturating_add(ENVELOPE_BYTES) >= config.max_batch_bytes
                         || u32::try_from(state.items.len()).unwrap_or(u32::MAX)
                             >= config.max_batch_records
-                        || state
-                            .items
-                            .iter()
-                            .any(|q| matches!(q.item, Item::Metrics(_)));
-                    let hold = if self.inner.sender.is_awake(&lane.key) {
+                        || (awake
+                            && state
+                                .items
+                                .iter()
+                                .any(|q| matches!(q.item, Item::Metrics(_))));
+                    let hold = if awake {
                         config.flush_interval
                     } else {
                         config.flush_interval.max(HOLD_WHILE_ASLEEP)
