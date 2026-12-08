@@ -429,15 +429,17 @@ async fn host_admission_stays_bounded_when_saturated_through_postgres_guest() {
     );
 
     // Callers that give up leave nothing behind. With the table still
-    // locked, the abandoned waiters' places are all free again; the calls
-    // that were already running keep their lanes until they end (a running
-    // statement is never cut off).
+    // locked, the abandoned waiters' places are all free again, and so are
+    // the running reads' slots: a library read streams, so the guest opens
+    // its reply before the statement ends and the call holds only a stream
+    // slot, which dropping its reader gives back (the guest then rolls that
+    // read back).
     calls.abort_all();
     while calls.join_next().await.is_some() {}
     let (again_admitted, mut again) = saturate(&db, offered, locked_read).await;
     assert_eq!(
-        again_admitted, LIBRARY_WAITING,
-        "abandoned waiters returned every place"
+        again_admitted, admitted,
+        "abandoned callers returned every place and stream slot"
     );
     held.rollback().await.expect("release the lock");
     finish_all(&mut again).await;
