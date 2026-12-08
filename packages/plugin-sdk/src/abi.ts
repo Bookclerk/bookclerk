@@ -160,6 +160,30 @@ export const MAX_DELIVERABILITY_ADVICE = 32 as const;
 export const DELIVERABILITY_CHECK_DEADLINE_MS = 120000 as const;
 
 /**
+ * Largest `ObservabilityBatch.body` the host sends, in bytes; a destination
+ * may declare a smaller `[observability] max_batch_bytes`.
+ */
+export const MAX_OBSERVABILITY_BATCH_BYTES = 8388608 as const;
+
+/**
+ * Longest one `ObservabilityDestination` handler call may run, in
+ * milliseconds; a call past it is cancelled and its batch retried.
+ */
+export const OBSERVABILITY_CALL_DEADLINE_MS = 30000 as const;
+
+/**
+ * Longest message in an `ObservabilityOutcome`, in UTF-8 bytes; the host
+ * keeps the first this many.
+ */
+export const MAX_OBSERVABILITY_MESSAGE_BYTES = 1024 as const;
+
+/**
+ * Longest wait an `ObservabilityOutcome.retry` may ask for, in milliseconds;
+ * a longer `retryAfterMs` is cut to it.
+ */
+export const MAX_OBSERVABILITY_RETRY_AFTER_MS = 300000 as const;
+
+/**
  * Most `GenreLabel` paths one title record carries; the host keeps the first
  * this many.
  */
@@ -479,7 +503,7 @@ export type PluginErrorCode = (typeof PLUGIN_ERROR_CODES)[number];
  *
  * Ordinal-ordered `Entrypoint` wire names (index = Cap'n Proto ordinal).
  */
-export const ENTRYPOINTS = ["storefront", "storage", "databaseAdapter", "remoteLibrary", "cli", "oidc", "metadata", "mediaDownload", "metadataFiles", "notifier", "ingress", "ai", "provisioning"] as const;
+export const ENTRYPOINTS = ["storefront", "storage", "databaseAdapter", "remoteLibrary", "cli", "oidc", "metadata", "mediaDownload", "metadataFiles", "notifier", "ingress", "ai", "provisioning", "observabilityDestination"] as const;
 
 /** Union of `ENTRYPOINTS` wire names. */
 export type Entrypoint = (typeof ENTRYPOINTS)[number];
@@ -782,6 +806,37 @@ export const PROVISION_GRANT_KINDS = ["none", "apiToken", "oauthAccessToken"] as
 
 /** Union of `PROVISION_GRANT_KINDS` wire names. */
 export type ProvisionGrantKind = (typeof PROVISION_GRANT_KINDS)[number];
+
+/**
+ * One of the three observability signals, as Cloudflare Workers
+ * Observability separates them.
+ *
+ * Ordinal-ordered `ObservabilitySignal` wire names (index = Cap'n Proto ordinal).
+ */
+export const OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics"] as const;
+
+/** Union of `OBSERVABILITY_SIGNALS` wire names. */
+export type ObservabilitySignal = (typeof OBSERVABILITY_SIGNALS)[number];
+
+/**
+ * How `ObservabilityBatch.body` is encoded.
+ *
+ * Ordinal-ordered `ObservabilityEncoding` wire names (index = Cap'n Proto ordinal).
+ */
+export const OBSERVABILITY_ENCODINGS = ["otlpJson", "otlpProtobuf"] as const;
+
+/** Union of `OBSERVABILITY_ENCODINGS` wire names. */
+export type ObservabilityEncoding = (typeof OBSERVABILITY_ENCODINGS)[number];
+
+/**
+ * Aggregation temporality of the sums and histograms in a metrics batch.
+ *
+ * Ordinal-ordered `MetricsTemporality` wire names (index = Cap'n Proto ordinal).
+ */
+export const METRICS_TEMPORALITYS = ["cumulative", "delta"] as const;
+
+/** Union of `METRICS_TEMPORALITYS` wire names. */
+export type MetricsTemporality = (typeof METRICS_TEMPORALITYS)[number];
 
 /**
  * Universal database cell/parameter domain. Engine-native arrays, enums,

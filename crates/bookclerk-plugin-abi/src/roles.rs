@@ -15,7 +15,7 @@ use crate::generated::{
     MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered,
     MetadataLookupParams, MetadataRecord, MetadataSearchParams, NotifyRaiseParams, NotifyRaised,
     NotifySendParams, NotifySent, NotifyValidateParams, NotifyValidated, OriginHeader, PluginEvent,
-    ProvisionRequest, Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
+    ObservabilityBatch, ObservabilityOutcome, ProvisionRequest, Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
     PurchaseHintsParams, QualityOffersParams, QualityOffersResult, RefreshCredentialsParams,
     RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
     SearchCatalogParams, SignInRequest, SignInResponse, SocketClosed, SocketConnectRequest,
@@ -660,6 +660,42 @@ pub trait Provisioning {
     async fn deprovision(&self, request: DeprovisionRequest) -> Result<()> {
         let _ = request;
         Err(crate::PluginError::unsupported("deprovision"))
+    }
+}
+
+/// `observabilityDestination` entrypoint: sends one signal's batches to an
+/// observability platform.
+///
+/// The host taps its own logs, traces and metrics after redaction, buffers
+/// them in memory per destination and signal, and calls the handler for
+/// each batch's signal. Each batch is one OTLP export request in the
+/// encoding the manifest's `[observability] encoding` asked for. The host
+/// owns retries ([`crate::observability::outcome_after_reply`]); a handler
+/// the plugin does not implement answers `unsupported`, which the host
+/// treats as a permanent failure of the batch.
+#[async_trait::async_trait(?Send)]
+pub trait ObservabilityDestination {
+    /// Liveness / readiness probe: credentials and reachability.
+    async fn health(&self) -> Result<crate::rpc_types::HealthOk> {
+        Ok(crate::rpc_types::HealthOk {
+            ok: true,
+            detail: String::new(),
+        })
+    }
+
+    /// Sends one batch of log records.
+    async fn logs(&self, _batch: ObservabilityBatch) -> Result<ObservabilityOutcome> {
+        Err(PluginError::unsupported("logs"))
+    }
+
+    /// Sends one batch of spans.
+    async fn traces(&self, _batch: ObservabilityBatch) -> Result<ObservabilityOutcome> {
+        Err(PluginError::unsupported("traces"))
+    }
+
+    /// Sends one batch of metric data points.
+    async fn metrics(&self, _batch: ObservabilityBatch) -> Result<ObservabilityOutcome> {
+        Err(PluginError::unsupported("metrics"))
     }
 }
 
@@ -1652,6 +1688,8 @@ pub struct Entrypoints {
     pub ai: Option<Box<dyn AiModels>>,
     /// `provisioning` entrypoint.
     pub provisioning: Option<Box<dyn Provisioning>>,
+    /// `observabilityDestination` entrypoint.
+    pub observability_destination: Option<Box<dyn ObservabilityDestination>>,
 }
 
 /// Root `PluginWorker` capability (`describe` / `open` / `shutdown`).

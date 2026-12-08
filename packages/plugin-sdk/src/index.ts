@@ -39,6 +39,8 @@ export {
   NamedEntrypoint,
   AiEntrypoint,
   NotifierEntrypoint,
+  ObservabilityDestinationEntrypoint,
+  observabilityOutcome,
   packEmbeddingVectors,
   unpackEmbeddingVectors,
   OidcEntrypoint,

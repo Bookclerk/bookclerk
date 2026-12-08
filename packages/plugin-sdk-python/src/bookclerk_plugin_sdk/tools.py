@@ -1291,6 +1291,158 @@ def _is_control(text: str) -> bool:
     return any(unicodedata.category(c) == "Cc" for c in text)
 
 
+_OBSERVABILITY_KEYS = (
+    "signals",
+    "encoding",
+    "temporality",
+    "max_batch_bytes",
+    "max_batch_records",
+    "max_record_bytes",
+    "flush_interval",
+)
+"""Keys an ``[observability]`` table may carry."""
+
+_OBSERVABILITY_SIGNALS = ("logs", "traces", "metrics")
+"""Signals an ``[observability]`` table may list."""
+
+_MAX_OBSERVABILITY_BATCH_BYTES = 8388608
+"""Largest observability batch body, in bytes (the ABI cap)."""
+
+
+def _observability_number(table: dict[str, Any], key: str, fallback: int) -> int:
+    """Read an optional whole-number ``[observability]`` key.
+
+    Args:
+        table: The ``[observability]`` table.
+        key: Key to read.
+        fallback: Value when the key is absent.
+
+    Returns:
+        The value, or ``fallback``.
+
+    Raises:
+        ValueError: When the value is not a whole number.
+    """
+    value = table.get(key)
+    if value is None:
+        return fallback
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"plugin.toml: `[observability].{key}` must be a whole number")
+    return value
+
+
+def _validate_observability(m: dict[str, Any]) -> None:
+    """Check ``[observability]`` and keep a destination to that one job.
+
+    Mirrors Rust ``validate_observability`` with the same messages
+    (``manifest-cases.json``).
+
+    Args:
+        m: Manifest dictionary.
+
+    Raises:
+        ValueError: When an ``observabilityDestination`` plugin has no table or
+            another plugin has one, a value is out of range, or the plugin does
+            any other work.
+    """
+    entrypoints = [str(e) for e in (m.get("entrypoints") or [])]
+    exported = "observabilityDestination" in entrypoints
+    table = m.get("observability")
+    if table is None:
+        if exported:
+            raise ValueError(
+                "plugin.toml: `[observability]` is required for a plugin with the "
+                "`observabilityDestination` entrypoint"
+            )
+        return
+    if not exported:
+        raise ValueError(
+            "plugin.toml: `[observability]` needs the `observabilityDestination` entrypoint"
+        )
+    if not isinstance(table, dict):
+        raise ValueError("plugin.toml: `[observability]` must be a table")
+    for key in table:
+        if key not in _OBSERVABILITY_KEYS:
+            raise ValueError(f"plugin.toml: `[observability]` has unknown key `{key}`")
+    signals = table.get("signals")
+    if not isinstance(signals, list) or not all(
+        str(s) in _OBSERVABILITY_SIGNALS for s in signals
+    ):
+        raise ValueError(
+            "plugin.toml: `[observability].signals` must list `logs`, `traces` or `metrics`"
+        )
+    if not signals:
+        raise ValueError("plugin.toml: `[observability].signals` is empty")
+    if len(set(signals)) != len(signals):
+        raise ValueError("plugin.toml: `[observability].signals` names a signal twice")
+    if table.get("encoding") not in (None, "otlp-json", "otlp-protobuf"):
+        raise ValueError(
+            'plugin.toml: `[observability].encoding` must be "otlp-json" or "otlp-protobuf"'
+        )
+    if table.get("temporality") not in (None, "cumulative", "delta"):
+        raise ValueError(
+            'plugin.toml: `[observability].temporality` must be "cumulative" or "delta"'
+        )
+    batch_bytes = _observability_number(table, "max_batch_bytes", _MAX_OBSERVABILITY_BATCH_BYTES)
+    if not 65536 <= batch_bytes <= _MAX_OBSERVABILITY_BATCH_BYTES:
+        raise ValueError(
+            "plugin.toml: `[observability].max_batch_bytes` must be "
+            f"65536..={_MAX_OBSERVABILITY_BATCH_BYTES}"
+        )
+    batch_records = _observability_number(table, "max_batch_records", 10000)
+    if not 1 <= batch_records <= 100000:
+        raise ValueError("plugin.toml: `[observability].max_batch_records` must be 1..=100000")
+    record_bytes = _observability_number(table, "max_record_bytes", 262144)
+    if not 1024 <= record_bytes <= batch_bytes:
+        raise ValueError(
+            "plugin.toml: `[observability].max_record_bytes` must be 1024..=max_batch_bytes"
+        )
+    flush = _observability_number(table, "flush_interval", 10)
+    if not 1 <= flush <= 60:
+        raise ValueError("plugin.toml: `[observability].flush_interval` must be 1..=60")
+    if any(e not in ("observabilityDestination", "provisioning") for e in entrypoints):
+        raise ValueError(
+            "plugin.toml: an observability destination exports only "
+            "`observabilityDestination` (and `provisioning`)"
+        )
+    events = m.get("events") or {}
+    queues = m.get("queues") or {}
+    triggers = m.get("triggers") or {}
+    other_work = (
+        bool(events.get("consumers"))
+        or bool(events.get("producers"))
+        or bool(queues.get("consumers"))
+        or bool(queues.get("producers"))
+        or bool(triggers.get("jobs"))
+        or bool(triggers.get("crons"))
+        or bool(m.get("webhooks"))
+        or m.get("sockets") is not None
+        or bool((m.get("notifications") or {}).get("types"))
+        or bool((m.get("ai") or {}).get("calls"))
+    )
+    if other_work:
+        raise ValueError(
+            "plugin.toml: an observability destination takes no events, queues, jobs, "
+            "crons, webhooks, sockets, notifications or model calls"
+        )
+    network = (m.get("capabilities") or {}).get("network") or {}
+    reaches_network = (
+        network.get("mode") == "outbound"
+        or bool(network.get("domains"))
+        or bool(network.get("tcp"))
+        or bool(network.get("address_cidrs"))
+        or any(
+            isinstance(setting, dict) and setting.get("network") is not None
+            for setting in (m.get("settings") or [])
+        )
+    )
+    if m.get("databases") and reaches_network:
+        raise ValueError(
+            "plugin.toml: an observability destination binds a database only with no "
+            "network access"
+        )
+
+
 def _validate_provisioning(m: dict[str, Any]) -> None:
     """Check ``[provisioning]`` against the entrypoints and settings with the host's rules.
 
@@ -1750,6 +1902,7 @@ def validate_manifest(m: dict[str, Any]) -> None:
     _validate_notification_types(m)
     _validate_ingress(m)
     _validate_provisioning(m)
+    _validate_observability(m)
     _validate_ai(m)
     if m.get("credentials") is not None and "storefront" not in entrypoints:
         raise ValueError(
@@ -1833,6 +1986,7 @@ ENTRYPOINT_NAMES: tuple[str, ...] = (
     "ingress",
     "ai",
     "provisioning",
+    "observabilityDestination",
 )
 """Entrypoint wire names accepted in ``entrypoints``."""
 
@@ -2826,6 +2980,7 @@ ENTRYPOINT_EXPORT_CLASSES: dict[str, str] = {
     "ingress": "Ingress",
     "ai": "Ai",
     "provisioning": "Provisioning",
+    "observabilityDestination": "ObservabilityDestination",
 }
 """Exported class name the launcher binds for each ``entrypoints`` wire name."""
 

@@ -852,6 +852,30 @@ fn without_repeated_span_fields(
         .collect()
 }
 
+/// The redacted value a span was created or recorded with for `name`, when
+/// the diagnostics layer kept the span's fields.
+///
+/// # Arguments
+///
+/// * `span` - A span in the registry.
+/// * `name` - The field name.
+///
+/// # Returns
+///
+/// The redacted value, or `None` when the span has no such field.
+pub(crate) fn span_field<R>(span: &tracing_subscriber::registry::SpanRef<'_, R>, name: &str) -> Option<String>
+where
+    R: for<'a> LookupSpan<'a>,
+{
+    let extensions = span.extensions();
+    extensions
+        .get::<SpanFields>()?
+        .fields
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.clone())
+}
+
 /// Redacted fields a span was created or later recorded with, kept in the
 /// span's extensions so events inside it can carry them.
 #[derive(Default)]

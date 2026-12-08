@@ -921,6 +921,77 @@ export interface ProvisioningDeprovisionResults {
 }
 
 /**
+ * Params envelope of `ObservabilityDestination.health`.
+ *
+ * @internal
+ */
+export interface ObservabilityDestinationHealthParams {
+}
+
+/**
+ * Results envelope of `ObservabilityDestination.health`.
+ *
+ * @internal
+ */
+export interface ObservabilityDestinationHealthResults {
+  result: T.HealthReply;
+}
+
+/**
+ * Params envelope of `ObservabilityDestination.logs`.
+ *
+ * @internal
+ */
+export interface ObservabilityDestinationLogsParams {
+  batch: T.ObservabilityBatch;
+}
+
+/**
+ * Results envelope of `ObservabilityDestination.logs`.
+ *
+ * @internal
+ */
+export interface ObservabilityDestinationLogsResults {
+  result: T.ObservabilityReply;
+}
+
+/**
+ * Params envelope of `ObservabilityDestination.traces`.
+ *
+ * @internal
+ */
+export interface ObservabilityDestinationTracesParams {
+  batch: T.ObservabilityBatch;
+}
+
+/**
+ * Results envelope of `ObservabilityDestination.traces`.
+ *
+ * @internal
+ */
+export interface ObservabilityDestinationTracesResults {
+  result: T.ObservabilityReply;
+}
+
+/**
+ * Params envelope of `ObservabilityDestination.metrics`.
+ *
+ * @internal
+ */
+export interface ObservabilityDestinationMetricsParams {
+  batch: T.ObservabilityBatch;
+}
+
+/**
+ * Results envelope of `ObservabilityDestination.metrics`.
+ *
+ * @internal
+ */
+export interface ObservabilityDestinationMetricsResults {
+  result: T.ObservabilityReply;
+}
+
+/**
  * Params envelope of `Webhooks.url`.
  *
  * @internal
@@ -3433,13 +3504,13 @@ export const SettingNetworkGrantCodec: StructCodec<T.SettingNetworkGrant> = {
 };
 
 /**
- * Wire codec for `Entrypoints` (0 data words, 19 pointers).
+ * Wire codec for `Entrypoints` (0 data words, 20 pointers).
  *
  * @internal
  */
 export const EntrypointsCodec: StructCodec<T.Entrypoints> = {
   dataWords: 0,
-  pointerCount: 19,
+  pointerCount: 20,
   write(s, v, caps) {
     if (v.eventConsumer != null) {
       s.setCap(0, caps.exportCap(v.eventConsumer));
@@ -3497,6 +3568,9 @@ export const EntrypointsCodec: StructCodec<T.Entrypoints> = {
     }
     if (v.provisioning != null) {
       s.setCap(18, caps.exportCap(v.provisioning));
+    }
+    if (v.observabilityDestination != null) {
+      s.setCap(19, caps.exportCap(v.observabilityDestination));
     }
   },
   read(s, caps) {
@@ -3578,6 +3652,10 @@ export const EntrypointsCodec: StructCodec<T.Entrypoints> = {
     if (!(provisioningValue == null)) {
       out.provisioning = provisioningValue;
     }
+    const observabilityDestinationValue = caps.importCap(s.getCapIndex(19)) as T.ObservabilityDestination;
+    if (!(observabilityDestinationValue == null)) {
+      out.observabilityDestination = observabilityDestinationValue;
+    }
     return out;
   },
 };
@@ -3595,7 +3673,7 @@ export const EntrypointsReplyCodec: StructCodec<T.EntrypointsReply> = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          EntrypointsCodec.write(s.initStruct(0, 0, 19), v.value, caps);
+          EntrypointsCodec.write(s.initStruct(0, 0, 20), v.value, caps);
         }
         break;
       case "err":
@@ -3612,7 +3690,7 @@ export const EntrypointsReplyCodec: StructCodec<T.EntrypointsReply> = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: EntrypointsCodec.read(s.getStruct(0, 0, 19), caps) };
+        return { kind: "ok", value: EntrypointsCodec.read(s.getStruct(0, 0, 20), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
@@ -12207,6 +12285,198 @@ export const EventAckParamsCodec: StructCodec<T.EventAckParams> = {
 };
 
 /**
+ * Wire codec for `ObservabilityBatch` (5 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityBatchCodec: StructCodec<T.ObservabilityBatch> = {
+  dataWords: 5,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setUint16(0, ord(A.OBSERVABILITY_SIGNALS, v.signal ?? A.OBSERVABILITY_SIGNALS[0]!, "ObservabilitySignal"));
+    s.setUint16(1, ord(A.OBSERVABILITY_ENCODINGS, v.encoding ?? A.OBSERVABILITY_ENCODINGS[0]!, "ObservabilityEncoding"));
+    s.setData(0, v.body ?? EMPTY_BYTES);
+    s.setUint32(1, v.recordCount ?? 0);
+    s.setUint32(2, v.attempt ?? 0);
+    if (v.droppedRecords !== undefined) {
+      s.setUint64(2, BigInt(v.droppedRecords ?? 0));
+    }
+    s.setUint16(6, ord(A.METRICS_TEMPORALITYS, v.temporality ?? A.METRICS_TEMPORALITYS[0]!, "MetricsTemporality"));
+    s.setUint64(3, BigInt(v.firstTimeUnixNano ?? 0));
+    s.setUint64(4, BigInt(v.lastTimeUnixNano ?? 0));
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.ObservabilityBatch = {
+      signal: fromOrd(A.OBSERVABILITY_SIGNALS, s.getUint16(0), "ObservabilitySignal"),
+      encoding: fromOrd(A.OBSERVABILITY_ENCODINGS, s.getUint16(1), "ObservabilityEncoding"),
+      body: s.getData(0),
+      recordCount: s.getUint32(1),
+      attempt: s.getUint32(2),
+      temporality: fromOrd(A.METRICS_TEMPORALITYS, s.getUint16(6), "MetricsTemporality"),
+      firstTimeUnixNano: Number(s.getUint64(3)),
+      lastTimeUnixNano: Number(s.getUint64(4)),
+    };
+    const droppedRecordsValue = Number(s.getUint64(2));
+    if (!(droppedRecordsValue === 0)) {
+      out.droppedRecords = droppedRecordsValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ObservabilityPartial` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityPartialCodec: StructCodec<T.ObservabilityPartial> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setUint64(0, BigInt(v.rejectedRecords ?? 0));
+    if (v.message !== undefined) {
+      s.setText(0, v.message ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.ObservabilityPartial = {
+      rejectedRecords: Number(s.getUint64(0)),
+    };
+    const messageValue = s.getText(0);
+    if (!(messageValue === "")) {
+      out.message = messageValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ObservabilityRetry` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityRetryCodec: StructCodec<T.ObservabilityRetry> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    if (v.retryAfterMs !== undefined) {
+      s.setUint32(0, v.retryAfterMs ?? 0);
+    }
+    if (v.message !== undefined) {
+      s.setText(0, v.message ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.ObservabilityRetry = {
+    };
+    const retryAfterMsValue = s.getUint32(0);
+    if (!(retryAfterMsValue === 0)) {
+      out.retryAfterMs = retryAfterMsValue;
+    }
+    const messageValue = s.getText(0);
+    if (!(messageValue === "")) {
+      out.message = messageValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ObservabilityOutcome` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityOutcomeCodec: StructCodec<T.ObservabilityOutcome> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        break;
+      case "partial":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          ObservabilityPartialCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "retry":
+        s.setUint16(0, 2);
+        if (v.value != null) {
+          ObservabilityRetryCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "failed":
+        s.setUint16(0, 3);
+        s.setText(0, v.value ?? "");
+        break;
+      default:
+        throw unknownUnion("ObservabilityOutcome", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok" };
+      case 1:
+        return { kind: "partial", value: ObservabilityPartialCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 2:
+        return { kind: "retry", value: ObservabilityRetryCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 3:
+        return { kind: "failed", value: s.getText(0) };
+      default:
+        throw unknownUnion("ObservabilityOutcome", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `ObservabilityReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityReplyCodec: StructCodec<T.ObservabilityReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          ObservabilityOutcomeCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("ObservabilityReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: ObservabilityOutcomeCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("ObservabilityReply", disc);
+    }
+  },
+};
+
+/**
  * Wire codec for `FetchedStream` (4 data words, 5 pointers).
  *
  * @internal
@@ -15740,6 +16010,166 @@ export const ProvisioningDeprovisionResultsCodec: StructCodec<ProvisioningDeprov
   read(s, caps) {
     return {
       result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ObservabilityDestination.health` params envelope (0 data words, 0 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityDestinationHealthParamsCodec: StructCodec<ObservabilityDestinationHealthParams> = {
+  dataWords: 0,
+  pointerCount: 0,
+  write(s, v, caps) {
+    void s;
+    void v;
+    void caps;
+  },
+  read(s, caps) {
+    void caps;
+    void s;
+    return {};
+  },
+};
+
+/**
+ * Wire codec for the `ObservabilityDestination.health` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityDestinationHealthResultsCodec: StructCodec<ObservabilityDestinationHealthResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      HealthReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: HealthReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ObservabilityDestination.logs` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityDestinationLogsParamsCodec: StructCodec<ObservabilityDestinationLogsParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.batch != null) {
+      ObservabilityBatchCodec.write(s.initStruct(0, 5, 1), v.batch, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      batch: ObservabilityBatchCodec.read(s.getStruct(0, 5, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ObservabilityDestination.logs` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityDestinationLogsResultsCodec: StructCodec<ObservabilityDestinationLogsResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ObservabilityReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ObservabilityReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ObservabilityDestination.traces` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityDestinationTracesParamsCodec: StructCodec<ObservabilityDestinationTracesParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.batch != null) {
+      ObservabilityBatchCodec.write(s.initStruct(0, 5, 1), v.batch, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      batch: ObservabilityBatchCodec.read(s.getStruct(0, 5, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ObservabilityDestination.traces` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityDestinationTracesResultsCodec: StructCodec<ObservabilityDestinationTracesResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ObservabilityReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ObservabilityReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ObservabilityDestination.metrics` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityDestinationMetricsParamsCodec: StructCodec<ObservabilityDestinationMetricsParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.batch != null) {
+      ObservabilityBatchCodec.write(s.initStruct(0, 5, 1), v.batch, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      batch: ObservabilityBatchCodec.read(s.getStruct(0, 5, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ObservabilityDestination.metrics` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityDestinationMetricsResultsCodec: StructCodec<ObservabilityDestinationMetricsResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ObservabilityReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ObservabilityReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 
 /// Every entrypoint in declaration order (mirrors the Cap'n Proto enum).
-pub const ALL_ENTRYPOINTS: [Entrypoint; 13] = [
+pub const ALL_ENTRYPOINTS: [Entrypoint; 14] = [
     Entrypoint::Storefront,
     Entrypoint::Storage,
     Entrypoint::DatabaseAdapter,
@@ -28,6 +28,7 @@ pub const ALL_ENTRYPOINTS: [Entrypoint; 13] = [
     Entrypoint::Ingress,
     Entrypoint::Ai,
     Entrypoint::Provisioning,
+    Entrypoint::ObservabilityDestination,
 ];
 
 /// Entrypoints the host loads into their own registry (sources,
@@ -63,7 +64,8 @@ pub fn entrypoint_family(entrypoint: Entrypoint) -> PluginFamily {
         | Entrypoint::MetadataFiles
         | Entrypoint::Notifier
         | Entrypoint::Ai
-        | Entrypoint::Provisioning => PluginFamily::Integration,
+        | Entrypoint::Provisioning
+        | Entrypoint::ObservabilityDestination => PluginFamily::Integration,
     }
 }
 
@@ -80,7 +82,7 @@ pub enum PluginFamily {
     Source,
     /// Event consumer, job runner, remote library, CLI, OIDC bridge,
     /// metadata provider, media downloader, metadata file dialects,
-    /// notifier, or model plugin.
+    /// notifier, model plugin, or observability destination.
     Integration,
     /// Destination / output backend (`Storage` entrypoint).
     Output,
@@ -394,6 +396,157 @@ impl ProvisionGrantType {
         match self {
             Self::ApiToken => "api_token",
         }
+    }
+}
+
+/// Smallest `[observability].max_batch_bytes`, in bytes.
+pub const MIN_OBSERVABILITY_BATCH_BYTES: u32 = 64 * 1024;
+
+/// Most `[observability].max_batch_records`.
+pub const MAX_OBSERVABILITY_BATCH_RECORDS: u32 = 100_000;
+
+/// Smallest `[observability].max_record_bytes`, in bytes.
+pub const MIN_OBSERVABILITY_RECORD_BYTES: u32 = 1024;
+
+/// Longest `[observability].flush_interval`, in seconds.
+pub const MAX_OBSERVABILITY_FLUSH_SECONDS: u32 = 60;
+
+/// One of the three observability signals (`[observability].signals`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObservabilitySignalKind {
+    /// Log records: invocation logs, custom logs and errors.
+    Logs,
+    /// Spans.
+    Traces,
+    /// Metric data points.
+    Metrics,
+}
+
+impl ObservabilitySignalKind {
+    /// Every signal, in the order the settings document lists them.
+    pub const ALL: [Self; 3] = [Self::Logs, Self::Traces, Self::Metrics];
+
+    /// The `plugin.toml` and settings spelling.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Logs => "logs",
+            Self::Traces => "traces",
+            Self::Metrics => "metrics",
+        }
+    }
+}
+
+/// How a destination wants its batches encoded
+/// (`[observability].encoding`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ObservabilityEncodingKind {
+    /// OTLP/HTTP JSON, as Cloudflare destinations send (the default).
+    #[default]
+    OtlpJson,
+    /// OTLP/HTTP binary protobuf.
+    OtlpProtobuf,
+}
+
+impl ObservabilityEncodingKind {
+    /// The `plugin.toml` spelling.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OtlpJson => "otlp-json",
+            Self::OtlpProtobuf => "otlp-protobuf",
+        }
+    }
+}
+
+/// Temporality a destination wants its metric sums and histograms in
+/// (`[observability].temporality`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TemporalityKind {
+    /// Totals since the process started (the default, as most OTLP
+    /// backends expect).
+    #[default]
+    Cumulative,
+    /// Totals since the previous collection.
+    Delta,
+}
+
+impl TemporalityKind {
+    /// The `plugin.toml` and settings spelling.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cumulative => "cumulative",
+            Self::Delta => "delta",
+        }
+    }
+}
+
+/// Default `[observability].max_batch_bytes`: the ABI's cap, 8 MiB.
+fn default_observability_batch_bytes() -> u32 {
+    bookclerk_plugin_abi::MAX_OBSERVABILITY_BATCH_BYTES
+}
+
+/// Default `[observability].max_batch_records`.
+fn default_observability_batch_records() -> u32 {
+    10_000
+}
+
+/// Default `[observability].max_record_bytes`: 256 KiB.
+fn default_observability_record_bytes() -> u32 {
+    256 * 1024
+}
+
+/// Default `[observability].flush_interval`, in seconds.
+fn default_observability_flush_seconds() -> u32 {
+    10
+}
+
+/// `[observability]`: what an `observabilityDestination` plugin carries and
+/// how it wants its batches. Required for that entrypoint and forbidden
+/// without it.
+///
+/// The host batches from this table alone, so a sleeping destination is
+/// started only when a batch is ready for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObservabilityManifest {
+    /// The signals the plugin sends; never empty, each once.
+    pub signals: Vec<ObservabilitySignalKind>,
+    /// How batch bodies are encoded.
+    #[serde(default)]
+    pub encoding: ObservabilityEncodingKind,
+    /// The temporality the plugin wants by default for metrics; the
+    /// settings document may choose another per destination.
+    #[serde(default)]
+    pub temporality: TemporalityKind,
+    /// Largest batch body, in bytes: between
+    /// [`MIN_OBSERVABILITY_BATCH_BYTES`] and the ABI's 8 MiB cap.
+    #[serde(default = "default_observability_batch_bytes")]
+    pub max_batch_bytes: u32,
+    /// Most records in one batch: 1 to
+    /// [`MAX_OBSERVABILITY_BATCH_RECORDS`].
+    #[serde(default = "default_observability_batch_records")]
+    pub max_batch_records: u32,
+    /// Largest single record, in bytes; a larger one is dropped and
+    /// counted. Between [`MIN_OBSERVABILITY_RECORD_BYTES`] and
+    /// `max_batch_bytes`.
+    #[serde(default = "default_observability_record_bytes")]
+    pub max_record_bytes: u32,
+    /// Longest a record waits before its batch is sent, in seconds: 1 to
+    /// [`MAX_OBSERVABILITY_FLUSH_SECONDS`].
+    #[serde(default = "default_observability_flush_seconds")]
+    pub flush_interval: u32,
+}
+
+impl ObservabilityManifest {
+    /// Whether the plugin sends `signal`.
+    #[must_use]
+    pub fn sends(&self, signal: ObservabilitySignalKind) -> bool {
+        self.signals.contains(&signal)
     }
 }
 
@@ -1775,6 +1928,12 @@ pub struct PluginManifest {
     /// every other plugin; see [`ProvisioningManifest`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provisioning: Option<ProvisioningManifest>,
+    /// What an observability destination carries (`[observability]`):
+    /// required for plugins that export the `observabilityDestination`
+    /// entrypoint and forbidden for every other plugin; see
+    /// [`ObservabilityManifest`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observability: Option<ObservabilityManifest>,
     /// Model tasks the plugin serves and calls (`[ai]`); see
     /// [`AiManifest`].
     #[serde(default, skip_serializing_if = "AiManifest::is_default")]
@@ -2142,7 +2301,8 @@ impl PluginManifest {
     /// A plugin joins the `Source` / `Output` / `Database` / `Ingress` families through
     /// the matching named entrypoint and the `Integration` family through
     /// event consumers, queue consumers, crons, `RemoteLibrary`, `Cli`,
-    /// `Oidc`, `Metadata`, `Covers`, `MetadataFiles`, or `Notifier`.
+    /// `Oidc`, `Metadata`, `Covers`, `MetadataFiles`, `Notifier`, `Ai` or
+    /// `ObservabilityDestination`.
     ///
     /// Job triggers make a plugin an integration only when it has no
     /// `storefront`, `storage`, `databaseAdapter` or `ingress` entrypoint. Beside one of
@@ -2175,6 +2335,7 @@ impl PluginManifest {
                         || self.has_entrypoint(Entrypoint::MetadataFiles)
                         || self.has_entrypoint(Entrypoint::Notifier)
                         || self.has_entrypoint(Entrypoint::Ai)
+                        || self.has_entrypoint(Entrypoint::ObservabilityDestination)
                         || (self.has_entrypoint(Entrypoint::Cli) && !self.has_registry_entrypoint())
                 }
             };
@@ -2797,6 +2958,127 @@ impl PluginManifest {
         Ok(())
     }
 
+    /// Whether the plugin can reach any network: an outbound mode, a fetch
+    /// or TCP grant, or a setting whose value names a destination.
+    #[must_use]
+    pub fn reaches_network(&self) -> bool {
+        let network = &self.capabilities.network;
+        network.mode == NetworkMode::Outbound
+            || !network.domains.is_empty()
+            || !network.tcp.is_empty()
+            || !network.address_cidrs.is_empty()
+            || self.settings.iter().any(|setting| setting.network.is_some())
+    }
+
+    /// Checks the `[observability]` table against the plugin's entrypoints
+    /// and keeps an observability destination to that one job.
+    ///
+    /// A destination receives the library's redacted logs, traces and
+    /// metrics, so it may not be anything else: it exports only
+    /// `observabilityDestination` (and `provisioning` for a guided setup),
+    /// consumes and produces no events or queues, runs no jobs or crons,
+    /// serves no webhooks or sockets, raises no notifications, calls no
+    /// models, and binds a database only when it has no network access at
+    /// all, so what it keeps cannot leave the machine through it.
+    ///
+    /// The same rules, with the same messages, run in the TypeScript and
+    /// Python author tools (`manifest-cases.json`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Message`] for the first rule broken.
+    fn validate_observability(&self) -> Result<()> {
+        let exported = self.has_entrypoint(Entrypoint::ObservabilityDestination);
+        let table = match (exported, &self.observability) {
+            (true, None) => {
+                return Err(Error::message(
+                    "plugin.toml: `[observability]` is required for a plugin with the \
+                     `observabilityDestination` entrypoint",
+                ))
+            }
+            (false, Some(_)) => {
+                return Err(Error::message(
+                    "plugin.toml: `[observability]` needs the `observabilityDestination` \
+                     entrypoint",
+                ))
+            }
+            (false, None) => return Ok(()),
+            (true, Some(table)) => table,
+        };
+        if table.signals.is_empty() {
+            return Err(Error::message(
+                "plugin.toml: `[observability].signals` is empty",
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        if !table.signals.iter().all(|signal| seen.insert(*signal)) {
+            return Err(Error::message(
+                "plugin.toml: `[observability].signals` names a signal twice",
+            ));
+        }
+        let cap = bookclerk_plugin_abi::MAX_OBSERVABILITY_BATCH_BYTES;
+        if !(MIN_OBSERVABILITY_BATCH_BYTES..=cap).contains(&table.max_batch_bytes) {
+            return Err(Error::message(format!(
+                "plugin.toml: `[observability].max_batch_bytes` must be \
+                 {MIN_OBSERVABILITY_BATCH_BYTES}..={cap}"
+            )));
+        }
+        if !(1..=MAX_OBSERVABILITY_BATCH_RECORDS).contains(&table.max_batch_records) {
+            return Err(Error::message(format!(
+                "plugin.toml: `[observability].max_batch_records` must be \
+                 1..={MAX_OBSERVABILITY_BATCH_RECORDS}"
+            )));
+        }
+        if !(MIN_OBSERVABILITY_RECORD_BYTES..=table.max_batch_bytes)
+            .contains(&table.max_record_bytes)
+        {
+            return Err(Error::message(format!(
+                "plugin.toml: `[observability].max_record_bytes` must be \
+                 {MIN_OBSERVABILITY_RECORD_BYTES}..=max_batch_bytes"
+            )));
+        }
+        if !(1..=MAX_OBSERVABILITY_FLUSH_SECONDS).contains(&table.flush_interval) {
+            return Err(Error::message(format!(
+                "plugin.toml: `[observability].flush_interval` must be \
+                 1..={MAX_OBSERVABILITY_FLUSH_SECONDS}"
+            )));
+        }
+        if self.entrypoints.iter().any(|entrypoint| {
+            !matches!(
+                entrypoint,
+                Entrypoint::ObservabilityDestination | Entrypoint::Provisioning
+            )
+        }) {
+            return Err(Error::message(
+                "plugin.toml: an observability destination exports only \
+                 `observabilityDestination` (and `provisioning`)",
+            ));
+        }
+        let other_work = self.consumes_events()
+            || !self.events.producers.is_empty()
+            || self.consumes_queues()
+            || !self.queues.producers.is_empty()
+            || self.runs_jobs()
+            || self.runs_crons()
+            || !self.webhooks.is_empty()
+            || self.sockets.is_some()
+            || !self.notifications.types.is_empty()
+            || !self.ai.calls.is_empty();
+        if other_work {
+            return Err(Error::message(
+                "plugin.toml: an observability destination takes no events, queues, jobs, \
+                 crons, webhooks, sockets, notifications or model calls",
+            ));
+        }
+        if !self.databases.is_empty() && self.reaches_network() {
+            return Err(Error::message(
+                "plugin.toml: an observability destination binds a database only with no \
+                 network access",
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks the `[provisioning]` table against the plugin's entrypoints
     /// and settings.
     ///
@@ -3067,6 +3349,7 @@ impl PluginManifest {
         self.validate_notification_types()?;
         self.validate_ingress()?;
         self.validate_provisioning()?;
+        self.validate_observability()?;
         self.validate_ai()?;
         if self.credentials.is_some() && !self.has_entrypoint(Entrypoint::Storefront) {
             return Err(Error::message(

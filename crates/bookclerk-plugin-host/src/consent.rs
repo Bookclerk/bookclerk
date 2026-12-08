@@ -215,6 +215,11 @@ pub const CRON_BINDING_PREFIX: &str = "cron:";
 /// that task through its `AI` binding.
 pub const AI_TASK_BINDING_PREFIX: &str = "ai:";
 
+/// Grant `bindings` entry prefix for one `[observability].signals` entry
+/// (`observability:<signal>`, such as `observability:logs`): the host may
+/// hand that signal's redacted telemetry to the plugin.
+pub const OBSERVABILITY_BINDING_PREFIX: &str = "observability:";
+
 /// Grant `bindings` entry prefix for one `[capabilities.host_env]` name
 /// (`host_env:<NAME>`): the guest may read the host variable
 /// `BOOKCLERK_PLUGIN_<ID>_<NAME>` as `HOST_ENV.<NAME>`.
@@ -331,6 +336,12 @@ pub fn ai_task_grant(task: bookclerk_plugin_sdk::AiTask) -> String {
     format!("{AI_TASK_BINDING_PREFIX}{}", task.wire_name())
 }
 
+/// Grant token for receiving the observability signal `signal`.
+#[must_use]
+pub fn observability_grant(signal: bookclerk_plugin_manifest::ObservabilitySignalKind) -> String {
+    format!("{OBSERVABILITY_BINDING_PREFIX}{}", signal.as_str())
+}
+
 /// Grant token for firing the normalized cron schedule `cron`.
 #[must_use]
 pub fn cron_grant(cron: &str) -> String {
@@ -370,7 +381,8 @@ pub fn granted_queue_consumers(grant: &PluginGrant) -> Vec<String> {
 /// # Returns
 ///
 /// A short label for error messages (`cron`, `queue producer`,
-/// `queue consumer`, `model task`, `host variable`, `host file`), or `None`
+/// `queue consumer`, `model task`, `observability signal`, `host variable`,
+/// `host file`), or `None`
 /// for any other entry.
 fn manifest_token_kind(binding: &str) -> Option<&'static str> {
     if binding.starts_with(CRON_BINDING_PREFIX) {
@@ -381,6 +393,8 @@ fn manifest_token_kind(binding: &str) -> Option<&'static str> {
         Some("queue consumer")
     } else if binding.starts_with(AI_TASK_BINDING_PREFIX) {
         Some("model task")
+    } else if binding.starts_with(OBSERVABILITY_BINDING_PREFIX) {
+        Some("observability signal")
     } else if binding.starts_with(HOST_ENV_BINDING_PREFIX) {
         Some("host variable")
     } else if binding.starts_with(HOST_FILE_BINDING_PREFIX) {
@@ -785,6 +799,16 @@ impl PluginGrant {
     #[must_use]
     pub fn allows_ai_task(&self, task: bookclerk_plugin_sdk::AiTask) -> bool {
         grant_has_binding(self, &ai_task_grant(task))
+    }
+
+    /// True when this grant authorizes handing `signal` to the plugin's
+    /// observability destination handlers.
+    #[must_use]
+    pub fn allows_observability(
+        &self,
+        signal: bookclerk_plugin_manifest::ObservabilitySignalKind,
+    ) -> bool {
+        grant_has_binding(self, &observability_grant(signal))
     }
 
     /// True when this grant authorizes handling `job_type`.
@@ -1294,6 +1318,11 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
     for task in &manifest.ai.calls {
         bindings.insert(ai_task_grant(*task));
     }
+    if let Some(observability) = &manifest.observability {
+        for signal in &observability.signals {
+            bindings.insert(observability_grant(*signal));
+        }
+    }
     for name in &b.host_env {
         bindings.insert(host_env_grant(name));
     }
@@ -1637,6 +1666,19 @@ pub fn consent_summary(grant: &PluginGrant) -> Vec<String> {
             "Can run the library's models on text it chooses ({}); the text goes to the model \
              plugin that serves the task",
             tasks.join(", ")
+        ));
+    }
+    let signals: Vec<&str> = grant
+        .bindings
+        .iter()
+        .filter_map(|b| b.strip_prefix(OBSERVABILITY_BINDING_PREFIX))
+        .collect();
+    if !signals.is_empty() {
+        lines.push(format!(
+            "Receives the library's {} after redaction (secrets removed; book titles and \
+             paths kept unless the destination asks for stricter redaction) to send outside \
+             Bookclerk",
+            signals.join(", ")
         ));
     }
     let host_env = granted_host_env(grant);

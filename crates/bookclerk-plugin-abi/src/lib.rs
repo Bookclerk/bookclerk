@@ -5,7 +5,7 @@
 //! `describe()` advertises typed [`PluginCapabilities`], then
 //! `open(invocation, bindings)` returns the exported [`Entrypoints`]
 //! (`storefront`, `storage`, `databaseAdapter`, `remoteLibrary`, `cli`,
-//! `oidc`, `metadata`, `covers`, `metadataFiles`, `notifier`, `ai`, `provisioning`, plus the `eventConsumer` / `jobRunner` triggers). Host-granted
+//! `oidc`, `metadata`, `covers`, `metadataFiles`, `notifier`, `ai`, `provisioning`, `observabilityDestination`, plus the `eventConsumer` / `jobRunner` triggers). Host-granted
 //! [`Bindings`] carry `CONFIG` / `SECRETS`, the `EVENTS` publisher, and named
 //! `[[databases]]` sessions — the Workers `env` idiom.
 //!
@@ -51,6 +51,7 @@
 //! | [`methods`] | Capability / consent method name constants (`login`, `event`, …) |
 //! | [`notifications`] | Checks on notification messages, addresses, raises and notifier replies |
 //! | [`provision`] | Checks on what a guided setup (`provisioning`) returns |
+//! | [`observability`] | Checks on what an observability destination answers |
 //! | Crate-root DTOs | [`PluginDescribe`], health, CLI, destination objects |
 //! | [`kind`] | Kind-specific DTOs (source / integration / output) |
 //! | [`settings_schema`] | `[[settings]]` operator settings schema shared by manifest and host |
@@ -100,6 +101,7 @@ pub mod metadata_files;
 pub mod methods;
 pub mod network_grant;
 pub mod notifications;
+pub mod observability;
 pub mod origin;
 pub mod package_version;
 mod plugin_migration;
@@ -304,7 +306,9 @@ pub use limits::{
     MAX_METADATA_FILE_BYTES, MAX_METADATA_FILE_CHAPTERS, MAX_METADATA_FILE_DESCRIPTION_BYTES,
     MAX_METADATA_FILE_LIST_ENTRIES, MAX_METADATA_FILE_TEXT_BYTES, MAX_NOTIFICATION_FIELDS,
     MAX_NOTIFICATION_FIELD_BYTES, MAX_NOTIFICATION_HTML_BYTES, MAX_NOTIFICATION_TEXT_BYTES,
-    MAX_NOTIFICATION_TITLE_BYTES, MAX_NOTIFIER_ADDRESS_BYTES, MAX_ORIGIN_HEADERS,
+    MAX_NOTIFICATION_TITLE_BYTES, MAX_NOTIFIER_ADDRESS_BYTES, MAX_OBSERVABILITY_BATCH_BYTES,
+    MAX_OBSERVABILITY_MESSAGE_BYTES, MAX_OBSERVABILITY_RETRY_AFTER_MS, MAX_ORIGIN_HEADERS,
+    OBSERVABILITY_CALL_DEADLINE_MS,
     MAX_ORIGIN_HEADER_BYTES, MAX_ORIGIN_REFUSAL_BODY_BYTES, MAX_ORIGIN_SOCKETS_PER_INSTANCE,
     MAX_ORIGIN_TARGET_BYTES, MAX_PLUGIN_MIGRATION_OPS, MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES,
     MAX_PLUGIN_MIGRATION_TOTAL_OPS, MAX_PROVISION_SECRETS, MAX_PROVISION_SECRET_BYTES,
@@ -343,7 +347,7 @@ pub use roles::{
     BindingValues, Bindings, ByteRange, Cancellation, ContentSource, Database, Destination,
     Entrypoints, EventConsumer, EventPublisher, GuestDatabase, Ingress, JobController, JobRunner,
     KvNamespace, MediaDownloader, MetadataFiles, MetadataProvider, NamedKvBinding,
-    NamedQueueBinding, NeverCancel, NotificationRaiser, Notifier, Oidc, Origin, OriginReply,
+    NamedQueueBinding, NeverCancel, NotificationRaiser, Notifier, ObservabilityDestination, Oidc, Origin, OriginReply,
     PluginCli, PluginWorker, ProgressSink, Provisioning, QueueConsumer, QueueProducer, ReadResult,
     RemoteLibrary, ScheduledHandler, SocketHandler, Sockets, Source, WebhookHandler, Webhooks,
     PURCHASE_HINTS_BUDGET, PURCHASE_HINTS_CONCURRENCY,
@@ -358,7 +362,8 @@ pub use rpc::{
     ContentSourceClient, DatabaseClient, DestinationClient, DestinationServer, EventConsumerClient,
     EventPublisherClient, EventReadCodec, EventReadMessage, HostBindings, IngressClient,
     JobRunnerClient, KvNamespaceClient, MediaDownloaderClient, MetadataFilesClient,
-    MetadataProviderClient, NoOrigin, NotificationRaiserClient, NotifierClient, OidcClient,
+    MetadataProviderClient, NoOrigin, NotificationRaiserClient, NotifierClient,
+    ObservabilityDestinationClient, OidcClient,
     OpenedEntrypoints, OriginClient, PluginCliClient, PluginClient, PluginServer,
     ProvisioningClient, QueueConsumerClient, QueueProducerClient, RemoteLibraryClient,
     ScheduledHandlerClient, SocketCodec, SocketHandlerClient, SocketWireMessage, SocketsClient,

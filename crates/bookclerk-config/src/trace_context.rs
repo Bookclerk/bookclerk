@@ -252,7 +252,11 @@ pub fn otel_layer<S>() -> impl Layer<S> + Send + Sync + 'static
 where
     S: Subscriber + for<'a> LookupSpan<'a> + Send + Sync,
 {
-    let provider = SdkTracerProvider::builder().build();
+    // The tap's processor stands where a network exporter would; it copies
+    // nothing until the daemon installs an observability sink.
+    let provider = SdkTracerProvider::builder()
+        .with_span_processor(crate::telemetry_tap::TapSpanProcessor)
+        .build();
     let tracer = provider.tracer("bookclerk");
     tracing_opentelemetry::layer()
         .with_tracer(tracer)
