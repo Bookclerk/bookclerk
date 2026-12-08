@@ -1112,6 +1112,15 @@ pub async fn fetch_allocated_subject_candidates(
         });
         let fetch_id = plan.and_then(|(id, _)| id.map(str::to_string));
         if per_store == 0 {
+            // Not asked, but the follows were read afresh: a stored row a
+            // follow brought may name one since removed.
+            if let Some(followed) = followed.as_deref() {
+                let key = CandidateStore {
+                    key: &store_id,
+                    source: source.id(),
+                };
+                refresh_follow_origins(library, subject, key, taste.scope, followed).await?;
+            }
             continue;
         }
         let seeds = seeds.clone();
@@ -1760,6 +1769,57 @@ fn join_other_origin(origin: &mut String, other: &str) {
             origin.push_str(part);
         }
     }
+}
+
+/// Rewrites the follow parts of a store's stored rows from the follows
+/// read afresh, for a store this fetch does not ask: a part naming a
+/// removed follow goes (and a row left with no origin with it), and a row
+/// whose listing a follow still names keeps that follow's part. Nothing
+/// is written when no stored row came from a follow.
+///
+/// # Errors
+///
+/// Returns the library error.
+async fn refresh_follow_origins(
+    library: &LibraryStore,
+    subject: &DiscoverSubject,
+    store: CandidateStore<'_>,
+    scope: SeedScope,
+    followed: &[FollowedListing],
+) -> Result<()> {
+    let stored: Vec<_> = library
+        .list_discover_candidates(subject)
+        .await?
+        .into_iter()
+        .filter(|c| c.store_key == store.key)
+        .collect();
+    if !stored.iter().any(|c| from_a_follow(&c.origin)) {
+        return Ok(());
+    }
+    let followed_origin: HashMap<&str, &str> = followed
+        .iter()
+        .map(|f| (f.listing.id.as_str(), f.origin.as_str()))
+        .collect();
+    let rows: Vec<CandidateRef> = stored
+        .into_iter()
+        .filter_map(|c| {
+            let mut origin = without_follow_origin(&c.origin).unwrap_or_default();
+            if let Some(fresh) = followed_origin.get(c.listing.id.as_str()) {
+                join_follow_origin(&mut origin, fresh);
+            }
+            (!origin.is_empty()).then_some(CandidateRef {
+                listing_id: c.listing.id,
+                origin,
+                seed_title: c.seed_title,
+                seed_categories: c.seed_categories,
+                starter_genre: c.starter_genre,
+            })
+        })
+        .collect();
+    library
+        .replace_discover_candidates(subject, store, scope, &rows)
+        .await?;
+    Ok(())
 }
 
 /// Origin of a candidate a follow brings, before the followed name; the
@@ -7398,6 +7458,67 @@ mod tests {
             .await
             .candidates
             .is_empty());
+
+        // A store this fetch does not ask still has its follow parts
+        // rewritten from the follows read afresh, keeping other origins.
+        let key = CandidateStore {
+            key: "rel",
+            source: "rel",
+        };
+        let stored = |origin: &str| CandidateRef {
+            listing_id: listing.id.clone(),
+            origin: origin.to_string(),
+            seed_title: None,
+            seed_categories: None,
+            starter_genre: None,
+        };
+        let origins = || async {
+            library
+                .list_discover_candidates(&subject)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|c| c.store_key == "rel")
+                .map(|c| c.origin)
+                .collect::<Vec<_>>()
+        };
+        library
+            .replace_discover_candidates(
+                &subject,
+                key,
+                SeedScope::Household,
+                &[stored("you follow Gone; rel deals")],
+            )
+            .await
+            .unwrap();
+        refresh_follow_origins(&library, &subject, key, SeedScope::Household, &followed)
+            .await
+            .unwrap();
+        assert_eq!(origins().await, ["rel deals; you follow Saga"]);
+        refresh_follow_origins(&library, &subject, key, SeedScope::Household, &[])
+            .await
+            .unwrap();
+        assert_eq!(
+            origins().await,
+            ["rel deals"],
+            "an unfollow strips its part"
+        );
+        library
+            .replace_discover_candidates(
+                &subject,
+                key,
+                SeedScope::Household,
+                &[stored("you follow Gone")],
+            )
+            .await
+            .unwrap();
+        refresh_follow_origins(&library, &subject, key, SeedScope::Household, &[])
+            .await
+            .unwrap();
+        assert!(
+            origins().await.is_empty(),
+            "a row only a follow brought goes"
+        );
     }
 
     /// A listing a deal and a follow both found keeps the follow in its

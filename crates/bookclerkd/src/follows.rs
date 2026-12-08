@@ -56,9 +56,6 @@ const MAX_TITLES_NAMED: usize = 5;
 /// How often the waiter for a running check looks whether it ended.
 const RECHECK_POLL: Duration = Duration::from_secs(15);
 
-/// Most looks before the waiter queues a check anyway (one hour).
-const RECHECK_MAX_POLLS: u32 = 240;
-
 /// Set while a waiter for a running check exists, so a burst of changes
 /// starts one.
 static RECHECK_WAITING: AtomicBool = AtomicBool::new(false);
@@ -566,12 +563,18 @@ pub(crate) async fn queue_check(state: &Arc<AppState>, delay: Duration) {
     }
     let state = Arc::clone(state);
     bookclerk_config::task::spawn(async move {
-        for _ in 0..RECHECK_MAX_POLLS {
+        // Wait as long as the check runs: queueing while it still runs
+        // would be refused as a duplicate and leave the change unchecked.
+        // A check whose lease lapsed died; whoever reclaims it runs the
+        // whole check again, which reads this change too.
+        loop {
             tokio::time::sleep(RECHECK_POLL).await;
             let library = state.library_snapshot().await;
             // A failed read is no sign the check ended: look again.
             match library.get_job(&id).await {
-                Ok(Some(job)) if job.state == JobState::Running => {}
+                Ok(Some(job))
+                    if job.state == JobState::Running
+                        && job.lease_expires_at.is_none_or(|at| at > Utc::now()) => {}
                 Err(err) => warn!(error = %err, "the running follow check could not be read"),
                 Ok(_) => break,
             }

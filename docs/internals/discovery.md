@@ -2356,7 +2356,9 @@ per person and series or person, keyed by the Discover subject key
   are no full answer from a store, so a store whose calls failed keeps
   its earlier candidates beside them, without their old follow parts:
   the follows are read afresh, and a stored part could name one removed
-  since. They fill the **From what you follow** shelf, after **Finish
+  since. A store this fetch does not ask (its share of calls is zero)
+  keeps its candidates too, with their follow parts rewritten from the
+  follows read afresh. They fill the **From what you follow** shelf, after **Finish
   these series**. A change of follow refetches only that person's
   shelves.
 
