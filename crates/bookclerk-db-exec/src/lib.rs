@@ -68,8 +68,9 @@ pub use bookclerk_plugin_abi::DbPlanStatementKind;
 pub use bookclerk_plugin_abi::{AdapterExecuteRequest, GuestReceiptPersist};
 pub use canonical::{build_canonical, canonical_statement, execute_canonical, query_canonical};
 pub use classify::{
-    classify_db_err, classify_db_err_message, is_engine_answer, is_retryable_abort,
-    is_retryable_abort_code, is_schema_apply_retryable, DbErrorClass,
+    classify_db_err, classify_db_err_message, is_commit_rollback_code,
+    is_confirmed_commit_rollback, is_retryable_abort, is_retryable_abort_code,
+    is_schema_apply_retryable, DbErrorClass,
 };
 pub use exec::{
     cap_query_sql, encoded_proxy_row_len, execute_physical_sql, json_cell_utf8_len,

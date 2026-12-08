@@ -67,15 +67,30 @@ pub fn is_retryable_abort(err: &DbErr) -> bool {
     sqlx_engine_code(err).is_some_and(|code| is_retryable_abort_code(&code))
 }
 
-/// Whether the engine itself answered `err` (a driver `Database` error
-/// carrying an engine code), as opposed to a transport, pool or protocol
-/// failure where the engine's verdict never arrived.
+/// Whether the engine answered a failed `COMMIT` with `err` in a way that
+/// proves the transaction rolled back.
 ///
-/// A failed `COMMIT` the engine answered is a confirmed rollback; any other
-/// failure leaves the commit's outcome unknown.
+/// Only a driver `Database` error carrying a code that
+/// [`is_commit_rollback_code`] accepts qualifies. A transport, pool or
+/// protocol failure, or an engine code that does not settle the outcome
+/// (PostgreSQL's `08007` `transaction_resolution_unknown` or `40003`
+/// `statement_completion_unknown`, a connection-exception class `08` code),
+/// leaves the commit's outcome unknown.
 #[must_use]
-pub fn is_engine_answer(err: &DbErr) -> bool {
-    sqlx_engine_code(err).is_some()
+pub fn is_confirmed_commit_rollback(err: &DbErr) -> bool {
+    sqlx_engine_code(err).is_some_and(|code| is_commit_rollback_code(&code))
+}
+
+/// Whether one engine code answering a failed `COMMIT` proves the
+/// transaction did not take effect: a retryable abort
+/// ([`is_retryable_abort_code`]), an integrity constraint violation
+/// (SQLSTATE class `23`), or SQLite's `SQLITE_CONSTRAINT` family.
+#[must_use]
+pub fn is_commit_rollback_code(token: &str) -> bool {
+    let upper = token.to_ascii_uppercase();
+    is_retryable_abort_code(&upper)
+        || (upper.len() == 5 && upper.starts_with("23"))
+        || upper.starts_with("SQLITE_CONSTRAINT")
 }
 
 /// Whether one driver code marks a confirmed, retryable abort: a
@@ -214,15 +229,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn transport_failures_are_not_engine_answers() {
+    fn transport_failures_do_not_confirm_a_commit_rollback() {
         let io = DbErr::Query(RuntimeErr::SqlxError(std::sync::Arc::new(
             sea_orm::sqlx::Error::Io(std::io::Error::other("connection reset")),
         )));
-        assert!(!is_engine_answer(&io));
-        assert!(!is_engine_answer(&DbErr::Conn(RuntimeErr::Internal(
-            "gone".into()
-        ))));
-        assert!(!is_engine_answer(&DbErr::Custom("proxy".into())));
+        assert!(!is_confirmed_commit_rollback(&io));
+        assert!(!is_confirmed_commit_rollback(&DbErr::Conn(
+            RuntimeErr::Internal("gone".into())
+        )));
+        assert!(!is_confirmed_commit_rollback(&DbErr::Custom(
+            "proxy".into()
+        )));
+    }
+
+    #[test]
+    fn only_codes_that_settle_the_commit_confirm_a_rollback() {
+        for token in [
+            "40001",
+            "40P01",
+            "23505",
+            "23503",
+            "SQLITE_BUSY",
+            "SQLITE_CONSTRAINT_UNIQUE",
+            "5",
+        ] {
+            assert!(is_commit_rollback_code(token), "{token}");
+        }
+        for token in [
+            "08007", "40003", "08006", "57P01", "53300", "42501", "23", "",
+        ] {
+            assert!(!is_commit_rollback_code(token), "{token}");
+        }
     }
 
     #[test]

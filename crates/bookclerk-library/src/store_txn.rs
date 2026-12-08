@@ -356,13 +356,17 @@ impl StoreTxnAttempt for NativeAttempt {
                 retryable: true,
                 error: LibraryError::Orm(err),
             },
-            // The engine answered the commit with an error: rolled back.
-            Err(err) if bookclerk_db_exec::is_engine_answer(&err) => StoreCommit::Aborted {
-                retryable: false,
-                error: LibraryError::Orm(err),
-            },
+            // The engine answered the commit with a code that proves the
+            // rollback (a constraint failed at commit).
+            Err(err) if bookclerk_db_exec::is_confirmed_commit_rollback(&err) => {
+                StoreCommit::Aborted {
+                    retryable: false,
+                    error: LibraryError::Orm(err),
+                }
+            }
             // A transport, pool or protocol failure (sea-orm reports most as
-            // `DbErr::Query`): the commit may have landed.
+            // `DbErr::Query`), or an engine code that does not settle the
+            // outcome (`08007`, `40003`): the commit may have landed.
             Err(err) => StoreCommit::Unknown(err.to_string()),
         }
     }
