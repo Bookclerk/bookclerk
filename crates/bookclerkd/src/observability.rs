@@ -8,7 +8,6 @@
 //! settings document on every `configuration.changed` delivery plus a slow
 //! backstop, so a change applies everywhere without a restart.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -26,12 +25,13 @@ use bookclerk_observability::settings::{
     check_destinations, destination_name, ObservabilitySettingsV1,
 };
 use bookclerk_observability::{
-    DestinationKey, Pipeline, Plan, ResourceBase, RunningDestination, Sender,
+    DestinationKey, DestinationsByName, Pipeline, Plan, ResourceBase, RunningDestination, Sender,
 };
 use bookclerk_plugin_abi::{ObservabilityBatch, ObservabilityOutcome, PluginError};
 use bookclerk_plugin_manifest::ObservabilityManifest;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
+use tracing::Instrument as _;
 
 use crate::api::AppState;
 use crate::config_authority::{events_error, RevisionConflict};
@@ -116,9 +116,14 @@ pub(crate) fn start(state: &Arc<AppState>) {
     let state = Arc::clone(state);
     bookclerk_config::task::spawn_service("observability.refresh", async move {
         loop {
-            if let Err(err) = refresh(&state).await {
-                tracing::warn!(error = %err, "observability settings refresh failed");
+            let pass = bookclerk_config::task::pass_span("observability.refresh");
+            async {
+                if let Err(err) = refresh(&state).await {
+                    tracing::warn!(error = %err, "observability settings refresh failed");
+                }
             }
+            .instrument(pass)
+            .await;
             tokio::select! {
                 () = REFRESH.notified() => {}
                 () = tokio::time::sleep(BACKSTOP) => {}
@@ -153,7 +158,12 @@ async fn refresh(state: &AppState) -> anyhow::Result<()> {
         .unwrap_or_default();
     let resource = resource_base(state, &library).await;
     let running = running_destinations(state, &library).await?;
-    let (plan, notes) = Plan::resolve(&settings, resource, |name| running.get(name).cloned());
+    let (plan, mut notes) = Plan::resolve(&settings, resource, |name| {
+        running.unique.get(name).cloned()
+    });
+    notes.extend(running.ambiguous.iter().map(|name| {
+        format!("destination `{name}` names more than one instance here; it receives nothing")
+    }));
     if *pipeline.plan() != plan {
         for note in notes {
             tracing::info!(note = %note, "observability destination not used here");
@@ -202,7 +212,7 @@ fn host_name() -> Option<String> {
 async fn running_destinations(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
-) -> anyhow::Result<BTreeMap<String, RunningDestination>> {
+) -> anyhow::Result<DestinationsByName<RunningDestination>> {
     let destinations: Vec<(String, String, ObservabilityManifest)> = {
         let integrations = state.integrations.read().await;
         integrations
@@ -218,7 +228,7 @@ async fn running_destinations(
             .collect()
     };
     if destinations.is_empty() {
-        return Ok(BTreeMap::new());
+        return Ok(DestinationsByName::default());
     }
     let instances = list_all_plugin_instances(library).await?;
     Ok(destinations
@@ -249,7 +259,7 @@ const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 async fn installed_destinations(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
-) -> Result<BTreeMap<String, ObservabilityManifest>, Response> {
+) -> Result<DestinationsByName<ObservabilityManifest>, Response> {
     let config = state.config.read().await.clone();
     // Unlike the settings page's best-effort listing, a failed discovery
     // must not read as "no such destination".
@@ -551,6 +561,7 @@ mod tests {
         assert!(running_destinations(&state, &library)
             .await
             .unwrap()
+            .unique
             .is_empty());
         let resource = resource_base(&state, &library).await;
         assert_eq!(resource.service_version, env!("CARGO_PKG_VERSION"));

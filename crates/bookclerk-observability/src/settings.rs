@@ -521,6 +521,43 @@ pub fn destination_name(display_name: &str, plugin_id: &str) -> String {
     }
 }
 
+/// Destination instances by destination name, with the names more than one
+/// instance answers to set apart: a route to such a name is ambiguous, so
+/// it reaches neither instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DestinationsByName<T> {
+    /// Names exactly one instance answers to.
+    pub unique: BTreeMap<String, T>,
+    /// Names two or more instances answer to.
+    pub ambiguous: BTreeSet<String>,
+}
+
+impl<T> Default for DestinationsByName<T> {
+    fn default() -> Self {
+        Self {
+            unique: BTreeMap::new(),
+            ambiguous: BTreeSet::new(),
+        }
+    }
+}
+
+impl<T> FromIterator<(String, T)> for DestinationsByName<T> {
+    fn from_iter<I: IntoIterator<Item = (String, T)>>(entries: I) -> Self {
+        let mut out = Self::default();
+        for (name, value) in entries {
+            if out.ambiguous.contains(&name) {
+                continue;
+            }
+            if out.unique.remove(&name).is_some() {
+                out.ambiguous.insert(name);
+            } else {
+                out.unique.insert(name, value);
+            }
+        }
+        out
+    }
+}
+
 /// Refuses a document that names a destination no installed observability
 /// destination instance answers to, or routes a signal to one whose plugin
 /// does not carry it.
@@ -529,14 +566,14 @@ pub fn destination_name(display_name: &str, plugin_id: &str) -> String {
 ///
 /// * `settings` - The document to check.
 /// * `installed` - Each destination instance's `[observability]` table, by
-///   destination name.
+///   destination name, with the names several instances share.
 ///
 /// # Errors
 ///
 /// Returns an error naming the first destination that does not fit.
 pub fn check_destinations(
     settings: &ObservabilitySettingsV1,
-    installed: &BTreeMap<String, bookclerk_plugin_manifest::ObservabilityManifest>,
+    installed: &DestinationsByName<bookclerk_plugin_manifest::ObservabilityManifest>,
 ) -> Result<(), InvalidSettings> {
     use bookclerk_plugin_manifest::ObservabilitySignalKind as Signal;
     let routes = settings
@@ -559,7 +596,12 @@ pub fn check_destinations(
                 .map(|d| (d.name(), Signal::Metrics)),
         );
     for (name, signal) in routes {
-        let Some(table) = installed.get(name) else {
+        if installed.ambiguous.contains(name) {
+            return Err(InvalidSettings(format!(
+                "more than one observability destination instance is named `{name}`; rename one"
+            )));
+        }
+        let Some(table) = installed.unique.get(name) else {
             return Err(InvalidSettings(format!(
                 "no observability destination instance is named `{name}`"
             )));
@@ -903,10 +945,23 @@ mod tests {
             max_record_bytes: 1 << 16,
             flush_interval: 10,
         };
-        let installed = BTreeMap::from([
+        let installed: DestinationsByName<_> = [
             ("otlp".to_string(), table(&ObservabilitySignalKind::ALL)),
             ("loki".to_string(), table(&[ObservabilitySignalKind::Logs])),
-        ]);
+            ("twin".to_string(), table(&ObservabilitySignalKind::ALL)),
+            ("twin".to_string(), table(&ObservabilitySignalKind::ALL)),
+            ("twin".to_string(), table(&ObservabilitySignalKind::ALL)),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(installed.unique.len(), 2);
+        assert!(installed.ambiguous.contains("twin"));
+        let twin: ObservabilitySettingsV1 =
+            serde_json::from_str(r#"{"logs":{"destinations":["twin"]}}"#).unwrap();
+        assert!(check_destinations(&twin, &installed)
+            .unwrap_err()
+            .0
+            .contains("more than one"));
         let ok: ObservabilitySettingsV1 = serde_json::from_str(
             r#"{"logs":{"destinations":["otlp","loki"]},"traces":{"destinations":["otlp"]},"metrics":{"destinations":["otlp"]}}"#,
         )

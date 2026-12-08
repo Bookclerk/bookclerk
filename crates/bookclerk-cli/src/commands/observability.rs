@@ -5,8 +5,6 @@
 //! applies a change at its next settings refresh. The CLI itself sends no
 //! telemetry: its commands run in the daemon, which sends their work.
 
-use std::collections::BTreeMap;
-
 use bookclerk_config::Config;
 use bookclerk_library::control_plane::{
     list_all_plugin_instances, load_observability_settings, replace_observability_settings,
@@ -137,11 +135,13 @@ fn lookup(document: &serde_json::Value, key: &str) -> Option<serde_json::Value> 
 }
 
 /// Each installed observability destination instance's `[observability]`
-/// table, by destination name.
+/// table, by destination name, with the names several instances share.
 async fn installed_destinations(
     config: &Config,
     store: &bookclerk_library::LibraryStore,
-) -> anyhow::Result<BTreeMap<String, bookclerk_observability::ObservabilityManifest>> {
+) -> anyhow::Result<
+    bookclerk_observability::DestinationsByName<bookclerk_observability::ObservabilityManifest>,
+> {
     let plugins = bookclerk_plugin_host::discover_plugins(config)?;
     let instances = list_all_plugin_instances(store).await?;
     Ok(instances

@@ -31,4 +31,4 @@ pub use bookclerk_plugin_manifest::ObservabilityManifest;
 pub use encode::ResourceBase;
 pub use pipeline::{Pipeline, Sender};
 pub use plan::{DestinationKey, Plan, RunningDestination};
-pub use settings::{InvalidSettings, ObservabilitySettingsV1};
+pub use settings::{DestinationsByName, InvalidSettings, ObservabilitySettingsV1};

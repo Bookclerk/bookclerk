@@ -607,3 +607,73 @@ fn signals_and_temporalities_map_to_the_abi() {
         MetricsTemporality::Delta
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn metrics_batches_keep_the_record_limit() {
+    use opentelemetry::KeyValue;
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    let mut plan = plan_for(
+        r#"{"enabled":true,"metrics":{"interval":10,"destinations":["sink"]}}"#,
+        vec![ObservabilitySignalKind::Metrics],
+        64 * 1024,
+        4096,
+    );
+    plan.destinations[0].manifest.max_batch_records = 1;
+    pipeline.apply(plan);
+    for route in ["/a", "/b", "/c"] {
+        pipeline.span(crate::metrics::tests::finished(
+            "http.request",
+            vec![
+                KeyValue::new("method", "GET"),
+                KeyValue::new("route", route),
+            ],
+        ));
+    }
+    settle().await;
+    tokio::time::advance(Duration::from_secs(11)).await;
+    for _ in 0..20 {
+        settle().await;
+    }
+    let metrics = batches_of(&script, ObservabilitySignal::Metrics);
+    assert!(metrics.len() > 3, "{} batches", metrics.len());
+    assert!(metrics.iter().all(|b| b.record_count == 1));
+    let points: usize = metrics
+        .iter()
+        .map(|b| data_points(&ExportMetricsServiceRequest::decode(b.body.as_slice()).unwrap()))
+        .sum();
+    assert_eq!(points, metrics.len());
+    assert_eq!(dropped_total(&pipeline), 0);
+}
+
+#[test]
+fn a_single_point_cannot_be_split() {
+    use opentelemetry_proto::tonic::metrics::v1::{
+        metric::Data, Gauge, Metric, NumberDataPoint, ResourceMetrics, ScopeMetrics,
+    };
+    let request = |points: usize| ExportMetricsServiceRequest {
+        resource_metrics: vec![ResourceMetrics {
+            scope_metrics: vec![ScopeMetrics {
+                metrics: vec![Metric {
+                    data: Some(Data::Gauge(Gauge {
+                        data_points: vec![NumberDataPoint::default(); points],
+                    })),
+                    ..Metric::default()
+                }],
+                ..ScopeMetrics::default()
+            }],
+            ..ResourceMetrics::default()
+        }],
+    };
+    assert_eq!(split_metrics(request(1)).len(), 1);
+    let parts = split_metrics(request(3));
+    assert_eq!(
+        parts.iter().map(data_points).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(
+        split_metrics(ExportMetricsServiceRequest::default()).len(),
+        1
+    );
+}

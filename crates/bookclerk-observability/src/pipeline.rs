@@ -644,8 +644,12 @@ impl Pipeline {
                 lane.lost(dropped);
                 return;
             }
+            // A metrics collection is queued whole, so it alone can hold
+            // more data points than a batch may carry.
+            let too_many = items.iter().map(|q| u64::from(q.records)).sum::<u64>()
+                > u64::from(config.max_batch_records);
             match self.body(lane.signal, config, &items) {
-                Ok(body) if body.len() <= config.max_batch_bytes => break body,
+                Ok(body) if body.len() <= config.max_batch_bytes && !too_many => break body,
                 Ok(_) if items.len() > 1 => {
                     let rest = items.split_off(items.len() / 2);
                     lane.put_back(rest);
@@ -836,8 +840,9 @@ fn backoff(attempt: u32) -> Duration {
     Duration::from_secs(1u64 << attempt.saturating_sub(1).min(6)).min(Duration::from_secs(60))
 }
 
-/// Halves a metrics request by metric, so each piece fits a batch.
-/// Returns one piece when it holds a single metric.
+/// Halves a metrics request by metric, so each piece fits a batch; a
+/// request with a single metric is halved by data point instead. Returns
+/// one piece when it holds a single data point.
 fn split_metrics(request: ExportMetricsServiceRequest) -> Vec<ExportMetricsServiceRequest> {
     use opentelemetry_proto::tonic::metrics::v1::{ResourceMetrics, ScopeMetrics};
     let total: usize = request
@@ -847,7 +852,7 @@ fn split_metrics(request: ExportMetricsServiceRequest) -> Vec<ExportMetricsServi
         .map(|s| s.metrics.len())
         .sum();
     if total < 2 {
-        return vec![request];
+        return split_points(request);
     }
     let half = total / 2;
     let mut first = ExportMetricsServiceRequest::default();
@@ -882,6 +887,66 @@ fn split_metrics(request: ExportMetricsServiceRequest) -> Vec<ExportMetricsServi
         }
     }
     vec![first, second]
+}
+
+/// Halves the data points of a request that holds one metric. Returns the
+/// request whole when it holds no metric or a single data point.
+fn split_points(mut request: ExportMetricsServiceRequest) -> Vec<ExportMetricsServiceRequest> {
+    use opentelemetry_proto::tonic::metrics::v1::metric::Data;
+    /// Moves the back half of `points` into a new vector.
+    fn back_half<T>(points: &mut Vec<T>) -> Vec<T> {
+        let half = points.len() / 2;
+        points.split_off(half)
+    }
+    let Some(metric) = request
+        .resource_metrics
+        .iter_mut()
+        .flat_map(|r| &mut r.scope_metrics)
+        .flat_map(|s| &mut s.metrics)
+        .next()
+    else {
+        return vec![request];
+    };
+    let mut second = metric.clone();
+    let moved = match (&mut metric.data, &mut second.data) {
+        (Some(Data::Gauge(a)), Some(Data::Gauge(b))) if a.data_points.len() > 1 => {
+            b.data_points = back_half(&mut a.data_points);
+            true
+        }
+        (Some(Data::Sum(a)), Some(Data::Sum(b))) if a.data_points.len() > 1 => {
+            b.data_points = back_half(&mut a.data_points);
+            true
+        }
+        (Some(Data::Histogram(a)), Some(Data::Histogram(b))) if a.data_points.len() > 1 => {
+            b.data_points = back_half(&mut a.data_points);
+            true
+        }
+        (Some(Data::ExponentialHistogram(a)), Some(Data::ExponentialHistogram(b)))
+            if a.data_points.len() > 1 =>
+        {
+            b.data_points = back_half(&mut a.data_points);
+            true
+        }
+        (Some(Data::Summary(a)), Some(Data::Summary(b))) if a.data_points.len() > 1 => {
+            b.data_points = back_half(&mut a.data_points);
+            true
+        }
+        _ => false,
+    };
+    if !moved {
+        return vec![request];
+    }
+    let mut other = request.clone();
+    if let Some(slot) = other
+        .resource_metrics
+        .iter_mut()
+        .flat_map(|r| &mut r.scope_metrics)
+        .flat_map(|s| &mut s.metrics)
+        .next()
+    {
+        *slot = second;
+    }
+    vec![request, other]
 }
 
 impl TelemetrySink for Pipeline {

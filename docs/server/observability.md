@@ -46,7 +46,9 @@ Each destination chooses how much (see [Redaction](#redaction)).
    [Managing plugins](plugins.md)). Its default instance is the
    destination named `otlp`; create more instances with
    `bookclerk plugins instances create otlp --name <name>` to send to
-   several platforms.
+   several platforms. Give each instance its own name: settings that
+   route to a name two instances share are refused, and a node running
+   both sends that name nothing.
 2. Choose a preset and give it the token from your platform. The token
    is read from stdin, never from the command line:
 
@@ -221,6 +223,8 @@ with `current_revision`. Both need the operator (see the
 
 - Each destination and signal has its own in-memory buffer of 8 MiB; when
   it is full the oldest records are dropped. Nothing is written to disk.
+- A metrics collection that is over the plugin's size or count limit is
+  split by metric, then by data point, and goes out in several batches.
 - A batch is sent when it reaches the plugin's size or count limit, or
   after its flush interval. A sleeping destination plugin is woken at
   most once a minute for its batches.
