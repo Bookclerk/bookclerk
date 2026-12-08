@@ -206,8 +206,8 @@ fn child_network_outbound(allowed: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `NetPolicy::OutboundListen` must allow the OAuth callback listener — a bind
-/// on a kernel-assigned port — while still narrowing what can be claimed.
+/// `NetPolicy::OutboundListen` must allow a listener on a kernel-assigned port
+/// while still narrowing what can be claimed.
 fn child_network_outbound_listen(allowed: &Path) -> Result<(), String> {
     Policy::new("test-network-outbound-listen")
         .write(allowed)
@@ -216,7 +216,7 @@ fn child_network_outbound_listen(allowed: &Path) -> Result<(), String> {
         .confine_current_process()
         .map_err(|err| format!("confinement failed: {err}"))?;
 
-    // This is the bind `audible-rs` performs for the login callback.
+    // A bind on port 0: the only listener the policy admits.
     let listener = std::net::TcpListener::bind("127.0.0.1:0")
         .map_err(|err| format!("ephemeral bind refused under OutboundListen: {err}"))?;
     let port = listener
@@ -471,10 +471,11 @@ fn outbound_policy_allows_sockets_but_refuses_listeners() {
     );
 }
 
-/// The Audible guest binds a loopback callback server during interactive login,
-/// so the plugin jail has to permit that one bind without opening up the rest.
+/// `OutboundListen` permits a bind on a kernel-assigned port without opening
+/// up the rest. No plugin guest is spawned with it since browser sign-in moved
+/// to the host, but the policy stays part of the sandbox contract.
 #[test]
-fn outbound_listen_policy_allows_an_oauth_callback_listener() {
+fn outbound_listen_policy_allows_an_ephemeral_listener() {
     if !backend_enforces_filesystem() {
         eprintln!("skipping: no confinement on this host");
         return;
