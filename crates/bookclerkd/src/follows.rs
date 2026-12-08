@@ -27,7 +27,10 @@ use bookclerk_library::{
     FollowRequest, FollowRow, FollowSet, FollowedWorks, JobKind, JobPayload, JobState, JobTrigger,
     LibraryError, LibraryStore, SeriesWishRequest, TrackGroup, WorkFacet, WorkScope,
 };
-use bookclerk_plugin_abi::{NotificationAlertAction, NotificationAudience, NotificationSeverity};
+use bookclerk_plugin_abi::{
+    NotificationAlertAction, NotificationAudience, NotificationSeverity,
+    MAX_NOTIFICATION_TEXT_BYTES, MAX_NOTIFICATION_TITLE_BYTES,
+};
 use chrono::Utc;
 use serde::Serialize;
 use tracing::warn;
@@ -818,6 +821,44 @@ async fn check_followed(
     Ok((sent, made))
 }
 
+/// `text` as one line a notification accepts: control and
+/// [layout](bookclerk_plugin_abi::notifications::is_layout_char) characters become
+/// spaces, since catalog text may carry them and the message rules refuse
+/// them.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() || bookclerk_plugin_abi::notifications::is_layout_char(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// `text` cut to at most `max` UTF-8 bytes at a character boundary, ending
+/// in an ellipsis when cut, so a long catalog title still fits the message
+/// rules rather than losing the notification.
+fn clipped(mut text: String, max: usize) -> String {
+    const MORE: &str = "…";
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max.saturating_sub(MORE.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push_str(MORE);
+    text
+}
+
+/// A notification byte limit as a length.
+fn notification_cap(limit: u32) -> usize {
+    usize::try_from(limit).unwrap_or(usize::MAX)
+}
+
 /// Sends one patron notification naming a follow's new titles.
 ///
 /// # Returns
@@ -846,20 +887,22 @@ async fn notify_new_titles(
     let Some(first) = titles.first() else {
         return Ok(false);
     };
-    let name = &followed.entity.name;
+    let name = one_line(&followed.entity.name);
     let title = match titles.len() {
-        1 => format!("New from {name}: {first}"),
+        1 => format!("New from {name}: {}", one_line(first)),
         n => format!("{n} new titles from {name}"),
     };
+    let title = clipped(title, notification_cap(MAX_NOTIFICATION_TITLE_BYTES));
     let mut text = titles
         .iter()
         .take(MAX_TITLES_NAMED)
-        .cloned()
+        .map(|t| one_line(t))
         .collect::<Vec<_>>()
         .join("\n");
     if titles.len() > MAX_TITLES_NAMED {
         text.push_str(&format!("\nand {} more", titles.len() - MAX_TITLES_NAMED));
     }
+    let text = clipped(text, notification_cap(MAX_NOTIFICATION_TEXT_BYTES));
     let link_path = match kind {
         FollowKind::Series => format!("/series/{}", followed.entity.id),
         FollowKind::Author => format!("/authors/{}", followed.entity.id),

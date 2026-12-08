@@ -343,12 +343,26 @@ impl LibraryStore {
                         params,
                     ));
                 }
-                // Without a notification choice the column is not written,
-                // so a change saved since `notify` was read stays.
-                let (notify_set, mut params) = match choice.notify {
-                    Some(chosen) => ("notify = ?, ", vec![batch::int(i64::from(chosen))]),
-                    None => ("", Vec::new()),
-                };
+                // Folding a merge's rows into a newer one keeps the oldest
+                // row's settings: that row is the follow the list shows
+                // and the check acts on.
+                let oldest = mine
+                    .first()
+                    .copied()
+                    .filter(|r| r.entity_id != keeper.entity_id);
+                // Without a notification choice the column is not written
+                // (unless the oldest row's choice moves over), so a change
+                // saved since `notify` was read stays.
+                let mut notify_set = String::new();
+                let mut params = Vec::new();
+                if let Some(chosen) = choice.notify.map(i64::from).or(oldest.map(|r| r.notify)) {
+                    notify_set.push_str("notify = ?, ");
+                    params.push(batch::int(chosen));
+                }
+                if let Some(row) = oldest {
+                    notify_set.push_str("seen_at = ?, ");
+                    params.push(batch::text(&row.seen_at));
+                }
                 let mut head = vec![
                     batch::text(&entity.id),
                     batch::int_opt(identity_id.or(keeper.identity_id)),

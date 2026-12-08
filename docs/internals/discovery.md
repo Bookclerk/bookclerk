@@ -2304,7 +2304,8 @@ per person and series or person, keyed by the Discover subject key
   letters, digits, `:`, `-`, `_` and `*` is refused as a bad body (the
   `follow_request` fuzz target checks both bodies and the id). A follow made under an id that a merge has
   since retired is changed or removed through the survivor's id, and two
-  follows a merge made one become one row, keeping the older time. A
+  follows a merge made one become one row, keeping the older row's time,
+  check time and (unless the change sets it) notification choice. A
   change without a portal identity keeps the identity the follow wishes
   as. `DELETE` stops following. The series and person pages carry the
   caller's follow as `follow`; a page whose follows cannot be read
@@ -2335,7 +2336,9 @@ per person and series or person, keyed by the Discover subject key
   follower's [scope](../adr/patron-scopes.md) admits count. A follower who
   is a user with notifications on gets, for those of them the library
   doesn't hold, one `follow_new_title` notification naming them ("New from
-  {name}: {title}", or a count past one), linked to the page and grouped
+  {name}: {title}", or a count past one; text the message rules refuse,
+  such as control characters, becomes spaces, and a heading or body past
+  its byte limit is cut with an ellipsis), linked to the page and grouped
   per follow, routed as any patron notification is
   ([Notifications](../server/notifications.md)). A series follow with a
   track wishes for every new entry the library lacks in that track (one

@@ -452,6 +452,45 @@ async fn a_follow_under_a_merged_id_is_changed_and_removed_as_one() {
         assert!(!kept.follow.notify, "{profile:?}");
         assert_eq!(stored_rows(&store, &subject).await[0].notify, 0);
 
+        // Folding into a newer row under the survivor keeps the oldest
+        // row's settings, the follow the list showed.
+        let other = DiscoverSubject::User(8);
+        stored_follow(&store, &other, "old-e", "2026-01-01T00:00:00.000000Z").await;
+        stored_follow(&store, &other, &series, "2026-05-01T00:00:00.000000Z").await;
+        merge_series(&store, "old-e", &series).await;
+        {
+            use sea_orm::sea_query::Expr;
+            use sea_orm::ColumnTrait as _;
+            crate::entities::patron_follows::Entity::update_many()
+                .col_expr(
+                    crate::entities::patron_follows::Column::Notify,
+                    Expr::value(0),
+                )
+                .filter(crate::entities::patron_follows::Column::EntityId.eq("old-e"))
+                .exec(&store.db)
+                .await
+                .unwrap();
+        }
+        let folded = store
+            .set_follow(
+                &other,
+                None,
+                &FollowChoice {
+                    kind: FollowKind::Series,
+                    id: &series,
+                    notify: None,
+                    wish_track: Some("narration:full:en"),
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!folded.follow.notify, "{profile:?}");
+        let rows = stored_rows(&store, &other).await;
+        assert_eq!(rows.len(), 1, "{profile:?}");
+        assert_eq!(rows[0].notify, 0, "{profile:?}");
+        assert_eq!(rows[0].seen_at, "2026-01-01T00:00:00.000000Z");
+
         // A follow left under a merged id is removed through the survivor.
         stored_follow(&store, &subject, "old-c", "2026-03-01T00:00:00.000000Z").await;
         merge_series(&store, "old-c", &series).await;
