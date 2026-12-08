@@ -141,7 +141,7 @@ fn lookup(document: &serde_json::Value, key: &str) -> Option<serde_json::Value> 
 async fn installed_destinations(
     config: &Config,
     store: &bookclerk_library::LibraryStore,
-) -> anyhow::Result<BTreeMap<String, bookclerk_plugin_manifest::ObservabilityManifest>> {
+) -> anyhow::Result<BTreeMap<String, bookclerk_observability::ObservabilityManifest>> {
     let plugins = bookclerk_plugin_host::discover_plugins(config)?;
     let instances = list_all_plugin_instances(store).await?;
     Ok(instances

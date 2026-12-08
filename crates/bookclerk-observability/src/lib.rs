@@ -27,6 +27,7 @@ pub mod record;
 pub mod sampling;
 pub mod settings;
 
+pub use bookclerk_plugin_manifest::ObservabilityManifest;
 pub use encode::ResourceBase;
 pub use pipeline::{Pipeline, Sender};
 pub use plan::{DestinationKey, Plan, RunningDestination};
