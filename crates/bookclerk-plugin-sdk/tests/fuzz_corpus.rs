@@ -23,6 +23,10 @@ mod resume_oracle;
 #[path = "../../../fuzz/oracles/html_parse.rs"]
 mod html_oracle;
 
+/// The `otlp_response` oracle, shared with its fuzz target.
+#[path = "../../../fuzz/oracles/otlp_response.rs"]
+mod otlp_oracle;
+
 /// Regular files directly under `fuzz/corpus/<target>/`, canonicalized and
 /// confined to that directory.
 // Test helper: a missing corpus is a failed test, not a handled error.
@@ -161,4 +165,52 @@ fn html_reader_matches_the_shared_vectors() {
         let s = s.as_str().expect("error selector");
         assert!(parse_selector(s).is_err(), "{s} should be refused");
     }
+}
+
+/// Every `otlp_response` seed (a receiver's answer the TypeScript and Python
+/// SDKs replay too) holds the outcome restatement and its bounds.
+#[test]
+fn fuzz_corpus_otlp_response_holds_the_oracle() {
+    let files = corpus_files("otlp_response");
+    assert!(files.len() >= 30, "the otlp_response corpus is present");
+    let mut kinds = std::collections::BTreeSet::new();
+    for path in files {
+        let data = std::fs::read(&path).expect("read");
+        otlp_oracle::check(&data);
+        let case = otlp_oracle::decode(&data).expect("a seed holds a whole header");
+        let outcome = otlp_oracle::outcome_json(&otlp_oracle::actual(&case));
+        kinds.insert(outcome["kind"].as_str().unwrap_or_default().to_string());
+    }
+    assert_eq!(kinds.len(), 4, "the seeds reach every outcome: {kinds:?}");
+}
+
+/// The seeds' outcomes, which the TypeScript (`test:otlp`) and Python
+/// (`test_otlp_outcome.py`) SDKs replay against their own readers, are
+/// current. Rewrite them with `UPDATE_FUZZ_SEEDS=1`.
+#[test]
+fn otlp_response_vectors_are_current() {
+    let vectors: Vec<serde_json::Value> = corpus_files("otlp_response")
+        .iter()
+        .map(|path| {
+            let data = std::fs::read(path).expect("read");
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .expect("seed name");
+            let case = otlp_oracle::decode(&data).expect("a seed holds a whole header");
+            otlp_oracle::vector(name, &case)
+        })
+        .collect();
+    let mut text = serde_json::to_string_pretty(&vectors).expect("vectors serialize");
+    text.push('\n');
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/plugin-sdk/scripts/fixtures/otlp-response-vectors.json");
+    if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+        std::fs::write(&path, &text).expect("write vectors");
+    }
+    assert!(
+        std::fs::read_to_string(&path).unwrap_or_default() == text,
+        "{} is stale; rerun with UPDATE_FUZZ_SEEDS=1",
+        path.display()
+    );
 }

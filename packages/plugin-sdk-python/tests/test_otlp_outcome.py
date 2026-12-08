@@ -8,6 +8,7 @@ import json
 import random
 from datetime import UTC, datetime
 from email.utils import format_datetime
+from pathlib import Path
 
 from bookclerk_plugin_sdk._abi import (
     MAX_OBSERVABILITY_MESSAGE_BYTES,
@@ -143,3 +144,88 @@ def test_random_bodies_never_raise() -> None:
         for kind in ("application/x-protobuf", "application/json", "text/plain"):
             assert otlp_outcome(200, None, kind, body)["kind"] in ("ok", "partial")
             assert otlp_outcome(400, None, kind, body)["kind"] == "failed"
+
+
+# --- Shared vectors: the ``otlp_response`` fuzz corpus ----------------------
+# ``otlp-response-vectors.json`` holds every seed of the Rust fuzz target with
+# the Rust SDK's outcome (``otlp_response_vectors_are_current`` in
+# bookclerk-plugin-sdk writes it). This reader gives the same outcome.
+
+_VECTORS_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "plugin-sdk"
+    / "scripts"
+    / "fixtures"
+    / "otlp-response-vectors.json"
+)
+_RETRYABLE = {408, 429, 502, 503, 504}
+
+
+def _vectors() -> list[dict]:
+    vectors = json.loads(_VECTORS_PATH.read_text(encoding="utf-8"))
+    assert len(vectors) >= 30, "otlp-response-vectors.json is incomplete"
+    return vectors
+
+
+def _outcome(v: dict, body: bytes) -> dict:
+    return otlp_outcome(v["status"], v["retryAfter"], v["contentType"], body, v["nowMs"] / 1000)
+
+
+def test_the_shared_vectors_read_as_in_rust() -> None:
+    for v in _vectors():
+        assert _outcome(v, bytes.fromhex(v["bodyHex"])) == v["outcome"], v["seed"]
+
+
+def _mutate(body: bytes, rand: random.Random) -> bytes:
+    data = bytearray(body)
+    at = rand.randrange(len(data) + 1)
+    kind = rand.randrange(4)
+    if kind == 0 and data:
+        data[at % len(data)] ^= 1 << rand.randrange(8)
+    elif kind == 1:
+        del data[at:]
+    elif kind == 2:
+        data.insert(at, rand.randrange(256))
+    else:
+        data[at:at] = data[at : at + 1 + rand.randrange(8)]
+    return bytes(data)
+
+
+def test_mutants_of_the_vectors_keep_the_outcome_bounds() -> None:
+    # The fuzzer runs against the Rust reader; this sweep derives mutants of
+    # every seed with a seeded generator and holds the outcome's bounds.
+    rand = random.Random(0x07E1)
+    partials = 0
+    for v in _vectors():
+        status = v["status"]
+        ok_2xx = 200 <= status < 300
+        for _ in range(32):
+            got = _outcome(v, _mutate(bytes.fromhex(v["bodyHex"]), rand))
+            value = got.get("value")
+            message = value if got["kind"] == "failed" else (value or {}).get("message")
+            if message is not None:
+                assert len(message.encode("utf-8")) <= MAX_OBSERVABILITY_MESSAGE_BYTES
+            if got["kind"] == "ok":
+                assert ok_2xx, v["seed"]
+            elif got["kind"] == "partial":
+                partials += 1
+                assert ok_2xx, v["seed"]
+                assert 0 < value["rejectedRecords"] <= (1 << 53) - 1
+            elif got["kind"] == "retry":
+                assert status in _RETRYABLE, v["seed"]
+                assert message.startswith(f"HTTP {status}")
+                wait = value.get("retryAfterMs")
+                assert wait is None or 0 <= wait <= MAX_OBSERVABILITY_RETRY_AFTER_MS
+            else:
+                assert got["kind"] == "failed"
+                assert not ok_2xx and status not in _RETRYABLE, v["seed"]
+                assert message.startswith(f"HTTP {status}")
+    assert partials > 0, "some mutants still read as partial (the sweep is not all noise)"
+
+
+def test_a_lone_surrogate_in_a_message_is_replaced() -> None:
+    body = b'{"partialSuccess":{"rejectedSpans":"2","errorMessage":"a\\ud800b"}}'
+    assert otlp_outcome(200, None, "application/json", body, NOW) == {
+        "kind": "partial",
+        "value": {"rejectedRecords": 2, "message": "a�b"},
+    }

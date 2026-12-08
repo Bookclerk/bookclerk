@@ -234,7 +234,8 @@ with `current_revision`. Both need the operator (see the
   most once a minute for its batches.
 - A batch is sent at most five times, and not once its records are older
   than 15 minutes.
-- Records lost to a full buffer, an oversized record or a failed batch
+- Records lost to a full buffer, an oversized record, a failed batch or a
+  platform that refused them (a partial success, which is not sent again)
   are counted in `bookclerk.observability.dropped` and reported to the
   plugin on its next batch.
 - Sending never feeds itself: what happens while a batch is sent is not

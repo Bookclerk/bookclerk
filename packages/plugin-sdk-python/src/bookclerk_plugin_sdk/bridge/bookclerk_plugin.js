@@ -19652,7 +19652,9 @@ async function scanPage(params, fetchStorePage) {
 }
 
 // dist/otlp.js
+var UTF83 = new TextDecoder("utf-8", { ignoreBOM: true });
 var RETRYABLE_STATUSES = /* @__PURE__ */ new Set([408, 429, 502, 503, 504]);
+var MAX_REJECTED_RECORDS = Number.MAX_SAFE_INTEGER;
 var OTLP_PROTOBUF_CONTENT_TYPE = "application/x-protobuf";
 var OTLP_JSON_CONTENT_TYPE = "application/json";
 function otlpOutcome(status, retryAfter, contentType, body, nowMs = Date.now()) {
@@ -19721,7 +19723,7 @@ function isJson(contentType) {
 function jsonPartialSuccess(body) {
   let parsed;
   try {
-    parsed = JSON.parse(new TextDecoder().decode(body));
+    parsed = JSON.parse(UTF83.decode(body));
   } catch {
     return null;
   }
@@ -19733,13 +19735,20 @@ function jsonPartialSuccess(body) {
   const fields = partial;
   let rejected = 0;
   for (const key of ["rejectedLogRecords", "rejectedSpans", "rejectedDataPoints"]) {
-    const value = fields[key];
-    const count = typeof value === "string" ? Number(value) : typeof value === "number" ? value : 0;
-    if (Number.isSafeInteger(count) && count > 0)
+    const count = jsonCount(fields[key]);
+    if (count > 0)
       rejected = count;
   }
   const message = typeof fields["errorMessage"] === "string" ? fields["errorMessage"] : "";
   return { rejected, message };
+}
+function jsonCount(value) {
+  let count = 0;
+  if (typeof value === "string" && /^[0-9]+$/.test(value))
+    count = Number(value);
+  else if (typeof value === "number" && Number.isInteger(value) && value > 0)
+    count = value;
+  return Math.min(count, MAX_REJECTED_RECORDS);
 }
 function protobufPartialSuccess(body) {
   const outer = protobufFields(body);
@@ -19757,7 +19766,7 @@ function protobufPartialSuccess(body) {
     if (field.number === 1 && field.varint !== void 0) {
       rejected = field.varint > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(field.varint);
     } else if (field.number === 2 && field.bytes !== void 0) {
-      message = new TextDecoder().decode(field.bytes);
+      message = UTF83.decode(field.bytes);
     }
   }
   return { rejected, message };
@@ -19814,7 +19823,7 @@ function statusMessage(contentType, body) {
     return "";
   if (isJson(contentType)) {
     try {
-      const parsed = JSON.parse(new TextDecoder().decode(body));
+      const parsed = JSON.parse(UTF83.decode(body));
       if (typeof parsed === "object" && parsed !== null) {
         const message = parsed["message"];
         if (typeof message === "string" && message !== "")
@@ -19826,10 +19835,11 @@ function statusMessage(contentType, body) {
   }
   if ((contentType ?? "").toLowerCase().startsWith(OTLP_PROTOBUF_CONTENT_TYPE)) {
     const message = protobufFields(body)?.find((f) => f.number === 2 && f.bytes !== void 0)?.bytes;
-    return message === void 0 ? "" : `: ${new TextDecoder().decode(message)}`;
+    const text2 = message === void 0 ? "" : UTF83.decode(message);
+    return text2 === "" ? "" : `: ${text2}`;
   }
   if ((contentType ?? "").toLowerCase().startsWith("text/")) {
-    const text2 = new TextDecoder().decode(body.subarray(0, MAX_OBSERVABILITY_MESSAGE_BYTES)).trim();
+    const text2 = UTF83.decode(body.subarray(0, MAX_OBSERVABILITY_MESSAGE_BYTES)).trim();
     return text2 === "" ? "" : `: ${text2}`;
   }
   return "";
@@ -19841,7 +19851,7 @@ function clip(message) {
   let end = MAX_OBSERVABILITY_MESSAGE_BYTES;
   while (end > 0 && ((bytes[end] ?? 0) & 192) === 128)
     end--;
-  return new TextDecoder().decode(bytes.subarray(0, end));
+  return UTF83.decode(bytes.subarray(0, end));
 }
 
 // dist/scan-delta.js
@@ -19851,7 +19861,7 @@ var LAYOUT = "hd1";
 var FINGERPRINT_DOMAIN = "bookclerk-scan-delta-fingerprint-v1\0";
 var GENERATION_DOMAIN = "bookclerk-scan-delta-generation-v1\0";
 var KEY_DOMAIN = "bookclerk-scan-delta-key-v1\0";
-var UTF83 = new TextEncoder();
+var UTF84 = new TextEncoder();
 function scanDeltaMigrations() {
   return [
     {
@@ -19898,7 +19908,7 @@ var ScanDelta = class _ScanDelta {
    */
   static async open(db, params) {
     const base = params.syncToken === "" ? void 0 : parseScanDeltaToken(params.syncToken);
-    const delta = new _ScanDelta(db, await scanDeltaKey(UTF83.encode(params.accountId)), base, await scanDeltaGeneration(params.accountId, params.syncToken));
+    const delta = new _ScanDelta(db, await scanDeltaKey(UTF84.encode(params.accountId)), base, await scanDeltaGeneration(params.accountId, params.syncToken));
     if (db === void 0) {
       if (base !== void 0)
         throw staleToken();
@@ -19927,7 +19937,7 @@ var ScanDelta = class _ScanDelta {
     const db = this.db;
     if (db === void 0)
       return { books, removed: [], syncToken: "", complete: last };
-    const pageKey = await scanDeltaKey(UTF83.encode(storeCursor));
+    const pageKey = await scanDeltaKey(UTF84.encode(storeCursor));
     const inserts = [];
     for (const book of books) {
       inserts.push(db.prepare("INSERT OR IGNORE INTO scan_delta_titles (account, generation, page, product_id, fingerprint) VALUES (?, ?, ?, ?, ?)").bind(text(this.account), text(this.generation), text(pageKey), text(book.productId), int(await scanBookFingerprint(book))).asRun());
@@ -20034,15 +20044,15 @@ function parseScanDeltaToken(token) {
   return match[1];
 }
 async function scanDeltaGeneration(accountId, syncToken) {
-  const digest = await sha256(concat(UTF83.encode(GENERATION_DOMAIN), UTF83.encode(accountId), new Uint8Array([0]), UTF83.encode(syncToken)));
+  const digest = await sha256(concat(UTF84.encode(GENERATION_DOMAIN), UTF84.encode(accountId), new Uint8Array([0]), UTF84.encode(syncToken)));
   return hex(digest.subarray(0, 16));
 }
 async function scanDeltaKey(raw) {
-  const digest = await sha256(concat(UTF83.encode(KEY_DOMAIN), raw));
+  const digest = await sha256(concat(UTF84.encode(KEY_DOMAIN), raw));
   return hex(digest.subarray(0, 8));
 }
 async function scanBookFingerprint(book) {
-  const digest = await sha256(concat(UTF83.encode(FINGERPRINT_DOMAIN), UTF83.encode(JSON.stringify(book, (_key, value) => typeof value === "bigint" ? value.toString() : value))));
+  const digest = await sha256(concat(UTF84.encode(FINGERPRINT_DOMAIN), UTF84.encode(JSON.stringify(book, (_key, value) => typeof value === "bigint" ? value.toString() : value))));
   return new DataView(digest.buffer, digest.byteOffset, 8).getBigInt64(0, false);
 }
 async function sha256(bytes) {
@@ -20118,7 +20128,7 @@ var WS = "\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u2
 var WS_RUN = new RegExp(`[${WS}]+`, "u");
 var WS_EDGES = new RegExp(`^[${WS}]+|[${WS}]+$`, "gu");
 var WS_OR_CONTROL = new RegExp(`[${WS}\\p{Cc}]`, "u");
-var UTF84 = new TextEncoder();
+var UTF85 = new TextEncoder();
 function decodeHtmlEntities(raw) {
   if (!raw.includes("&"))
     return raw;
@@ -20304,7 +20314,7 @@ function normalizeLanguage(raw) {
   const named2 = LANGUAGE_NAMES.get(primary);
   if (named2 !== void 0)
     return named2;
-  const bytes = UTF84.encode(primary).length;
+  const bytes = UTF85.encode(primary).length;
   return bytes === 2 || bytes === 3 ? primary : void 0;
 }
 var DEFAULT_PREFERRED_LANGUAGE = "en";

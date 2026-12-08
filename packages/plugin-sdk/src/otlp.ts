@@ -16,8 +16,20 @@
 import { MAX_OBSERVABILITY_MESSAGE_BYTES, MAX_OBSERVABILITY_RETRY_AFTER_MS } from "./abi.js";
 import type { ObservabilityOutcome } from "./generated.js";
 
+/**
+ * Reads UTF-8 with replacement and keeps a leading byte order mark, as
+ * Rust's `from_utf8_lossy` does, so the SDKs read a body alike.
+ */
+const UTF8 = new TextDecoder("utf-8", { ignoreBOM: true });
+
 /** HTTP statuses the OTLP/HTTP specification says to retry. */
 const RETRYABLE_STATUSES: ReadonlySet<number> = new Set([408, 429, 502, 503, 504]);
+
+/**
+ * The largest rejected-record count read from an answer (2^53 - 1), as in
+ * the Rust and Python SDKs; a larger count is read as this one.
+ */
+export const MAX_REJECTED_RECORDS = Number.MAX_SAFE_INTEGER;
 
 /** Content type of an OTLP/HTTP protobuf body. */
 export const OTLP_PROTOBUF_CONTENT_TYPE = "application/x-protobuf";
@@ -179,7 +191,7 @@ function isJson(contentType: string | null): boolean {
 function jsonPartialSuccess(body: Uint8Array): OtlpPartialSuccess | null {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(new TextDecoder().decode(body));
+    parsed = JSON.parse(UTF8.decode(body));
   } catch {
     return null;
   }
@@ -189,12 +201,26 @@ function jsonPartialSuccess(body: Uint8Array): OtlpPartialSuccess | null {
   const fields = partial as Record<string, unknown>;
   let rejected = 0;
   for (const key of ["rejectedLogRecords", "rejectedSpans", "rejectedDataPoints"]) {
-    const value = fields[key];
-    const count = typeof value === "string" ? Number(value) : typeof value === "number" ? value : 0;
-    if (Number.isSafeInteger(count) && count > 0) rejected = count;
+    const count = jsonCount(fields[key]);
+    if (count > 0) rejected = count;
   }
   const message = typeof fields["errorMessage"] === "string" ? fields["errorMessage"] : "";
   return { rejected, message };
+}
+
+/**
+ * Reads a JSON rejected count: a string of ASCII digits (protobuf JSON's
+ * spelling of a 64-bit integer) or a whole, non-negative number.
+ *
+ * @param value - The field's value.
+ * @returns The count, at most {@link MAX_REJECTED_RECORDS}; `0` for
+ *   anything else.
+ */
+function jsonCount(value: unknown): number {
+  let count = 0;
+  if (typeof value === "string" && /^[0-9]+$/.test(value)) count = Number(value);
+  else if (typeof value === "number" && Number.isInteger(value) && value > 0) count = value;
+  return Math.min(count, MAX_REJECTED_RECORDS);
 }
 
 /**
@@ -219,7 +245,7 @@ function protobufPartialSuccess(body: Uint8Array): OtlpPartialSuccess | null {
           ? Number.MAX_SAFE_INTEGER
           : Number(field.varint);
     } else if (field.number === 2 && field.bytes !== undefined) {
-      message = new TextDecoder().decode(field.bytes);
+      message = UTF8.decode(field.bytes);
     }
   }
   return { rejected, message };
@@ -302,7 +328,7 @@ function statusMessage(contentType: string | null, body: Uint8Array): string {
   if (body.length === 0) return "";
   if (isJson(contentType)) {
     try {
-      const parsed: unknown = JSON.parse(new TextDecoder().decode(body));
+      const parsed: unknown = JSON.parse(UTF8.decode(body));
       if (typeof parsed === "object" && parsed !== null) {
         const message = (parsed as Record<string, unknown>)["message"];
         if (typeof message === "string" && message !== "") return `: ${message}`;
@@ -316,10 +342,11 @@ function statusMessage(contentType: string | null, body: Uint8Array): string {
     const message = protobufFields(body)?.find(
       (f) => f.number === 2 && f.bytes !== undefined,
     )?.bytes;
-    return message === undefined ? "" : `: ${new TextDecoder().decode(message)}`;
+    const text = message === undefined ? "" : UTF8.decode(message);
+    return text === "" ? "" : `: ${text}`;
   }
   if ((contentType ?? "").toLowerCase().startsWith("text/")) {
-    const text = new TextDecoder().decode(body.subarray(0, MAX_OBSERVABILITY_MESSAGE_BYTES)).trim();
+    const text = UTF8.decode(body.subarray(0, MAX_OBSERVABILITY_MESSAGE_BYTES)).trim();
     return text === "" ? "" : `: ${text}`;
   }
   return "";
@@ -337,5 +364,5 @@ function clip(message: string): string {
   if (bytes.length <= MAX_OBSERVABILITY_MESSAGE_BYTES) return message;
   let end = MAX_OBSERVABILITY_MESSAGE_BYTES;
   while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
-  return new TextDecoder().decode(bytes.subarray(0, end));
+  return UTF8.decode(bytes.subarray(0, end));
 }

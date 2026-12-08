@@ -3599,6 +3599,10 @@ class ObservabilityDestinationEntrypoint(NamedEntrypoint):
 
 
 _OTLP_RETRYABLE_STATUSES = frozenset({408, 429, 502, 503, 504})
+
+#: The largest rejected-record count read from an OTLP answer (2^53 - 1), as
+#: in the Rust and TypeScript SDKs; a larger count is read as this one.
+MAX_REJECTED_RECORDS = (1 << 53) - 1
 """HTTP statuses the OTLP/HTTP specification says to retry."""
 
 
@@ -3792,20 +3796,13 @@ def parse_partial_success(content_type: str | None, body: bytes) -> tuple[int, s
     if not body:
         return None
     if _is_json_content(content_type):
-        try:
-            parsed = json.loads(body)
-        except (ValueError, UnicodeDecodeError):
-            return None
+        parsed = _otlp_json(body)
         partial = parsed.get("partialSuccess") if isinstance(parsed, dict) else None
         if not isinstance(partial, dict):
             return None
         rejected = 0
         for key in ("rejectedLogRecords", "rejectedSpans", "rejectedDataPoints"):
-            raw = partial.get(key)
-            try:
-                count = int(raw) if isinstance(raw, (int, str)) and not isinstance(raw, bool) else 0
-            except ValueError:
-                count = 0
+            count = _otlp_json_count(partial.get(key))
             if count > 0:
                 rejected = count
         message = partial.get("errorMessage")
@@ -3822,10 +3819,46 @@ def parse_partial_success(content_type: str | None, body: bytes) -> tuple[int, s
     rejected, message = 0, ""
     for number, value in fields:
         if number == 1 and isinstance(value, int):
-            rejected = value
+            rejected = min(value, MAX_REJECTED_RECORDS)
         elif number == 2 and isinstance(value, bytes):
             message = value.decode("utf-8", errors="replace")
     return rejected, message
+
+
+def _otlp_json(body: bytes) -> Any:
+    """Parse a JSON body as the Rust and TypeScript SDKs do, or ``None``.
+
+    The body must be UTF-8 with no byte order mark, and ``NaN`` or
+    ``Infinity`` are not JSON.
+    """
+
+    def refuse(constant: str) -> Any:
+        raise ValueError(constant)
+
+    try:
+        return json.loads(body.decode("utf-8"), parse_constant=refuse)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None
+
+
+def _otlp_json_count(value: object) -> int:
+    """Read a JSON rejected count.
+
+    A string of ASCII digits (protobuf JSON's spelling of a 64-bit integer)
+    or a whole, non-negative number counts, capped at
+    ``MAX_REJECTED_RECORDS``; anything else is ``0``.
+    """
+    count = 0
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        stripped = value.lstrip("0")
+        count = MAX_REJECTED_RECORDS if len(stripped) > 16 else int(stripped or "0")
+    elif isinstance(value, bool):
+        count = 0
+    elif isinstance(value, int):
+        count = max(value, 0)
+    elif isinstance(value, float) and value.is_integer() and value > 0:
+        count = MAX_REJECTED_RECORDS if value >= MAX_REJECTED_RECORDS else int(value)
+    return min(count, MAX_REJECTED_RECORDS)
 
 
 def _is_json_content(content_type: str | None) -> bool:
@@ -3912,24 +3945,25 @@ def _otlp_status_message(content_type: str | None, body: bytes) -> str:
         return ""
     kind = (content_type or "").lower()
     if _is_json_content(content_type):
-        try:
-            parsed = json.loads(body)
-        except (ValueError, UnicodeDecodeError):
-            return ""
+        parsed = _otlp_json(body)
         message = parsed.get("message") if isinstance(parsed, dict) else None
         return f": {message}" if isinstance(message, str) and message else ""
     if kind.startswith("application/x-protobuf"):
         fields = _protobuf_fields(body) or []
-        message = next((v for n, v in fields if n == 2 and isinstance(v, bytes)), None)
-        return "" if message is None else f": {message.decode('utf-8', errors='replace')}"
+        raw = next((v for n, v in fields if n == 2 and isinstance(v, bytes)), None)
+        text = "" if raw is None else raw.decode("utf-8", errors="replace")
+        return f": {text}" if text else ""
     if kind.startswith("text/"):
-        text = body[:MAX_OBSERVABILITY_MESSAGE_BYTES].decode("utf-8", errors="ignore").strip()
+        text = body[:MAX_OBSERVABILITY_MESSAGE_BYTES].decode("utf-8", errors="replace").strip()
         return f": {text}" if text else ""
     return ""
 
 
 def _clip_message(message: str) -> str:
     """Cut a message to ``MAX_OBSERVABILITY_MESSAGE_BYTES`` UTF-8 bytes on a character boundary."""
+    # A lone surrogate (JSON allows one) becomes U+FFFD, as the TypeScript
+    # SDK's encoder does, rather than failing to encode.
+    message = message.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
     raw = message.encode("utf-8")
     if len(raw) <= MAX_OBSERVABILITY_MESSAGE_BYTES:
         return message

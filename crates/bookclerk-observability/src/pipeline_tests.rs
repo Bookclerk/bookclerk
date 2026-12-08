@@ -196,6 +196,34 @@ async fn a_failed_batch_is_reported_as_dropped_in_the_next_one() {
     assert_eq!(batches[1].dropped_records, Some(3));
 }
 
+#[tokio::test(start_paused = true)]
+async fn records_a_partial_success_rejects_are_reported_as_dropped() {
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    script
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(Ok(ObservabilityOutcome::Partial(ObservabilityPartial {
+            rejected_records: 1,
+            message: Some("too old".into()),
+        })));
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan(2, ObservabilityEncodingKind::OtlpProtobuf));
+    pipeline.log(line(0, "a"));
+    pipeline.log(line(1, "b"));
+    settle().await;
+    pipeline.log(line(2, "c"));
+    pipeline.log(line(3, "d"));
+    settle().await;
+    {
+        let batches = script.batches.lock().unwrap();
+        assert_eq!(batches.len(), 2, "a partial success is not sent again");
+        assert_eq!(batches[1].dropped_records, Some(1));
+    }
+    assert_eq!(dropped_total(&pipeline), 1);
+}
+
 /// The `bookclerk.observability.dropped` total in a cumulative collection.
 fn dropped_total(pipeline: &Pipeline) -> u64 {
     use opentelemetry_proto::tonic::metrics::v1::{metric::Data, number_data_point::Value};

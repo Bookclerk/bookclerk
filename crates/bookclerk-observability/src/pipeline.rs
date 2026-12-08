@@ -735,6 +735,12 @@ impl Pipeline {
             match outcome_after_reply(&reply, record_count) {
                 BatchDecision::Delivered => return,
                 BatchDecision::Partial { rejected, message } => {
+                    // The accepted part is delivered; the rejected records
+                    // are lost for good, so they count as dropped.
+                    lane.lost(rejected);
+                    self.inner
+                        .metrics
+                        .record_dropped(&config.name, lane.signal.as_str(), rejected);
                     span.in_scope(|| {
                         tracing::warn!(
                             destination = %config.name,

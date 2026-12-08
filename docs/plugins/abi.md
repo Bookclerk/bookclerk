@@ -2452,7 +2452,12 @@ reading `Retry-After` (seconds or an HTTP date) and the partial-success
 body in either encoding: `outcomeFromOtlpResponse` and
 `outcomeFromNetworkError` in TypeScript (also `@bookclerk/plugin-sdk/otlp`),
 `outcome_from_otlp_response` and `outcome_from_network_error` in Python,
-and `otlp_outcome` in the Rust SDK.
+and `otlp_outcome` in the Rust SDK. The three read an answer alike: a
+rejected count is a varint, a string of ASCII digits or a whole
+non-negative JSON number, capped at 2^53 - 1 (`MAX_REJECTED_RECORDS`). A
+partial success counts its rejected records as dropped. Read the
+response body inside the same `try` as the `fetch`, so a body that
+breaks off is a network failure and is retried.
 
 ```ts
 export class ObservabilityDestination extends ObservabilityDestinationEntrypoint<Env> {
@@ -2473,7 +2478,8 @@ export class ObservabilityDestination extends ObservabilityDestinationEntrypoint
 ```
 
 The host decodes each reply through one sans-IO function with its own
-fuzz target (`observability_reply`). For a complete destination, see the
+fuzz target (`observability_reply`), and the SDKs' reading of a
+receiver's answer has one too (`otlp_response`). For a complete destination, see the
 first-party `otlp` plugin under
 `crates/bookclerk-plugins/optional/observability-otlp`.
 

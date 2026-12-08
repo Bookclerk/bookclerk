@@ -133,19 +133,20 @@ export class ObservabilityDestination extends ObservabilityDestinationEntrypoint
     }
     // A copy owns a plain ArrayBuffer, which `fetch` takes as a body.
     const body = new Uint8Array(payload);
-    let response: Response;
+    // Reading the answer's body is part of the exchange: a body that stalls
+    // past the timeout or breaks off is a network failure, worth retrying.
     try {
-      response = await fetch(target.url, {
+      const response = await fetch(target.url, {
         method: "POST",
         headers,
         body,
         redirect: "manual",
         signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
       });
+      return await outcomeFromOtlpResponse(response);
     } catch (err) {
       return outcomeFromNetworkError(err);
     }
-    return outcomeFromOtlpResponse(response);
   }
 }
 

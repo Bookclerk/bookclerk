@@ -253,6 +253,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "otlp_response"
+path = "fuzz_targets/otlp_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "observability_reply"
 path = "fuzz_targets/observability_reply.rs"
 test = false

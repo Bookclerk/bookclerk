@@ -289,6 +289,11 @@ paths = [
   "fuzz/corpus/html_parse/**",
   "fuzz/oracles/html_parse.rs",
   "packages/plugin-sdk/scripts/fixtures/html-select-vectors.json",
+  # The OTLP answer reader's oracle, its seeds and the vectors all three
+  # SDKs check.
+  "fuzz/corpus/otlp_response/**",
+  "fuzz/oracles/otlp_response.rs",
+  "packages/plugin-sdk/scripts/fixtures/otlp-response-vectors.json",
 ]
 
 [[test_input]]

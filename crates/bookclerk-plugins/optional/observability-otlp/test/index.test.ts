@@ -122,6 +122,20 @@ test("the receiver's answer becomes the outcome", async () => {
   assert.equal((await send()).kind, "failed");
   reply = () => Promise.reject(new TypeError("fetch failed"));
   assert.deepEqual(await send(), { kind: "retry", value: { message: "network: fetch failed" } });
+  // A body that breaks off after the headers is a network failure too.
+  reply = () =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new TypeError("body stream broke"));
+        },
+      }),
+      { status: 200 },
+    );
+  assert.deepEqual(await send(), {
+    kind: "retry",
+    value: { message: "network: body stream broke" },
+  });
 });
 
 test("settings that cannot work fail the batch without a request", async () => {

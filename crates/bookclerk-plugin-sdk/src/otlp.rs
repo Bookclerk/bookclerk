@@ -15,7 +15,14 @@ use bookclerk_plugin_abi::{
 use chrono::{DateTime, Utc};
 
 /// HTTP statuses the OTLP/HTTP specification says to retry.
-const RETRYABLE_STATUSES: [u16; 5] = [408, 429, 502, 503, 504];
+pub const RETRYABLE_STATUSES: [u16; 5] = [408, 429, 502, 503, 504];
+
+/// The largest rejected-record count read from an answer (2^53 - 1).
+///
+/// A larger count is read as this one, so the TypeScript SDK, whose
+/// numbers are exact only up to here, reads every answer as the Rust and
+/// Python SDKs do.
+pub const MAX_REJECTED_RECORDS: u64 = (1 << 53) - 1;
 
 /// What an OTLP export response's `partial_success` says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,11 +157,7 @@ pub fn parse_partial_success(
         let partial = parsed.get("partialSuccess")?.as_object()?;
         let mut rejected = 0;
         for key in ["rejectedLogRecords", "rejectedSpans", "rejectedDataPoints"] {
-            let count = match partial.get(key) {
-                Some(serde_json::Value::String(text)) => text.parse::<u64>().unwrap_or(0),
-                Some(serde_json::Value::Number(number)) => number.as_u64().unwrap_or(0),
-                _ => 0,
-            };
+            let count = partial.get(key).map_or(0, json_count);
             if count > 0 {
                 rejected = count;
             }
@@ -177,7 +180,7 @@ pub fn parse_partial_success(
     };
     for field in protobuf_fields(inner)? {
         match field {
-            (1, Field::Varint(count)) => partial.rejected = count,
+            (1, Field::Varint(count)) => partial.rejected = count.min(MAX_REJECTED_RECORDS),
             (2, Field::Bytes(bytes)) => {
                 partial.message = String::from_utf8_lossy(bytes).into_owned()
             }
@@ -185,6 +188,33 @@ pub fn parse_partial_success(
         }
     }
     Some(partial)
+}
+
+/// Reads a JSON rejected count: a string of ASCII digits (protobuf JSON's
+/// spelling of a 64-bit integer) or a whole, non-negative number.
+///
+/// # Returns
+///
+/// The count, at most [`MAX_REJECTED_RECORDS`]; `0` for anything else.
+fn json_count(value: &serde_json::Value) -> u64 {
+    let count = match value {
+        serde_json::Value::String(text)
+            if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            text.parse::<u64>().unwrap_or(u64::MAX)
+        }
+        serde_json::Value::Number(number) => match number.as_u64() {
+            Some(count) => count,
+            None => number
+                .as_f64()
+                .filter(|n| n.is_finite() && *n > 0.0 && n.fract() == 0.0)
+                // A whole float prints as its digits, so this reads it
+                // exactly; one past `u64` saturates and is capped below.
+                .map_or(0, |n| format!("{n:.0}").parse::<u64>().unwrap_or(u64::MAX)),
+        },
+        _ => 0,
+    };
+    count.min(MAX_REJECTED_RECORDS)
 }
 
 /// Says whether a content type is `application/json` (parameters ignored).

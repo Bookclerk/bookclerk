@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -176,5 +177,98 @@ for (let i = 0; i < 2000; i++) {
     assert.equal(otlpOutcome(400, null, type, bytes).kind, "failed");
   }
 }
+
+// --- Shared vectors: the `otlp_response` fuzz corpus ---------------------
+// `fixtures/otlp-response-vectors.json` holds every seed of the Rust fuzz
+// target with the Rust SDK's outcome (`otlp_response_vectors_are_current`
+// in bookclerk-plugin-sdk writes it). This reader gives the same outcome.
+const vectors = JSON.parse(readFileSync(join(root, "fixtures/otlp-response-vectors.json"), "utf8"));
+assert.ok(vectors.length >= 30, "otlp-response-vectors.json is incomplete");
+const fromHex = (hex) => new Uint8Array(hex.match(/../g)?.map((b) => parseInt(b, 16)) ?? []);
+// Drops the keys an outcome leaves undefined, as the Rust JSON omits them.
+const plain = (outcome) => JSON.parse(JSON.stringify(outcome));
+for (const v of vectors) {
+  const got = otlpOutcome(v.status, v.retryAfter, v.contentType, fromHex(v.bodyHex), v.nowMs);
+  assert.deepEqual(plain(got), v.outcome, v.seed);
+}
+
+// The fuzzer runs against the Rust reader; this sweep derives mutants of
+// every seed with a seeded generator (a flipped byte, a truncation, an
+// inserted byte, a duplicated slice) and holds the outcome's bounds.
+const RETRYABLE = new Set([408, 429, 502, 503, 504]);
+const encoder = new TextEncoder();
+/**
+ * A small seeded generator (mulberry32), so every run sees the same mutants.
+ *
+ * @param {number} seed - The seed.
+ * @returns {() => number} Numbers in [0, 1).
+ */
+function generator(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+/**
+ * One mutant of a body.
+ *
+ * @param {Uint8Array} body - The seed's body.
+ * @param {() => number} rand - The generator.
+ * @returns {Uint8Array} The mutant.
+ */
+function mutate(body, rand) {
+  const bytes = [...body];
+  const at = Math.floor(rand() * (bytes.length + 1));
+  switch (Math.floor(rand() * 4)) {
+    case 0:
+      if (bytes.length > 0) bytes[at % bytes.length] ^= 1 << Math.floor(rand() * 8);
+      break;
+    case 1:
+      bytes.length = at;
+      break;
+    case 2:
+      bytes.splice(at, 0, Math.floor(rand() * 256));
+      break;
+    default:
+      bytes.splice(at, 0, ...bytes.slice(at, at + 1 + Math.floor(rand() * 8)));
+  }
+  return new Uint8Array(bytes);
+}
+const rand = generator(0x07e1);
+let mutants = 0;
+const partials = { count: 0 };
+for (const v of vectors) {
+  for (let i = 0; i < 32; i++) {
+    const body = mutate(fromHex(v.bodyHex), rand);
+    const got = otlpOutcome(v.status, v.retryAfter, v.contentType, body, v.nowMs);
+    mutants += 1;
+    const ok2xx = v.status >= 200 && v.status < 300;
+    const message = got.kind === "failed" ? got.value : got.value?.message;
+    if (message !== undefined) {
+      assert.ok(encoder.encode(message).length <= MAX_OBSERVABILITY_MESSAGE_BYTES, v.seed);
+    }
+    if (got.kind === "ok") assert.ok(ok2xx, v.seed);
+    else if (got.kind === "partial") {
+      partials.count += 1;
+      assert.ok(ok2xx, v.seed);
+      assert.ok(Number.isSafeInteger(got.value.rejectedRecords) && got.value.rejectedRecords > 0);
+    } else if (got.kind === "retry") {
+      assert.ok(RETRYABLE.has(v.status), v.seed);
+      assert.ok(message.startsWith(`HTTP ${v.status}`));
+      const ms = got.value.retryAfterMs;
+      assert.ok(ms === undefined || (ms >= 0 && ms <= MAX_OBSERVABILITY_RETRY_AFTER_MS));
+    } else {
+      assert.equal(got.kind, "failed", v.seed);
+      assert.ok(!ok2xx && !RETRYABLE.has(v.status), v.seed);
+      assert.ok(message.startsWith(`HTTP ${v.status}`));
+    }
+  }
+}
+assert.ok(mutants >= 32 * 30);
+assert.ok(partials.count > 0, "some mutants still read as partial (the sweep is not all noise)");
 
 console.log("otlp helpers ok");
