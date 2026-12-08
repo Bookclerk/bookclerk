@@ -224,6 +224,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.observability_settings]
+crate = "bookclerk-observability"
+boundary = "The library's observability settings document an operator sends: its tables, options, rates, levels, destination names and routes"
+input_from = "operator"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.notify_raise]
 crate = "bookclerk-plugin-abi"
 boundary = "A plugin's NOTIFY.raise: the /notify/raise JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert"
