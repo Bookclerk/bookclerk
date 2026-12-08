@@ -678,7 +678,10 @@ mod tests {
     use bookclerk_resolve as resolve;
     use bookclerk_source::{CatalogHit, EntityKind, EntityPage, EntityQuery};
 
-    use super::{can_start_target, event_works, run_catalog_fill, want_page_entities, want_works};
+    use super::{
+        can_start_target, event_works, run_catalog_fill, want_followed, want_page_entities,
+        want_works,
+    };
 
     /// A storefront that lists one series of two books.
     struct SeriesStore;
@@ -914,6 +917,69 @@ mod tests {
             library.store_entity_profile(&key).await.unwrap(),
             Some(profile)
         );
+    }
+
+    #[tokio::test]
+    async fn a_series_many_people_follow_is_wanted_once() {
+        let files = tempfile::tempdir().unwrap();
+        let (_state, library) = crate::node_api::tests::test_state(&files).await;
+        assert_eq!(want_followed(&library).await.unwrap(), 0, "no follows");
+        let draft = resolve::ListingDraft {
+            plugin_key: "audible".into(),
+            marketplace: Some("us".into()),
+            product_id: "B000000001".into(),
+            work_kind: Some(resolve::WorkKind::Book),
+            expression_kind: Some(resolve::ExpressionKind::Narration),
+            media_kind: Some(resolve::MediaKind::Audio),
+            title: "Book 1".into(),
+            series: vec![("The Expanse".into(), Some("1".into()))],
+            store_ids: vec![resolve::DraftStoreId {
+                kind: Some(resolve::StoreEntityKind::Series),
+                name: "The Expanse".into(),
+                value: "SERIES1".into(),
+            }],
+            ..resolve::ListingDraft::default()
+        };
+        let recorded = library
+            .record_catalog_listings(&[bookclerk_library::CatalogListing {
+                draft,
+                detail: bookclerk_library::ListingDetail::default(),
+                offers: Vec::new(),
+            }])
+            .await
+            .unwrap();
+        let works = library
+            .works_of_listings(&[recorded.ids[0].clone().unwrap()])
+            .await
+            .unwrap();
+        let series = library
+            .series_of_works(&works)
+            .await
+            .unwrap()
+            .remove(0)
+            .entity
+            .id;
+        for subject in [
+            bookclerk_library::DiscoverSubject::User(1),
+            bookclerk_library::DiscoverSubject::User(2),
+        ] {
+            library
+                .set_follow(
+                    &subject,
+                    None,
+                    &bookclerk_library::FollowChoice {
+                        kind: bookclerk_library::FollowKind::Series,
+                        id: &series,
+                        notify: true,
+                        wish_track: None,
+                    },
+                )
+                .await
+                .unwrap()
+                .expect("the series exists");
+        }
+        // Both follows are looked at; the series' store id is wanted once.
+        assert_eq!(want_followed(&library).await.unwrap(), 2);
     }
 
     #[tokio::test]

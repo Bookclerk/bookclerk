@@ -520,6 +520,34 @@ mod tests {
     }
 
     #[test]
+    fn a_follow_change_refetches_only_its_followers_discover() {
+        for (key, follower) in [
+            ("operator", Follower::Operator),
+            ("user:7", Follower::User(7)),
+            ("portal:3", Follower::Portal(3)),
+        ] {
+            let body = serde_json::json!({ "subjectKey": key, "following": true }).to_string();
+            assert_eq!(
+                parse_taste(&event(FOLLOW_CHANGED, &body)),
+                Ok(Taste::Follow(follower)),
+                "{key}"
+            );
+            assert_eq!(follower.subject().key(), key);
+        }
+        assert!(parse_taste(&event(FOLLOW_CHANGED, "{}")).is_err());
+        assert!(parse_taste(&event(FOLLOW_CHANGED, r#"{"subjectKey":"nobody"}"#)).is_err());
+
+        let owner = DiscoverSubject::User(7);
+        let plan = plan_refresh(
+            Taste::Follow(Follower::User(7)),
+            Some(owner.clone()),
+            vec![owner.clone(), DiscoverSubject::User(8)],
+        );
+        assert_eq!(plan.fetch, vec![owner]);
+        assert!(plan.rank.is_empty(), "no one else's ranking reads a follow");
+    }
+
+    #[test]
     fn a_wish_fetches_for_its_owner_and_reranks_everyone_else() {
         let owner = DiscoverSubject::User(1);
         let others = vec![
