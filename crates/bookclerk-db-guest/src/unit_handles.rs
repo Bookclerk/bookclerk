@@ -297,13 +297,18 @@ async fn target(scope: &SessionScope, id: &str) -> Result<HandleTarget> {
 }
 
 /// Why a transaction handle's worker is gone: `deadline_exceeded` when its
-/// lifetime ended it (it rolled back), `internal` when it was lost
-/// (the outcome of nothing is in doubt: no commit was sent).
+/// lifetime ended it, `internal` when it was lost. Either way no commit was
+/// sent, so the transaction did not commit; the worker's own rollback may
+/// still be finishing, so neither answer claims it is done.
 async fn txn_gone(txn_id: &str) -> PluginError {
     if crate::session::txn_expired(txn_id).await {
-        PluginError::deadline_exceeded("the transaction's lifetime passed; it was rolled back")
+        PluginError::deadline_exceeded(
+            "the transaction's lifetime passed; it did not commit and is being rolled back",
+        )
     } else {
-        PluginError::internal("the transaction's worker was lost; it was rolled back")
+        PluginError::internal(
+            "the transaction's worker was lost; it did not commit and is being rolled back",
+        )
     }
 }
 

@@ -2225,7 +2225,8 @@ pub(crate) async fn guest_begin_handle(
 pub(crate) async fn guest_commit_handle(txn_id: &str) -> std::result::Result<(), PluginError> {
     let expired = || {
         PluginError::deadline_exceeded(
-            "the transaction's lifetime passed before commit was sent; it was rolled back",
+            "the transaction's lifetime passed before commit was sent; it did not commit and is \
+             being rolled back",
         )
     };
     let Ok(tx) = route(txn_id).await else {
@@ -3436,6 +3437,16 @@ mod tests {
         .expect("the view expires");
         assert!(txn_expired(&expired).await, "its lifetime ended it");
         assert!(!txn_expired(&released).await, "it was closed, not expired");
+        // A rollback sent after expiry retired the route is not the one that
+        // ended the transaction: it reports nothing confirmed, which the
+        // handle layer answers as the expiry rather than an abort.
+        assert!(
+            !guest_rollback_txn(expired.clone())
+                .await
+                .expect("an expired worker's rollback is not an error"),
+            "a rollback after expiry confirms nothing"
+        );
+        assert!(txn_expired(&expired).await, "still told apart as expired");
         assert!(is_txn_gone(&PluginError::internal(unknown_txn("x"))));
         assert!(is_txn_gone(&PluginError::internal(WORKER_CLOSED)));
         assert!(!is_txn_gone(&PluginError::internal("syntax error")));
