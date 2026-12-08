@@ -1069,9 +1069,9 @@ fn reads_beside_writer(conn: &DatabaseConnection, envelope: &AdapterExecuteReque
 /// A batch that only reads ([`bookclerk_db_exec::streams_incrementally`])
 /// streams: its rows go out as the engine produces them, a page at a time,
 /// through a channel of a few frames, so the guest holds about one page
-/// whatever the result's size (see [`spawn_streamed_read`]). Any other
+/// whatever the result's size. Any other
 /// batch runs to its commit first and is then framed whole, under the
-/// process-wide buffered budget ([`GUEST_BUFFERED_STREAM_BYTES`]), so a
+/// process-wide buffered budget (`GUEST_BUFFERED_STREAM_BYTES`), so a
 /// write never reports a result before it committed.
 ///
 /// # Errors

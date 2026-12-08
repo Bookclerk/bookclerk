@@ -2506,10 +2506,7 @@ where
         )?;
         Ok::<_, DbErr>(encoded)
     };
-    loop {
-        let Some(rows) = source.as_mut() else {
-            break;
-        };
+    while let Some(rows) = source.as_mut() {
         let next = tokio::select! {
             row = rows.next() => row?,
             () = sink.closed() => return Err(to_db(bookclerk_plugin_abi::PluginError::cancelled(

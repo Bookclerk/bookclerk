@@ -1545,7 +1545,7 @@ impl PluginSession {
     }
 
     /// Opens a streamed autocommit batch on `target` and hands back the
-    /// unread stream (see [`crate::db_stream`]).
+    /// unread stream (see [`crate::DbStream`]).
     ///
     /// The call waits for a stream slot before it takes a lane, holds the
     /// lane only until the adapter has opened its reply, and leaves the
@@ -2370,7 +2370,7 @@ impl PluginSession {
     }
 
     /// Typed `AdapterDatabaseSession.executeStreamed` on a named plugin
-    /// database binding, handed back unread (see [`crate::db_stream`]).
+    /// database binding, handed back unread (see [`crate::DbStream`]).
     ///
     /// # Errors
     ///
@@ -2488,7 +2488,7 @@ impl PluginSession {
 
     /// Typed `AdapterDatabaseSession.executeStreamed` on the library
     /// session, handed back unread: the caller reads the rows as they
-    /// arrive (see [`crate::db_stream`]).
+    /// arrive (see [`crate::DbStream`]).
     ///
     /// # Errors
     ///
