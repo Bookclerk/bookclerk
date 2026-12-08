@@ -426,6 +426,10 @@ class Session extends AdapterDatabaseSession {
       // A PluginError still serializes a driver code it was built from.
       throw PluginError.fromWire("ECONNRESET", "read ECONNRESET");
     }
+    if (handle === "txn-empty-wire-code") {
+      // Serialization picks `wireCode` before `code`: an empty one is no answer.
+      throw Object.assign(new Error("reply lost"), { wireCode: "", code: "unavailable" });
+    }
     if (handle === "txn-reply-lost") {
       return;
     }
@@ -2170,6 +2174,8 @@ const jobParams = (commandType) => ({
     "outcome_unknown",
     "a PluginError with a driver code is not an answer",
   );
+  const emptyWire = await commitAs("txn-empty-wire-code");
+  assert.equal(emptyWire.value.code, "outcome_unknown", "the serialized code is the one checked");
   const lost = await commitAs("txn-reply-lost");
   assert.equal(calls.committed, "txn-reply-lost");
   assert.equal(lost.value.code, "outcome_unknown", "a commit whose reply was lost is unknown");

@@ -9,7 +9,8 @@ use async_trait::async_trait;
 use bookclerk_db_exec::{
     consume_begin_injection, consume_commit_injection, current_batch_scope, current_exec_budget,
     current_read_snapshot, is_txn_broken, note_begin_failed, note_commit_failed,
-    note_commit_rolled_back, set_positional_result_columns, txn_broken_err, ExecBudget,
+    note_commit_rolled_back, note_rollback_failed, set_positional_result_columns, txn_broken_err,
+    ExecBudget,
 };
 #[cfg(feature = "host-helpers")]
 use bookclerk_library::{apply_host_schema, LibraryStore};
@@ -131,7 +132,14 @@ impl SqliteState {
             return Ok(());
         }
         if self.txn_depth == 1 {
-            self.conn.execute_batch("ROLLBACK")?;
+            if let Err(err) = self.conn.execute_batch("ROLLBACK") {
+                // SQLite may already have rolled the transaction back on its
+                // own (after a disk-full or I/O error), so `ROLLBACK` finds
+                // none: back in autocommit mode, the rollback is done.
+                if !self.conn.is_autocommit() {
+                    return Err(err);
+                }
+            }
         } else {
             let name = format!("sp_{}", self.txn_depth - 1);
             self.conn
@@ -1918,7 +1926,11 @@ impl ProxyDatabaseTrait for SqliteProxy {
         let depth = {
             let mut state = self.lock_state();
             if let Err(err) = state.rollback() {
+                // The transaction is still open, so the writer lease stays
+                // held (no other writer interleaves with it) and the caller
+                // learns the rollback did not happen.
                 tracing::error!(error = %err, "sqlite rollback failed");
+                note_rollback_failed(format_rusqlite_error(&err));
             }
             state.txn_depth
         };

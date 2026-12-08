@@ -3109,7 +3109,24 @@ impl bookclerk_library::store_txn::StoreTxnAttempt for RpcStoreAttempt {
         // A commit call dropped mid-flight may still land (a queued commit
         // runs even after its caller leaves), so its wake-up is sent anyway.
         let mut wake = CommitWake(Some(Arc::clone(&self.state)));
-        let outcome = self.session.db_commit_transaction(None, &self.handle).await;
+        // The commit runs in a task of its own: a caller that leaves while
+        // the commit still waits for a `HandleEnd` lane would otherwise drop
+        // it unsent, with `ended` already set, so nothing would roll the
+        // transaction back. The task queues and finishes it either way.
+        let session = self.session.clone();
+        let handle = self.handle.clone();
+        let outcome = match bookclerk_config::task::spawn(async move {
+            session.db_commit_transaction(None, &handle).await
+        })
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(err) => Err(crate::PluginError::Abi {
+                code: AbiPluginErrorCode::OutcomeUnknown.as_str().to_string(),
+                message: format!("the commit task stopped before answering: {err}"),
+                details: None,
+            }),
+        };
         wake.0 = None;
         match outcome {
             Ok(()) => {

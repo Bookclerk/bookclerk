@@ -7098,9 +7098,9 @@ fn commit_transport_error(err: capnp::Error) -> PluginError {
 }
 
 /// Decodes a `commitTransaction` reply strictly: only an explicit `ok` is
-/// a commit, and only an error with a readable, non-empty code is the
+/// a commit, and only an error with a readable ABI error code is the
 /// adapter's typed answer. An absent result, an unreadable union or an
-/// error without a code says nothing about the engine, so it is
+/// error without an ABI code says nothing about the engine, so it is
 /// `outcome_unknown` (the caller reconciles from its receipt).
 ///
 /// # Errors
@@ -7126,11 +7126,15 @@ fn read_commit_reply(
         empty_reply::Err(err) => {
             let err = err.map_err(commit_read_error)?;
             let code = err.get_code().ok().map(text_of).unwrap_or_default();
-            if code.is_empty() {
-                return Err(PluginError::outcome_unknown(
-                    "the commit reply's error had no code; the transaction may or may not have \
-                     committed",
-                ));
+            // A code outside the ABI (a driver's own, or one from a newer
+            // build) is not an answer either.
+            if code.is_empty()
+                || crate::PluginErrorCode::from_wire(&code) == crate::PluginErrorCode::Unknown
+            {
+                return Err(PluginError::outcome_unknown(format!(
+                    "the commit reply's error had no ABI code ({code:?}); the transaction may or \
+                     may not have committed"
+                )));
             }
             Err(read_error(err))
         }

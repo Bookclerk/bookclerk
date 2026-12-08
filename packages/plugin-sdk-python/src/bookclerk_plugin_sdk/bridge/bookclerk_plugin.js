@@ -15331,15 +15331,10 @@ function unsupported(method) {
 }
 var ABI_ERROR_CODES = new Set(PLUGIN_ERROR_CODES);
 function untypedCommitFailure(err) {
-  if (err instanceof PluginError) {
-    if (ABI_ERROR_CODES.has(err.wireCode))
-      return err;
-  } else {
-    const e = err;
-    if (e && typeof e === "object" && (typeof e.wireCode === "string" && ABI_ERROR_CODES.has(e.wireCode) || typeof e.code === "string" && ABI_ERROR_CODES.has(e.code))) {
-      return err;
-    }
-  }
+  const e = err;
+  const code = e && typeof e === "object" ? typeof e.wireCode === "string" ? e.wireCode : typeof e.code === "string" ? e.code : void 0 : void 0;
+  if (code !== void 0 && ABI_ERROR_CODES.has(code))
+    return err;
   return PluginError.fromWire("outcome_unknown", `commit failed without a typed answer (${errorMessage(err)}); the transaction may or may not have committed`);
 }
 async function settleAuthorCall(target, allowed, method, args) {

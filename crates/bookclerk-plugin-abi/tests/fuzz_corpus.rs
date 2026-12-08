@@ -1151,6 +1151,19 @@ fn limit_error_envelope_seeds_are_current() {
     // An `EmptyReply` union member this build does not know: the
     // discriminant is the first data word of the reply struct, after the
     // segment table, the root pointer and the results' `result` pointer.
+    let results_foreign_code = commit_results(Some(&PluginError::from_wire(
+        "ECONNRESET",
+        "read ECONNRESET",
+    )));
+    // The same answer framed as two segments (the second empty), which the
+    // decoder refuses before reading it.
+    let mut results_two_segments = vec![1, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    assert_eq!(
+        results_ok[..8],
+        [0, 0, 0, 0, 4, 0, 0, 0],
+        "one four-word segment"
+    );
+    results_two_segments.extend_from_slice(&results_ok[8..]);
     let mut results_unknown_member = results_ok.clone();
     assert_eq!(results_unknown_member[24..26], [0, 0], "ok discriminant");
     results_unknown_member[24] = 7;
@@ -1160,6 +1173,8 @@ fn limit_error_envelope_seeds_are_current() {
         (&results_no_code, PluginErrorCode::OutcomeUnknown),
         (&results_absent, PluginErrorCode::OutcomeUnknown),
         (&results_unknown_member, PluginErrorCode::OutcomeUnknown),
+        (&results_foreign_code, PluginErrorCode::OutcomeUnknown),
+        (&results_two_segments, PluginErrorCode::InvalidParams),
     ] {
         let err = bookclerk_plugin_abi::decode_commit_reply_bytes(bytes).expect_err("not done");
         assert_eq!(err.code, code);
@@ -1216,6 +1231,16 @@ fn limit_error_envelope_seeds_are_current() {
             "commit_results_unknown_member.bin",
             commit_selector,
             &results_unknown_member,
+        ),
+        (
+            "commit_results_foreign_code.bin",
+            commit_selector,
+            &results_foreign_code,
+        ),
+        (
+            "commit_results_two_segments.bin",
+            commit_selector,
+            &results_two_segments,
         ),
         ("plugin_error_limit_details.bin", 5u8, &error_details),
         ("plugin_error_array_details.bin", 5u8, &error_bad_details),

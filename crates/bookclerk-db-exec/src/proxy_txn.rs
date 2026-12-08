@@ -282,6 +282,31 @@ pub fn note_commit_failed(err: impl std::fmt::Display) {
     lock_faults().insert(task_key(), format!("database commit failed: {err}"));
 }
 
+/// Prefix of a fault [`note_rollback_failed`] records.
+const ROLLBACK_FAILED: &str = "database rollback failed: ";
+
+/// Record that an explicit `ROLLBACK` failed and the transaction is still
+/// open: the caller must not report the rollback as done.
+pub fn note_rollback_failed(err: impl std::fmt::Display) {
+    lock_faults().insert(task_key(), format!("{ROLLBACK_FAILED}{err}"));
+}
+
+/// Takes this task's fault when it is one [`note_rollback_failed`]
+/// recorded; any other fault stays in place.
+#[must_use]
+pub fn take_rollback_failure() -> Option<String> {
+    let mut faults = lock_faults();
+    let key = task_key();
+    if faults
+        .get(&key)
+        .is_some_and(|fault| fault.starts_with(ROLLBACK_FAILED))
+    {
+        faults.remove(&key)
+    } else {
+        None
+    }
+}
+
 /// Prefix of a fault [`note_commit_rolled_back`] records.
 const COMMIT_ROLLED_BACK: &str = "database commit failed (rolled back): ";
 
@@ -639,5 +664,17 @@ mod tests {
         super::note_commit_failed("SQLITE_BUSY (5)");
         let other = super::take_txn_fault().expect("recorded");
         assert_eq!(super::commit_rolled_back_code(&other), None);
+    }
+
+    /// Only a failed rollback's fault is taken as one; another fault stays.
+    #[tokio::test]
+    async fn a_failed_rollback_is_taken_apart_from_other_faults() {
+        super::note_begin_failed("SQLITE_BUSY (5)");
+        assert_eq!(super::take_rollback_failure(), None);
+        assert!(super::is_txn_broken(), "the begin fault stays");
+        super::note_rollback_failed("SQLITE_IOERR (10): disk I/O error");
+        let fault = super::take_rollback_failure().expect("recorded");
+        assert!(fault.contains("rollback failed"), "{fault}");
+        assert!(!super::is_txn_broken());
     }
 }

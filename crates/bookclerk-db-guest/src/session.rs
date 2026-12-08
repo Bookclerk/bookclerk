@@ -2332,7 +2332,13 @@ async fn pop_finish(
     } else {
         #[cfg(test)]
         pause_rollback_for_test(txn_id).await;
-        txn.rollback().await.map_err(|e| e.to_string())
+        txn.rollback().await.map_err(|e| e.to_string())?;
+        // A proxy whose `ROLLBACK` failed cannot fail the call itself, so it
+        // records the failure for this task: the rollback did not happen.
+        match bookclerk_db_exec::take_rollback_failure() {
+            Some(fault) => Err(fault),
+            None => Ok(()),
+        }
     }
 }
 

@@ -1506,9 +1506,10 @@ pub trait AdapterDatabaseSession {
     /// # Errors
     ///
     /// `outcome_unknown` when the commit was sent without a confirmation
-    /// (also when the reply never arrives); `transaction_aborted` for a
-    /// retryable confirmed rollback (serialization failure, deadlock,
-    /// busy); any other error is a confirmed rollback of this commit. A
+    /// (also when the reply never arrives or its error carries no ABI error
+    /// code); `transaction_aborted` for a retryable confirmed rollback
+    /// (serialization failure, deadlock, busy); any other ABI error code is
+    /// a confirmed rollback of this commit. A
     /// handle the adapter no longer holds answers `not_found`, which never
     /// resolves an earlier `outcome_unknown` for it: the caller reconciles
     /// that from its receipt. The default fails with `unsupported`.
@@ -1524,8 +1525,10 @@ pub trait AdapterDatabaseSession {
     ///
     /// # Errors
     ///
-    /// Fails when the adapter cannot confirm the rollback (it then
-    /// quarantines the connection). The default fails with `unsupported`.
+    /// Fails when the adapter cannot confirm the rollback; it then never
+    /// reuses the connection while the transaction may be open (it closes
+    /// it, or keeps SQLite's single writer held). The default fails with
+    /// `unsupported`.
     async fn rollback_transaction(&self, handle: &str) -> Result<()> {
         let _ = handle;
         Err(PluginError::unsupported(

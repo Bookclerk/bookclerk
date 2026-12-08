@@ -603,7 +603,16 @@ pub async fn guest_execute_on_handle(
                 )));
             }
             request.isolation = IsolationReq::NestedSavepoint;
-            guest_execute_atomic_on_txn_envelope(txn_id, request).await
+            match guest_execute_atomic_on_txn_envelope(txn_id.clone(), request).await {
+                // The worker went away: an expired snapshot answers
+                // `deadline_exceeded` from its tombstone, a lost one (or a
+                // backup read view, which has no lifetime) `internal`.
+                Err(err) if crate::session::is_txn_gone(&err) => {
+                    take(scope, id).await;
+                    Err(txn_gone(&txn_id).await)
+                }
+                other => other,
+            }
         }
         HandleTarget::Transaction(txn_id) => {
             if !txn_is_live(&txn_id).await {
@@ -613,8 +622,23 @@ pub async fn guest_execute_on_handle(
             request.isolation = IsolationReq::NestedSavepoint;
             match guest_execute_atomic_on_txn_envelope(txn_id.clone(), request).await {
                 Err(err) if is_retryable_abort(&err) => {
-                    if let Some(kind) = take(scope, id).await {
-                        let _ = release(kind).await;
+                    // Only the call that removes the handle settles the
+                    // transaction. When a concurrent commit, rollback or
+                    // close removed it first, that call decides the outcome,
+                    // so this batch cannot report a rollback.
+                    let Some(kind) = take(scope, id).await else {
+                        return Err(PluginError::not_found(format!(
+                            "transaction handle {id} was ended by another call while this \
+                             batch ran; that call's answer is the transaction's outcome"
+                        )));
+                    };
+                    // With the handle removed nothing can commit this
+                    // transaction any more, whatever the rollback answers.
+                    if let Err(release_err) = release(kind).await {
+                        tracing::warn!(
+                            error = %release_err.message,
+                            "rollback after a retryable abort failed"
+                        );
                     }
                     let mut aborted = PluginError::transaction_aborted(format!(
                         "the database rolled the transaction back: {}",
@@ -694,6 +718,11 @@ pub async fn guest_rollback_transaction(scope: &SessionScope, id: &str) -> Resul
 /// not a transaction; it stays open.
 async fn take_transaction(scope: &SessionScope, id: &str, method: &str) -> Result<Option<String>> {
     let mut handles = HANDLES.lock().await;
+    // Checked under the lock `close` sweeps with: a claim that wins the lock
+    // before the session closed finishes, a later one does not start.
+    if scope.is_closed() {
+        return Ok(None);
+    }
     match handles.get(id) {
         Some(entry) if entry.owner == scope.key => match &entry.kind {
             HandleKind::Transaction { .. } => match handles.remove(id) {
@@ -787,6 +816,11 @@ pub async fn guest_assert_handle_constraints(scope: &SessionScope, id: &str) -> 
 pub async fn guest_commit_staged_unit(scope: &SessionScope, id: &str) -> Result<StagedUnitCommit> {
     let unit = {
         let mut handles = HANDLES.lock().await;
+        // Checked under the lock `close` sweeps with: a claim after the
+        // session closed must not start.
+        if scope.is_closed() {
+            return Err(unknown_handle(id));
+        }
         match handles.remove(id) {
             Some(HandleEntry {
                 owner,

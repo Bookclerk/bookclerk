@@ -287,8 +287,9 @@ A store transaction:
   calling again with the same id resumes it.
 
 The body runs database statements only: no plugin call, HTTP request,
-media work or clock wait inside it, and side effects happen after
-`run_store_transaction` returns or through the outbox. Values a retry must
+media work or clock wait inside it, and side effects happen only once
+`run_store_transaction` confirms the commit (it answers `Ok`, not
+`OutcomeUnknown`) or through the outbox. Values a retry must
 see unchanged (ids, timestamps, random tokens) are computed before the
 call. `scripts/check-db-plugin-isolation.py` flags a store transaction
 opened outside `bookclerk-library`'s store modules, a body passed by name
@@ -303,7 +304,8 @@ migration, backup restore) and the in-process fallbacks a store without an
 atomic backend takes carry a narrow allow with the reason beside it. On an
 adapter-backed connection a raw `begin()` opens a transaction handle with
 the 10-second cap rather than failing, so code outside the library crate
-that still uses one cannot hold the writer longer than that.
+that still uses one must start its commit within that time. A commit that
+starts before the cap may finish after it.
 
 See [transaction handles](sql-contract/v2.md#read-write-transaction-handles)
 for what the adapter guarantees.

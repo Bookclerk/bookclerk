@@ -100,9 +100,9 @@ pub use proxy_txn::{
     inject_atomic_interrupt, inject_atomic_interrupt_after, inject_begin_failures,
     inject_commit_failures, inject_savepoint_release_failures, inject_savepoint_rollback_failures,
     is_txn_broken, note_begin_failed, note_commit_failed, note_commit_rolled_back, note_query_row,
-    query_row_cap, query_rows_seen, record_query_rows_seen, take_txn_fault, txn_broken_err,
-    with_batch_scope, with_exec_budget, with_read_snapshot, AtomicInterruptKind,
-    AtomicInterruptPhase, ExecBudget,
+    note_rollback_failed, query_row_cap, query_rows_seen, record_query_rows_seen,
+    take_rollback_failure, take_txn_fault, txn_broken_err, with_batch_scope, with_exec_budget,
+    with_read_snapshot, AtomicInterruptKind, AtomicInterruptPhase, ExecBudget,
 };
 pub use schema_postgres::{
     binding_companions, collapse_companion_groups, collapse_host_schema_results,

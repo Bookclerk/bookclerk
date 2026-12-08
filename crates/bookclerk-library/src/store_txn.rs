@@ -298,6 +298,15 @@ impl NativeStoreTxn {
         let txn = sea_orm::TransactionTrait::begin(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
+        // The in-process SQLite proxy's `begin` hook cannot fail, so a
+        // `BEGIN` it could not run is a fault of this task. Take it here,
+        // before any receipt SQL, so it neither fails this attempt's
+        // statements nor outlives the attempt.
+        if let Some(fault) = bookclerk_db_exec::take_txn_fault() {
+            let _ = txn.rollback().await;
+            let _ = bookclerk_db_exec::take_txn_fault();
+            return Err(LibraryError::Unavailable(fault));
+        }
         bookclerk_db_exec::apply_serializable(&txn)
             .await
             .map_err(LibraryError::Orm)?;
@@ -486,7 +495,17 @@ impl LibraryStore {
                     }
                 }
                 Err(err) => {
+                    // A confirmed serialization abort on the claim may mean
+                    // another caller of this id is committing it: after the
+                    // rollback, a fresh read answers from its receipt (or
+                    // refuses other inputs) before any further attempt.
                     last = Some(abandon(txn, err).await?);
+                    if let Some(value) = self.read_receipt(op).await? {
+                        return Ok(StoreOutcome {
+                            value,
+                            replayed: true,
+                        });
+                    }
                     continue;
                 }
             }

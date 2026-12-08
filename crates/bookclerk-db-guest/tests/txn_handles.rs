@@ -255,6 +255,17 @@ async fn an_expired_transaction_is_rolled_back() {
         .expect_err("no commit after expiry");
     assert_ne!(commit.code, PluginErrorCode::OutcomeUnknown, "{commit:?}");
     assert_eq!(committed_bump("expired").await, None);
+    // Commit as the first call after expiry answers the expiry too.
+    let txn = begin(&scope, 150).await;
+    guest_execute_on_handle(&scope, &txn.id, insert("expired-commit", 1))
+        .await
+        .expect("write before expiry");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let commit = guest_commit_transaction(&scope, &txn.id)
+        .await
+        .expect_err("no commit after expiry");
+    assert_eq!(commit.code, PluginErrorCode::DeadlineExceeded, "{commit:?}");
+    assert_eq!(committed_bump("expired-commit").await, None);
     // The writer is free again.
     let next = begin(&scope, 0).await;
     guest_rollback_transaction(&scope, &next.id)

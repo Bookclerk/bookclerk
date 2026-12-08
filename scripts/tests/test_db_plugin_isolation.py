@@ -145,6 +145,24 @@ class DbPluginIsolationTests(unittest.TestCase):
         hits = mod.check_store_transactions(rel, literal)
         self.assertEqual(len(hits), 1, hits)
         self.assertIn("clock", hits[0])
+        # Setup in another argument runs once, before the wrapper: only the
+        # closure is scanned.
+        setup = (
+            "store.run_store_transaction(&StoreOperation::new(\"x\", &Uuid::new_v4().to_string())?, "
+            "|txn| Box::pin(async move { Ok(()) })).await?;"
+        )
+        self.assertEqual(mod.check_store_transactions(rel, setup), [])
+        # A pattern inside a literal is not an effect; the real call beside
+        # it still is.
+        marker = (
+            'store.run_store_transaction(&op, |txn| Box::pin(async move { let m = "rand::"; '
+            "Ok(()) }))"
+        )
+        self.assertEqual(mod.check_store_transactions(rel, marker), [])
+        real = marker.replace("Ok(())", "let n = rand::random::<u64>(); Ok(())")
+        hits = mod.check_store_transactions(rel, real)
+        self.assertEqual(len(hits), 1, hits)
+        self.assertIn("random", hits[0])
 
 
 if __name__ == "__main__":

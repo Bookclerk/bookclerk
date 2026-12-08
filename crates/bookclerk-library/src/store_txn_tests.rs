@@ -237,6 +237,27 @@ async fn an_operation_id_reused_for_other_inputs_is_refused() {
     assert_eq!(slot_rows(&store, "second").await, 0);
 }
 
+/// A `BEGIN` the SQLite proxy could not run is answered at once, and its
+/// fault does not outlive the attempt.
+#[tokio::test]
+async fn a_failed_begin_is_answered_and_leaves_the_task_clean() {
+    let store = store().await;
+    let id = StoreOperationId::new();
+    let runs = Arc::new(AtomicUsize::new(0));
+    crate::inject_begin_failures(1);
+    let err = insert_slot(&store, &op(&id, "begin", 3), "begin", 3, &runs)
+        .await
+        .expect_err("the begin failed");
+    assert!(matches!(err, LibraryError::Unavailable(_)), "{err:?}");
+    assert_eq!(runs.load(Ordering::SeqCst), 0, "the body never ran");
+    assert!(!has_receipt(&store, &id).await);
+    let out = insert_slot(&store, &op(&id, "begin", 3), "begin", 3, &runs)
+        .await
+        .expect("the next call runs");
+    assert!(!out.replayed);
+    assert_eq!(slot_rows(&store, "begin").await, 1);
+}
+
 /// A retryable abort at commit runs the body again in a fresh attempt.
 #[tokio::test]
 async fn a_serialization_failure_at_commit_is_retried() {

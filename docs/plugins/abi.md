@@ -2688,7 +2688,7 @@ which every first-party adapter passes.
 | `AdapterDatabaseSession.close` | Releases the session and its engine connection |
 | `AdapterDatabaseSession.openReadView` | Opens a consistent, read-only image of the unit and answers an opaque `DbUnitHandle`. The snapshot is fixed before the handle is answered, and the adapter rolls the view back once it outlives its lifetime cap (15 minutes in the first-party adapters). Backup capture reads every table through it. Required with `consistentBackupRead`; others answer `unsupported` |
 | `AdapterDatabaseSession.openStagedUnit` | Opens a fresh, empty unit beside the live one for a restore. `replacesInPlace` is true when committing keeps the live unit's identity. Required with `atomicUnitRestore`; others answer `unsupported` |
-| `AdapterDatabaseSession.executeOnHandle` | Runs one typed atomic batch on a read view (`SELECT` only) or a staged unit |
+| `AdapterDatabaseSession.executeOnHandle` | Runs one typed atomic batch on a handle: a read view or a snapshot (`SELECT` only), a staged unit, or a transaction (the batch's writes stay inside the transaction; only `commitTransaction` commits them) |
 | `AdapterDatabaseSession.exportHandleIdentity` / `importHandleIdentity` | Identity high-water marks as a handle sees them, or applied to a staged unit |
 | `AdapterDatabaseSession.assertHandleConstraints` | Fails with `conflict` unless every constraint of a staged unit holds |
 | `AdapterDatabaseSession.commitStagedUnit` | Atomically makes a staged unit the live unit and closes the handle. On failure the live unit is unchanged. Answers the committed `unitRef` |

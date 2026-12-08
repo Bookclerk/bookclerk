@@ -8,7 +8,7 @@
 //!
 //! - a decoded success came from a readable `ok` member;
 //! - a decoded error other than `outcome_unknown` came from a readable
-//!   `err` member whose code is not empty.
+//!   `err` member whose code is an ABI error code.
 //!
 //! Anything the oracle cannot read (framing, traversal budget) only allows
 //! `outcome_unknown` or a framing error, never a success or a typed abort.
@@ -21,11 +21,14 @@ use bookclerk_plugin_abi::{decode_commit_reply_bytes, PluginErrorCode};
 enum Read {
     /// A readable `ok` member.
     Committed,
-    /// A readable `err` member with a non-empty code.
+    /// A readable `err` member whose code is an ABI error code.
     Typed,
     /// Anything else: no result, an unknown member, an unreadable error or
-    /// an empty code.
+    /// a code outside the ABI (empty included).
     Unclear,
+    /// Framing the decoder refuses before reading any answer: more than one
+    /// segment.
+    Refused,
 }
 
 /// Classifies `bytes` with the generated readers alone.
@@ -34,6 +37,11 @@ fn read(bytes: &[u8]) -> Read {
     opts.traversal_limit_in_words(Some(bytes.len() / 8 + 16));
     // `read_message` copies into aligned segments: the fuzz input after its
     // selector byte is not word-aligned.
+    // The decoder takes single-segment messages only; the first word's low
+    // half is the segment count minus one.
+    if bytes.len() >= 4 && bytes[..4] != [0, 0, 0, 0] {
+        return Read::Refused;
+    }
     let Ok(message) = capnp::serialize::read_message(&mut &bytes[..], opts) else {
         return Read::Unclear;
     };
@@ -51,7 +59,9 @@ fn read(bytes: &[u8]) -> Read {
     match result.which() {
         Ok(empty_reply::Ok(())) => Read::Committed,
         Ok(empty_reply::Err(Ok(err))) => match err.get_code().ok().and_then(|c| c.to_str().ok()) {
-            Some(code) if !code.is_empty() => Read::Typed,
+            Some(code) if PluginErrorCode::from_wire(code) != PluginErrorCode::Unknown => {
+                Read::Typed
+            }
             _ => Read::Unclear,
         },
         Ok(empty_reply::Err(Err(_))) | Err(_) => Read::Unclear,
@@ -64,7 +74,10 @@ pub fn check(bytes: &[u8]) {
     match decode_commit_reply_bytes(bytes) {
         Ok(()) => assert_eq!(seen, Read::Committed, "a commit read as done must be done"),
         Err(err) if err.code == PluginErrorCode::OutcomeUnknown => {}
-        Err(err) if err.code == PluginErrorCode::InvalidParams && seen == Read::Unclear => {
+        Err(err)
+            if err.code == PluginErrorCode::InvalidParams
+                && matches!(seen, Read::Unclear | Read::Refused) =>
+        {
             // A framing refusal: the host never saw an answer at all.
         }
         Err(err) => assert_eq!(

@@ -604,8 +604,9 @@ def call_arguments(src: str, open_paren: int) -> tuple[int, int]:
     return open_paren + 1, n
 
 
-def last_argument(src: str, start: int, end: int) -> str:
-    """Answers the last top-level argument of the list `src[start:end]`.
+def last_argument_span(src: str, start: int, end: int) -> tuple[int, int]:
+    """Answers the span of the last top-level argument of `src[start:end]`,
+    without surrounding whitespace or a trailing comma.
 
     A closure runs to the end of the list, so once an argument starts with
     one (`|..|`, `move |..|`) the rest is that argument: commas in its
@@ -621,7 +622,7 @@ def last_argument(src: str, start: int, end: int) -> str:
             continue
         ch = src[j]
         if ch == "|" and depth == 0 and src[last:j].strip() in ("", "move", "async move"):
-            return src[last:end].strip().rstrip(",").strip()
+            break
         if ch in "([{":
             depth += 1
         elif ch in ")]}":
@@ -629,7 +630,36 @@ def last_argument(src: str, start: int, end: int) -> str:
         elif ch == "," and depth == 0 and src[j + 1 : end].strip():
             last = j + 1
         j += 1
-    return src[last:end].strip().rstrip(",").strip()
+    lo, hi = last, end
+    while lo < hi and src[lo].isspace():
+        lo += 1
+    while hi > lo and (src[hi - 1].isspace() or src[hi - 1] == ","):
+        hi -= 1
+    return lo, hi
+
+
+def last_argument(src: str, start: int, end: int) -> str:
+    """Answers the last top-level argument of the list `src[start:end]`
+    (see `last_argument_span`)."""
+    lo, hi = last_argument_span(src, start, end)
+    return src[lo:hi]
+
+
+def mask_literals(src: str, start: int, end: int) -> str:
+    """Answers `src[start:end]` with the contents of string and char
+    literals blanked (newlines kept), so a pattern never matches inside a
+    literal such as `"rand::"`."""
+    out: list[str] = []
+    j = start
+    while j < end:
+        past = skip_literal(src, j)
+        if past != j:
+            out.append("".join("\n" if c == "\n" else " " for c in src[j:min(past, end)]))
+            j = past
+            continue
+        out.append(src[j])
+        j += 1
+    return "".join(out)
 
 
 def store_txn_call_paren(src: str, after_name: int) -> int | None:
@@ -684,18 +714,22 @@ def check_store_transactions(rel: str, src: str) -> list[str]:
                 "in bookclerk-library's store modules"
             )
         start, end = call_arguments(src, paren)
-        body = src[start:end]
+        lo, hi = last_argument_span(src, start, end)
         # Only an inline closure can be checked here: a body passed by name
         # (`run_store_transaction(&op, body)`) could read the clock or call
         # a plugin unseen.
-        if not re.match(r"(?:move\s*)?\|", last_argument(src, start, end)):
+        if not re.match(r"(?:move\s*)?\|", src[lo:hi]):
             hits.append(
                 f"{rel}:{line}: pass the store transaction body inline as a closure "
                 "so it can be checked"
             )
+            continue
+        # Only the closure runs on each attempt: the other arguments are
+        # evaluated once, before the wrapper starts.
+        body = mask_literals(src, lo, hi)
         for rx, what in STORE_TXN_FORBIDDEN_IN_BODY:
             for b in rx.finditer(body):
-                bline = src.count("\n", 0, start + b.start()) + 1
+                bline = src.count("\n", 0, lo + b.start()) + 1
                 hits.append(
                     f"{rel}:{bline}: a store transaction body {what} (`{b.group(0).strip()}`); "
                     "compute it before the transaction or do it after the commit"
