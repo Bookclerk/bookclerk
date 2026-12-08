@@ -448,16 +448,115 @@ impl DbAtomicResult {
 
 #[cfg(test)]
 mod tests {
-    /// An operation's log name is its wire `op` tag.
+    /// An operation's log name is its wire `op` tag, for every operation.
     #[test]
     fn the_op_name_is_the_op_tag() {
-        for params in [
+        let s = String::new;
+        let all = [
             DbAtomicParams::DeleteUser { user_id: 7 },
-            DbAtomicParams::TakeOidcRpState {
-                state_hash: "ab".into(),
+            DbAtomicParams::SetUserStatus {
+                user_id: 7,
+                status: s(),
+            },
+            DbAtomicParams::SetUserPasswordHash {
+                user_id: 7,
+                password_hash: None,
+            },
+            DbAtomicParams::SetUserRole {
+                user_id: 7,
+                role: s(),
+            },
+            DbAtomicParams::RedeemClaimTicket {
+                token_hash: s(),
+                session_hash: s(),
+                expires_at: s(),
+                user_agent: None,
+                device_type: None,
+                client_label: None,
+                new_password_hash: None,
+                password_fingerprint: None,
+            },
+            DbAtomicParams::TakeOidcRpState { state_hash: s() },
+            DbAtomicParams::TakeWebauthnChallenge {
+                challenge_id: s(),
+                kind: s(),
+            },
+            DbAtomicParams::EnqueueJob {
+                kind: s(),
+                payload_json: s(),
+                priority: 0,
+                max_attempts: 0,
+                max_pending: 0,
+                run_after: None,
+            },
+            DbAtomicParams::ReserveJobTemp {
+                job_id: s(),
+                path: s(),
+                reserved_bytes: 0,
+                quota_bytes: 0,
+            },
+            DbAtomicParams::ConfirmTotpEnrollment {
+                user_id: 7,
+                format: s(),
+                ciphertext: s(),
+                cipher_algorithm: None,
+                cipher_nonce: None,
+                kdf_algorithm: None,
+                kdf_salt: None,
+                kdf_m_cost: None,
+                kdf_t_cost: None,
+                kdf_p_cost: None,
+                created_at: s(),
             },
             DbAtomicParams::DisableUserTotp { user_id: 7 },
-        ] {
+            DbAtomicParams::PublishDomainEvent {
+                id: s(),
+                event_type: s(),
+                schema_version: 1,
+                account_id: s(),
+                source: s(),
+                correlation_id: s(),
+                causation_id: s(),
+                dedup_key: s(),
+                payload: s(),
+                ordering_key: s(),
+                queue_name: s(),
+                content_type: s(),
+                deliver_after: s(),
+            },
+            DbAtomicParams::SetAcquireStatus {
+                holding_id: s(),
+                edition_id: s(),
+                status: s(),
+                storage_key: None,
+                error_message: None,
+                event_id: s(),
+                event_type: s(),
+                schema_version: 1,
+                event_account_id: s(),
+                source: s(),
+                correlation_id: s(),
+                causation_id: s(),
+                dedup_key: s(),
+                payload: s(),
+                ordering_key: s(),
+                deliver_after: s(),
+                guard: AcquireWriteGuard::default(),
+            },
+            DbAtomicParams::DispatchEventDeliveries {
+                event_id: s(),
+                subscribers_json: s(),
+                mark_dispatched: false,
+            },
+            DbAtomicParams::ClaimNextEventDelivery {
+                owner: s(),
+                lease_secs: 0,
+                plugin_ids_json: s(),
+                max_in_flight: 0,
+            },
+            DbAtomicParams::WriteCredits(Box::default()),
+        ];
+        for params in all {
             let wire = serde_json::to_value(&params).expect("serialize");
             assert_eq!(wire["op"], params.op_name());
         }
