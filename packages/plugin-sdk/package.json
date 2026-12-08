@@ -29,6 +29,11 @@
       "import": "./dist/workerd.js",
       "default": "./dist/workerd.js"
     },
+    "./otlp": {
+      "types": "./dist/otlp.d.ts",
+      "import": "./dist/otlp.js",
+      "default": "./dist/otlp.js"
+    },
     "./sparse-workerd": {
       "types": "./dist/sparse-workerd/index.d.ts",
       "import": "./dist/sparse-workerd/index.js",

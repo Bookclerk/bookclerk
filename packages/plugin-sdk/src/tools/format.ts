@@ -16,6 +16,7 @@
 
 import { TomlDate } from "smol-toml";
 import { TomlDatetime } from "./toml-exact.js";
+import { MAX_OBSERVABILITY_BATCH_BYTES } from "../abi.js";
 
 import type { Manifest } from "./validate.js";
 
@@ -468,6 +469,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
   const notificationTypes = listAt(notifications, "types").filter(isTable);
   const ingress = tableAt(m, "ingress");
   const provisioning = tableAt(m, "provisioning");
+  const observability = tableAt(m, "observability");
   const ai = tableAt(m, "ai") ?? {};
   const aiTable = table([
     ["serves", nonEmptyStrings(ai, "serves")],
@@ -642,6 +644,23 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
             ["inputs", nonEmptyStrings(provisioning, "inputs")],
             ["outputs", strings(provisioning, "outputs")],
             ["deprovision", bool(provisioning, "deprovision")],
+          ])
+        : undefined,
+    ],
+    [
+      "observability",
+      observability
+        ? table([
+            ["signals", strings(observability, "signals")],
+            ["encoding", str(observability, "encoding", "otlp-json")],
+            ["temporality", str(observability, "temporality", "cumulative")],
+            [
+              "max_batch_bytes",
+              int(observability, "max_batch_bytes", MAX_OBSERVABILITY_BATCH_BYTES),
+            ],
+            ["max_batch_records", int(observability, "max_batch_records", 10_000)],
+            ["max_record_bytes", int(observability, "max_record_bytes", 256 * 1024)],
+            ["flush_interval", int(observability, "flush_interval", 10)],
           ])
         : undefined,
     ],

@@ -465,6 +465,7 @@ jobs:
             crates/bookclerk-plugins/optional/metadata-openlibrary/package-lock.json
             crates/bookclerk-plugins/optional/notifier-email/package-lock.json
             crates/bookclerk-plugins/optional/notifier-webhook/package-lock.json
+            crates/bookclerk-plugins/optional/observability-otlp/package-lock.json
             crates/bookclerk-plugins/optional/source-chirp/package-lock.json
             crates/bookclerk-plugins/optional/source-graphicaudio/package-lock.json
             crates/bookclerk-plugins/optional/source-libro/package-lock.json

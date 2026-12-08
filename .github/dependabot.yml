@@ -158,6 +158,7 @@ updates:
       - "/crates/bookclerk-plugins/optional/metadata-files"
       - "/crates/bookclerk-plugins/optional/metadata-openlibrary"
       - "/crates/bookclerk-plugins/optional/notifier-webhook"
+      - "/crates/bookclerk-plugins/optional/observability-otlp"
       - "/crates/bookclerk-plugins/optional/source-chirp"
       - "/crates/bookclerk-plugins/optional/source-graphicaudio"
       - "/crates/bookclerk-plugins/optional/source-libro"

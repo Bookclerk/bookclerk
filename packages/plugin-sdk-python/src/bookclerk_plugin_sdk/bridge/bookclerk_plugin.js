@@ -533,6 +533,8 @@ var MAX_KV_VALUE_BYTES = 1048576;
 var MAX_FETCHED_FILES = 512;
 var MAX_FETCH_KEY_BYTES = 64;
 var MAX_FETCH_VALIDATOR_BYTES = 256;
+var MAX_OBSERVABILITY_MESSAGE_BYTES = 1024;
+var MAX_OBSERVABILITY_RETRY_AFTER_MS = 3e5;
 var MAX_KV_KEY_BYTES = 512;
 var MAX_SOCKET_FRAME_BYTES = 262144;
 var MAX_SOCKET_ATTACHMENT_BYTES = 2048;
@@ -19393,6 +19395,199 @@ async function scanPage(params, fetchStorePage) {
   return reply;
 }
 
+// dist/otlp.js
+var RETRYABLE_STATUSES = /* @__PURE__ */ new Set([408, 429, 502, 503, 504]);
+var OTLP_PROTOBUF_CONTENT_TYPE = "application/x-protobuf";
+var OTLP_JSON_CONTENT_TYPE = "application/json";
+function otlpOutcome(status, retryAfter, contentType, body, nowMs = Date.now()) {
+  if (status >= 200 && status < 300) {
+    const partial = parsePartialSuccess(contentType, body);
+    if (partial !== null && partial.rejected > 0) {
+      return {
+        kind: "partial",
+        value: { rejectedRecords: partial.rejected, message: clip(partial.message) || void 0 }
+      };
+    }
+    return { kind: "ok" };
+  }
+  const reason = clip(`HTTP ${status}${statusMessage(contentType, body)}`);
+  if (RETRYABLE_STATUSES.has(status)) {
+    return {
+      kind: "retry",
+      value: { retryAfterMs: parseRetryAfter(retryAfter, nowMs), message: reason }
+    };
+  }
+  return { kind: "failed", value: reason };
+}
+async function outcomeFromOtlpResponse(res) {
+  const body = new Uint8Array(await res.arrayBuffer());
+  return otlpOutcome(res.status, res.headers.get("retry-after"), res.headers.get("content-type"), body);
+}
+function outcomeFromNetworkError(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  return { kind: "retry", value: { message: clip(`network: ${message}`) } };
+}
+async function gzip(body) {
+  const stream = new CompressionStream("gzip");
+  const writer = stream.writable.getWriter();
+  const written = writer.write(new Uint8Array(body)).then(() => writer.close());
+  const compressed = new Uint8Array(await new Response(stream.readable).arrayBuffer());
+  await written;
+  return compressed;
+}
+function parseRetryAfter(value, nowMs) {
+  if (value === null)
+    return void 0;
+  const text2 = value.trim();
+  if (text2 === "")
+    return void 0;
+  let waitMs;
+  if (/^\d+$/.test(text2)) {
+    waitMs = Number(text2) * 1e3;
+  } else {
+    const at = Date.parse(text2);
+    if (Number.isNaN(at))
+      return void 0;
+    waitMs = at - nowMs;
+  }
+  if (!Number.isFinite(waitMs))
+    return MAX_OBSERVABILITY_RETRY_AFTER_MS;
+  return Math.min(Math.max(0, Math.round(waitMs)), MAX_OBSERVABILITY_RETRY_AFTER_MS);
+}
+function parsePartialSuccess(contentType, body) {
+  if (body.length === 0)
+    return null;
+  return isJson(contentType) ? jsonPartialSuccess(body) : protobufPartialSuccess(body);
+}
+function isJson(contentType) {
+  return (contentType ?? "").split(";")[0]?.trim().toLowerCase() === OTLP_JSON_CONTENT_TYPE;
+}
+function jsonPartialSuccess(body) {
+  let parsed;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(body));
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null)
+    return null;
+  const partial = parsed["partialSuccess"];
+  if (typeof partial !== "object" || partial === null)
+    return null;
+  const fields = partial;
+  let rejected = 0;
+  for (const key of ["rejectedLogRecords", "rejectedSpans", "rejectedDataPoints"]) {
+    const value = fields[key];
+    const count = typeof value === "string" ? Number(value) : typeof value === "number" ? value : 0;
+    if (Number.isSafeInteger(count) && count > 0)
+      rejected = count;
+  }
+  const message = typeof fields["errorMessage"] === "string" ? fields["errorMessage"] : "";
+  return { rejected, message };
+}
+function protobufPartialSuccess(body) {
+  const outer = protobufFields(body);
+  if (outer === null)
+    return null;
+  const inner = outer.find((f) => f.number === 1 && f.bytes !== void 0)?.bytes;
+  if (inner === void 0)
+    return null;
+  const fields = protobufFields(inner);
+  if (fields === null)
+    return null;
+  let rejected = 0;
+  let message = "";
+  for (const field of fields) {
+    if (field.number === 1 && field.varint !== void 0) {
+      rejected = field.varint > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(field.varint);
+    } else if (field.number === 2 && field.bytes !== void 0) {
+      message = new TextDecoder().decode(field.bytes);
+    }
+  }
+  return { rejected, message };
+}
+function protobufFields(data) {
+  const fields = [];
+  let at = 0;
+  while (at < data.length) {
+    const key = readVarint(data, at);
+    if (key === null)
+      return null;
+    at = key.next;
+    const number = Number(key.value >> 3n);
+    const wire = Number(key.value & 7n);
+    if (number === 0)
+      return null;
+    if (wire === 0) {
+      const value = readVarint(data, at);
+      if (value === null)
+        return null;
+      fields.push({ number, varint: value.value });
+      at = value.next;
+    } else if (wire === 2) {
+      const length = readVarint(data, at);
+      if (length === null || length.value > BigInt(data.length - length.next))
+        return null;
+      const end = length.next + Number(length.value);
+      fields.push({ number, bytes: data.subarray(length.next, end) });
+      at = end;
+    } else if (wire === 1 || wire === 5) {
+      at += wire === 1 ? 8 : 4;
+      if (at > data.length)
+        return null;
+    } else {
+      return null;
+    }
+  }
+  return fields;
+}
+function readVarint(data, at) {
+  let value = 0n;
+  for (let i = 0; i < 10; i++) {
+    const byte = data[at + i];
+    if (byte === void 0)
+      return null;
+    value |= BigInt(byte & 127) << BigInt(7 * i);
+    if ((byte & 128) === 0)
+      return { value: BigInt.asUintN(64, value), next: at + i + 1 };
+  }
+  return null;
+}
+function statusMessage(contentType, body) {
+  if (body.length === 0)
+    return "";
+  if (isJson(contentType)) {
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(body));
+      if (typeof parsed === "object" && parsed !== null) {
+        const message = parsed["message"];
+        if (typeof message === "string" && message !== "")
+          return `: ${message}`;
+      }
+    } catch {
+    }
+    return "";
+  }
+  if ((contentType ?? "").toLowerCase().startsWith(OTLP_PROTOBUF_CONTENT_TYPE)) {
+    const message = protobufFields(body)?.find((f) => f.number === 2 && f.bytes !== void 0)?.bytes;
+    return message === void 0 ? "" : `: ${new TextDecoder().decode(message)}`;
+  }
+  if ((contentType ?? "").toLowerCase().startsWith("text/")) {
+    const text2 = new TextDecoder().decode(body.subarray(0, MAX_OBSERVABILITY_MESSAGE_BYTES)).trim();
+    return text2 === "" ? "" : `: ${text2}`;
+  }
+  return "";
+}
+function clip(message) {
+  const bytes = new TextEncoder().encode(message);
+  if (bytes.length <= MAX_OBSERVABILITY_MESSAGE_BYTES)
+    return message;
+  let end = MAX_OBSERVABILITY_MESSAGE_BYTES;
+  while (end > 0 && ((bytes[end] ?? 0) & 192) === 128)
+    end--;
+  return new TextDecoder().decode(bytes.subarray(0, end));
+}
+
 // dist/scan-delta.js
 var SCAN_STATE_BINDING = "SCAN_STATE";
 var SCAN_DELTA_RETENTION_SECONDS = 21 * 24 * 60 * 60;
@@ -21693,6 +21888,8 @@ export {
   NO_FEED_CURSOR,
   NamedEntrypoint,
   NotifierEntrypoint,
+  OTLP_JSON_CONTENT_TYPE,
+  OTLP_PROTOBUF_CONTENT_TYPE,
   ObjectStoreDestination,
   ObservabilityDestinationEntrypoint,
   OidcEntrypoint,
@@ -21759,6 +21956,7 @@ export {
   guestBatchIsReadOnly,
   guestReceiptFinalizeStatements,
   guestReplayPayload,
+  gzip,
   identifier,
   invocationOf,
   isValidFetchKey,
@@ -21769,11 +21967,16 @@ export {
   normalizeLanguage,
   observabilityOutcome,
   orderChanges,
+  otlpOutcome,
+  outcomeFromNetworkError,
+  outcomeFromOtlpResponse,
   packEmbeddingVectors,
   parseDbValue,
   parseHostKey,
   parseHtml,
+  parsePartialSuccess,
   parseQueueCursor,
+  parseRetryAfter,
   parseSelector,
   parseTcpAddress,
   provisioned,

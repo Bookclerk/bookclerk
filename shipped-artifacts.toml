@@ -33,6 +33,7 @@ not_shipped = [
   { path = "crates/bookclerk-plugins/optional/metadata-files/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },
   { path = "crates/bookclerk-plugins/optional/metadata-openlibrary/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },
   { path = "crates/bookclerk-plugins/optional/notifier-webhook/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },
+  { path = "crates/bookclerk-plugins/optional/observability-otlp/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },
   { path = "crates/bookclerk-plugins/optional/source-chirp/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },
   { path = "crates/bookclerk-plugins/optional/source-graphicaudio/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },
   { path = "crates/bookclerk-plugins/optional/source-libro/package-lock.json", why = "the guest's type-check and test tooling (TypeScript, Node types, the SDK's types); its shipped modules/ import nothing from npm" },
