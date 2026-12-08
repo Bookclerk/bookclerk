@@ -19,7 +19,7 @@ use crate::{desugar_execute_request, ExecuteRequest, IsolationReq};
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GuestReceiptPersist {
-    /// Guest statement count inside the receipt wrap (excluding prune/select).
+    /// Guest statement count inside the receipt wrap (excluding the prior-receipt select and claim stub).
     pub guest_statement_len: u32,
     /// Guest `requestHash` compared on replay.
     pub guest_request_hash: String,

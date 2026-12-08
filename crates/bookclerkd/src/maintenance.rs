@@ -62,7 +62,8 @@ pub enum Duty {
     /// Every [`RecordPruneStep`]: expired OIDC codes and refresh tokens,
     /// portal sessions, spent claim tickets, invites and enrollment links,
     /// finished uploads, abandoned storage-scan inventories, audit rows and
-    /// notifications past their windows.
+    /// notifications past their windows; then expired replay receipts in
+    /// bounded steps.
     RecordRetention,
 }
 
@@ -214,9 +215,41 @@ async fn run_duty(
                 }
                 removed += library.prune_record_step(step, now).await?;
             }
+            removed += prune_receipts(library, fence, now).await?;
             Ok(removed)
         }
     }
+}
+
+/// Most bounded receipt-expiry steps one pass runs; a larger backlog
+/// waits for the next pass.
+const RECEIPT_PRUNE_STEPS: u32 = 20;
+
+/// Removes expired replay receipts in bounded steps of
+/// [`bookclerk_library::RECEIPT_PRUNE_BATCH`], checking the lease before
+/// each, until a step finds less than a full batch or
+/// [`RECEIPT_PRUNE_STEPS`] have run.
+///
+/// No batch prunes receipts any longer, so this is the library's receipt
+/// expiry. Plugin database bindings prune their own when they open (see
+/// `bookclerk_plugin_host`'s binding sessions).
+async fn prune_receipts(
+    library: &LibraryStore,
+    fence: &mut LeaseFence<'_>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bookclerk_library::Result<u64> {
+    let mut removed = 0;
+    for _ in 0..RECEIPT_PRUNE_STEPS {
+        fence.check().await?;
+        let step = library
+            .prune_expired_receipts(now, bookclerk_library::RECEIPT_PRUNE_BATCH)
+            .await?;
+        removed += step;
+        if step < u64::from(bookclerk_library::RECEIPT_PRUNE_BATCH) {
+            break;
+        }
+    }
+    Ok(removed)
 }
 
 /// The maintenance loop's ticks: the first [`MAINTENANCE_STARTUP_DELAY`]

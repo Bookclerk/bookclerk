@@ -40,7 +40,6 @@ where
         &envelope,
         ExecCaps::from(max_result_rows),
         AtomicSession::from_deadline(None).with_type_env(type_env),
-        None,
     )
     .await
     .map_err(LibraryError::from_db_err)

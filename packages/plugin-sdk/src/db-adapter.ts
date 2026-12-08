@@ -2,9 +2,11 @@
  * Adapter-side batch runner for isolate database adapters.
  *
  * A guest's `executeAtomic` reaches a database adapter wrapped in a durable
- * replay receipt: the host puts a prune `DELETE` and a prior-receipt `SELECT`
- * in front of the guest statements, gates every guest write on the receipt
- * row being absent, and appends a stub `INSERT` that claims the receipt. The
+ * replay receipt: the host puts a prior-receipt `SELECT` in front of the
+ * guest statements, gates every guest write on the receipt row being absent,
+ * and appends a stub `INSERT` that claims the receipt. A batch that only
+ * reads carries no receipt hint (`guestLen` `0`) and runs as it is. Expired
+ * receipts are removed by host maintenance, never by a batch. The
  * adapter's part is to persist the guest reply on that receipt **before**
  * `COMMIT`, so that a retry with the same `operationId` after a lost reply
  * replays the recorded result instead of re-running the writes.
@@ -37,8 +39,11 @@ import { PluginError } from "./errors.js";
 import type { AdapterReceipt, AdapterStatement, ExecuteStreamFrame } from "./generated.js";
 import { ExecuteStreamFrameCodec, encodeMessage } from "./generated-wire.js";
 
-/** Prune + prior-receipt `SELECT` statements ahead of the guest statements. */
-export const GUEST_RECEIPT_WRAP_PREFIX = 2;
+/** Prior-receipt `SELECT` statements ahead of the guest statements. */
+export const GUEST_RECEIPT_WRAP_PREFIX = 1;
+
+/** Index of the prior-receipt `SELECT` inside a receipt wrap. */
+export const GUEST_RECEIPT_PRIOR_INDEX = 0;
 
 /** Receipt stub `INSERT` after the guest statements. */
 export const GUEST_RECEIPT_STUB_SUFFIX = 1;
@@ -294,7 +299,7 @@ export async function runAdapterBatch(
     // No prior receipt, yet the stub claimed nothing: another attempt
     // committed this operation's receipt after the prior-receipt SELECT, and
     // the gated writes saw it. Roll back so the host's retry replays it.
-    const prior = statements[1];
+    const prior = statements[GUEST_RECEIPT_PRIOR_INDEX];
     const stub = statements[statements.length - 1];
     if (prior !== undefined && prior.rows.length === 0 && stub?.rowsAffected === 0) {
       throw PluginError.fromWire("unavailable", GUEST_RECEIPT_CLAIM_LOST);
@@ -368,7 +373,7 @@ export function guestReceiptFinalizeStatements(
       `guest atomic receipt wrap returned ${partial.statements.length} statements; expected ${expected}`,
     );
   }
-  const prior = partial.statements[1];
+  const prior = partial.statements[GUEST_RECEIPT_PRIOR_INDEX];
   const priorHash = prior ? receiptHash(prior) : undefined;
   if (prior && priorHash !== undefined) {
     if (priorHash !== guestHash) {
@@ -431,7 +436,7 @@ export function shouldSkipRemainingGuestWork(
   if (results.length !== GUEST_RECEIPT_WRAP_PREFIX || total <= GUEST_RECEIPT_WRAP_PREFIX) {
     return false;
   }
-  const prior = results[1];
+  const prior = results[GUEST_RECEIPT_PRIOR_INDEX];
   const priorHash = prior ? receiptHash(prior) : undefined;
   if (!prior || priorHash === undefined) {
     return false;

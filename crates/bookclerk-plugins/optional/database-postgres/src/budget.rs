@@ -616,10 +616,7 @@ mod tests {
             err.to_string().contains("fewer than 2 connections"),
             "{err}"
         );
-        let err = b
-            .acquire(2, MIN_POOL_CONNECTIONS, None, far, "bindings")
-            .await
-            .unwrap_err();
+        let err = b.acquire(2, 2, None, far, "bindings").await.unwrap_err();
         assert!(err.to_string().contains("for bindings"), "{err}");
         let one = b.acquire(1, 1, Some(&b.maintenance), far, "admin").await;
         assert_eq!(one.unwrap().num_permits(), 1, "one statement fits the room");

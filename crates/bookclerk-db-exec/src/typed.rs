@@ -2406,34 +2406,82 @@ fn statement_result_from_query_results(
 
 /// Records column names/types for a Postgres `SELECT` that returned no rows.
 ///
-/// sqlx only materializes `RowDescription` on a `PgRow`. Extended-query
-/// `prepare` (Parse + Describe, no Execute) returns the same field metadata
-/// without running the statement, so volatile functions and data-modifying
-/// CTEs are not evaluated a second time.
+/// sqlx only materializes `RowDescription` on a `PgRow`, so a `SELECT` with
+/// no rows carries no column metadata. The probe asks the **same**
+/// connection (and so the same transaction, with its uncommitted schema)
+/// for exactly one null-extended row of the statement's columns: the
+/// statement sits under `LIMIT 0` on the nullable side of a `LEFT JOIN`
+/// against a one-row relation. A zero `LIMIT` never pulls a row from its
+/// input, so volatile functions are not evaluated and no row is locked a
+/// second time, while the probe's `RowDescription` names and types the
+/// statement's own output columns exactly (`?column?` included). No second
+/// pooled connection is needed, which is what lets every pooled connection
+/// serve a lane.
+///
+/// # Arguments
+///
+/// * `conn` - The connection or transaction that ran the statement.
+/// * `sql` - The physical statement exactly as it ran.
+/// * `parameters` - Its bind values, in order.
 ///
 /// # Errors
 ///
-/// Returns when the driver cannot describe the statement.
-async fn record_postgres_empty_result_columns(
-    db: &DatabaseConnection,
+/// Returns when the engine rejects the probe or answers it without a row.
+async fn record_postgres_empty_result_columns<C>(
+    conn: &C,
     sql: &str,
-) -> Result<(), DbErr> {
-    use sea_orm::sqlx::{AssertSqlSafe, Column, Executor, SqlSafeStr, Statement, TypeInfo};
-    let pool = db.get_postgres_connection_pool();
-    let prepared = pool
-        .prepare(AssertSqlSafe(sql.to_owned()).into_sql_str())
-        .await
-        .map_err(|err| DbErr::Custom(format!("postgres prepare/describe: {err}")))?;
-    let columns = prepared
-        .columns()
-        .iter()
-        .map(|c| DbColumn {
-            name: c.name().to_string(),
-            db_type: db_type_from_pg_type_name(c.type_info().name()),
-        })
-        .collect();
-    set_positional_result_columns(columns);
+    parameters: &[DbValue],
+) -> Result<(), DbErr>
+where
+    C: ConnectionTrait,
+{
+    let values: Vec<SeaValue> = parameters.iter().map(db_value_to_sea).collect();
+    let probe = Statement::from_sql_and_values(
+        sea_orm::DatabaseBackend::Postgres,
+        postgres_empty_result_probe_sql(sql),
+        values,
+    );
+    let row = conn
+        .query_one_raw(probe)
+        .await?
+        .ok_or_else(|| DbErr::Custom("postgres describe probe answered without a row".into()))?;
+    set_positional_result_columns(db_columns_from_engine_row(&row));
     Ok(())
+}
+
+/// When `session` asks for it on PostgreSQL, sets `statement_timeout` to
+/// the time left before its deadline, so the next statement is cancelled by
+/// the server at the deadline rather than a timeout set earlier.
+///
+/// # Errors
+///
+/// The engine's error when the setting is refused.
+async fn bound_statement_by_deadline<C: ConnectionTrait>(
+    txn: &C,
+    backend: sea_orm::DatabaseBackend,
+    session: &AtomicSession,
+) -> Result<(), DbErr> {
+    if !session.bound_each_statement || backend != sea_orm::DatabaseBackend::Postgres {
+        return Ok(());
+    }
+    let Some(ms) = remaining_deadline_ms(session.deadline_unix_ms) else {
+        return Ok(());
+    };
+    txn.execute_raw(Statement::from_string(
+        backend,
+        format!("SET LOCAL statement_timeout = '{}ms'", ms.max(1)),
+    ))
+    .await
+    .map(|_| ())
+}
+
+/// The one-row probe [`record_postgres_empty_result_columns`] runs for `sql`.
+fn postgres_empty_result_probe_sql(sql: &str) -> String {
+    let inner = sql.trim().trim_end_matches(';');
+    format!(
+        "SELECT _bc_probe.* FROM (SELECT 1) AS _bc_one LEFT JOIN \
+         (SELECT * FROM ({inner}\n) AS _bc_described LIMIT 0) AS _bc_probe ON TRUE"
+    )
 }
 
 /// Positional [`DbColumn`]s from one engine row (Postgres OIDs when present).
@@ -2949,7 +2997,6 @@ pub async fn execute_typed_on_open_connection<C>(
     envelope: &AdapterExecuteRequest,
     caps: impl Into<ExecCaps>,
     session: AtomicSession,
-    describe: Option<&DatabaseConnection>,
 ) -> Result<ExecuteReply, DbErr>
 where
     C: ConnectionTrait + StreamTrait,
@@ -2962,7 +3009,6 @@ where
         engine.timing_source(),
         caps,
         session,
-        describe,
     )
     .await
 }
@@ -3141,20 +3187,10 @@ pub async fn execute_typed_on_txn(
     timing_source: &str,
     caps: impl Into<ExecCaps>,
     session: AtomicSession,
-    describe: Option<&DatabaseConnection>,
 ) -> Result<ExecuteReply, DbErr> {
     let engine = PhysicalEngine::from_adapter_backend(ConnectionTrait::get_database_backend(txn));
     let envelope = stamp_adapter_execute(req.clone(), &session.type_env)?;
-    execute_typed_on_txn_envelope(
-        engine,
-        txn,
-        &envelope,
-        timing_source,
-        caps,
-        session,
-        describe,
-    )
-    .await
+    execute_typed_on_txn_envelope(engine, txn, &envelope, timing_source, caps, session).await
 }
 
 /// [`execute_typed_on_txn`] with a host-only guest-receipt persist hint and proofs.
@@ -3173,7 +3209,6 @@ pub async fn execute_typed_on_txn_envelope(
     timing_source: &str,
     caps: impl Into<ExecCaps>,
     session: AtomicSession,
-    describe: Option<&DatabaseConnection>,
 ) -> Result<ExecuteReply, DbErr> {
     let caps = caps.into();
     if envelope.request.statements.is_empty() {
@@ -3198,7 +3233,6 @@ pub async fn execute_typed_on_txn_envelope(
             execute_typed_join_body(
                 engine,
                 txn,
-                describe,
                 &envelope.request,
                 timing_source,
                 caps,
@@ -3238,7 +3272,6 @@ pub async fn execute_typed_on_open_envelope<C>(
     timing_source: &str,
     caps: impl Into<ExecCaps>,
     session: AtomicSession,
-    describe: Option<&DatabaseConnection>,
 ) -> Result<ExecuteReply, DbErr>
 where
     C: ConnectionTrait + StreamTrait,
@@ -3265,7 +3298,6 @@ where
         execute_typed_join_body(
             engine,
             conn,
-            describe,
             &envelope.request,
             timing_source,
             caps,
@@ -3375,7 +3407,6 @@ where
 async fn execute_typed_join_body<C>(
     engine: PhysicalEngine,
     txn: &C,
-    describe: Option<&DatabaseConnection>,
     req: &ExecuteRequest,
     timing_source: &str,
     caps: ExecCaps,
@@ -3400,6 +3431,7 @@ where
     let mut budget = BatchByteBudget::new(caps);
     for (stmt, proof) in req.statements.iter().zip(proofs.iter()) {
         session.check(AtomicInterruptPhase::BetweenStatements)?;
+        bound_statement_by_deadline(txn, backend, &session).await?;
         let stmt_caps = budget.statement_caps();
         let values: Vec<SeaValue> = stmt.parameters.iter().map(db_value_to_sea).collect();
         let row_cap = effective_row_cap(stmt.max_rows, caps.max_result_rows);
@@ -3450,9 +3482,10 @@ where
                         && backend == sea_orm::DatabaseBackend::Postgres
                         && stmt.kind.wrap_select_limit()
                     {
-                        if let Some(db) = describe {
-                            record_postgres_empty_result_columns(db, &sql).await?;
-                        }
+                        // The probe gets only the time left, not a fresh
+                        // timeout counted from when the SELECT began.
+                        bound_statement_by_deadline(txn, backend, &session).await?;
+                        record_postgres_empty_result_columns(txn, &sql, &stmt.parameters).await?;
                     }
                     statement_result_from_query_results(&engine_rows, stmt.kind, stmt_caps, row_cap)
                         .map_err(|err| budget.rewrite(err))?
@@ -3684,7 +3717,7 @@ where
     let reconcile = guest_hash.is_some();
     let mut statements = Vec::with_capacity(req.statements.len());
     // Guest-typed wrap only: host library plans also SELECT a prior receipt
-    // at index 1, and skipping their remaining selectors would break replay.
+    // first, and skipping their remaining selectors would break replay.
     let skip_guest_on_prior = then.is_some();
     let mut budget = BatchByteBudget::new(caps);
     for (idx, stmt) in req.statements.iter().enumerate() {
@@ -3775,7 +3808,9 @@ where
                         && backend == sea_orm::DatabaseBackend::Postgres
                         && stmt.kind.wrap_select_limit()
                     {
-                        if let Err(err) = record_postgres_empty_result_columns(db, &sql).await {
+                        if let Err(err) =
+                            record_postgres_empty_result_columns(&txn, &sql, &stmt.parameters).await
+                        {
                             let _ = txn.rollback().await;
                             let _ = take_txn_fault();
                             return Err(err);
@@ -3972,6 +4007,92 @@ mod schema_revision_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_empty_postgres_select_is_described_by_a_probe_on_its_own_connection() {
+        let (db, log, values) = crate::test_proxy::scripted_with_values(
+            sea_orm::DatabaseBackend::Postgres,
+            Some(&[
+                ("label", sea_orm::Value::String(None)),
+                ("n", sea_orm::Value::BigInt(None)),
+            ]),
+        )
+        .await;
+        let sql = "SELECT label, n FROM t WHERE n > $1;";
+        record_postgres_empty_result_columns(&db, sql, &[DbValue::Int64(1)])
+            .await
+            .expect("probe");
+        assert_eq!(
+            *log.lock().unwrap(),
+            [postgres_empty_result_probe_sql(sql)],
+            "one probe on the connection given, nothing else"
+        );
+        assert_eq!(
+            *values.lock().unwrap(),
+            [vec![sea_orm::Value::BigInt(Some(1))]],
+            "the probe binds the statement's own values"
+        );
+        let names: Vec<String> = take_positional_result_columns()
+            .expect("columns recorded")
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, ["label", "n"]);
+        assert_eq!(
+            postgres_empty_result_probe_sql(sql),
+            "SELECT _bc_probe.* FROM (SELECT 1) AS _bc_one LEFT JOIN (SELECT * FROM \
+             (SELECT label, n FROM t WHERE n > $1\n) AS _bc_described LIMIT 0) AS _bc_probe ON TRUE"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bounded_session_times_each_postgres_statement_to_its_deadline() {
+        let (db, log) = crate::test_proxy::scripted(sea_orm::DatabaseBackend::Postgres, None).await;
+        let deadline = Some(u64::MAX / 2);
+        let plain = AtomicSession::from_deadline(deadline);
+        bound_statement_by_deadline(&db, sea_orm::DatabaseBackend::Postgres, &plain)
+            .await
+            .expect("no-op");
+        assert!(log.lock().unwrap().is_empty(), "only when asked");
+        let bounded = AtomicSession::from_deadline(deadline).bounding_each_statement();
+        bound_statement_by_deadline(&db, sea_orm::DatabaseBackend::Sqlite, &bounded)
+            .await
+            .expect("no-op");
+        assert!(log.lock().unwrap().is_empty(), "PostgreSQL only");
+        bound_statement_by_deadline(&db, sea_orm::DatabaseBackend::Postgres, &bounded)
+            .await
+            .expect("bound");
+        let logged = log.lock().unwrap().clone();
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        assert!(
+            logged[0].starts_with("SET LOCAL statement_timeout = '"),
+            "{logged:?}"
+        );
+        let none = AtomicSession::from_deadline(None).bounding_each_statement();
+        bound_statement_by_deadline(&db, sea_orm::DatabaseBackend::Postgres, &none)
+            .await
+            .expect("no deadline, no bound");
+        assert_eq!(log.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_trailing_line_comment_cannot_swallow_the_probe() {
+        let probe = postgres_empty_result_probe_sql("SELECT 1 AS n -- tail");
+        assert!(
+            probe.contains("-- tail\n) AS _bc_described"),
+            "the comment ends before the wrapper closes: {probe}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_probe_answered_without_a_row_fails() {
+        let (db, _log) =
+            crate::test_proxy::scripted(sea_orm::DatabaseBackend::Postgres, None).await;
+        let err = record_postgres_empty_result_columns(&db, "SELECT 1 AS n", &[])
+            .await
+            .expect_err("a probe always answers one row");
+        assert!(err.to_string().contains("without a row"), "{err}");
+    }
 
     /// The cells of one Postgres key row, read by column name as
     /// [`postgres_key_from_cells`] reads them.

@@ -3147,8 +3147,8 @@ target's corpus or the coverage report:
   from its seeds, as before. Listing every artifact is disabled.
 
 If the image no longer has the methods the script replaces, the job fails
-instead of fuzzing with the stock lookup. Bump the image digest in both
-actions and `cflite-batch.yml` together, then re-test.
+instead of fuzzing with the stock lookup. Bump the image as described in
+[Run-fuzzers image](#run-fuzzers-image), then re-test.
 
 > [!IMPORTANT]
 > A crash found by the scheduled run is handled as a security report,
@@ -3164,6 +3164,33 @@ The scheduled **workerd pin bump** job
 (`.github/workflows/workerd-pin-bump.yml`) also compiles
 `bookclerk-workerd` and `bookclerk-plugin-abi`, so it installs `capnproto`
 before `cargo build` when a pin bump is eligible.
+
+### Run-fuzzers image
+
+The fuzzers are built in `.clusterfuzzlite/Dockerfile` (on
+`gcr.io/oss-fuzz-base/base-builder-rust`) and run in
+`gcr.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers`. The two must be built on
+the same Ubuntu release: the fuzzers link against the builder's glibc, and a
+builder newer than the runner gives binaries that fail to load with
+``version `GLIBC_2.xx' not found``.
+
+- Both are pinned by tag and digest, and both track the `v1` tag, which
+  upstream rebuilds daily and moves to a new Ubuntu release for both images
+  at once.
+- The run image is pinned in `.github/actions/cflite-run-fuzzers/Dockerfile`
+  and `.github/actions/cflite-private-run/Dockerfile`, which the two
+  actions build from. The triage step in `cflite-batch.yml` reads the same
+  reference from the second one.
+- Dependabot's `base-images` group covers `.clusterfuzzlite/` and both
+  action directories, so one pull request bumps the builder and the runner
+  together. That pull request touches `.clusterfuzzlite/` and
+  `.github/actions/cflite-*`, so `cflite-pr.yml` fuzzes it with the new pair.
+- `scripts/tests/test_fuzz_crash_triage.py` fails when the actions pin
+  different references, when the runner tracks a different tag from the
+  builder, or when a directory drops out of the Dependabot group.
+- The wrapper patches one method of the image's Python package and refuses
+  to fuzz when that method is missing, so check a bump's fuzz run before
+  merging it.
 
 ## Add a target
 
@@ -3301,17 +3328,8 @@ entry. So adding a target means adding one there too.
 
 - A new sanitizer needs a matrix entry in both jobs, and an output of its
   own on `batch` (the single `crashes-id` output holds one report ID).
-- A new run-fuzzers image digest must be bumped in the action and in
-  `triage` together, and re-tested. The wrapper patches one method of the
-  image's Python package, and refuses to fuzz when that method is missing.
-- The run-fuzzers image must be built on the same Ubuntu release as the
-  `base-builder-rust` image in `.clusterfuzzlite/Dockerfile`. The fuzzers
-  link against the builder's glibc, so a builder on a newer release than
-  the runner gives binaries that fail to load with
-  ``version `GLIBC_2.xx' not found``. Dependabot bumps only the builder:
-  when its `v1` tag moves to a new Ubuntu release, bump the run-fuzzers
-  digest (the `v1` tag of `gcr.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers`)
-  in the same pull request. Both are on Ubuntu 24.04 today.
+- A new run-fuzzers image digest is bumped as described in
+  [Run-fuzzers image](#run-fuzzers-image), and re-tested.
 
 ## Next steps
 

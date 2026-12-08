@@ -405,6 +405,68 @@ enum DbWork {
     },
 }
 
+impl Work {
+    /// The call's name in logs (`method` on its `plugin.call` span).
+    fn label(&self) -> &'static str {
+        match self {
+            Work::Describe { .. } => "describe",
+            Work::Open { .. } => "open",
+            Work::Head { .. } => "head",
+            Work::List { .. } => "list",
+            Work::GetStream { .. } => "get_stream",
+            Work::PutStream { .. } => "put_stream",
+            Work::Copy { .. } => "copy",
+            Work::Delete { .. } => "delete",
+            Work::StorageOp { .. } => "storage_op",
+            Work::StreamCopy { .. } => "stream_copy",
+            Work::Storefront { .. } => "storefront",
+            Work::StorefrontDetached { .. } => "storefront_detached",
+            Work::Metadata { .. } => "metadata",
+            Work::MediaDownload { .. } => "media_download",
+            Work::MetadataFiles { .. } => "metadata_files",
+            Work::Notifier { .. } => "notifier",
+            Work::Ai { .. } => "ai",
+            Work::Provisioning { .. } => "provisioning",
+            Work::Ingress { .. } => "ingress",
+            Work::SocketHandler { .. } => "socket_handler",
+            Work::WebhookHandler { .. } => "webhook_handler",
+            Work::RemoteLibrary { .. } => "remote_library",
+            Work::DeliverEvents { .. } => "deliver_events",
+            Work::DeliverQueue { .. } => "deliver_queue",
+            Work::RunScheduled { .. } => "run_scheduled",
+            Work::CliDescribe { .. } => "cli_describe",
+            Work::CliInvoke { .. } => "cli_invoke",
+            Work::OidcClients { .. } => "oidc_clients",
+            Work::OidcAuthenticate { .. } => "oidc_authenticate",
+            Work::DatabaseMigrations { .. } => "database_migrations",
+            Work::DbOpen { .. } => "db_open",
+            Work::DbDropUnit { .. } => "db_drop_unit",
+            Work::DbBegin { .. } => "db_begin",
+            Work::DbCommit { .. } => "db_commit",
+            Work::DbRollback { .. } => "db_rollback",
+            Work::DbCapabilities { .. } => "db_capabilities",
+            Work::DbBootstrap { .. } => "db_bootstrap",
+            Work::DbTxnExecuteRequest { .. } => "db_txn_execute_request",
+            Work::DbOpenBinding { .. } => "db_open_binding",
+            Work::DbBeginBinding { .. } => "db_begin_binding",
+            Work::DbCommitBinding { .. } => "db_commit_binding",
+            Work::DbRollbackBinding { .. } => "db_rollback_binding",
+            Work::DbTxnExecuteBindingRequest { .. } => "db_txn_execute_binding_request",
+            Work::DbBackup { .. } => "db_backup",
+        }
+    }
+}
+
+impl DbWork {
+    /// The call's name in logs (`method` on its `plugin.call` span).
+    fn label(&self) -> &'static str {
+        match self {
+            DbWork::Execute { .. } => "db_execute",
+            DbWork::Handle { .. } => "db_handle",
+        }
+    }
+}
+
 /// The adapter session a database call runs on.
 enum DbTarget {
     /// The library session.
@@ -449,6 +511,9 @@ struct Admitted<W> {
     work: W,
     /// Its slots, freed when the call ends.
     admission: Admission,
+    /// The caller's span: the vat opens the call's `plugin.call` span as
+    /// its child, so the call joins the caller's trace.
+    caller: tracing::Span,
 }
 
 enum BackupKind {
@@ -1421,6 +1486,7 @@ impl PluginSession {
         tx.try_send(Admitted {
             work: build(reply),
             admission,
+            caller: tracing::Span::current(),
         })
         .map_err(|_| PluginError::unavailable("plugin vat thread closed"))?;
         let result = rx
@@ -1973,6 +2039,7 @@ impl PluginSession {
                     cancel,
                 },
                 admission,
+                caller: tracing::Span::current(),
             })
             .map_err(|_| PluginError::unavailable("plugin vat thread closed"))?;
         rx.await
@@ -4185,14 +4252,26 @@ impl DbSessions {
 /// * `admitted` - The call and the lanes its admission holds.
 /// * `sessions` - The vat's open adapter sessions.
 /// * `calls` - The vat's count of running calls.
+/// * `scope` - The calls the plugin process is serving.
 /// * `session_cancel` - The session's fence.
 fn dispatch_db_call(
     admitted: Admitted<DbWork>,
     sessions: &std::cell::RefCell<DbSessions>,
     calls: &DbCallsInFlight,
+    scope: &crate::call_scope::CallScope,
     session_cancel: &Arc<AtomicBool>,
 ) {
-    let Admitted { work, admission } = admitted;
+    let Admitted {
+        work,
+        admission,
+        caller,
+    } = admitted;
+    // The call runs in the caller's trace, and stays in flight (so the
+    // guest's stderr lines are filed under it) until its task ends.
+    let call_span = tracing::info_span!(parent: &caller, "plugin.call", method = work.label());
+    let in_flight = scope.begin(call_span.clone());
+    // Entered only while the task is spawned, which carries the span into it.
+    let _entered = call_span.enter();
     match work {
         DbWork::Execute {
             target,
@@ -4207,6 +4286,7 @@ fn dispatch_db_call(
                 (open.session(&target), open.host(&target))
             };
             let call = async move {
+                let _in_flight = in_flight;
                 match mode {
                     DbExecMode::Plain => match session {
                         Some(s) => s.execute(request).await.map_err(map_abi),
@@ -4251,6 +4331,7 @@ fn dispatch_db_call(
             let session = sessions.borrow().session(&target);
             let deadline = kind.deadline_unix_ms();
             let call = async move {
+                let _in_flight = in_flight;
                 match session {
                     Some(s) => backup_on_session(s.as_ref(), kind).await,
                     None => Err(target.not_open()),
@@ -4325,10 +4406,19 @@ fn vat_thread(
                 let mut child = spawned.child;
                 let mut guest = spawned.guest;
                 let stderr_tail = spawned.stderr_tail;
+                let calls = spawned.calls;
                 let (client, rpc) =
                     connect_plugin(spawned.stdout, spawned.stdin, MAX_STREAM_WINDOW_BYTES);
+                // Host work the guest asks for mid-call (a statement, a
+                // fetch, an event) runs in the span of the call in flight.
                 #[cfg_attr(not(windows), allow(unused_variables))]
-                let rpc_task = bookclerk_config::task::spawn_local(rpc);
+                let rpc_task = bookclerk_config::task::spawn_local(
+                    crate::call_scope::InCurrentCall::new(
+                        rpc,
+                        calls.clone(),
+                        tracing::Span::current(),
+                    ),
+                );
                 // A sibling that exits before describe completes must fail the
                 // spawn. Cap'n Proto does not always surface that EOF (seen on
                 // macOS), so the wait is raced with process exit.
@@ -4416,6 +4506,7 @@ fn vat_thread(
                 let dispatcher = bookclerk_config::task::spawn_local({
                     let db = std::rc::Rc::clone(&db);
                     let db_calls = db_calls.clone();
+                    let calls = calls.clone();
                     let session_cancel = Arc::clone(&session_cancel);
                     let stop = Arc::clone(&stop);
                     async move {
@@ -4426,7 +4517,7 @@ fn vat_thread(
                                 admitted = db_rx.recv() => admitted,
                             };
                             let Some(admitted) = admitted else { break };
-                            dispatch_db_call(admitted, &db, &db_calls, &session_cancel);
+                            dispatch_db_call(admitted, &db, &db_calls, &calls, &session_cancel);
                         }
                     }
                 });
@@ -4484,10 +4575,24 @@ fn vat_thread(
                         }
                         admitted = rx.recv() => admitted,
                     };
-                    let Some(Admitted { work, admission }) = admitted else {
+                    let Some(Admitted {
+                        work,
+                        admission,
+                        caller,
+                    }) = admitted
+                    else {
                         stop_requested = true;
                         break;
                     };
+                    // The call runs in the caller's trace: the guest's
+                    // stderr lines while it is in flight, and the host work
+                    // it asks for, are filed under this span.
+                    let call_span = tracing::info_span!(
+                        parent: &caller,
+                        "plugin.call",
+                        method = work.label()
+                    );
+                    let in_flight = calls.begin(call_span.clone());
                     // Held until the call ends; a call that keeps running
                     // beside the loop takes it along.
                     let mut admission = Some(admission);
@@ -4757,11 +4862,14 @@ fn vat_thread(
                                     .ok_or_else(|| missing_entrypoint("storefront"))
                             })
                             .map_err(host_err_to_abi);
-                            let held = admission.take();
-                            bookclerk_config::task::spawn_local(async move {
-                                let _held = held;
-                                call(opened).await;
-                            });
+                            let held = (admission.take(), in_flight.clone());
+                            bookclerk_config::task::spawn_local(tracing::Instrument::instrument(
+                                async move {
+                                    let _held = held;
+                                    call(opened).await;
+                                },
+                                call_span.clone(),
+                            ));
                         }
                         Work::Metadata { call } => {
                             let open = run_entrypoint_call(
@@ -6317,6 +6425,145 @@ fn meta_to_probe(meta: ObjectMetadata) -> bookclerk_storage::Result<ObjectProbe>
 
 #[cfg(test)]
 mod tests {
+    /// A reply channel whose receiver is already gone, for building calls
+    /// that are never run.
+    fn reply<T>() -> tokio::sync::oneshot::Sender<T> {
+        tokio::sync::oneshot::channel().0
+    }
+
+    /// An entrypoint call that does nothing, for building calls that are
+    /// never run.
+    fn noop<S: ?Sized + 'static>() -> super::EntrypointCall<S> {
+        Box::new(|_| Box::pin(async {}))
+    }
+
+    /// Every call names its `plugin.call` span with a distinct snake_case
+    /// method, so traces tell the calls apart.
+    #[test]
+    fn each_call_has_its_own_method_label() {
+        use super::{BackupKind, DbWork, Work};
+        let name = || "n".to_owned();
+        let items = vec![
+            Work::Describe { reply: reply() },
+            Work::Open {
+                values: Default::default(),
+                reply: reply(),
+            },
+            Work::Head {
+                key: name(),
+                reply: reply(),
+            },
+            Work::List {
+                options: Default::default(),
+                reply: reply(),
+            },
+            Work::GetStream {
+                key: name(),
+                range: None,
+                reply: reply(),
+            },
+            Work::Copy {
+                from: name(),
+                to: name(),
+                reply: reply(),
+            },
+            Work::Delete {
+                key: name(),
+                reply: reply(),
+            },
+            Work::Storefront { call: noop() },
+            Work::StorefrontDetached { call: noop() },
+            Work::Metadata { call: noop() },
+            Work::MediaDownload { call: noop() },
+            Work::MetadataFiles { call: noop() },
+            Work::Notifier { call: noop() },
+            Work::Ai { call: noop() },
+            Work::Provisioning { call: noop() },
+            Work::Ingress { call: noop() },
+            Work::SocketHandler { call: noop() },
+            Work::WebhookHandler { call: noop() },
+            Work::RemoteLibrary {
+                call: Box::new(|_| Box::pin(async {})),
+                cancel: Default::default(),
+            },
+            Work::DeliverEvents {
+                batch: Vec::new(),
+                cancel: Default::default(),
+                reply: reply(),
+            },
+            Work::DeliverQueue {
+                batch: Default::default(),
+                cancel: Default::default(),
+                reply: reply(),
+            },
+            Work::RunScheduled {
+                controller: Default::default(),
+                cancel: Default::default(),
+                reply: reply(),
+            },
+            Work::CliDescribe { reply: reply() },
+            Work::OidcClients { reply: reply() },
+            Work::DatabaseMigrations {
+                binding: name(),
+                reply: reply(),
+            },
+            Work::DbOpen {
+                values: Default::default(),
+                reply: reply(),
+            },
+            Work::DbDropUnit {
+                values: Default::default(),
+                unit_ref: name(),
+                reply: reply(),
+            },
+            Work::DbBegin {
+                isolation: Default::default(),
+                reply: reply(),
+            },
+            Work::DbCommit { reply: reply() },
+            Work::DbRollback { reply: reply() },
+            Work::DbCapabilities { reply: reply() },
+            Work::DbBootstrap { reply: reply() },
+            Work::DbOpenBinding {
+                name: name(),
+                values: Default::default(),
+                reply: reply(),
+            },
+            Work::DbBeginBinding {
+                name: name(),
+                isolation: Default::default(),
+                reply: reply(),
+            },
+            Work::DbCommitBinding {
+                name: name(),
+                reply: reply(),
+            },
+            Work::DbRollbackBinding {
+                name: name(),
+                reply: reply(),
+            },
+        ];
+        let mut labels: Vec<&str> = items.iter().map(Work::label).collect();
+        let handle = DbWork::Handle {
+            binding: None,
+            kind: BackupKind::ListUserRelations,
+            reply: reply(),
+        };
+        labels.push(handle.label());
+        let distinct: std::collections::BTreeSet<&str> = labels.iter().copied().collect();
+        assert_eq!(
+            distinct.len(),
+            labels.len(),
+            "duplicate labels in {labels:?}"
+        );
+        for label in labels {
+            assert!(
+                !label.is_empty() && label.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                "{label} is not snake_case"
+            );
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn a_stopping_vat_lets_running_database_calls_answer() {
         let local = tokio::task::LocalSet::new();

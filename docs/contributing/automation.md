@@ -43,12 +43,15 @@ Dependabot pull request (for example, after adding the secrets), comment
 Version updates (`.github/dependabot.yml`, weekly, with a 7-day cooldown)
 cover every lockfile of a shipped artifact or its build:
 
-- Cargo at the workspace root;
-- npm in `ui/`, `packages/plugin-sdk`, `tools/diagnostics-collector`,
-  `tools/demo` and `tools/site`;
+- Cargo at the workspace root and in `fuzz/`, which is a workspace of its
+  own;
+- npm in `ui/`, `packages/plugin-sdk`, the Workers under `tools/`
+  (`diagnostics-collector`, `demo` and `site`), the small tool directories
+  (`tools/site/audit`, `tools/lint` and `tools/codecov`) and the
+  first-party workerd guests under `crates/bookclerk-plugins/optional/`;
 - uv in `packages/plugin-sdk-python`;
 - GitHub Actions;
-- the digest-pinned base images of `packaging/docker/Dockerfile`.
+- the digest-pinned base images of every Dockerfile.
 
 Tool versions that several workflows, images and scripts share live in
 [`.tool-versions`](ci.md#tool-versions) instead. Dependabot leaves the uv
@@ -57,20 +60,50 @@ alone; the [tool versions bump](ci.md#tool-versions) moves uv, cargo-nextest,
 Rust and Playwright, and a Node.js major moves by hand. Dependabot still updates the `node` image's
 digest within the pinned major.
 
-Packages that must share one version are grouped so they move in one pull
-request: `capnp`, `capnp-rpc`, `capnpc` and `capnp-futures` in Cargo, and
-`vitest` with its `@vitest/*` plugins in the Workers under `tools/`
-(`@vitest/coverage-v8` accepts only the vitest release it shipped with, so
-bumping either one alone fails `npm ci`).
+#### Grouping
 
-Most other minor and patch releases are grouped too, so a weekly round
-opens a handful of pull requests rather than one per package. Each one
-takes a full suite in the merge queue, and bumps that edit the same
-lockfile conflict with each other as they land. The three Workers under
-`tools/` (`diagnostics-collector`, `demo` and `site`) share one entry, so
-wrangler, `@cloudflare/vitest-plugin` and `@cloudflare/workers-types`
-move in all three lockfiles in one pull request. Major releases still
-arrive one per pull request.
+Each Dependabot pull request takes a full suite in the merge queue, and
+bumps that edit the same lockfile conflict with each other as they land.
+So every update is grouped, and a week brings at most these pull requests:
+
+| Day | Pull request | What it holds |
+| --- | --- | --- |
+| Monday | `cargo-minor-patch` | Minor and patch releases in both Cargo lockfiles |
+| Monday | `cargo-major` | Major releases in both Cargo lockfiles, where a 0.x minor (0.8 to 0.9) counts as a major |
+| Monday | `capnp` | A new `capnp` line: `capnp`, `capnp-rpc`, `capnpc` and `capnp-futures` share a version, and their patch releases ride in `cargo-minor-patch` |
+| Monday | `base-images` | Every base image digest, in all Dockerfiles at once |
+| Wednesday | `tooling` | Every update type in the Workers, the workerd guests, the small tool directories, both plugin SDKs and GitHub Actions |
+| Wednesday | `notifier-email-bundle` | The email notifier's dependencies |
+| Thursday | `ui-minor-patch` | Minor and patch releases in `ui/` |
+| Thursday | `ui-major` | Major releases in `ui/` |
+
+The `tooling` pull request is a multi-ecosystem group, so npm, uv and
+GitHub Actions updates arrive in one pull request. It takes every update
+type for two reasons:
+
+- Packages that have to move together land together. In the Workers,
+  wrangler, `@cloudflare/vitest-plugin` and `@cloudflare/workers-types`
+  move in all three lockfiles at once, and `@vitest/coverage-v8` accepts
+  only the vitest release it shipped with. A vitest-only group still let
+  the two arrive in separate pull requests that each failed `npm ci`.
+- A re-tagged action release changes only the pinned commit. That is not a
+  minor or patch update, so a minor and patch group left each such action
+  in a pull request of its own.
+
+The email notifier has its own pull request because its `modules/index.js`
+bundles React and React Email with esbuild. An update there usually needs
+`npm run build` in that directory, committed to the pull request, before the
+modules drift check passes, and it shouldn't hold back the `tooling` round.
+
+Majors are grouped too. When one of them breaks the build, fix it on that
+pull request, or add the `hold` label and turn its auto-merge off. The
+Windows and macOS legs run only in the merge queue, so a major that breaks
+only those platforms leaves the queue there (as tray-icon 0.27 did); fix it
+the same way.
+
+`scripts/tests/test_dev_env.py` checks that every entry is grouped, that
+every lockfile outside `examples/` is covered, and that the vitest packages
+and the action pins share a group.
 
 In Cargo, Dependabot leaves zbus majors and notify-rust 4.19 and later
 alone, so the desktop keeps one D-Bus stack: its media controls and tray

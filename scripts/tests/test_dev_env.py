@@ -356,7 +356,8 @@ class ProvisionScriptTests(unittest.TestCase):
         """vitest and @vitest/* move in one pull request in every npm directory using both.
 
         @vitest/coverage-v8 peers on the exact vitest version, so separate
-        bumps each fail ``npm ci`` (#1033 and #1034 did).
+        bumps each fail ``npm ci`` (#1033 and #1034 did, then #1687 and #1694
+        with a vitest-only group ahead of the Workers' minor/patch group).
         """
         config = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))
         checked = 0
@@ -371,12 +372,95 @@ class ProvisionScriptTests(unittest.TestCase):
                     continue
                 checked += 1
                 with self.subTest(directory=directory):
-                    grouped = any(
-                        "update-types" not in group and {"vitest", "@vitest/*"} <= set(group.get("patterns", []))
-                        for group in update.get("groups", {}).values()
-                    )
-                    self.assertTrue(grouped, f"{directory}: no group with vitest and @vitest/* for every update type")
+                    if "multi-ecosystem-group" in update:
+                        grouped = update.get("patterns") == ["*"]
+                    else:
+                        grouped = any(
+                            "update-types" not in group
+                            and ({"vitest", "@vitest/*"} <= set(group.get("patterns", [])) or "*" in group.get("patterns", []))
+                            for group in update.get("groups", {}).values()
+                        )
+                    self.assertTrue(grouped, f"{directory}: vitest and @vitest/* are not in one group for every update type")
         self.assertGreater(checked, 0, "no npm directory uses vitest with a @vitest/ plugin")
+
+    def test_dependabot_groups_every_update(self) -> None:
+        """No Dependabot update gets a pull request of its own.
+
+        Each pull request costs a full merge-queue run, so every entry either
+        joins a multi-ecosystem group with ``patterns: ["*"]`` or has groups
+        that together take every update type, digest-only updates included.
+        """
+        config = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))
+        multi = config.get("multi-ecosystem-groups", {})
+        for update in config["updates"]:
+            name = f"{update['package-ecosystem']} {update.get('directories') or update.get('directory')}"
+            with self.subTest(update=name):
+                if "multi-ecosystem-group" in update:
+                    self.assertIn(update["multi-ecosystem-group"], multi)
+                    self.assertEqual(["*"], update.get("patterns"))
+                    self.assertNotIn("schedule", update, "the multi-ecosystem group sets the schedule")
+                    self.assertNotIn("groups", update)
+                    continue
+                self.assertIn("schedule", update)
+                groups = update.get("groups", {}).values()
+                catch_all = any("*" in g.get("patterns", ["*"]) and "update-types" not in g for g in groups)
+                types = {t for g in groups if "*" in g.get("patterns", ["*"]) for t in g.get("update-types", [])}
+                self.assertTrue(
+                    catch_all or {"major", "minor", "patch"} <= types,
+                    f"{name}: some updates would get a pull request each",
+                )
+
+    def test_dependabot_github_actions_group_takes_digest_updates(self) -> None:
+        """Action pins are grouped without ``update-types``.
+
+        A re-tagged release changes only the pinned commit, which is not a
+        minor or patch update, so a minor/patch group left #1696 and #1697 as
+        two pull requests for one repository's actions.
+        """
+        config = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))
+        actions = next(u for u in config["updates"] if u["package-ecosystem"] == "github-actions")
+        if "multi-ecosystem-group" in actions:
+            self.assertEqual(["*"], actions.get("patterns"))
+        else:
+            self.assertTrue(any("update-types" not in g for g in actions.get("groups", {}).values()))
+
+    def test_dependabot_covers_every_lockfile(self) -> None:
+        """Every tracked lockfile outside ``examples/`` is in a Dependabot entry.
+
+        That includes ``fuzz/Cargo.lock``: fuzz/ is its own workspace, and a
+        major of a crate both use (rusqlite, capnp, cc) that moved only in
+        the root lockfile broke the fuzz build. A package whose only
+        dependencies are local ``file:`` paths has nothing to update.
+        """
+        config = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))
+        ecosystems = {"Cargo.lock": "cargo", "package-lock.json": "npm", "uv.lock": "uv"}
+        covered = {
+            (u["package-ecosystem"], d)
+            for u in config["updates"]
+            for d in (u.get("directories") or [u["directory"]])
+        }
+        tracked = subprocess.run(
+            ["git", "ls-files", "--", *(f"*{name}" for name in ecosystems)],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        checked = 0
+        for lockfile in (Path(t) for t in tracked):
+            if lockfile.parts[0] == "examples" or lockfile.name not in ecosystems:
+                continue
+            manifest = ROOT / lockfile.parent / "package.json"
+            if lockfile.name == "package-lock.json":
+                package = json.loads(manifest.read_text(encoding="utf-8"))
+                specs = {**package.get("dependencies", {}), **package.get("devDependencies", {})}
+                if all(spec.startswith("file:") for spec in specs.values()):
+                    continue
+            checked += 1
+            directory = "/" if lockfile.parent == Path(".") else f"/{lockfile.parent.as_posix()}"
+            with self.subTest(lockfile=str(lockfile)):
+                self.assertIn((ecosystems[lockfile.name], directory), covered)
+        self.assertGreater(checked, 0, "no lockfile found")
 
     def test_session_setup_finds_node_and_uv_images(self) -> None:
         """session-setup.sh copies Node.js and uv out of these two FROM lines."""

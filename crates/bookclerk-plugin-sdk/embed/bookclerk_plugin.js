@@ -18649,7 +18649,8 @@ function createInvocationAdapter() {
 }
 
 // dist/db-adapter.js
-var GUEST_RECEIPT_WRAP_PREFIX = 2;
+var GUEST_RECEIPT_WRAP_PREFIX = 1;
+var GUEST_RECEIPT_PRIOR_INDEX = 0;
 var GUEST_RECEIPT_STUB_SUFFIX = 1;
 var GUEST_REPLAY_PAYLOAD_MAX_BYTES = 65536;
 var GUEST_READ_ONLY_REPLAY_PAYLOAD = '{"readOnly":true}';
@@ -18723,7 +18724,7 @@ async function runAdapterBatch(request, txn, options) {
     }
   }
   if (guestLen > 0) {
-    const prior = statements[1];
+    const prior = statements[GUEST_RECEIPT_PRIOR_INDEX];
     const stub = statements[statements.length - 1];
     if (prior !== void 0 && prior.rows.length === 0 && stub?.rowsAffected === 0) {
       throw PluginError.fromWire("unavailable", GUEST_RECEIPT_CLAIM_LOST);
@@ -18752,7 +18753,7 @@ function guestReceiptFinalizeStatements(partial, guestLen, guestHash, readOnly) 
   if (partial.statements.length !== expected) {
     throw PluginError.fromWire("internal", `guest atomic receipt wrap returned ${partial.statements.length} statements; expected ${expected}`);
   }
-  const prior = partial.statements[1];
+  const prior = partial.statements[GUEST_RECEIPT_PRIOR_INDEX];
   const priorHash = prior ? receiptHash(prior) : void 0;
   if (prior && priorHash !== void 0) {
     if (priorHash !== guestHash) {
@@ -18792,7 +18793,7 @@ function shouldSkipRemainingGuestWork(results, total, guestHash) {
   if (results.length !== GUEST_RECEIPT_WRAP_PREFIX || total <= GUEST_RECEIPT_WRAP_PREFIX) {
     return false;
   }
-  const prior = results[1];
+  const prior = results[GUEST_RECEIPT_PRIOR_INDEX];
   const priorHash = prior ? receiptHash(prior) : void 0;
   if (!prior || priorHash === void 0) {
     return false;
@@ -21253,6 +21254,7 @@ export {
   FETCH_STREAM_TTL_MS,
   GUEST_READ_ONLY_REPLAY_PAYLOAD,
   GUEST_RECEIPT_CLAIM_LOST,
+  GUEST_RECEIPT_PRIOR_INDEX,
   GUEST_RECEIPT_RESULT_LOST,
   GUEST_RECEIPT_STUB_SUFFIX,
   GUEST_RECEIPT_WRAP_PREFIX,

@@ -398,7 +398,7 @@ fn suite_migrations() -> Vec<PluginMigration> {
 const RECEIPT_ID: i64 = 9_000_000_001;
 
 /// Statements a seeding batch leaves under `maxStatements` for the host's
-/// receipt wrap around a guest batch: the prune / prior-select prefix and
+/// receipt wrap around a guest batch: the prior-receipt select and
 /// the receipt stub after the guest statements.
 const SEED_WRAP_HEADROOM: usize = GUEST_RECEIPT_WRAP_PREFIX + GUEST_RECEIPT_STUB_SUFFIX;
 

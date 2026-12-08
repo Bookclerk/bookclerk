@@ -122,6 +122,15 @@ defaults to `[database].plugin = "sqlite"` until stamped to a PluginKey.
   time.
 - A `SELECT` inside a write transaction stays on the writer connection, so
   it sees that transaction's own uncommitted changes.
+- A write waits its turn for the writer connection, but no longer than its
+  deadline. A write whose deadline passes while it waits fails with
+  `deadline_exceeded` and never runs.
+- A backup read view runs on a read connection too, so writes keep
+  committing while a backup is captured. Its snapshot is taken when the
+  view opens. It waits up to 30 seconds for a free read connection, then
+  fails with `unavailable`, and it is rolled back after 15 minutes, even
+  in the middle of a read, so a stuck backup can't keep the WAL from being
+  checkpointed.
 - The guest may write those files but not delete anything in the files
   directory. Its connections go through a file layer that empties a journal
   file instead of deleting it, and they keep `library.db-wal` and
@@ -212,8 +221,8 @@ every server connection that guest opens comes out of one budget, set in
 ```toml
 [database.postgres.connections]
 max = 20                  # every pool and reserve of this host together
-library = 10              # the library pool (at least 2)
-per_binding = 2           # most connections one plugin database binding holds (at least 2)
+library = 10              # the library pool (at least 1)
+per_binding = 2           # most connections one plugin database binding holds (at least 1)
 maintenance = 2           # set aside to create and drop binding databases and stage restores
 listener = 0              # set aside for notification listeners (none are opened yet)
 idle_timeout_secs = 300   # close a connection idle this long (0 keeps them)
@@ -225,14 +234,14 @@ The values shown are the defaults.
 - The library pool holds up to `library` connections. Library batches run
   on them side by side (see
   [How the Postgres guest runs library work](#how-the-postgres-guest-runs-library-work)).
-- Every pool that runs batches has at least 2 connections, because a batch
-  may need a second connection to describe an empty result.
+- Every pool that runs batches has at least 1 connection. A batch needs
+  only the connection it runs on, even to describe an empty result.
 - `maintenance` and `listener` connections are set aside. When every
   maintenance connection is busy, maintenance borrows unused binding room.
 - Plugin database bindings share what's left
   (`max - library - maintenance - listener`, 8 by default). A binding's
   pool opens on first use with up to `per_binding` connections, or fewer
-  (never below 2) when the room is short.
+  (never below 1) when the room is short.
 - When a binding needs room and none is free, the guest closes the least
   recently used binding pool that nothing is using: no batch running, no
   transaction, backup read view or staged restore open. That pool opens
@@ -282,11 +291,11 @@ connections:
    `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'bookclerk';`.
 
 The smallest budget that still serves plugin databases is
-`max = 4, library = 2, maintenance = 0`: two library connections and one
-binding pool of two, which creating a plugin database borrows while the
-binding is idle. Staging a restore of a plugin database needs 2 more
-connections, from `maintenance = 2` or a larger `max`. With
-`max = 2, library = 2` the library works, but plugin databases and
+`max = 2, library = 1, maintenance = 0`: one library connection and one
+binding pool of one, which creating a plugin database borrows while the
+binding is idle. Staging a restore of a plugin database needs 1 more
+connection, from `maintenance = 1` or a larger `max`. With
+`max = 1, library = 1` the library works, but plugin databases and
 restores fail at once with an error that names
 `[database.postgres.connections]`.
 
@@ -295,16 +304,17 @@ restores fail at once with an error that names
 Library batches run side by side, each on its own pooled connection.
 
 - The guest runs library batches, streamed reads, transactions and backup
-  read views side by side, up to half as many as its library pool has
-  connections (5 of the default 10, see [Connection budget](#connection-budget)).
-  A batch may need a second connection to describe an empty result, so
-  each one has room for two. Past that they wait their turn.
+  read views side by side, up to as many as its library pool has
+  connections (10 by default, see [Connection budget](#connection-budget)).
+  Each one needs only the connection it runs on, even to describe a result
+  with no rows. Past that they wait their turn.
 - A batch with a deadline that passes while it waits fails with
   `deadline_exceeded` and never reaches the server.
 - A backup read view takes one connection for as long as it is open and
   holds up nothing else: writes still commit, and the view keeps reading
-  the snapshot it opened with. A view waits up to 30 seconds for a
-  connection, then fails with `unavailable`.
+  the snapshot it took when it opened. A view waits up to 30 seconds for a
+  connection, then fails with `unavailable`, and it is rolled back after 15
+  minutes.
 - Correctness doesn't depend on running one batch at a time. Several
   hosts (a shared branch, the CLI beside the daemon) already write to one
   PostgreSQL library at once, so guarded statements, slot rows and
@@ -1082,8 +1092,14 @@ objects/ab/cdef…   # SHA-256 of uncompressed canonical JSON
   paging.
 
 **Capture** streams `ORDER BY` pages (`LIMIT`/`OFFSET`) through one
-consistent read view the adapter holds (a SQLite read transaction, a
-PostgreSQL `REPEATABLE READ READ ONLY` transaction). The host never holds
+consistent read view the adapter holds (a SQLite read transaction on a
+WAL read connection, a PostgreSQL `REPEATABLE READ READ ONLY` transaction),
+fixed when the view opens and closed by the adapter after 15 minutes,
+even in the middle of a read: the engine stops a statement still running
+then (PostgreSQL through `statement_timeout`, SQLite through its progress
+check). Closing it frees its connection lane whether or not the host has
+closed the handle, and closing a handle whose view already ended succeeds.
+The host never holds
 a transaction open across calls; it holds the view's handle. Row order is the primary key, else a unique key, else
 a full-row sort of declared columns. It is never physical, heap or
 `rowid` order.
