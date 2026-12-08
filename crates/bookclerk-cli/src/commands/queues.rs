@@ -29,8 +29,8 @@ pub async fn run(
     config: &Config,
     format: OutputFormat,
 ) -> anyhow::Result<()> {
-    let base = daemon_cmd::daemon_base_url(config);
     let token = daemon_cmd::operator_bearer(config).await?;
+    let base = daemon_cmd::daemon_base_url(config, token.as_deref())?;
     match command {
         QueuesCommand::List => {
             let v =
@@ -113,5 +113,24 @@ fn print_queue_detail(v: &Value) {
             row["attemptCount"],
             row["errorMessage"].as_str().unwrap_or("")
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_list_reaches_the_loopback_daemon() {
+        use crate::commands::daemon_cmd::test_daemon;
+        let (addr, server) = test_daemon::serve_once("[]");
+        run(
+            QueuesCommand::List,
+            &test_daemon::config_for(addr),
+            OutputFormat::Json,
+        )
+        .await
+        .unwrap();
+        assert!(server.join().unwrap().starts_with("GET /api/queues "));
     }
 }
