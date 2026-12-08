@@ -111,6 +111,7 @@ async fn transaction_and_snapshot_handles_on_the_sqlite_library() {
     rollback_and_close_discard_the_writes().await;
     another_sessions_handles_are_not_found().await;
     a_snapshot_refuses_writes().await;
+    an_expired_snapshot_answers_deadline_exceeded().await;
     an_expired_transaction_is_rolled_back().await;
     a_lost_commit_reply_is_outcome_unknown().await;
     dropping_a_session_rolls_back_its_handles().await;
@@ -235,6 +236,23 @@ async fn a_snapshot_refuses_writes() {
     guest_close_handle(&scope, &snapshot.id)
         .await
         .expect("close");
+}
+
+/// Past its lifetime a snapshot answers `deadline_exceeded`, not `internal`.
+async fn an_expired_snapshot_answers_deadline_exceeded() {
+    let scope = SessionScope::new();
+    let snapshot = guest_open_snapshot(
+        &scope,
+        HandleConnection::Library,
+        SnapshotOptions { lifetime_ms: 150 },
+    )
+    .await
+    .expect("open snapshot");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let late = guest_execute_on_handle(&scope, &snapshot.id, read("snap-expired"))
+        .await
+        .expect_err("refused after expiry");
+    assert_eq!(late.code, PluginErrorCode::DeadlineExceeded, "{late:?}");
 }
 
 /// Past its lifetime a transaction is rolled back and refuses statements

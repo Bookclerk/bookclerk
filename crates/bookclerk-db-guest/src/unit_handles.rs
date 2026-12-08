@@ -257,8 +257,10 @@ static HANDLES: LazyLock<Mutex<HashMap<String, HandleEntry>>> =
 /// What a call on a handle needs, copied out so no lock is held across
 /// engine work.
 enum HandleTarget {
-    /// Read view or snapshot: its snapshot transaction id.
-    Snapshot(String),
+    /// Read view or snapshot: its snapshot transaction id, and whether it
+    /// is a snapshot handle (a lifetime the caller chose) rather than a
+    /// backup read view.
+    Snapshot(String, bool),
     /// Read-write transaction: its transaction id.
     Transaction(String),
     /// Staged unit: its connection and whether it is the library unit.
@@ -283,9 +285,8 @@ async fn target(scope: &SessionScope, id: &str) -> Result<HandleTarget> {
     let handles = HANDLES.lock().await;
     match handles.get(id) {
         Some(entry) if entry.owner == scope.key => Ok(match &entry.kind {
-            HandleKind::ReadView { txn_id } | HandleKind::Snapshot { txn_id, .. } => {
-                HandleTarget::Snapshot(txn_id.clone())
-            }
+            HandleKind::ReadView { txn_id } => HandleTarget::Snapshot(txn_id.clone(), false),
+            HandleKind::Snapshot { txn_id, .. } => HandleTarget::Snapshot(txn_id.clone(), true),
             HandleKind::Transaction { txn_id, .. } => HandleTarget::Transaction(txn_id.clone()),
             HandleKind::Staged(unit) => {
                 HandleTarget::Staged(unit.connection().clone(), unit.is_library())
@@ -633,7 +634,7 @@ pub async fn guest_execute_on_handle(
     mut request: AdapterExecuteRequest,
 ) -> Result<ExecuteReply> {
     match target(scope, id).await? {
-        HandleTarget::Snapshot(txn_id) => {
+        HandleTarget::Snapshot(txn_id, is_snapshot) => {
             if let Some(stmt) = request
                 .request
                 .statements
@@ -647,10 +648,11 @@ pub async fn guest_execute_on_handle(
             }
             request.isolation = IsolationReq::NestedSavepoint;
             match guest_execute_atomic_on_txn_envelope(txn_id.clone(), request).await {
-                // The worker went away: an expired snapshot answers
-                // `deadline_exceeded` from its tombstone, a lost one (or a
-                // backup read view, which has no lifetime) `internal`.
-                Err(err) if crate::session::is_txn_gone(&err) => {
+                // A snapshot's worker went away: an expired one answers
+                // `deadline_exceeded` from its tombstone, a lost one
+                // `internal`. A backup read view keeps the engine's answer
+                // even past its `VIEW_MAX_LIFETIME` cap.
+                Err(err) if is_snapshot && crate::session::is_txn_gone(&err) => {
                     take(scope, id).await;
                     Err(txn_gone(&txn_id).await)
                 }
@@ -785,7 +787,7 @@ pub async fn guest_export_handle_identity(
     id: &str,
 ) -> Result<Vec<DbIdentityHighWater>> {
     match target(scope, id).await? {
-        HandleTarget::Snapshot(txn_id) => guest_export_identity_on_txn(txn_id)
+        HandleTarget::Snapshot(txn_id, _) => guest_export_identity_on_txn(txn_id)
             .await
             .map_err(plugin_error_from_engine),
         HandleTarget::Staged(conn, _) => guest_export_identity_on(&conn)
@@ -812,7 +814,7 @@ pub async fn guest_import_handle_identity(
         HandleTarget::Staged(conn, _) => guest_import_identity_on(&conn, rows)
             .await
             .map_err(plugin_error_from_engine),
-        HandleTarget::Snapshot(_) | HandleTarget::Transaction(..) => Err(
+        HandleTarget::Snapshot(..) | HandleTarget::Transaction(..) => Err(
             PluginError::invalid_params("identity is imported into a staged unit only"),
         ),
     }
