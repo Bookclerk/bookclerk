@@ -1,7 +1,7 @@
 //! Daemon HTTP listen address list (`daemon.listen`).
 
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::str::FromStr;
 
 use serde::de::{self, SeqAccess, Visitor};
@@ -145,18 +145,52 @@ impl ListenAddrs {
             .unwrap_or(false)
     }
 
-    /// Prefer `http://localhost:<port>` when any loopback or unspecified bind is
-    /// configured (wildcard listeners still accept loopback); else the first
-    /// concrete bind (bracket IPv6 as needed).
+    /// The loopback address a client on this machine reaches the daemon on.
+    ///
+    /// A bind on `127.0.0.1` or `::1` is used as written, with its own port.
+    /// Failing that, a wildcard bind (`0.0.0.0` / `::`) is reached on the
+    /// loopback address of its family. Other loopback binds (`127.0.0.2`) do
+    /// not count: the daemon's loopback-only routes accept only `localhost`,
+    /// `127.0.0.1` and `::1` as their `Host`.
+    ///
+    /// # Returns
+    ///
+    /// The address, or `None` when the daemon has no such bind (or the set
+    /// does not parse). Callers that send the operator token use this and
+    /// send nothing when it is `None`, so the token never leaves the machine.
+    #[must_use]
+    pub fn loopback_addr(&self) -> Option<SocketAddr> {
+        let addrs = self.socket_addrs().ok()?;
+        let canonical = |ip: IpAddr| match ip {
+            IpAddr::V4(v4) => v4 == Ipv4Addr::LOCALHOST,
+            IpAddr::V6(v6) => v6 == Ipv6Addr::LOCALHOST,
+        };
+        if let Some(addr) = addrs.iter().find(|a| canonical(a.ip())) {
+            return Some(*addr);
+        }
+        addrs.iter().find(|a| a.ip().is_unspecified()).map(|a| {
+            let ip = match a.ip() {
+                IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            };
+            SocketAddr::new(ip, a.port())
+        })
+    }
+
+    /// The URL the tray opens in a browser: `http://localhost:<port>` on the
+    /// port of [`Self::loopback_addr`] when there is one; else the first
+    /// concrete bind (bracketed IPv6 as needed).
+    ///
+    /// The tray also calls the daemon here, and sends the operator token
+    /// only when this is a `localhost` URL.
     #[must_use]
     pub fn tray_base_url(&self) -> String {
-        let port = self.ui_port();
-        if self.has_loopback() || self.has_unspecified() {
-            return format!("http://localhost:{port}");
+        if let Some(addr) = self.loopback_addr() {
+            return format!("http://localhost:{}", addr.port());
         }
         match self.socket_addrs().ok().and_then(|a| a.into_iter().next()) {
             Some(addr) => format!("http://{addr}"),
-            None => format!("http://localhost:{port}"),
+            None => format!("http://localhost:{}", self.ui_port()),
         }
     }
 }
@@ -260,6 +294,45 @@ mod tests {
         assert!(!a.has_loopback());
         assert!(a.has_unspecified());
         assert_eq!(a.tray_base_url(), "http://localhost:9000");
+    }
+
+    #[test]
+    fn the_loopback_addr_keeps_its_own_port() {
+        let addr = |list: &str| {
+            ListenAddrs::from(list)
+                .loopback_addr()
+                .map(|a| a.to_string())
+        };
+        assert_eq!(
+            addr("192.168.1.5:9000,127.0.0.1:8787").as_deref(),
+            Some("127.0.0.1:8787")
+        );
+        assert_eq!(addr("[::1]:8790").as_deref(), Some("[::1]:8790"));
+        assert_eq!(addr("0.0.0.0:9000").as_deref(), Some("127.0.0.1:9000"));
+        assert_eq!(addr("[::]:9001").as_deref(), Some("[::1]:9001"));
+        assert_eq!(
+            addr("192.168.1.5:9000,[::]:9001").as_deref(),
+            Some("[::1]:9001")
+        );
+    }
+
+    #[test]
+    fn a_daemon_off_loopback_has_no_loopback_addr() {
+        assert_eq!(ListenAddrs::from("192.168.1.5:9000").loopback_addr(), None);
+        assert_eq!(
+            ListenAddrs::from("[2001:db8::1]:9000").loopback_addr(),
+            None
+        );
+        // Loopback-only routes accept only localhost, 127.0.0.1 and ::1 as Host.
+        assert_eq!(ListenAddrs::from("127.0.0.2:8787").loopback_addr(), None);
+    }
+
+    #[test]
+    fn the_tray_url_uses_the_loopback_bind_port() {
+        let mixed = ListenAddrs::from("192.168.1.5:9000,127.0.0.1:8787");
+        assert_eq!(mixed.tray_base_url(), "http://localhost:8787");
+        let remote = ListenAddrs::from("192.168.1.5:9000");
+        assert_eq!(remote.tray_base_url(), "http://192.168.1.5:9000");
     }
 
     #[test]

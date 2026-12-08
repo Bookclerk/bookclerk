@@ -43,8 +43,8 @@ pub async fn run(
     config: &Config,
     format: OutputFormat,
 ) -> anyhow::Result<()> {
-    let base = daemon_cmd::daemon_base_url(config);
     let token = daemon_cmd::operator_bearer(config).await?;
+    let base = daemon_cmd::daemon_base_url(config, token.as_deref())?;
     match command {
         EventsCommand::List => {
             let v =

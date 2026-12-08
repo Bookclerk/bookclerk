@@ -19,7 +19,7 @@ use bookclerk_tls::ureq;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::commands::daemon_cmd::{daemon_base_url, operator_bearer};
+use crate::commands::daemon_cmd::{daemon_agent, daemon_base_url, operator_bearer};
 
 /// The media type of a `PATCH` body.
 const OFFSET_STREAM: &str = "application/offset+octet-stream";
@@ -137,8 +137,8 @@ pub async fn run(
 ) -> anyhow::Result<()> {
     let files = collect(&inputs)?;
     anyhow::ensure!(!files.is_empty(), "no files to upload");
-    let base = daemon_base_url(config);
     let token = operator_bearer(config).await?;
+    let base = daemon_base_url(config, token.as_deref())?;
     bookclerk_config::task::spawn_blocking(move || {
         upload(&base, token.as_deref(), &files, wait, resume.as_deref())
     })
@@ -366,7 +366,7 @@ fn send_file(
         std::thread::sleep(backoff(attempt));
         let mut handle = std::fs::File::open(&file.local)?;
         handle.seek(SeekFrom::Start(offset))?;
-        let mut request = crate::cli_trace::traced(ureq::patch(&url))
+        let mut request = crate::cli_trace::traced(daemon_agent().patch(&url))
             .config()
             .http_status_as_error(false)
             .build()
@@ -429,7 +429,7 @@ fn received_of(base: &str, token: Option<&str>, id: &str, member_no: usize) -> a
 /// POSTs a JSON body and reads the JSON answer, turning an error status
 /// into an error with the daemon's message.
 fn post_json(url: &str, token: Option<&str>, body: &Value) -> anyhow::Result<Value> {
-    let mut request = crate::cli_trace::traced(ureq::post(url))
+    let mut request = crate::cli_trace::traced(daemon_agent().post(url))
         .config()
         .http_status_as_error(false)
         .build()
@@ -452,7 +452,7 @@ fn post_json(url: &str, token: Option<&str>, body: &Value) -> anyhow::Result<Val
 
 /// Reads a JSON answer, turning an error status into an error.
 fn get_json(url: &str, token: Option<&str>) -> anyhow::Result<Value> {
-    let mut request = crate::cli_trace::traced(ureq::get(url))
+    let mut request = crate::cli_trace::traced(daemon_agent().get(url))
         .config()
         .http_status_as_error(false)
         .build();
