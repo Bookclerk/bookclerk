@@ -274,6 +274,10 @@ const INTERFACES: &[InterfaceEntry] = &[
             "assertHandleConstraints",
             "commitStagedUnit",
             "closeHandle",
+            "openSnapshot",
+            "beginTransaction",
+            "commitTransaction",
+            "rollbackTransaction",
         ],
     },
 ];
