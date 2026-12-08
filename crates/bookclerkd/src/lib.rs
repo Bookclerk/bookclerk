@@ -41,6 +41,7 @@ mod embedding;
 mod entity_pages;
 mod event_worker;
 mod file_probes;
+mod follows;
 mod heartbeat;
 mod http_error;
 mod idle_wait;

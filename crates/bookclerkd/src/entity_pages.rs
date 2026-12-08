@@ -21,8 +21,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use bookclerk_discover::{MissingPrice, Recommendation};
 use bookclerk_library::{
-    BrowseKind, EntityBrowseCursor, EntityRef, EntityStoreText, LibraryStore, PersonRole,
-    RecordingTrack, TrackGroup, WorkFacet, WorkScope,
+    BrowseKind, EntityBrowseCursor, EntityRef, EntityStoreText, Follow, FollowKind, LibraryStore,
+    PersonRole, RecordingTrack, TrackGroup, WorkFacet, WorkScope,
 };
 use serde::{Deserialize, Serialize};
 
@@ -168,6 +168,10 @@ pub(crate) struct SeriesPageJson {
     /// may not see prices.
     #[serde(skip_serializing_if = "Option::is_none")]
     missing: Option<MissingPrice>,
+    /// The caller's follow of the series (and the track it keeps wishing
+    /// in); absent when they do not follow it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    follow: Option<Follow>,
 }
 
 /// A series on a person page.
@@ -235,6 +239,10 @@ pub(crate) struct PersonPageJson {
     collaborators: Vec<CollaboratorJson>,
     /// On a narrator page, the top genres of `others`.
     genres: Vec<GenreRowJson>,
+    /// The caller's follow of the person in this role; absent when they do
+    /// not follow them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    follow: Option<Follow>,
 }
 
 /// The role a person page lists.
@@ -326,6 +334,34 @@ pub(crate) struct WorkEntitiesJson {
     narrators: Vec<EntityLinkJson>,
 }
 
+/// The caller's follow of a series or person; `None` when they do not
+/// follow it or cannot be resolved to a follower (a page still answers).
+///
+/// # Errors
+///
+/// A 500 when the follows cannot be read, as for the page's other reads:
+/// a page that showed "not following" then would offer a Follow button
+/// that resets the follow's settings.
+async fn caller_follow(
+    state: &AppState,
+    library: &LibraryStore,
+    headers: &HeaderMap,
+    kind: FollowKind,
+    id: &str,
+    route: &str,
+) -> Result<Option<Follow>, WorksError> {
+    let Ok((key, _)) = crate::auth::prefs_subject_for_caller(state, headers).await else {
+        return Ok(None);
+    };
+    let Some(subject) = bookclerk_library::DiscoverSubject::parse(&key) else {
+        return Ok(None);
+    };
+    library
+        .follow_of(&subject, kind, id)
+        .await
+        .map_err(|e| read_failed(route, &e))
+}
+
 /// A 404 that reads the same for a missing and a hidden page.
 fn not_found(what: &str) -> WorksError {
     (
@@ -352,22 +388,58 @@ impl VisibleWorks {
     }
 }
 
-/// Splits `work_ids` into what the caller may see.
+/// What the caller's scope admits of a list of works, before it is
+/// shown: the held rows and the store cards, and how many it hid.
+pub(crate) struct ScopedWorks {
+    /// Held works inside the scope.
+    held: Vec<bookclerk_library::LibraryWorkRow>,
+    /// Cards of works the library does not hold, by work id, that the
+    /// scope admits.
+    cards: BTreeMap<String, Recommendation>,
+    /// Works left out because the scope hides them.
+    hidden: usize,
+}
+
+impl ScopedWorks {
+    /// The admitted work ids, in `order`'s order.
+    pub(crate) fn ids_in(&self, order: &[String]) -> Vec<String> {
+        let held: BTreeSet<&str> = self.held.iter().map(|r| r.work_id.as_str()).collect();
+        let mut seen = BTreeSet::new();
+        order
+            .iter()
+            .filter(|w| held.contains(w.as_str()) || self.cards.contains_key(*w))
+            .filter(|w| seen.insert(w.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    /// True when the scope hid every work there was.
+    pub(crate) fn all_hidden(&self) -> bool {
+        self.held.is_empty() && self.cards.is_empty() && self.hidden > 0
+    }
+}
+
+/// Splits `work_ids` into what the caller's scope admits, as a page shows
+/// it; the follow routes and the follow check wish and notify only for
+/// these.
 ///
 /// With a `track`, only that kind of recording counts: a work is held when
 /// the library holds it in the track, and a card shows only the track's
 /// listings, so a work held narrated still shows the dramatised card on
 /// the dramatised track. A work with no recording in the track is left
 /// out.
-async fn visible_works(
+///
+/// # Errors
+///
+/// A 500 when the library or the store cards cannot be read.
+pub(crate) async fn scoped_works(
     state: &AppState,
     library: &LibraryStore,
     work_ids: &[String],
     track: Option<&TrackGroup>,
     scope: Option<&WorkScope>,
-    sees_prices: bool,
     route: &str,
-) -> Result<VisibleWorks, WorksError> {
+) -> Result<ScopedWorks, WorksError> {
     let work_ids: Vec<String> = match track {
         Some(group) => work_ids
             .iter()
@@ -397,15 +469,10 @@ async fn visible_works(
         .filter(|w| all_held.contains(*w))
         .cloned()
         .collect();
-    let rows = library
+    let held = library
         .held_works_among(&held_ids, scope)
         .await
         .map_err(|e| read_failed(route, &e))?;
-    let held: BTreeMap<String, WorkSummaryJson> = summaries(state, library, rows, route)
-        .await?
-        .into_iter()
-        .map(|s| (s.id.clone(), s))
-        .collect();
     let mut hidden = all_held.len() - held.len().min(all_held.len());
     let mut unheld: Vec<String> = work_ids
         .iter()
@@ -463,6 +530,34 @@ async fn visible_works(
         cards.retain(|_, card| scope.admits_unheld(&card.unheld_item()));
         hidden += before - cards.len();
     }
+    Ok(ScopedWorks {
+        held,
+        cards,
+        hidden,
+    })
+}
+
+/// Splits `work_ids` into what the caller may see, ready to show
+/// ([`scoped_works`]).
+async fn visible_works(
+    state: &AppState,
+    library: &LibraryStore,
+    work_ids: &[String],
+    track: Option<&TrackGroup>,
+    scope: Option<&WorkScope>,
+    sees_prices: bool,
+    route: &str,
+) -> Result<VisibleWorks, WorksError> {
+    let ScopedWorks {
+        held,
+        mut cards,
+        hidden,
+    } = scoped_works(state, library, work_ids, track, scope, route).await?;
+    let held: BTreeMap<String, WorkSummaryJson> = summaries(state, library, held, route)
+        .await?
+        .into_iter()
+        .map(|s| (s.id.clone(), s))
+        .collect();
     for card in cards.values_mut() {
         state
             .covers
@@ -715,7 +810,17 @@ pub(crate) async fn get_series_page(
             recording: g.track,
         })
         .collect();
+    let follow = caller_follow(
+        &state,
+        &library,
+        &headers,
+        FollowKind::Series,
+        &page.series.id,
+        ROUTE,
+    )
+    .await?;
     Ok(Json(SeriesPageJson {
+        follow,
         id: page.series.id,
         name: page.series.name,
         authors,
@@ -847,7 +952,21 @@ pub(crate) async fn get_person_page(
         RoleParam::Author => Vec::new(),
     };
     let store = store_text(&state, &library, page.store, sees_prices).await;
+    let follow_kind = match role {
+        RoleParam::Author => FollowKind::Author,
+        RoleParam::Narrator => FollowKind::Narrator,
+    };
+    let follow = caller_follow(
+        &state,
+        &library,
+        &headers,
+        follow_kind,
+        &page.person.id,
+        ROUTE,
+    )
+    .await?;
     Ok(Json(PersonPageJson {
+        follow,
         id: page.person.id,
         name: page.person.name,
         role,

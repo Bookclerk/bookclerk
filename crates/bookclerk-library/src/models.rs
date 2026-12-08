@@ -1503,6 +1503,11 @@ pub enum JobKind {
     /// [`JobPayload::plugin_instance_id`] to that instance, so one runs per
     /// store at a time: the store's slow lane.
     CatalogFill,
+    /// Check every follow (`follow_check`): notify followers of titles the
+    /// library first knew since their last check, and wish for the entries
+    /// of a followed series' track that nobody holds or wishes for yet. One
+    /// job serves the library; a burst of follows and fills folds into it.
+    FollowCheck,
     /// Embed every work with the model one node serves for text embeddings
     /// (`discover_embed`), after the model lands there or changes; only
     /// the node named by [`JobPayload::node_id`] claims it, since another
@@ -1557,7 +1562,7 @@ pub enum JobKind {
 impl JobKind {
     /// Every kind, in declaration order; the SQL plans derive their kind
     /// lists from it so a new kind cannot be left unclaimable.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Scan,
         Self::Acquire,
         Self::ListenSync,
@@ -1569,6 +1574,7 @@ impl JobKind {
         Self::DiscoverRequestQueue,
         Self::IntakeDrain,
         Self::CatalogFill,
+        Self::FollowCheck,
         Self::DiscoverEmbed,
         Self::CacheSweep,
         Self::SearchIndexRebuild,
@@ -1596,6 +1602,7 @@ impl JobKind {
             Self::DiscoverRequestQueue => "discover_request_queue",
             Self::IntakeDrain => "intake_drain",
             Self::CatalogFill => "catalog_fill",
+            Self::FollowCheck => "follow_check",
             Self::DiscoverEmbed => "discover_embed",
             Self::CacheSweep => "cache_sweep",
             Self::SearchIndexRebuild => "search_index_rebuild",
@@ -1624,6 +1631,7 @@ impl JobKind {
             "discover_request_queue" => Some(Self::DiscoverRequestQueue),
             "intake_drain" => Some(Self::IntakeDrain),
             "catalog_fill" => Some(Self::CatalogFill),
+            "follow_check" => Some(Self::FollowCheck),
             "discover_embed" => Some(Self::DiscoverEmbed),
             "cache_sweep" => Some(Self::CacheSweep),
             "search_index_rebuild" => Some(Self::SearchIndexRebuild),
@@ -1752,6 +1760,9 @@ impl JobKind {
                     .or(payload.plugin_instance_id.as_deref())
                     .unwrap_or("-")
             ),
+            // One waiting check for the library: follows and fills made
+            // while one waits fold into it.
+            Self::FollowCheck => "follow_check".into(),
             // One queued or running embedding per node: a second model
             // change folds into the pass already waiting.
             Self::DiscoverEmbed => format!(
@@ -2518,6 +2529,13 @@ pub const CORE_EVENTS_QUEUE: &str = "core.events";
 /// that wished for it, or null) and `status` after the write (`open`,
 /// `cancelled`, or `deleted`).
 pub const WISHLIST_CHANGED: &str = "wishlist_changed";
+/// Host event published when someone follows or stops following a series
+/// or person, or changes a follow.
+///
+/// Payload: `subjectKey` (the follower's Discover subject: `operator`,
+/// `user:<id>` or `portal:<id>`), `entityKind` (`series`, `author` or
+/// `narrator`), `entityId` and `following` (false once the follow is gone).
+pub const FOLLOW_CHANGED: &str = "follow_changed";
 /// Host event published when a listening sync changed what Discover reads
 /// from a stored row: its owner, matched book or work, authors, or how far
 /// they got (started, quarter, finished).

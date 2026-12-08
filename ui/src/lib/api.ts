@@ -6701,6 +6701,8 @@ export interface SeriesPage {
   held: number;
   /** What the missing entries cost, when any has a price the caller may see. */
   missing?: MissingPrice;
+  /** The caller's follow of the series; absent when they don't follow it. */
+  follow?: Follow;
 }
 
 /** A series on a person page. */
@@ -6737,6 +6739,38 @@ export interface PersonPage {
   collaborators: Collaborator[];
   /** On a narrator page, the top genres of `others`. */
   genres: { name: string; work_ids: string[] }[];
+  /** The caller's follow of the person in this role; absent when none. */
+  follow?: Follow;
+}
+
+/** What a patron can follow: a series, or a person as author or narrator. */
+export type FollowKind = "series" | "author" | "narrator";
+
+/** A series or person the caller follows (`GET /api/follows`). */
+export interface Follow {
+  /** What is followed. */
+  kind: FollowKind;
+  /** The series' or person's id (the one it merged into, for a retired id). */
+  id: string;
+  /** Display name. */
+  name: string;
+  /** Whether the caller is told about new titles. */
+  notify: boolean;
+  /**
+   * The series track new entries are wished for in, as a {@link SeriesTrack}
+   * `key`; absent when the follow wishes for nothing.
+   */
+  wish_track?: string;
+  /** When the follow began (RFC 3339). */
+  created_at: string;
+}
+
+/** What `POST /api/series/{id}/wish` did. */
+export interface SeriesWishResult {
+  /** The follow that keeps wishing for new entries. */
+  follow: Follow;
+  /** Wishes it made for entries the library lacks. */
+  wished: number;
 }
 
 /** One tile of a Library browse list. */
@@ -6794,6 +6828,75 @@ export async function fetchPersonPage(
 ): Promise<PersonPage> {
   const res = await fetchRetryingBusy(`/api/contributors/${encodeURIComponent(id)}?role=${role}`, {
     credentials: "include",
+  });
+  return parseJson(res);
+}
+
+/**
+ * Lists what the caller follows, by kind and then name.
+ *
+ * @returns The follows.
+ */
+export async function fetchFollows(): Promise<Follow[]> {
+  const res = await fetchRetryingBusy("/api/follows", { credentials: "include" });
+  const body = await parseJson<{ follows: Follow[] }>(res);
+  return body.follows;
+}
+
+/**
+ * Follows a series or person, or changes an existing follow.
+ *
+ * @param kind - What to follow.
+ * @param id - The series' or person's id.
+ * @param choice - Whether to be told about new titles (default on) and, for a
+ *   series, the track to keep wishing in.
+ * @returns The follow as stored.
+ */
+export async function setFollow(
+  kind: FollowKind,
+  id: string,
+  choice: { notify?: boolean; wish_track?: string } = {},
+): Promise<Follow> {
+  const res = await fetch(`/api/follows/${kind}/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(choice),
+  });
+  return parseJson(res);
+}
+
+/**
+ * Stops following a series or person.
+ *
+ * @param kind - What is followed.
+ * @param id - The series' or person's id.
+ * @returns Resolves when the follow is gone.
+ */
+export async function removeFollow(kind: FollowKind, id: string): Promise<void> {
+  const res = await fetch(`/api/follows/${kind}/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!res.ok) {
+    await parseJson(res);
+  }
+}
+
+/**
+ * Wishes for every entry of a series the library lacks in one track, and
+ * follows the series so new entries are wished for too.
+ *
+ * @param id - The series' id.
+ * @param track - The track's `key`; omit for the series' default track.
+ * @returns The follow and how many wishes it made.
+ */
+export async function wishForSeries(id: string, track?: string): Promise<SeriesWishResult> {
+  const res = await fetch(`/api/series/${encodeURIComponent(id)}/wish`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(track ? { track } : {}),
   });
   return parseJson(res);
 }

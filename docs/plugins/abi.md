@@ -1163,6 +1163,11 @@ describe, best effort (a failed publish is logged, and the write stands):
   entry is added or changes status (`open` or `cancelled`), or an open entry
   is removed with its user (`deleted`); `identityId` is the portal identity
   that wished, or null;
+- `follow_changed` (`subjectKey`, `entityKind`, `entityId`, `following`)
+  when someone follows a series, author or narrator, changes a follow, or
+  stops following (`following` false); `subjectKey` is `operator`,
+  `user:{id}` or `portal:{id}`, and `entityKind` is `series`, `author` or
+  `narrator`;
 - `listening_synced` (`provider`, `identityIds`) when a listening sync
   changed a stored row's owner, matched book or work, authors, start,
   quarter or finish; its

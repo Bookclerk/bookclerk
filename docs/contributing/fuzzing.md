@@ -128,6 +128,7 @@ boundary extends it.
 | `player_request` | What a player app sends the `/player` API: the bodies of `POST /player/login`, session syncs, offline sessions, progress changes and bookmarks, card tokens (`Authorization: Bearer` or `?token=`), list and detail queries, author, series and file ids in paths, and the browser sign-in's queries | `bookclerk-player-api::request`, `ids`, `oauth` |
 | `player_socket` | Text frames a player app sends on the live socket, `GET /player/socket.io/` (Engine.IO 4 and Socket.IO 5 over a websocket) | `bookclerk-player-api::socket::parse_client_frame` |
 | `taste_request` | What a patron sends the taste routes: the bodies of `POST /api/discover/taste/radar`, `PATCH /api/discover/taste/axes/{axis_id}` and `PATCH /api/discover/taste`, and the axis and work ids in their paths | `bookclerk-library::parse_taste_radar_request`, `parse_taste_axis_request`, `parse_taste_settings_request`, `TasteAxisId::parse`, `TasteWorkId::parse` |
+| `follow_request` | What a patron sends the follow routes: the bodies of `PUT /api/follows/{kind}/{id}` and `POST /api/series/{id}/wish`, and the id in their paths (also of `DELETE /api/follows/{kind}/{id}`) | `bookclerk-library::parse_follow_request`, `parse_series_wish_request`, `FollowEntityId::parse` (the routes read the same request types with the JSON extractor) |
 | `work_tags_request` | An Administrator's library tags for a work, the body of `PUT /api/library/works/{id}/tags` | `bookclerk-library::parse_work_tags_request` |
 | `collections_request` | An Administrator's collections for the library, the body of `PUT /api/library/collections` and the stored `core.collections` document | `bookclerk-library::control_plane::parse_collections_request` |
 | `connections_request` | A branch Owner's store connections to add to one library, or one to disconnect: the bodies of `POST /api/config/join/connections` and `POST /api/config/join/connections/disconnect` | `bookclerk-library::control_plane::parse_add_connections_request`, `parse_disconnect_request` |
@@ -1303,6 +1304,16 @@ only that. The others check:
   ASCII letters, digits or underscores, and 1 to 64 ASCII letters, digits
   or hyphens. A refused body is `Invalid`. The shared oracle is
   `fuzz/oracles/taste_request.rs`, replayed from `bookclerk-library`.
+- **`follow_request`**: the first byte picks a follow body, a series wish
+  body or an id. The oracle reads a body key by key as untyped JSON
+  values. A follow body takes only `notify` (`null` or a boolean, on
+  unless false) and `wish_track`, a series wish body (which may also be
+  empty) only `track`, with no key written twice. A track is `null`, or a
+  string whose trimmed text is blank (no track) or 1 to 64 bytes of ASCII
+  letters, digits, `:`, `-`, `_` and `*`. The id is checked byte by byte:
+  1 to 128 ASCII letters, digits, hyphens or underscores. A refused body
+  is `Invalid`. The shared oracle is `fuzz/oracles/follow_request.rs`,
+  replayed from `bookclerk-library`.
 - **`work_tags_request`**: reads the body as an untyped JSON value. It is
   accepted exactly when it is one object with no repeated keys and exactly
   the key `tags`, an array of strings each at most 256 bytes once trimmed,
