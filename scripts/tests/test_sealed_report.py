@@ -114,6 +114,26 @@ def upload_oracle(raw: bytes, kind: str) -> tuple[str, str] | None:
     return (str(ident), url) if doc.get("url") == url else None
 
 
+#: Characters a collector refusal field may carry into the public log.
+LOG_SAFE = set("abcdefghijklmnopqrstuvwxyz0123456789 .-")
+
+
+def refusal_oracle(raw: bytes) -> str:
+    """Oracle for refusal_text: only digits or plain lowercase words reach the log."""
+    bare = raw.strip(b" \t\n\r\x0b\x0c")
+    prefix = b"error code: "
+    code = bare[len(prefix) :]
+    if bare.startswith(prefix) and 3 <= len(code) <= 5 and all(0x30 <= c <= 0x39 for c in code):
+        return "edge refusal, error code " + code.decode("ascii")
+    doc = as_object(raw) or {}
+    parts = []
+    for key in ("error", "reason"):
+        v = doc.get(key)
+        if isinstance(v, str) and 1 <= len(v) <= 80 and set(v) <= LOG_SAFE:
+            parts.append(v)
+    return ": ".join(parts) if parts else "no readable reason"
+
+
 class TokenAnswerTests(unittest.TestCase):
     """GitHub's identity token answer."""
 
@@ -165,6 +185,27 @@ class UploadAnswerTests(unittest.TestCase):
         self.assertEqual(sr.refusal_text(b"not json"), "no readable reason")
         self.assertEqual(sr.refusal_text(b"error code: 1010"), "edge refusal, error code 1010")
         self.assertEqual(sr.refusal_text(b"error code: <b>"), "no readable reason")
+
+
+class RefusalTextTests(unittest.TestCase):
+    """A refusal body, from the collector or Cloudflare's edge, summarized for the public job log."""
+
+    def test_corpus(self) -> None:
+        for name, raw in seeds("refusal"):
+            self.assertEqual(sr.refusal_text(raw), refusal_oracle(raw), name)
+        edge = (CORPUS / "refusal" / "edge_1010.txt").read_bytes()
+        self.assertEqual(sr.refusal_text(edge), "edge refusal, error code 1010")
+
+    def test_mutation(self) -> None:
+        rand = random.Random(20261208)
+        corpus = [raw for _, raw in seeds("refusal")]
+        frags = [b"0", b"9", b"a", b"A", b" ", b"\n", b"\t", b"\x0b", b":", b'"', b"<", b"error code: ", b"\xc3\xa9", b"\xff"]
+        for i in range(5000):
+            raw = mutate(rand, rand.choice(corpus), frags)
+            got = sr.refusal_text(raw)
+            self.assertEqual(got, refusal_oracle(raw), f"iteration {i}: {raw[:200]!r}")
+            # Whatever the body, the summary is plain lowercase text.
+            self.assertLessEqual(set(got), LOG_SAFE | {",", ":"}, f"iteration {i}")
 
 
 class OriginTests(unittest.TestCase):
