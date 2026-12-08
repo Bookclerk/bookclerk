@@ -232,7 +232,8 @@ impl ExternalDatabase {
     /// commits, heard through the database's native subscriptions, wake
     /// this process's workers ([`bookclerk_library::commit_signal`]). It
     /// does nothing when the database offers no subscriptions, and ends
-    /// when this database's session is dropped. A long-running host (the
+    /// once this database's session is dropped (after the wait in
+    /// progress answers, at most 30 s). A long-running host (the
     /// daemon) starts it once the library is open; short-lived commands
     /// have no workers to wake.
     pub fn start_commit_feed(&self) {
@@ -3720,7 +3721,7 @@ fn postgres_connection_budget(
         library: c.library,
         per_binding: c.per_binding,
         maintenance: c.maintenance,
-        listener: c.listener,
+        listener: c.listener(),
         idle_timeout_secs: c.idle_timeout_secs,
         acquire_timeout_secs: c.acquire_timeout_secs,
     }

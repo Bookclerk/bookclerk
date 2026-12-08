@@ -13,8 +13,8 @@
 //! listener reconnects (the answer then says [`DbNotifications::resynced`]),
 //! and a subscriber always re-reads the database it waits on.
 //!
-//! Everything here is sans-IO, so the fuzz target
-//! `db_notifications_reply` and the host drive the same checks.
+//! Everything here is sans-IO, so the `abi_decode` fuzz target and the
+//! host drive the same checks.
 
 use crate::{PluginError, Result, StatementResult};
 

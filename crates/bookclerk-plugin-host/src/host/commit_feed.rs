@@ -29,6 +29,8 @@
 use std::sync::Weak;
 use std::time::Duration;
 
+use tracing::Instrument;
+
 use bookclerk_library::commit_signal::{self, CommitTopics};
 use bookclerk_plugin_abi::db_notify::MAX_NOTIFICATION_WAIT_MS;
 use bookclerk_plugin_abi::{DbNotifications, DbSubscriptionId, SubscriptionChannel};
@@ -43,8 +45,9 @@ const RETRY_MIN: Duration = Duration::from_millis(500);
 const RETRY_MAX: Duration = Duration::from_secs(30);
 
 /// Starts the commit feed on the library database `session`. The feed ends
-/// when the session is dropped, or at once when the database does not
-/// offer native subscriptions.
+/// once the session is dropped (after its wait in progress answers, at most
+/// `maxNotificationWaitMs`), or at once when the database does not offer
+/// native subscriptions. A failed capabilities read is retried.
 pub(crate) fn spawn(session: Weak<PluginSession>) {
     bookclerk_config::task::spawn_service("commit_feed", async move {
         run(session, &wake_workers).await;
@@ -156,10 +159,13 @@ enum Ended {
 /// The feed: subscribes, reconciles, and hands heard topics to the commit
 /// signals until the session goes away.
 async fn run<S: HintSource + ?Sized>(session: Weak<S>, wake: &Waker) {
-    match session.upgrade() {
-        None => return,
-        Some(live) => match live.native_subscriptions().await {
-            Ok(true) => {}
+    let mut pause = RETRY_MIN;
+    loop {
+        let Some(live) = session.upgrade() else {
+            return;
+        };
+        match live.native_subscriptions().await {
+            Ok(true) => break,
             Ok(false) => {
                 tracing::debug!(
                     "the library database offers no native subscriptions; other nodes' work is found by the workers' backstop"
@@ -167,15 +173,22 @@ async fn run<S: HintSource + ?Sized>(session: Weak<S>, wake: &Waker) {
                 return;
             }
             Err(err) => {
-                tracing::warn!(error = %err, "could not read the library database's capabilities; the commit feed does not start");
-                return;
+                tracing::warn!(error = %err, "could not read the library database's capabilities; trying again");
             }
-        },
+        }
+        drop(live);
+        tokio::time::sleep(pause).await;
+        pause = pause.saturating_mul(2).min(RETRY_MAX);
     }
     let channels = commit_signal::topic_channels();
-    let mut pause = RETRY_MIN;
+    pause = RETRY_MIN;
     loop {
-        match follow(&session, &channels, &mut pause, wake).await {
+        // Each subscription is one unit of work with a trace id of its own.
+        let span = bookclerk_config::task::pass_span("commit_feed");
+        let ended = follow(&session, &channels, &mut pause, wake)
+            .instrument(span)
+            .await;
+        match ended {
             Ended::Stop => return,
             Ended::Retry => {
                 tokio::time::sleep(pause).await;
@@ -302,8 +315,8 @@ mod tests {
     /// A database that answers each call from a script and records the
     /// subscriptions released.
     struct Script {
-        /// The capabilities answer.
-        native: Mutex<Option<Answer<bool>>>,
+        /// Capabilities answers, in order.
+        native: Mutex<VecDeque<Answer<bool>>>,
         /// `subscribe` answers, in order.
         subscribes: Mutex<VecDeque<Answer<DbSubscriptionId>>>,
         /// `awaitNotifications` answers, in order.
@@ -314,12 +327,12 @@ mod tests {
 
     impl Script {
         fn new(
-            native: Answer<bool>,
+            native: Vec<Answer<bool>>,
             subscribes: Vec<Answer<DbSubscriptionId>>,
             answers: Vec<Answer<DbNotifications>>,
         ) -> Arc<Self> {
             Arc::new(Self {
-                native: Mutex::new(Some(native)),
+                native: Mutex::new(native.into()),
                 subscribes: Mutex::new(subscribes.into()),
                 answers: Mutex::new(answers.into()),
                 released: Mutex::new(Vec::new()),
@@ -337,8 +350,8 @@ mod tests {
             self.native
                 .lock()
                 .expect("lock")
-                .take()
-                .expect("asked once")
+                .pop_front()
+                .expect("a scripted capabilities answer")
         }
 
         async fn subscribe(
@@ -415,7 +428,7 @@ mod tests {
         let jobs = CommitTopic::Jobs.channel();
         let stray = SubscriptionChannel::parse("stray").expect("channel");
         let script = Script::new(
-            Ok(true),
+            vec![Err(PluginError::unavailable("guest starting")), Ok(true)],
             vec![
                 Err(PluginError::unavailable("listener connecting")),
                 Ok(DbSubscriptionId("s1".into())),
@@ -435,17 +448,18 @@ mod tests {
         assert_eq!(*script.released.lock().expect("lock"), ["s1", "s2", "s3"]);
     }
 
-    /// A database without subscriptions, or whose capabilities cannot be
-    /// read, never gets a subscribe; one that refuses subscribing stops the
-    /// feed at once.
+    /// A database without subscriptions never gets a subscribe; one that
+    /// refuses subscribing stops the feed at once.
     #[tokio::test]
     async fn the_feed_does_not_start_without_subscriptions() {
-        for native in [Ok(false), Err(PluginError::unavailable("closed"))] {
-            let script = Script::new(native, vec![Ok(DbSubscriptionId("s".into()))], vec![]);
-            assert!(run_script(&script).await.is_empty());
-            assert_eq!(script.subscribes.lock().expect("lock").len(), 1);
-        }
-        let script = Script::new(Ok(true), vec![Err(unsupported())], vec![]);
+        let script = Script::new(
+            vec![Ok(false)],
+            vec![Ok(DbSubscriptionId("s".into()))],
+            vec![],
+        );
+        assert!(run_script(&script).await.is_empty());
+        assert_eq!(script.subscribes.lock().expect("lock").len(), 1);
+        let script = Script::new(vec![Ok(true)], vec![Err(unsupported())], vec![]);
         assert!(run_script(&script).await.is_empty());
     }
 }

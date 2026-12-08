@@ -3203,7 +3203,9 @@ pub async fn execute_typed_on_txn(
 /// [`execute_typed_on_txn`] with a host-only guest-receipt persist hint and proofs.
 ///
 /// Finalize SQL runs inside the nested savepoint before returning, so an outer
-/// `commit()` persists the caller-visible payload.
+/// `commit()` persists the caller-visible payload. The envelope's commit
+/// notices that fire are published there too, so they reach listeners only
+/// when the outer transaction commits.
 ///
 /// # Errors
 ///
@@ -3236,8 +3238,8 @@ pub async fn execute_typed_on_txn_envelope(
     let seen_budget = Arc::clone(&budget);
     let persist = envelope.guest_receipt.clone();
     let result = with_exec_budget(Arc::clone(&budget), || {
-        nested_savepoint(txn, || {
-            execute_typed_join_body(
+        nested_savepoint(txn, || async {
+            let reply = execute_typed_join_body(
                 engine,
                 txn,
                 &envelope.request,
@@ -3249,6 +3251,17 @@ pub async fn execute_typed_on_txn_envelope(
                 true,
                 true,
             )
+            .await?;
+            // Inside the savepoint: delivered when the outer transaction
+            // commits, dropped with the savepoint or the transaction.
+            crate::notify::publish_commit_notices(
+                txn,
+                ConnectionTrait::get_database_backend(txn),
+                &envelope.commit_notices,
+                &reply.statements,
+            )
+            .await?;
+            Ok(reply)
         })
     })
     .await;

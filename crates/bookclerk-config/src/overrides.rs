@@ -331,7 +331,7 @@ fn apply_dotted_override(config: &mut Config, key: &str, value: &str) {
         }
         "database.postgres.connections.listener" => {
             if let Ok(n) = v.trim().parse::<u32>() {
-                config.database.postgres.connections.listener = n;
+                config.database.postgres.connections.listener = Some(n);
             }
         }
         "database.postgres.connections.idle_timeout_secs" => {

@@ -425,7 +425,8 @@ pub struct ListenerConnection {
 }
 
 impl ListenerConnection {
-    /// The pool.
+    /// The one-connection pool the listener connects and reconnects
+    /// through; the reserve permit stays held while this value lives.
     #[must_use]
     pub fn connection(&self) -> &DatabaseConnection {
         &self.conn

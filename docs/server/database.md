@@ -231,6 +231,12 @@ acquire_timeout_secs = 30 # wait this long for a connection, then fail with `una
 
 The values shown are the defaults.
 
+> [!NOTE]
+> When `listener` is left out, it is 1 only if that still leaves plugin
+> database bindings at least `per_binding` connections, and 0 otherwise.
+> A budget sized before the listener existed keeps its binding room; set
+> `listener` to choose for yourself.
+
 - The library pool holds up to `library` connections. Library batches run
   on them side by side (see
   [How the Postgres guest runs library work](#how-the-postgres-guest-runs-library-work)).
@@ -294,11 +300,11 @@ connections:
    `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'bookclerk';`.
 
 The smallest budget that still serves plugin databases is
-`max = 2, library = 1, maintenance = 0, listener = 0`: one library
+`max = 2, library = 1, maintenance = 0` (the listener then defaults to 0): one library
 connection and one binding pool of one, which creating a plugin database
 borrows while the binding is idle. Staging a restore of a plugin database
 needs 1 more connection, from `maintenance = 1` or a larger `max`. With
-`max = 1, library = 1, listener = 0` the library works, but plugin
+`max = 1, library = 1` the library works, but plugin
 databases and restores fail at once with an error that names
 `[database.postgres.connections]`. Without a listener, work another host
 queues waits for the one-minute safety sweep.

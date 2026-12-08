@@ -42,6 +42,13 @@ use crate::budget::{ConnectionBudget, ListenerConnection};
 /// the registry without end.
 pub const MAX_SUBSCRIPTIONS: usize = 64;
 
+/// How long a subscription nobody waits on is kept. A subscriber waits
+/// again within moments of each answer, so one idle this long lost its
+/// caller (a reply lost on the way, an `unsubscribe` that never arrived)
+/// and is dropped when the next subscription is made, before the
+/// [`MAX_SUBSCRIPTIONS`] bound is checked.
+const IDLE_EXPIRY: Duration = Duration::from_secs(120);
+
 /// First pause before reconnecting a lost listener; doubled after each
 /// failed attempt up to [`MAX_RECONNECT_PAUSE`].
 const FIRST_RECONNECT_PAUSE: Duration = Duration::from_millis(250);
@@ -119,9 +126,32 @@ struct Subscription {
     resynced: AtomicBool,
     /// Woken when `pending` or `resynced` changes.
     wake: Notify,
+    /// When it was made or last waited on ([`IDLE_EXPIRY`]).
+    seen: Mutex<std::time::Instant>,
 }
 
 impl Subscription {
+    /// A subscription to `channels` with nothing pending, seen now.
+    fn new(channels: Vec<SubscriptionChannel>) -> Self {
+        Self {
+            channels,
+            pending: Mutex::new(BTreeSet::new()),
+            resynced: AtomicBool::new(false),
+            wake: Notify::new(),
+            seen: Mutex::new(std::time::Instant::now()),
+        }
+    }
+
+    /// Records that a caller is using it.
+    fn touch(&self) {
+        *lock(&self.seen) = std::time::Instant::now();
+    }
+
+    /// Whether nobody has used it for [`IDLE_EXPIRY`].
+    fn expired(&self) -> bool {
+        lock(&self.seen).elapsed() >= IDLE_EXPIRY
+    }
+
     /// Takes what is pending, or `None` when nothing is.
     fn take(&self) -> Option<DbNotifications> {
         let mut pending = lock(&self.pending);
@@ -206,6 +236,7 @@ impl Subscriptions {
         let id = uuid::Uuid::new_v4().simple().to_string();
         {
             let mut subscriptions = lock(&self.subscriptions);
+            subscriptions.retain(|_, subscription| !subscription.expired());
             if subscriptions.len() >= MAX_SUBSCRIPTIONS {
                 return Err(PluginError::unavailable(format!(
                     "at most {MAX_SUBSCRIPTIONS} database subscriptions may be open"
@@ -213,15 +244,7 @@ impl Subscriptions {
             }
             // Registered before `LISTEN` runs: a hint heard in between is
             // extra, never missing.
-            subscriptions.insert(
-                id.clone(),
-                Arc::new(Subscription {
-                    channels: channels.to_vec(),
-                    pending: Mutex::new(BTreeSet::new()),
-                    resynced: AtomicBool::new(false),
-                    wake: Notify::new(),
-                }),
-            );
+            subscriptions.insert(id.clone(), Arc::new(Subscription::new(channels.to_vec())));
         }
         if let Err(err) = self.listen(channels.to_vec()).await {
             lock(&self.subscriptions).remove(&id);
@@ -273,6 +296,7 @@ impl Subscriptions {
             .get(id.as_str())
             .cloned()
             .ok_or_else(|| PluginError::not_found("unknown database subscription"))?;
+        subscription.touch();
         let notified = subscription.wake.notified();
         tokio::pin!(notified);
         // Armed before looking, so a hint that lands in between still wakes.
@@ -281,6 +305,7 @@ impl Subscriptions {
             return Ok(answer);
         }
         let _ = tokio::time::timeout(wait, notified).await;
+        subscription.touch();
         Ok(subscription.take().unwrap_or_default())
     }
 
@@ -332,7 +357,8 @@ impl Connect for PgConnect {
 
 /// A [`Feed`] over a `PgListener`.
 struct PgFeed(
-    /// The listener.
+    /// The PostgreSQL listener connection, `LISTEN`ing on every channel
+    /// the task has listened so far.
     PgListener,
 );
 
@@ -535,12 +561,7 @@ mod tests {
     }
 
     fn registry_with(id: &str, channels: &[&str]) -> (Registry, Arc<Subscription>) {
-        let subscription = Arc::new(Subscription {
-            channels: channels.iter().map(|c| ch(c)).collect(),
-            pending: Mutex::new(BTreeSet::new()),
-            resynced: AtomicBool::new(false),
-            wake: Notify::new(),
-        });
+        let subscription = Arc::new(Subscription::new(channels.iter().map(|c| ch(c)).collect()));
         let registry = Arc::new(Mutex::new(HashMap::from([(
             id.to_string(),
             Arc::clone(&subscription),
@@ -819,5 +840,20 @@ mod tests {
         }
         let err = subs.subscribe(&[ch("jobs")]).await.expect_err("full");
         assert!(err.message.contains("at most"), "{err}");
+
+        // Subscriptions nobody waited on for the idle expiry are dropped
+        // before the bound is checked.
+        let long_ago = std::time::Instant::now()
+            .checked_sub(IDLE_EXPIRY)
+            .expect("the clock reaches back two minutes");
+        for subscription in lock(&subs.subscriptions).values() {
+            *lock(&subscription.seen) = long_ago;
+        }
+        let err = subs
+            .subscribe(&[ch("jobs")])
+            .await
+            .expect_err("opened twice");
+        assert!(!err.message.contains("at most"), "{err}");
+        assert!(lock(&subs.subscriptions).is_empty());
     }
 }
