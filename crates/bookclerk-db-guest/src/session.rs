@@ -2028,7 +2028,7 @@ async fn commit_handle_root(
 fn classify_commit_error(err: &sea_orm::DbErr) -> PluginError {
     let typed = plugin_error_from_db_err(err);
     match crate::unit_handles::engine_code(&typed).as_deref() {
-        Some("40001" | "40P01" | "SQLITE_BUSY" | "SQLITE_LOCKED") => {
+        Some(code) if bookclerk_db_exec::is_retryable_abort_code(code) => {
             PluginError::transaction_aborted(format!(
                 "the database rolled the transaction back at commit: {err}"
             ))

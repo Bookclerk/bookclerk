@@ -10,8 +10,9 @@
 //!
 //! This module holds the shapes both ends share: the begin options, the
 //! lifetime policy and its clamping, and the validation the host applies to
-//! a handle id an adapter answers with (an untrusted boundary, fuzzed by
-//! `fuzz/fuzz_targets/db_handle_reply.rs`).
+//! a handle id an adapter answers with (an untrusted boundary: the
+//! `DbUnitHandleReply` reader applies it, and the `abi_decode` fuzz target
+//! covers that reader).
 
 use std::time::Duration;
 
@@ -125,65 +126,6 @@ pub fn validate_handle_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Largest `DbUnitHandleReply` message, in bytes, the decoder reads: a
-/// handle id and an error message, far below the scalar cap.
-const MAX_HANDLE_REPLY_BYTES: usize = 64 * 1024;
-
-/// Decodes an unpacked `DbUnitHandleReply` message the way the host reads
-/// an adapter's answer to `openSnapshot`, `beginTransaction`,
-/// `openReadView` or `openStagedUnit`, including the handle id check
-/// ([`validate_handle_id`]).
-///
-/// # Arguments
-///
-/// * `bytes` - One unpacked Cap'n Proto message.
-///
-/// # Returns
-///
-/// The opened handle, or the adapter's (or the check's) error.
-///
-/// # Errors
-///
-/// `internal` when the message cannot be read, is larger than 64 KiB, or
-/// names an unusable handle id; the adapter's own error otherwise.
-pub fn decode_unit_handle_reply_bytes(bytes: &[u8]) -> Result<crate::DbUnitHandle> {
-    if bytes.len() > MAX_HANDLE_REPLY_BYTES {
-        return Err(PluginError::internal(
-            "database adapter handle reply is larger than 64 KiB",
-        ));
-    }
-    let mut slice = bytes;
-    let reader = capnp::serialize::read_message_from_flat_slice(
-        &mut slice,
-        capnp::message::ReaderOptions::new(),
-    )
-    .map_err(crate::rpc::from_capnp)?;
-    let root = reader
-        .get_root::<crate::plugin_capnp::db_unit_handle_reply::Reader<'_>>()
-        .map_err(crate::rpc::from_capnp)?;
-    crate::db_rpc::read_unit_handle_reply(root)
-}
-
-/// Encodes a `DbUnitHandleReply` message, the inverse of
-/// [`decode_unit_handle_reply_bytes`] (an adapter's answer).
-///
-/// # Arguments
-///
-/// * `reply` - The handle the adapter opened, or its refusal.
-///
-/// # Returns
-///
-/// The unpacked message bytes.
-#[must_use]
-pub fn encode_unit_handle_reply_bytes(reply: Result<crate::DbUnitHandle>) -> Vec<u8> {
-    let mut message = capnp::message::Builder::new_default();
-    crate::db_rpc::write_unit_handle_reply(
-        message.init_root::<crate::plugin_capnp::db_unit_handle_reply::Builder<'_>>(),
-        reply,
-    );
-    capnp::serialize::write_message_to_words(&message)
-}
-
 #[cfg(test)]
 #[allow(clippy::missing_panics_doc)]
 mod tests {
@@ -224,19 +166,22 @@ mod tests {
             id: "txn-1".into(),
             replaces_in_place: false,
         };
-        let bytes = encode_unit_handle_reply_bytes(Ok(handle.clone()));
+        let bytes = crate::encoded_unit_handle_reply_bytes(Ok(handle.clone())).expect("encode");
         assert_eq!(
-            decode_unit_handle_reply_bytes(&bytes).expect("decodes"),
+            crate::decode_unit_handle_reply_bytes(&bytes).expect("decodes"),
             handle
         );
-        let bad = encode_unit_handle_reply_bytes(Ok(crate::DbUnitHandle {
+        let bad = crate::encoded_unit_handle_reply_bytes(Ok(crate::DbUnitHandle {
             id: "has space".into(),
             replaces_in_place: false,
-        }));
-        assert!(decode_unit_handle_reply_bytes(&bad).is_err());
-        let refused = encode_unit_handle_reply_bytes(Err(PluginError::transaction_aborted("busy")));
-        let err = decode_unit_handle_reply_bytes(&refused).expect_err("refusal");
+        }))
+        .expect("encode");
+        assert!(crate::decode_unit_handle_reply_bytes(&bad).is_err());
+        let refused =
+            crate::encoded_unit_handle_reply_bytes(Err(PluginError::transaction_aborted("busy")))
+                .expect("encode");
+        let err = crate::decode_unit_handle_reply_bytes(&refused).expect_err("refusal");
         assert_eq!(err.code, crate::PluginErrorCode::TransactionAborted);
-        assert!(decode_unit_handle_reply_bytes(b"not a message").is_err());
+        assert!(crate::decode_unit_handle_reply_bytes(b"not a message").is_err());
     }
 }

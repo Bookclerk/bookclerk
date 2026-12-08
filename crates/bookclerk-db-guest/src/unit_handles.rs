@@ -456,10 +456,7 @@ pub(crate) fn engine_code(err: &PluginError) -> Option<String> {
 /// fresh attempt can clear: a serialization failure or deadlock
 /// (PostgreSQL), a busy or locked database (SQLite).
 fn is_retryable_abort(err: &PluginError) -> bool {
-    matches!(
-        engine_code(err).as_deref(),
-        Some("40001" | "40P01" | "SQLITE_BUSY" | "SQLITE_LOCKED" | "SQLITE_BUSY_SNAPSHOT")
-    )
+    engine_code(err).is_some_and(|code| bookclerk_db_exec::is_retryable_abort_code(&code))
 }
 
 /// Runs one atomic batch on a handle.

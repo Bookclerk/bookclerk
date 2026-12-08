@@ -402,3 +402,34 @@ fn operation_ids_are_validated_and_fingerprints_bind_the_inputs() {
     let long = op(&id, "k", 1).with_lifetime(Duration::from_secs(60));
     assert_eq!(long.lifetime_ms, super::STORE_TXN_MAX_MILLIS);
 }
+
+#[tokio::test]
+async fn a_receipt_past_its_horizon_is_reclaimed() {
+    let store = store().await;
+    let id = StoreOperationId::new();
+    let runs = Arc::new(AtomicUsize::new(0));
+    insert_slot(&store, &op(&id, "old", 1), "old", 1, &runs)
+        .await
+        .expect("first run");
+    // Age the receipt past its replay horizon.
+    bookclerk_db_exec::execute_canonical(
+        store.db(),
+        "UPDATE bookclerk_receipts SET expires_at = ? WHERE operation_id = ?",
+        [
+            Value::from("2000-01-01T00:00:00+00:00"),
+            Value::from(id.as_str()),
+        ],
+    )
+    .await
+    .expect("age the receipt");
+    let fresh = insert_slot(&store, &op(&id, "new", 2), "new", 2, &runs)
+        .await
+        .expect("an expired id runs again");
+    assert_eq!((fresh.value, fresh.replayed), (20, false));
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+    assert_eq!(slot_rows(&store, "new").await, 1);
+    let replay = insert_slot(&store, &op(&id, "new", 2), "new", 2, &runs)
+        .await
+        .expect("the new receipt answers");
+    assert!(replay.replayed);
+}

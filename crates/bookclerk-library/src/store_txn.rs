@@ -234,7 +234,12 @@ pub trait StoreTxnAttempt: Send + Sync {
     fn transaction(&self) -> &StoreTransaction;
 
     /// Whether `err`, returned by a statement of this attempt, is a
-    /// confirmed abort the engine marks retryable. Reads typed codes only.
+    /// confirmed abort the engine marks retryable. Reads typed codes only:
+    /// on a native connection that is the driver code of a
+    /// [`LibraryError::Orm`], so a body propagates statement errors with
+    /// `.map_err(LibraryError::Orm)` rather than `LibraryError::from_db_err`
+    /// (which keeps only the message); an adapter attempt reads the code the
+    /// adapter answered on the wire instead.
     fn is_retryable_abort(&self, err: &LibraryError) -> bool;
 
     /// Commits the attempt.
@@ -517,6 +522,11 @@ impl LibraryStore {
         else {
             return Ok(None);
         };
+        if receipt_expired(&row.expires_at, op.started_at) {
+            // Past its replay horizon the receipt answers nothing; the
+            // claim reclaims the id.
+            return Ok(None);
+        }
         if row.operation_kind != op.kind()
             || row.request_hash != op.fingerprint
             || row.status != RECEIPT_STATUS_OK
@@ -588,12 +598,52 @@ async fn claim_receipt(txn: &StoreTransaction, op: &StoreOperation) -> Result<bo
             Value::from(op.fingerprint.as_str()),
             Value::from(RECEIPT_STATUS_OK),
             Value::from(created),
-            Value::from(expires),
+            Value::from(expires.clone()),
         ],
     )
     .await
     .map_err(LibraryError::Orm)?;
-    Ok(claimed.rows_affected() == 1)
+    if claimed.rows_affected() == 1 {
+        return Ok(true);
+    }
+    // A receipt past its replay horizon no longer protects the id: take it
+    // over inside this attempt, so its first write is still the claim.
+    let Some(row) = bookclerk_receipts::Entity::find_by_id(op.id.as_str().to_string())
+        .one(txn)
+        .await
+        .map_err(LibraryError::Orm)?
+    else {
+        return Ok(false);
+    };
+    if !receipt_expired(&row.expires_at, op.started_at) {
+        return Ok(false);
+    }
+    let reclaimed = bookclerk_db_exec::execute_canonical(
+        txn,
+        "UPDATE bookclerk_receipts
+            SET operation_kind = ?, request_hash = ?, status = ?, payload = NULL,
+                created_at = ?, expires_at = ?, consume_key = NULL
+          WHERE operation_id = ? AND expires_at = ?",
+        [
+            Value::from(op.kind()),
+            Value::from(op.fingerprint.as_str()),
+            Value::from(RECEIPT_STATUS_OK),
+            Value::from(op.started_at.to_rfc3339()),
+            Value::from(expires),
+            Value::from(op.id.as_str()),
+            Value::from(row.expires_at),
+        ],
+    )
+    .await
+    .map_err(LibraryError::Orm)?;
+    Ok(reclaimed.rows_affected() == 1)
+}
+
+/// Whether a receipt whose `expires_at` is `expires_at` is past its replay
+/// horizon at `now`. An unreadable stamp counts as live, so it keeps
+/// protecting its id.
+fn receipt_expired(expires_at: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
+    chrono::DateTime::parse_from_rfc3339(expires_at).is_ok_and(|at| at <= now)
 }
 
 /// Writes the committed result into the attempt's claimed receipt.

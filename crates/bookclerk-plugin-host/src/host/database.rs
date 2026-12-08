@@ -2383,20 +2383,22 @@ struct RpcDatabaseProxy {
 /// What a store transaction attempt's proxy records for the attempt.
 #[derive(Default)]
 struct StoreAttemptState {
-    /// Wire code of the attempt's first failed statement, as the adapter
-    /// typed it (`transaction_aborted` makes the attempt retryable).
-    fault: Mutex<Option<String>>,
+    /// Set once any statement of the attempt answered
+    /// `transaction_aborted`: the adapter rolled the attempt back for a
+    /// retryable reason, whatever failed before it.
+    aborted: std::sync::atomic::AtomicBool,
     /// Commit signals sent once the attempt commits.
     pending: bookclerk_library::commit_signal::PendingCommit,
 }
 
 impl StoreAttemptState {
-    /// Records `err`'s wire code when no statement failed before.
+    /// Records a failed statement: a `transaction_aborted` answer marks the
+    /// attempt retryable for good.
     fn note_fault(&self, err: &crate::PluginError) {
         if let crate::PluginError::Abi { code, .. } = err {
-            let mut fault = self.fault.lock().unwrap_or_else(|e| e.into_inner());
-            if fault.is_none() {
-                *fault = Some(code.clone());
+            if code == AbiPluginErrorCode::TransactionAborted.as_str() {
+                self.aborted
+                    .store(true, std::sync::atomic::Ordering::Release);
             }
         }
     }
@@ -2404,11 +2406,7 @@ impl StoreAttemptState {
     /// True when the adapter rolled the attempt back for a retryable
     /// reason.
     fn aborted(&self) -> bool {
-        self.fault
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_deref()
-            == Some(AbiPluginErrorCode::TransactionAborted.as_str())
+        self.aborted.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -2676,11 +2674,25 @@ impl RpcDatabaseProxy {
         let binding = self.binding.as_deref();
         match bookclerk_db_exec::pending_begin_isolation() {
             IsolationReq::ConsistentSnapshot => {
+                if !self.caps.supports_snapshots() {
+                    return Err(crate::PluginError::from_abi_error(
+                        bookclerk_plugin_abi::PluginError::unsupported(
+                            "the database plugin offers no snapshot handles (maxSnapshotMillis is 0)",
+                        ),
+                    ));
+                }
                 let options = bookclerk_plugin_abi::SnapshotOptions { lifetime_ms: 0 };
                 let handle = self.session.db_open_snapshot(binding, options).await?;
                 Ok((handle.id, true))
             }
             IsolationReq::AtomicBatch | IsolationReq::NestedSavepoint => {
+                if !self.caps.supports_transactions() {
+                    return Err(crate::PluginError::from_abi_error(
+                        bookclerk_plugin_abi::PluginError::unsupported(
+                            "the database plugin offers no transaction handles (maxTransactionMillis is 0)",
+                        ),
+                    ));
+                }
                 let options = bookclerk_plugin_abi::TransactionOptions {
                     lifetime_ms: PROXY_TRANSACTION_MILLIS,
                     label: "seaorm_begin".into(),
@@ -2947,6 +2959,29 @@ struct RpcStoreAttempt {
     txn: bookclerk_library::store_txn::StoreTransaction,
     /// What the proxy recorded for this attempt.
     state: Arc<StoreAttemptState>,
+    /// Set once `commit` or `rollback` ran; an attempt dropped before that
+    /// (its caller was cancelled mid-body) rolls back from `Drop`.
+    ended: bool,
+}
+
+impl Drop for RpcStoreAttempt {
+    fn drop(&mut self) {
+        if self.ended {
+            return;
+        }
+        // Free the writer and the session's handle slot now rather than
+        // when the adapter's lifetime timer ends the transaction.
+        self.state.pending.discarded();
+        let session = self.session.clone();
+        let handle = std::mem::take(&mut self.handle);
+        if tokio::runtime::Handle::try_current().is_ok() {
+            drop(bookclerk_config::task::spawn(async move {
+                if let Err(err) = session.db_rollback_transaction(None, &handle).await {
+                    tracing::warn!(error = %err, "abandoned store transaction rollback failed");
+                }
+            }));
+        }
+    }
 }
 
 #[async_trait]
@@ -2956,6 +2991,12 @@ impl bookclerk_library::store_txn::StoreTxnBackend for RpcStoreTxn {
         label: &str,
         lifetime_ms: u32,
     ) -> bookclerk_library::Result<Box<dyn bookclerk_library::store_txn::StoreTxnAttempt>> {
+        if !self.caps.supports_transactions() {
+            return Err(bookclerk_library::LibraryError::Other(anyhow::anyhow!(
+                "store transactions need a database plugin that offers transaction \
+                 handles (maxTransactionMillis is 0)"
+            )));
+        }
         let options = bookclerk_plugin_abi::TransactionOptions {
             lifetime_ms,
             label: label.to_string(),
@@ -2986,6 +3027,7 @@ impl bookclerk_library::store_txn::StoreTxnBackend for RpcStoreTxn {
             handle: handle.id,
             txn: bookclerk_library::store_txn::StoreTransaction::Adapter(conn),
             state,
+            ended: false,
         }))
     }
 }
@@ -3003,8 +3045,10 @@ impl bookclerk_library::store_txn::StoreTxnAttempt for RpcStoreAttempt {
         self.state.aborted()
     }
 
-    async fn commit(self: Box<Self>) -> bookclerk_library::store_txn::StoreCommit {
+    async fn commit(mut self: Box<Self>) -> bookclerk_library::store_txn::StoreCommit {
         use bookclerk_library::store_txn::StoreCommit;
+        // Once commit is sent the attempt is never rolled back from `Drop`.
+        self.ended = true;
         match self.session.db_commit_transaction(None, &self.handle).await {
             Ok(()) => {
                 self.state.pending.committed();
@@ -3038,7 +3082,8 @@ impl bookclerk_library::store_txn::StoreTxnAttempt for RpcStoreAttempt {
         }
     }
 
-    async fn rollback(self: Box<Self>) {
+    async fn rollback(mut self: Box<Self>) {
+        self.ended = true;
         self.state.pending.discarded();
         if let Err(err) = self
             .session

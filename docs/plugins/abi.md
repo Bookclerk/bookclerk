@@ -2700,9 +2700,10 @@ handles, and the adapter at most 32 across its sessions. When a session
 closes or its host goes away, the adapter rolls back every transaction it
 still holds. Only the host holds an `AdapterDatabaseSession`; integration
 plugins reach their bindings through `env.<BINDING>`, which has no handles.
-The host reaches transactions only through
-[named store transactions](database-limits.md#interactive-transactions),
-and turns a commit that fails without a typed answer (the guest exited,
+Host code reaches transactions through
+[named store transactions](database-limits.md#interactive-transactions);
+a raw SeaORM `begin()` on an adapter-backed connection also opens a
+transaction handle, capped at 10 seconds. The host turns a commit that fails without a typed answer (the guest exited,
 the call was cut off) into `outcome_unknown`.
 
 Some methods are host-private: never visible to plugin authors, and only
