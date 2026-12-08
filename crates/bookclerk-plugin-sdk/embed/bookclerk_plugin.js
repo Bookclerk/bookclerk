@@ -13784,8 +13784,8 @@ async function* readBatchFrames(request, begin, options) {
   let txn;
   let finished = false;
   let sent = 0;
-  const counted = (part) => {
-    sent += part.byteLength;
+  const counted = (part, header = 0) => {
+    sent += Math.max(0, part.byteLength - header);
     if (limits.maxBytes > 0 && sent > limits.maxBytes) {
       throw PluginError.limitExceeded({
         limit: limits.bytesLimit,
@@ -13821,7 +13821,7 @@ async function* readBatchFrames(request, begin, options) {
           row.values.forEach(validateCell);
         }
         for (const part of rowsFrames(page))
-          yield counted(part);
+          yield counted(part, ROWS_FRAME_HEADER_BYTES);
       }
     }
     const elapsed = Math.max(0, Date.now() - started) * 1e3;
@@ -14096,6 +14096,7 @@ function pushRowsFrames(push, rows) {
 function frame(value) {
   return encodeMessage(ExecuteStreamFrameCodec, value);
 }
+var ROWS_FRAME_HEADER_BYTES = frame({ kind: "rows", value: [] }).byteLength;
 function rowSizeEstimate(row) {
   let size = 16;
   for (const value of row.values) {

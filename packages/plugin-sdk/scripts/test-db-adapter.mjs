@@ -31,6 +31,7 @@ const {
   shouldSkipRemainingGuestWork,
 } = await import(join(dist, "db-adapter.js"));
 const { decodeExecuteStream } = await import(join(dist, "db-stream.js"));
+const { encodeExecuteReply } = await import(join(dist, "db-execute.js"));
 const { MAX_SCALAR_BYTES } = await import(join(dist, "abi.js"));
 const { PluginError } = await import(join(dist, "errors.js"));
 const embed = readFileSync(join(root, "../embed/bookclerk_plugin.js"), "utf8");
@@ -522,6 +523,26 @@ async function readFrames(answer) {
   await executeAdapterBatchStreamed(request("write"), engine.begin, STREAMED);
   assert.equal(engine.commits, 2);
   assert.equal(engine.notes().length, 1, "the write ran once");
+}
+
+// Frame headers do not count against the reply budget: a read whose
+// reassembled reply fits the budget streams whole under it.
+{
+  const engine = new Engine();
+  await executeAdapterBatch(request("write"), engine.begin, OPTIONS);
+  const whole = await readFrames(
+    await executeAdapterBatchStreamed(request("readOnly"), engine.begin, STREAMED),
+  );
+  // The host holds the reassembled reply to the budget; a few bytes of room
+  // for the timing, which differs between runs.
+  const budget = encodeExecuteReply(decodeExecuteStream(whole, LIMITS)).length + 8;
+  assert.ok(budget < whole.byteLength, "the frames carry headers past the reply");
+  const tight = { ...OPTIONS, limits: { ...LIMITS, maxBytes: budget } };
+  const frames = await readFrames(
+    await executeAdapterBatchStreamed(request("readOnly"), engine.begin, tight),
+  );
+  const reply = decodeExecuteStream(frames, tight.limits);
+  assert.deepEqual(reply.statements, decodeExecuteStream(whole, LIMITS).statements);
 }
 
 // #761: a reply whose encoded size passes the streamed byte budget but fits

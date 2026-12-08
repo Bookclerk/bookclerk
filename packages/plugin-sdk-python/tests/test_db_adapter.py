@@ -407,6 +407,40 @@ class BatchTest(unittest.TestCase):
         self.assertEqual(closed, opened, "every cursor is closed, the failing one too")
         self.assertEqual(engine.rollbacks, rollbacks + 1)
 
+    def test_a_read_whose_reply_fits_the_budget_streams_whole(self) -> None:
+        """Frame headers do not count against the reply budget the host checks."""
+        from bookclerk_plugin_sdk.db_value import _require_reply_within_budget
+
+        engine = self._engine()
+        _run(execute_adapter_batch(_request("write"), engine.begin, SOURCE))
+        whole = _run(
+            execute_adapter_batch_streamed(_request("readOnly"), engine.begin, SOURCE, LIMITS)
+        )
+        reply = decode_execute_stream(whole, LIMITS)
+
+        def fits(budget: int) -> bool:
+            try:
+                _require_reply_within_budget(reply, dataclasses.replace(LIMITS, max_bytes=budget))
+            except PluginError:
+                return False
+            return True
+
+        # A few bytes of room for the timing, which differs between runs.
+        budget = next(b for b in range(1, len(whole) + 1) if fits(b)) + 8
+        self.assertLess(budget, len(whole), "the frames carry headers past the reply")
+        tight = dataclasses.replace(LIMITS, max_bytes=budget)
+        frames = _run(
+            _frames(
+                _run(
+                    execute_adapter_batch_streamed(
+                        _request("readOnly"), engine.begin, SOURCE, tight
+                    )
+                )
+            )
+        )
+        streamed = decode_execute_stream(frames, tight)
+        self.assertEqual(streamed["statements"], reply["statements"])
+
     def test_read_past_its_budget_ends_with_an_err_frame(self) -> None:
         """Rows or bytes past the budget, or a failing statement, end with ``err``."""
         engine = self._engine()

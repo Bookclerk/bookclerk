@@ -321,8 +321,11 @@ async function* readBatchFrames(
   let txn: AdapterTransaction | undefined;
   let finished = false;
   let sent = 0;
-  const counted = (part: Uint8Array): Uint8Array => {
-    sent += part.byteLength;
+  // Charges a frame against the reply budget. A rows frame's own header is
+  // not part of the reassembled reply the host holds to the budget, so it is
+  // left out (`header`); the host still checks the reassembled reply.
+  const counted = (part: Uint8Array, header = 0): Uint8Array => {
+    sent += Math.max(0, part.byteLength - header);
     if (limits.maxBytes > 0 && sent > limits.maxBytes) {
       throw PluginError.limitExceeded({
         limit: limits.bytesLimit,
@@ -366,7 +369,7 @@ async function* readBatchFrames(
           }
           row.values.forEach(validateCell);
         }
-        for (const part of rowsFrames(page)) yield counted(part);
+        for (const part of rowsFrames(page)) yield counted(part, ROWS_FRAME_HEADER_BYTES);
       }
     }
     const elapsed = Math.max(0, Date.now() - started) * 1000;
@@ -847,6 +850,13 @@ function pushRowsFrames(push: (part: Uint8Array) => void, rows: DbRow[]): void {
 function frame(value: ExecuteStreamFrame): Uint8Array {
   return encodeMessage(ExecuteStreamFrameCodec, value);
 }
+
+/**
+ * Bytes a rows frame adds around its rows: the size of an empty one. Its
+ * pointers and tag are fixed width, so any rows frame carries this much
+ * header beyond what its rows add to the reassembled reply.
+ */
+const ROWS_FRAME_HEADER_BYTES = frame({ kind: "rows", value: [] }).byteLength;
 
 /**
  * Rough wire size of one row: cell payloads plus pointer and tag words.

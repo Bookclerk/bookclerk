@@ -1986,9 +1986,12 @@ async def read_batch_frames(
     finished = False
     sent = 0
 
-    def counted(frame: bytes) -> bytes:
+    def counted(frame: bytes, header: int = 0) -> bytes:
+        # A rows frame's own header is not part of the reassembled reply the
+        # host holds to the budget, so it is left out (``header``); the host
+        # still checks the reassembled reply.
         nonlocal sent
-        sent += len(frame)
+        sent += max(0, len(frame) - header)
         if limits.max_bytes > 0 and sent > limits.max_bytes:
             raise _plugin_error().limit_exceeded(
                 LimitExceeded(limits.bytes_limit, limits.max_bytes, sent)
@@ -2032,7 +2035,7 @@ async def read_batch_frames(
                         for cell in row["values"]:
                             _validate_cell(cell)
                     for frame in _rows_frames(page):
-                        yield counted(frame)
+                        yield counted(frame, _rows_frame_header_bytes())
             finally:
                 # ``async for`` does not close a cursor it leaves early.
                 close = getattr(pages, "aclose", None)
@@ -2479,6 +2482,18 @@ def _stream_frame(kind: str, value: Any) -> bytes:
         The single-segment Cap'n Proto bytes.
     """
     return _encode_message(_execute_stream_frame_codec, {"kind": kind, "value": value})
+
+
+def _rows_frame_header_bytes() -> int:
+    """Bytes a rows frame adds around its rows: the size of an empty one.
+
+    Its pointers and tag are fixed width, so any rows frame carries this much
+    header beyond what its rows add to the reassembled reply.
+
+    Returns:
+        The header size in bytes.
+    """
+    return len(_stream_frame("rows", []))
 
 
 def _row_size_estimate(row: dict[str, Any]) -> int:
