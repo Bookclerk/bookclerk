@@ -6574,18 +6574,19 @@ impl DatabaseClient {
     }
 }
 
-/// Public adapter session plus host-private interactive transaction client.
+/// Public adapter session plus its host-private envelope client.
 #[cfg(feature = "host")]
 pub struct AdapterSessionHandle {
     /// Typed `capabilities` / `execute` / `close`.
     pub session: Box<dyn AdapterDatabaseSession>,
-    /// Host-only `begin` (capability cast on the same session object).
+    /// Host-only typed atomic `execute` of a host envelope (capability cast
+    /// on the same session object).
     pub host: crate::host_rpc::HostAdapterDatabaseSessionClient,
 }
 
 #[cfg(feature = "host")]
 impl DatabaseClient {
-    /// Opens a session and host-private transaction client on one capability.
+    /// Opens a session and its host-private envelope client on one capability.
     ///
     /// # Errors
     ///

@@ -43,8 +43,8 @@ use std::time::Duration;
 
 use bookclerk_plugin_abi::{
     granted_lifetime, AdapterExecuteRequest, DbIdentityHighWater, DbPlanStatementKind,
-    DbUnitHandle, ExecuteReply, IsolationReq, PluginError, SnapshotOptions, StagedUnitCommit,
-    TransactionOptions, DEFAULT_SNAPSHOT_MILLIS, DEFAULT_TRANSACTION_MILLIS,
+    DbResultSelection, DbUnitHandle, ExecuteReply, IsolationReq, PluginError, SnapshotOptions,
+    StagedUnitCommit, TransactionOptions, DEFAULT_SNAPSHOT_MILLIS, DEFAULT_TRANSACTION_MILLIS,
     FIRST_PARTY_MAX_ADAPTER_HANDLES, FIRST_PARTY_MAX_SESSION_HANDLES, HOST_MAX_SNAPSHOT_MILLIS,
     HOST_MAX_TRANSACTION_MILLIS,
 };
@@ -165,7 +165,14 @@ impl SessionScope {
     /// Closing twice is a no-op.
     pub async fn close(&self) {
         self.slots.close();
-        close_scope_handles(&self.key).await;
+        // The release runs in a task of its own: the handles leave the table
+        // before they are released, so a caller that dropped this future
+        // midway would otherwise leave staged units undiscarded with nothing
+        // left to find them.
+        let key = Arc::clone(&self.key);
+        if let Err(err) = tokio::spawn(async move { close_scope_handles(&key).await }).await {
+            tracing::warn!(error = %err, "releasing a closed session's handles did not finish");
+        }
     }
 
     /// Whether [`Self::close`] ran.
@@ -297,9 +304,14 @@ async fn target(scope: &SessionScope, id: &str) -> Result<HandleTarget> {
 }
 
 /// Why a transaction handle's worker is gone: `deadline_exceeded` when its
-/// lifetime ended it, `internal` when it was lost. Either way no commit was
-/// sent, so the transaction did not commit; the worker's own rollback may
-/// still be finishing, so neither answer claims it is done.
+/// lifetime ended it, `internal` otherwise.
+///
+/// An expired worker never commits, so that answer says the transaction did
+/// not commit (its rollback may still be finishing, so it does not claim
+/// that is done). Without that record the worker may have ended because a
+/// concurrent `commitTransaction` or `rollbackTransaction` finished it, so
+/// the `internal` answer says nothing about the outcome: the call that ended
+/// the transaction holds it.
 async fn txn_gone(txn_id: &str) -> PluginError {
     if crate::session::txn_expired(txn_id).await {
         PluginError::deadline_exceeded(
@@ -307,7 +319,7 @@ async fn txn_gone(txn_id: &str) -> PluginError {
         )
     } else {
         PluginError::internal(
-            "the transaction's worker was lost; it did not commit and is being rolled back",
+            "the transaction's worker is gone; the call that ended it holds its outcome",
         )
     }
 }
@@ -665,6 +677,24 @@ pub async fn guest_execute_on_handle(
                 return Err(PluginError::invalid_params(format!(
                     "a read view or snapshot runs SELECT statements only (got {:?})",
                     stmt.kind
+                )));
+            }
+            // A selection other than `rows` runs as an execute, which only a
+            // writer takes (SQLite's reader refuses it, PostgreSQL would
+            // not): refuse it here so every engine answers the same.
+            if let Some(stmt) =
+                request
+                    .request
+                    .statements
+                    .iter()
+                    .find(|stmt| match stmt.result_selection {
+                        DbResultSelection::Rows => false,
+                        DbResultSelection::Discard | DbResultSelection::AffectedRows => true,
+                    })
+            {
+                return Err(PluginError::invalid_params(format!(
+                    "a read view or snapshot returns rows: a SELECT on it selects rows (got {:?})",
+                    stmt.result_selection
                 )));
             }
             request.isolation = IsolationReq::NestedSavepoint;

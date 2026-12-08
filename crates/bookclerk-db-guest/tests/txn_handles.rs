@@ -229,6 +229,25 @@ async fn a_snapshot_refuses_writes() {
         .await
         .expect_err("a snapshot never writes");
     assert_eq!(err.code, PluginErrorCode::InvalidParams);
+    // A `SELECT` that discards its rows would run as an execute: refused
+    // before it reaches the engine, the same on every engine.
+    let discard = stamp(ExecuteRequest {
+        operation_id: "snap-discard".into(),
+        request_hash: String::new(),
+        statements: vec![TypedDbStatement {
+            sql: "SELECT bump FROM bookclerk_slots".into(),
+            parameters: vec![],
+            kind: DbPlanStatementKind::Select,
+            max_rows: 0,
+            result_selection: DbResultSelection::Discard,
+        }],
+        deadline_unix_ms: 0,
+    });
+    let err = guest_execute_on_handle(&scope, &snapshot.id, discard)
+        .await
+        .expect_err("a snapshot returns rows");
+    assert_eq!(err.code, PluginErrorCode::InvalidParams);
+    assert!(err.message.contains("selects rows"), "{}", err.message);
     let commit = guest_commit_transaction(&scope, &snapshot.id)
         .await
         .expect_err("a snapshot does not commit");

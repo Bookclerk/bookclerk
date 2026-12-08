@@ -281,7 +281,10 @@ A store transaction:
 - retries only an abort the engine marks retryable (`transaction_aborted`:
   a serialization failure, a deadlock victim, SQLite busy), at most 4
   attempts inside one operation deadline, 10 seconds unless the operation
-  sets another with `with_deadline`;
+  sets another with `with_deadline`. No attempt sends its commit once that
+  deadline has passed; a commit sent just before it may reach the adapter
+  and land just after it (the handle's lifetime, granted from the time left
+  when the attempt began, still bounds it), and its receipt settles it;
 - answers `LibraryError::OutcomeUnknown` with the operation id when commit
   was sent and no answer came back and the receipt cannot settle it yet;
   calling again with the same id resumes it.

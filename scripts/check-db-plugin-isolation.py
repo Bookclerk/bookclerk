@@ -707,7 +707,10 @@ def check_store_transactions(rel: str, src: str) -> list[str]:
     regions and comments already blanked.
     """
     hits: list[str] = []
-    for m in STORE_TXN_NAME.finditer(src):
+    # Names are looked for with literal contents blanked (same length, so
+    # offsets still index `src`): `"run_store_transaction(&op, body)"` in a
+    # string is not a call.
+    for m in STORE_TXN_NAME.finditer(mask_literals(src, 0, len(src))):
         # The definition itself (`fn run_store_transaction<..>(`) is not a call.
         head = src[max(0, m.start() - 8) : m.start()]
         if re.search(r"\bfn\s*$", head):

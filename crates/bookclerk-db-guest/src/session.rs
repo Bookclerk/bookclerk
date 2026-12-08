@@ -753,7 +753,7 @@ async fn spawn_txn_worker_with(
     // and a transaction handle always stays on the writer.
     let on_reader = matches!(hold.permit, TxnPermit::Library(LibraryPermit::ReadSnapshot))
         || (hold.budget.is_some() && mode == TxnMode::Req(IsolationReq::ConsistentSnapshot));
-    let worker = txn_worker(conn, hold, op_rx, ready_tx, mode, expires);
+    let worker = txn_worker(conn, hold, (op_tx, op_rx), ready_tx, mode, expires);
     if on_reader {
         // Every statement of the view, its `BEGIN` included, runs on one
         // pooled read connection for the view's whole life.
@@ -761,9 +761,10 @@ async fn spawn_txn_worker_with(
     } else {
         tokio::spawn(worker);
     }
-    let root_id = ready_rx.await.map_err(|_| WORKER_CLOSED.to_string())??;
-    SESSION.lock().await.routes.insert(root_id.clone(), op_tx);
-    Ok(root_id)
+    // The worker publishes its route before it answers, so the id is
+    // routable by the time anyone holds it and no expiry can retire a route
+    // that is only inserted afterwards.
+    ready_rx.await.map_err(|_| WORKER_CLOSED.to_string())?
 }
 
 /// Commits a transaction previously returned by [`guest_begin`].
@@ -1845,7 +1846,7 @@ async fn connection() -> Result<DatabaseConnection> {
 async fn txn_worker(
     conn: DatabaseConnection,
     _hold: WorkerHold,
-    mut ops: mpsc::Receiver<TxnOp>,
+    (route_tx, mut ops): (mpsc::Sender<TxnOp>, mpsc::Receiver<TxnOp>),
     mut ready: oneshot::Sender<Result<String>>,
     mode: TxnMode,
     expires: Option<tokio::time::Instant>,
@@ -1873,7 +1874,17 @@ async fn txn_worker(
     };
     let root_id = uuid::Uuid::new_v4().to_string();
     let mut stack = vec![(root_id.clone(), txn)];
+    // Publish the route before answering, then hold no sender of its own:
+    // the route is the only one, so retiring it still ends the worker.
+    SESSION
+        .lock()
+        .await
+        .routes
+        .insert(root_id.clone(), route_tx);
     if ready.send(Ok(root_id.clone())).is_err() {
+        // The opener stopped waiting: nobody holds the id, so retire the
+        // route and end the transaction now.
+        SESSION.lock().await.routes.remove(&root_id);
         let _ = rollback_stack(&mut stack).await;
         return;
     }

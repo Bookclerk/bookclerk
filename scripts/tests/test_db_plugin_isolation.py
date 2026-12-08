@@ -90,6 +90,9 @@ class DbPluginIsolationTests(unittest.TestCase):
         self.assertEqual(len(hits), 2, hits)
         self.assertIn("store modules", hits[0])
         self.assertIn("clock", hits[1])
+        # The name inside a string is not a call.
+        quoted = 'let example = "run_store_transaction(&op, body)";'
+        self.assertEqual(mod.check_store_transactions("crates/bookclerkd/src/x.rs", quoted), [])
 
     def test_out_of_line_test_modules_keep_the_next_item(self) -> None:
         mod = _load_isolation_module()
