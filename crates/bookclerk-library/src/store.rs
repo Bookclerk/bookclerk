@@ -7813,6 +7813,7 @@ pub(crate) mod edition_enrichment;
 pub(crate) mod edition_files;
 pub(crate) mod entity_pages;
 pub(crate) mod event_outbox;
+mod follow_request;
 pub(crate) mod follows;
 pub(crate) mod holdings;
 pub(crate) mod keyset;
@@ -7874,6 +7875,10 @@ pub use edition_files::{
     ACQUIRE_WRITER,
 };
 pub use event_outbox::{inject_dispatch_page_failures, set_dispatch_chunk_for_test};
+pub use follow_request::{
+    parse_follow_request, parse_series_wish_request, FollowEntityId, FollowRequest,
+    SeriesWishRequest, MAX_FOLLOW_ID_BYTES, MAX_TRACK_KEY_BYTES,
+};
 pub use follows::{
     Follow, FollowChoice, FollowKind, FollowRow, FollowSet, FollowedWorks, MAX_FOLLOWS,
 };

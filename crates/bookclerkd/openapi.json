@@ -31320,7 +31320,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/FollowBody"
+                "$ref": "#/components/schemas/FollowRequest"
               }
             }
           },
@@ -31444,7 +31444,7 @@
                 "schema": {
                   "type": "string"
                 },
-                "example": "Failed to deserialize the JSON body into the target type: wish_track: invalid type: integer `1`, expected a string at line 1 column 15"
+                "example": "Failed to deserialize the JSON body into the target type: missing field `notify` at line 1 column 2"
               }
             }
           },
@@ -31714,7 +31714,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SeriesWishBody"
+                "$ref": "#/components/schemas/SeriesWishRequest"
               }
             }
           },
@@ -67151,9 +67151,21 @@
           }
         }
       },
-      "FollowBody": {
+      "FollowKind": {
+        "type": "string",
+        "description": "What a follow follows.",
+        "enum": [
+          "series",
+          "author",
+          "narrator"
+        ]
+      },
+      "FollowRequest": {
         "type": "object",
-        "description": "How to follow.",
+        "description": "Body of `PUT /api/follows/{kind}/{id}`: how to follow.",
+        "required": [
+          "notify"
+        ],
         "properties": {
           "notify": {
             "type": "boolean",
@@ -67165,19 +67177,10 @@
               "string",
               "null"
             ],
-            "description": "For a series: keep wishing for every entry in this recording track\n(a key from the series page's `tracks`). Ignored for a person.",
+            "description": "For a series: keep wishing for every entry in this recording track\n(a key from the series page's `tracks`). Ignored for a person; a\nblank key wishes for nothing.",
             "example": "narration:full:en"
           }
         }
-      },
-      "FollowKind": {
-        "type": "string",
-        "description": "What a follow follows.",
-        "enum": [
-          "series",
-          "author",
-          "narrator"
-        ]
       },
       "FollowsJson": {
         "type": "object",
@@ -80856,20 +80859,6 @@
           }
         }
       },
-      "SeriesWishBody": {
-        "type": "object",
-        "description": "Which track to keep wishing in.",
-        "properties": {
-          "track": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "A key from the series page's `tracks`; the page's default track\nwhen absent.",
-            "example": "narration:full:en"
-          }
-        }
-      },
       "SeriesWishJson": {
         "type": "object",
         "description": "A follow made, with what it wished for at once.",
@@ -80887,6 +80876,20 @@
             "description": "Entries wished for now that the caller did not wish for before.",
             "example": 3,
             "minimum": 0
+          }
+        }
+      },
+      "SeriesWishRequest": {
+        "type": "object",
+        "description": "Body of `POST /api/series/{id}/wish`: which track to keep wishing in.",
+        "properties": {
+          "track": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A key from the series page's `tracks`; the page's default track\nwhen absent or blank.",
+            "example": "narration:full:en"
           }
         }
       },

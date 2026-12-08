@@ -2295,7 +2295,11 @@ per person and series or person, keyed by the Discover subject key
   `narrator`) follows or changes a follow: `notify` (on by default) and,
   for a series, `wish_track`, a [track](#recording-tracks) key. It
   answers 404 for an id the library doesn't know or the caller's scope
-  hides, as the page does. A follow made under an id that a merge has
+  hides, as the page does, and for one that is not 1 to 128 ASCII
+  letters, digits, hyphens or underscores. A body with another key, a
+  key written twice or a track key that is not 1 to 64 bytes of ASCII
+  letters, digits, `:`, `-`, `_` and `*` is refused as a bad body (the
+  `follow_request` fuzz target checks both bodies and the id). A follow made under an id that a merge has
   since retired is changed or removed through the survivor's id, and two
   follows a merge made one become one row, keeping the older time. A
   change without a portal identity keeps the identity the follow wishes

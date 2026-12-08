@@ -23,12 +23,13 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use bookclerk_library::notifications::{NewNotification, FOLLOW_NEW_TITLE_NOTIFICATION_TYPE};
 use bookclerk_library::{
-    DiscoverSubject, EnqueueJobSpec, Follow, FollowChoice, FollowKind, FollowRow, FollowSet,
-    JobKind, JobPayload, JobState, JobTrigger, LibraryError, LibraryStore, WorkFacet,
+    DiscoverSubject, EnqueueJobSpec, Follow, FollowChoice, FollowEntityId, FollowKind,
+    FollowRequest, FollowRow, FollowSet, JobKind, JobPayload, JobState, JobTrigger, LibraryError,
+    LibraryStore, SeriesWishRequest, WorkFacet,
 };
 use bookclerk_plugin_abi::{NotificationAlertAction, NotificationAudience, NotificationSeverity};
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tracing::warn;
 
 use crate::api::AppState;
@@ -43,8 +44,8 @@ pub(crate) const CHECK_DEBOUNCE: Duration = Duration::from_secs(60);
 /// Follows read at a time by the check.
 const CHECK_PAGE: u64 = 200;
 
-/// Most wishes one series follow makes at once: a long series is wished
-/// for over several checks.
+/// Most backlog entries a route wishes for at once when a series follow
+/// starts wishing in a track; the check wishes for every new entry.
 const MAX_TRACK_WISHES: usize = 100;
 
 /// Most titles one notification names; the rest are counted.
@@ -68,36 +69,6 @@ pub(crate) struct FollowsJson {
     follows: Vec<Follow>,
 }
 
-/// How to follow.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub(crate) struct FollowBody {
-    /// Whether a new title sends a notification (to the inbox, and to the
-    /// addresses the caller chose for new titles). On unless false.
-    #[serde(default = "default_notify")]
-    #[schema(example = true)]
-    notify: bool,
-    /// For a series: keep wishing for every entry in this recording track
-    /// (a key from the series page's `tracks`). Ignored for a person.
-    #[serde(default)]
-    #[schema(example = "narration:full:en")]
-    wish_track: Option<String>,
-}
-
-/// `notify` when the body leaves it out: on.
-fn default_notify() -> bool {
-    true
-}
-
-/// Which track to keep wishing in.
-#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
-pub(crate) struct SeriesWishBody {
-    /// A key from the series page's `tracks`; the page's default track
-    /// when absent.
-    #[serde(default)]
-    #[schema(example = "narration:full:en")]
-    track: Option<String>,
-}
-
 /// A follow made, with what it wished for at once.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct SeriesWishJson {
@@ -111,6 +82,12 @@ pub(crate) struct SeriesWishJson {
 /// A JSON error answer.
 fn error(status: StatusCode, message: &str) -> Response {
     (status, Json(ErrorMessage::new(message))).into_response()
+}
+
+/// The followed series' or person's id from a path; `missing` (404) for
+/// text no id can be, as for an id the library does not know.
+fn entity_id(raw: &str, missing: &str) -> Result<FollowEntityId, Response> {
+    FollowEntityId::parse(raw).ok_or_else(|| error(StatusCode::NOT_FOUND, missing))
 }
 
 /// A failed library read or write, logged.
@@ -202,7 +179,7 @@ async fn hidden_by_scope(
         ("kind" = FollowKind, Path, description = "What is followed."),
         ("id" = String, Path, description = "The series' or person's id, as its page gives it."),
     ),
-    request_body = FollowBody,
+    request_body = FollowRequest,
     responses(
         (status = 200, description = "The follow.", body = Follow),
         (status = 400, description = "The caller follows too many already.", body = ErrorMessage, example = json!({"error": "a person follows at most 500 series and people"})),
@@ -215,9 +192,10 @@ pub(crate) async fn put_follow(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath((kind, id)): AxumPath<(FollowKind, String)>,
-    Json(body): Json<FollowBody>,
+    Json(body): Json<FollowRequest>,
 ) -> Result<Json<Follow>, Response> {
     const ROUTE: &str = "PUT /api/follows/{kind}/{id}";
+    let id = entity_id(&id, "not found")?;
     let (subject, identity_id) = caller(&state, &headers).await?;
     let library = state.library_snapshot().await;
     let set = follow_checked(
@@ -228,7 +206,7 @@ pub(crate) async fn put_follow(
         identity_id,
         &FollowChoice {
             kind,
-            id: &id,
+            id: id.as_str(),
             notify: body.notify,
             wish_track: body.wish_track.as_deref(),
         },
@@ -328,9 +306,10 @@ pub(crate) async fn delete_follow(
     AxumPath((kind, id)): AxumPath<(FollowKind, String)>,
 ) -> Result<StatusCode, Response> {
     const ROUTE: &str = "DELETE /api/follows/{kind}/{id}";
+    let id = entity_id(&id, "not following")?;
     let (subject, _) = caller(&state, &headers).await?;
     let library = state.library_snapshot().await;
-    match library.remove_follow(&subject, kind, &id).await {
+    match library.remove_follow(&subject, kind, id.as_str()).await {
         Ok(true) => Ok(StatusCode::NO_CONTENT),
         Ok(false) => Err(error(StatusCode::NOT_FOUND, "not following")),
         Err(e) => Err(failed(ROUTE, &e)),
@@ -348,7 +327,7 @@ pub(crate) async fn delete_follow(
     post,
     path = "/api/series/{id}/wish",
     params(("id" = String, Path, description = "The series' id.")),
-    request_body = SeriesWishBody,
+    request_body = SeriesWishRequest,
     responses(
         (status = 200, description = "The follow, and how many entries were wished for now.", body = SeriesWishJson),
         (status = 400, description = "The series has no such track, or none at all.", body = ErrorMessage, example = json!({"error": "the series has no such recording track"})),
@@ -361,14 +340,15 @@ pub(crate) async fn wish_series(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
-    body: Option<Json<SeriesWishBody>>,
+    body: Option<Json<SeriesWishRequest>>,
 ) -> Result<Json<SeriesWishJson>, Response> {
     const ROUTE: &str = "POST /api/series/{id}/wish";
+    let id = entity_id(&id, "series not found")?;
     let body = body.map(|Json(b)| b).unwrap_or_default();
     let (subject, identity_id) = caller(&state, &headers).await?;
     let library = state.library_snapshot().await;
     let Some(followed) = library
-        .followed_works(FollowKind::Series, &id)
+        .followed_works(FollowKind::Series, id.as_str())
         .await
         .map_err(|e| failed(ROUTE, &e))?
     else {
@@ -626,6 +606,8 @@ async fn check_one(
     if let Some(track) = row.wish_track.as_deref() {
         // Only the new entries: the route wished for the backlog, and an
         // entry the person stopped wishing for is not wished for again.
+        // Every new entry, however many: the seen time moves past them
+        // all, so one left out would never be wished for.
         if !new.is_empty() {
             let only: BTreeSet<String> = new.iter().cloned().collect();
             made = library
@@ -634,7 +616,7 @@ async fn check_one(
                     &followed.work_ids,
                     track,
                     Some(&only),
-                    MAX_TRACK_WISHES,
+                    only.len(),
                 )
                 .await?;
         }

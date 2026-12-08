@@ -241,6 +241,12 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/api/series/{id}", "allow"],
   ["GET", "/api/contributors/{id}", "allow"],
   ["GET", "/api/works/{work_id}/entities", "allow"],
+  // Follows and a series wish: the visitor's own follows and wishes, as
+  // the wishlist is (a follow queues the same capped catalog fill).
+  ["GET", "/api/follows", "allow"],
+  ["PUT", "/api/follows/{kind}/{id}", "allow"],
+  ["DELETE", "/api/follows/{kind}/{id}", "allow"],
+  ["POST", "/api/series/{id}/wish", "allow"],
   ["GET", "/api/discover/status", "allow"],
   ["POST", "/api/discover/sync-listening", "allow"],
   // My Taste: the visitor's own taste and their corrections to it, in
