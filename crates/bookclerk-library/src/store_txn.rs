@@ -160,7 +160,9 @@ impl StoreOperation {
         id: StoreOperationId,
         inputs: &impl Serialize,
     ) -> Result<Self> {
-        let canonical = serde_json::to_vec(inputs)
+        let value = serde_json::to_value(inputs)
+            .map_err(|err| LibraryError::Other(anyhow::anyhow!("store operation inputs: {err}")))?;
+        let canonical = serde_json::to_vec(&canonical_json(value))
             .map_err(|err| LibraryError::Other(anyhow::anyhow!("store operation inputs: {err}")))?;
         let mut hasher = Sha256::new();
         hasher.update(b"bookclerk-store-operation-v1\0");
@@ -439,7 +441,15 @@ impl LibraryStore {
             let lifetime = u32::try_from(left.as_millis())
                 .unwrap_or(u32::MAX)
                 .clamp(1, op.lifetime_ms);
-            let txn = backend.begin(op.name, lifetime).await?;
+            // The deadline bounds the wait for the handle (the adapter's
+            // lifetime only starts once the begin reaches it) and the work
+            // before the commit; the commit itself is never cut off, so its
+            // outcome stays known or is resolved from the receipt.
+            let txn =
+                match tokio::time::timeout_at(deadline, backend.begin(op.name, lifetime)).await {
+                    Ok(begun) => begun?,
+                    Err(_) => break,
+                };
             match claim_receipt(txn.transaction(), op).await {
                 Ok(true) => {}
                 Ok(false) => {
@@ -460,16 +470,24 @@ impl LibraryStore {
                     continue;
                 }
             }
-            let value = match body(txn.transaction()).await {
-                Ok(value) => value,
-                Err(err) => {
+            let value = match tokio::time::timeout_at(deadline, body(txn.transaction())).await {
+                Ok(Ok(value)) => value,
+                Ok(Err(err)) => {
                     last = Some(abandon(txn, err).await?);
                     continue;
+                }
+                Err(_) => {
+                    txn.rollback().await;
+                    break;
                 }
             };
             if let Err(err) = record_result(txn.transaction(), op, &value).await {
                 last = Some(abandon(txn, err).await?);
                 continue;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                txn.rollback().await;
+                break;
             }
             match txn.commit().await {
                 StoreCommit::Committed => {
@@ -487,9 +505,12 @@ impl LibraryStore {
                     error,
                 } => return Err(error),
                 StoreCommit::Unknown(message) => {
+                    // Answer with what the receipt holds, not this attempt's
+                    // value: if this attempt rolled back, a concurrent
+                    // duplicate of the id may be the one that committed.
                     return match self.read_receipt::<T>(op).await {
-                        Ok(Some(_)) => Ok(StoreOutcome {
-                            value,
+                        Ok(Some(committed)) => Ok(StoreOutcome {
+                            value: committed,
                             replayed: false,
                         }),
                         Ok(None) | Err(_) => Err(LibraryError::OutcomeUnknown {
@@ -637,6 +658,28 @@ async fn claim_receipt(txn: &StoreTransaction, op: &StoreOperation) -> Result<bo
     .await
     .map_err(LibraryError::Orm)?;
     Ok(reclaimed.rows_affected() == 1)
+}
+
+/// `value` with every object's keys in sorted order, recursively, so a
+/// fingerprint does not depend on a map's iteration order (a `HashMap` in
+/// the inputs serializes in an order that can change between runs).
+fn canonical_json(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<(String, serde_json::Value)> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            serde_json::Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key, canonical_json(value)))
+                    .collect(),
+            )
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(canonical_json).collect())
+        }
+        other => other,
+    }
 }
 
 /// Whether a receipt whose `expires_at` is `expires_at` is past its replay

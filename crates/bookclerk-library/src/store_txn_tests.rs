@@ -457,3 +457,56 @@ async fn an_unreadable_receipt_is_an_error_not_a_replay() {
     assert!(matches!(err, LibraryError::Other(_)), "{err:?}");
     assert_eq!(runs.load(Ordering::SeqCst), 1, "the body did not run again");
 }
+
+#[test]
+fn fingerprints_ignore_map_order() {
+    let id = StoreOperationId::new();
+    let mut forward = std::collections::HashMap::new();
+    let mut backward = std::collections::HashMap::new();
+    for n in 0..32 {
+        forward.insert(format!("k{n}"), n);
+    }
+    for n in (0..32).rev() {
+        backward.insert(format!("k{n}"), n);
+    }
+    let a = StoreOperation::new("maps", 1, id.clone(), &forward).expect("a");
+    let b = StoreOperation::new("maps", 1, id.clone(), &backward).expect("b");
+    assert_eq!(a.fingerprint, b.fingerprint);
+    assert_eq!(
+        super::canonical_json(serde_json::json!({"b": [{"d": 1, "c": 2}], "a": null})).to_string(),
+        r#"{"a":null,"b":[{"c":2,"d":1}]}"#
+    );
+}
+
+#[tokio::test]
+async fn a_body_still_running_at_the_deadline_is_rolled_back() {
+    let store = store().await;
+    let operation =
+        op(&StoreOperationId::new(), "slow", 1).with_deadline(Duration::from_millis(50));
+    let started = std::time::Instant::now();
+    let err = store
+        .run_store_transaction(
+            &operation,
+            |tx: &StoreTransaction| -> StoreTxnFuture<'_, i64> {
+                Box::pin(async move {
+                    bookclerk_db_exec::execute_canonical(
+                        tx,
+                        "INSERT INTO bookclerk_slots (slot_key, bump) VALUES (?, ?)",
+                        [Value::from("slow"), Value::from(1_i64)],
+                    )
+                    .await
+                    .map_err(LibraryError::Orm)?;
+                    std::future::pending::<()>().await;
+                    Ok(1)
+                })
+            },
+        )
+        .await
+        .expect_err("the deadline passes");
+    assert!(matches!(err, LibraryError::Unavailable(_)), "{err:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "cut off at the deadline"
+    );
+    assert_eq!(slot_rows(&store, "slow").await, 0);
+}

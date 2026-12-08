@@ -1593,6 +1593,11 @@ async fn txn_worker(
     mode: TxnMode,
     lifetime: Option<std::time::Duration>,
 ) {
+    // The lifetime runs from the call, not from the end of `BEGIN`: a begin
+    // that waits (for SQLite's writer, say) spends the lifetime rather than
+    // extending it past the deadline the caller was granted.
+    let started = tokio::time::Instant::now();
+    let started_unix_ms = now_unix_ms();
     // A caller that stops waiting for the view (its open timed out) is
     // noticed during the begin too, so an abandoned open never holds a read
     // connection or starts a snapshot nobody will use.
@@ -1616,13 +1621,13 @@ async fn txn_worker(
     // A snapshot view lives no longer than `VIEW_MAX_LIFETIME`: an open read
     // transaction pins a connection, and on SQLite it also keeps WAL
     // checkpoints from reaching past its snapshot.
-    let expires = lifetime.map(|lifetime| tokio::time::Instant::now() + lifetime);
+    let expires = lifetime.map(|lifetime| started + lifetime);
     // The same end as a request deadline, so the engine stops a statement
     // still running at expiry (dropping the future alone does not stop
     // SQLite work on a blocking thread, nor a PostgreSQL statement on the
     // server).
     let view_end_unix_ms = lifetime.map(|lifetime| {
-        now_unix_ms().saturating_add(u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX))
+        started_unix_ms.saturating_add(u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX))
     });
     let expired = || expires.is_some_and(|at| tokio::time::Instant::now() >= at);
     // The lifetime bounds the operations as well as the waits between them:
