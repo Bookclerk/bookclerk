@@ -723,6 +723,18 @@ enum ReadRoute {
     Reader,
 }
 
+/// Rows a streamed read sends in one page, at most.
+const STREAMED_PAGE_ROWS: usize = 64;
+
+/// Row bytes ([`bookclerk_db_exec::proxy_row_payload_len`]) after which a
+/// streamed read sends its page.
+const STREAMED_PAGE_BYTES: usize = 64 * 1024;
+
+/// The error a streamed read stops with once its reader has gone away.
+fn streamed_reader_gone() -> DbErr {
+    DbErr::Custom("cancelled: the streamed read's reader went away".into())
+}
+
 /// Prepares and runs one query on `conn`, materializing rows under the
 /// negotiated cell, byte and row caps.
 ///
@@ -786,7 +798,13 @@ fn run_query(
         0 => caps.max_streamed_result_bytes,
         cap => cap,
     };
+    // A streamed read takes the request's page sink and sends its rows a
+    // page at a time, blocking while the reader is behind, so this thread
+    // never holds more than a page of a large result.
+    let pages = budget.take_row_pages();
     let mut out = Vec::new();
+    let mut page_bytes = 0usize;
+    let mut row_count = 0usize;
     let mut result_bytes = 0usize;
     while let Some(row) = rows.next().map_err(rusqlite_db_err)? {
         let mut values = BTreeMap::new();
@@ -814,15 +832,32 @@ fn run_query(
         let nbytes = bookclerk_db_exec::proxy_row_payload_len(values.values());
         bookclerk_db_exec::note_encoded_result_bytes(&mut result_bytes, nbytes, byte_cap)?;
         out.push(ProxyRow { values });
+        row_count = row_count.saturating_add(1);
         if budget.note_row() {
             return Err(DbErr::Custom(
                 LimitExceeded::new(
                     "maxResultRows",
                     u64::try_from(budget.raw_query_row_cap()).unwrap_or(u64::MAX),
-                    u64::try_from(out.len()).unwrap_or(u64::MAX),
+                    u64::try_from(row_count).unwrap_or(u64::MAX),
                 )
                 .to_message(),
             ));
+        }
+        if let Some(pages) = pages.as_ref() {
+            page_bytes = page_bytes.saturating_add(nbytes);
+            if out.len() >= STREAMED_PAGE_ROWS || page_bytes >= STREAMED_PAGE_BYTES {
+                page_bytes = 0;
+                pages
+                    .blocking_send(std::mem::take(&mut out))
+                    .map_err(|_| streamed_reader_gone())?;
+            }
+        }
+    }
+    if let Some(pages) = pages {
+        if !out.is_empty() {
+            pages
+                .blocking_send(std::mem::take(&mut out))
+                .map_err(|_| streamed_reader_gone())?;
         }
     }
     let elapsed_ms = started.elapsed().as_millis();
@@ -830,7 +865,7 @@ fn run_query(
         tracing::warn!(
             op = "query",
             elapsed_ms,
-            rows = out.len(),
+            rows = row_count,
             bind_count,
             sql = %sql_summary,
             "slow sqlite query"
@@ -839,7 +874,7 @@ fn run_query(
         tracing::debug!(
             op = "query",
             elapsed_ms,
-            rows = out.len(),
+            rows = row_count,
             bind_count,
             sql = %sql_summary,
             "sqlite query"

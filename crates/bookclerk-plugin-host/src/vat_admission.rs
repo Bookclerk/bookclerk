@@ -77,11 +77,15 @@ pub(crate) const DB_CALL_QUEUE: usize = 1024;
 /// for first-party guests), so this fits many of the largest requests.
 pub(crate) const DB_REQUEST_BYTES: usize = 64 * 1024 * 1024;
 
-/// Streamed autocommit calls one vat runs at once.
+/// Database streams one vat has open at once, from the call that opens one
+/// until its reader is dropped.
 ///
-/// Each one collects up to its result budget (`maxStreamedResultBytes`) in
-/// host memory, so this caps how many such collections overlap; the byte
-/// budget across streams is part of incremental streaming (#1711).
+/// An open stream holds at most a few windows of
+/// [`bookclerk_plugin_abi::DB_STREAM_WINDOW_BYTES`] in host memory (the
+/// pull in flight, the frames the reader has not taken and the frame it is
+/// decoding), so this is also the vat's aggregate stream memory budget:
+/// about [`DB_STREAM_LANES`] × 1.5 MiB. A stream holds no call lane once it
+/// is open, so streams never keep other calls from running.
 pub(crate) const DB_STREAM_LANES: usize = 16;
 
 /// Numerator of the share of [`DB_CALL_LANES`], [`DB_CALL_QUEUE`],
@@ -194,6 +198,29 @@ pub(crate) enum Ingress<'a> {
 pub(crate) struct Admission {
     /// Held semaphore permits, in acquisition order.
     _permits: Vec<OwnedSemaphorePermit>,
+    /// A streamed call's stream slots (its binding's and the vat's), which
+    /// [`Self::take_stream_slots`] hands to the open stream so they outlive
+    /// the call that opened it.
+    stream: Vec<OwnedSemaphorePermit>,
+}
+
+/// The stream slots of one open database stream: held for as long as its
+/// reader exists, so [`DB_STREAM_LANES`] bounds how many streams one vat
+/// has open, and so how much stream memory it holds.
+#[must_use = "dropping the slots frees them"]
+pub(crate) struct StreamSlots {
+    /// The permits.
+    _permits: Vec<OwnedSemaphorePermit>,
+}
+
+impl Admission {
+    /// Takes the stream slots out of a streamed call's admission (none for
+    /// any other call); the rest stay with the call until it ends.
+    pub(crate) fn take_stream_slots(&mut self) -> StreamSlots {
+        StreamSlots {
+            _permits: std::mem::take(&mut self.stream),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -239,6 +266,7 @@ impl Admission {
     pub(crate) fn free() -> Self {
         Self {
             _permits: Vec::new(),
+            stream: Vec::new(),
         }
     }
 }
@@ -487,7 +515,13 @@ impl VatAdmission {
                     permits.push(acquire(&self.db.lanes, 1).await?);
                     Ok(permits)
                 };
-                bounded_wait(acquire, fence, Some(cancel), deadline_unix_ms).await
+                let mut admission =
+                    bounded_wait(acquire, fence, Some(cancel), deadline_unix_ms).await?;
+                if streamed {
+                    // The two stream permits follow the two byte permits.
+                    admission.stream = admission._permits.drain(2..4).collect();
+                }
+                Ok(admission)
             }
             Ingress::Handle {
                 request_bytes,
@@ -614,7 +648,10 @@ where
     if deadline_left(deadline_unix_ms).is_some_and(|left| left.is_zero()) {
         return Err(deadline_exceeded());
     }
-    Ok(Admission { _permits: permits })
+    Ok(Admission {
+        _permits: permits,
+        stream: Vec::new(),
+    })
 }
 
 /// The error a cancelled call answers.

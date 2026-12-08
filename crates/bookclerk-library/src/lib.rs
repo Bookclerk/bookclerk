@@ -184,12 +184,12 @@ pub use secrets::{
 };
 pub use session_client::{classify_session_client, SessionClientInfo};
 pub use sql_plan::{
-    authorize_typed_request, compile_claim_event_delivery, compile_named_request,
-    execute_guest_atomic_with, expired_receipt_prune, interpret_typed_exec,
-    proxy_insert_returning_identity, proxy_read_kind, proxy_write_kind, unquote_sea_identifiers,
-    validate_execute_reply, validate_plan, validate_streamed_execute_reply,
-    wake_page_for_max_binds, AtomicSession, CompiledAtomic, RECEIPT_PRUNE_BATCH,
-    RECEIPT_REPLAY_HOURS,
+    authorize_typed_request, check_guest_read_reply, compile_claim_event_delivery,
+    compile_named_request, execute_guest_atomic_with, execute_guest_streamed_with,
+    expired_receipt_prune, interpret_typed_exec, proxy_insert_returning_identity, proxy_read_kind,
+    proxy_write_kind, unquote_sea_identifiers, validate_execute_reply, validate_plan,
+    validate_streamed_execute_reply, wake_page_for_max_binds, AtomicSession, CompiledAtomic,
+    GuestReadRelay, RelayedFrame, RECEIPT_PRUNE_BATCH, RECEIPT_REPLAY_HOURS,
 };
 pub use store::event_outbox::{EVENT_STREAM_SCAN_FACTOR, EVENT_STREAM_SETTLE_SECS};
 pub use store::library_index::{

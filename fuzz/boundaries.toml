@@ -876,3 +876,10 @@ boundary = "the W3C traceparent header a caller sends the daemon (continued only
 input_from = "peer"
 side = "host"
 artifacts = ["bookclerk"]
+
+[targets.guest_read_relay]
+crate = "bookclerk-library"
+boundary = "A plugin binding read relayed frame by frame, each adapter frame checked against the receipt-wrapped request"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]

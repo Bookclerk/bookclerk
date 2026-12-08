@@ -500,8 +500,8 @@ pub async fn run(
             no_wait,
         } => {
             let library = library_id(store, library).await?;
-            let base = crate::commands::daemon_cmd::daemon_base_url(config);
             let token = crate::commands::daemon_cmd::operator_bearer(config).await?;
+            let base = crate::commands::daemon_cmd::daemon_base_url(config, token.as_deref())?;
             let planned = crate::commands::daemon_cmd::post_json_async(
                 &format!("{base}/api/config/libraries/{library}/scan"),
                 json!({ "account": account, "plugin_instance_id": instance }),

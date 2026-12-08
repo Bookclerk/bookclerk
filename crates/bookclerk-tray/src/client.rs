@@ -39,6 +39,45 @@ pub type SharedTrayConfig = Arc<Mutex<TrayConfig>>;
 /// Fallback clipboard TTL when prepare omits `expires_in_secs` (matches daemon default).
 const SIGN_IN_LINK_CLIPBOARD_TTL_SECS: u64 = 180;
 
+/// How long the tray waits for the daemon to answer one call.
+const DAEMON_CALL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The agent the tray's daemon calls go through: the hosts' TLS settings,
+/// no proxy and no redirects, so a Bearer header goes straight to the
+/// loopback socket whatever `HTTP_PROXY` says.
+fn daemon_agent() -> ureq::Agent {
+    /// The agent, built on first use.
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT
+        .get_or_init(|| {
+            ureq::Agent::config_builder()
+                .tls_config(bookclerk_tls::ureq_tls_config())
+                .proxy(None)
+                .max_redirects(0)
+                .timeout_global(Some(DAEMON_CALL_TIMEOUT))
+                .build()
+                .new_agent()
+        })
+        .clone()
+}
+
+/// Whether `base` (an `http://host:port` URL) names `localhost`,
+/// `127.0.0.1` or `::1`: the only hosts the tray sends the operator token to.
+fn is_loopback_base(base: &str) -> bool {
+    let Some(rest) = base.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = if let Some(v6) = authority.strip_prefix('[') {
+        v6.split(']').next().unwrap_or_default()
+    } else {
+        authority
+            .rsplit_once(':')
+            .map_or(authority, |(host, _)| host)
+    };
+    matches!(host, "localhost" | "127.0.0.1" | "::1")
+}
+
 impl TrayConfig {
     /// Builds an HTTP base URL from a daemon listen address.
     ///
@@ -79,6 +118,25 @@ impl TrayConfig {
         }
     }
 
+    /// The operator token to send, when operator auth is on and the daemon
+    /// is on loopback.
+    ///
+    /// # Errors
+    ///
+    /// Fails when auth is on but [`Self::base_url`] is not a loopback
+    /// address, so the token is never sent over plain HTTP to the network.
+    fn loopback_bearer(&self) -> anyhow::Result<Option<&str>> {
+        let token = self.operator_token.as_deref().filter(|t| !t.is_empty());
+        if self.auth_enabled && token.is_some() && !is_loopback_base(&self.base_url) {
+            anyhow::bail!(
+                "bookclerkd listens on no loopback address ({}); the tray sends the \
+                 operator token only to 127.0.0.1 or ::1",
+                self.base_url
+            );
+        }
+        Ok(token.filter(|_| self.auth_enabled))
+    }
+
     /// Opens the daemon web UI in the default browser.
     ///
     /// # Errors
@@ -98,11 +156,9 @@ impl TrayConfig {
     fn prepare_tray_handoff(&self) -> anyhow::Result<PreparedHandoff> {
         let base = self.base_url.trim_end_matches('/');
         let url = format!("{base}/api/auth/tray-handoff/prepare");
-        let mut req = ureq::post(&url)
-            .config()
-            .timeout_global(Some(Duration::from_secs(10)))
-            .build();
-        if let Some(token) = self.operator_token.as_deref().filter(|t| !t.is_empty()) {
+        let bearer = self.loopback_bearer()?;
+        let mut req = daemon_agent().post(&url);
+        if let Some(token) = bearer {
             req = req.header("Authorization", format!("Bearer {token}"));
         }
         let mut response = req.send_empty()?;
@@ -133,15 +189,12 @@ impl TrayConfig {
     /// Returns an error when the HTTP request fails or the daemon rejects it.
     pub fn trigger_scan(&self) -> anyhow::Result<()> {
         let url = format!("{}/api/library/scan", self.base_url.trim_end_matches('/'));
-        let mut req = ureq::post(&url)
-            .header("Content-Type", "application/json")
-            .config()
-            .timeout_global(Some(Duration::from_secs(10)))
-            .build();
-        if self.auth_enabled {
-            if let Some(token) = self.operator_token.as_deref() {
-                req = req.header("Authorization", format!("Bearer {token}"));
-            }
+        let bearer = self.loopback_bearer()?;
+        let mut req = daemon_agent()
+            .post(&url)
+            .header("Content-Type", "application/json");
+        if let Some(token) = bearer {
+            req = req.header("Authorization", format!("Bearer {token}"));
         }
         req.send("{}")?;
         Ok(())
@@ -289,7 +342,103 @@ fn clipboard_text_is_secret(current: &str, secret: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{clipboard_text_is_secret, TrayConfig};
+    use super::{clipboard_text_is_secret, is_loopback_base, TrayConfig};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// Answers one request on `127.0.0.1` with `status` and `body`; the
+    /// handle yields the request head it received.
+    fn serve_once(
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, std::thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::Builder::new()
+            .spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).unwrap();
+                String::from_utf8_lossy(&buf[..n]).to_string()
+            })
+            .unwrap();
+        (base, handle)
+    }
+
+    #[test]
+    fn the_tray_sends_the_token_to_a_loopback_daemon() {
+        let (base, server) = serve_once("202 Accepted", "{}");
+        let cfg = TrayConfig {
+            base_url: base,
+            auth_enabled: true,
+            operator_token: Some("secret-operator-token".into()),
+        };
+        cfg.trigger_scan().unwrap();
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /api/library/scan "), "{request}");
+        assert!(
+            request.contains("Bearer secret-operator-token"),
+            "{request}"
+        );
+
+        let (base, server) = serve_once("200 OK", r#"{"code":"abc","expires_in_secs":60}"#);
+        let cfg = TrayConfig {
+            base_url: base.clone(),
+            ..cfg
+        };
+        let prepared = cfg.prepare_tray_handoff().unwrap();
+        assert_eq!(
+            prepared.url,
+            format!("{base}/api/auth/tray-handoff?code=abc")
+        );
+        assert_eq!(prepared.expires_in_secs, 60);
+        assert!(server
+            .join()
+            .unwrap()
+            .contains("Bearer secret-operator-token"));
+    }
+
+    #[test]
+    fn only_loopback_bases_get_the_token() {
+        assert!(is_loopback_base("http://localhost:8787"));
+        assert!(is_loopback_base("http://127.0.0.1:8787/"));
+        assert!(is_loopback_base("http://[::1]:8787"));
+        assert!(!is_loopback_base("http://192.168.1.5:9000"));
+        assert!(!is_loopback_base("http://127.0.0.2:8787"));
+        assert!(!is_loopback_base("http://localhost.example:8787"));
+        assert!(!is_loopback_base("http://[2001:db8::1]:8787"));
+        assert!(!is_loopback_base("https://localhost:8787"));
+    }
+
+    #[test]
+    fn the_tray_refuses_to_send_the_token_off_loopback() {
+        let remote = TrayConfig {
+            base_url: "http://192.168.1.5:9000".into(),
+            auth_enabled: true,
+            operator_token: Some("secret-operator-token".into()),
+        };
+        assert!(remote.loopback_bearer().is_err());
+        assert!(remote.trigger_scan().is_err());
+        let local = TrayConfig {
+            base_url: "http://localhost:8787".into(),
+            ..remote.clone()
+        };
+        assert_eq!(
+            local.loopback_bearer().unwrap(),
+            Some("secret-operator-token")
+        );
+        let open = TrayConfig {
+            auth_enabled: false,
+            ..remote
+        };
+        assert_eq!(open.loopback_bearer().unwrap(), None);
+    }
 
     #[test]
     fn base_url_normalizes() {

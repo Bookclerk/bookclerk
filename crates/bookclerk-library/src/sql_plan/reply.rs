@@ -219,7 +219,7 @@ fn validate_statement_result(
 }
 
 /// Effective row upper bound from statement and negotiated caps (`None` = unlimited).
-fn effective_row_cap(stmt_max_rows: u32, caps_max_result_rows: u32) -> Option<u32> {
+pub(super) fn effective_row_cap(stmt_max_rows: u32, caps_max_result_rows: u32) -> Option<u32> {
     match (stmt_max_rows, caps_max_result_rows) {
         (0, 0) => None,
         (a, 0) => Some(a),
@@ -242,7 +242,7 @@ fn atomic_result_cap_bytes(caps: &DbCapabilities) -> Option<usize> {
 }
 
 /// UTF-8 / byte length counted toward `maxCellBytes` for text and blob cells.
-fn db_value_cell_len(v: &DbValue) -> usize {
+pub(super) fn db_value_cell_len(v: &DbValue) -> usize {
     match v {
         DbValue::Text(s) => s.len(),
         DbValue::Bytes(b) => b.len(),

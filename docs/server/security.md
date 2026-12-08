@@ -48,6 +48,10 @@ The operator token is the key to the server itself.
 - Show it with `bookclerk daemon token`.
 - Replace it with `bookclerk daemon token rotate`.
 
+The CLI sends the token to the daemon only on loopback, straight to the
+socket and never through a proxy. Details:
+[Operations → The CLI against a running daemon](operations.md#the-cli-against-a-running-daemon).
+
 Once an Owner exists, the web sign-in no longer accepts the token. Owners
 use elevation instead. Details:
 [Operations](operations.md#daemon-bookclerkd).

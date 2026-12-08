@@ -18,11 +18,10 @@
 //! daemon that listens only on other addresses gets no wake at all.
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use bookclerk_config::{Config, ListenAddrs};
+use bookclerk_config::Config;
 use bookclerk_library::commit_signal::{self, CommitTopic, CommitTopics};
 use bookclerk_library::{resolve_operator_token, LibraryStore};
 use bookclerk_tls::ureq;
@@ -62,52 +61,14 @@ fn wake_url(base: &str) -> String {
     format!("{}/api/local/wake", base.trim_end_matches('/'))
 }
 
-/// The loopback address to wake the daemon on, from its `listen` set.
-///
-/// A bind on `127.0.0.1` or `::1` is used as written, with its own port.
-/// Failing that, a wildcard bind (`0.0.0.0` / `::`) is reached on the
-/// loopback address of its family. Those are the only addresses the wake
-/// route accepts as its `Host`, so another loopback bind (`127.0.0.2`) gets
-/// no wake, and neither does a daemon that listens only on non-loopback
-/// addresses: the operator token never leaves the machine.
-///
-/// # Returns
-///
-/// The address, or `None` when the daemon has no such bind (or the set
-/// does not parse).
-fn wake_addr(listen: &ListenAddrs) -> Option<SocketAddr> {
-    let addrs = listen.socket_addrs().ok()?;
-    let canonical = |ip: IpAddr| match ip {
-        IpAddr::V4(v4) => v4 == Ipv4Addr::LOCALHOST,
-        IpAddr::V6(v6) => v6 == Ipv6Addr::LOCALHOST,
-    };
-    if let Some(addr) = addrs.iter().find(|a| canonical(a.ip())) {
-        return Some(*addr);
-    }
-    addrs.iter().find(|a| a.ip().is_unspecified()).map(|a| {
-        let ip = match a.ip() {
-            IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
-            IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
-        };
-        SocketAddr::new(ip, a.port())
-    })
-}
-
-/// The agent wakes go through: the hosts' TLS settings, the wake timeout,
-/// and no proxy, so the Bearer header goes straight to the loopback socket
-/// whatever `HTTP_PROXY` says.
+/// The agent wakes go through: the same settings as every CLI call to the
+/// daemon ([`crate::commands::daemon_cmd::build_daemon_agent`]: no proxy,
+/// no redirects) plus the wake timeout.
 fn wake_agent() -> ureq::Agent {
     /// The agent, built on first use.
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT
-        .get_or_init(|| {
-            ureq::Agent::config_builder()
-                .tls_config(bookclerk_tls::ureq_tls_config())
-                .proxy(None)
-                .timeout_global(Some(WAKE_TIMEOUT))
-                .build()
-                .new_agent()
-        })
+        .get_or_init(|| crate::commands::daemon_cmd::build_daemon_agent(Some(WAKE_TIMEOUT)))
         .clone()
 }
 
@@ -121,13 +82,14 @@ fn wake_agent() -> ureq::Agent {
 /// # Arguments
 ///
 /// * `config` - The CLI's configuration: the daemon's listen addresses
-///   (see [`wake_addr`]) and whether operator authentication is on.
+///   (see [`bookclerk_config::ListenAddrs::loopback_addr`]) and whether
+///   operator authentication is on.
 /// * `store` - The library the command opened, where the token is sealed.
 pub(crate) async fn remember(config: &Config, store: &LibraryStore) {
     if TARGET.get().is_some() {
         return;
     }
-    let Some(addr) = wake_addr(&config.daemon.listen) else {
+    let Some(addr) = config.daemon.listen.loopback_addr() else {
         tracing::debug!("the daemon listens on no loopback address; CLI writes will not wake it");
         let _ = TARGET.set(None);
         return;
@@ -211,30 +173,6 @@ mod tests {
             wake_url("http://localhost:8787/"),
             "http://localhost:8787/api/local/wake"
         );
-    }
-
-    #[test]
-    fn the_wake_goes_to_a_loopback_bind_with_its_own_port() {
-        let addr = |list: &str| wake_addr(&ListenAddrs::from(list)).map(|a| a.to_string());
-        assert_eq!(
-            addr("192.168.1.5:9000,127.0.0.1:8787").as_deref(),
-            Some("127.0.0.1:8787")
-        );
-        assert_eq!(addr("[::1]:8790").as_deref(), Some("[::1]:8790"));
-        assert_eq!(addr("0.0.0.0:9000").as_deref(), Some("127.0.0.1:9000"));
-        assert_eq!(addr("[::]:9001").as_deref(), Some("[::1]:9001"));
-        assert_eq!(
-            addr("192.168.1.5:9000,[::]:9001").as_deref(),
-            Some("[::1]:9001")
-        );
-    }
-
-    #[test]
-    fn a_daemon_off_loopback_gets_no_wake() {
-        assert_eq!(wake_addr(&ListenAddrs::from("192.168.1.5:9000")), None);
-        assert_eq!(wake_addr(&ListenAddrs::from("[2001:db8::1]:9000")), None);
-        // The wake route accepts only localhost, 127.0.0.1 and ::1 as Host.
-        assert_eq!(wake_addr(&ListenAddrs::from("127.0.0.2:8787")), None);
     }
 
     #[test]

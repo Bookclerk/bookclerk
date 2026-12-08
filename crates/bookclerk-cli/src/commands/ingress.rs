@@ -63,8 +63,11 @@ pub async fn run(
     config: &Config,
     format: OutputFormat,
 ) -> anyhow::Result<()> {
-    let url = format!("{}/api/config/ingress", daemon_cmd::daemon_base_url(config));
     let token = daemon_cmd::operator_bearer(config).await?;
+    let url = format!(
+        "{}/api/config/ingress",
+        daemon_cmd::daemon_base_url(config, token.as_deref())?
+    );
     let status = match change_body(&command) {
         None => daemon_cmd::get_json_async(&url, token.as_deref()).await?,
         Some(body) => daemon_cmd::post_json_async(&url, body, token.as_deref()).await?,

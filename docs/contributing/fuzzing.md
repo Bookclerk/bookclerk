@@ -82,6 +82,7 @@ boundary extends it.
 | `webhook_route` | A workerd plugin's `env.WEBHOOKS` calls on the granted reverse channel: the `POST /webhooks/<op>` JSON body for `url`, `pull` and `ack` | `bookclerk-workerd::granted_webhooks` |
 | `webhook_message` | The Cap'n Proto `Webhooks` messages a native plugin sends the host (pull and ack requests) and the deliveries the host hands out | `bookclerk-plugin-abi::webhooks` |
 | `webhook_request` | A request on the public webhook route `POST /hooks/<token>/<name>` from anyone on the Internet: its body, headers and HMAC-SHA256 signature | `bookclerk-workerd::webhook_request` |
+| `guest_read_relay` | A plugin binding read relayed frame by frame: each adapter frame checked against the receipt-wrapped request before the plugin sees it | `bookclerk-library::GuestReadRelay` |
 | `guest_sql_authz` | Guest SQL authorization, every host-issued policy shape | `bookclerk-plugin-abi::GuestSqlPolicy` |
 | `mux_peer` | Peer frames on the multiplexed byte link | `bookclerk-plugin-sdk::mux` |
 | `library_resolve` | Store listings resolved into works, expressions and editions | `bookclerk-resolve` |
@@ -285,8 +286,14 @@ only that. The others check:
   that decode to the same reply. A streaming decoder (the one the Rust
   SDK's `iterate()` reads with, which keeps no rows) fed the same chunks
   accepts exactly what one push accepts, hands out every row of it once
-  and in order, and finishes with the same reply minus its rows. The
-  shared oracle is
+  and in order, and finishes with the same reply minus its rows. A relay
+  (`ExecuteStreamRelay`, behind `ExecuteStream::validated`, which the
+  launcher forwards an adapter's stream through) fed the same chunks
+  forwards only whole frames, a prefix of its input, and what it
+  forwards, ended with its `err` frame when it failed, decodes to what one
+  push decodes, or fails where it fails. The host's binding path reads
+  the stream with `DbStream::frames` and checks each frame with
+  `GuestReadRelay`, which is the `guest_read_relay` target. The shared oracle is
   `fuzz/oracles/db_stream.rs`, replayed from `bookclerk-plugin-abi`. The
   TypeScript and Python SDK decoders replay the same seeds and, on every
   run, a fixed set of mutants derived from them with a seeded generator
@@ -868,6 +875,13 @@ only that. The others check:
   and the kept headers are exactly the ones sent among `content-type` and
   the row's list, unchanged and well formed. The shared oracle is
   `fuzz/oracles/webhook_request.rs`, replayed from `bookclerk-workerd`.
+- **`guest_read_relay`**: a binding read's frames, fed in chunks of any
+  size through the streaming decoder and `GuestReadRelay`, are accepted
+  exactly when decoding the whole stream and validating and unwrapping
+  it inline accepts it, and give the same guest reply; where a clean
+  stream is refused both report the same code, except that the relay may
+  report a conflicting prior receipt first. The shared oracle is
+  `fuzz/oracles/guest_read_relay.rs`, replayed from `bookclerk-library`.
 - **`guest_sql_authz`**: every table, column, function and schema action
   that SQLite's own authorizer reports for an admitted statement is inside
   the policy. The shared oracle is `fuzz/oracles/guest_sql_authz.rs`,

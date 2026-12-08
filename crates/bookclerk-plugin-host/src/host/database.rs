@@ -1011,7 +1011,10 @@ impl GuestDatabase for BindingGuestDatabase {
         let policy = bookclerk_library::GuestSqlPolicy::binding_owned().with_sql_types(env);
         let cancel = Arc::clone(&self.cancel);
         let limits = ExecuteStreamLimits::from_capabilities(&self.caps);
-        let reply = bookclerk_library::execute_guest_atomic_with(
+        // A read reaches the guest frame by frame as the adapter produces
+        // it; a batch that writes is read whole first (see
+        // `execute_guest_streamed_with`).
+        bookclerk_library::execute_guest_streamed_with(
             request,
             &streamed_caps,
             &policy,
@@ -1020,16 +1023,14 @@ impl GuestDatabase for BindingGuestDatabase {
                 let key = self.key.clone();
                 async move {
                     session
-                        .db_execute_streamed_binding_request(&key, envelope, limits, cancel)
+                        .db_open_streamed_binding_request(&key, envelope, limits, cancel)
                         .await
+                        .map(crate::db_stream::DbStream::frames)
                         .map_err(host_err_to_abi)
                 }
             },
         )
-        .await?;
-        // The guest reads the collected reply back as frames; a reply that
-        // fit the streamed budget always frames.
-        ExecuteStream::from_reply(&reply)
+        .await
     }
 
     async fn limits(&self) -> std::result::Result<DbCapabilities, AbiPluginError> {
@@ -5384,6 +5385,146 @@ mode = "deny"
             .await
             .expect_err("no streamed budget");
         assert_eq!(err.code, bookclerk_plugin_sdk::PluginErrorCode::Unsupported);
+    }
+
+    /// A large binding read reaches the guest while the adapter still
+    /// produces it: other calls on the same binding run while the stream
+    /// sits unread, and dropping the reader part way gives back every
+    /// admission slot.
+    #[tokio::test]
+    async fn binding_stream_reads_incrementally_and_frees_its_slot() {
+        use crate::host::rpc_proxy_like::{
+            approve_guest, guest_config, missing_guest, stage_first_party_guest,
+        };
+        use bookclerk_plugin_abi::ExecuteStreamFrame;
+        use sea_orm::ConnectionTrait;
+
+        /// Rows seeded; at about 1 KiB each the read is far past one window.
+        const ROWS: i64 = 4000;
+
+        let _live = crate::authority::test_live_lock();
+        let Some(staged) = stage_first_party_guest("sqlite") else {
+            missing_guest("bookclerk-plugin-database-sqlite");
+            return;
+        };
+        let config = guest_config(&staged, "sqlite", None);
+        approve_guest(&config, &staged.plugin);
+        let ext = ExternalDatabase::spawn(&staged.plugin, &config)
+            .await
+            .unwrap_or_else(|err| panic!("spawn sqlite: {err}"));
+        let (owner, binding) = ("incremental_owner", "DB");
+        let unit_ref =
+            plugin_binding_unit_ref(&config, Some(DatabasePluginKind::Sqlite), owner, binding);
+        let (db, binding_caps) = ext
+            .open_binding_seaorm(&config, owner, binding, &unit_ref, true)
+            .await
+            .unwrap_or_else(|err| panic!("open binding: {err}"));
+        db.execute_raw(bookclerk_db_exec::canonical_statement(
+            "CREATE TABLE IF NOT EXISTS wide (id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
+            Vec::<sea_orm::Value>::new(),
+        ))
+        .await
+        .unwrap_or_else(|err| panic!("create table: {err}"));
+        let body = "b".repeat(1024);
+        for chunk in 0..ROWS / 100 {
+            let values = (0..100).map(|_| "(?)").collect::<Vec<_>>().join(", ");
+            let params = (0..100)
+                .map(|_| sea_orm::Value::from(body.clone()))
+                .collect::<Vec<_>>();
+            db.execute_raw(bookclerk_db_exec::canonical_statement(
+                format!("INSERT INTO wide (body) VALUES {values}"),
+                params,
+            ))
+            .await
+            .unwrap_or_else(|err| panic!("seed chunk {chunk}: {err}"));
+        }
+
+        let key = format!("{owner}/{binding}");
+        let expected_history = ext
+            .binding_plugin_history(&key, owner, binding)
+            .await
+            .unwrap_or_else(|err| panic!("binding history: {err}"));
+        let guest = BindingGuestDatabase {
+            session: Arc::clone(&ext.session),
+            key,
+            caps: binding_caps.clone(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            host_deadline_unix_ms: 0,
+            expected_plugin_history_digest: expected_history.digest(),
+        };
+        let read_all = |operation_id: &str| ExecuteRequest {
+            operation_id: operation_id.into(),
+            request_hash: String::new(),
+            statements: vec![TypedDbStatement {
+                sql: "SELECT id, body FROM wide ORDER BY id".into(),
+                parameters: vec![],
+                kind: DbPlanStatementKind::Select,
+                max_rows: 0,
+                result_selection: DbResultSelection::Rows,
+            }],
+            deadline_unix_ms: 0,
+        };
+        let limits = ExecuteStreamLimits::from_capabilities(&binding_caps);
+        let wait = std::time::Duration::from_secs(30);
+
+        // Open the read and take only its first rows.
+        let mut frames = guest
+            .execute_streamed(read_all("incremental"))
+            .await
+            .unwrap_or_else(|err| panic!("binding executeStreamed: {err}"))
+            .frames(limits);
+        let mut first_rows = 0;
+        while first_rows == 0 {
+            match tokio::time::timeout(wait, frames.next()).await {
+                Ok(Some(Ok(ExecuteStreamFrame::Rows(rows)))) => first_rows = rows.len(),
+                Ok(Some(Ok(_))) => {}
+                other => panic!("first rows frame: {other:?}"),
+            }
+        }
+        assert!(
+            first_rows < usize::try_from(ROWS).unwrap_or(usize::MAX),
+            "the first frame holds one page, not the whole read"
+        );
+
+        // While the stream sits unread, other calls on the binding finish.
+        let other = tokio::time::timeout(
+            wait,
+            db.query_all_raw(bookclerk_db_exec::canonical_statement(
+                "SELECT COUNT(*) AS n FROM wide",
+                Vec::<sea_orm::Value>::new(),
+            )),
+        )
+        .await
+        .expect("an unrelated read is not held up by the open stream")
+        .unwrap_or_else(|err| panic!("unrelated read: {err}"));
+        let n: i64 = other[0].try_get("", "n").expect("n column");
+        assert_eq!(n, ROWS);
+
+        // Dropping the reader part way gives back the slot it held.
+        drop(frames);
+        let deadline = std::time::Instant::now() + wait;
+        while !ext.session.admission_is_idle() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "an abandoned stream gives back every admission slot"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        // The same read, read to the end, is whole and in order.
+        let reply = guest
+            .execute_streamed(read_all("incremental-whole"))
+            .await
+            .unwrap_or_else(|err| panic!("binding executeStreamed: {err}"))
+            .collect(limits)
+            .await
+            .unwrap_or_else(|err| panic!("collect frames: {err}"));
+        let rows = &reply.statements[0].rows;
+        assert_eq!(rows.len(), usize::try_from(ROWS).unwrap_or(usize::MAX));
+        assert!(rows
+            .iter()
+            .zip(1_i64..)
+            .all(|(row, id)| row.values[0] == DbValue::Int64(id)));
     }
 
     #[test]

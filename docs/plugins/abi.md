@@ -2684,7 +2684,7 @@ which every first-party adapter passes.
 | `AdapterDatabaseSession.capabilities` | A typed control-plane call after `openSession`. Advertises the SQL contract version, execution semantics, `schemaMigrations`, backup flags and all limits. Host policy requires `schemaMigrations`. Diagnostic engine identity isn't a capability. The host must not invent these from the plugin id |
 | `AdapterDatabaseSession.bootstrap` | The diagnostic engine name only (`engine`). Not part of `DbCapabilities`, and never used to admit a guest or generate SQL. Any string is valid |
 | `AdapterDatabaseSession.execute` | The one typed atomic operation (`AdapterExecuteRequest` → `ExecuteReply`). The request is already-desugared canonical Bookclerk SQL (`?` placeholders) plus 1:1 hash-bound proofs. Adapters lower at execute. Guests don't interpret Bookclerk operation names. `job(job)` does **not** receive the host library on `env`: plugins that need durable SQL declare `[[databases]]` bindings, and receive physically separate units on `env.<BINDING>` |
-| `AdapterDatabaseSession.executeStreamed` | The same atomic batch as `execute`, answered as `ExecuteStreamFrame`s (`ExecuteStreamReply`: `inline` bytes, a `ByteSource`, or `err`) so the result may grow to `maxStreamedResultBytes` / `maxStreamedResultRows`. The batch commits before the first frame. Adapters that do not stream advertise `0` for both caps and answer `unsupported` |
+| `AdapterDatabaseSession.executeStreamed` | The same atomic batch as `execute`, answered as `ExecuteStreamFrame`s (`ExecuteStreamReply`: `inline` bytes, a `ByteSource`, or `err`) up to `maxStreamedResultBytes` / `maxStreamedResultRows` (see below the table) |
 | `AdapterDatabaseSession.close` | Releases the session and its engine connection |
 | `AdapterDatabaseSession.openReadView` | Opens a consistent, read-only image of the unit and answers an opaque `DbUnitHandle`. The snapshot is fixed before the handle is answered, and the adapter rolls the view back once it outlives its lifetime cap (15 minutes in the first-party adapters). Backup capture reads every table through it. Required with `consistentBackupRead`; others answer `unsupported` |
 | `AdapterDatabaseSession.openStagedUnit` | Opens a fresh, empty unit beside the live one for a restore. `replacesInPlace` is true when committing keeps the live unit's identity. Required with `atomicUnitRestore`; others answer `unsupported` |
@@ -2716,6 +2716,13 @@ a raw SeaORM `begin()` on an adapter-backed connection also opens a
 transaction handle, capped at 10 seconds. The host turns a commit that fails without a typed answer (the guest exited,
 the call was cut off) into `outcome_unknown`.
 
+On a native adapter, a read-only `executeStreamed` batch (every statement a
+row-returning `SELECT`, with no guest receipt) sends its rows while it runs,
+in one read transaction; any other batch commits before its first frame. An
+isolate (workerd) adapter answers within one buffered scalar. Adapters that
+do not stream advertise `0` for both streamed caps and answer `unsupported`
+(see [Streamed results](sql-contract/v1.md#streamed-results)).
+
 Some methods are host-private: never visible to plugin authors, and only
 in first-party guests built with the abi `host` feature.
 
@@ -2744,9 +2751,11 @@ an adapter must not assume one call ends before the next begins.
     request bytes (64 MiB of SQL and parameters per guest) are counted
     from the moment a call starts waiting, and a call whose bytes don't
     fit is refused with `unavailable` rather than left to wait (one larger
-    than a binding's whole share fails with `payload_too_large`). At most 16 streamed calls run
-    at once, and a streamed call waits for its stream before it takes a
-    lane. One binding, the library included, may hold at most three
+    than a binding's whole share fails with `payload_too_large`). At most 16 streams are open
+    at once: a streamed call takes a stream slot with its lane, gives the
+    lane back once the adapter has opened its reply, and keeps the slot
+    until its reader drops the stream, so open streams never keep other
+    calls from the guest. One binding, the library included, may hold at most three
     quarters of the lanes, the waiting places, the request bytes and the
     streams, so no binding can take them all.
   - `executeOnHandle` has 8 lanes, 256 waiting places and 16 MiB of

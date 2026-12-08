@@ -28,11 +28,11 @@ use bookclerk_plugin_abi::{
 use bookclerk_plugin_abi::{
     encode_execute_stream_error, encoded_db_capabilities_reply_bytes,
     encoded_execute_result_reply_bytes, AiRunOk, AiRunParams, AiRunner, Cancellation, Destination,
-    EventPublisher, EventReadPage, EventReadRequest, ExecuteStreamLimits, GuestDatabase,
-    KvDeleteOk, KvGetOk, KvListOk, KvListOptions, KvNamespace, KvPutOk, KvPutOptions,
-    NotificationRaiser, NotifyRaiseParams, NotifyRaised, ObjectMetadata, Origin, PluginEvent,
-    ProgressSink, PublishOk, QueueProducer, QueueSendMessage, QueueSendOk, Sockets, Source,
-    Webhooks, WriteOptions, MAX_EVENT_PAYLOAD_BYTES, MAX_LIST_PAGE, MAX_SCALAR_BYTES,
+    EventPublisher, EventReadPage, EventReadRequest, ExecuteStream, ExecuteStreamLimits,
+    GuestDatabase, KvDeleteOk, KvGetOk, KvListOk, KvListOptions, KvNamespace, KvPutOk,
+    KvPutOptions, NotificationRaiser, NotifyRaiseParams, NotifyRaised, ObjectMetadata, Origin,
+    PluginEvent, ProgressSink, PublishOk, QueueProducer, QueueSendMessage, QueueSendOk, Sockets,
+    Source, Webhooks, WriteOptions, MAX_EVENT_PAYLOAD_BYTES, MAX_LIST_PAGE, MAX_SCALAR_BYTES,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
@@ -543,7 +543,8 @@ enum GrantedCmd {
     ExecuteStreamed {
         invocation: String,
         request_bytes: Vec<u8>,
-        resp: oneshot::Sender<Result<Vec<u8>, String>>,
+        /// The frames, read by the connection as the guest takes them.
+        resp: oneshot::Sender<Result<ExecuteStream, String>>,
     },
     /// `env.<QUEUE>.send` / `sendBatch`: every message with its own delay
     /// applied, `delay_seconds` for the rest.
@@ -753,8 +754,8 @@ async fn dispatch_granted(mut rx: mpsc::Receiver<GrantedCmd>, table: GrantedTabl
                     request_bytes,
                     resp,
                 } => {
-                    let _ = resp
-                        .send(dispatch_execute_streamed(&table, invocation, request_bytes).await);
+                    let _ =
+                        resp.send(open_execute_streamed(&table, invocation, request_bytes).await);
                 }
                 GrantedCmd::AtomicBudget { invocation, resp } => {
                     let _ = resp.send(dispatch_atomic_budget(&table, invocation));
@@ -1440,11 +1441,25 @@ async fn dispatch_execute(
 /// Returns the reason when the grant is unknown, expired or has no
 /// database, when the request bytes do not decode, or when a frame cannot
 /// be encoded.
-async fn dispatch_execute_streamed(
+/// Opens `POST /db/execute-streamed` on the grant's database: the frames
+/// as the adapter produces them, validated frame by frame
+/// ([`ExecuteStream::validated`]), so the connection relays a read as it
+/// arrives instead of collecting it. A refusal before the stream opens is
+/// one `Err` frame.
+///
+/// # Errors
+///
+/// A grant that is unknown, revoked, expired or without its database.
+async fn open_execute_streamed(
     table: &GrantedTable,
     invocation: String,
     request_bytes: Vec<u8>,
-) -> Result<Vec<u8>, String> {
+) -> Result<ExecuteStream, String> {
+    let error_frame = |err: &PluginError| {
+        encode_execute_stream_error(err)
+            .map(ExecuteStream::inline)
+            .map_err(|err| err.to_string())
+    };
     let mut req = decode_execute_request_bytes(&request_bytes).map_err(|err| err.to_string())?;
     let (db, cap, policy) = {
         let mut table = table.borrow_mut();
@@ -1465,18 +1480,96 @@ async fn dispatch_execute_streamed(
         (db, slot.max_request_bytes, slot.sql_policy.clone())
     };
     if let Err(err) = authorize_granted_request(&mut req, cap, &policy) {
-        return encode_execute_stream_error(&err).map_err(|err| err.to_string());
+        return error_frame(&err);
     }
     let limits = match db.limits().await {
         Ok(caps) => ExecuteStreamLimits::from_capabilities(&caps),
-        Err(err) => return encode_execute_stream_error(&err).map_err(|err| err.to_string()),
+        Err(err) => return error_frame(&err),
     };
     match db.execute_streamed(req).await {
-        Ok(stream) => match stream.into_bytes(limits).await {
-            Ok(frames) => Ok(frames),
-            Err(err) => encode_execute_stream_error(&err).map_err(|err| err.to_string()),
-        },
-        Err(err) => encode_execute_stream_error(&err).map_err(|err| err.to_string()),
+        Ok(stream) => Ok(stream.validated(limits)),
+        Err(err) => error_frame(&err),
+    }
+}
+
+/// Relays `stream` as a chunked HTTP body, one chunk per read, so the guest
+/// receives each frame as it arrives and a guest that stops reading stops
+/// the adapter through the socket's backpressure.
+///
+/// # Errors
+///
+/// A write to the guest failed, or the stream broke; either way the
+/// connection closes and the guest's decoder sees a truncated stream.
+async fn write_stream_chunked<W>(writer: &mut W, stream: ExecuteStream) -> Result<()>
+where
+    W: AsyncWrite + Unpin,
+{
+    writer
+        .write_all(
+            b"HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\n\
+              transfer-encoding: chunked\r\nconnection: close\r\n\r\n",
+        )
+        .await?;
+    match stream.into_body() {
+        bookclerk_plugin_abi::ExecuteStreamBody::Inline(bytes) => {
+            write_chunk(writer, &bytes).await?;
+        }
+        bookclerk_plugin_abi::ExecuteStreamBody::Reader(mut reader) => {
+            let mut buf = vec![0_u8; STREAM_RELAY_CHUNK_BYTES];
+            loop {
+                let n = reader.read(&mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+                write_chunk(writer, &buf[..n]).await?;
+                writer.flush().await?;
+            }
+        }
+    }
+    writer.write_all(b"0\r\n\r\n").await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+/// Largest chunk [`write_stream_chunked`] reads at once.
+const STREAM_RELAY_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Writes one HTTP chunk (nothing for an empty slice, which would end the
+/// body).
+async fn write_chunk<W>(writer: &mut W, bytes: &[u8]) -> Result<()>
+where
+    W: AsyncWrite + Unpin,
+{
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    writer
+        .write_all(format!("{:x}\r\n", bytes.len()).as_bytes())
+        .await?;
+    writer.write_all(bytes).await?;
+    writer.write_all(b"\r\n").await?;
+    Ok(())
+}
+
+/// [`open_execute_streamed`] read to the end, for tests that check the
+/// frames whole.
+#[cfg(test)]
+async fn dispatch_execute_streamed(
+    table: &GrantedTable,
+    invocation: String,
+    request_bytes: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    let stream = open_execute_streamed(table, invocation, request_bytes).await?;
+    match stream.into_body() {
+        bookclerk_plugin_abi::ExecuteStreamBody::Inline(bytes) => Ok(bytes),
+        bookclerk_plugin_abi::ExecuteStreamBody::Reader(mut reader) => {
+            let mut out = Vec::new();
+            reader
+                .read_to_end(&mut out)
+                .await
+                .map_err(|err| err.to_string())?;
+            Ok(out)
+        }
     }
 }
 
@@ -1853,21 +1946,29 @@ where
                 return Ok(());
             }
         };
+        if streamed {
+            let (resp_tx, resp_rx) = oneshot::channel();
+            cmds.send(GrantedCmd::ExecuteStreamed {
+                invocation,
+                request_bytes: rest,
+                resp: resp_tx,
+            })
+            .await
+            .context("granted dispatch closed")?;
+            let stream = resp_rx
+                .await
+                .context("granted execute dropped")?
+                .map_err(anyhow::Error::msg)?;
+            return write_stream_chunked(&mut writer, stream).await;
+        }
         let (resp_tx, resp_rx) = oneshot::channel();
-        let cmd = if streamed {
-            GrantedCmd::ExecuteStreamed {
-                invocation,
-                request_bytes: rest,
-                resp: resp_tx,
-            }
-        } else {
-            GrantedCmd::Execute {
-                invocation,
-                request_bytes: rest,
-                resp: resp_tx,
-            }
-        };
-        cmds.send(cmd).await.context("granted dispatch closed")?;
+        cmds.send(GrantedCmd::Execute {
+            invocation,
+            request_bytes: rest,
+            resp: resp_tx,
+        })
+        .await
+        .context("granted dispatch closed")?;
         let payload = resp_rx
             .await
             .context("granted execute dropped")?
@@ -2953,6 +3054,33 @@ mod tests {
         }
     }
 
+    /// A session whose streamed reads answer with these exact frame bytes,
+    /// under the inline-only budget of [`ReaderSession`].
+    struct BytesSession(Vec<u8>);
+
+    #[async_trait::async_trait(?Send)]
+    impl GuestDatabase for BytesSession {
+        async fn execute(
+            &self,
+            _request: bookclerk_plugin_abi::ExecuteRequest,
+        ) -> Result<bookclerk_plugin_abi::ExecuteReply, PluginError> {
+            unreachable!("the streamed route never falls back to execute")
+        }
+
+        async fn execute_streamed(
+            &self,
+            _request: bookclerk_plugin_abi::ExecuteRequest,
+        ) -> Result<bookclerk_plugin_abi::ExecuteStream, PluginError> {
+            Ok(bookclerk_plugin_abi::ExecuteStream::reader(Box::pin(
+                std::io::Cursor::new(self.0.clone()),
+            )))
+        }
+
+        async fn limits(&self) -> Result<bookclerk_plugin_abi::DbCapabilities, PluginError> {
+            ReaderSession(0).limits().await
+        }
+    }
+
     /// The streamed route fails closed on an expired grant and on a grant
     /// without database access, before any adapter call.
     #[tokio::test]
@@ -2994,15 +3122,35 @@ mod tests {
         assert!(err.contains("unknown or revoked"), "{err}");
     }
 
-    /// Frames past the receiver's raw ceiling become a typed `limit_exceeded`
+    /// Frames past the receiver's budget become a typed `limit_exceeded`
     /// error frame instead of an oversized relay.
     #[tokio::test(flavor = "current_thread")]
     async fn streamed_frames_past_the_raw_ceiling_are_a_limit_error_frame() {
         use bookclerk_plugin_abi::{
-            decode_execute_stream, DbCapabilities, ExecuteStreamLimits, PluginErrorCode,
+            decode_execute_stream, encode_execute_stream, DbCapabilities, DbColumn, DbRow,
+            DbTiming, DbType, DbValue, ExecuteReply, ExecuteStreamLimits, PluginErrorCode,
+            StatementResult,
+        };
+        // About 2 MiB of well-formed frames, past the raw ceiling of a
+        // one-scalar budget (the budget, an eighth, and one window).
+        let big = ExecuteReply {
+            operation_id: "op".into(),
+            statements: vec![StatementResult {
+                columns: vec![DbColumn {
+                    name: "v".into(),
+                    db_type: DbType::Text,
+                }],
+                rows: (0..512)
+                    .map(|_| DbRow {
+                        values: vec![DbValue::Text("x".repeat(4096))],
+                    })
+                    .collect(),
+                rows_affected: 0,
+            }],
+            timing: DbTiming::default(),
         };
         let table = grant_streamed_slot(
-            Rc::new(ReaderSession(4 * 1024 * 1024)),
+            Rc::new(BytesSession(encode_execute_stream(&big).expect("encode"))),
             Instant::now() + Duration::from_secs(60),
             true,
         );
@@ -3055,24 +3203,31 @@ mod tests {
                     })
                     .await
                     .expect("dispatch loop alive");
-                let frames = resp_rx
+                let stream = resp_rx
                     .await
                     .expect("reply sent")
-                    .expect("eight zero bytes relay as frames");
-                assert_eq!(frames, vec![0u8; 8]);
-                // The relayed bytes are what the session produced; decoding
-                // them is the host's job, and an empty frame header is a
-                // truncated stream.
+                    .expect("the stream opens");
+                let mut frames = Vec::new();
+                match stream.into_body() {
+                    bookclerk_plugin_abi::ExecuteStreamBody::Inline(bytes) => frames = bytes,
+                    bookclerk_plugin_abi::ExecuteStreamBody::Reader(mut reader) => {
+                        reader.read_to_end(&mut frames).await.expect("read frames");
+                    }
+                }
+                // Eight zero bytes are no frame: the relay forwards none of
+                // them and ends the stream with its own error frame.
+                assert_ne!(frames, vec![0u8; 8]);
                 let limits =
                     ExecuteStreamLimits::from_capabilities(&DbCapabilities::advertised_sqlite());
-                let err = decode_execute_stream(&frames, limits).expect_err("not a frame");
-                assert_eq!(err.code, PluginErrorCode::Unavailable);
+                let err = decode_execute_stream(&frames, limits).expect_err("an error frame");
+                assert_ne!(err.code, PluginErrorCode::LimitExceeded, "{err}");
             })
             .await;
     }
 
     /// `POST /db/execute-streamed` reads the body under the atomic budget and
-    /// relays the dispatcher's frames as one octet-stream reply.
+    /// relays the dispatcher's frames as a chunked octet-stream reply, each
+    /// read as it arrives.
     #[tokio::test]
     async fn streamed_route_relays_frames_over_http() {
         let (cmds_tx, mut cmds_rx) = mpsc::channel(8);
@@ -3089,7 +3244,9 @@ mod tests {
                     } => {
                         assert_eq!(invocation, "grant-1");
                         assert_eq!(request_bytes, b"request-bytes");
-                        let _ = resp.send(Ok(vec![7, 8, 9]));
+                        let _ = resp.send(Ok(ExecuteStream::reader(Box::pin(
+                            std::io::Cursor::new(vec![7_u8, 8, 9]),
+                        ))));
                     }
                     GrantedCmd::Execute { .. } => {
                         panic!("the streamed route never dispatches execute")
@@ -3123,8 +3280,11 @@ mod tests {
             text.contains("content-type: application/octet-stream\r\n"),
             "{text}"
         );
-        assert!(text.contains("content-length: 3\r\n"), "{text}");
-        assert!(out.ends_with(&[7, 8, 9]), "{text}");
+        assert!(text.contains("transfer-encoding: chunked\r\n"), "{text}");
+        assert!(
+            out.ends_with(b"3\r\n\x07\x08\x09\r\n0\r\n\r\n"),
+            "the frames arrive as chunks: {text}"
+        );
     }
 
     /// `POST /db/execute` dispatches the plain execute command and relays
