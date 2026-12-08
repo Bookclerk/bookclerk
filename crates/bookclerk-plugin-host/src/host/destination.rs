@@ -620,7 +620,9 @@ impl DestinationRegistry {
 ///
 /// `prepared` is the deployment's resolved bindings and `instance_id` the
 /// deployed instance, whose inbound webhooks back the guest's `WEBHOOKS`
-/// binding. This function does not look up an instance by plugin key.
+/// binding. `buckets` is the node's storage destinations behind the guest's
+/// approved and mapped `[[buckets]]` bindings; `None` hands out none. This
+/// function does not look up an instance by plugin key.
 ///
 /// # Errors
 ///
@@ -630,10 +632,12 @@ pub(crate) async fn spawn_deployed_storage(
     config: &Config,
     store: Option<&bookclerk_library::LibraryStore>,
     instance_id: Option<&bookclerk_library::control_plane::PluginInstanceId>,
+    buckets: Option<Arc<dyn crate::BucketBackends>>,
     prepared: crate::instance_bindings::PreparedOpen,
 ) -> PluginResult<SpawnedDestination> {
     let services = crate::SessionServices {
         webhooks: instance_id.cloned(),
+        buckets,
         ..crate::SessionServices::from_outbox(store)
     };
     spawn_deployed_storage_with(plugin, config, prepared, services).await
@@ -672,6 +676,7 @@ pub(crate) async fn spawn_deployed_storage_with(
             crate::SessionServices {
                 sockets: services.sockets,
                 ai: services.ai,
+                buckets: services.buckets,
                 ..crate::SessionServices::default()
             }
         };

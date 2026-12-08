@@ -2230,6 +2230,9 @@ struct StorageStarter {
     prepared: crate::PreparedOpen,
     /// Deployed instance whose webhooks back the guest's `WEBHOOKS` binding.
     instance_id: Option<bookclerk_library::control_plane::PluginInstanceId>,
+    /// Node destinations behind the guest's `[[buckets]]` bindings, kept so
+    /// a guest woken on demand gets the same buckets as its first spawn.
+    buckets: Option<Arc<dyn crate::BucketBackends>>,
 }
 
 #[async_trait]
@@ -2244,6 +2247,7 @@ impl crate::activation::GuestStarter<dyn crate::on_demand_storage::AwakeStorage>
             &self.config,
             Some(&self.store),
             self.instance_id.as_ref(),
+            self.buckets.clone(),
             self.prepared.clone(),
         )
         .await
@@ -2290,10 +2294,11 @@ async fn spawn_storage(
         store: store.clone(),
         prepared: prepared.clone(),
         instance_id: instance_id.clone(),
+        buckets: services.buckets.clone(),
     });
     // A guest in the integration family too gets the deployment's services
     // (its `AI` router, socket broker and outbox), as an integration spawn
-    // would; a storage-only guest keeps the storage set.
+    // would; a storage-only guest keeps the storage set plus its buckets.
     let broker = deployment_socket_broker(plugin, config);
     let spawned = if plugin
         .manifest
@@ -2311,12 +2316,12 @@ async fn spawn_storage(
         )
         .await
     } else {
-        drop(services);
         crate::host::spawn_deployed_storage(
             plugin,
             config,
             Some(store),
             instance_id.as_ref(),
+            services.buckets,
             prepared,
         )
         .await
