@@ -2755,7 +2755,6 @@ impl Drop for PluginSession {
     }
 }
 
-/// Maps ABI errors onto host [`PluginError`].
 /// What a failed `commitTransaction` means to its caller: a typed answer
 /// from the adapter stands, and anything else (the guest exited, the call
 /// was cut off, refused or fenced) is `outcome_unknown`, because the
@@ -2771,13 +2770,16 @@ impl Drop for PluginSession {
 /// `outcome_unknown` error naming the cause.
 fn commit_failure(err: PluginError) -> PluginError {
     match err {
-        PluginError::Abi { .. } => err,
+        PluginError::Abi { .. }
+        | PluginError::RateLimited { .. }
+        | PluginError::RefreshKeptElsewhere(_) => err,
         other => PluginError::from_abi_error(bookclerk_plugin_abi::PluginError::outcome_unknown(
             format!("transaction commit outcome unknown: {other}"),
         )),
     }
 }
 
+/// Maps ABI errors onto host [`PluginError`].
 fn map_abi(err: bookclerk_plugin_sdk::PluginError) -> PluginError {
     if err.code == bookclerk_plugin_sdk::PluginErrorCode::RateLimited {
         return PluginError::RateLimited {
@@ -6180,6 +6182,30 @@ fn meta_to_probe(meta: ObjectMetadata) -> bookclerk_storage::Result<ObjectProbe>
 
 #[cfg(test)]
 mod tests {
+    /// A commit the adapter answered keeps its code; a commit that lost its
+    /// guest or its reply is an unknown outcome, never a plain failure.
+    #[test]
+    fn a_commit_without_a_typed_answer_is_outcome_unknown() {
+        let aborted = super::commit_failure(super::PluginError::from_abi_error(
+            bookclerk_plugin_abi::PluginError::transaction_aborted("serialization failure"),
+        ));
+        assert!(
+            matches!(&aborted, super::PluginError::Abi { code, .. } if code == "transaction_aborted"),
+            "{aborted:?}"
+        );
+        for lost in [
+            super::PluginError::unavailable("guest exited"),
+            super::PluginError::Message("call cut off".into()),
+            super::PluginError::Io(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+        ] {
+            let unknown = super::commit_failure(lost);
+            assert!(
+                matches!(&unknown, super::PluginError::Abi { code, .. } if code == "outcome_unknown"),
+                "{unknown:?}"
+            );
+        }
+    }
+
     /// A reply channel whose receiver is already gone, for building calls
     /// that are never run.
     fn reply<T>() -> tokio::sync::oneshot::Sender<T> {

@@ -64,6 +64,39 @@ class DbPluginIsolationTests(unittest.TestCase):
             "prefixed bookkeeping must not match",
         )
 
+    def test_store_transactions_stay_in_store_modules(self) -> None:
+        mod = _load_isolation_module()
+        call = "store.run_store_transaction(&op, |txn| Box::pin(async move { Ok(()) }))"
+        self.assertEqual(
+            mod.check_store_transactions("crates/bookclerk-library/src/store/jobs.rs", call), []
+        )
+        hits = mod.check_store_transactions("crates/bookclerkd/src/routes.rs", call)
+        self.assertEqual(len(hits), 1, hits)
+        self.assertIn("store modules", hits[0])
+        definition = "pub async fn run_store_transaction<T>(&self) {}"
+        self.assertEqual(
+            mod.check_store_transactions("crates/bookclerk-library/src/store_txn.rs", definition),
+            [],
+        )
+
+    def test_store_transaction_bodies_run_sql_only(self) -> None:
+        mod = _load_isolation_module()
+        rel = "crates/bookclerk-library/src/store/jobs.rs"
+        for body, why in [
+            ("let t = Utc::now();", "clock"),
+            ("let id = Uuid::new_v4();", "random id"),
+            ("tokio::time::sleep(d).await;", "waits"),
+            ("client.fetch(req).await;", "network"),
+            ("tokio::spawn(work);", "task"),
+        ]:
+            src = f"store.run_store_transaction(&op, |txn| Box::pin(async move {{ {body} Ok(()) }}))"
+            hits = mod.check_store_transactions(rel, src)
+            self.assertEqual(len(hits), 1, (body, hits))
+            self.assertIn(why, hits[0])
+        # The same call after the transaction returns is fine.
+        after = "store.run_store_transaction(&op, body).await?; let t = Utc::now();"
+        self.assertEqual(mod.check_store_transactions(rel, after), [])
+
 
 if __name__ == "__main__":
     unittest.main()

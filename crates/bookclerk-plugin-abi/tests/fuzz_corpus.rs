@@ -927,6 +927,23 @@ fn limit_error_envelope_seeds_are_current() {
         Some(limit.clone())
     );
     assert!(bookclerk_plugin_abi::decode_empty_reply_bytes(&empty_ok).is_ok());
+    // `commitTransaction` answers: a typed abort and an unknown outcome.
+    let commit_reply = |err: &PluginError| {
+        message_bytes(|m| {
+            let reply =
+                m.init_root::<bookclerk_plugin_abi::plugin_capnp::empty_reply::Builder<'_>>();
+            write_error(reply.init_err(), err, "");
+        })
+    };
+    let commit_aborted = commit_reply(&PluginError::transaction_aborted("serialization failure"));
+    let commit_unknown = commit_reply(&PluginError::outcome_unknown("commit reply lost"));
+    for (bytes, code) in [
+        (&commit_aborted, PluginErrorCode::TransactionAborted),
+        (&commit_unknown, PluginErrorCode::OutcomeUnknown),
+    ] {
+        let err = bookclerk_plugin_abi::decode_empty_reply_bytes(bytes).expect_err("err member");
+        assert_eq!(err.code, code);
+    }
     assert_eq!(
         bookclerk_plugin_abi::decode_plugin_error_bytes(&error_details)
             .expect("plugin error")
@@ -947,6 +964,8 @@ fn limit_error_envelope_seeds_are_current() {
         ("caps_reply_limit_error.bin", 3u8, &caps_err),
         ("empty_reply_ok.bin", 4u8, &empty_ok),
         ("empty_reply_limit_error.bin", 4u8, &empty_err),
+        ("commit_reply_transaction_aborted.bin", 4u8, &commit_aborted),
+        ("commit_reply_outcome_unknown.bin", 4u8, &commit_unknown),
         ("plugin_error_limit_details.bin", 5u8, &error_details),
         ("plugin_error_array_details.bin", 5u8, &error_bad_details),
     ] {

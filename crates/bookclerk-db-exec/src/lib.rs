@@ -25,6 +25,7 @@ mod lower;
 pub mod proxy_txn;
 mod schema_postgres;
 pub mod sql_v1;
+mod store_txn;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod test_proxy;
@@ -107,6 +108,7 @@ pub use schema_postgres::{
     lower_binding_ddl_execute_request, lower_binding_sql_for_backend, postgres_identity_companions,
     realize_binding_ddl, realize_host_ddl, schema_sql_for_backend,
 };
+pub use store_txn::StoreTransaction;
 pub use typed::{
     db_value_from_sea, db_value_to_sea, execute_canonical_stamped, execute_typed_envelope,
     execute_typed_envelope_on_connection, execute_typed_on_open_connection,

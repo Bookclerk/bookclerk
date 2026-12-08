@@ -2687,17 +2687,27 @@ which every first-party adapter passes.
 | `AdapterDatabaseSession.exportHandleIdentity` / `importHandleIdentity` | Identity high-water marks as a handle sees them, or applied to a staged unit |
 | `AdapterDatabaseSession.assertHandleConstraints` | Fails with `conflict` unless every constraint of a staged unit holds |
 | `AdapterDatabaseSession.commitStagedUnit` | Atomically makes a staged unit the live unit and closes the handle. On failure the live unit is unchanged. Answers the committed `unitRef` |
-| `AdapterDatabaseSession.closeHandle` | Releases a read view or discards an uncommitted staged unit. Unknown ids are success |
+| `AdapterDatabaseSession.closeHandle` | Releases a read view or snapshot, rolls back an open transaction, or discards an uncommitted staged unit. Unknown ids are success |
+| `AdapterDatabaseSession.openSnapshot` | Opens a read-only snapshot (`SnapshotOptions.lifetimeMillis`, `0` for the adapter's default) fixed before the handle is answered, for `executeOnHandle` reads. The adapter closes it when its lifetime ends. Adapters without handles answer `unsupported` (the TS and Python SDK default) |
+| `AdapterDatabaseSession.beginTransaction` | Opens a read-write transaction handle (`TransactionOptions.lifetimeMillis`, `label`), serializable by default and pinned to one connection. Past its lifetime the adapter rolls it back and refuses its statements and commit. The SDK default answers `unsupported` |
+| `AdapterDatabaseSession.commitTransaction` | Commits and closes a transaction handle. Answers `transaction_aborted` when the engine aborted it retryably (a serialization failure, a deadlock victim, SQLite busy) and `outcome_unknown` when the commit was sent and its answer was lost. The SDK default answers `unsupported` |
+| `AdapterDatabaseSession.rollbackTransaction` | Rolls back and closes a transaction handle. An id the session does not hold is success (the SDK default) |
+
+Handle ids are scoped to the adapter session that issued them: an id from
+another session, or one already closed, answers `not_found` with the same
+message as an id that was never issued. Each session holds at most 8 open
+handles, and the adapter at most 32 across its sessions. When a session
+closes or its host goes away, the adapter rolls back every transaction it
+still holds. Only the host holds an `AdapterDatabaseSession`; integration
+plugins reach their bindings through `env.<BINDING>`, which has no handles.
+The host reaches transactions only through
+[named store transactions](database-limits.md#interactive-transactions),
+and turns a commit that fails without a typed answer (the guest exited,
+the call was cut off) into `outcome_unknown`.
 
 Some methods are host-private: never visible to plugin authors, and only
 in first-party guests built with the abi `host` feature.
 
-- `HostAdapterDatabaseSession.begin` opens a native interactive SeaORM
-  transaction and returns an `AdapterTransaction` (`execute`, `commit`,
-  `rollback`).
-- The host records a sticky per-task fault when `begin` fails, so later
-  statements can't fall back to autocommit. A failed `commit` is surfaced
-  to `LibraryStore` (SeaORM's proxy hook is infallible).
 - `AdapterDatabaseSession.execute` and `HostAdapterDatabaseSession.execute`
   carry the same `AdapterExecuteRequest` (canonical SQL, structured
   proofs, an optional receipt-persist hint).
@@ -2710,13 +2720,12 @@ The host sends independent calls on one adapter session concurrently, so
 an adapter must not assume one call ends before the next begins.
 
 - `execute`, `executeStreamed`, the host-private envelope `execute`,
-  `openReadView` and `executeOnHandle` may all be in flight at once, on the
-  library session and on each binding session.
+  `openReadView`, `openSnapshot`, `beginTransaction` and `executeOnHandle`
+  may all be in flight at once, on the library session and on each binding
+  session, and so may several transaction handles of one session.
 - Each caller still sends its next call only after the last one answered,
   so the calls of one caller (and the batches on one handle) stay in
   order.
-- Calls on an open `AdapterTransaction`, and its `begin`, `commit` and
-  `rollback`, stay one at a time.
 - The host admits each call before it queues it, so what waits for, or
   runs on, one guest is always bounded:
   - Up to 32 autocommit calls (`execute`, `executeStreamed`, the envelope
@@ -2731,19 +2740,17 @@ an adapter must not assume one call ends before the next begins.
     streams, so no binding can take them all.
   - `executeOnHandle` has 8 lanes, 256 waiting places and 16 MiB of
     request bytes of its own, and `openReadView` 4 lanes and 64 waiting
-    places more, so neither autocommit calls nor opens waiting on a view
-    keep that view's reads from the guest.
-  - `commit`, `rollback`, statements on an open transaction and handle
+    places more (shared with `openSnapshot` and `beginTransaction`), so
+    neither autocommit calls nor opens waiting on a view keep that view's
+    reads from the guest.
+  - `commitTransaction`, `rollbackTransaction` and handle
     upkeep (`closeHandle`, `commitStagedUnit` and the like) use reserved
     slots, so a guest whose lanes are full can still finish what it began.
-  - An autocommit call, handle batch or statement on an open transaction
-    whose deadline (`deadlineUnixMs`) passes, or that is cancelled, fenced
+  - An autocommit call or handle batch whose deadline (`deadlineUnixMs`) passes, or that is cancelled, fenced
     or abandoned by its caller before it runs, fails without the guest
-    seeing it. For autocommit calls and handle batches the wait for a lane
-    counts against the deadline; statements on an open transaction are
-    checked when they reach the front of the guest's queue. `commit`,
-    `rollback` and handle upkeep end work already started, so they run
-    even when their caller has left. A call past a full waiting room fails
+    seeing it. The wait for a lane counts against the deadline.
+    `commitTransaction`, `rollbackTransaction` and handle upkeep end work
+    already started, so they run even when their caller has left. A call past a full waiting room fails
     at once with `unavailable`.
   - Stopping the guest doesn't queue behind its calls: calls still waiting
     for a slot or queued are answered `unavailable` at once, and calls

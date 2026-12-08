@@ -2061,13 +2061,16 @@ pub fn inject_commit_outcome_unknown(count: u32) {
 
 /// Takes one armed lost-commit-reply injection.
 fn take_commit_unknown_injection() -> bool {
-    COMMIT_UNKNOWN_INJECTIONS
-        .try_update(
-            std::sync::atomic::Ordering::SeqCst,
-            std::sync::atomic::Ordering::SeqCst,
-            |n| n.checked_sub(1),
-        )
-        .is_ok()
+    // `try_update` is 1.95+ and does not compile on the 1.94 MSRV;
+    // `fetch_update` is deprecated, so the allow keeps `-D warnings` green.
+    // Switch to `try_update` when MSRV reaches 1.95.
+    #[allow(deprecated)]
+    let taken = COMMIT_UNKNOWN_INJECTIONS.fetch_update(
+        std::sync::atomic::Ordering::SeqCst,
+        std::sync::atomic::Ordering::SeqCst,
+        |n| n.checked_sub(1),
+    );
+    taken.is_ok()
 }
 
 /// Begins a v2 snapshot or transaction handle's worker.

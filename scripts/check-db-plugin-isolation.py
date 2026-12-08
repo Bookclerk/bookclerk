@@ -516,6 +516,77 @@ def check_library_no_backend_ident(path: Path) -> list[str]:
     return hits
 
 
+# Store transactions (docs/adr/bookclerk-sql-v2.md, "named store
+# operations"): host code opens one only from `bookclerk-library`'s store
+# modules, and the body passed to `run_store_transaction` runs database
+# statements only. A retry reruns the body, so values it must see unchanged
+# (ids, timestamps, random tokens) are computed before the call, and side
+# effects happen after it returns or through the outbox.
+STORE_TXN_SCAN_GLOBS = ("crates/*/src/**/*.rs",)
+STORE_TXN_ALLOWED_PREFIXES = (
+    "crates/bookclerk-library/src/store/",
+    "crates/bookclerk-library/src/store_txn",
+)
+STORE_TXN_CALL = re.compile(r"\brun_store_transaction\s*\(")
+STORE_TXN_FORBIDDEN_IN_BODY = (
+    (re.compile(r"\b(?:SystemTime|Instant|Utc|Local|OffsetDateTime)::now\b"), "reads the clock"),
+    (re.compile(r"\bnow_unix(?:_ms|_secs)?\s*\("), "reads the clock"),
+    (re.compile(r"\bUuid::(?:new_v4|now_v7)\b"), "draws a random id"),
+    (re.compile(r"\b(?:thread_rng|OsRng|rand::)"), "draws randomness"),
+    (re.compile(r"\b(?:tokio::time::)?sleep(?:_until)?\s*\("), "waits on the clock"),
+    (re.compile(r"\b(?:reqwest|hyper)::"), "calls the network"),
+    (re.compile(r"\.fetch\s*\("), "calls the network"),
+    (re.compile(r"\b(?:tokio::|std::thread::|task::)?spawn(?:_blocking)?\s*\("), "starts a task"),
+    (re.compile(r"\b(?:std::process::|tokio::process::)?Command::new\b"), "starts a process"),
+    (re.compile(r"\bplugin_host\b|\bPluginSession\b"), "calls a plugin"),
+)
+
+
+def call_arguments(src: str, open_paren: int) -> tuple[int, int]:
+    """Answers the span of the argument list whose `(` is at `open_paren`."""
+    depth = 0
+    for j in range(open_paren, len(src)):
+        ch = src[j]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                return open_paren + 1, j
+    return open_paren + 1, len(src)
+
+
+def check_store_transactions(rel: str, src: str) -> list[str]:
+    """Flags store transactions outside the store modules and bodies that
+    do more than run database statements.
+
+    `rel` is the repository-relative path, `src` the source with test
+    regions and comments already blanked.
+    """
+    hits: list[str] = []
+    for m in STORE_TXN_CALL.finditer(src):
+        # The definition itself (`fn run_store_transaction<..>(`) is not a call.
+        head = src[max(0, m.start() - 8) : m.start()]
+        if head.rstrip().endswith("fn"):
+            continue
+        line = src.count("\n", 0, m.start()) + 1
+        if not rel.startswith(STORE_TXN_ALLOWED_PREFIXES):
+            hits.append(
+                f"{rel}:{line}: store transactions are opened only by named operations "
+                "in bookclerk-library's store modules"
+            )
+        start, end = call_arguments(src, m.end() - 1)
+        body = src[start:end]
+        for rx, what in STORE_TXN_FORBIDDEN_IN_BODY:
+            for b in rx.finditer(body):
+                bline = src.count("\n", 0, start + b.start()) + 1
+                hits.append(
+                    f"{rel}:{bline}: a store transaction body {what} (`{b.group(0).strip()}`); "
+                    "compute it before the transaction or do it after the commit"
+                )
+    return hits
+
+
 def main() -> int:
     files = iter_plugin_sources()
     if not files:
@@ -539,6 +610,10 @@ def main() -> int:
         hits.extend(check_no_sqlite_fallback(path))
     for path in iter_glob_sources(UNPREFIXED_BOOKKEEPING_GLOBS, skip_tests):
         hits.extend(check_prefixed_bookkeeping(path))
+    for path in iter_glob_sources(STORE_TXN_SCAN_GLOBS, skip_tests | {"store_txn_tests.rs"}):
+        rel = path.relative_to(ROOT).as_posix()
+        src = strip_comments(strip_cfg_test_regions(path.read_text(encoding="utf-8")))
+        hits.extend(check_store_transactions(rel, src))
     if hits:
         print("Database plugin isolation violations:", file=sys.stderr)
         for h in hits:
