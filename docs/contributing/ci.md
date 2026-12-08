@@ -134,7 +134,8 @@ queue:
 Dependency bumps are the exception: a pull request opened by Dependabot,
 or from a `deps/` branch of this repository (the
 [tool versions](#tool-versions) and workerd pin bumps), resolves without
-`--linux-only` and runs every platform before it's queued. These pull
+`--linux-only` once it's ready for review and runs every platform before
+it's queued. A draft bump stays on the Linux-only draft subset. These pull
 requests have no author watching them. A bump that broke only Windows or
 macOS used to surface in the merge queue, where it ejected the groups
 queued with it (tray-icon 0.27 broke the Windows tray build that way).

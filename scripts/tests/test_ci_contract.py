@@ -296,7 +296,7 @@ class WorkflowContractTests(unittest.TestCase):
         # 0.27 broke only the Windows tray build, which surfaced in the queue.
         self.assertIn('[ "$PR_RUN" = "true" ] && [ "$BUMP_PR" != "true" ]', step["run"])
         bump = " ".join(step["env"]["BUMP_PR"].split())
-        self.assertIn("github.event_name == 'pull_request'", bump)
+        self.assertIn("github.event_name == 'pull_request' && !github.event.pull_request.draft", bump)
         self.assertIn("github.event.pull_request.user.login == 'dependabot[bot]'", bump)
         # deps/ branches count only from this repository, never a fork's.
         self.assertIn(

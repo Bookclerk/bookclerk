@@ -303,9 +303,11 @@ jobs:
           # deps/ in this repository (tool versions, workerd pin). A bump that
           # breaks only Windows or macOS used to fail first in the merge queue
           # and eject the groups queued with it (tray-icon 0.27), so these run
-          # every platform on the pull request too.
+          # every platform on the pull request too, once it is ready (a draft
+          # stays on the draft subset, Linux only).
           BUMP_PR: >-
-            ${{ github.event_name == 'pull_request' && (github.event.pull_request.user.login == 'dependabot[bot]'
+            ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft
+            && (github.event.pull_request.user.login == 'dependabot[bot]'
             || (github.event.pull_request.head.repo.full_name == github.repository
             && startsWith(github.event.pull_request.head.ref, 'deps/'))) }}
           CARRIED_PARENT: ${{ steps.carry.outputs.parent }}
