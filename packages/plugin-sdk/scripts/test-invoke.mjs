@@ -49,6 +49,8 @@ const {
   ProvisioningEntrypoint,
   provisioned,
   NotifierEntrypoint,
+  ObservabilityDestinationEntrypoint,
+  observabilityOutcome,
   packEmbeddingVectors,
   unpackEmbeddingVectors,
   PluginError,
@@ -564,6 +566,18 @@ class Ai extends AiEntrypoint {
   }
 }
 
+class ObservabilityDestination extends ObservabilityDestinationEntrypoint {
+  async logs(batch) {
+    calls.observabilityLogs = batch;
+    const text = new TextDecoder().decode(batch.body);
+    if (text === "partial") return observabilityOutcome.partial(2, "too old");
+    if (text === "retry") return observabilityOutcome.retry(1500, "busy");
+    if (text === "fail") return observabilityOutcome.failed("bad key");
+    if (text === "garbage") return { kind: "maybe" };
+    return observabilityOutcome.ok();
+  }
+}
+
 class Notifier extends NotifierEntrypoint {
   async send(params) {
     const { message, destination } = params;
@@ -920,6 +934,7 @@ const env = {
   PLUGIN_MEDIA_DOWNLOAD: acrossRpc(new MediaDownload({}, {})),
   PLUGIN_METADATA_FILES: acrossRpc(new MetadataFiles({}, {})),
   PLUGIN_NOTIFIER: acrossRpc(new Notifier({}, {})),
+  PLUGIN_OBSERVABILITY_DESTINATION: acrossRpc(new ObservabilityDestination({}, {})),
   PLUGIN_AI: acrossRpc(new Ai({}, {})),
   PLUGIN_PROVISIONING: acrossRpc(new Provisioning({}, {})),
   GRANTED: granted,
@@ -2382,6 +2397,68 @@ const jobParams = (commandType) => ({
   );
   assert.deepEqual(gone, { kind: "ok" });
   assert.equal(calls.deprovision, "none");
+}
+
+// --- ObservabilityDestination ---------------------------------------------
+
+{
+  const health = decodeReply(
+    await invoke(
+      "ObservabilityDestination",
+      "health",
+      W.ObservabilityDestinationHealthParamsCodec,
+      {},
+    ),
+    W.ObservabilityDestinationHealthResultsCodec,
+  );
+  assert.deepEqual(health, { kind: "ok", value: { ok: true, detail: "" } });
+
+  const batch = (text) => ({
+    signal: "logs",
+    encoding: "otlpJson",
+    body: new TextEncoder().encode(text),
+    recordCount: 3,
+    attempt: 1,
+    firstTimeUnixNano: 1,
+    lastTimeUnixNano: 2,
+  });
+  const send = async (text) =>
+    decodeReply(
+      await invoke("ObservabilityDestination", "logs", W.ObservabilityDestinationLogsParamsCodec, {
+        batch: batch(text),
+      }),
+      W.ObservabilityDestinationLogsResultsCodec,
+    );
+  assert.deepEqual(await send("{}"), { kind: "ok", value: { kind: "ok" } });
+  assert.equal(calls.observabilityLogs.recordCount, 3);
+  assert.equal(new TextDecoder().decode(calls.observabilityLogs.body), "{}");
+  assert.deepEqual(await send("partial"), {
+    kind: "ok",
+    value: { kind: "partial", value: { rejectedRecords: 2, message: "too old" } },
+  });
+  assert.deepEqual(await send("retry"), {
+    kind: "ok",
+    value: { kind: "retry", value: { retryAfterMs: 1500, message: "busy" } },
+  });
+  assert.deepEqual(await send("fail"), { kind: "ok", value: { kind: "failed", value: "bad key" } });
+  const garbage = await send("garbage");
+  assert.equal(garbage.kind, "err");
+  assert.equal(garbage.value.code, "internal");
+
+  // A signal the plugin did not implement answers `unsupported`.
+  const traces = decodeReply(
+    await invoke(
+      "ObservabilityDestination",
+      "traces",
+      W.ObservabilityDestinationTracesParamsCodec,
+      {
+        batch: { ...batch("{}"), signal: "traces" },
+      },
+    ),
+    W.ObservabilityDestinationTracesResultsCodec,
+  );
+  assert.equal(traces.kind, "err");
+  assert.equal(traces.value.code, "unsupported");
 }
 
 // --- Notifier -------------------------------------------------------------

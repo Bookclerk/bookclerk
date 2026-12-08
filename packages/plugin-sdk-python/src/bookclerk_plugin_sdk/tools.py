@@ -1365,9 +1365,7 @@ def _validate_observability(m: dict[str, Any]) -> None:
         if key not in _OBSERVABILITY_KEYS:
             raise ValueError(f"plugin.toml: `[observability]` has unknown key `{key}`")
     signals = table.get("signals")
-    if not isinstance(signals, list) or not all(
-        str(s) in _OBSERVABILITY_SIGNALS for s in signals
-    ):
+    if not isinstance(signals, list) or not all(str(s) in _OBSERVABILITY_SIGNALS for s in signals):
         raise ValueError(
             "plugin.toml: `[observability].signals` must list `logs`, `traces` or `metrics`"
         )
@@ -1438,8 +1436,7 @@ def _validate_observability(m: dict[str, Any]) -> None:
     )
     if m.get("databases") and reaches_network:
         raise ValueError(
-            "plugin.toml: an observability destination binds a database only with no "
-            "network access"
+            "plugin.toml: an observability destination binds a database only with no network access"
         )
 
 

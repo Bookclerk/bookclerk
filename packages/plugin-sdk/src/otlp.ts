@@ -65,7 +65,10 @@ export function otlpOutcome(
   }
   const reason = clip(`HTTP ${status}${statusMessage(contentType, body)}`);
   if (RETRYABLE_STATUSES.has(status)) {
-    return { kind: "retry", value: { retryAfterMs: parseRetryAfter(retryAfter, nowMs), message: reason } };
+    return {
+      kind: "retry",
+      value: { retryAfterMs: parseRetryAfter(retryAfter, nowMs), message: reason },
+    };
   }
   return { kind: "failed", value: reason };
 }
@@ -79,7 +82,12 @@ export function otlpOutcome(
  */
 export async function outcomeFromOtlpResponse(res: Response): Promise<ObservabilityOutcome> {
   const body = new Uint8Array(await res.arrayBuffer());
-  return otlpOutcome(res.status, res.headers.get("retry-after"), res.headers.get("content-type"), body);
+  return otlpOutcome(
+    res.status,
+    res.headers.get("retry-after"),
+    res.headers.get("content-type"),
+    body,
+  );
 }
 
 /**
@@ -144,7 +152,10 @@ export function parseRetryAfter(value: string | null, nowMs: number): number | u
  * @returns The partial success, or `null` when the body has none or cannot
  *   be read (an unreadable `200` body still means the batch was taken).
  */
-export function parsePartialSuccess(contentType: string | null, body: Uint8Array): OtlpPartialSuccess | null {
+export function parsePartialSuccess(
+  contentType: string | null,
+  body: Uint8Array,
+): OtlpPartialSuccess | null {
   if (body.length === 0) return null;
   return isJson(contentType) ? jsonPartialSuccess(body) : protobufPartialSuccess(body);
 }
@@ -203,7 +214,10 @@ function protobufPartialSuccess(body: Uint8Array): OtlpPartialSuccess | null {
   let message = "";
   for (const field of fields) {
     if (field.number === 1 && field.varint !== undefined) {
-      rejected = field.varint > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(field.varint);
+      rejected =
+        field.varint > BigInt(Number.MAX_SAFE_INTEGER)
+          ? Number.MAX_SAFE_INTEGER
+          : Number(field.varint);
     } else if (field.number === 2 && field.bytes !== undefined) {
       message = new TextDecoder().decode(field.bytes);
     }
@@ -299,7 +313,9 @@ function statusMessage(contentType: string | null, body: Uint8Array): string {
     return "";
   }
   if ((contentType ?? "").toLowerCase().startsWith(OTLP_PROTOBUF_CONTENT_TYPE)) {
-    const message = protobufFields(body)?.find((f) => f.number === 2 && f.bytes !== undefined)?.bytes;
+    const message = protobufFields(body)?.find(
+      (f) => f.number === 2 && f.bytes !== undefined,
+    )?.bytes;
     return message === undefined ? "" : `: ${new TextDecoder().decode(message)}`;
   }
   if ((contentType ?? "").toLowerCase().startsWith("text/")) {

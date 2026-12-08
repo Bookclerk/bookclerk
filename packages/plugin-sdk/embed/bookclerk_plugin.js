@@ -585,6 +585,9 @@ var NOTIFY_CHECK_OUTCOMES = ["passed", "warning", "failed", "skipped"];
 var AI_TASKS = ["textEmbeddings"];
 var AI_TEXT_ROLES = ["document", "query"];
 var PROVISION_GRANT_KINDS = ["none", "apiToken", "oauthAccessToken"];
+var OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics"];
+var OBSERVABILITY_ENCODINGS = ["otlpJson", "otlpProtobuf"];
+var METRICS_TEMPORALITYS = ["cumulative", "delta"];
 var DB_TYPES = ["unspecified", "bool", "int64", "float64", "text", "bytes"];
 var DB_STATEMENT_KINDS = ["execute", "select", "returning"];
 var DB_RESULT_SELECTIONS = ["discard", "affectedRows", "rows"];
@@ -7918,6 +7921,167 @@ var EventAckParamsCodec = {
     };
   }
 };
+var ObservabilityBatchCodec = {
+  dataWords: 5,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setUint16(0, ord(OBSERVABILITY_SIGNALS, v.signal ?? OBSERVABILITY_SIGNALS[0], "ObservabilitySignal"));
+    s.setUint16(1, ord(OBSERVABILITY_ENCODINGS, v.encoding ?? OBSERVABILITY_ENCODINGS[0], "ObservabilityEncoding"));
+    s.setData(0, v.body ?? EMPTY_BYTES);
+    s.setUint32(1, v.recordCount ?? 0);
+    s.setUint32(2, v.attempt ?? 0);
+    if (v.droppedRecords !== void 0) {
+      s.setUint64(2, BigInt(v.droppedRecords ?? 0));
+    }
+    s.setUint16(6, ord(METRICS_TEMPORALITYS, v.temporality ?? METRICS_TEMPORALITYS[0], "MetricsTemporality"));
+    s.setUint64(3, BigInt(v.firstTimeUnixNano ?? 0));
+    s.setUint64(4, BigInt(v.lastTimeUnixNano ?? 0));
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      signal: fromOrd(OBSERVABILITY_SIGNALS, s.getUint16(0), "ObservabilitySignal"),
+      encoding: fromOrd(OBSERVABILITY_ENCODINGS, s.getUint16(1), "ObservabilityEncoding"),
+      body: s.getData(0),
+      recordCount: s.getUint32(1),
+      attempt: s.getUint32(2),
+      temporality: fromOrd(METRICS_TEMPORALITYS, s.getUint16(6), "MetricsTemporality"),
+      firstTimeUnixNano: Number(s.getUint64(3)),
+      lastTimeUnixNano: Number(s.getUint64(4))
+    };
+    const droppedRecordsValue = Number(s.getUint64(2));
+    if (!(droppedRecordsValue === 0)) {
+      out.droppedRecords = droppedRecordsValue;
+    }
+    return out;
+  }
+};
+var ObservabilityPartialCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setUint64(0, BigInt(v.rejectedRecords ?? 0));
+    if (v.message !== void 0) {
+      s.setText(0, v.message ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      rejectedRecords: Number(s.getUint64(0))
+    };
+    const messageValue = s.getText(0);
+    if (!(messageValue === "")) {
+      out.message = messageValue;
+    }
+    return out;
+  }
+};
+var ObservabilityRetryCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    if (v.retryAfterMs !== void 0) {
+      s.setUint32(0, v.retryAfterMs ?? 0);
+    }
+    if (v.message !== void 0) {
+      s.setText(0, v.message ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out = {};
+    const retryAfterMsValue = s.getUint32(0);
+    if (!(retryAfterMsValue === 0)) {
+      out.retryAfterMs = retryAfterMsValue;
+    }
+    const messageValue = s.getText(0);
+    if (!(messageValue === "")) {
+      out.message = messageValue;
+    }
+    return out;
+  }
+};
+var ObservabilityOutcomeCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        break;
+      case "partial":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          ObservabilityPartialCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "retry":
+        s.setUint16(0, 2);
+        if (v.value != null) {
+          ObservabilityRetryCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "failed":
+        s.setUint16(0, 3);
+        s.setText(0, v.value ?? "");
+        break;
+      default:
+        throw unknownUnion("ObservabilityOutcome", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok" };
+      case 1:
+        return { kind: "partial", value: ObservabilityPartialCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 2:
+        return { kind: "retry", value: ObservabilityRetryCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 3:
+        return { kind: "failed", value: s.getText(0) };
+      default:
+        throw unknownUnion("ObservabilityOutcome", disc);
+    }
+  }
+};
+var ObservabilityReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          ObservabilityOutcomeCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("ObservabilityReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: ObservabilityOutcomeCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("ObservabilityReply", disc);
+    }
+  }
+};
 var FetchedStreamCodec = {
   dataWords: 4,
   pointerCount: 5,
@@ -9945,6 +10109,118 @@ var ProvisioningDeprovisionResultsCodec = {
   read(s, caps) {
     return {
       result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationHealthParamsCodec = {
+  dataWords: 0,
+  pointerCount: 0,
+  write(s, v, caps) {
+    void s;
+    void v;
+    void caps;
+  },
+  read(s, caps) {
+    void caps;
+    void s;
+    return {};
+  }
+};
+var ObservabilityDestinationHealthResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      HealthReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: HealthReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationLogsParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.batch != null) {
+      ObservabilityBatchCodec.write(s.initStruct(0, 5, 1), v.batch, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      batch: ObservabilityBatchCodec.read(s.getStruct(0, 5, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationLogsResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ObservabilityReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ObservabilityReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationTracesParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.batch != null) {
+      ObservabilityBatchCodec.write(s.initStruct(0, 5, 1), v.batch, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      batch: ObservabilityBatchCodec.read(s.getStruct(0, 5, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationTracesResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ObservabilityReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ObservabilityReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationMetricsParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.batch != null) {
+      ObservabilityBatchCodec.write(s.initStruct(0, 5, 1), v.batch, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      batch: ObservabilityBatchCodec.read(s.getStruct(0, 5, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationMetricsResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ObservabilityReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ObservabilityReplyCodec.read(s.getStruct(0, 1, 1), caps)
     };
   }
 };
@@ -13655,6 +13931,46 @@ var okHealth = (value) => {
   const v = value ?? {};
   return okValue({ ok: Boolean(v.ok), detail: String(v.detail ?? "") });
 };
+var okObservabilityOutcome = (value) => {
+  const v = value ?? {};
+  const inner = v.value ?? {};
+  const message = inner.message === void 0 || inner.message === null ? void 0 : String(inner.message);
+  switch (v.kind) {
+    case "ok":
+      return okValue({ kind: "ok" });
+    case "partial":
+      return okValue({
+        kind: "partial",
+        value: {
+          rejectedRecords: Math.max(0, Math.trunc(Number(inner.rejectedRecords) || 0)),
+          message
+        }
+      });
+    case "retry": {
+      const wait = Number(inner.retryAfterMs);
+      return okValue({
+        kind: "retry",
+        value: {
+          retryAfterMs: Number.isFinite(wait) && wait > 0 ? Math.trunc(wait) : void 0,
+          message
+        }
+      });
+    }
+    case "failed":
+      return okValue({ kind: "failed", value: String(v.value ?? "") });
+    default:
+      throw new PluginError("internal", "an observability handler must return an ObservabilityOutcome");
+  }
+};
+function observabilitySpec(method, params, results) {
+  return spec({
+    params,
+    results,
+    stub: "observabilityDestination",
+    call: (s, p, cx) => named(s, cx.host.bindContext(cx.ctx), method, [p.batch]),
+    ok: okObservabilityOutcome
+  });
+}
 function queueResult(outcome) {
   switch (outcome.kind) {
     case "ack":
@@ -14164,6 +14480,12 @@ var METHODS = {
     send: withParams("notifier", "send", NotifierSendParamsCodec, NotifierSendResultsCodec, okNotifySent),
     validateDestination: withParams("notifier", "validateDestination", NotifierValidateDestinationParamsCodec, NotifierValidateDestinationResultsCodec, okNotifyValidated),
     checkDeliverability: withParams("notifier", "checkDeliverability", NotifierCheckDeliverabilityParamsCodec, NotifierCheckDeliverabilityResultsCodec, okNotifyDeliverabilityReport)
+  },
+  ObservabilityDestination: {
+    health: withoutParams("observabilityDestination", "health", ObservabilityDestinationHealthParamsCodec, ObservabilityDestinationHealthResultsCodec, okHealth),
+    logs: observabilitySpec("logs", ObservabilityDestinationLogsParamsCodec, ObservabilityDestinationLogsResultsCodec),
+    traces: observabilitySpec("traces", ObservabilityDestinationTracesParamsCodec, ObservabilityDestinationTracesResultsCodec),
+    metrics: observabilitySpec("metrics", ObservabilityDestinationMetricsParamsCodec, ObservabilityDestinationMetricsResultsCodec)
   },
   MetadataFiles: {
     health: withoutParams("metadataFiles", "health", MetadataFilesHealthParamsCodec, MetadataFilesHealthResultsCodec, okHealth),
