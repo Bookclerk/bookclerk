@@ -586,6 +586,8 @@ async fn an_invite_joins_and_starts_at_once_and_a_closed_library_refuses() {
         .with_writer(logs.clone())
         .finish();
     let _logging = tracing::subscriber::set_default(subscriber);
+    // tungstenite logs through `log`; bridge it into the subscriber.
+    let _ = tracing_log::LogTracer::init();
     let owner_files = tempfile::tempdir().unwrap();
     let (owner_state, owner_store, origin, member) = owner(&owner_files).await;
     let host_files = tempfile::tempdir().unwrap();
