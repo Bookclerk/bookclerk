@@ -87,7 +87,12 @@ impl Destination for MemoryBucket {
                 key: key.to_string(),
                 size,
                 content_type: ct,
-                etag: Some("bad\r\nx-injected: 1".into()),
+                etag: Some(if key.ends_with(".clean") {
+                    "\"e1\"".into()
+                } else {
+                    "bad\r\nx-injected: 1".into()
+                }),
+                modified_at_ms: Some(1_700_000_000_000),
                 ..ObjectMetadata::default()
             },
             body: Box::pin(std::io::Cursor::new(slice)),
@@ -100,6 +105,9 @@ impl Destination for MemoryBucket {
         mut body: Pin<Box<dyn AsyncRead + Send>>,
         options: WriteOptions,
     ) -> AbiResult<PutResult> {
+        if key == "refused" {
+            return Err(PluginError::payload_too_large("too big for this bucket"));
+        }
         let mut bytes = Vec::new();
         body.read_to_end(&mut bytes)
             .await
@@ -237,6 +245,90 @@ async fn bucket_routes_round_trip_through_the_grant() {
             let deleted = exchange(cmds.clone(), post("g-bucket", "delete", r#"{"key":"logs/2026/a.parquet"}"#)).await;
             assert_eq!(body(&deleted), "{}");
             assert!(bucket.objects.borrow().is_empty());
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn bucket_routes_answer_every_refusal_on_the_connection() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let bucket = Rc::new(MemoryBucket::default());
+            bucket
+                .objects
+                .borrow_mut()
+                .insert("a.clean".into(), (None, b"abc".to_vec()));
+            let table: GrantedTable = Rc::new(RefCell::new(HashMap::new()));
+            for (grant, expires) in [
+                ("g-live", Instant::now() + Duration::from_secs(60)),
+                ("g-expired", Instant::now()),
+            ] {
+                table.borrow_mut().insert(
+                    grant.into(),
+                    GrantedSlot::bucket_only(Rc::clone(&bucket) as Rc<dyn Destination>, expires),
+                );
+            }
+            let (cmds, rx) = mpsc::channel(8);
+            tokio::task::spawn_local(dispatch_granted(rx, Rc::clone(&table)));
+            let get = |grant: &str, query: &str| {
+                format!("GET /bucket/get?{query} HTTP/1.1\r\nAuthorization: Bearer {grant}\r\n\r\n")
+                    .into_bytes()
+            };
+
+            let clean = exchange(cmds.clone(), get("g-live", "key=a.clean")).await;
+            assert!(clean.contains("x-bookclerk-etag: \"e1\"\r\n"), "{clean}");
+            assert!(clean.contains("x-bookclerk-modified-at-ms: 1700000000000\r\n"), "{clean}");
+
+            let missing = exchange(cmds.clone(), get("g-live", "key=nope")).await;
+            assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+            let unknown = exchange(cmds.clone(), get("g-gone", "key=a.clean")).await;
+            assert!(unknown.starts_with("HTTP/1.1 403"), "{unknown}");
+            let expired = exchange(cmds.clone(), get("g-expired", "key=a.clean")).await;
+            assert!(expired.contains("grant expired"), "{expired}");
+            assert!(!table.borrow().contains_key("g-expired"), "an expired grant is dropped");
+
+            let too_large = exchange(
+                cmds.clone(),
+                b"POST /bucket/head HTTP/1.1\r\nAuthorization: Bearer g-live\r\nContent-Length: 999999\r\n\r\n"
+                    .to_vec(),
+            )
+            .await;
+            assert!(too_large.starts_with("HTTP/1.1 413"), "{too_large}");
+            let unframed = exchange(
+                cmds.clone(),
+                b"POST /bucket/head HTTP/1.1\r\nAuthorization: Bearer g-live\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n"
+                    .to_vec(),
+            )
+            .await;
+            assert!(unframed.starts_with("HTTP/1.1 400"), "{unframed}");
+
+            let put = |query: &str, extra: &str, body: &str| {
+                format!(
+                    "PUT /bucket/put?{query} HTTP/1.1\r\nAuthorization: Bearer g-live\r\n{extra}\r\n{body}"
+                )
+                .into_bytes()
+            };
+            let bad_key = exchange(cmds.clone(), put("key=..%2Fx", "Content-Length: 1\r\n", "x")).await;
+            assert!(bad_key.starts_with("HTTP/1.1 400"), "{bad_key}");
+            let ambiguous = exchange(
+                cmds.clone(),
+                put("key=b", "Content-Length: 1\r\nTransfer-Encoding: chunked\r\n", "x"),
+            )
+            .await;
+            assert!(ambiguous.contains("malformed body"), "{ambiguous}");
+            let refused = exchange(cmds.clone(), put("key=refused", "Content-Length: 1\r\n", "x")).await;
+            assert!(refused.starts_with("HTTP/1.1 413"), "{refused}");
+            assert!(refused.contains("payload_too_large"), "{refused}");
+            let broken = exchange(
+                cmds.clone(),
+                put("key=broken", "Transfer-Encoding: chunked\r\n", "zz\r\nnot hex\r\n0\r\n\r\n"),
+            )
+            .await;
+            assert!(broken.starts_with("HTTP/1.1 400"), "{broken}");
+            assert!(!bucket.objects.borrow().contains_key("broken"), "a broken body is not stored");
+            let wrong = exchange(cmds.clone(), get("g-live", "key=a.clean").into_iter().map(|b| if b == b'G' { b'D' } else { b }).collect()).await;
+            assert!(wrong.starts_with("HTTP/1.1 404"), "{wrong}");
         })
         .await;
 }

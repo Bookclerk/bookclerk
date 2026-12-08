@@ -9821,6 +9821,110 @@ tcp = {tcp}
         assert_eq!(body["pending"]["lines"], serde_json::json!([]));
     }
 
+    /// A bucket binding's destination and folder are approved with the
+    /// grant, normalized, and kept by a later approval that sends none.
+    #[tokio::test]
+    async fn plugin_consent_maps_bucket_bindings_to_a_folder() {
+        use axum::extract::{Path, Query, State};
+        use axum::Json;
+
+        const DEST: &str = "6f1c2c43-6e43-4a43-9a43-4b1c2c436e43";
+        let files = tempfile::tempdir().unwrap();
+        let root = files.path().join("plugins").join("bucket_echo");
+        std::fs::create_dir_all(&root).unwrap();
+        let bin = root.join("guest");
+        std::fs::write(&bin, b"#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(
+            root.join("plugin.toml"),
+            r#"
+api_version = 3
+id = "bucket_echo"
+version = "0.1.0"
+runtime = "native"
+command = "./guest"
+entrypoints = ["cli"]
+
+[[buckets]]
+binding = "FILES"
+
+[capabilities.network]
+mode = "deny"
+"#,
+        )
+        .unwrap();
+        let cfg = Config::load(Some(files.path().to_path_buf()), None).unwrap();
+        let state = consent_test_state(cfg).await;
+        let Json(view) = super::get_plugin_consent(
+            State(state.clone()),
+            Path("bucket_echo".to_string()),
+            Query(super::PluginConsentQuery::default()),
+        )
+        .await
+        .expect("consent");
+        let body = serde_json::to_value(&view).unwrap();
+        assert!(body["request"]["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b == "bucket:FILES"));
+        // No storage destination is deployed in this state.
+        assert!(body.get("bucket_destinations").is_none(), "{body}");
+
+        let approve = |grant: Option<super::PluginGrantOverride>| {
+            super::post_plugin_consent(
+                State(state.clone()),
+                Path("bucket_echo".to_string()),
+                Query(super::PluginConsentQuery::default()),
+                Json(super::PluginConsentApproveRequest {
+                    approve: true,
+                    grant,
+                    setting_destinations: Vec::new(),
+                }),
+            )
+        };
+        let target = |prefix: &str| super::BucketTargetView {
+            destination: DEST.into(),
+            prefix: prefix.into(),
+        };
+        let refused = approve(Some(super::PluginGrantOverride {
+            bucket_targets: Some(std::collections::BTreeMap::from([(
+                "FILES".to_string(),
+                target("../escape"),
+            )])),
+            ..super::PluginGrantOverride::default()
+        }))
+        .await;
+        assert!(
+            refused.is_err(),
+            "a folder outside the destination is refused"
+        );
+
+        let Json(after) = approve(Some(super::PluginGrantOverride {
+            bucket_targets: Some(std::collections::BTreeMap::from([(
+                "FILES".to_string(),
+                target("obs/logs"),
+            )])),
+            ..super::PluginGrantOverride::default()
+        }))
+        .await
+        .expect("approve");
+        let body = serde_json::to_value(&after).unwrap();
+        assert_eq!(body["covered"], true, "{body}");
+        let expected =
+            serde_json::json!({ "FILES": { "destination": DEST, "prefix": "obs/logs/" } });
+        assert_eq!(body["existing"]["bucketTargets"], expected, "{body}");
+
+        // An approval without targets (the CLI) keeps the stored mapping.
+        let Json(again) = approve(None).await.expect("re-approve");
+        let body = serde_json::to_value(&again).unwrap();
+        assert_eq!(body["existing"]["bucketTargets"], expected, "{body}");
+    }
+
     /// Stages a native plugin whose `server_url` setting names a fetch
     /// destination (default `default_url`) and whose `db` setting names a
     /// TCP one.

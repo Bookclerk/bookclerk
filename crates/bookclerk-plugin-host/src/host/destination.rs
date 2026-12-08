@@ -776,6 +776,30 @@ mod registry_tests {
         )
     }
 
+    /// A bucket binding reaches only a deployed destination's backend,
+    /// through the registry, never a drop folder's.
+    #[tokio::test]
+    async fn bucket_backends_resolve_deployed_destinations_only() {
+        use crate::BucketBackends;
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+        let mut registry = DestinationRegistry::default();
+        deploy(&mut registry, "books", "local", &dirs[0]).unwrap();
+        deploy_as(
+            &mut registry,
+            "drop",
+            "local",
+            &dirs[1],
+            StorageRole::Intake,
+        )
+        .unwrap();
+        assert!(registry.destination_backend("books").is_some());
+        assert!(registry.destination_backend("drop").is_none());
+        assert!(registry.destination_backend("missing").is_none());
+        let shared = Arc::new(tokio::sync::RwLock::new(registry));
+        assert!(shared.backend("books").await.is_some());
+        assert!(shared.backend("drop").await.is_none());
+    }
+
     #[tokio::test]
     async fn a_drop_folder_is_never_a_destination() {
         let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();

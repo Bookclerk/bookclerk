@@ -257,3 +257,155 @@ mode = "deny"
     grant.bindings.clear();
     assert!(HostBuckets::granted(Some(backends), &manifest, &grant).is_none());
 }
+
+#[test]
+fn storage_errors_reach_the_guest_as_kinds_only() {
+    use bookclerk_storage::StorageError;
+    let cases = [
+        (
+            StorageError::NotFound("/srv/root/k".into()),
+            PluginErrorCode::NotFound,
+        ),
+        (
+            StorageError::InvalidKey("k".into()),
+            PluginErrorCode::InvalidParams,
+        ),
+        (
+            StorageError::PayloadTooLarge("k".into()),
+            PluginErrorCode::PayloadTooLarge,
+        ),
+        (
+            StorageError::Integrity("k".into()),
+            PluginErrorCode::InvalidParams,
+        ),
+        (
+            StorageError::Conflict("k".into()),
+            PluginErrorCode::Conflict,
+        ),
+        (
+            StorageError::InvalidCursor("c".into()),
+            PluginErrorCode::InvalidCursor,
+        ),
+        (
+            StorageError::Io(std::io::Error::other("/srv/root")),
+            PluginErrorCode::Unavailable,
+        ),
+        (
+            StorageError::S3("bucket".into()),
+            PluginErrorCode::Unavailable,
+        ),
+        (
+            StorageError::Remote("r".into()),
+            PluginErrorCode::Unavailable,
+        ),
+        (
+            StorageError::Other(anyhow::anyhow!("/srv")),
+            PluginErrorCode::Unavailable,
+        ),
+    ];
+    for (err, code) in cases {
+        let mapped = super::guest_error(err);
+        assert_eq!(mapped.code, code);
+        assert!(!mapped.message.contains("/srv"), "{}", mapped.message);
+    }
+}
+
+/// A manifest with the given bucket bindings and no network.
+fn bucket_manifest(bindings: &[&str]) -> PluginManifest {
+    let rows: String = bindings
+        .iter()
+        .map(|b| format!("[[buckets]]\nbinding = \"{b}\"\n\n"))
+        .collect();
+    PluginManifest::parse(&format!(
+        "api_version = 3\nid = \"bucket_probe\"\nversion = \"0.1.0\"\nruntime = \"workerd\"\n\
+         entrypoints = [\"cli\"]\n\n[workerd]\ncompatibility_date = \"2026-08-01\"\n\
+         main_module = \"index.js\"\n\n{rows}[capabilities.network]\nmode = \"deny\"\n"
+    ))
+    .expect("manifest")
+}
+
+#[test]
+fn an_unusable_stored_prefix_is_not_handed_out() {
+    let manifest = bucket_manifest(&["FILES"]);
+    let mut grant = crate::consent::consent_request_alias(&manifest);
+    grant.bucket_targets = BTreeMap::from([(
+        "FILES".to_string(),
+        BucketTarget {
+            destination: DEST.into(),
+            prefix: "../escape/".into(),
+        },
+    )]);
+    let backends: Arc<dyn BucketBackends> = Arc::new(OneBackend(None));
+    let granted = HostBuckets::granted(Some(backends), &manifest, &grant);
+    assert!(granted.is_none_or(|g| g.bindings().is_empty()));
+}
+
+#[test]
+fn bucket_targets_are_checked_and_normalized_on_approval() {
+    use crate::consent::{granted_buckets, validated_bucket_targets};
+    let manifest = bucket_manifest(&["FILES", "CACHE"]);
+    let grant = crate::consent::consent_request_alias(&manifest);
+    assert_eq!(granted_buckets(&grant), ["CACHE", "FILES"]);
+    let target = |destination: &str, prefix: &str| BucketTarget {
+        destination: destination.into(),
+        prefix: prefix.into(),
+    };
+    let ok = validated_bucket_targets(
+        &BTreeMap::from([("FILES".to_string(), target(DEST, " obs/logs "))]),
+        &grant.bindings,
+    )
+    .expect("valid target");
+    assert_eq!(ok["FILES"], target(DEST, "obs/logs/"));
+    for (binding, bad) in [
+        ("OTHER", target(DEST, "obs")),
+        ("FILES", target("not-an-id", "obs")),
+        ("FILES", target(DEST, "")),
+        ("FILES", target(DEST, "a/../b")),
+    ] {
+        assert!(
+            validated_bucket_targets(
+                &BTreeMap::from([(binding.to_string(), bad)]),
+                &grant.bindings
+            )
+            .is_err(),
+            "{binding}"
+        );
+    }
+}
+
+#[test]
+fn a_changed_mapping_changes_the_grant_and_drops_with_its_binding() {
+    let manifest = bucket_manifest(&["FILES"]);
+    let request = crate::consent::consent_request_alias(&manifest);
+    let mut stored = request.clone();
+    stored.bucket_targets = BTreeMap::from([(
+        "FILES".to_string(),
+        BucketTarget {
+            destination: DEST.into(),
+            prefix: "obs/".into(),
+        },
+    )]);
+    let before = crate::authority::grant_revision(&request);
+    let mapped = crate::authority::grant_revision(&stored);
+    assert_ne!(
+        before, mapped,
+        "mapping a bucket changes the grant revision"
+    );
+    let mut moved = stored.clone();
+    if let Some(target) = moved.bucket_targets.get_mut("FILES") {
+        target.prefix = "elsewhere/".into();
+    }
+    assert_ne!(mapped, crate::authority::grant_revision(&moved));
+    assert_ne!(
+        crate::authority::authority_revision(&stored),
+        crate::authority::authority_revision(&moved)
+    );
+    // The effective grant keeps the mapping while the binding is requested
+    // and approved, and drops it once a new version stops asking for it.
+    let kept = crate::consent::effective_grant(&stored, &request);
+    assert_eq!(kept.bucket_targets, stored.bucket_targets);
+    let newer = crate::consent::consent_request_alias(&bucket_manifest(&[]));
+    assert!(crate::consent::effective_grant(&stored, &newer)
+        .bucket_targets
+        .is_empty());
+}
