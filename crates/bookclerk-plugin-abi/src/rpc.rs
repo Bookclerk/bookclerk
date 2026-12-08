@@ -6407,6 +6407,20 @@ pub fn decode_empty_reply_bytes(bytes: &[u8]) -> Result<()> {
     read_empty(reader.get_root().map_err(from_capnp)?)
 }
 
+/// Decodes a standalone `commitTransaction` results message the way the
+/// host decodes an adapter's commit answer, for the `abi_decode` fuzz
+/// target and its corpus replay.
+///
+/// # Errors
+///
+/// The adapter's typed error, `outcome_unknown` for an answer that says
+/// nothing legible about the engine (see `read_commit_reply`), or a framing
+/// failure when the buffer is not a valid unpacked single-segment message.
+pub fn decode_commit_reply_bytes(bytes: &[u8]) -> Result<()> {
+    let reader = crate::db_rpc::read_unpacked_message_within(bytes, crate::MAX_SCALAR_BYTES)?;
+    read_commit_reply(reader.get_root().map_err(commit_read_error)?)
+}
+
 /// Decodes a standalone `PluginError` message the way the host decodes a
 /// guest's error, for the `abi_decode` fuzz target and its corpus replay.
 ///

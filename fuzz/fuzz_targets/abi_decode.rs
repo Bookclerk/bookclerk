@@ -4,7 +4,8 @@
 //! the hand-written reply helpers every payload-free guest reply and guest
 //! error goes through (`read_empty`, `read_error`), and the unit-handle
 //! replies backup and restore read (`DbUnitHandleReply`,
-//! `StagedUnitCommitReply`).
+//! `StagedUnitCommitReply`), and the `commitTransaction` answer, checked
+//! against the outcome oracle in `fuzz/oracles/commit_reply.rs`.
 //!
 //! The first input byte selects the decoder; the rest is the unpacked
 //! single-segment message. Each decoder runs with the traversal budget the
@@ -30,7 +31,10 @@ const HAND_WRITTEN: u8 = 6;
 
 /// Hand-written decoders after the generated table (appended so existing
 /// seeds keep their selectors).
-const TRAILING: u8 = 2;
+const TRAILING: u8 = 3;
+
+#[path = "../oracles/commit_reply.rs"]
+mod commit_reply;
 
 /// Largest message worth decoding; the wire caps replies far below this.
 const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -76,11 +80,12 @@ fuzz_target!(|data: &[u8]| {
             Ok(handle) => assert!(!handle.id.is_empty(), "a decoded handle has an id"),
             Err(err) => check_limit_parsers(&err),
         },
-        trailing if trailing > total => {
+        trailing if trailing == total + 1 => {
             if let Err(err) = decode_staged_commit_reply_bytes(bytes) {
                 check_limit_parsers(&err);
             }
         }
+        trailing if trailing > total + 1 => commit_reply::check(bytes),
         generated => {
             let _ = read_any_message(generated - HAND_WRITTEN, bytes);
         }

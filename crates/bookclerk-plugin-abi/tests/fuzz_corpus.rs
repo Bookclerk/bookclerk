@@ -55,7 +55,10 @@ const ABI_DECODE_HAND_WRITTEN: u8 = 6;
 
 /// Hand-written decoders `abi_decode` appends after the generated table;
 /// matches `TRAILING` in `fuzz/fuzz_targets/abi_decode.rs`.
-const ABI_DECODE_TRAILING: u8 = 2;
+const ABI_DECODE_TRAILING: u8 = 3;
+
+#[path = "../../../fuzz/oracles/commit_reply.rs"]
+mod commit_reply_oracle;
 
 /// Mirrors `fuzz/fuzz_targets/abi_decode.rs`: the first byte selects the
 /// decoder, the rest is the message.
@@ -106,9 +109,10 @@ fn fuzz_corpus_abi_decode_does_not_panic() {
                     assert!(!handle.id.is_empty(), "{}: empty handle id", path.display());
                 }
             }
-            trailing if trailing > total => {
+            trailing if trailing == total + 1 => {
                 let _ = bookclerk_plugin_abi::decode_staged_commit_reply_bytes(bytes);
             }
+            trailing if trailing > total + 1 => commit_reply_oracle::check(bytes),
             generated => {
                 let _ = bookclerk_plugin_abi::read_any_message(generated - HAND_WRITTEN, bytes);
             }
@@ -944,6 +948,39 @@ fn limit_error_envelope_seeds_are_current() {
         let err = bookclerk_plugin_abi::decode_empty_reply_bytes(bytes).expect_err("err member");
         assert_eq!(err.code, code);
     }
+    // The same answers as `commitTransaction` results, through the
+    // commit-specific decoder: an absent result and an error without a
+    // code are unknown outcomes, never aborts.
+    type CommitResults<'a> = bookclerk_plugin_abi::plugin_capnp::adapter_database_session::commit_transaction_results::Builder<'a>;
+    let commit_results = |err: Option<&PluginError>| {
+        message_bytes(|m| {
+            let mut results = m.init_root::<CommitResults<'_>>();
+            let mut reply = results.reborrow().init_result();
+            match err {
+                Some(err) => write_error(reply.init_err(), err, ""),
+                None => reply.set_ok(()),
+            }
+        })
+    };
+    let results_ok = commit_results(None);
+    let results_aborted = commit_results(Some(&PluginError::transaction_aborted(
+        "serialization failure",
+    )));
+    let results_no_code = commit_results(Some(&PluginError::from_wire("", "no code")));
+    let results_absent = message_bytes(|m| {
+        m.init_root::<CommitResults<'_>>();
+    });
+    assert!(bookclerk_plugin_abi::decode_commit_reply_bytes(&results_ok).is_ok());
+    for (bytes, code) in [
+        (&results_aborted, PluginErrorCode::TransactionAborted),
+        (&results_no_code, PluginErrorCode::OutcomeUnknown),
+        (&results_absent, PluginErrorCode::OutcomeUnknown),
+    ] {
+        let err = bookclerk_plugin_abi::decode_commit_reply_bytes(bytes).expect_err("not done");
+        assert_eq!(err.code, code);
+        commit_reply_oracle::check(bytes);
+    }
+    let commit_selector = ABI_DECODE_HAND_WRITTEN + bookclerk_plugin_abi::READ_ANY_COUNT + 2;
     assert_eq!(
         bookclerk_plugin_abi::decode_plugin_error_bytes(&error_details)
             .expect("plugin error")
@@ -966,6 +1003,22 @@ fn limit_error_envelope_seeds_are_current() {
         ("empty_reply_limit_error.bin", 4u8, &empty_err),
         ("commit_reply_transaction_aborted.bin", 4u8, &commit_aborted),
         ("commit_reply_outcome_unknown.bin", 4u8, &commit_unknown),
+        ("commit_results_ok.bin", commit_selector, &results_ok),
+        (
+            "commit_results_aborted.bin",
+            commit_selector,
+            &results_aborted,
+        ),
+        (
+            "commit_results_no_code.bin",
+            commit_selector,
+            &results_no_code,
+        ),
+        (
+            "commit_results_absent.bin",
+            commit_selector,
+            &results_absent,
+        ),
         ("plugin_error_limit_details.bin", 5u8, &error_details),
         ("plugin_error_array_details.bin", 5u8, &error_bad_details),
     ] {

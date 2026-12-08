@@ -358,19 +358,19 @@ pub use roles::{
 #[cfg(feature = "host")]
 pub use rpc::AdapterSessionHandle;
 pub use rpc::{
-    byte_source_from_async_read, connect_plugin, connect_socket_broker, decode_empty_reply_bytes,
-    decode_plugin_error_bytes, pull_byte_source_to_writer, read_delete_if_match,
-    roundtrip_event_read_message, roundtrip_socket_message, roundtrip_webhook_message,
-    serve_plugin, serve_plugin_stdio, serve_socket_broker, AiModelsClient, AiRunnerClient,
-    ContentSourceClient, DatabaseClient, DestinationClient, DestinationServer, EventConsumerClient,
-    EventPublisherClient, EventReadCodec, EventReadMessage, HostBindings, IngressClient,
-    JobRunnerClient, KvNamespaceClient, MediaDownloaderClient, MetadataFilesClient,
-    MetadataProviderClient, NoOrigin, NotificationRaiserClient, NotifierClient, OidcClient,
-    OpenedEntrypoints, OriginClient, PluginCliClient, PluginClient, PluginServer,
-    ProvisioningClient, QueueConsumerClient, QueueProducerClient, RemoteLibraryClient,
-    ScheduledHandlerClient, SocketCodec, SocketHandlerClient, SocketWireMessage, SocketsClient,
-    SourceClient, SourceServer, WebhookCodec, WebhookHandlerClient, WebhookWireMessage,
-    WebhooksClient,
+    byte_source_from_async_read, connect_plugin, connect_socket_broker, decode_commit_reply_bytes,
+    decode_empty_reply_bytes, decode_plugin_error_bytes, pull_byte_source_to_writer,
+    read_delete_if_match, roundtrip_event_read_message, roundtrip_socket_message,
+    roundtrip_webhook_message, serve_plugin, serve_plugin_stdio, serve_socket_broker,
+    AiModelsClient, AiRunnerClient, ContentSourceClient, DatabaseClient, DestinationClient,
+    DestinationServer, EventConsumerClient, EventPublisherClient, EventReadCodec, EventReadMessage,
+    HostBindings, IngressClient, JobRunnerClient, KvNamespaceClient, MediaDownloaderClient,
+    MetadataFilesClient, MetadataProviderClient, NoOrigin, NotificationRaiserClient,
+    NotifierClient, OidcClient, OpenedEntrypoints, OriginClient, PluginCliClient, PluginClient,
+    PluginServer, ProvisioningClient, QueueConsumerClient, QueueProducerClient,
+    RemoteLibraryClient, ScheduledHandlerClient, SocketCodec, SocketHandlerClient,
+    SocketWireMessage, SocketsClient, SourceClient, SourceServer, WebhookCodec,
+    WebhookHandlerClient, WebhookWireMessage, WebhooksClient,
 };
 pub use rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, HealthOk, JobCheckpoint, JobInvocation,

@@ -310,6 +310,40 @@ async fn register(scope: &SessionScope, kind: HandleKind, replaces_in_place: boo
     }
 }
 
+/// Registers a snapshot or transaction that just opened, unless its session
+/// closed while it was opening: then the new worker is released at once
+/// rather than left holding its connection and budget slot unowned.
+///
+/// # Errors
+///
+/// `invalid_params` when the session closed meanwhile, after the release.
+async fn register_open(scope: &SessionScope, kind: HandleKind) -> Result<DbUnitHandle> {
+    {
+        // Checked under the table lock that `close` sweeps with, so a
+        // handle is either swept by `close` or refused here.
+        let mut handles = HANDLES.lock().await;
+        if !scope.is_closed() {
+            let id = uuid::Uuid::new_v4().to_string();
+            sweep_expired(&mut handles, tokio::time::Instant::now());
+            handles.insert(
+                id.clone(),
+                HandleEntry {
+                    owner: Arc::clone(&scope.key),
+                    kind,
+                },
+            );
+            return Ok(DbUnitHandle {
+                id,
+                replaces_in_place: false,
+            });
+        }
+    }
+    if let Err(err) = release(kind).await {
+        tracing::warn!(error = %err, "could not release a handle opened on a closed session");
+    }
+    Err(session_closed())
+}
+
 /// How long an expired snapshot or transaction handle stays listed after
 /// its lifetime, so a late call still hears `deadline_exceeded` rather than
 /// `not_found`. Past it the entry is dropped: its worker already ended the
@@ -443,7 +477,7 @@ pub async fn guest_open_snapshot(
         lifetime,
     )
     .await?;
-    Ok(register(scope, HandleKind::Snapshot { txn_id, expires }, false).await)
+    register_open(scope, HandleKind::Snapshot { txn_id, expires }).await
 }
 
 /// Opens a `beginTransaction` handle: a serializable read-write transaction
@@ -478,7 +512,7 @@ pub async fn guest_begin_transaction(
         lifetime_ms = u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX),
         "database transaction handle opened"
     );
-    Ok(register(scope, HandleKind::Transaction { txn_id, expires }, false).await)
+    register_open(scope, HandleKind::Transaction { txn_id, expires }).await
 }
 
 /// Takes the budget and begins a snapshot or transaction worker within
@@ -861,6 +895,33 @@ mod tests {
         bookclerk_plugin_database_sqlite::open_memory()
             .await
             .expect("memory database")
+    }
+
+    #[tokio::test]
+    async fn a_handle_that_opens_after_its_session_closed_is_refused() {
+        let scope = SessionScope::new();
+        scope.close().await;
+        assert!(scope.is_closed());
+        let err = register_open(
+            &scope,
+            HandleKind::Snapshot {
+                txn_id: "never-routed".into(),
+                expires: tokio::time::Instant::now(),
+            },
+        )
+        .await
+        .expect_err("closed session");
+        assert_eq!(err.code, PluginErrorCode::InvalidParams);
+        assert!(!HANDLES
+            .lock()
+            .await
+            .values()
+            .any(|entry| entry.owner == scope.key));
+        let budget = scope
+            .take_budget(tokio::time::Instant::now() + std::time::Duration::from_millis(50))
+            .await
+            .expect_err("no new handle on a closed session");
+        assert_eq!(budget.code, PluginErrorCode::InvalidParams);
     }
 
     #[test]
