@@ -6579,7 +6579,7 @@
       "name": "Entrypoints",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 19,
+      "pointerCount": 20,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -6772,6 +6772,16 @@
             "name": "Provisioning"
           },
           "offset": 18
+        },
+        {
+          "name": "observabilityDestination",
+          "codeOrder": 19,
+          "discriminantValue": null,
+          "type": {
+            "kind": "interface",
+            "name": "ObservabilityDestination"
+          },
+          "offset": 19
         }
       ]
     },
@@ -13828,6 +13838,383 @@
         }
       ]
     },
+    "ObservabilityBatch": {
+      "name": "ObservabilityBatch",
+      "file": "plugin.capnp",
+      "dataWords": 5,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "signal",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "ObservabilitySignal"
+          },
+          "offset": 0
+        },
+        {
+          "name": "encoding",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "ObservabilityEncoding"
+          },
+          "offset": 1
+        },
+        {
+          "name": "body",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "data"
+          },
+          "offset": 0
+        },
+        {
+          "name": "recordCount",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 1
+        },
+        {
+          "name": "attempt",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 2
+        },
+        {
+          "name": "droppedRecords",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 2
+        },
+        {
+          "name": "temporality",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "MetricsTemporality"
+          },
+          "offset": 6
+        },
+        {
+          "name": "firstTimeUnixNano",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 3
+        },
+        {
+          "name": "lastTimeUnixNano",
+          "codeOrder": 8,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 4
+        }
+      ]
+    },
+    "ObservabilityDestination.health$Params": {
+      "name": "ObservabilityDestination.health$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 0,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": []
+    },
+    "ObservabilityDestination.health$Results": {
+      "name": "ObservabilityDestination.health$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "HealthReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ObservabilityDestination.logs$Params": {
+      "name": "ObservabilityDestination.logs$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "batch",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityBatch"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ObservabilityDestination.logs$Results": {
+      "name": "ObservabilityDestination.logs$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ObservabilityDestination.metrics$Params": {
+      "name": "ObservabilityDestination.metrics$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "batch",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityBatch"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ObservabilityDestination.metrics$Results": {
+      "name": "ObservabilityDestination.metrics$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ObservabilityDestination.traces$Params": {
+      "name": "ObservabilityDestination.traces$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "batch",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityBatch"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ObservabilityDestination.traces$Results": {
+      "name": "ObservabilityDestination.traces$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ObservabilityOutcome": {
+      "name": "ObservabilityOutcome",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 4,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "void"
+          },
+          "offset": 0
+        },
+        {
+          "name": "partial",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityPartial"
+          },
+          "offset": 0
+        },
+        {
+          "name": "retry",
+          "codeOrder": 2,
+          "discriminantValue": 2,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityRetry"
+          },
+          "offset": 0
+        },
+        {
+          "name": "failed",
+          "codeOrder": 3,
+          "discriminantValue": 3,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ObservabilityPartial": {
+      "name": "ObservabilityPartial",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "rejectedRecords",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 0
+        },
+        {
+          "name": "message",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ObservabilityReply": {
+      "name": "ObservabilityReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityOutcome"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ObservabilityRetry": {
+      "name": "ObservabilityRetry",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "retryAfterMs",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
+        },
+        {
+          "name": "message",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "Oidc.authenticateUser$Params": {
       "name": "Oidc.authenticateUser$Params",
       "file": "plugin.capnp",
@@ -20362,7 +20749,8 @@
         "notifier",
         "ingress",
         "ai",
-        "provisioning"
+        "provisioning",
+        "observabilityDestination"
       ]
     },
     "Explicitness": {
@@ -20468,6 +20856,14 @@
         "explicitness"
       ]
     },
+    "MetricsTemporality": {
+      "name": "MetricsTemporality",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "cumulative",
+        "delta"
+      ]
+    },
     "NotificationAlertAction": {
       "name": "NotificationAlertAction",
       "file": "plugin.capnp",
@@ -20520,6 +20916,23 @@
         "changed",
         "upserted",
         "removed"
+      ]
+    },
+    "ObservabilityEncoding": {
+      "name": "ObservabilityEncoding",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "otlpJson",
+        "otlpProtobuf"
+      ]
+    },
+    "ObservabilitySignal": {
+      "name": "ObservabilitySignal",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "logs",
+        "traces",
+        "metrics"
       ]
     },
     "OfferedAacProfile": {
@@ -21403,6 +21816,36 @@
         }
       ]
     },
+    "ObservabilityDestination": {
+      "name": "ObservabilityDestination",
+      "file": "plugin.capnp",
+      "methods": [
+        {
+          "name": "health",
+          "ordinal": 0,
+          "params": "ObservabilityDestination.health$Params",
+          "results": "ObservabilityDestination.health$Results"
+        },
+        {
+          "name": "logs",
+          "ordinal": 1,
+          "params": "ObservabilityDestination.logs$Params",
+          "results": "ObservabilityDestination.logs$Results"
+        },
+        {
+          "name": "traces",
+          "ordinal": 2,
+          "params": "ObservabilityDestination.traces$Params",
+          "results": "ObservabilityDestination.traces$Results"
+        },
+        {
+          "name": "metrics",
+          "ordinal": 3,
+          "params": "ObservabilityDestination.metrics$Params",
+          "results": "ObservabilityDestination.metrics$Results"
+        }
+      ]
+    },
     "Oidc": {
       "name": "Oidc",
       "file": "plugin.capnp",
@@ -22047,6 +22490,21 @@
       "file": "plugin.capnp",
       "value": 4096
     },
+    "maxObservabilityBatchBytes": {
+      "name": "maxObservabilityBatchBytes",
+      "file": "plugin.capnp",
+      "value": 491520
+    },
+    "maxObservabilityMessageBytes": {
+      "name": "maxObservabilityMessageBytes",
+      "file": "plugin.capnp",
+      "value": 1024
+    },
+    "maxObservabilityRetryAfterMs": {
+      "name": "maxObservabilityRetryAfterMs",
+      "file": "plugin.capnp",
+      "value": 300000
+    },
     "maxOriginHeaderBytes": {
       "name": "maxOriginHeaderBytes",
       "file": "plugin.capnp",
@@ -22266,6 +22724,11 @@
       "name": "maxWebhookVisibilityMs",
       "file": "plugin.capnp",
       "value": 43200000
+    },
+    "observabilityCallDeadlineMs": {
+      "name": "observabilityCallDeadlineMs",
+      "file": "plugin.capnp",
+      "value": 30000
     }
   }
 }

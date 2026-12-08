@@ -2411,6 +2411,13 @@ fn fill_entrypoints(mut b: entrypoints::Builder<'_>, eps: Entrypoints, window: u
             },
         ));
     }
+    if let Some(x) = eps.observability_destination {
+        b.set_observability_destination(capnp_rpc::new_client(
+            observability_glue::ObservabilityDestinationServer {
+                inner: Arc::from(x),
+            },
+        ));
+    }
 }
 
 /// Encode plugin OIDC client templates into a Cap'n Proto `oidcClients` ok payload.
@@ -4722,6 +4729,8 @@ pub struct OpenedEntrypoints {
     pub ai: Option<AiModelsClient>,
     /// `provisioning` entrypoint.
     pub provisioning: Option<ProvisioningClient>,
+    /// `observabilityDestination` entrypoint.
+    pub observability_destination: Option<ObservabilityDestinationClient>,
 }
 
 /// Host bootstrap client for a plugin vat.
@@ -5036,6 +5045,13 @@ impl PluginClient {
             },
             provisioning: if eps.has_provisioning() {
                 Some(ProvisioningClient::new(eps.get_provisioning()?))
+            } else {
+                None
+            },
+            observability_destination: if eps.has_observability_destination() {
+                Some(ObservabilityDestinationClient::new(
+                    eps.get_observability_destination()?,
+                ))
             } else {
                 None
             },
@@ -7141,6 +7157,10 @@ pub use origin_glue::{IngressClient, NoOrigin, OriginClient};
 #[path = "rpc_provisioning.rs"]
 mod provisioning_glue;
 pub use provisioning_glue::ProvisioningClient;
+
+#[path = "rpc_observability.rs"]
+mod observability_glue;
+pub use observability_glue::ObservabilityDestinationClient;
 
 #[path = "rpc_sockets.rs"]
 mod sockets_glue;

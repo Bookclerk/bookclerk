@@ -8373,6 +8373,250 @@
         "x-bookclerk-access": "The operator (token or session) only."
       }
     },
+    "/api/config/domains/core.observability": {
+      "get": {
+        "tags": [
+          "Configuration"
+        ],
+        "summary": "`GET /api/config/domains/core.observability`.",
+        "operationId": "get_observability_domain",
+        "responses": {
+          "200": {
+            "description": "The `core.observability` settings, or the defaults at revision 0 when none were saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservabilityDomainResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Operator authentication is required. Sign in with your operator token.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller's role does not allow this route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "forbidden",
+                  "message": "You do not have access to this resource.",
+                  "status": 403
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The configuration could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator (token or session) only."
+      },
+      "put": {
+        "tags": [
+          "Configuration"
+        ],
+        "summary": "`PUT /api/config/domains/core.observability`.",
+        "operationId": "put_observability_domain",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutObservabilityDomainRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The settings after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservabilityDomainResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A value is out of range, or a destination name matches no observability destination instance that carries the signal. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "destination `loki` does not carry traces"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Operator authentication is required. Sign in with your operator token.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller's role does not allow this route. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "forbidden",
+                  "message": "You do not have access to this resource.",
+                  "status": 403
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`expected_revision` is stale; `current_revision` is the revision to retry against.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisionConflict"
+                },
+                "example": {
+                  "current_revision": 4,
+                  "error": "revision_conflict"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `expected_revision` at line 1 column 2"
+              }
+            }
+          },
+          "500": {
+            "description": "The configuration could not be read or written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The installed plugins could not be listed to check the destination names; nothing was written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the installed plugins could not be listed; try again"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator (token or session) only."
+      }
+    },
     "/api/config/plugin-instances": {
       "get": {
         "tags": [
@@ -65125,6 +65369,38 @@
           "personal"
         ]
       },
+      "DestinationOptions": {
+        "type": "object",
+        "description": "Options for one destination.",
+        "properties": {
+          "redaction": {
+            "$ref": "#/components/schemas/Redaction",
+            "description": "How much is removed before records reach the destination."
+          },
+          "service_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`service.name` sent to this destination; `bookclerkd` when absent.",
+            "example": "bookclerkd"
+          },
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`deployment.environment.name` sent to this destination, if any.",
+            "example": "home"
+          },
+          "host_name": {
+            "type": "boolean",
+            "description": "Whether `host.name` is sent. Off by default: it can name a person's\ncomputer.",
+            "example": false
+          }
+        },
+        "additionalProperties": false
+      },
       "DeviceInfoBody": {
         "type": "object",
         "description": "The device an app plays on, as it describes itself.",
@@ -69772,6 +70048,17 @@
           }
         }
       },
+      "LogLevel": {
+        "type": "string",
+        "description": "A log severity, least to most severe.",
+        "enum": [
+          "trace",
+          "debug",
+          "info",
+          "warn",
+          "error"
+        ]
+      },
       "LoginBegin": {
         "type": "object",
         "description": "Login-name or email used to start a discoverable-less passkey login.",
@@ -69901,6 +70188,61 @@
             "example": "492817"
           }
         }
+      },
+      "LogsSettings": {
+        "type": "object",
+        "description": "The logs signal: invocation logs, custom logs and errors.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether logs are recorded at all.",
+            "example": true
+          },
+          "head_sampling_rate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Share of units of work whose logs are kept; the top-level rate when\nabsent. Decided once per unit of work, so a kept invocation keeps\nevery one of its logs.",
+            "example": 1.0
+          },
+          "invocation_logs": {
+            "type": "boolean",
+            "description": "Whether each finished unit of work (a web request, a job, an event\ndelivery, a scheduled pass, a plugin call) writes one invocation log\nwith its outcome and duration.",
+            "example": true
+          },
+          "level": {
+            "$ref": "#/components/schemas/LogLevel",
+            "description": "Least severe level sent."
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Per-target overrides of `level`, each `target=level` (for example\n`bookclerk_library::jobs=debug`); the longest matching target prefix\nwins.",
+            "example": [
+              "bookclerk_library::jobs=debug"
+            ]
+          },
+          "persist": {
+            "type": "boolean",
+            "description": "Keep logs in the local store when one is deployed.",
+            "example": true
+          },
+          "destinations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Destination names that receive logs.",
+            "example": [
+              "otlp"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "ManifestFile": {
         "type": "object",
@@ -70279,6 +70621,76 @@
       "MetaTags": {
         "type": "object",
         "description": "The tags read from an audio file, as apps read them: always empty until\nthe stored media probe reads tags, so it serializes as `{}`."
+      },
+      "MetricsDestination": {
+        "oneOf": [
+          {
+            "type": "string",
+            "description": "A destination name; its plugin's declared temporality applies."
+          },
+          {
+            "type": "object",
+            "description": "A destination name and the temporality it receives.",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "Destination name.",
+                "example": "otlp"
+              },
+              "temporality": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Temporality",
+                    "description": "`cumulative` (Prometheus, Mimir, Grafana Cloud) or `delta`\n(Datadog, New Relic); the plugin's declared temporality when\nabsent."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One entry of `metrics.destinations`."
+      },
+      "MetricsSettings": {
+        "type": "object",
+        "description": "The metrics signal: built-in metrics collected every interval.\n\nMetrics have no head sampling: an aggregate costs the same however busy\nthe library is.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether metrics are recorded at all.",
+            "example": true
+          },
+          "interval": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Seconds between two collections, 10 to 3600.",
+            "example": 60,
+            "minimum": 0
+          },
+          "built_in": {
+            "type": "boolean",
+            "description": "Whether the host's built-in metrics are recorded.",
+            "example": true
+          },
+          "persist": {
+            "type": "boolean",
+            "description": "Keep metrics in the local store when one is deployed.",
+            "example": true
+          },
+          "destinations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MetricsDestination"
+            },
+            "description": "Destinations that receive metrics: a bare name (cumulative\ntemporality) or an object choosing the temporality."
+          }
+        },
+        "additionalProperties": false
       },
       "MfaPolicy": {
         "type": "object",
@@ -71598,6 +72010,87 @@
             "example": "https://www.amazon.com/ap/signin?openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0&…"
           }
         }
+      },
+      "ObservabilityDomainResponse": {
+        "type": "object",
+        "description": "Body of `GET /api/config/domains/core.observability` and of an applied\n`PUT`.",
+        "required": [
+          "revision",
+          "settings"
+        ],
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Compare-and-swap revision; send it back as `expected_revision`. 0\nwhile nobody has written the document and the defaults apply.",
+            "example": 3
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339 time of the last write, when there was one.",
+            "example": "2026-12-08T07:10:00Z"
+          },
+          "updated_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Audit identity of the last writer, when there was one.",
+            "example": "operator"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/ObservabilitySettingsV1",
+            "description": "The settings at that revision."
+          }
+        }
+      },
+      "ObservabilitySettingsV1": {
+        "type": "object",
+        "description": "Typed `core.observability` document, schema version 1.\n\nEvery field has a default, so `{}` is a valid document: observability\noff, nothing sent anywhere.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Master switch. While `false` nothing is recorded for any destination,\nwhatever the signal blocks say.",
+            "example": true
+          },
+          "head_sampling_rate": {
+            "type": "number",
+            "format": "double",
+            "description": "Share of units of work (0.0 to 1.0) whose logs and traces are kept,\nunless a signal sets its own rate.",
+            "example": 1.0
+          },
+          "logs": {
+            "$ref": "#/components/schemas/LogsSettings",
+            "description": "The logs signal."
+          },
+          "traces": {
+            "$ref": "#/components/schemas/TracesSettings",
+            "description": "The traces signal."
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/MetricsSettings",
+            "description": "The metrics signal."
+          },
+          "destinations": {
+            "type": "object",
+            "description": "Per-destination options, keyed by destination name. A destination\nwith no entry uses [`DestinationOptions::default`].",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DestinationOptions"
+            },
+            "propertyNames": {
+              "type": "string"
+            },
+            "example": {
+              "otlp": {
+                "redaction": "secrets"
+              }
+            }
+          }
+        },
+        "additionalProperties": false
       },
       "OfferJson": {
         "type": "object",
@@ -78275,6 +78768,27 @@
           }
         }
       },
+      "PutObservabilityDomainRequest": {
+        "type": "object",
+        "description": "JSON body for `PUT /api/config/domains/core.observability`.",
+        "required": [
+          "expected_revision",
+          "settings"
+        ],
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Revision the caller read (0 for the defaults of an absent document).\nA mismatch is a conflict.",
+            "example": 3
+          },
+          "settings": {
+            "$ref": "#/components/schemas/ObservabilitySettingsV1",
+            "description": "The replacement document."
+          }
+        },
+        "additionalProperties": false
+      },
       "PutOutputDomainRequest": {
         "type": "object",
         "description": "JSON body for `PUT /api/config/domains/core.output`.",
@@ -79509,6 +80023,14 @@
           }
         },
         "additionalProperties": false
+      },
+      "Redaction": {
+        "type": "string",
+        "description": "Redaction level of one destination.",
+        "enum": [
+          "secrets",
+          "reports"
+        ]
       },
       "RedeemBody": {
         "type": "object",
@@ -82699,6 +83221,14 @@
           }
         }
       },
+      "Temporality": {
+        "type": "string",
+        "description": "Metrics temporality a destination entry asks for.",
+        "enum": [
+          "cumulative",
+          "delta"
+        ]
+      },
       "TestSent": {
         "type": "object",
         "description": "The answer to a test send.",
@@ -83987,6 +84517,42 @@
             "example": true
           }
         }
+      },
+      "TracesSettings": {
+        "type": "object",
+        "description": "The traces signal: spans of the host's units of work.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether traces are recorded at all.",
+            "example": true
+          },
+          "head_sampling_rate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Share of traces kept; the top-level rate when absent. Decided once\nper trace at its root span.",
+            "example": 0.1
+          },
+          "persist": {
+            "type": "boolean",
+            "description": "Keep traces in the local store when one is deployed.",
+            "example": true
+          },
+          "destinations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Destination names that receive traces.",
+            "example": [
+              "otlp"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "TrackJson": {
         "type": "object",

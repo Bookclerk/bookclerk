@@ -2391,6 +2391,98 @@ whole library belongs to the host's jobs.
 Python authors call `await env.AI.run(model, text=[...], role="query")`.
 Native guests receive the binding as `Bindings.ai` and send `AiRunParams`.
 
+### Observability destinations
+
+Export `observabilityDestination` to send the library's logs, traces and
+metrics to one observability platform, in the manner of a Cloudflare
+Workers observability destination. The host taps its own signals after
+redaction, samples, buffers and batches them per destination and signal,
+and encodes each batch as one OTLP export request; the plugin only sends
+it. `[observability]` in
+[`plugin.toml`](manifest.md#observability-observability-destinations)
+declares the signals, the encoding and the batch limits. The settings
+that route signals to destinations are in
+[Observability](../server/observability.md).
+
+The typed methods on `ObservabilityDestination` and
+`ObservabilityDestinationEntrypoint` are:
+
+| Method | Notes |
+| --- | --- |
+| `health` | Liveness and readiness: are the settings complete and the platform reachable. Deploying the instance runs it, and a not-ok answer keeps the instance from serving |
+| `logs` | `(batch)` → outcome. One OTLP `ExportLogsServiceRequest` |
+| `traces` | `(batch)` → outcome. One OTLP `ExportTraceServiceRequest` |
+| `metrics` | `(batch)` → outcome. One OTLP `ExportMetricsServiceRequest` |
+
+A handler for a signal the manifest does not list is never called; the
+defaults answer `unsupported`.
+
+An `ObservabilityBatch` carries `signal`, `encoding` (`otlp-json` or
+`otlp-protobuf`, as declared), `body` (the redacted request, at most
+`MAX_OBSERVABILITY_BATCH_BYTES`, 480 KiB, so the call fits a workerd
+guest's 512 KiB call limit, or the declared `max_batch_bytes`), `recordCount`, `attempt` (1 for the first send,
+higher on a retry), `droppedRecords` (records of this signal the host
+lost for this destination since its previous batch, when any),
+`temporality` (of a metrics batch's sums and histograms) and
+`firstTimeUnixNano` / `lastTimeUnixNano`.
+
+The outcome is one of:
+
+- `ok`: the platform took every record.
+- `partial` `{ rejectedRecords, message? }`: the platform took the batch
+  but refused some records. Never sent again.
+- `retry` `{ retryAfterMs?, message? }`: the batch may succeed later
+  (OTLP `408`, `429`, `502`, `503`, `504` or a network failure). The host
+  waits `retryAfterMs`, capped at `MAX_OBSERVABILITY_RETRY_AFTER_MS`
+  (five minutes), or its own backoff, and sends it again.
+- `failed` `(message)`: refused for good.
+
+A thrown `unavailable`, `rate_limited`, `deadline_exceeded` or
+`cancelled` error counts as `retry` (with `details.retryAfterMs` when
+given); any other error as `failed`. A message is cut to
+`MAX_OBSERVABILITY_MESSAGE_BYTES` (1 KiB) and blanked of control
+characters, and `rejectedRecords` is capped at `recordCount`. Each call
+may run `OBSERVABILITY_CALL_DEADLINE_MS` (30 seconds); a longer one is
+dropped and retried. A batch is sent at most five times, and not once
+its records are older than 15 minutes.
+
+The host owns retries, so a handler makes one request and reports what
+happened. The SDK helpers turn an OTLP/HTTP answer into the outcome,
+reading `Retry-After` (seconds or an HTTP date) and the partial-success
+body in either encoding: `outcomeFromOtlpResponse` and
+`outcomeFromNetworkError` in TypeScript (also `@bookclerk/plugin-sdk/otlp`),
+`outcome_from_otlp_response` and `outcome_from_network_error` in Python,
+and `otlp_outcome` in the Rust SDK. The three read an answer alike: a
+rejected count is a varint, a string of ASCII digits or a whole
+non-negative JSON number, capped at 2^53 - 1 (`MAX_REJECTED_RECORDS`). A
+partial success counts its rejected records as dropped. Read the
+response body inside the same `try` as the `fetch`, so a body that
+breaks off is a network failure and is retried.
+
+```ts
+export class ObservabilityDestination extends ObservabilityDestinationEntrypoint<Env> {
+  override async logs(batch: ObservabilityBatch): Promise<ObservabilityOutcome> {
+    try {
+      const res = await fetch(`${this.env.CONFIG.endpoint}/v1/logs`, {
+        method: "POST",
+        headers: { "content-type": OTLP_PROTOBUF_CONTENT_TYPE },
+        body: new Uint8Array(batch.body),
+        redirect: "manual",
+      });
+      return await outcomeFromOtlpResponse(res);
+    } catch (err) {
+      return outcomeFromNetworkError(err);
+    }
+  }
+}
+```
+
+The host decodes each reply through one sans-IO function with its own
+fuzz target (`observability_reply`), and the SDKs' reading of a
+receiver's answer has one too (`otlp_response`). For a complete destination, see the
+first-party `otlp` plugin under
+`crates/bookclerk-plugins/optional/observability-otlp`.
+
 ### Storage entrypoints
 
 Export `storage` (there is no `kind = "output"`). Guests implement

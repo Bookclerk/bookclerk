@@ -1926,3 +1926,73 @@ pub(crate) async fn pin_storage_plugin(store: &LibraryStore, plugin_key: &str) {
     .await
     .expect("pin storage plugin schema");
 }
+
+#[tokio::test]
+async fn observability_settings_start_absent_and_commit_under_compare_and_swap() {
+    use bookclerk_observability::ObservabilitySettingsV1;
+    let _guard = master_key_test_lock_async().await;
+    let store = memory_store().await;
+    let files = tempdir().unwrap();
+    bootstrap_pair(&store, files.path()).await;
+    assert!(load_observability_settings(&store).await.unwrap().is_none());
+    let mut body: ObservabilitySettingsV1 =
+        serde_json::from_str(r#"{"enabled":true,"logs":{"destinations":["grafana"]}}"#).unwrap();
+    let created = replace_observability_settings(&store, &operator(), 0, &body, "obs-1")
+        .await
+        .unwrap();
+    let ObservabilityReplace::Applied(created) = created else {
+        panic!("first write should apply: {created:?}");
+    };
+    assert_eq!(created.revision, 1);
+    // A second creator read the same absent document and loses.
+    let raced = replace_observability_settings(&store, &operator(), 0, &body, "obs-2")
+        .await
+        .unwrap();
+    assert_eq!(
+        raced,
+        ObservabilityReplace::Conflict {
+            current_revision: 1
+        }
+    );
+    body.traces.enabled = true;
+    let updated = replace_observability_settings(&store, &operator(), 1, &body, "obs-3")
+        .await
+        .unwrap();
+    assert!(matches!(updated, ObservabilityReplace::Applied(ref doc) if doc.revision == 2));
+    let stale = replace_observability_settings(&store, &operator(), 1, &body, "obs-4")
+        .await
+        .unwrap();
+    assert_eq!(
+        stale,
+        ObservabilityReplace::Conflict {
+            current_revision: 2
+        }
+    );
+    // The same operation sent again reports the revision it made.
+    let replayed = replace_observability_settings(&store, &operator(), 1, &body, "obs-3")
+        .await
+        .unwrap();
+    assert_eq!(replayed, ObservabilityReplace::Replayed { revision: 2 });
+    body.head_sampling_rate = 2.0;
+    let invalid = replace_observability_settings(&store, &operator(), 2, &body, "obs-5")
+        .await
+        .expect_err("rate above 1");
+    assert!(
+        invalid.to_string().contains("head_sampling_rate"),
+        "{invalid}"
+    );
+    let denied = replace_observability_settings(
+        &store,
+        &ConfigActor::Member {
+            id: "member".into(),
+        },
+        2,
+        &ObservabilitySettingsV1::default(),
+        "obs-6",
+    )
+    .await;
+    assert!(denied.is_err());
+    let loaded = load_observability_settings(&store).await.unwrap().unwrap();
+    assert!(loaded.body.traces.enabled);
+    assert_eq!(loaded.revision, 2);
+}

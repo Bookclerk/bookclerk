@@ -54,6 +54,7 @@ mod report_history;
 mod report_lookup;
 mod settings;
 pub mod task;
+pub mod telemetry_tap;
 pub mod trace_context;
 mod uploads;
 

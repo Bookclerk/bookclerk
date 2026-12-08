@@ -46,6 +46,7 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "cloudflare_dns",
     "webhook",
     "email",
+    "otlp",
 ];
 
 /// Reference Echo guests staged under `$BOOKCLERK_PLUGIN_ARTIFACTS`.

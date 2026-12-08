@@ -533,6 +533,8 @@ var MAX_KV_VALUE_BYTES = 1048576;
 var MAX_FETCHED_FILES = 512;
 var MAX_FETCH_KEY_BYTES = 64;
 var MAX_FETCH_VALIDATOR_BYTES = 256;
+var MAX_OBSERVABILITY_MESSAGE_BYTES = 1024;
+var MAX_OBSERVABILITY_RETRY_AFTER_MS = 3e5;
 var MAX_KV_KEY_BYTES = 512;
 var MAX_SOCKET_FRAME_BYTES = 262144;
 var MAX_SOCKET_ATTACHMENT_BYTES = 2048;
@@ -585,6 +587,9 @@ var NOTIFY_CHECK_OUTCOMES = ["passed", "warning", "failed", "skipped"];
 var AI_TASKS = ["textEmbeddings"];
 var AI_TEXT_ROLES = ["document", "query"];
 var PROVISION_GRANT_KINDS = ["none", "apiToken", "oauthAccessToken"];
+var OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics"];
+var OBSERVABILITY_ENCODINGS = ["otlpJson", "otlpProtobuf"];
+var METRICS_TEMPORALITYS = ["cumulative", "delta"];
 var DB_TYPES = ["unspecified", "bool", "int64", "float64", "text", "bytes"];
 var DB_STATEMENT_KINDS = ["execute", "select", "returning"];
 var DB_RESULT_SELECTIONS = ["discard", "affectedRows", "rows"];
@@ -7926,6 +7931,167 @@ var EventAckParamsCodec = {
     };
   }
 };
+var ObservabilityBatchCodec = {
+  dataWords: 5,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setUint16(0, ord(OBSERVABILITY_SIGNALS, v.signal ?? OBSERVABILITY_SIGNALS[0], "ObservabilitySignal"));
+    s.setUint16(1, ord(OBSERVABILITY_ENCODINGS, v.encoding ?? OBSERVABILITY_ENCODINGS[0], "ObservabilityEncoding"));
+    s.setData(0, v.body ?? EMPTY_BYTES);
+    s.setUint32(1, v.recordCount ?? 0);
+    s.setUint32(2, v.attempt ?? 0);
+    if (v.droppedRecords !== void 0) {
+      s.setUint64(2, BigInt(v.droppedRecords ?? 0));
+    }
+    s.setUint16(6, ord(METRICS_TEMPORALITYS, v.temporality ?? METRICS_TEMPORALITYS[0], "MetricsTemporality"));
+    s.setUint64(3, BigInt(v.firstTimeUnixNano ?? 0));
+    s.setUint64(4, BigInt(v.lastTimeUnixNano ?? 0));
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      signal: fromOrd(OBSERVABILITY_SIGNALS, s.getUint16(0), "ObservabilitySignal"),
+      encoding: fromOrd(OBSERVABILITY_ENCODINGS, s.getUint16(1), "ObservabilityEncoding"),
+      body: s.getData(0),
+      recordCount: s.getUint32(1),
+      attempt: s.getUint32(2),
+      temporality: fromOrd(METRICS_TEMPORALITYS, s.getUint16(6), "MetricsTemporality"),
+      firstTimeUnixNano: Number(s.getUint64(3)),
+      lastTimeUnixNano: Number(s.getUint64(4))
+    };
+    const droppedRecordsValue = Number(s.getUint64(2));
+    if (!(droppedRecordsValue === 0)) {
+      out.droppedRecords = droppedRecordsValue;
+    }
+    return out;
+  }
+};
+var ObservabilityPartialCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setUint64(0, BigInt(v.rejectedRecords ?? 0));
+    if (v.message !== void 0) {
+      s.setText(0, v.message ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      rejectedRecords: Number(s.getUint64(0))
+    };
+    const messageValue = s.getText(0);
+    if (!(messageValue === "")) {
+      out.message = messageValue;
+    }
+    return out;
+  }
+};
+var ObservabilityRetryCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    if (v.retryAfterMs !== void 0) {
+      s.setUint32(0, v.retryAfterMs ?? 0);
+    }
+    if (v.message !== void 0) {
+      s.setText(0, v.message ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out = {};
+    const retryAfterMsValue = s.getUint32(0);
+    if (!(retryAfterMsValue === 0)) {
+      out.retryAfterMs = retryAfterMsValue;
+    }
+    const messageValue = s.getText(0);
+    if (!(messageValue === "")) {
+      out.message = messageValue;
+    }
+    return out;
+  }
+};
+var ObservabilityOutcomeCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        break;
+      case "partial":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          ObservabilityPartialCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "retry":
+        s.setUint16(0, 2);
+        if (v.value != null) {
+          ObservabilityRetryCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "failed":
+        s.setUint16(0, 3);
+        s.setText(0, v.value ?? "");
+        break;
+      default:
+        throw unknownUnion("ObservabilityOutcome", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok" };
+      case 1:
+        return { kind: "partial", value: ObservabilityPartialCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 2:
+        return { kind: "retry", value: ObservabilityRetryCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 3:
+        return { kind: "failed", value: s.getText(0) };
+      default:
+        throw unknownUnion("ObservabilityOutcome", disc);
+    }
+  }
+};
+var ObservabilityReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          ObservabilityOutcomeCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("ObservabilityReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: ObservabilityOutcomeCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("ObservabilityReply", disc);
+    }
+  }
+};
 var FetchedStreamCodec = {
   dataWords: 4,
   pointerCount: 5,
@@ -10075,6 +10241,118 @@ var ProvisioningDeprovisionResultsCodec = {
   read(s, caps) {
     return {
       result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationHealthParamsCodec = {
+  dataWords: 0,
+  pointerCount: 0,
+  write(s, v, caps) {
+    void s;
+    void v;
+    void caps;
+  },
+  read(s, caps) {
+    void caps;
+    void s;
+    return {};
+  }
+};
+var ObservabilityDestinationHealthResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      HealthReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: HealthReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationLogsParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.batch != null) {
+      ObservabilityBatchCodec.write(s.initStruct(0, 5, 1), v.batch, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      batch: ObservabilityBatchCodec.read(s.getStruct(0, 5, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationLogsResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ObservabilityReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ObservabilityReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationTracesParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.batch != null) {
+      ObservabilityBatchCodec.write(s.initStruct(0, 5, 1), v.batch, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      batch: ObservabilityBatchCodec.read(s.getStruct(0, 5, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationTracesResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ObservabilityReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ObservabilityReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationMetricsParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.batch != null) {
+      ObservabilityBatchCodec.write(s.initStruct(0, 5, 1), v.batch, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      batch: ObservabilityBatchCodec.read(s.getStruct(0, 5, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationMetricsResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ObservabilityReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ObservabilityReplyCodec.read(s.getStruct(0, 1, 1), caps)
     };
   }
 };
@@ -14356,6 +14634,46 @@ var okHealth = (value) => {
   const v = value ?? {};
   return okValue({ ok: Boolean(v.ok), detail: String(v.detail ?? "") });
 };
+var okObservabilityOutcome = (value) => {
+  const v = value ?? {};
+  const inner = v.value ?? {};
+  const message = inner.message === void 0 || inner.message === null ? void 0 : String(inner.message);
+  switch (v.kind) {
+    case "ok":
+      return okValue({ kind: "ok" });
+    case "partial":
+      return okValue({
+        kind: "partial",
+        value: {
+          rejectedRecords: Math.max(0, Math.trunc(Number(inner.rejectedRecords) || 0)),
+          message
+        }
+      });
+    case "retry": {
+      const wait = Number(inner.retryAfterMs);
+      return okValue({
+        kind: "retry",
+        value: {
+          retryAfterMs: Number.isFinite(wait) && wait > 0 ? Math.trunc(wait) : void 0,
+          message
+        }
+      });
+    }
+    case "failed":
+      return okValue({ kind: "failed", value: String(v.value ?? "") });
+    default:
+      throw new PluginError("internal", "an observability handler must return an ObservabilityOutcome");
+  }
+};
+function observabilitySpec(method, params, results) {
+  return spec({
+    params,
+    results,
+    stub: "observabilityDestination",
+    call: (s, p, cx) => named(s, cx.host.bindContext(cx.ctx), method, [p.batch]),
+    ok: okObservabilityOutcome
+  });
+}
 function queueResult(outcome) {
   switch (outcome.kind) {
     case "ack":
@@ -14871,6 +15189,12 @@ var METHODS = {
     send: withParams("notifier", "send", NotifierSendParamsCodec, NotifierSendResultsCodec, okNotifySent),
     validateDestination: withParams("notifier", "validateDestination", NotifierValidateDestinationParamsCodec, NotifierValidateDestinationResultsCodec, okNotifyValidated),
     checkDeliverability: withParams("notifier", "checkDeliverability", NotifierCheckDeliverabilityParamsCodec, NotifierCheckDeliverabilityResultsCodec, okNotifyDeliverabilityReport)
+  },
+  ObservabilityDestination: {
+    health: withoutParams("observabilityDestination", "health", ObservabilityDestinationHealthParamsCodec, ObservabilityDestinationHealthResultsCodec, okHealth),
+    logs: observabilitySpec("logs", ObservabilityDestinationLogsParamsCodec, ObservabilityDestinationLogsResultsCodec),
+    traces: observabilitySpec("traces", ObservabilityDestinationTracesParamsCodec, ObservabilityDestinationTracesResultsCodec),
+    metrics: observabilitySpec("metrics", ObservabilityDestinationMetricsParamsCodec, ObservabilityDestinationMetricsResultsCodec)
   },
   MetadataFiles: {
     health: withoutParams("metadataFiles", "health", MetadataFilesHealthParamsCodec, MetadataFilesHealthResultsCodec, okHealth),
@@ -17942,6 +18266,86 @@ var NotifierEntrypoint = class extends NamedEntrypoint {
     return Promise.reject(unsupported("checkDeliverability"));
   }
 };
+var ObservabilityDestinationEntrypoint = class extends NamedEntrypoint {
+  static bookclerkMethods = Object.freeze(["health", "logs", "traces", "metrics"]);
+  /**
+   * Reports whether the platform can be reached with the current settings.
+   *
+   * @returns Health flag plus detail.
+   */
+  health() {
+    return Promise.resolve({ ok: true, detail: "" });
+  }
+  /**
+   * Sends one batch of log records.
+   *
+   * @param _batch - One OTLP `ExportLogsServiceRequest` and its attempt.
+   * @returns What became of the batch.
+   */
+  logs(_batch) {
+    return Promise.reject(unsupported("logs"));
+  }
+  /**
+   * Sends one batch of spans.
+   *
+   * @param _batch - One OTLP `ExportTraceServiceRequest` and its attempt.
+   * @returns What became of the batch.
+   */
+  traces(_batch) {
+    return Promise.reject(unsupported("traces"));
+  }
+  /**
+   * Sends one batch of metric data points.
+   *
+   * @param _batch - One OTLP `ExportMetricsServiceRequest` and its attempt.
+   * @returns What became of the batch.
+   */
+  metrics(_batch) {
+    return Promise.reject(unsupported("metrics"));
+  }
+};
+var observabilityOutcome = Object.freeze({
+  /**
+   * The platform took every record.
+   *
+   * @returns The `ok` outcome.
+   */
+  ok() {
+    return { kind: "ok" };
+  },
+  /**
+   * The platform took the batch but refused some records for good (OTLP
+   * partial success); never retried.
+   *
+   * @param rejectedRecords - Records the platform refused.
+   * @param message - The platform's reason.
+   * @returns The `partial` outcome.
+   */
+  partial(rejectedRecords, message) {
+    return { kind: "partial", value: { rejectedRecords, message } };
+  },
+  /**
+   * The batch was not taken and may succeed later (OTLP 408, 429, 502, 503,
+   * 504 or a network failure).
+   *
+   * @param retryAfterMs - The platform's `Retry-After`, in milliseconds; omit
+   *   to let the host back off.
+   * @param message - Why.
+   * @returns The `retry` outcome.
+   */
+  retry(retryAfterMs, message) {
+    return { kind: "retry", value: { retryAfterMs, message } };
+  },
+  /**
+   * The batch was refused for good.
+   *
+   * @param message - Why.
+   * @returns The `failed` outcome.
+   */
+  failed(message) {
+    return { kind: "failed", value: message };
+  }
+});
 var IngressEntrypoint = class extends NamedEntrypoint {
   static bookclerkMethods = Object.freeze(["start", "health", "stop"]);
   /**
@@ -17984,7 +18388,8 @@ var ENTRYPOINT_BINDINGS = Object.freeze({
   notifier: "PLUGIN_NOTIFIER",
   ingress: "PLUGIN_INGRESS",
   ai: "PLUGIN_AI",
-  provisioning: "PLUGIN_PROVISIONING"
+  provisioning: "PLUGIN_PROVISIONING",
+  observabilityDestination: "PLUGIN_OBSERVABILITY_DESTINATION"
 });
 var ENTRYPOINT_CLASSES = Object.freeze({
   storefront: "Storefront",
@@ -17999,7 +18404,8 @@ var ENTRYPOINT_CLASSES = Object.freeze({
   notifier: "Notifier",
   ingress: "Ingress",
   ai: "Ai",
-  provisioning: "Provisioning"
+  provisioning: "Provisioning",
+  observabilityDestination: "ObservabilityDestination"
 });
 var AUTHOR_DISPATCH_METHODS = Object.freeze([
   "bookclerkDescribe",
@@ -19477,6 +19883,209 @@ async function scanPage(params, fetchStorePage) {
   return reply;
 }
 
+// dist/otlp.js
+var UTF83 = new TextDecoder("utf-8", { ignoreBOM: true });
+var RETRYABLE_STATUSES = /* @__PURE__ */ new Set([408, 429, 502, 503, 504]);
+var MAX_REJECTED_RECORDS = Number.MAX_SAFE_INTEGER;
+var OTLP_PROTOBUF_CONTENT_TYPE = "application/x-protobuf";
+var OTLP_JSON_CONTENT_TYPE = "application/json";
+function otlpOutcome(status, retryAfter, contentType, body, nowMs = Date.now()) {
+  if (status >= 200 && status < 300) {
+    const partial = parsePartialSuccess(contentType, body);
+    if (partial !== null && partial.rejected > 0) {
+      return {
+        kind: "partial",
+        value: { rejectedRecords: partial.rejected, message: clip(partial.message) || void 0 }
+      };
+    }
+    return { kind: "ok" };
+  }
+  const reason = clip(`HTTP ${status}${statusMessage(contentType, body)}`);
+  if (RETRYABLE_STATUSES.has(status)) {
+    return {
+      kind: "retry",
+      value: { retryAfterMs: parseRetryAfter(retryAfter, nowMs), message: reason }
+    };
+  }
+  return { kind: "failed", value: reason };
+}
+async function outcomeFromOtlpResponse(res) {
+  const body = new Uint8Array(await res.arrayBuffer());
+  return otlpOutcome(res.status, res.headers.get("retry-after"), res.headers.get("content-type"), body);
+}
+function outcomeFromNetworkError(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  return { kind: "retry", value: { message: clip(`network: ${message}`) } };
+}
+async function gzip(body) {
+  const stream = new CompressionStream("gzip");
+  const writer = stream.writable.getWriter();
+  const written = writer.write(new Uint8Array(body)).then(() => writer.close());
+  const compressed = new Uint8Array(await new Response(stream.readable).arrayBuffer());
+  await written;
+  return compressed;
+}
+function parseRetryAfter(value, nowMs) {
+  if (value === null)
+    return void 0;
+  const text2 = value.trim();
+  if (text2 === "")
+    return void 0;
+  let waitMs;
+  if (/^\d+$/.test(text2)) {
+    waitMs = Number(text2) * 1e3;
+  } else {
+    const at = Date.parse(text2);
+    if (Number.isNaN(at))
+      return void 0;
+    waitMs = at - nowMs;
+  }
+  if (!Number.isFinite(waitMs))
+    return MAX_OBSERVABILITY_RETRY_AFTER_MS;
+  return Math.min(Math.max(0, Math.round(waitMs)), MAX_OBSERVABILITY_RETRY_AFTER_MS);
+}
+function parsePartialSuccess(contentType, body) {
+  if (body.length === 0)
+    return null;
+  return isJson(contentType) ? jsonPartialSuccess(body) : protobufPartialSuccess(body);
+}
+function isJson(contentType) {
+  return (contentType ?? "").split(";")[0]?.trim().toLowerCase() === OTLP_JSON_CONTENT_TYPE;
+}
+function jsonPartialSuccess(body) {
+  let parsed;
+  try {
+    parsed = JSON.parse(UTF83.decode(body));
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null)
+    return null;
+  const partial = parsed["partialSuccess"];
+  if (typeof partial !== "object" || partial === null)
+    return null;
+  const fields = partial;
+  let rejected = 0;
+  for (const key of ["rejectedLogRecords", "rejectedSpans", "rejectedDataPoints"]) {
+    const count = jsonCount(fields[key]);
+    if (count > 0)
+      rejected = count;
+  }
+  const message = typeof fields["errorMessage"] === "string" ? fields["errorMessage"] : "";
+  return { rejected, message };
+}
+function jsonCount(value) {
+  let count = 0;
+  if (typeof value === "string" && /^[0-9]+$/.test(value))
+    count = Number(value);
+  else if (typeof value === "number" && Number.isInteger(value) && value > 0)
+    count = value;
+  return Math.min(count, MAX_REJECTED_RECORDS);
+}
+function protobufPartialSuccess(body) {
+  const outer = protobufFields(body);
+  if (outer === null)
+    return null;
+  const inner = outer.find((f) => f.number === 1 && f.bytes !== void 0)?.bytes;
+  if (inner === void 0)
+    return null;
+  const fields = protobufFields(inner);
+  if (fields === null)
+    return null;
+  let rejected = 0;
+  let message = "";
+  for (const field of fields) {
+    if (field.number === 1 && field.varint !== void 0) {
+      rejected = field.varint > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(field.varint);
+    } else if (field.number === 2 && field.bytes !== void 0) {
+      message = UTF83.decode(field.bytes);
+    }
+  }
+  return { rejected, message };
+}
+function protobufFields(data) {
+  const fields = [];
+  let at = 0;
+  while (at < data.length) {
+    const key = readVarint(data, at);
+    if (key === null)
+      return null;
+    at = key.next;
+    const number = Number(key.value >> 3n);
+    const wire = Number(key.value & 7n);
+    if (number === 0)
+      return null;
+    if (wire === 0) {
+      const value = readVarint(data, at);
+      if (value === null)
+        return null;
+      fields.push({ number, varint: value.value });
+      at = value.next;
+    } else if (wire === 2) {
+      const length = readVarint(data, at);
+      if (length === null || length.value > BigInt(data.length - length.next))
+        return null;
+      const end = length.next + Number(length.value);
+      fields.push({ number, bytes: data.subarray(length.next, end) });
+      at = end;
+    } else if (wire === 1 || wire === 5) {
+      at += wire === 1 ? 8 : 4;
+      if (at > data.length)
+        return null;
+    } else {
+      return null;
+    }
+  }
+  return fields;
+}
+function readVarint(data, at) {
+  let value = 0n;
+  for (let i = 0; i < 10; i++) {
+    const byte = data[at + i];
+    if (byte === void 0)
+      return null;
+    value |= BigInt(byte & 127) << BigInt(7 * i);
+    if ((byte & 128) === 0)
+      return { value: BigInt.asUintN(64, value), next: at + i + 1 };
+  }
+  return null;
+}
+function statusMessage(contentType, body) {
+  if (body.length === 0)
+    return "";
+  if (isJson(contentType)) {
+    try {
+      const parsed = JSON.parse(UTF83.decode(body));
+      if (typeof parsed === "object" && parsed !== null) {
+        const message = parsed["message"];
+        if (typeof message === "string" && message !== "")
+          return `: ${message}`;
+      }
+    } catch {
+    }
+    return "";
+  }
+  if ((contentType ?? "").toLowerCase().startsWith(OTLP_PROTOBUF_CONTENT_TYPE)) {
+    const message = protobufFields(body)?.find((f) => f.number === 2 && f.bytes !== void 0)?.bytes;
+    const text2 = message === void 0 ? "" : UTF83.decode(message);
+    return text2 === "" ? "" : `: ${text2}`;
+  }
+  if ((contentType ?? "").toLowerCase().startsWith("text/")) {
+    const text2 = UTF83.decode(body.subarray(0, MAX_OBSERVABILITY_MESSAGE_BYTES)).trim();
+    return text2 === "" ? "" : `: ${text2}`;
+  }
+  return "";
+}
+function clip(message) {
+  const bytes = new TextEncoder().encode(message);
+  if (bytes.length <= MAX_OBSERVABILITY_MESSAGE_BYTES)
+    return message;
+  let end = MAX_OBSERVABILITY_MESSAGE_BYTES;
+  while (end > 0 && ((bytes[end] ?? 0) & 192) === 128)
+    end--;
+  return UTF83.decode(bytes.subarray(0, end));
+}
+
 // dist/scan-delta.js
 var SCAN_STATE_BINDING = "SCAN_STATE";
 var SCAN_DELTA_RETENTION_SECONDS = 21 * 24 * 60 * 60;
@@ -19484,7 +20093,7 @@ var LAYOUT = "hd1";
 var FINGERPRINT_DOMAIN = "bookclerk-scan-delta-fingerprint-v1\0";
 var GENERATION_DOMAIN = "bookclerk-scan-delta-generation-v1\0";
 var KEY_DOMAIN = "bookclerk-scan-delta-key-v1\0";
-var UTF83 = new TextEncoder();
+var UTF84 = new TextEncoder();
 function scanDeltaMigrations() {
   return [
     {
@@ -19531,7 +20140,7 @@ var ScanDelta = class _ScanDelta {
    */
   static async open(db, params) {
     const base = params.syncToken === "" ? void 0 : parseScanDeltaToken(params.syncToken);
-    const delta = new _ScanDelta(db, await scanDeltaKey(UTF83.encode(params.accountId)), base, await scanDeltaGeneration(params.accountId, params.syncToken));
+    const delta = new _ScanDelta(db, await scanDeltaKey(UTF84.encode(params.accountId)), base, await scanDeltaGeneration(params.accountId, params.syncToken));
     if (db === void 0) {
       if (base !== void 0)
         throw staleToken();
@@ -19560,7 +20169,7 @@ var ScanDelta = class _ScanDelta {
     const db = this.db;
     if (db === void 0)
       return { books, removed: [], syncToken: "", complete: last };
-    const pageKey = await scanDeltaKey(UTF83.encode(storeCursor));
+    const pageKey = await scanDeltaKey(UTF84.encode(storeCursor));
     const inserts = [];
     for (const book of books) {
       inserts.push(db.prepare("INSERT OR IGNORE INTO scan_delta_titles (account, generation, page, product_id, fingerprint) VALUES (?, ?, ?, ?, ?)").bind(text(this.account), text(this.generation), text(pageKey), text(book.productId), int(await scanBookFingerprint(book))).asRun());
@@ -19667,15 +20276,15 @@ function parseScanDeltaToken(token) {
   return match[1];
 }
 async function scanDeltaGeneration(accountId, syncToken) {
-  const digest = await sha256(concat(UTF83.encode(GENERATION_DOMAIN), UTF83.encode(accountId), new Uint8Array([0]), UTF83.encode(syncToken)));
+  const digest = await sha256(concat(UTF84.encode(GENERATION_DOMAIN), UTF84.encode(accountId), new Uint8Array([0]), UTF84.encode(syncToken)));
   return hex(digest.subarray(0, 16));
 }
 async function scanDeltaKey(raw) {
-  const digest = await sha256(concat(UTF83.encode(KEY_DOMAIN), raw));
+  const digest = await sha256(concat(UTF84.encode(KEY_DOMAIN), raw));
   return hex(digest.subarray(0, 8));
 }
 async function scanBookFingerprint(book) {
-  const digest = await sha256(concat(UTF83.encode(FINGERPRINT_DOMAIN), UTF83.encode(JSON.stringify(book, (_key, value) => typeof value === "bigint" ? value.toString() : value))));
+  const digest = await sha256(concat(UTF84.encode(FINGERPRINT_DOMAIN), UTF84.encode(JSON.stringify(book, (_key, value) => typeof value === "bigint" ? value.toString() : value))));
   return new DataView(digest.buffer, digest.byteOffset, 8).getBigInt64(0, false);
 }
 async function sha256(bytes) {
@@ -19751,7 +20360,7 @@ var WS = "\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u2
 var WS_RUN = new RegExp(`[${WS}]+`, "u");
 var WS_EDGES = new RegExp(`^[${WS}]+|[${WS}]+$`, "gu");
 var WS_OR_CONTROL = new RegExp(`[${WS}\\p{Cc}]`, "u");
-var UTF84 = new TextEncoder();
+var UTF85 = new TextEncoder();
 function decodeHtmlEntities(raw) {
   if (!raw.includes("&"))
     return raw;
@@ -19937,7 +20546,7 @@ function normalizeLanguage(raw) {
   const named2 = LANGUAGE_NAMES.get(primary);
   if (named2 !== void 0)
     return named2;
-  const bytes = UTF84.encode(primary).length;
+  const bytes = UTF85.encode(primary).length;
   return bytes === 2 || bytes === 3 ? primary : void 0;
 }
 var DEFAULT_PREFERRED_LANGUAGE = "en";
@@ -21777,7 +22386,10 @@ export {
   NO_FEED_CURSOR,
   NamedEntrypoint,
   NotifierEntrypoint,
+  OTLP_JSON_CONTENT_TYPE,
+  OTLP_PROTOBUF_CONTENT_TYPE,
   ObjectStoreDestination,
+  ObservabilityDestinationEntrypoint,
   OidcEntrypoint,
   PLUGIN_MIGRATION_APPLY_OVERHEAD,
   PRODUCT_API_VERSION,
@@ -21842,6 +22454,7 @@ export {
   guestBatchIsReadOnly,
   guestReceiptFinalizeStatements,
   guestReplayPayload,
+  gzip,
   identifier,
   invocationOf,
   isValidFetchKey,
@@ -21850,12 +22463,18 @@ export {
   languageRank,
   normalizeIdentifier,
   normalizeLanguage,
+  observabilityOutcome,
   orderChanges,
+  otlpOutcome,
+  outcomeFromNetworkError,
+  outcomeFromOtlpResponse,
   packEmbeddingVectors,
   parseDbValue,
   parseHostKey,
   parseHtml,
+  parsePartialSuccess,
   parseQueueCursor,
+  parseRetryAfter,
   parseSelector,
   parseTcpAddress,
   provisioned,

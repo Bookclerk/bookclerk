@@ -372,7 +372,8 @@ first-party **workerd TypeScript** guests in the same tree
 `metadata-openlibrary`, `metadata-audnexus`, `media-download`, `metadata-files`,
 `ingress-cloudflare`, `ingress-ngrok`, `ingress-cloudflare-tunnel`,
 `ingress-cloudflare-dns`, `destination-b2`, `destination-r2`, `notifier-webhook`,
-`notifier-email`, `source-chirp`, `source-libro` and `source-graphicaudio`).
+`notifier-email`, `observability-otlp`, `source-chirp`, `source-libro` and
+`source-graphicaudio`).
 The workerd guests have no Cargo package:
 
 - Their source is in `src/`. `npm run build` compiles it with TypeScript

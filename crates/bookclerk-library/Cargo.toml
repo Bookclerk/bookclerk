@@ -26,6 +26,7 @@ bookclerk-archive.workspace = true
 bookclerk-config.workspace = true
 bookclerk-keystore.workspace = true
 bookclerk-naming.workspace = true
+bookclerk-observability.workspace = true
 bookclerk-sandbox.workspace = true
 bookclerk-db-exec.workspace = true
 bookclerk-genres.workspace = true

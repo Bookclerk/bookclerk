@@ -117,6 +117,27 @@ export type Manifest = {
     deprovision?: boolean;
   };
   /**
+   * `[observability]` — what an `observabilityDestination` plugin sends and
+   * how it wants its batches. Required for that entrypoint, forbidden for
+   * others.
+   */
+  observability?: {
+    /** Signals the plugin sends (`logs`, `traces`, `metrics`); never empty. */
+    signals?: string[];
+    /** Batch body encoding: `otlp-json` (default) or `otlp-protobuf`. */
+    encoding?: string;
+    /** Default metrics temporality: `cumulative` (default) or `delta`. */
+    temporality?: string;
+    /** Largest batch body in bytes (65536 to 491520; default 491520). */
+    max_batch_bytes?: number;
+    /** Most records in one batch (1 to 100000; default 10000). */
+    max_batch_records?: number;
+    /** Largest single record in bytes (1024 to `max_batch_bytes`; default 262144). */
+    max_record_bytes?: number;
+    /** Longest a record waits before its batch is sent, in seconds (1 to 60; default 10). */
+    flush_interval?: number;
+  };
+  /**
    * `[ai]` — model tasks the plugin serves on its `ai` entrypoint and the
    * tasks it calls through `env.AI`.
    */
@@ -921,6 +942,162 @@ function validateIngress(m: Manifest): void {
   }
 }
 
+/** Keys an `[observability]` table may carry. */
+const OBSERVABILITY_KEYS = new Set([
+  "signals",
+  "encoding",
+  "temporality",
+  "max_batch_bytes",
+  "max_batch_records",
+  "max_record_bytes",
+  "flush_interval",
+]);
+
+/** Signals an `[observability]` table may list. */
+const OBSERVABILITY_SIGNALS = new Set(["logs", "traces", "metrics"]);
+
+/** Largest observability batch body, in bytes (the ABI cap). */
+const MAX_OBSERVABILITY_BATCH_BYTES = 491520;
+
+/**
+ * Reads an optional whole-number `[observability]` key.
+ *
+ * @param table - The `[observability]` table.
+ * @param key - Key to read.
+ * @param fallback - Value when the key is absent.
+ * @returns The value, or `fallback`.
+ * @throws {Error} When the value is not a whole number.
+ */
+function observabilityNumber(
+  table: Record<string, unknown>,
+  key: string,
+  fallback: number,
+): number {
+  const value = table[key];
+  if (value == null) {
+    return fallback;
+  }
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    throw new Error(`plugin.toml: \`[observability].${key}\` must be a whole number`);
+  }
+  return value;
+}
+
+/**
+ * Checks `[observability]` against the entrypoints and keeps an
+ * observability destination to that one job, with the host's rules and
+ * messages (`manifest-cases.json`).
+ *
+ * @param m - Manifest under validation.
+ * @throws {Error} When an `observabilityDestination` plugin has no table or
+ *   another plugin has one, a value is out of range, or the plugin does any
+ *   other work.
+ */
+function validateObservability(m: Manifest): void {
+  const entrypoints = (m.entrypoints ?? []) as readonly string[];
+  const exported = entrypoints.includes("observabilityDestination");
+  const table = m.observability as Record<string, unknown> | undefined;
+  if (table == null) {
+    if (exported) {
+      throw new Error(
+        "plugin.toml: `[observability]` is required for a plugin with the `observabilityDestination` entrypoint",
+      );
+    }
+    return;
+  }
+  if (!exported) {
+    throw new Error(
+      "plugin.toml: `[observability]` needs the `observabilityDestination` entrypoint",
+    );
+  }
+  for (const key of Object.keys(table)) {
+    if (!OBSERVABILITY_KEYS.has(key)) {
+      throw new Error(`plugin.toml: \`[observability]\` has unknown key \`${key}\``);
+    }
+  }
+  const signals = table.signals;
+  if (!Array.isArray(signals) || !signals.every((s) => OBSERVABILITY_SIGNALS.has(String(s)))) {
+    throw new Error(
+      "plugin.toml: `[observability].signals` must list `logs`, `traces` or `metrics`",
+    );
+  }
+  if (signals.length === 0) {
+    throw new Error("plugin.toml: `[observability].signals` is empty");
+  }
+  if (new Set(signals).size !== signals.length) {
+    throw new Error("plugin.toml: `[observability].signals` names a signal twice");
+  }
+  if (
+    table.encoding != null &&
+    table.encoding !== "otlp-json" &&
+    table.encoding !== "otlp-protobuf"
+  ) {
+    throw new Error(
+      'plugin.toml: `[observability].encoding` must be "otlp-json" or "otlp-protobuf"',
+    );
+  }
+  if (
+    table.temporality != null &&
+    table.temporality !== "cumulative" &&
+    table.temporality !== "delta"
+  ) {
+    throw new Error('plugin.toml: `[observability].temporality` must be "cumulative" or "delta"');
+  }
+  const batchBytes = observabilityNumber(table, "max_batch_bytes", MAX_OBSERVABILITY_BATCH_BYTES);
+  if (batchBytes < 65536 || batchBytes > MAX_OBSERVABILITY_BATCH_BYTES) {
+    throw new Error(
+      `plugin.toml: \`[observability].max_batch_bytes\` must be 65536..=${MAX_OBSERVABILITY_BATCH_BYTES}`,
+    );
+  }
+  const batchRecords = observabilityNumber(table, "max_batch_records", 10000);
+  if (batchRecords < 1 || batchRecords > 100000) {
+    throw new Error("plugin.toml: `[observability].max_batch_records` must be 1..=100000");
+  }
+  const recordBytes = observabilityNumber(table, "max_record_bytes", 262144);
+  if (recordBytes < 1024 || recordBytes > batchBytes) {
+    throw new Error(
+      "plugin.toml: `[observability].max_record_bytes` must be 1024..=max_batch_bytes",
+    );
+  }
+  const flush = observabilityNumber(table, "flush_interval", 10);
+  if (flush < 1 || flush > 60) {
+    throw new Error("plugin.toml: `[observability].flush_interval` must be 1..=60");
+  }
+  if (entrypoints.some((e) => e !== "observabilityDestination" && e !== "provisioning")) {
+    throw new Error(
+      "plugin.toml: an observability destination exports only `observabilityDestination` (and `provisioning`)",
+    );
+  }
+  const otherWork =
+    (m.events?.consumers ?? []).length > 0 ||
+    (m.events?.producers ?? []).length > 0 ||
+    (m.queues?.consumers ?? []).length > 0 ||
+    (m.queues?.producers ?? []).length > 0 ||
+    (m.triggers?.jobs ?? []).length > 0 ||
+    (m.triggers?.crons ?? []).length > 0 ||
+    (m.webhooks ?? []).length > 0 ||
+    m.sockets != null ||
+    (m.notifications?.types ?? []).length > 0 ||
+    (m.ai?.calls ?? []).length > 0;
+  if (otherWork) {
+    throw new Error(
+      "plugin.toml: an observability destination takes no events, queues, jobs, crons, webhooks, sockets, notifications or model calls",
+    );
+  }
+  const network = m.capabilities?.network;
+  const reachesNetwork =
+    network?.mode === "outbound" ||
+    (network?.domains ?? []).length > 0 ||
+    (network?.tcp ?? []).length > 0 ||
+    (network?.address_cidrs ?? []).length > 0 ||
+    (m.settings ?? []).some((setting) => (setting as { network?: unknown }).network != null);
+  if ((m.databases ?? []).length > 0 && reachesNetwork) {
+    throw new Error(
+      "plugin.toml: an observability destination binds a database only with no network access",
+    );
+  }
+}
+
 /** Keys a `[provisioning]` table may carry. */
 const PROVISIONING_KEYS = new Set([
   "provider",
@@ -1492,6 +1669,7 @@ export const ENTRYPOINT_NAMES = [
   "ingress",
   "ai",
   "provisioning",
+  "observabilityDestination",
 ] as const;
 
 const LOGO_EXTENSIONS = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico"] as const;
@@ -1702,6 +1880,7 @@ export function validateManifest(m: Manifest): void {
   validateNotificationTypes(m);
   validateIngress(m);
   validateProvisioning(m);
+  validateObservability(m);
   validateAi(m);
   const entrypoints = (m.entrypoints ?? []) as readonly string[];
   if (m.credentials != null && !entrypoints.includes("storefront")) {

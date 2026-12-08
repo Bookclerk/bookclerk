@@ -33,6 +33,9 @@ a later change supersedes one, its **Status** says so.
   advisories for shipped code.
 - [Logging and tracing](observability.md): trace everything, keep TRACE
   for diagnostics, show each output its own level.
+- [Observability destinations](observability-destinations.md): logs,
+  traces and metrics go to named destination plugins, with the host
+  tapping, redacting and batching.
 - [Library data model](library-data-model.md): FRBR works, expressions
   and editions, holdings and edition files.
 - [Web API contract checks](web-api-contract-checks.md): the document is

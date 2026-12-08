@@ -25,6 +25,7 @@ import { MAX_BATCH_KEYS, MAX_SCALAR_BYTES } from "./abi.js";
 import { PluginError } from "./errors.js";
 import type {
   NotifyDeliverabilityAdvice,
+  ObservabilityOutcome,
   NotifyDeliverabilityCheck,
   AdapterDatabaseSession as WireAdapterDatabaseSession,
   AdapterExecuteRequest,
@@ -452,6 +453,78 @@ const okHealth = (value: unknown) => {
   const v = (value ?? {}) as { ok?: unknown; detail?: unknown };
   return okValue({ ok: Boolean(v.ok), detail: String(v.detail ?? "") });
 };
+
+/**
+ * Wraps an observability destination handler's return as an
+ * `ObservabilityOutcome`. The host checks the numbers and message lengths
+ * again; this only keeps the shape.
+ *
+ * @param value - The author method's return value.
+ * @returns The `ok` arm carrying the outcome.
+ * @throws {PluginError} `internal` when `value` is not an outcome.
+ */
+const okObservabilityOutcome = (value: unknown) => {
+  const v = (value ?? {}) as { kind?: unknown; value?: unknown };
+  const inner = (v.value ?? {}) as {
+    rejectedRecords?: unknown;
+    retryAfterMs?: unknown;
+    message?: unknown;
+  };
+  const message =
+    inner.message === undefined || inner.message === null ? undefined : String(inner.message);
+  switch (v.kind) {
+    case "ok":
+      return okValue<ObservabilityOutcome>({ kind: "ok" });
+    case "partial":
+      return okValue<ObservabilityOutcome>({
+        kind: "partial",
+        value: {
+          rejectedRecords: Math.max(0, Math.trunc(Number(inner.rejectedRecords) || 0)),
+          message,
+        },
+      });
+    case "retry": {
+      const wait = Number(inner.retryAfterMs);
+      return okValue<ObservabilityOutcome>({
+        kind: "retry",
+        value: {
+          retryAfterMs: Number.isFinite(wait) && wait > 0 ? Math.trunc(wait) : undefined,
+          message,
+        },
+      });
+    }
+    case "failed":
+      return okValue<ObservabilityOutcome>({ kind: "failed", value: String(v.value ?? "") });
+    default:
+      throw new PluginError(
+        "internal",
+        "an observability handler must return an ObservabilityOutcome",
+      );
+  }
+};
+
+/**
+ * Spec for one observability signal handler: the batch goes to the author
+ * as the only argument.
+ *
+ * @param method - `logs`, `traces` or `metrics`.
+ * @param params - The method's params codec.
+ * @param results - The method's results codec.
+ * @returns The method's invoke spec.
+ */
+function observabilitySpec<P extends { batch: unknown }>(
+  method: "logs" | "traces" | "metrics",
+  params: W.StructCodec<P>,
+  results: W.StructCodec<{ result: W.ObservabilityDestinationLogsResults["result"] }>,
+): AnySpec {
+  return spec<P, W.ObservabilityDestinationLogsResults["result"]>({
+    params,
+    results,
+    stub: "observabilityDestination",
+    call: (s, p, cx) => named(s, cx.host.bindContext(cx.ctx), method, [p.batch]),
+    ok: okObservabilityOutcome,
+  });
+}
 
 function queueResult(outcome: QueueOutcome): QueueResult {
   switch (outcome.kind) {
@@ -1350,6 +1423,30 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.NotifierCheckDeliverabilityParamsCodec,
       W.NotifierCheckDeliverabilityResultsCodec,
       okNotifyDeliverabilityReport,
+    ),
+  },
+  ObservabilityDestination: {
+    health: withoutParams(
+      "observabilityDestination",
+      "health",
+      W.ObservabilityDestinationHealthParamsCodec,
+      W.ObservabilityDestinationHealthResultsCodec,
+      okHealth,
+    ),
+    logs: observabilitySpec(
+      "logs",
+      W.ObservabilityDestinationLogsParamsCodec,
+      W.ObservabilityDestinationLogsResultsCodec,
+    ),
+    traces: observabilitySpec(
+      "traces",
+      W.ObservabilityDestinationTracesParamsCodec,
+      W.ObservabilityDestinationTracesResultsCodec,
+    ),
+    metrics: observabilitySpec(
+      "metrics",
+      W.ObservabilityDestinationMetricsParamsCodec,
+      W.ObservabilityDestinationMetricsResultsCodec,
     ),
   },
   MetadataFiles: {

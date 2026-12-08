@@ -248,7 +248,10 @@ pub fn init_tracing_with(opts: TracingOptions) -> LoggingHandle {
     let traced = tracing_subscriber::registry()
         .with(trace_context::otel_layer())
         .with(trace_context::trace_id_layer())
-        .with(diag_layer);
+        .with(diag_layer)
+        // The tap sees at most what the ring keeps, so a dependency's DEBUG
+        // and TRACE events stay uninteresting to every layer.
+        .with(crate::telemetry_tap::TapLayer.with_filter(ring_filter()));
     let result = match (opts.format, os_layer) {
         (LogFormat::Text, os) => {
             let fmt_layer = fmt::layer()

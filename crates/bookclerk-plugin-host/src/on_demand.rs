@@ -210,6 +210,8 @@ struct Identity {
     supports_ai: bool,
     /// Whether the guest exports `notifier`.
     supports_notifier: bool,
+    /// The granted `[observability]` table of a destination.
+    observability: Option<bookclerk_plugin_manifest::ObservabilityManifest>,
     /// Whether the guest offers credential login.
     supports_credential_login: bool,
     /// Whether the guest scans a remote library.
@@ -235,6 +237,7 @@ impl Identity {
             supports_media_download: guest.supports_media_download(),
             supports_ai: guest.supports_ai(),
             supports_notifier: guest.supports_notifier(),
+            observability: guest.observability_destination(),
             supports_credential_login: guest.supports_credential_login(),
             supports_library_scan: guest.supports_library_scan(),
             supports_listening_sync: guest.supports_listening_sync(),
@@ -640,6 +643,26 @@ impl Integration for OnDemandIntegration {
 
     fn supports_notifier(&self) -> bool {
         self.identity.supports_notifier
+    }
+
+    fn observability_destination(
+        &self,
+    ) -> Option<bookclerk_plugin_manifest::ObservabilityManifest> {
+        self.identity.observability.clone()
+    }
+
+    fn is_asleep(&self) -> bool {
+        !self.activation.is_awake()
+    }
+
+    async fn observability_send(
+        &self,
+        batch: bookclerk_plugin_abi::ObservabilityBatch,
+    ) -> bookclerk_integrations::Result<
+        Result<bookclerk_plugin_abi::ObservabilityOutcome, bookclerk_plugin_abi::PluginError>,
+    > {
+        let (guest, _busy) = self.awake().await?;
+        guest.observability_send(batch).await
     }
 
     async fn notify_send(

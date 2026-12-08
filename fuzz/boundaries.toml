@@ -217,6 +217,27 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.observability_reply]
+crate = "bookclerk-plugin-abi"
+boundary = "An observability destination's logs, traces or metrics reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message)"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.observability_settings]
+crate = "bookclerk-observability"
+boundary = "The library's observability settings document an operator sends: its tables, options, rates, levels, destination names and routes"
+input_from = "operator"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.otlp_response]
+crate = "bookclerk-plugin-sdk"
+boundary = "An OTLP/HTTP receiver's answer to an observability destination: status, Retry-After, content type and an export response or error body"
+input_from = "peer"
+side = "guest"
+artifacts = ["bookclerk"]
+
 [targets.notify_raise]
 crate = "bookclerk-plugin-abi"
 boundary = "A plugin's NOTIFY.raise: the /notify/raise JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert"

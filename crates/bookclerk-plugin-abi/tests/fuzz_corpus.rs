@@ -1,5 +1,5 @@
 //! Replays the checked-in `sql_parse`, `abi_decode`, `abi_roundtrip`,
-//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer` and `provision_reply` fuzz corpora in PR CI
+//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply` and `observability_reply` fuzz corpora in PR CI
 //! (no libFuzzer required), so an input that once crashed a decoder stays
 //! fixed (`docs/adr/untrusted-input-fuzzing.md`).
 // Test code: a failed assertion or a missing corpus file is the test failing,
@@ -3628,3 +3628,83 @@ mod delete_if_match_oracle;
 
 #[path = "fuzz_corpus/delete_if_match.rs"]
 mod delete_if_match;
+
+#[path = "../../../fuzz/oracles/observability_reply.rs"]
+mod observability_reply_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/observability_reply.rs` with the shared oracle.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_observability_reply_holds_invariants() {
+    let mut checked = 0;
+    for path in corpus_files("observability_reply") {
+        observability_reply_oracle::check(&std::fs::read(&path).expect("read"));
+        checked += 1;
+    }
+    assert!(checked > 0, "no observability_reply seed");
+}
+
+/// Seeds for `observability_reply`: each outcome arm, a partial success
+/// over the batch, an over-long multi-line message, a wait past the cap,
+/// and retried and refused plugin errors. Each seed is the record count
+/// (four bytes, little endian) then the reply. Refresh with
+/// `UPDATE_FUZZ_SEEDS=1`.
+// Test code: failed encoding is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn observability_reply_seeds_are_current() {
+    use bookclerk_plugin_abi::observability::encode_observability_reply_bytes;
+    use bookclerk_plugin_abi::{
+        ObservabilityOutcome, ObservabilityPartial, ObservabilityRetry, PluginError,
+        PluginErrorCode,
+    };
+
+    let long = format!("line one\nline two {}", "é".repeat(700));
+    let replies: Vec<(&str, u32, Result<ObservabilityOutcome, PluginError>)> = vec![
+        ("ok.bin", 3, Ok(ObservabilityOutcome::Ok)),
+        (
+            "partial_over_batch.bin",
+            4,
+            Ok(ObservabilityOutcome::Partial(ObservabilityPartial {
+                rejected_records: 99,
+                message: Some("too old\r\n".into()),
+            })),
+        ),
+        (
+            "retry_long_wait.bin",
+            1,
+            Ok(ObservabilityOutcome::Retry(ObservabilityRetry {
+                retry_after_ms: Some(u32::MAX),
+                message: Some("HTTP 429".into()),
+            })),
+        ),
+        (
+            "retry_no_wait.bin",
+            1,
+            Ok(ObservabilityOutcome::Retry(ObservabilityRetry {
+                retry_after_ms: None,
+                message: None,
+            })),
+        ),
+        ("failed_long.bin", 2, Ok(ObservabilityOutcome::Failed(long))),
+        (
+            "error_rate_limited.bin",
+            1,
+            Err(PluginError::new(PluginErrorCode::RateLimited, "busy")),
+        ),
+        (
+            "error_forbidden.bin",
+            1,
+            Err(PluginError::new(
+                PluginErrorCode::Forbidden,
+                "signal not granted",
+            )),
+        ),
+    ];
+    for (name, records, reply) in replies {
+        let mut seed = records.to_le_bytes().to_vec();
+        seed.extend(encode_observability_reply_bytes(&reply).expect("encode"));
+        assert_notify_seed("observability_reply", name, &seed);
+    }
+}

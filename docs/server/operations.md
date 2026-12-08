@@ -75,6 +75,7 @@ them in.
 | `GET`/`PATCH /api/settings` | Operator | Daemon, library, plugin and confinement settings. `events.*` and `output.*` are compare-and-swap against the database (one authority per request) |
 | `GET`/`PUT /api/config/domains/core.events` | Operator | The authoritative `[events]` document and revision |
 | `GET`/`PUT /api/config/domains/core.output` | Operator | The authoritative shared `[output]` document and revision (`{expected_revision, document}`) |
+| `GET`/`PUT /api/config/domains/core.observability` | Operator | The library's [observability](observability.md) settings and revision (`{expected_revision, settings}`) |
 | `GET`/`PUT /api/auth/mfa-policy` | Owner or operator reads; operator changes | `require_second_factor`: password sign-in needs TOTP or a passkey |
 | `GET /api/status` (also `/status`) | Yes | Status snapshot |
 | `POST /api/library/scan` (also `/scan`) | Yes | Queue a scan. Any user may call `/api/library/scan`; a Member or an Administrator whose library-wide switch is off scans only the store accounts linked to them. The `/scan` alias stays with Administrators |
@@ -766,7 +767,9 @@ instead.
 - Secrets are redacted, and a diagnostics upload is abandoned if a
   registered secret remains.
 
-Opt-in error reports: [Diagnostics](diagnostics.md).
+Opt-in error reports: [Diagnostics](diagnostics.md). To send logs,
+traces and metrics to an observability platform, see
+[Observability](observability.md).
 
 ## Safe live testing
 

@@ -130,6 +130,8 @@ paths = [
     "fuzz/oracles/metadata_file_record.rs",
     "fuzz/corpus/notifier_reply/**",
     "fuzz/oracles/notifier_reply.rs",
+    "fuzz/corpus/observability_reply/**",
+    "fuzz/oracles/observability_reply.rs",
     "fuzz/corpus/notify_address_body/**",
     "fuzz/oracles/notify_address_body.rs",
     "fuzz/corpus/notify_raise/**",
@@ -156,6 +158,13 @@ paths = [
     "fuzz/oracles/sign_in_answer.rs",
 ]
 
+[[test_input]]
+package = "bookclerk-observability"
+paths = [
+    "fuzz/corpus/observability_settings/**",
+    "fuzz/oracles/observability_settings.rs",
+]
+
 # The email notifier's end-to-end test spawns its committed bundle.
 [[test_input]]
 package = "bookclerk-plugin-e2e"
@@ -170,6 +179,14 @@ package = "bookclerk-plugin-e2e"
 paths = [
     "crates/bookclerk-plugins/optional/notifier-webhook/plugin.toml",
     "crates/bookclerk-plugins/optional/notifier-webhook/modules/**",
+]
+
+# The otlp destination test spawns the shipped bundle.
+[[test_input]]
+package = "bookclerk-plugin-e2e"
+paths = [
+    "crates/bookclerk-plugins/optional/observability-otlp/plugin.toml",
+    "crates/bookclerk-plugins/optional/observability-otlp/modules/**",
 ]
 
 # The daemon's personal-destination route test spawns the same bundle.
@@ -274,6 +291,11 @@ paths = [
   "fuzz/corpus/html_parse/**",
   "fuzz/oracles/html_parse.rs",
   "packages/plugin-sdk/scripts/fixtures/html-select-vectors.json",
+  # The OTLP answer reader's oracle, its seeds and the vectors all three
+  # SDKs check.
+  "fuzz/corpus/otlp_response/**",
+  "fuzz/oracles/otlp_response.rs",
+  "packages/plugin-sdk/scripts/fixtures/otlp-response-vectors.json",
 ]
 
 [[test_input]]

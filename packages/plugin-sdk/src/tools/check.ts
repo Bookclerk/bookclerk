@@ -61,6 +61,7 @@ export const ENTRYPOINT_EXPORT_CLASSES: Readonly<Record<string, string>> = Objec
   ingress: "Ingress",
   provisioning: "Provisioning",
   ai: "Ai",
+  observabilityDestination: "ObservabilityDestination",
 });
 
 /**

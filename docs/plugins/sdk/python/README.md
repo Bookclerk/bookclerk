@@ -43,7 +43,8 @@ matching name extending its base: `Storefront(StorefrontEntrypoint)`,
 `Oidc(OidcEntrypoint)`, `Metadata(MetadataEntrypoint)`,
 `MediaDownload(MediaDownloadEntrypoint)`, `MetadataFiles(MetadataFilesEntrypoint)`,
 `Notifier(NotifierEntrypoint)`, `Ingress(IngressEntrypoint)`,
-`Provisioning(ProvisioningEntrypoint)` and `Ai(AiEntrypoint)`. The Python SDK serves `direct`
+`Provisioning(ProvisioningEntrypoint)`,
+`ObservabilityDestination(ObservabilityDestinationEntrypoint)` and `Ai(AiEntrypoint)`. The Python SDK serves `direct`
 [`[ingress]`](../../manifest.md#ingress-public-address) plugins only; the
 `ORIGIN` binding a relay plugin hands requests to is in the TypeScript SDK.
 

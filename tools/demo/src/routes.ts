@@ -184,6 +184,8 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // auto-acquire, add an output or point the host at a URL.
   ["GET", "/api/config/domains/core.events", "allow"],
   ["PUT", "/api/config/domains/core.events", "deny"],
+  ["GET", "/api/config/domains/core.observability", "allow"],
+  ["PUT", "/api/config/domains/core.observability", "deny"],
   ["GET", "/api/config/domains/core.output", "allow"],
   ["PUT", "/api/config/domains/core.output", "deny"],
   ["GET", "/api/config/ingress", "allow"],

@@ -1,0 +1,149 @@
+api_version = 3
+id = "otlp"
+name = "OTLP"
+version = "0.1.0"
+runtime = "workerd"
+entrypoints = ["observabilityDestination"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+compatibility_flags = []
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 5000
+# One POST per batch.
+subrequests = 2
+
+# Emitted from `src/` by `npm run build`; CI fails when they drift.
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[[modules]]
+name = "presets.js"
+path = "presets.js"
+type = "js"
+
+[[modules]]
+name = "otlp.js"
+path = "otlp.js"
+type = "js"
+
+[[modules]]
+name = "version.js"
+path = "version.js"
+type = "js"
+
+# OTLP/HTTP receivers must all take binary protobuf; JSON is optional.
+# The ABI's largest batch, 480 KiB, is under every preset platform's request
+# limit (the strictest, New Relic and Splunk Cloud, take 1 MB).
+[observability]
+signals = ["logs", "traces", "metrics"]
+encoding = "otlp-protobuf"
+temporality = "cumulative"
+max_batch_bytes = 491520
+max_batch_records = 10000
+max_record_bytes = 262144
+flush_interval = 10
+
+[capabilities.network]
+mode = "outbound"
+# A preset's host depends on the account's region and the custom preset can
+# point anywhere, so the plugin asks for any public website (`*`); it only
+# ever posts to the URL its settings build. A collector on a private or
+# loopback address also needs that address's CIDR in the grant. The operator
+# may deny `*` and approve the receiver's host instead.
+domains = ["*"]
+
+[vars]
+
+[secrets]
+
+[[settings]]
+key = "preset"
+label = "Platform"
+type = "enum"
+values = [
+  { id = "custom", label = "Custom OTLP endpoint" },
+  { id = "axiom", label = "Axiom" },
+  { id = "better-stack", label = "Better Stack" },
+  { id = "coralogix", label = "Coralogix" },
+  { id = "datadog", label = "Datadog" },
+  { id = "dynatrace", label = "Dynatrace" },
+  { id = "elastic", label = "Elastic" },
+  { id = "grafana-cloud", label = "Grafana Cloud" },
+  { id = "honeycomb", label = "Honeycomb" },
+  { id = "hyperdx", label = "HyperDX / ClickStack" },
+  { id = "loki", label = "Loki 3 (logs)" },
+  { id = "mimir", label = "Grafana Mimir (metrics)" },
+  { id = "new-relic", label = "New Relic" },
+  { id = "openobserve", label = "OpenObserve" },
+  { id = "prometheus", label = "Prometheus 3 (metrics)" },
+  { id = "sentry", label = "Sentry" },
+  { id = "signoz", label = "SigNoz" },
+  { id = "splunk-observability", label = "Splunk Observability Cloud" },
+  { id = "sumo-logic", label = "Sumo Logic" },
+  { id = "uptrace", label = "Uptrace" },
+  { id = "victoriametrics", label = "VictoriaMetrics (metrics)" },
+]
+default = "custom"
+description = "Which platform receives the data. Each preset fills in the paths and the authentication header; Custom reaches any other OTLP/HTTP receiver."
+
+[[settings]]
+key = "endpoint"
+label = "Endpoint"
+type = "string"
+description = "The receiver's base URL, without /v1/logs (https://, or http:// on a network you trust). Presets with one public host fill it in; set it for your region or your own deployment (for example https://ingress.eu2.coralogix.com or https://api.eu1.honeycomb.io)."
+
+[[settings]]
+key = "token"
+label = "API key or token"
+type = "secret"
+description = "The platform's ingest key, sent in the header its preset names (for Custom, as a Bearer token). For OpenObserve, the base64 user:password pair."
+
+[[settings]]
+key = "instance_id"
+label = "Instance ID"
+type = "string"
+description = "Grafana Cloud only: the stack's instance ID, the user half of its Basic authentication."
+
+[[settings]]
+key = "dataset"
+label = "Dataset"
+type = "string"
+description = "Honeycomb and Axiom only: the dataset to write to (Axiom writes metrics to the same name)."
+
+[[settings]]
+key = "headers"
+label = "Extra headers"
+type = "secret"
+description = "More request headers, one 'Name: value' per line, sealed as a whole. They are added after the preset's own and may replace them."
+
+[[settings]]
+key = "logs_path"
+label = "Logs path"
+type = "string"
+description = "Overrides the path logs are posted to (default /v1/logs, or the preset's)."
+
+[[settings]]
+key = "traces_path"
+label = "Traces path"
+type = "string"
+description = "Overrides the path traces are posted to (default /v1/traces, or the preset's)."
+
+[[settings]]
+key = "metrics_path"
+label = "Metrics path"
+type = "string"
+description = "Overrides the path metrics are posted to (default /v1/metrics, or the preset's)."
+
+[[settings]]
+key = "gzip"
+label = "Compress with gzip"
+type = "bool"
+default = true
+description = "Sends each batch with Content-Encoding: gzip. Turn it off only for a receiver that refuses compressed bodies."

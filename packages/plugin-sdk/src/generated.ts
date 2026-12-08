@@ -47,6 +47,9 @@ import type {
   AiTask,
   AiTextRole,
   ProvisionGrantKind,
+  ObservabilitySignal,
+  ObservabilityEncoding,
+  MetricsTemporality,
   DbType,
   DbStatementKind,
   DbResultSelection,
@@ -89,6 +92,9 @@ export type {
   AiTask,
   AiTextRole,
   ProvisionGrantKind,
+  ObservabilitySignal,
+  ObservabilityEncoding,
+  MetricsTemporality,
   DbType,
   DbStatementKind,
   DbResultSelection,
@@ -821,6 +827,11 @@ export interface Entrypoints {
    * Null when the guest does not export this capability.
    */
   provisioning?: Provisioning | null;
+  /**
+   * `observabilityDestination` entrypoint: logs, traces and metrics out.
+   * Null when the guest does not export this capability.
+   */
+  observabilityDestination?: ObservabilityDestination | null;
 }
 
 /** Result union of `PluginWorker.open`. */
@@ -1787,6 +1798,47 @@ export interface Provisioning {
    * @returns {@link EmptyReply}
    */
   deprovision(request: DeprovisionRequest): Promise<EmptyReply>;
+}
+
+/**
+ * `observabilityDestination` entrypoint: sends one signal's batches to one
+ * observability platform, in the manner of a Cloudflare Workers
+ * observability destination. The host taps its own logs, traces and
+ * metrics after redaction, buffers them in memory per destination and
+ * signal, and calls one handler per batch; the plugin only sends. A batch
+ * is OTLP in the encoding the plugin's `[observability] encoding` asked
+ * for. The host owns retries: `ObservabilityOutcome.retry` is sent again
+ * after its wait (or the host's backoff), and every other outcome ends the
+ * batch. Each call may run `observabilityCallDeadlineMs`.
+ */
+export interface ObservabilityDestination {
+  /**
+   * Liveness / readiness probe: credentials and reachability.
+   *
+   * @returns {@link HealthReply}
+   */
+  health(): Promise<HealthReply>;
+  /**
+   * Send one batch of log records (`signal = logs`).
+   *
+   * @param batch - OTLP logs and their attempt.
+   * @returns {@link ObservabilityReply}
+   */
+  logs(batch: ObservabilityBatch): Promise<ObservabilityReply>;
+  /**
+   * Send one batch of spans (`signal = traces`).
+   *
+   * @param batch - OTLP traces and their attempt.
+   * @returns {@link ObservabilityReply}
+   */
+  traces(batch: ObservabilityBatch): Promise<ObservabilityReply>;
+  /**
+   * Send one batch of metric data points (`signal = metrics`).
+   *
+   * @param batch - OTLP metrics and their attempt.
+   * @returns {@link ObservabilityReply}
+   */
+  metrics(batch: ObservabilityBatch): Promise<ObservabilityReply>;
 }
 
 /**
@@ -5445,6 +5497,85 @@ export interface EventAckParams {
   /** `ExternalUser.externalUserId` of each user the host passed on. */
   externalUserIds: string[];
 }
+
+/**
+ * One batch of one signal, handed to an `ObservabilityDestination`
+ * handler.
+ */
+export interface ObservabilityBatch {
+  /** Which signal the body carries; matches the handler called. */
+  signal: ObservabilitySignal;
+  /** How the body is encoded: the plugin's `[observability] encoding`. */
+  encoding: ObservabilityEncoding;
+  /**
+   * One OTLP export request (`ExportLogsServiceRequest`,
+   * `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in
+   * `encoding`, already redacted. At most `maxObservabilityBatchBytes`.
+   */
+  body: Uint8Array;
+  /** Log records, spans or metric data points in `body`. */
+  recordCount: number;
+  /** Which send of this batch this is: 1 for the first, higher on a retry. */
+  attempt: number;
+  /**
+   * Records of this signal the host dropped for this destination since its
+   * previous batch (buffer full, record too large, batch given up); zero
+   * when none.
+   * Omitted when absent (wire zero value).
+   */
+  droppedRecords?: number;
+  /**
+   * Temporality of the sums and histograms in a metrics batch; `cumulative`
+   * for logs and traces.
+   */
+  temporality: MetricsTemporality;
+  /**
+   * Time of the batch's oldest record (a log's time, a span's start, a
+   * data point's time), in nanoseconds since the Unix epoch.
+   */
+  firstTimeUnixNano: number;
+  /** Time of the batch's newest record, in nanoseconds since the Unix epoch. */
+  lastTimeUnixNano: number;
+}
+
+/** Some records of a batch were refused for good (OTLP partial success). */
+export interface ObservabilityPartial {
+  /** Records the platform refused. */
+  rejectedRecords: number;
+  /**
+   * The platform's reason, at most `maxObservabilityMessageBytes`.
+   * Omitted when absent (wire zero value).
+   */
+  message?: string;
+}
+
+/** The platform asked for the batch again later. */
+export interface ObservabilityRetry {
+  /**
+   * How long to wait first, in milliseconds (an HTTP `Retry-After`); zero
+   * when the platform did not say, and the host backs off on its own. At
+   * most `maxObservabilityRetryAfterMs`.
+   * Omitted when absent (wire zero value).
+   */
+  retryAfterMs?: number;
+  /**
+   * Why, at most `maxObservabilityMessageBytes`.
+   * Omitted when absent (wire zero value).
+   */
+  message?: string;
+}
+
+/** What became of one batch. */
+export type ObservabilityOutcome =
+  | { kind: "ok" } // The platform took every record.
+  | { kind: "partial"; value: ObservabilityPartial } // The platform took the batch but refused some records; never retried.
+  | { kind: "retry"; value: ObservabilityRetry } // The batch was not taken and may succeed later (OTLP 408, 429, 502, 503, 504 or a network failure).
+  | { kind: "failed"; value: string }; // The batch was refused for good; the reason, at most `maxObservabilityMessageBytes`.
+
+/** Result union of the `ObservabilityDestination` handlers. */
+export type ObservabilityReply =
+  | { kind: "ok"; value: ObservabilityOutcome } // The batch's outcome.
+  | { kind: "err"; value: PluginError }; // Typed failure of the plugin itself (the host treats `unavailable`, `rate_limited`, `deadline_exceeded` and `cancelled` as a retry, any other code as `failed`).
 
 /**
  * One file of a fetched title, streamed to the host. The host drains the

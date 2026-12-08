@@ -168,6 +168,8 @@ import type {
   NotifyValidated,
   NotifyDeliverabilityParams,
   NotifyDeliverabilityReport,
+  ObservabilityBatch,
+  ObservabilityOutcome,
   OidcClientTemplate,
   OriginRequest,
   IngressHealth,
@@ -297,6 +299,8 @@ export type {
   NotifyValidated,
   NotifyDeliverabilityParams,
   NotifyDeliverabilityReport,
+  ObservabilityBatch,
+  ObservabilityOutcome,
   OidcClientTemplate,
   PluginCapabilities,
   PluginMigration,
@@ -3882,6 +3886,106 @@ export class NotifierEntrypoint<
 }
 
 /**
+ * `observabilityDestination` entrypoint (`ObservabilityDestination`): sends
+ * the library's logs, traces and metrics to one observability platform. The
+ * host taps its own telemetry after redaction, batches it per signal and
+ * calls one handler per batch; each batch's `body` is one OTLP export
+ * request in the `[observability] encoding` the manifest chose. The host
+ * owns retries: return {@link observabilityOutcome}`.retry` (or throw
+ * `unavailable` / `rate_limited`) for a failure worth retrying. Export it
+ * as `export class ObservabilityDestination extends
+ * ObservabilityDestinationEntrypoint`.
+ */
+export class ObservabilityDestinationEntrypoint<
+  Env extends BookclerkEnv = BookclerkEnv,
+> extends NamedEntrypoint<Env> {
+  static override bookclerkMethods = Object.freeze(["health", "logs", "traces", "metrics"]);
+
+  /**
+   * Reports whether the platform can be reached with the current settings.
+   *
+   * @returns Health flag plus detail.
+   */
+  health(): Promise<HealthOk> {
+    return Promise.resolve({ ok: true, detail: "" });
+  }
+  /**
+   * Sends one batch of log records.
+   *
+   * @param _batch - One OTLP `ExportLogsServiceRequest` and its attempt.
+   * @returns What became of the batch.
+   */
+  logs(_batch: ObservabilityBatch): Promise<ObservabilityOutcome> {
+    return Promise.reject(unsupported("logs"));
+  }
+  /**
+   * Sends one batch of spans.
+   *
+   * @param _batch - One OTLP `ExportTraceServiceRequest` and its attempt.
+   * @returns What became of the batch.
+   */
+  traces(_batch: ObservabilityBatch): Promise<ObservabilityOutcome> {
+    return Promise.reject(unsupported("traces"));
+  }
+  /**
+   * Sends one batch of metric data points.
+   *
+   * @param _batch - One OTLP `ExportMetricsServiceRequest` and its attempt.
+   * @returns What became of the batch.
+   */
+  metrics(_batch: ObservabilityBatch): Promise<ObservabilityOutcome> {
+    return Promise.reject(unsupported("metrics"));
+  }
+}
+
+/**
+ * Builders for the {@link ObservabilityOutcome} a destination handler
+ * returns.
+ */
+export const observabilityOutcome = Object.freeze({
+  /**
+   * The platform took every record.
+   *
+   * @returns The `ok` outcome.
+   */
+  ok(): ObservabilityOutcome {
+    return { kind: "ok" };
+  },
+  /**
+   * The platform took the batch but refused some records for good (OTLP
+   * partial success); never retried.
+   *
+   * @param rejectedRecords - Records the platform refused.
+   * @param message - The platform's reason.
+   * @returns The `partial` outcome.
+   */
+  partial(rejectedRecords: number, message?: string): ObservabilityOutcome {
+    return { kind: "partial", value: { rejectedRecords, message } };
+  },
+  /**
+   * The batch was not taken and may succeed later (OTLP 408, 429, 502, 503,
+   * 504 or a network failure).
+   *
+   * @param retryAfterMs - The platform's `Retry-After`, in milliseconds; omit
+   *   to let the host back off.
+   * @param message - Why.
+   * @returns The `retry` outcome.
+   */
+  retry(retryAfterMs?: number, message?: string): ObservabilityOutcome {
+    return { kind: "retry", value: { retryAfterMs, message } };
+  },
+  /**
+   * The batch was refused for good.
+   *
+   * @param message - Why.
+   * @returns The `failed` outcome.
+   */
+  failed(message: string): ObservabilityOutcome {
+    return { kind: "failed", value: message };
+  },
+});
+
+/**
  * `ingress` entrypoint (`Ingress`): gives the library a public `https`
  * address. A relay plugin (`[ingress] kind = "relay"`) receives requests from
  * its provider and hands each one to `env.ORIGIN.fetch`; the host starts at
@@ -3939,7 +4043,8 @@ export type EntrypointName =
   | "notifier"
   | "ingress"
   | "ai"
-  | "provisioning";
+  | "provisioning"
+  | "observabilityDestination";
 
 /** Adapter binding name for each named entrypoint. */
 export const ENTRYPOINT_BINDINGS: Readonly<Record<EntrypointName, string>> = Object.freeze({
@@ -3956,6 +4061,7 @@ export const ENTRYPOINT_BINDINGS: Readonly<Record<EntrypointName, string>> = Obj
   ingress: "PLUGIN_INGRESS",
   ai: "PLUGIN_AI",
   provisioning: "PLUGIN_PROVISIONING",
+  observabilityDestination: "PLUGIN_OBSERVABILITY_DESTINATION",
 });
 
 /** Exported class name the launcher binds for each named entrypoint. */
@@ -3973,6 +4079,7 @@ export const ENTRYPOINT_CLASSES: Readonly<Record<EntrypointName, string>> = Obje
   ingress: "Ingress",
   ai: "Ai",
   provisioning: "Provisioning",
+  observabilityDestination: "ObservabilityDestination",
 });
 
 /** Reverse-channel fetcher bound as `GRANTED` on the adapter isolate. */

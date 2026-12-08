@@ -36,7 +36,15 @@ struct ScopeState {
     /// Calls registered and not yet ended; dead entries are pruned on drop.
     in_flight: Vec<Weak<CallEntry>>,
     /// The call that ended last, and when it ended.
+    ///
+    /// Holding the span keeps it open, and a span's recorded end is when
+    /// its last handle goes, so [`release_after_grace`] lets it go once
+    /// [`OUTPUT_GRACE`] has passed: the call's telemetry then ends with
+    /// the call rather than with whichever call ends next.
     last_ended: Option<(tracing::Span, Instant)>,
+    /// Counts calls that ended, so a release lets go only the call it was
+    /// started for and never a later one.
+    ended: u64,
 }
 
 /// The calls in flight and the last one that ended, copied out of a
@@ -62,7 +70,45 @@ impl Drop for CallEntry {
         // This entry's strong count is already zero, so it is pruned too.
         state.in_flight.retain(|entry| entry.strong_count() > 0);
         state.last_ended = Some((self.span.clone(), Instant::now()));
+        state.ended = state.ended.wrapping_add(1);
+        let ended = state.ended;
+        drop(state);
+        release_after_grace(&self.scope, ended);
     }
+}
+
+/// Lets go of the last ended call's span once [`OUTPUT_GRACE`] has passed,
+/// unless another call ended since.
+///
+/// Off a Tokio runtime (unit tests) nothing is scheduled, and the span is
+/// held until the next call ends, as it was before.
+///
+/// # Arguments
+///
+/// * `scope` - The scope the call ended in.
+/// * `ended` - The scope's end count when this call ended.
+fn release_after_grace(scope: &Weak<Mutex<ScopeState>>, ended: u64) {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let scope = scope.clone();
+    drop(bookclerk_config::task::spawn_on(&runtime, async move {
+        tokio::time::sleep(OUTPUT_GRACE + Duration::from_millis(1)).await;
+        let Some(scope) = scope.upgrade() else {
+            return;
+        };
+        let released = {
+            let Ok(mut state) = scope.lock() else {
+                return;
+            };
+            if state.ended != ended {
+                return;
+            }
+            state.last_ended.take()
+        };
+        // The span closes here, outside the lock.
+        drop(released);
+    }));
 }
 
 /// Keeps one call registered in its [`CallScope`] while any clone lives.
@@ -315,5 +361,24 @@ mod tests {
         assert!(scope.current_span().is_none());
         drop((first, second));
         assert!(scope.current_span().is_none());
+    }
+
+    /// On a runtime, the ended call's span is let go once the grace has
+    /// passed, so its recorded end is the call's; a later call's span is
+    /// not let go by an earlier call's release.
+    #[tokio::test(start_paused = true)]
+    async fn an_ended_call_is_let_go_after_the_grace() {
+        let scope = CallScope::default();
+        drop(scope.begin(named("a")));
+        tokio::time::sleep(OUTPUT_GRACE / 2).await;
+        drop(scope.begin(named("b")));
+        tokio::time::sleep(OUTPUT_GRACE / 2 + Duration::from_millis(2)).await;
+        assert!(
+            scope.snapshot().unwrap().1.is_some(),
+            "the first call's release let go of the second call"
+        );
+        tokio::time::sleep(OUTPUT_GRACE).await;
+        assert!(scope.snapshot().unwrap().1.is_none());
+        assert!(matches!(scope.route(), Route::Process));
     }
 }
