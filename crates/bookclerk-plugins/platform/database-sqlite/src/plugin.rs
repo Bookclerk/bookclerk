@@ -460,6 +460,16 @@ mod tests {
     /// Stamps a typed `SELECT` over constants, typed against the guest's own
     /// bookkeeping tables, so the guest accepts it as a proven request.
     fn stamped_select(operation_id: &str, sql: &str) -> AdapterExecuteRequest {
+        stamped_select_capped(operation_id, sql, 0)
+    }
+
+    /// [`stamped_select`] whose statement returns at most `max_rows` rows
+    /// (`0` = the adapter's own cap).
+    fn stamped_select_capped(
+        operation_id: &str,
+        sql: &str,
+        max_rows: u32,
+    ) -> AdapterExecuteRequest {
         let req = ExecuteRequest {
             operation_id: operation_id.into(),
             request_hash: String::new(),
@@ -502,6 +512,38 @@ mod tests {
         assert_eq!(reply.statements.len(), 1);
         assert_eq!(reply.statements[0].rows.len(), 1);
         assert_eq!(reply.statements[0].rows[0].values[0], DbValue::Int64(7));
+    }
+
+    /// A streamed read's rows count once against the row cap: the proxy
+    /// charges each row as it reads it, and the stream does not charge it
+    /// again, so a result of more than half the cap still fits.
+    #[tokio::test]
+    async fn streamed_rows_count_once_against_the_row_cap() {
+        let conn = crate::sqlite::open_memory().await.expect("memory db");
+        let database = SqliteDatabase {
+            dedicated: Some(conn),
+            unit_path: None,
+        };
+        let session = database.open_session().await.expect("session");
+        let caps = session.capabilities().await.expect("capabilities");
+        // Three fifths of the streamed row cap: past half, within the cap.
+        let rows = caps.max_streamed_result_rows / 5 * 3;
+        assert!(rows > 0, "sqlite advertises a streamed row cap");
+        let sql = format!(
+            "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < {rows}) \
+             SELECT n FROM c"
+        );
+        let reply = session
+            .execute_streamed(stamped_select("stream-capped", &sql))
+            .await
+            .expect("streamed reply")
+            .collect(ExecuteStreamLimits::from_capabilities(&caps))
+            .await
+            .expect("a result within the row cap streams");
+        assert_eq!(
+            reply.statements[0].rows.len(),
+            usize::try_from(rows).expect("fits")
+        );
     }
 
     /// A binding session opens a read view and a staged unit, and committing

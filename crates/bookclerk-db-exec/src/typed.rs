@@ -2520,7 +2520,12 @@ where
             source = None;
         }
         if let Some(row) = next {
-            let _ = crate::note_query_row();
+            // A SQLite proxy row was charged to the request's row budget
+            // where the proxy read it; only an engine row (PostgreSQL) is
+            // charged here, so no row counts twice.
+            if row.try_as_proxy_row().is_none() {
+                let _ = crate::note_query_row();
+            }
             seen = seen.saturating_add(1);
             if exceeds_result_row_cap(seen, row_cap) {
                 let used = u64::try_from(seen).unwrap_or(u64::MAX);
