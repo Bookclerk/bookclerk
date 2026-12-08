@@ -31,7 +31,7 @@ use bookclerk_plugin_abi::{
     NotificationAlertAction, NotificationAudience, NotificationSeverity,
     MAX_NOTIFICATION_TEXT_BYTES, MAX_NOTIFICATION_TITLE_BYTES,
 };
-use chrono::Utc;
+use chrono::{SubsecRound as _, Utc};
 use serde::Serialize;
 use tracing::warn;
 
@@ -606,7 +606,9 @@ pub(crate) async fn run_follow_check(
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
     let library = state.library_snapshot().await;
-    let started = Utc::now();
+    // Stored seen times keep microseconds, so the bound does too: a work
+    // known within the same microsecond is not new again next time.
+    let started = Utc::now().trunc_subsecs(6);
     let (mut checked, mut notified, mut wished, mut failed) = (0usize, 0usize, 0usize, 0usize);
     // Follows a merge made one, checked once.
     let mut done: BTreeSet<(String, FollowKind, String)> = BTreeSet::new();

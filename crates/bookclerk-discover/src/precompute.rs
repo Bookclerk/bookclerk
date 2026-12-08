@@ -1119,7 +1119,8 @@ pub async fn fetch_allocated_subject_candidates(
                     key: &store_id,
                     source: source.id(),
                 };
-                refresh_follow_origins(library, subject, key, taste.scope, followed).await?;
+                let listed = store_followed(followed, source.plugin_key(), &opts.region);
+                refresh_follow_origins(library, subject, key, taste.scope, &listed).await?;
             }
             continue;
         }
@@ -1629,18 +1630,7 @@ async fn fetch_one_store(
     // catalog fill keeps those listings current.
     let now = Utc::now();
     let mut follows_answered = false;
-    for f in followed
-        .unwrap_or_default()
-        .iter()
-        .filter(|f| {
-            f.listing
-                .plugin_key
-                .eq_ignore_ascii_case(source.plugin_key())
-        })
-        .filter(|f| {
-            f.listing.marketplace.is_empty() || f.listing.marketplace.eq_ignore_ascii_case(region)
-        })
-    {
+    for f in store_followed(followed.unwrap_or_default(), source.plugin_key(), region) {
         let mut candidate = crate::pool::candidate_from_listing(&id, &f.listing, now);
         candidate.origin.clone_from(&f.origin);
         let pooled = PooledCandidate {
@@ -1772,10 +1762,16 @@ fn join_other_origin(origin: &mut String, other: &str) {
 }
 
 /// Rewrites the follow parts of a store's stored rows from the follows
-/// read afresh, for a store this fetch does not ask: a part naming a
-/// removed follow goes (and a row left with no origin with it), and a row
-/// whose listing a follow still names keeps that follow's part. Nothing
-/// is written when no stored row came from a follow.
+/// read afresh, for a store this fetch does not ask (its share of calls is
+/// zero): a part naming a removed follow goes (and a row left with no
+/// origin with it), a row whose listing a follow still names keeps that
+/// follow's part, and a listing of `followed` not stored yet is added, as
+/// those come from the pool at no store call. Nothing is written when no
+/// row changes.
+///
+/// # Arguments
+///
+/// * `followed` - The followed listings this store lists in the region.
 ///
 /// # Errors
 ///
@@ -1785,7 +1781,7 @@ async fn refresh_follow_origins(
     subject: &DiscoverSubject,
     store: CandidateStore<'_>,
     scope: SeedScope,
-    followed: &[FollowedListing],
+    followed: &[&FollowedListing],
 ) -> Result<()> {
     let stored: Vec<_> = library
         .list_discover_candidates(subject)
@@ -1793,14 +1789,26 @@ async fn refresh_follow_origins(
         .into_iter()
         .filter(|c| c.store_key == store.key)
         .collect();
-    if !stored.iter().any(|c| from_a_follow(&c.origin)) {
+    let have: HashSet<&str> = stored.iter().map(|c| c.listing.id.as_str()).collect();
+    let added: Vec<CandidateRef> = followed
+        .iter()
+        .filter(|f| !have.contains(f.listing.id.as_str()))
+        .map(|f| CandidateRef {
+            listing_id: f.listing.id.clone(),
+            origin: f.origin.clone(),
+            seed_title: None,
+            seed_categories: None,
+            starter_genre: None,
+        })
+        .collect();
+    if added.is_empty() && !stored.iter().any(|c| from_a_follow(&c.origin)) {
         return Ok(());
     }
     let followed_origin: HashMap<&str, &str> = followed
         .iter()
         .map(|f| (f.listing.id.as_str(), f.origin.as_str()))
         .collect();
-    let rows: Vec<CandidateRef> = stored
+    let mut rows: Vec<CandidateRef> = stored
         .into_iter()
         .filter_map(|c| {
             let mut origin = without_follow_origin(&c.origin).unwrap_or_default();
@@ -1816,10 +1824,27 @@ async fn refresh_follow_origins(
             })
         })
         .collect();
+    rows.extend(added);
     library
         .replace_discover_candidates(subject, store, scope, &rows)
         .await?;
     Ok(())
+}
+
+/// The followed listings a store lists in `region` (a listing with no
+/// marketplace is listed in every region).
+fn store_followed<'a>(
+    followed: &'a [FollowedListing],
+    plugin_key: &str,
+    region: &str,
+) -> Vec<&'a FollowedListing> {
+    followed
+        .iter()
+        .filter(|f| f.listing.plugin_key.eq_ignore_ascii_case(plugin_key))
+        .filter(|f| {
+            f.listing.marketplace.is_empty() || f.listing.marketplace.eq_ignore_ascii_case(region)
+        })
+        .collect()
 }
 
 /// Origin of a candidate a follow brings, before the followed name; the
@@ -7482,6 +7507,13 @@ mod tests {
                 .map(|c| c.origin)
                 .collect::<Vec<_>>()
         };
+        // A followed listing not stored yet comes in from the pool.
+        let listed = store_followed(&followed, "rel", "us");
+        assert_eq!(listed.len(), 1);
+        refresh_follow_origins(&library, &subject, key, SeedScope::Household, &listed)
+            .await
+            .unwrap();
+        assert_eq!(origins().await, ["you follow Saga"]);
         library
             .replace_discover_candidates(
                 &subject,
@@ -7491,7 +7523,7 @@ mod tests {
             )
             .await
             .unwrap();
-        refresh_follow_origins(&library, &subject, key, SeedScope::Household, &followed)
+        refresh_follow_origins(&library, &subject, key, SeedScope::Household, &listed)
             .await
             .unwrap();
         assert_eq!(origins().await, ["rel deals; you follow Saga"]);
