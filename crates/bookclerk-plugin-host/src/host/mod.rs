@@ -1,5 +1,6 @@
 //! In-process adapters that speak Cap'n Proto `api_version = 3` to external plugin processes.
 
+mod commit_feed;
 mod database;
 mod declared_media;
 mod destination;

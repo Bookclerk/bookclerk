@@ -10,7 +10,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use bookclerk_plugin_abi::GuestReceiptPersist;
 use bookclerk_plugin_abi::{
     apply_schema_action_to_env, apply_schema_sql_to_env, assert_proof_matches_sql,
     catalog_companions_for_action, encoded_execute_reply_bytes, encoded_statement_result_bytes,
@@ -24,6 +23,7 @@ use bookclerk_plugin_abi::{
     DbType, DbValue, ExecuteReply, ExecuteRequest, SqlType, SqlTypeEnv, StatementResult,
     TypedDbStatement, FIRST_PARTY_MAX_RESULT_ROWS, SQL_CATALOG_TABLE, SQL_SCHEMA_TABLE,
 };
+use bookclerk_plugin_abi::{DbCommitNotice, GuestReceiptPersist};
 use sea_orm::{AccessMode, IsolationLevel};
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbErr, QueryResult, Statement,
@@ -2960,6 +2960,7 @@ pub async fn execute_typed_envelope(
         caps,
         session,
         true,
+        &envelope.commit_notices,
     )
     .await
 }
@@ -3027,6 +3028,7 @@ async fn execute_typed_on_session_proofs(
     caps: impl Into<ExecCaps>,
     session: AtomicSession,
     require_stamped: bool,
+    notices: &[DbCommitNotice],
 ) -> Result<ExecuteReply, DbErr> {
     reject_nonportable_text(req)?;
     if guest_receipt.is_absent() {
@@ -3051,6 +3053,7 @@ async fn execute_typed_on_session_proofs(
                 None,
                 stamped,
                 require_stamped,
+                notices,
             )
         })
         .await;
@@ -3079,6 +3082,7 @@ async fn execute_typed_on_session_proofs(
         Some(guest_hash),
         stamped,
         require_stamped,
+        notices,
     )
     .await
 }
@@ -3118,6 +3122,7 @@ where
         guest_hash,
         &envelope.proofs,
         true,
+        &[],
     )
     .await
 }
@@ -3138,6 +3143,7 @@ async fn execute_typed_on_session_then_proofs<F>(
     guest_hash: Option<String>,
     stamped: &[ResolvedStatement],
     require_stamped: bool,
+    notices: &[DbCommitNotice],
 ) -> Result<ExecuteReply, DbErr>
 where
     F: FnOnce(ExecuteReply) -> Result<Vec<TypedDbStatement>, DbErr>,
@@ -3163,6 +3169,7 @@ where
             guest_hash,
             stamped,
             require_stamped,
+            notices,
         )
     })
     .await;
@@ -3196,7 +3203,9 @@ pub async fn execute_typed_on_txn(
 /// [`execute_typed_on_txn`] with a host-only guest-receipt persist hint and proofs.
 ///
 /// Finalize SQL runs inside the nested savepoint before returning, so an outer
-/// `commit()` persists the caller-visible payload.
+/// `commit()` persists the caller-visible payload. The envelope's commit
+/// notices that fire are published there too, so they reach listeners only
+/// when the outer transaction commits.
 ///
 /// # Errors
 ///
@@ -3229,8 +3238,8 @@ pub async fn execute_typed_on_txn_envelope(
     let seen_budget = Arc::clone(&budget);
     let persist = envelope.guest_receipt.clone();
     let result = with_exec_budget(Arc::clone(&budget), || {
-        nested_savepoint(txn, || {
-            execute_typed_join_body(
+        nested_savepoint(txn, || async {
+            let reply = execute_typed_join_body(
                 engine,
                 txn,
                 &envelope.request,
@@ -3242,6 +3251,17 @@ pub async fn execute_typed_on_txn_envelope(
                 true,
                 true,
             )
+            .await?;
+            // Inside the savepoint: delivered when the outer transaction
+            // commits, dropped with the savepoint or the transaction.
+            crate::notify::publish_commit_notices(
+                txn,
+                ConnectionTrait::get_database_backend(txn),
+                &envelope.commit_notices,
+                &reply.statements,
+            )
+            .await?;
+            Ok(reply)
         })
     })
     .await;
@@ -3310,7 +3330,17 @@ where
     })
     .await;
     record_query_rows_seen(seen_budget.rows_seen());
-    result
+    let reply = result?;
+    // Inside the open transaction: delivered when it commits, dropped when
+    // it rolls back.
+    crate::notify::publish_commit_notices(
+        conn,
+        ConnectionTrait::get_database_backend(conn),
+        &envelope.commit_notices,
+        &reply.statements,
+    )
+    .await?;
+    Ok(reply)
 }
 
 /// Savepoint name for one nested `executeAtomic` on an open transaction.
@@ -3619,6 +3649,7 @@ async fn execute_typed_body<F>(
     guest_hash: Option<String>,
     stamped: &[ResolvedStatement],
     require_stamped: bool,
+    notices: &[DbCommitNotice],
 ) -> Result<ExecuteReply, DbErr>
 where
     F: FnOnce(ExecuteReply) -> Result<Vec<TypedDbStatement>, DbErr>,
@@ -3634,6 +3665,7 @@ where
         guest_hash,
         stamped,
         require_stamped,
+        notices,
     )))
     .await
 }
@@ -3655,6 +3687,7 @@ async fn execute_typed_body_in_scope<F>(
     guest_hash: Option<String>,
     stamped: &[ResolvedStatement],
     require_stamped: bool,
+    notices: &[DbCommitNotice],
 ) -> Result<ExecuteReply, DbErr>
 where
     F: FnOnce(ExecuteReply) -> Result<Vec<TypedDbStatement>, DbErr>,
@@ -3934,6 +3967,14 @@ where
                 }
             }
         }
+    }
+    // Last before COMMIT: the server delivers these only if it commits.
+    if let Err(err) =
+        crate::notify::publish_commit_notices(&txn, backend, notices, &statements).await
+    {
+        let _ = txn.rollback().await;
+        let _ = take_txn_fault();
+        return Err(err);
     }
     if consume_commit_injection() {
         let _ = txn.rollback().await;

@@ -291,8 +291,7 @@ sign-in on the library's own origin and hands each browser request to the
 guest's `loginRequest`; the guest binds no listener (see
 [Browser sign-in](abi.md#browser-sign-in) and
 [how the host contains it](../internals/guest-jail.md#browser-sign-in-oauth-and-similar)).
-A direct native spawn (a diagnostic, never used by hosts) still grants
-`oauth` guests loopback listen rights that nothing uses any more.
+`oauth` adds no network right: the guest's jail is the same as without it.
 
 ### Pushed sockets
 
@@ -479,8 +478,8 @@ search queries.
 Third-party (and newly installed) plugins need an explicit permission
 grant before **enable**, and again before **every external spawn**.
 Privileged delivery also checks individual bindings: spawn `config`,
-host-injected secrets, `work_fs` (jail `tmp` and streams), and OAuth
-callback proxy setup.
+host-injected secrets, `work_fs` (jail `tmp` and streams), and the
+browser sign-in route (`oauth`).
 
 ### Approving in Settings
 

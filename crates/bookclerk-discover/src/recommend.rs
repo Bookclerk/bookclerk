@@ -24,6 +24,7 @@ use crate::identity::{
     merge_recommendation, push_edition, push_shelf_category, recommendation_map_key,
     same_edition_identifiers, StoreEdition,
 };
+use crate::precompute::from_a_follow;
 use crate::purchase::{
     purchase_hints_for, seed_purchase_hint, seed_source_is_trusted, PurchaseHint,
 };
@@ -808,6 +809,12 @@ pub(crate) async fn rank_candidates(
         }
         if c.origin.contains("related") {
             push_shelf_category(&mut categories, "because");
+        }
+        // A book of a series or person the subject follows: they asked to
+        // see these.
+        if from_a_follow(&c.origin) {
+            score += 2.0;
+            push_shelf_category(&mut categories, "follows");
         }
         if c.starter_genre.is_some() {
             push_shelf_category(&mut categories, "starter_genre");
@@ -3914,5 +3921,15 @@ mod tests {
 
         let none = listening_engagement(&row(None, None, None, false));
         assert_eq!(none, 0.0);
+    }
+
+    #[test]
+    fn a_follow_is_found_in_any_part_of_a_merged_origin() {
+        assert!(from_a_follow("you follow The Expanse"));
+        assert!(from_a_follow(
+            "libro related to “Dune”; you follow The Expanse"
+        ));
+        assert!(!from_a_follow("libro popular in Fantasy"));
+        assert!(!from_a_follow("libro related to “you follow”"));
     }
 }

@@ -523,7 +523,7 @@ and queues nothing, and the page shows the error.
 
 Shelves also refresh when someone's taste changes, without waiting for a
 read or the daily fetch. The daemon registers one host consumer,
-`host:discover`, on the [durable event outbox](jobs.md) for five host
+`host:discover`, on the [durable event outbox](jobs.md) for six host
 events:
 
 | Event | Published when | Discover queues |
@@ -533,8 +533,9 @@ events:
 | `book_acquired` | The household acquires a book. | A fetch for everyone with shelves. |
 | `holding_added` | An account or a branch comes to hold a listing. | A fetch for everyone with shelves. |
 | `holding_removed` | An account or a branch stops holding a listing. | A fetch for everyone with shelves. |
+| `follow_changed` | Someone follows a series or person, changes a follow, or stops following. | A fetch for that person alone (their [follows](#follows) are seeds), after 2 seconds. |
 
-Every one of the five events also queues one ranking of the shared
+Every event but `follow_changed` also queues one ranking of the shared
 [request queue](#request-queue).
 
 Each job it queues may only run 30 seconds later, so the changes of one
@@ -2091,6 +2092,10 @@ holds or wishes for, through each store that can list them (see
    held and wished book once a week, and every six hours for the books
    held since its last check (a scan writes store ids after the holding,
    so its event can arrive before them). A row that exists stays as it is.
+   A [follow](#follows) wants the followed series' or person's own store
+   ids when it is made, and the weekly pass marks them due again once
+   their listing is more than seven days old, so a followed series is
+   listed four times as often as the rest.
 2. **One lane per store.** Each store has one `catalog_fill` job at a
    time, whichever instance runs it: its dedup key is the store's plugin
    key, so the store's daily call count has one writer, and it is pinned
@@ -2275,6 +2280,90 @@ never parsed (`bookclerk_library::RecordingTrack`). A stored language of
 - **Discover.** Discover still never suggests another recording of a
   work the library holds; tracks change only what grants a wish. Catalog
   search shows every recording.
+
+### Follows
+
+A patron (or the operator) can follow a series, an author or a narrator
+from its page, to hear about new titles and, for a series, to keep
+wishing for its new entries. Follows live in `patron_follows`, one row
+per person and series or person, keyed by the Discover subject key
+(`operator`, `user:{id}` or `portal:{id}`); a person keeps at most 500.
+
+- **Routes.** `GET /api/follows` lists the caller's follows by kind and
+  name, with ids a merge retired read as the series or person they merged
+  into, leaving out those the caller's scope now hides by name (they can
+  still be removed). `PUT /api/follows/{kind}/{id}` (`kind` is `series`, `author` or
+  `narrator`) follows or changes a follow: `notify` (on by default) and,
+  for a series, `wish_track`, a [track](#recording-tracks) key, which
+  must be one of the series' tracks the caller can see something of
+  (else 400). It answers 404 for an id the library doesn't know or the
+  caller's scope hides, by name or every work of it, as the page does,
+  and for one that is not 1 to 128 ASCII
+  letters, digits, hyphens or underscores. A body with another key, a
+  key written twice or a track key that is not 1 to 64 bytes of ASCII
+  letters, digits, `:`, `-`, `_` and `*` is refused as a bad body (the
+  `follow_request` fuzz target checks both bodies and the id). A follow made under an id that a merge has
+  since retired is changed or removed through the survivor's id, and two
+  follows a merge made one become one row, keeping the older row's time,
+  check time and (unless the change sets it) notification choice. A
+  change without a portal identity keeps the identity the follow wishes
+  as. `DELETE` stops following. The series and person pages carry the
+  caller's follow as `follow`; a page whose follows cannot be read
+  answers 500 rather than showing the caller as not following.
+- **Wishing for a series.** `POST /api/series/{id}/wish` (the body may be
+  left out) wishes for the entries of the series the library lacks in one
+  track (`track`, else the track the page opens on: the most held one the
+  caller can see anything of; 400 when the track is not one of the
+  series'), up to 100 new wishes, and follows the series with that track,
+  keeping the follow's notification choice. An entry is wished for
+  through its first store listing of the track; an entry that already
+  has an open wish for that track is skipped and does not count toward
+  the 100, so asking again wishes for the next ones (the page's **Wish
+  for the rest**). A `PUT` that starts a follow with a `wish_track`, or
+  changes its track, does the same; one that keeps the track does not,
+  so a wish the person dropped stays dropped. Only entries the caller's
+  scope admits are wished for, judged as the series page judges them.
+- **New titles.** The library-wide `follow_check` job runs a minute
+  after a follow changes and after a [catalog fill](#catalog-fill) pools
+  books. A follow or fill made while a check runs queues one more check
+  for when it ends, since the running one may have read the follows
+  first. For each follow it reads the follow afresh (one removed since
+  sends nothing; of rows a merge made one, the oldest decides, as the
+  list shows it) and takes the followed works the library first learned
+  of (`works.created_at`) after the follow was last checked and no later
+  than the check's start, which is the time the follow then moves to, so
+  a title arriving mid-check is left to the next one. Only works the
+  follower's [scope](../adr/patron-scopes.md) admits count. A follower who
+  is a user with notifications on gets, for those of them the library
+  doesn't hold, one `follow_new_title` notification naming them ("New from
+  {name}: {title}", or a count past one; text the message rules refuse,
+  such as control characters, becomes spaces, and a heading or body past
+  its byte limit is cut with an ellipsis), linked to the page and grouped
+  per follow, routed as any patron notification is
+  ([Notifications](../server/notifications.md)). A series follow with a
+  track wishes for every new entry the library lacks in that track (one
+  held only in another recording included), and for the new entries
+  only, so an entry the person stopped wishing for is not wished for
+  again; the wishes come before the notification. The follow is then
+  marked checked (its time only moves forward). A follow whose wish or
+  notification fails is logged and keeps its time, the rest are still
+  checked, and the job then fails so it is retried after a backoff; a
+  notification that can never be accepted (its patron is gone) is
+  logged and dropped. Two rows a merge made one are checked once. The operator and a portal identity without a user
+  get no notification, as they have no patron inbox.
+- **Discover.** A follow is a seed: each fetch adds the pool listings of
+  the followed works the library doesn't hold (at most 80, from the
+  stored pool, with no store call) as candidates of the stores that list
+  them, and ranking lifts them (+2) under the `follows` category. A
+  listing a call found too keeps the follow in its origin. Follows alone
+  are no full answer from a store, so a store whose calls failed keeps
+  its earlier candidates beside them, without their old follow parts:
+  the follows are read afresh, and a stored part could name one removed
+  since. A store this fetch does not ask (its share of calls is zero)
+  keeps its candidates too, with their follow parts rewritten from the
+  follows read afresh. They fill the **From what you follow** shelf, after **Finish
+  these series**. A change of follow refetches only that person's
+  shelves.
 
 ### Request queue
 
@@ -2546,6 +2635,7 @@ queue order; Discover personalizes the feed (including wishlist items).
 | --- | --- | --- |
 | On the wishlist | `requests` | Open shared wishlist items, first on the page and in the viewer's own taste order (tiny wisher avatars on each card) |
 | Finish these series | `finish_series` | Incomplete series + next index; series take turns |
+| From what you follow | `follows` | Unheld books of the series and people the person [follows](#follows); series take turns |
 | Pick up where you left off | `keep_listening` | Active / multi-book listening in a series; series take turns |
 | Because you wishlisted {Title} | `wish` (`wish:dune`, …) | Titles the stores found from one of the person's own open wishes (newest three wishes) |
 | More from {Author} | `author` | Liked-author overlap (top authors) |

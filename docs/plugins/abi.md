@@ -1163,6 +1163,11 @@ describe, best effort (a failed publish is logged, and the write stands):
   entry is added or changes status (`open` or `cancelled`), or an open entry
   is removed with its user (`deleted`); `identityId` is the portal identity
   that wished, or null;
+- `follow_changed` (`subjectKey`, `entityKind`, `entityId`, `following`)
+  when someone follows a series, author or narrator, changes a follow, or
+  stops following (`following` false); `subjectKey` is `operator`,
+  `user:{id}` or `portal:{id}`, and `entityKind` is `series`, `author` or
+  `narrator`;
 - `listening_synced` (`provider`, `identityIds`) when a listening sync
   changed a stored row's owner, matched book or work, authors, start,
   quarter or finish; its
@@ -2688,6 +2693,9 @@ which every first-party adapter passes.
 | `AdapterDatabaseSession.assertHandleConstraints` | Fails with `conflict` unless every constraint of a staged unit holds |
 | `AdapterDatabaseSession.commitStagedUnit` | Atomically makes a staged unit the live unit and closes the handle. On failure the live unit is unchanged. Answers the committed `unitRef` |
 | `AdapterDatabaseSession.closeHandle` | Releases a read view or snapshot, rolls back an open transaction, or discards an uncommitted staged unit. Unknown ids are success |
+| `AdapterDatabaseSession.subscribe` | Starts listening for post-commit hints on up to 16 channels and answers a `DbSubscription` once listening. Required with `nativeSubscriptions`; others answer `unsupported`. See [native subscriptions](sql-contract/v2.md#native-subscriptions) |
+| `AdapterDatabaseSession.awaitNotifications` | Waits up to `waitMs` (at most 30,000) for hints on a subscription and answers `DbNotifications`: the channels other processes' commits published since the last answer, each once, and `resynced` when hints may have been lost |
+| `AdapterDatabaseSession.unsubscribe` | Ends a subscription. Unknown ids are success |
 | `AdapterDatabaseSession.openSnapshot` | Opens a read-only snapshot (`SnapshotOptions.lifetimeMillis`, `0` for the adapter's default) fixed before the handle is answered, for `executeOnHandle` reads. The adapter closes it when its lifetime ends. Adapters without handles answer `unsupported` (the TS and Python SDK default) |
 | `AdapterDatabaseSession.beginTransaction` | Opens a read-write transaction handle (`TransactionOptions.lifetimeMillis`, `label`), serializable by default and pinned to one connection. Past its lifetime the adapter rolls it back and refuses its statements and commit. The SDK default answers `unsupported` |
 | `AdapterDatabaseSession.commitTransaction` | Commits and closes a transaction handle. Answers `transaction_aborted` when the engine aborted it retryably (a serialization failure, a deadlock victim, SQLite busy) and `outcome_unknown` when the commit was sent and its answer was lost, or when the failure carries no ABI error code (a driver's own code, such as `ECONNRESET`, included). A handle the session no longer holds answers `not_found`, which never resolves an earlier `outcome_unknown`: the caller reconciles from its receipt. The SDK default answers `unsupported` |
@@ -2746,11 +2754,13 @@ an adapter must not assume one call ends before the next begins.
     places more (shared with `openSnapshot` and `beginTransaction`), so
     neither autocommit calls nor opens waiting on a view keep that view's
     reads from the guest.
+  - `subscribe` and `awaitNotifications` have 4 lanes and 4 waiting places
+    of their own, so a long wait for hints never holds up other calls.
   - `commitTransaction` and `rollbackTransaction` have 4 lanes and 64
     waiting places of their own, and handle upkeep (`closeHandle`,
-    `commitStagedUnit` and the like) uses reserved slots, so a guest whose
-    lanes are full can still finish what it began. A snapshot or
-    transaction that opens after its caller left is closed at once.
+    `commitStagedUnit`, `unsubscribe` and the like) uses reserved slots, so
+    a guest whose lanes are full can still finish what it began. A snapshot
+    or transaction that opens after its caller left is closed at once.
   - An autocommit call or handle batch whose deadline (`deadlineUnixMs`) passes, or that is cancelled, fenced
     or abandoned by its caller before it runs, fails without the guest
     seeing it. The wait for a lane counts against the deadline.

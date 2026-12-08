@@ -559,7 +559,7 @@ var FEATURE_STORAGE_CHECKED_WRITE = "storage.checkedWrite";
 var FEATURE_STORAGE_CHANGES = "storage.changes";
 var FEATURE_STORAGE_CONDITIONED_MOVE = "storage.conditionedMove";
 var OBJECT_CHANGE_KINDS = ["changed", "upserted", "removed"];
-var PLUGIN_ERROR_CODES = ["invalid_params", "unauthorized", "forbidden", "not_found", "unavailable", "unsupported", "internal", "payload_too_large", "deadline_exceeded", "invalid_cursor", "cancelled", "conflict", "limit_exceeded", "rate_limited", "network_not_granted", "transaction_aborted", "outcome_unknown"];
+var PLUGIN_ERROR_CODES = ["invalid_params", "unauthorized", "forbidden", "not_found", "unavailable", "unsupported", "internal", "payload_too_large", "deadline_exceeded", "invalid_cursor", "cancelled", "conflict", "limit_exceeded", "rate_limited", "network_not_granted"];
 var CLI_ARG_KINDS = ["string", "bool", "int", "path"];
 var WORK_KINDS = ["unspecified", "book", "podcast"];
 var EXPRESSION_KINDS = ["unspecified", "text", "narration", "dramatisation", "graphic", "originalAudio"];
@@ -8565,7 +8565,7 @@ var AdapterStatementCodec = {
 };
 var AdapterExecuteRequestCodec = {
   dataWords: 2,
-  pointerCount: 4,
+  pointerCount: 5,
   write(s, v, caps) {
     s.setText(0, v.operationId ?? "");
     s.setText(1, v.requestHash ?? "");
@@ -8581,6 +8581,13 @@ var AdapterExecuteRequestCodec = {
     if (v.receipt != null) {
       AdapterReceiptCodec.write(s.initStruct(3, 1, 1), v.receipt, caps);
     }
+    {
+      const list = v.commitNotices ?? [];
+      const items = s.initStructList(4, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        DbCommitNoticeCodec.write(items[i], list[i], caps);
+      }
+    }
   },
   read(s, caps) {
     return {
@@ -8589,8 +8596,121 @@ var AdapterExecuteRequestCodec = {
       statements: s.getStructList(2, 1, 3).map((item) => AdapterStatementCodec.read(item, caps)),
       deadlineUnixMs: Number(s.getUint64(0)),
       isolation: fromOrd(ISOLATION_REQS, s.getUint16(4), "IsolationReq"),
-      receipt: AdapterReceiptCodec.read(s.getStruct(3, 1, 1), caps)
+      receipt: AdapterReceiptCodec.read(s.getStruct(3, 1, 1), caps),
+      commitNotices: s.getStructList(4, 0, 2).map((item) => DbCommitNoticeCodec.read(item, caps))
     };
+  }
+};
+var DbCommitNoticeCodec = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.channel ?? "");
+    s.setUint32List(1, v.statements ?? []);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      channel: s.getText(0),
+      statements: s.getUint32List(1)
+    };
+  }
+};
+var DbSubscriptionCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.id ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      id: s.getText(0)
+    };
+  }
+};
+var DbSubscriptionReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          DbSubscriptionCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("DbSubscriptionReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: DbSubscriptionCodec.read(s.getStruct(0, 0, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("DbSubscriptionReply", disc);
+    }
+  }
+};
+var DbNotificationsCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setTextList(0, v.channels ?? []);
+    s.setBool(0, v.resynced ?? false);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      channels: s.getTextList(0),
+      resynced: s.getBool(0)
+    };
+  }
+};
+var DbNotificationsReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          DbNotificationsCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("DbNotificationsReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: DbNotificationsCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("DbNotificationsReply", disc);
+    }
   }
 };
 var StatementResultCodec = {
@@ -8835,7 +8955,7 @@ var ExecuteStreamReplyCodec = {
   }
 };
 var DbCapabilitiesCodec = {
-  dataWords: 10,
+  dataWords: 8,
   pointerCount: 0,
   write(s, v, caps) {
     void caps;
@@ -8863,10 +8983,7 @@ var DbCapabilitiesCodec = {
     s.setBool(40, v.atomicUnitRestore ?? false);
     s.setUint32(14, v.maxStreamedResultBytes ?? 0);
     s.setUint32(15, v.maxStreamedResultRows ?? 0);
-    s.setUint32(16, v.maxSessionHandles ?? 0);
-    s.setUint32(17, v.maxTransactionMillis ?? 0);
-    s.setUint32(18, v.maxSnapshotMillis ?? 0);
-    s.setUint32(19, v.maxAdapterHandles ?? 0);
+    s.setBool(41, v.nativeSubscriptions ?? false);
   },
   read(s, caps) {
     void caps;
@@ -8895,10 +9012,7 @@ var DbCapabilitiesCodec = {
       atomicUnitRestore: s.getBool(40),
       maxStreamedResultBytes: s.getUint32(14),
       maxStreamedResultRows: s.getUint32(15),
-      maxSessionHandles: s.getUint32(16),
-      maxTransactionMillis: s.getUint32(17),
-      maxSnapshotMillis: s.getUint32(18),
-      maxAdapterHandles: s.getUint32(19)
+      nativeSubscriptions: s.getBool(41)
     };
   }
 };
@@ -8957,7 +9071,7 @@ var DbCapabilitiesReplyCodec = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          DbCapabilitiesCodec.write(s.initStruct(0, 10, 0), v.value, caps);
+          DbCapabilitiesCodec.write(s.initStruct(0, 8, 0), v.value, caps);
         }
         break;
       case "err":
@@ -8974,7 +9088,7 @@ var DbCapabilitiesReplyCodec = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: DbCapabilitiesCodec.read(s.getStruct(0, 10, 0), caps) };
+        return { kind: "ok", value: DbCapabilitiesCodec.read(s.getStruct(0, 8, 0), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
@@ -11425,12 +11539,12 @@ var AdapterDatabaseSessionExecuteParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.request != null) {
-      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 4), v.request, caps);
+      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 5), v.request, caps);
     }
   },
   read(s, caps) {
     return {
-      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 4), caps)
+      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 5), caps)
     };
   }
 };
@@ -11681,12 +11795,12 @@ var AdapterDatabaseSessionExecuteStreamedParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.request != null) {
-      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 4), v.request, caps);
+      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 5), v.request, caps);
     }
   },
   read(s, caps) {
     return {
-      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 4), caps)
+      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 5), caps)
     };
   }
 };
@@ -11766,13 +11880,13 @@ var AdapterDatabaseSessionExecuteOnHandleParamsCodec = {
   write(s, v, caps) {
     s.setText(0, v.handle ?? "");
     if (v.request != null) {
-      AdapterExecuteRequestCodec.write(s.initStruct(1, 2, 4), v.request, caps);
+      AdapterExecuteRequestCodec.write(s.initStruct(1, 2, 5), v.request, caps);
     }
   },
   read(s, caps) {
     return {
       handle: s.getText(0),
-      request: AdapterExecuteRequestCodec.read(s.getStruct(1, 2, 4), caps)
+      request: AdapterExecuteRequestCodec.read(s.getStruct(1, 2, 5), caps)
     };
   }
 };
@@ -11936,107 +12050,79 @@ var AdapterDatabaseSessionCloseHandleResultsCodec = {
     };
   }
 };
-var AdapterDatabaseSessionOpenSnapshotParamsCodec = {
+var AdapterDatabaseSessionSubscribeParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setTextList(0, v.channels ?? []);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      channels: s.getTextList(0)
+    };
+  }
+};
+var AdapterDatabaseSessionSubscribeResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      DbSubscriptionReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: DbSubscriptionReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var AdapterDatabaseSessionAwaitNotificationsParamsCodec = {
   dataWords: 1,
-  pointerCount: 0,
+  pointerCount: 1,
   write(s, v, caps) {
     void caps;
-    s.setUint32(0, v.lifetimeMillis ?? 0);
+    s.setText(0, v.subscription ?? "");
+    s.setUint32(0, v.waitMs ?? 0);
   },
   read(s, caps) {
     void caps;
     return {
-      lifetimeMillis: s.getUint32(0)
+      subscription: s.getText(0),
+      waitMs: s.getUint32(0)
     };
   }
 };
-var AdapterDatabaseSessionOpenSnapshotResultsCodec = {
+var AdapterDatabaseSessionAwaitNotificationsResultsCodec = {
   dataWords: 0,
   pointerCount: 1,
   write(s, v, caps) {
     if (v.result != null) {
-      DbUnitHandleReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+      DbNotificationsReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
     }
   },
   read(s, caps) {
     return {
-      result: DbUnitHandleReplyCodec.read(s.getStruct(0, 1, 1), caps)
+      result: DbNotificationsReplyCodec.read(s.getStruct(0, 1, 1), caps)
     };
   }
 };
-var AdapterDatabaseSessionBeginTransactionParamsCodec = {
-  dataWords: 1,
-  pointerCount: 1,
-  write(s, v, caps) {
-    void caps;
-    s.setUint32(0, v.lifetimeMillis ?? 0);
-    s.setText(0, v.label ?? "");
-  },
-  read(s, caps) {
-    void caps;
-    return {
-      lifetimeMillis: s.getUint32(0),
-      label: s.getText(0)
-    };
-  }
-};
-var AdapterDatabaseSessionBeginTransactionResultsCodec = {
-  dataWords: 0,
-  pointerCount: 1,
-  write(s, v, caps) {
-    if (v.result != null) {
-      DbUnitHandleReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
-    }
-  },
-  read(s, caps) {
-    return {
-      result: DbUnitHandleReplyCodec.read(s.getStruct(0, 1, 1), caps)
-    };
-  }
-};
-var AdapterDatabaseSessionCommitTransactionParamsCodec = {
+var AdapterDatabaseSessionUnsubscribeParamsCodec = {
   dataWords: 0,
   pointerCount: 1,
   write(s, v, caps) {
     void caps;
-    s.setText(0, v.handle ?? "");
+    s.setText(0, v.subscription ?? "");
   },
   read(s, caps) {
     void caps;
     return {
-      handle: s.getText(0)
+      subscription: s.getText(0)
     };
   }
 };
-var AdapterDatabaseSessionCommitTransactionResultsCodec = {
-  dataWords: 0,
-  pointerCount: 1,
-  write(s, v, caps) {
-    if (v.result != null) {
-      EmptyReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
-    }
-  },
-  read(s, caps) {
-    return {
-      result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps)
-    };
-  }
-};
-var AdapterDatabaseSessionRollbackTransactionParamsCodec = {
-  dataWords: 0,
-  pointerCount: 1,
-  write(s, v, caps) {
-    void caps;
-    s.setText(0, v.handle ?? "");
-  },
-  read(s, caps) {
-    void caps;
-    return {
-      handle: s.getText(0)
-    };
-  }
-};
-var AdapterDatabaseSessionRollbackTransactionResultsCodec = {
+var AdapterDatabaseSessionUnsubscribeResultsCodec = {
   dataWords: 0,
   pointerCount: 1,
   write(s, v, caps) {
@@ -13949,13 +14035,13 @@ function sessionArgs(method, params) {
     case "assertHandleConstraints":
     case "commitStagedUnit":
     case "closeHandle":
-    case "commitTransaction":
-    case "rollbackTransaction":
       return [String(params.handle ?? "")];
-    case "openSnapshot":
-      return [Number(params.lifetimeMillis ?? 0)];
-    case "beginTransaction":
-      return [Number(params.lifetimeMillis ?? 0), String(params.label ?? "")];
+    case "subscribe":
+      return [params.channels];
+    case "awaitNotifications":
+      return [String(params.subscription ?? ""), Number(params.waitMs ?? 0)];
+    case "unsubscribe":
+      return [String(params.subscription ?? "")];
     default:
       return [];
   }
@@ -14354,10 +14440,9 @@ var METHODS = {
     assertHandleConstraints: session("assertHandleConstraints", AdapterDatabaseSessionAssertHandleConstraintsParamsCodec, AdapterDatabaseSessionAssertHandleConstraintsResultsCodec, okEmpty),
     commitStagedUnit: session("commitStagedUnit", AdapterDatabaseSessionCommitStagedUnitParamsCodec, AdapterDatabaseSessionCommitStagedUnitResultsCodec, (value) => okValue(value)),
     closeHandle: session("closeHandle", AdapterDatabaseSessionCloseHandleParamsCodec, AdapterDatabaseSessionCloseHandleResultsCodec, okEmpty),
-    openSnapshot: session("openSnapshot", AdapterDatabaseSessionOpenSnapshotParamsCodec, AdapterDatabaseSessionOpenSnapshotResultsCodec, (value) => okValue(value)),
-    beginTransaction: session("beginTransaction", AdapterDatabaseSessionBeginTransactionParamsCodec, AdapterDatabaseSessionBeginTransactionResultsCodec, (value) => okValue(value)),
-    commitTransaction: session("commitTransaction", AdapterDatabaseSessionCommitTransactionParamsCodec, AdapterDatabaseSessionCommitTransactionResultsCodec, okEmpty),
-    rollbackTransaction: session("rollbackTransaction", AdapterDatabaseSessionRollbackTransactionParamsCodec, AdapterDatabaseSessionRollbackTransactionResultsCodec, okEmpty)
+    subscribe: session("subscribe", AdapterDatabaseSessionSubscribeParamsCodec, AdapterDatabaseSessionSubscribeResultsCodec, (value) => okValue(value)),
+    awaitNotifications: session("awaitNotifications", AdapterDatabaseSessionAwaitNotificationsParamsCodec, AdapterDatabaseSessionAwaitNotificationsResultsCodec, (value) => okValue(value)),
+    unsubscribe: session("unsubscribe", AdapterDatabaseSessionUnsubscribeParamsCodec, AdapterDatabaseSessionUnsubscribeResultsCodec, okEmpty)
   }
 };
 var CAP_KINDS = /* @__PURE__ */ new Set([
@@ -15105,15 +15190,6 @@ function webhooksBinding(transport) {
 function unsupported(method) {
   return PluginError.fromWire("unsupported", `${method} not implemented`);
 }
-function untypedCommitFailure(err) {
-  if (err instanceof PluginError)
-    return err;
-  const e = err;
-  if (e && typeof e === "object" && (typeof e.wireCode === "string" && e.wireCode !== "" || typeof e.code === "string" && e.code !== "")) {
-    return err;
-  }
-  return PluginError.fromWire("outcome_unknown", `commit failed without a typed answer (${errorMessage(err)}); the transaction may or may not have committed`);
-}
 async function settleAuthorCall(target, allowed, method, args) {
   const fn = typeof method === "string" && allowed.includes(method) ? target[method] : void 0;
   if (typeof fn !== "function") {
@@ -15488,9 +15564,8 @@ var AdapterDatabaseSession = class extends RpcTarget {
     return Promise.reject(unsupported("commitStagedUnit"));
   }
   /**
-   * Release a read view, a snapshot or a transaction (rolling it back), or
-   * discard an uncommitted staged unit. Unknown or already-closed handles
-   * are success.
+   * Release a read view, or discard an uncommitted staged unit. Unknown or
+   * already-closed handles are success.
    *
    * @param _handle - `DbUnitHandle.id` from this session.
    * @returns Resolves when the handle is released.
@@ -15499,54 +15574,39 @@ var AdapterDatabaseSession = class extends RpcTarget {
     return Promise.resolve();
   }
   /**
-   * Open a read-only snapshot fixed at one point in time before this
-   * returns; batches through {@link AdapterDatabaseSession.executeOnHandle}
-   * may only `SELECT`, and the adapter ends the snapshot when its lifetime
-   * passes. Optional: adapters that advertise `maxSnapshotMillis` override
-   * it; the default answers `unsupported`.
+   * Start listening for commit hints on `channels`; optional. Adapters that
+   * advertise `nativeSubscriptions` implement it: the reply comes only once
+   * the subscription is listening, so a commit after it is never missed.
+   * Channels are 1 to 32 bytes of `a`-`z`, `0`-`9` and `_`, starting with a
+   * letter, at most `MAX_SUBSCRIPTION_CHANNELS` of them.
    *
-   * @param _lifetimeMillis - Requested lifetime (`0` = 30 s), clamped to `maxSnapshotMillis`.
-   * @returns The snapshot handle, unguessable and scoped to this session.
+   * @param _channels - The channels to hear, as the host names them.
+   * @returns The subscription, already listening.
    */
-  openSnapshot(_lifetimeMillis) {
-    return Promise.reject(unsupported("openSnapshot"));
+  subscribe(_channels) {
+    return Promise.reject(unsupported("subscribe"));
   }
   /**
-   * Begin a serializable read-write transaction pinned to one connection.
-   * Batches through {@link AdapterDatabaseSession.executeOnHandle} run in
-   * order inside it; when the lifetime passes before commit is sent, the
-   * adapter rolls back and refuses further calls. Optional: adapters that
-   * advertise `maxTransactionMillis` override it; the default answers
-   * `unsupported`.
+   * Wait up to `waitMs` (at most `MAX_NOTIFICATION_WAIT_MS`) for hints on a
+   * subscription. Answers at once with what arrived since the last answer,
+   * each channel once, or with empty `channels` when the wait ends; sets
+   * `resynced` when hints may have been lost (a reconnected listener), so
+   * the host re-reads everything.
    *
-   * @param _lifetimeMillis - Requested lifetime (`0` = 2 s), clamped to `maxTransactionMillis`.
-   * @param _label - Host operation name, for the adapter's logs only.
-   * @returns The transaction handle, unguessable and scoped to this session.
+   * @param _subscription - `DbSubscription.id` from this session.
+   * @param _waitMs - Longest wait, in milliseconds.
+   * @returns The channels heard, and whether the host must reconcile.
    */
-  beginTransaction(_lifetimeMillis, _label) {
-    return Promise.reject(unsupported("beginTransaction"));
+  awaitNotifications(_subscription, _waitMs) {
+    return Promise.reject(unsupported("awaitNotifications"));
   }
   /**
-   * Commit a transaction and close its handle. Resolving means committed;
-   * reject with `outcome_unknown` when commit was sent but its result never
-   * came back, `transaction_aborted` for a retryable confirmed rollback
-   * (serialization failure or deadlock), and any other error for a
-   * confirmed rollback.
+   * Stop a subscription. Unknown or already-closed ids are success.
    *
-   * @param _handle - Transaction `DbUnitHandle.id` from this session.
-   * @returns Resolves once the commit is confirmed.
+   * @param _subscription - `DbSubscription.id` from this session.
+   * @returns Resolves when the subscription is gone.
    */
-  commitTransaction(_handle) {
-    return Promise.reject(unsupported("commitTransaction"));
-  }
-  /**
-   * Roll a transaction back and close its handle. Unknown, expired or
-   * already-closed transactions are success.
-   *
-   * @param _handle - Transaction `DbUnitHandle.id` from this session.
-   * @returns Resolves when the transaction is rolled back.
-   */
-  rollbackTransaction(_handle) {
+  unsubscribe(_subscription) {
     return Promise.resolve();
   }
 };
@@ -17023,10 +17083,9 @@ var ADAPTER_SESSION_METHODS = /* @__PURE__ */ new Set([
   "assertHandleConstraints",
   "commitStagedUnit",
   "closeHandle",
-  "openSnapshot",
-  "beginTransaction",
-  "commitTransaction",
-  "rollbackTransaction"
+  "subscribe",
+  "awaitNotifications",
+  "unsubscribe"
 ]);
 function freshSessionId() {
   const c = globalThis.crypto;
@@ -17100,8 +17159,6 @@ var DatabaseAdapterEntrypoint = class extends NamedEntrypoint {
       this.invocation = invocationOf(context);
       try {
         return await target.apply(session2, params);
-      } catch (err) {
-        throw name === "commitTransaction" ? untypedCommitFailure(err) : err;
       } finally {
         if (name === "close")
           ADAPTER_SESSIONS.delete(id);

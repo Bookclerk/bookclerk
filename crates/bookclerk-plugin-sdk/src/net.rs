@@ -54,7 +54,7 @@ pub const OWN_USER_AGENT_HOSTS_ENV: &str = "BOOKCLERK_OWN_USER_AGENT_HOSTS";
 /// Host-created directory for guest pathname sockets.
 ///
 /// The native-behind-workerd guest may bind and connect Unix sockets only in
-/// this directory (OAuth callback and the macOS Postgres mediator). Linux
+/// this directory (the macOS Postgres mediator). Linux
 /// Postgres still splices through `/proc/self/fd`. Unset on Windows.
 pub const GUEST_IPC_DIR_ENV: &str = "BOOKCLERK_GUEST_IPC_DIR";
 

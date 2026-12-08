@@ -121,6 +121,24 @@ fn stamp_library_adapter_request(
     )
 }
 
+/// Attaches the commit notices of a library request when the database
+/// publishes them to other nodes (`native_subscriptions`): see
+/// [`bookclerk_library::commit_signal::commit_notices`]. Other databases
+/// get the request unchanged.
+fn with_library_notices(
+    stamped: AdapterExecuteRequest,
+    caps: &DbCapabilities,
+) -> AdapterExecuteRequest {
+    if !caps.native_subscriptions {
+        return stamped;
+    }
+    let notices = bookclerk_library::commit_signal::commit_notices(&stamped.request);
+    if notices.is_empty() {
+        return stamped;
+    }
+    stamped.with_commit_notices(notices)
+}
+
 /// The SQL catalog an [`RpcDatabaseProxy`]'s statements typecheck against.
 enum ProxyCatalog {
     /// The host library schema, fixed for the life of the binary.
@@ -211,6 +229,18 @@ pub struct ExternalDatabase {
 const BINDING_RECEIPT_EXPIRY_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
 
 impl ExternalDatabase {
+    /// Starts the commit feed on this library database: other nodes'
+    /// commits, heard through the database's native subscriptions, wake
+    /// this process's workers ([`bookclerk_library::commit_signal`]). It
+    /// does nothing when the database offers no subscriptions, and ends
+    /// once this database's session is dropped (after the wait in
+    /// progress answers, at most 30 s). A long-running host (the
+    /// daemon) starts it once the library is open; short-lived commands
+    /// have no workers to wake.
+    pub fn start_commit_feed(&self) {
+        super::commit_feed::spawn(Arc::downgrade(&self.session));
+    }
+
     /// Spawn and describe a database plugin (connection happens later).
     ///
     /// # Errors
@@ -2595,8 +2625,14 @@ impl RpcDatabaseProxy {
             .map_err(map_reply_validation_err)?;
         let validate_req = req.clone();
         if let Some(handle) = self.handle.as_deref() {
-            let stamped =
+            let mut stamped =
                 stamp_prepared_adapter_request(req, &catalog.stamp(), IsolationReq::AtomicBatch)?;
+            // A library write inside a transaction carries its commit
+            // notices: the adapter publishes them in the transaction, so
+            // they go out only if it commits.
+            if self.binding.is_none() {
+                stamped = with_library_notices(stamped, &self.caps);
+            }
             let reply = match self
                 .session
                 .db_execute_on_handle(self.binding.as_deref(), handle, stamped)
@@ -2618,11 +2654,14 @@ impl RpcDatabaseProxy {
             return Ok(reply);
         }
         if let Some((txn, pending)) = self.current_txn() {
-            let stamped = stamp_prepared_adapter_request(
+            let mut stamped = stamp_prepared_adapter_request(
                 req,
                 &catalog.stamp(),
                 IsolationReq::NestedSavepoint,
             )?;
+            if self.binding.is_none() {
+                stamped = with_library_notices(stamped, &self.caps);
+            }
             #[cfg(test)]
             note_outbound_adapter_sql(&stamped);
             // A transaction answers inline only.
@@ -2638,8 +2677,11 @@ impl RpcDatabaseProxy {
             return Ok(reply);
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        let stamped =
+        let mut stamped =
             stamp_prepared_adapter_request(req, &catalog.stamp(), IsolationReq::AtomicBatch)?;
+        if self.binding.is_none() {
+            stamped = with_library_notices(stamped, &self.caps);
+        }
         #[cfg(test)]
         note_outbound_adapter_sql(&stamped);
         // A standalone batch is read as frames when the adapter streams,
@@ -3194,6 +3236,7 @@ impl RpcAtomicBackend {
         let remaining_ms = deadline_unix_ms.saturating_sub(unix_now_ms()).max(1);
         let stamped = stamp_library_adapter_request(typed, IsolationReq::AtomicBatch)
             .map_err(|err| bookclerk_library::LibraryError::Orm(DbErr::Custom(err.to_string())))?;
+        let stamped = with_library_notices(stamped, &self.caps);
         tokio::select! {
             () = tokio::time::sleep(std::time::Duration::from_millis(remaining_ms)) => {
                 cancel.store(true, Ordering::SeqCst);
@@ -3370,6 +3413,7 @@ impl bookclerk_library::TypedAtomicExec for RpcAtomicBackend {
         self.caps
             .admit_proven_execute(&envelope.request, &envelope.proofs)?;
         let validate_req = envelope.request.clone();
+        let envelope = with_library_notices(envelope, &self.caps);
         let cancel = Arc::new(AtomicBool::new(false));
         let reply = match self.caps.streamed() {
             Some(streamed) => {
@@ -3994,7 +4038,7 @@ fn postgres_connection_budget(
         library: c.library,
         per_binding: c.per_binding,
         maintenance: c.maintenance,
-        listener: c.listener,
+        listener: c.listener(),
         idle_timeout_secs: c.idle_timeout_secs,
         acquire_timeout_secs: c.acquire_timeout_secs,
     }
@@ -4259,6 +4303,45 @@ mod tests {
     use super::*;
     use bookclerk_config::Paths;
     use bookclerk_plugin_sdk::DbCapabilities;
+
+    /// A library write to a database with native subscriptions carries a
+    /// notice for each topic it may touch; a read carries none, and a
+    /// database without subscriptions gets the request unchanged.
+    #[test]
+    fn library_writes_carry_commit_notices_only_with_native_subscriptions() {
+        let request = |kind: DbPlanStatementKind| {
+            AdapterExecuteRequest::new(
+                ExecuteRequest {
+                    operation_id: "op".into(),
+                    request_hash: String::new(),
+                    statements: vec![TypedDbStatement {
+                        sql: "UPDATE jobs SET state = 'done'".into(),
+                        parameters: vec![],
+                        kind,
+                        max_rows: 0,
+                        result_selection: DbResultSelection::Rows,
+                    }],
+                    deadline_unix_ms: 0,
+                },
+                bookclerk_plugin_abi::GuestReceiptPersist::default(),
+            )
+        };
+        let plain = DbCapabilities::advertised_sqlite();
+        let native = DbCapabilities {
+            native_subscriptions: true,
+            ..plain.clone()
+        };
+        let write = with_library_notices(request(DbPlanStatementKind::Execute), &native);
+        assert!(!write.commit_notices.is_empty());
+        assert!(write
+            .commit_notices
+            .iter()
+            .all(|notice| notice.statements == [0]));
+        let read = with_library_notices(request(DbPlanStatementKind::Select), &native);
+        assert!(read.commit_notices.is_empty());
+        let unchanged = with_library_notices(request(DbPlanStatementKind::Execute), &plain);
+        assert!(unchanged.commit_notices.is_empty());
+    }
 
     fn config_at(files: &std::path::Path) -> Config {
         Config {
@@ -4978,6 +5061,28 @@ mode = "deny"
             .db_close_handle(None, &view.id)
             .await
             .expect("closing twice is success");
+        // SQLite offers no native subscriptions: the calls cross the
+        // session and the guest refuses them, and the commit feed ends at
+        // once.
+        let jobs = bookclerk_library::commit_signal::CommitTopic::Jobs.channel();
+        let subscription = bookclerk_plugin_abi::DbSubscriptionId("s".into());
+        for err in [
+            ext.session
+                .db_subscribe(vec![jobs])
+                .await
+                .expect_err("no subscriptions on SQLite"),
+            ext.session
+                .db_await_notifications(&subscription, 10)
+                .await
+                .expect_err("no subscriptions on SQLite"),
+        ] {
+            assert_eq!(refused(err), PluginErrorCode::Unsupported);
+        }
+        ext.session
+            .db_unsubscribe(&subscription)
+            .await
+            .expect("unsubscribing is success");
+        ext.start_commit_feed();
         assert_eq!(
             refused(
                 ext.session

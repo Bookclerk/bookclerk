@@ -23,7 +23,8 @@ use bookclerk_plugin_abi::{
     HOST_MAX_TRANSACTION_MILLIS,
 };
 use bookclerk_plugin_database_postgres::{
-    BindingLease, BindingPool, ConnectionBudget, MaintenanceConnection, DEFAULT_APPLICATION_NAME,
+    BindingLease, BindingPool, ConnectionBudget, MaintenanceConnection, Subscriptions,
+    DEFAULT_APPLICATION_NAME,
 };
 use bookclerk_plugin_sdk::database_adapter::plugin_error_from_engine;
 use bookclerk_plugin_sdk::manifest_capabilities;
@@ -32,14 +33,19 @@ use bookclerk_plugin_sdk::{
     PluginDescribe, PluginWorker, ScalarLimits, FEATURE_SCALAR_LIMITS, PRODUCT_API_VERSION,
 };
 use bookclerk_plugin_sdk::{
-    AdapterExecuteRequest, DbBootstrap, DbCapabilities, DbIdentityHighWater, DbUnitHandle,
-    ExecuteReply, ExecuteStream, PluginError, StagedUnitCommit,
+    AdapterExecuteRequest, DbBootstrap, DbCapabilities, DbIdentityHighWater, DbNotifications,
+    DbSubscriptionId, DbUnitHandle, ExecuteReply, ExecuteStream, PluginError, StagedUnitCommit,
+    SubscriptionChannel,
 };
 use sea_orm::DbErr;
 use std::sync::{Arc, OnceLock};
 
 /// The process's connection budget, built from the first open's settings.
 static BUDGET: OnceLock<Arc<ConnectionBudget>> = OnceLock::new();
+
+/// The process's library subscriptions, made on the first library open
+/// (one listener connection serves every library session).
+static SUBSCRIPTIONS: OnceLock<Arc<Subscriptions>> = OnceLock::new();
 
 /// The process's connection budget, built from `settings` on first use.
 ///
@@ -194,17 +200,22 @@ impl PluginWorker for PostgresRoot {
                     budget,
                     admin_url,
                     unit_url,
+                    subscriptions: None,
                 })
             } else {
                 let db = bookclerk_plugin_database_postgres::open(&budget, &params.url)
                     .await
                     .map_err(|e| engine_error("library database", e))?;
                 set_connection(db).await;
+                let subscriptions = Arc::clone(SUBSCRIPTIONS.get_or_init(|| {
+                    Arc::new(Subscriptions::new(Arc::clone(&budget), admin_url.clone()))
+                }));
                 Box::new(PostgresDatabase {
                     dedicated: None,
                     budget,
                     unit_url: admin_url.clone(),
                     admin_url,
+                    subscriptions: Some(subscriptions),
                 })
             };
         Ok(Entrypoints {
@@ -224,6 +235,9 @@ struct PostgresDatabase {
     admin_url: String,
     /// URL that reaches this unit's database (library or binding).
     unit_url: String,
+    /// Commit-hint subscriptions (`None` for a binding: no host worker
+    /// waits on a binding's tables).
+    subscriptions: Option<Arc<Subscriptions>>,
 }
 
 #[async_trait(?Send)]
@@ -234,6 +248,7 @@ impl Database for PostgresDatabase {
             budget: Arc::clone(&self.budget),
             unit_url: self.unit_url.clone(),
             scope: SessionScope::new(),
+            subscriptions: self.subscriptions.clone(),
         }))
     }
 
@@ -300,9 +315,22 @@ struct PostgresSession {
     /// The handles this session opened; dropping it rolls back and closes
     /// every one still open.
     scope: SessionScope,
+    /// Commit-hint subscriptions (`None` for a binding).
+    subscriptions: Option<Arc<Subscriptions>>,
 }
 
 impl PostgresSession {
+    /// The library's subscriptions.
+    ///
+    /// # Errors
+    ///
+    /// `unsupported` on a binding session.
+    fn subscriptions(&self) -> Result<&Subscriptions, PluginError> {
+        self.subscriptions.as_deref().ok_or_else(|| {
+            PluginError::unsupported("subscriptions are served on the library session only")
+        })
+    }
+
     /// A lease on the binding's pool, or `None` for the library.
     ///
     /// # Errors
@@ -433,7 +461,14 @@ impl AdapterDatabaseSession for PostgresSession {
         // connection (and must not reopen an idle pool).
         match &self.dedicated {
             Some(_) => Ok(DbCapabilities::advertised_postgres()),
-            None => guest_capabilities().await,
+            None => {
+                let mut caps = guest_capabilities().await?;
+                caps.native_subscriptions = self
+                    .subscriptions
+                    .as_deref()
+                    .is_some_and(Subscriptions::available);
+                Ok(caps)
+            }
         }
     }
 
@@ -675,6 +710,31 @@ impl AdapterDatabaseSession for PostgresSession {
         self.scope.close().await;
         Ok(())
     }
+
+    async fn subscribe(
+        &self,
+        channels: &[SubscriptionChannel],
+    ) -> Result<DbSubscriptionId, PluginError> {
+        self.subscriptions()?.subscribe(channels).await
+    }
+
+    async fn await_notifications(
+        &self,
+        subscription: &DbSubscriptionId,
+        wait_ms: u32,
+    ) -> Result<DbNotifications, PluginError> {
+        self.subscriptions()?
+            .wait(
+                subscription,
+                std::time::Duration::from_millis(u64::from(wait_ms)),
+            )
+            .await
+    }
+
+    async fn unsubscribe(&self, subscription: &DbSubscriptionId) -> Result<(), PluginError> {
+        self.subscriptions()?.unsubscribe(subscription);
+        Ok(())
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -806,6 +866,7 @@ mod tests {
             budget: Arc::clone(&budget),
             admin_url: UNREACHABLE.into(),
             unit_url: UNREACHABLE.into(),
+            subscriptions: None,
         };
         let err = database.drop_unit("a;b").await.unwrap_err();
         assert!(
@@ -850,5 +911,15 @@ mod tests {
         refused(session.assert_restore_constraints().await.unwrap_err());
         refused(session.open_read_view().await.unwrap_err());
         refused(session.open_staged_unit().await.unwrap_err());
+        // A binding serves no subscriptions.
+        let channel = SubscriptionChannel::parse("jobs").expect("channel");
+        let id = DbSubscriptionId("x".into());
+        for err in [
+            session.subscribe(&[channel]).await.unwrap_err(),
+            session.await_notifications(&id, 0).await.unwrap_err(),
+            session.unsubscribe(&id).await.unwrap_err(),
+        ] {
+            assert_eq!(err.code, PluginErrorCode::Unsupported, "{}", err.message);
+        }
     }
 }

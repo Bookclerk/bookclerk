@@ -6,13 +6,15 @@
 //! See `docs/server/database.md`.
 
 pub mod budget;
+pub mod listener;
 pub mod postgres;
 mod socket_mediate;
 
 pub use budget::{
-    BindingLease, BindingPool, ConnectionBudget, MaintenanceConnection, OpenPool,
-    DEFAULT_APPLICATION_NAME,
+    BindingLease, BindingPool, ConnectionBudget, ListenerConnection, MaintenanceConnection,
+    OpenPool, DEFAULT_APPLICATION_NAME,
 };
+pub use listener::Subscriptions;
 pub use postgres::{
     current_schema, drop_binding, drop_staged_schema, open, open_binding, open_binding_existing,
     open_staged_schema, postgres_tcp_target, postgres_url_with_database, swap_in_staged_schema,

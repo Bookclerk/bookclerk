@@ -1406,6 +1406,52 @@ pub trait AdapterDatabaseSession {
         Ok(())
     }
 
+    /// Starts listening for commit hints on `channels` of this unit.
+    ///
+    /// Answers once the listener is active, so a subscriber that reads the
+    /// database afterwards misses no commit that follows its read
+    /// ([`crate::db_notify`]).
+    ///
+    /// # Errors
+    ///
+    /// The default fails with `unsupported`; adapters that advertise
+    /// `nativeSubscriptions` implement it.
+    async fn subscribe(
+        &self,
+        channels: &[crate::SubscriptionChannel],
+    ) -> Result<crate::DbSubscriptionId> {
+        let _ = channels;
+        Err(PluginError::unsupported("AdapterDatabaseSession.subscribe"))
+    }
+
+    /// Waits up to `wait_ms` (at most `maxNotificationWaitMs`) for hints on
+    /// `subscription`, answering at once when some are pending.
+    ///
+    /// # Errors
+    ///
+    /// `not_found` for an unknown subscription; the default fails with
+    /// `unsupported`.
+    async fn await_notifications(
+        &self,
+        subscription: &crate::DbSubscriptionId,
+        wait_ms: u32,
+    ) -> Result<crate::DbNotifications> {
+        let _ = (subscription, wait_ms);
+        Err(PluginError::unsupported(
+            "AdapterDatabaseSession.awaitNotifications",
+        ))
+    }
+
+    /// Stops a subscription. Unknown or already-stopped ids are success.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the adapter cannot release the subscription.
+    async fn unsubscribe(&self, subscription: &crate::DbSubscriptionId) -> Result<()> {
+        let _ = subscription;
+        Ok(())
+    }
+
     /// Opens a read-only snapshot fixed at one point in time before this
     /// returns; batches on it through [`Self::execute_on_handle`] see that
     /// point, and anything but a `SELECT` is refused. The adapter closes it

@@ -530,6 +530,7 @@ class DbValueGoldens(unittest.TestCase):
             "maxLoweredStatementBytes": 100_001,
             "consistentBackupRead": True,
             "atomicUnitRestore": True,
+            "nativeSubscriptions": False,
             "maxSessionHandles": 8,
             "maxTransactionMillis": 10_000,
             "maxSnapshotMillis": 900_000,

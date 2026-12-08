@@ -151,8 +151,9 @@ pub enum NetPolicy {
     Outbound,
     /// Outbound connections plus a listener on a kernel-assigned port.
     ///
-    /// This exists for one flow: an OAuth login that sends the authorization
-    /// code back to a short-lived local callback server. The grant is narrower
+    /// It was made for an OAuth login that sends the authorization code back
+    /// to a short-lived local callback server. Browser sign-in is now served
+    /// by the host and no plugin guest is spawned with it. The grant is narrower
     /// than [`Full`](Self::Full) in that no fixed port can be claimed, so a
     /// confined process cannot stand up a service on a port anything else would
     /// know to connect to.

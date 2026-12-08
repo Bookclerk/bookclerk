@@ -177,7 +177,7 @@ fn build_profile(policy: &Policy) -> String {
         NetPolicy::Outbound => out.push_str("(allow network-outbound)\n"),
         // Seatbelt filters by address where Landlock filters by port, so the
         // listener is pinned to loopback here rather than to the ephemeral
-        // range. An OAuth callback server only ever wants loopback.
+        // range. A short-lived local callback server only ever wants loopback.
         NetPolicy::OutboundListen => {
             out.push_str("(allow network-outbound)\n");
             out.push_str("(allow network-bind (local ip \"localhost:*\"))\n");
@@ -201,7 +201,7 @@ fn build_profile(policy: &Policy) -> String {
     // isolate workerd (`granted.sock` under scratch) stays green until the
     // host sets an explicit list. `Some(dirs)` is the sibling-sandbox contract:
     // the gateway names its session directory, and the Deny guest names only
-    // its private IPC directory (OAuth callback and the Postgres mediator).
+    // its private IPC directory (the Postgres mediator).
     let uds = match policy.unix_socket_dirs_opt() {
         Some(dirs) => crate::resolve_all(dirs.iter().map(std::path::PathBuf::as_path)),
         None => writes.clone(),

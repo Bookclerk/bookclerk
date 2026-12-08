@@ -264,9 +264,14 @@ pub struct PostgresConnectionsConfig {
     /// Connections set aside for creating and dropping binding databases and
     /// staging restores (default 2).
     pub maintenance: u32,
-    /// Connections set aside for long-lived notification listeners
-    /// (default 0: none are opened yet).
-    pub listener: u32,
+    /// Connections set aside for the notification listener that wakes
+    /// this node's workers when another host commits; 0 turns cross-host
+    /// wake-ups off and leaves the one-minute safety sweep. Left out, it is
+    /// 1 when that still leaves bindings at least `per_binding`
+    /// connections and 0 otherwise ([`Self::listener`]), so a budget sized
+    /// before the listener existed keeps its binding room.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listener: Option<u32>,
     /// Seconds an idle connection is kept before it is closed; `0` keeps idle
     /// connections open (default 300).
     pub idle_timeout_secs: u64,
@@ -282,7 +287,7 @@ impl Default for PostgresConnectionsConfig {
             library: 10,
             per_binding: 2,
             maintenance: 2,
-            listener: 0,
+            listener: None,
             idle_timeout_secs: 300,
             acquire_timeout_secs: 30,
         }
@@ -294,6 +299,19 @@ impl PostgresConnectionsConfig {
     #[must_use]
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// The listener reserve in effect: `listener` when set, otherwise 1
+    /// when `max` still leaves bindings `per_binding` connections after
+    /// the library, maintenance and that listener, and 0 when it does not.
+    #[must_use]
+    pub fn listener(&self) -> u32 {
+        self.listener.unwrap_or_else(|| {
+            let left = u64::from(self.max)
+                .saturating_sub(u64::from(self.library))
+                .saturating_sub(u64::from(self.maintenance));
+            u32::from(left > u64::from(self.per_binding))
+        })
     }
 
     /// Checks that the budget can be honoured.
@@ -319,7 +337,7 @@ impl PostgresConnectionsConfig {
             return invalid("acquire_timeout_secs must be at least 1".into());
         }
         let fixed =
-            u64::from(self.library) + u64::from(self.maintenance) + u64::from(self.listener);
+            u64::from(self.library) + u64::from(self.maintenance) + u64::from(self.listener());
         if fixed > u64::from(self.max) {
             return invalid(format!(
                 "library + maintenance + listener ({fixed}) exceeds max ({})",
@@ -473,7 +491,7 @@ mod tests {
         .unwrap();
         let c = db.postgres.connections;
         assert_eq!((c.max, c.library, c.per_binding), (10, 6, 2));
-        assert_eq!((c.maintenance, c.listener), (1, 1));
+        assert_eq!((c.maintenance, c.listener), (1, Some(1)));
         assert_eq!((c.idle_timeout_secs, c.acquire_timeout_secs), (60, 5));
         db.validate().unwrap();
 
@@ -519,8 +537,12 @@ mod tests {
                 "acquire_timeout_secs",
             ),
             (
-                PostgresConnectionsConfig { max: 11, ..base },
-                "(12) exceeds max (11)",
+                PostgresConnectionsConfig {
+                    max: 12,
+                    listener: Some(1),
+                    ..base
+                },
+                "(13) exceeds max (12)",
             ),
         ] {
             let err = with(bad).validate().unwrap_err().to_string();
@@ -530,10 +552,44 @@ mod tests {
             max: 2,
             library: 2,
             maintenance: 0,
-            listener: 0,
+            listener: Some(0),
             ..base
         };
         with(smallest).validate().unwrap();
+    }
+
+    /// Left out, the listener takes a connection only when bindings keep
+    /// `per_binding` of them, so budgets sized before it still validate
+    /// and keep their binding room; set, it is used as written.
+    #[test]
+    fn the_default_listener_takes_a_connection_only_when_bindings_keep_room() {
+        let base = PostgresConnectionsConfig::default();
+        assert_eq!(base.listener(), 1);
+        for (max, library, maintenance, listener) in [
+            (2, 1, 0, 0),
+            (1, 1, 0, 0),
+            (12, 10, 2, 0),
+            (14, 10, 2, 0),
+            (15, 10, 2, 1),
+        ] {
+            let c = PostgresConnectionsConfig {
+                max,
+                library,
+                maintenance,
+                ..base
+            };
+            assert_eq!(c.listener(), listener, "{c:?}");
+            c.validate().unwrap();
+        }
+        let explicit = PostgresConnectionsConfig {
+            max: 2,
+            library: 1,
+            maintenance: 0,
+            listener: Some(1),
+            ..base
+        };
+        assert_eq!(explicit.listener(), 1);
+        explicit.validate().unwrap();
     }
 
     #[test]

@@ -199,7 +199,7 @@ POSTGRES_STEPS: dict[str, tuple[str, list[str]]] = {
         ],
     ),
     "binding_schema": (
-        "Postgres plugin binding-schema isolation and connection budget tests",
+        "Postgres plugin binding-schema isolation, connection budget and notification tests",
         [
             "cargo",
             "test",
@@ -209,6 +209,8 @@ POSTGRES_STEPS: dict[str, tuple[str, list[str]]] = {
             "postgres_bindings",
             "--test",
             "connection_budget",
+            "--test",
+            "postgres_notify",
             "postgres_",
             "--",
             "--ignored",

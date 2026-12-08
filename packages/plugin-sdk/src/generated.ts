@@ -5780,7 +5780,68 @@ export interface AdapterExecuteRequest {
   isolation: IsolationReq;
   /** Replay receipt to persist; zero/empty when not required. */
   receipt: AdapterReceipt;
+  /**
+   * Wake-up hints to publish when this request's transaction commits. Sent
+   * only to a session that advertises `nativeSubscriptions`; an adapter
+   * that does not advertise it ignores them. At most
+   * `maxCommitNoticesPerRequest` entries.
+   */
+  commitNotices: DbCommitNotice[];
 }
+
+/**
+ * One post-commit wake-up hint carried by an `AdapterExecuteRequest`.
+ *
+ * The adapter publishes `channel` to every subscriber of this unit when the
+ * request's transaction commits, and only if at least one of `statements`
+ * changed a row. Nothing is published for a transaction that rolls back.
+ * Subscribers of one channel see one hint per commit at most, and hints
+ * from one commit may fold together; they are never a message log.
+ */
+export interface DbCommitNotice {
+  /**
+   * Channel name: 1 to 32 bytes of `a`-`z`, `0`-`9` and `_`, starting with a
+   * letter. The adapter maps it to an engine channel of its own.
+   */
+  channel: string;
+  /**
+   * Zero-based indexes into the request's `statements` whose changed rows
+   * fire the hint. Each index is below the statement count.
+   */
+  statements: number[];
+}
+
+/** Success payload of `AdapterDatabaseSession.subscribe`. */
+export interface DbSubscription {
+  /** Opaque adapter-chosen id, valid only on the session that opened it. */
+  id: string;
+}
+
+/** Result union of `AdapterDatabaseSession.subscribe`. */
+export type DbSubscriptionReply =
+  | { kind: "ok"; value: DbSubscription } // Success: the subscription, already listening.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Success payload of `AdapterDatabaseSession.awaitNotifications`. */
+export interface DbNotifications {
+  /**
+   * Subscribed channels published by another process's commit since the
+   * previous answer, each at most once, in any order. Empty when the wait
+   * ended with nothing to report.
+   */
+  channels: string[];
+  /**
+   * True when the adapter may have missed hints since the previous answer
+   * (its listener connection was lost and has been re-established). The
+   * subscriber then re-reads everything it waits on, as at start.
+   */
+  resynced: boolean;
+}
+
+/** Result union of `AdapterDatabaseSession.awaitNotifications`. */
+export type DbNotificationsReply =
+  | { kind: "ok"; value: DbNotifications } // Success: hints since the previous answer.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** Outcome of one statement. */
 export interface StatementResult {
@@ -5948,6 +6009,14 @@ export interface DbCapabilities {
    * `maxResultRows`.
    */
   maxStreamedResultRows: number;
+  /**
+   * The session publishes `commitNotices` when their transaction commits and
+   * serves `subscribe` / `awaitNotifications` / `unsubscribe` (post-commit
+   * wake-up hints across processes, such as PostgreSQL `LISTEN`/`NOTIFY`).
+   * Hints never replace reading the database: a subscriber still re-reads on
+   * start, on `resynced` and on a slow safety sweep.
+   */
+  nativeSubscriptions: boolean;
   /**
    * Most snapshot and transaction handles one `AdapterDatabaseSession` may
    * hold open at once (`openSnapshot`, `beginTransaction`). `0` means the
@@ -6217,6 +6286,34 @@ export interface AdapterDatabaseSession {
    * @returns {@link EmptyReply}
    */
   closeHandle(handle: string): Promise<EmptyReply>;
+  /**
+   * Start listening for commit hints on `channels` of this unit. Answers
+   * once the listener is active, so a subscriber that reads the database
+   * after this returns misses no commit that follows its read. `unsupported`
+   * unless the session advertises `nativeSubscriptions`.
+   *
+   * @param channels - 1 to `maxSubscriptionChannels` channel names.
+   * @returns {@link DbSubscriptionReply}
+   */
+  subscribe(channels: string[]): Promise<DbSubscriptionReply>;
+  /**
+   * Wait up to `waitMs` (at most `maxNotificationWaitMs`) for hints on a
+   * subscription, answering at once when some are pending. Hints that arrive
+   * between two calls fold into the next answer. One call at a time per
+   * subscription.
+   *
+   * @param subscription - `DbSubscription.id` from this session.
+   * @param waitMs - Longest wait in milliseconds; `0` answers at once.
+   * @returns {@link DbNotificationsReply}
+   */
+  awaitNotifications(subscription: string, waitMs: number): Promise<DbNotificationsReply>;
+  /**
+   * Stop a subscription. Unknown or already-stopped ids are success.
+   *
+   * @param subscription - `DbSubscription.id` from this session.
+   * @returns {@link EmptyReply}
+   */
+  unsubscribe(subscription: string): Promise<EmptyReply>;
   /**
    * Open a read-only snapshot: every batch through `executeOnHandle` sees
    * the one point in time fixed before this call returns, and anything but

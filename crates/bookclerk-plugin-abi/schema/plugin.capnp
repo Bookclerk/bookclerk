@@ -248,6 +248,16 @@ const maxHostFileBytes :UInt32 = 16384;
 const maxHostFilesTotalBytes :UInt32 = 32768;
 # Most entries in `Bindings.hostFiles`.
 const maxHostFileEntries :UInt32 = 64;
+# Longest database subscription channel name (`DbCommitNotice.channel`,
+# `subscribe` channels), in bytes.
+const maxSubscriptionChannelBytes :UInt32 = 32;
+# Most channels one `AdapterDatabaseSession.subscribe` names.
+const maxSubscriptionChannels :UInt32 = 16;
+# Most `commitNotices` on one `AdapterExecuteRequest`.
+const maxCommitNoticesPerRequest :UInt32 = 16;
+# Longest wait one `AdapterDatabaseSession.awaitNotifications` may ask for,
+# in milliseconds; a longer `waitMs` is shortened to this.
+const maxNotificationWaitMs :UInt32 = 30000;
 # Plugin `databaseMigrations` is a startup-time scalar (not a stream). Count is
 # `maxListPage`. Each SQL text is `maxScalarBytes`. Ops-per-migration, total
 # operations across the registration, and the aggregate UTF-8 bytes of ids +
@@ -5577,6 +5587,65 @@ struct AdapterExecuteRequest {
   isolation @4 :IsolationReq;
   # Replay receipt to persist; zero/empty when not required.
   receipt @5 :AdapterReceipt;
+  # Wake-up hints to publish when this request's transaction commits. Sent
+  # only to a session that advertises `nativeSubscriptions`; an adapter
+  # that does not advertise it ignores them. At most
+  # `maxCommitNoticesPerRequest` entries.
+  commitNotices @6 :List(DbCommitNotice);
+}
+
+# One post-commit wake-up hint carried by an `AdapterExecuteRequest`.
+#
+# The adapter publishes `channel` to every subscriber of this unit when the
+# request's transaction commits, and only if at least one of `statements`
+# changed a row. Nothing is published for a transaction that rolls back.
+# Subscribers of one channel see one hint per commit at most, and hints
+# from one commit may fold together; they are never a message log.
+struct DbCommitNotice {
+  # Channel name: 1 to 32 bytes of `a`-`z`, `0`-`9` and `_`, starting with a
+  # letter. The adapter maps it to an engine channel of its own.
+  channel @0 :Text;
+  # Zero-based indexes into the request's `statements` whose changed rows
+  # fire the hint. Each index is below the statement count.
+  statements @1 :List(UInt32);
+}
+
+# Success payload of `AdapterDatabaseSession.subscribe`.
+struct DbSubscription {
+  # Opaque adapter-chosen id, valid only on the session that opened it.
+  id @0 :Text;
+}
+
+# Result union of `AdapterDatabaseSession.subscribe`.
+struct DbSubscriptionReply {
+  union {
+    # Success: the subscription, already listening.
+    ok @0 :DbSubscription;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Success payload of `AdapterDatabaseSession.awaitNotifications`.
+struct DbNotifications {
+  # Subscribed channels published by another process's commit since the
+  # previous answer, each at most once, in any order. Empty when the wait
+  # ended with nothing to report.
+  channels @0 :List(Text);
+  # True when the adapter may have missed hints since the previous answer
+  # (its listener connection was lost and has been re-established). The
+  # subscriber then re-reads everything it waits on, as at start.
+  resynced @1 :Bool;
+}
+
+# Result union of `AdapterDatabaseSession.awaitNotifications`.
+struct DbNotificationsReply {
+  union {
+    # Success: hints since the previous answer.
+    ok @0 :DbNotifications;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
 }
 
 # Outcome of one statement.
@@ -5740,22 +5809,28 @@ struct DbCapabilities {
   # means the adapter does not stream. When set it is at least
   # `maxResultRows`.
   maxStreamedResultRows @23 :UInt32;
+  # The session publishes `commitNotices` when their transaction commits and
+  # serves `subscribe` / `awaitNotifications` / `unsubscribe` (post-commit
+  # wake-up hints across processes, such as PostgreSQL `LISTEN`/`NOTIFY`).
+  # Hints never replace reading the database: a subscriber still re-reads on
+  # start, on `resynced` and on a slow safety sweep.
+  nativeSubscriptions @24 :Bool;
   # Most snapshot and transaction handles one `AdapterDatabaseSession` may
   # hold open at once (`openSnapshot`, `beginTransaction`). `0` means the
   # adapter offers no handles; a BookclerkSQL v2 adapter offers at least 2.
-  maxSessionHandles @24 :UInt32;
+  maxSessionHandles @25 :UInt32;
   # Longest lifetime, in milliseconds, `beginTransaction` accepts. A request
   # for more is clamped to it. `0` means the adapter offers no read-write
   # transactions.
-  maxTransactionMillis @25 :UInt32;
+  maxTransactionMillis @26 :UInt32;
   # Longest lifetime, in milliseconds, `openSnapshot` accepts. A request for
   # more is clamped to it. `0` means the adapter offers no snapshots.
-  maxSnapshotMillis @26 :UInt32;
+  maxSnapshotMillis @27 :UInt32;
   # Most snapshot and transaction handles open at once across every session
   # of this adapter process. A begin past it waits for one to close, within
   # the begin's lifetime, then fails with `unavailable`. `0` means the
   # adapter offers no handles.
-  maxAdapterHandles @27 :UInt32;
+  maxAdapterHandles @28 :UInt32;
 }
 
 # Result union of `AdapterDatabaseSession.bootstrap`.
@@ -5944,12 +6019,31 @@ interface AdapterDatabaseSession {
   closeHandle @18 (
       handle :Text  # `DbUnitHandle.id` from this session.
   ) -> (result :EmptyReply);
+  # Start listening for commit hints on `channels` of this unit. Answers
+  # once the listener is active, so a subscriber that reads the database
+  # after this returns misses no commit that follows its read. `unsupported`
+  # unless the session advertises `nativeSubscriptions`.
+  subscribe @19 (
+      channels :List(Text)  # 1 to `maxSubscriptionChannels` channel names.
+  ) -> (result :DbSubscriptionReply);
+  # Wait up to `waitMs` (at most `maxNotificationWaitMs`) for hints on a
+  # subscription, answering at once when some are pending. Hints that arrive
+  # between two calls fold into the next answer. One call at a time per
+  # subscription.
+  awaitNotifications @20 (
+      subscription :Text,  # `DbSubscription.id` from this session.
+      waitMs :UInt32  # Longest wait in milliseconds; `0` answers at once.
+  ) -> (result :DbNotificationsReply);
+  # Stop a subscription. Unknown or already-stopped ids are success.
+  unsubscribe @21 (
+      subscription :Text  # `DbSubscription.id` from this session.
+  ) -> (result :EmptyReply);
   # Open a read-only snapshot: every batch through `executeOnHandle` sees
   # the one point in time fixed before this call returns, and anything but
   # a `SELECT` is refused. The adapter ends the snapshot itself when its
   # lifetime passes. `unsupported` when `maxSnapshotMillis` is `0`;
   # `unavailable` when the session or adapter handle budget stays full.
-  openSnapshot @19 (
+  openSnapshot @22 (
       lifetimeMillis :UInt32  # Requested lifetime; `0` means 30 s; clamped to `maxSnapshotMillis`.
   ) -> (result :DbUnitHandleReply);
   # Begin a serializable read-write transaction pinned to one connection.
@@ -5961,7 +6055,7 @@ interface AdapterDatabaseSession {
   # `unsupported` when `maxTransactionMillis` is `0`; `unavailable` or
   # `deadline_exceeded` when no connection or writer frees up within the
   # lifetime.
-  beginTransaction @20 (
+  beginTransaction @23 (
       lifetimeMillis :UInt32,  # Requested lifetime; `0` means 2 s; clamped to `maxTransactionMillis`.
       label :Text  # Host operation name, for the adapter's logs only.
   ) -> (result :DbUnitHandleReply);
@@ -5974,12 +6068,12 @@ interface AdapterDatabaseSession {
   # (its reply may have been lost after the engine committed), so it never
   # resolves an earlier `outcome_unknown`: the caller reconciles that from
   # its own receipt.
-  commitTransaction @21 (
+  commitTransaction @24 (
       handle :Text  # Transaction `DbUnitHandle.id` from this session.
   ) -> (result :EmptyReply);
   # Roll a transaction back and close its handle. An unknown, expired or
   # already-closed transaction is success.
-  rollbackTransaction @22 (
+  rollbackTransaction @25 (
       handle :Text  # Transaction `DbUnitHandle.id` from this session.
   ) -> (result :EmptyReply);
 }

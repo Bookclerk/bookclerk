@@ -634,7 +634,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.code, "invalid_params")
 
     async def test_unit_handle_methods_default_to_unsupported(self) -> None:
-        """Backup handle methods refuse by default; closing a handle succeeds."""
+        """Backup handle and subscription methods refuse by default; closing succeeds."""
 
         class DatabaseAdapter(DatabaseAdapterEntrypoint):
             async def openSession(self):
@@ -653,6 +653,8 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             "openSnapshot": (0,),
             "beginTransaction": (0, "op"),
             "commitTransaction": ("h",),
+            "subscribe": (["jobs"],),
+            "awaitNotifications": ("s", 1000),
         }
         for method, args in calls.items():
             with self.assertRaises(PluginError) as ctx:
@@ -660,6 +662,9 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ctx.exception.code, "unsupported", method)
         self.assertIsNone(
             await adapter.bookclerkInvoke({}, "session", session_id, "closeHandle", "h")
+        )
+        self.assertIsNone(
+            await adapter.bookclerkInvoke({}, "session", session_id, "unsubscribe", "s")
         )
         self.assertIsNone(
             await adapter.bookclerkInvoke({}, "session", session_id, "rollbackTransaction", "h")

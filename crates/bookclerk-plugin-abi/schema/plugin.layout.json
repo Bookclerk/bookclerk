@@ -111,6 +111,54 @@
         }
       ]
     },
+    "AdapterDatabaseSession.awaitNotifications$Params": {
+      "name": "AdapterDatabaseSession.awaitNotifications$Params",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "subscription",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "waitMs",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "AdapterDatabaseSession.awaitNotifications$Results": {
+      "name": "AdapterDatabaseSession.awaitNotifications$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "DbNotificationsReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "AdapterDatabaseSession.beginTransaction$Params": {
       "name": "AdapterDatabaseSession.beginTransaction$Params",
       "file": "plugin.capnp",
@@ -891,11 +939,92 @@
         }
       ]
     },
+    "AdapterDatabaseSession.subscribe$Params": {
+      "name": "AdapterDatabaseSession.subscribe$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "channels",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "AdapterDatabaseSession.subscribe$Results": {
+      "name": "AdapterDatabaseSession.subscribe$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "DbSubscriptionReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "AdapterDatabaseSession.unsubscribe$Params": {
+      "name": "AdapterDatabaseSession.unsubscribe$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "subscription",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "AdapterDatabaseSession.unsubscribe$Results": {
+      "name": "AdapterDatabaseSession.unsubscribe$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "EmptyReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "AdapterExecuteRequest": {
       "name": "AdapterExecuteRequest",
       "file": "plugin.capnp",
       "dataWords": 2,
-      "pointerCount": 4,
+      "pointerCount": 5,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -958,6 +1087,19 @@
             "name": "AdapterReceipt"
           },
           "offset": 3
+        },
+        {
+          "name": "commitNotices",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "DbCommitNotice"
+            }
+          },
+          "offset": 4
         }
       ]
     },
@@ -4469,8 +4611,17 @@
           "offset": 15
         },
         {
-          "name": "maxSessionHandles",
+          "name": "nativeSubscriptions",
           "codeOrder": 24,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 41
+        },
+        {
+          "name": "maxSessionHandles",
+          "codeOrder": 25,
           "discriminantValue": null,
           "type": {
             "kind": "uint32"
@@ -4479,7 +4630,7 @@
         },
         {
           "name": "maxTransactionMillis",
-          "codeOrder": 25,
+          "codeOrder": 26,
           "discriminantValue": null,
           "type": {
             "kind": "uint32"
@@ -4488,7 +4639,7 @@
         },
         {
           "name": "maxSnapshotMillis",
-          "codeOrder": 26,
+          "codeOrder": 27,
           "discriminantValue": null,
           "type": {
             "kind": "uint32"
@@ -4497,7 +4648,7 @@
         },
         {
           "name": "maxAdapterHandles",
-          "codeOrder": 27,
+          "codeOrder": 28,
           "discriminantValue": null,
           "type": {
             "kind": "uint32"
@@ -4560,6 +4711,98 @@
           "type": {
             "kind": "enum",
             "name": "DbType"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "DbCommitNotice": {
+      "name": "DbCommitNotice",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "channel",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "statements",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "uint32"
+            }
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "DbNotifications": {
+      "name": "DbNotifications",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "channels",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 0
+        },
+        {
+          "name": "resynced",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "DbNotificationsReply": {
+      "name": "DbNotificationsReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "DbNotifications"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
           },
           "offset": 0
         }
@@ -4646,6 +4889,55 @@
             "name": "DbResultSelection"
           },
           "offset": 1
+        }
+      ]
+    },
+    "DbSubscription": {
+      "name": "DbSubscription",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "id",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "DbSubscriptionReply": {
+      "name": "DbSubscriptionReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "DbSubscription"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
         }
       ]
     },
@@ -20326,26 +20618,44 @@
           "results": "AdapterDatabaseSession.closeHandle$Results"
         },
         {
-          "name": "openSnapshot",
+          "name": "subscribe",
           "ordinal": 19,
+          "params": "AdapterDatabaseSession.subscribe$Params",
+          "results": "AdapterDatabaseSession.subscribe$Results"
+        },
+        {
+          "name": "awaitNotifications",
+          "ordinal": 20,
+          "params": "AdapterDatabaseSession.awaitNotifications$Params",
+          "results": "AdapterDatabaseSession.awaitNotifications$Results"
+        },
+        {
+          "name": "unsubscribe",
+          "ordinal": 21,
+          "params": "AdapterDatabaseSession.unsubscribe$Params",
+          "results": "AdapterDatabaseSession.unsubscribe$Results"
+        },
+        {
+          "name": "openSnapshot",
+          "ordinal": 22,
           "params": "AdapterDatabaseSession.openSnapshot$Params",
           "results": "AdapterDatabaseSession.openSnapshot$Results"
         },
         {
           "name": "beginTransaction",
-          "ordinal": 20,
+          "ordinal": 23,
           "params": "AdapterDatabaseSession.beginTransaction$Params",
           "results": "AdapterDatabaseSession.beginTransaction$Results"
         },
         {
           "name": "commitTransaction",
-          "ordinal": 21,
+          "ordinal": 24,
           "params": "AdapterDatabaseSession.commitTransaction$Params",
           "results": "AdapterDatabaseSession.commitTransaction$Results"
         },
         {
           "name": "rollbackTransaction",
-          "ordinal": 22,
+          "ordinal": 25,
           "params": "AdapterDatabaseSession.rollbackTransaction$Params",
           "results": "AdapterDatabaseSession.rollbackTransaction$Results"
         }
@@ -21353,6 +21663,11 @@
       "file": "plugin.capnp",
       "value": 65536
     },
+    "maxCommitNoticesPerRequest": {
+      "name": "maxCommitNoticesPerRequest",
+      "file": "plugin.capnp",
+      "value": 16
+    },
     "maxConfigPayloadBytes": {
       "name": "maxConfigPayloadBytes",
       "file": "plugin.capnp",
@@ -21538,6 +21853,11 @@
       "file": "plugin.capnp",
       "value": 256
     },
+    "maxNotificationWaitMs": {
+      "name": "maxNotificationWaitMs",
+      "file": "plugin.capnp",
+      "value": 30000
+    },
     "maxNotifierAddressBytes": {
       "name": "maxNotifierAddressBytes",
       "file": "plugin.capnp",
@@ -21717,6 +22037,16 @@
       "name": "maxStreamWindowBytes",
       "file": "plugin.capnp",
       "value": 1048576
+    },
+    "maxSubscriptionChannelBytes": {
+      "name": "maxSubscriptionChannelBytes",
+      "file": "plugin.capnp",
+      "value": 32
+    },
+    "maxSubscriptionChannels": {
+      "name": "maxSubscriptionChannels",
+      "file": "plugin.capnp",
+      "value": 16
     },
     "maxWebhookBodyBytes": {
       "name": "maxWebhookBodyBytes",
