@@ -610,7 +610,11 @@ def main() -> int:
         hits.extend(check_no_sqlite_fallback(path))
     for path in iter_glob_sources(UNPREFIXED_BOOKKEEPING_GLOBS, skip_tests):
         hits.extend(check_prefixed_bookkeeping(path))
-    for path in iter_glob_sources(STORE_TXN_SCAN_GLOBS, skip_tests | {"store_txn_tests.rs"}):
+    for path in iter_glob_sources(STORE_TXN_SCAN_GLOBS, skip_tests):
+        # Test-only modules (`*_tests.rs`, declared under `#[cfg(test)]`)
+        # drive the wrapper on purpose.
+        if path.name.endswith("_tests.rs"):
+            continue
         rel = path.relative_to(ROOT).as_posix()
         src = strip_comments(strip_cfg_test_regions(path.read_text(encoding="utf-8")))
         hits.extend(check_store_transactions(rel, src))
