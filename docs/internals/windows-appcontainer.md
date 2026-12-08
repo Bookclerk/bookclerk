@@ -53,8 +53,7 @@ Instead the unsandboxed host:
    the grant's aggregate memory / active-process / CPU limits). Each jail's
    own Job still nests under it.
 
-The guest never opens a named pipe for RPC or `SOCKET_PROXY`. OAuth callback
-pipes stay host-created and ACLed to the **guest** Package SID. Isolation::Required
+The guest never opens a named pipe for RPC or `SOCKET_PROXY`. Isolation::Required
 fails closed if either profile or the session Job cannot be created.
 
 Permanent tests: E2 (inherited pipe + ambient TCP denied), E2b (two
@@ -85,7 +84,7 @@ waiting. Ancestor traverse ACEs are written with
 mutex is held. Leaf directory grants still use inheritable ACEs.
 Revoke does not invalidate already-open handles.
 
-## Interactive listen / OAuth callbacks
+## Interactive listen and browser sign-in
 
 Capability SIDs and same-host loopback are **different knobs**.
 [`internetClientServer` / `privateNetworkClientServer`](https://learn.microsoft.com/en-us/windows/uwp/networking/networking-basics)

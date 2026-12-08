@@ -75,6 +75,15 @@ COMPACT_JWS = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 #: Statuses worth one more try: the collector or its storage was briefly away.
 RETRY_STATUSES = frozenset({502, 503, 504})
 
+#: User-Agent sent with every request. The collector sits behind Cloudflare,
+#: whose browser integrity check answers urllib's default
+#: ``Python-urllib/3.x`` with HTTP 403 "error code: 1010" before the request
+#: reaches the Worker, so no sealed report was ever stored.
+USER_AGENT = "bookclerk-sealed-report/1 (+https://bookclerk.app)"
+
+#: Cloudflare's plain-text refusal, such as ``error code: 1010``.
+EDGE_REFUSAL = re.compile(rb"\s*error code: ([0-9]{3,5})\s*")
+
 
 class ReportError(Exception):
     """A step failed; the message is safe to print in a public log."""
@@ -190,10 +199,14 @@ def refusal_text(raw: bytes) -> str:
         raw: Body of a non-2xx answer.
 
     Returns:
-        The ``error`` and ``reason`` fields when they are short plain
-        strings; otherwise a fixed placeholder, so nothing else from the body
+        The Cloudflare error code of an edge refusal; else the ``error``
+        and ``reason`` fields when they are short plain strings; otherwise
+        a fixed placeholder, so nothing else from the body
         reaches the public log.
     """
+    edge = EDGE_REFUSAL.fullmatch(raw)
+    if edge is not None:
+        return f"edge refusal, error code {edge.group(1).decode()}"
     doc = _json_object(raw) or {}
     parts = [
         v
@@ -278,6 +291,7 @@ def _request(req: urllib.request.Request, limit: int) -> tuple[int, bytes]:
     Raises:
         ReportError: When the collector cannot be reached.
     """
+    req.add_header("User-Agent", USER_AGENT)
     for attempt in range(3):
         try:
             with urllib.request.urlopen(req, timeout=120) as res:

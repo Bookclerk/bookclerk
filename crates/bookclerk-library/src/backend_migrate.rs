@@ -43,9 +43,9 @@ use crate::entities::{
     notify_deliveries, notify_destinations, notify_inbox, notify_inbox_routes,
     notify_patron_offers, notify_patron_prefs, notify_patron_targets, notify_route_revisions,
     notify_routes, oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states,
-    operator_sessions, patron_controls, patron_scope_keys, patron_scopes, pending_joins,
-    playback_progress, playback_sessions, player_card_tokens, player_cards, player_passwords,
-    plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
+    operator_sessions, patron_controls, patron_follows, patron_scope_keys, patron_scopes,
+    pending_joins, playback_progress, playback_sessions, player_card_tokens, player_cards,
+    player_passwords, plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
     plugin_instance_defaults, plugin_instances, plugin_kv, plugin_placements, plugin_schemas,
     plugin_versions, plugin_webhooks, portal_identities, portal_sessions, recovery_codes,
     recovery_notices, recovery_policy, remote_plugin_consents, resolution_conflicts,
@@ -309,6 +309,7 @@ macro_rules! copied_entities {
         $each!(title_requests);
         $each!(title_request_sources);
         $each!(user_title_state);
+        $each!(patron_follows);
         $each!(user_work_tags);
         // A patron's corrections to their taste profile are theirs, not
         // derived: the taste is rebuilt from them.

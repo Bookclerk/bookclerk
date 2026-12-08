@@ -206,6 +206,7 @@ pub const AUTHOR_CAP: usize = 2;
 pub fn shelf_kind_catalog() -> Vec<ShelfKindInfo> {
     vec![
         kind("finish_series", "Finish these series"),
+        kind("follows", "From what you follow"),
         kind("keep_listening", "Pick up where you left off"),
         kind("wish", "Because you wishlisted {Title}"),
         kind("author", "More from {Author}"),
@@ -534,6 +535,14 @@ pub fn build_discover_feed_with(
         "Finish these series",
         Some("Gaps in series you already own"),
         |r| has_category(r, "finish_series"),
+        SeriesRule::Interleave,
+    );
+
+    builder.push(
+        "follows",
+        "From what you follow",
+        Some("New books from the series and people you follow"),
+        |r| has_category(r, "follows"),
         SeriesRule::Interleave,
     );
 
@@ -1798,6 +1807,18 @@ mod tests {
             titles(&feed, "finish_series"),
             vec!["A0", "B0", "A1", "B1", "A2"]
         );
+    }
+
+    #[test]
+    fn what_a_subject_follows_has_its_own_shelf() {
+        let recs = vec![
+            rec("Followed", 4.0, &["follows"]),
+            rec("Elsewhere", 9.0, &["from_store"]),
+        ];
+        let feed = build_discover_feed(&recs, &ShelfTaste::default(), 8, &[]);
+        assert_eq!(titles(&feed, "follows"), vec!["Followed"]);
+        let hidden = build_discover_feed(&recs, &ShelfTaste::default(), 8, &["follows".into()]);
+        assert!(titles(&hidden, "follows").is_empty());
     }
 
     #[test]

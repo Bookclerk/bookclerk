@@ -72,6 +72,7 @@ pub mod ai;
 pub mod backup_ops;
 pub mod db;
 pub mod db_execute;
+pub mod db_notify;
 mod db_rpc;
 pub mod db_stream;
 pub mod db_stream_pipe;
@@ -186,6 +187,7 @@ pub use db_execute::{
     POSTGRES_MAX_SCHEMA_COLUMNS, SQLITE_MAX_BINDS, SQLITE_MAX_FUNCTION_ARGS,
     SQLITE_MAX_PATTERN_BYTES, SQLITE_MAX_SCHEMA_COLUMNS, SQL_CONTRACT_VERSION,
 };
+pub use db_notify::{DbCommitNotice, DbNotifications, DbSubscriptionId, SubscriptionChannel};
 pub use db_value::{db_type_from_declared, normalize_db_value_for_column, DbType, DbValue};
 pub use error::{LimitExceeded, PluginError, PluginErrorCode, Result, REFRESH_KEPT_ELSEWHERE};
 pub use event_read::{
@@ -263,11 +265,13 @@ pub use host_rpc::HostAdapterDatabaseSessionClient;
 pub use db_rpc::{
     canonical_execute_request_hash, decode_db_capabilities_reply_bytes, decode_db_value_bytes,
     decode_execute_request_bytes, decode_execute_result_reply_bytes,
-    decode_execute_stream_frame_bytes, decode_staged_commit_reply_bytes,
+    decode_execute_stream_frame_bytes, decode_notifications_reply_bytes,
+    decode_staged_commit_reply_bytes, decode_subscription_reply_bytes,
     decode_unit_handle_reply_bytes, encoded_db_capabilities_reply_bytes, encoded_db_value_bytes,
     encoded_db_value_len, encoded_execute_reply_bytes, encoded_execute_request_bytes,
     encoded_execute_result_reply_bytes, encoded_execute_stream_frame_bytes,
-    encoded_staged_commit_reply_bytes, encoded_statement_result_bytes,
+    encoded_notifications_reply_bytes, encoded_staged_commit_reply_bytes,
+    encoded_statement_result_bytes, encoded_subscription_reply_bytes,
     encoded_unit_handle_reply_bytes,
 };
 pub use db_stream::{

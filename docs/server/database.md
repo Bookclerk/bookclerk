@@ -224,12 +224,18 @@ max = 20                  # every pool and reserve of this host together
 library = 10              # the library pool (at least 1)
 per_binding = 2           # most connections one plugin database binding holds (at least 1)
 maintenance = 2           # set aside to create and drop binding databases and stage restores
-listener = 0              # set aside for notification listeners (none are opened yet)
+listener = 1              # set aside for the listener that hears other hosts' commits (0 turns it off)
 idle_timeout_secs = 300   # close a connection idle this long (0 keeps them)
 acquire_timeout_secs = 30 # wait this long for a connection, then fail with `unavailable`
 ```
 
 The values shown are the defaults.
+
+> [!NOTE]
+> When `listener` is left out, it is 1 only if that still leaves plugin
+> database bindings at least `per_binding` connections, and 0 otherwise.
+> A budget sized before the listener existed keeps its binding room; set
+> `listener` to choose for yourself.
 
 - The library pool holds up to `library` connections. Library batches run
   on them side by side (see
@@ -238,8 +244,10 @@ The values shown are the defaults.
   only the connection it runs on, even to describe an empty result.
 - `maintenance` and `listener` connections are set aside. When every
   maintenance connection is busy, maintenance borrows unused binding room.
+  The daemon opens its one listener connection when it starts (see
+  [Wake-ups across hosts](#wake-ups-across-hosts)); the CLI never opens it.
 - Plugin database bindings share what's left
-  (`max - library - maintenance - listener`, 8 by default). A binding's
+  (`max - library - maintenance - listener`, 7 by default). A binding's
   pool opens on first use with up to `per_binding` connections, or fewer
   (never below 1) when the room is short.
 - When a binding needs room and none is free, the guest closes the least
@@ -280,24 +288,54 @@ connections:
    library = 4
    per_binding = 2
    maintenance = 1
+   listener = 1
    idle_timeout_secs = 60
    ```
 
    Each host keeps 4 library connections, sets 1 aside for maintenance and
-   shares 4 among its plugin databases, two binding pools at a time. A
+   1 for its listener, and shares 3 among its plugin databases. A
    shorter idle timeout gives connections back to the server sooner.
 
 5. Restart both hosts, then check the total with
    `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'bookclerk';`.
 
 The smallest budget that still serves plugin databases is
-`max = 2, library = 1, maintenance = 0`: one library connection and one
-binding pool of one, which creating a plugin database borrows while the
-binding is idle. Staging a restore of a plugin database needs 1 more
-connection, from `maintenance = 1` or a larger `max`. With
-`max = 1, library = 1` the library works, but plugin databases and
-restores fail at once with an error that names
-`[database.postgres.connections]`.
+`max = 2, library = 1, maintenance = 0` (the listener then defaults to 0): one library
+connection and one binding pool of one, which creating a plugin database
+borrows while the binding is idle. Staging a restore of a plugin database
+needs 1 more connection, from `maintenance = 1` or a larger `max`. With
+`max = 1, library = 1` the library works, but plugin
+databases and restores fail at once with an error that names
+`[database.postgres.connections]`. Without a listener, work another host
+queues waits for the one-minute safety sweep.
+
+#### Wake-ups across hosts
+
+When several hosts serve one PostgreSQL library (shared branches, or the
+CLI beside the daemon on another machine), a job one host queues wakes the
+others at once rather than at their next one-minute sweep.
+
+- Each write the host commits names the worker topics it touched (`jobs`,
+  `events`, `deliveries`, `control`, `links`). Inside the same
+  transaction, the guest publishes each topic whose statements changed a
+  row with `NOTIFY` on the channel `bookclerk_<topic>`. PostgreSQL delivers
+  a notification only when its transaction commits, so a rolled-back write
+  wakes no one.
+- The daemon subscribes to every topic when it starts, through the one
+  `listener` connection, then has its workers look for work once, so a
+  commit made before it was listening is not missed. Each notification
+  then wakes the workers of its topic. A host ignores the echo of its own
+  commits, which already woke its workers.
+- A notification is only a hint: woken workers re-read the database, and
+  hints that arrive together fold into one wake.
+- When the listener connection drops (a server restart, a network blip),
+  the guest reconnects with a growing pause and the daemon has every
+  worker look for work again, since hints may have been missed meanwhile.
+- The one-minute safety sweep, the timer for the next waiting job, and
+  lease renewals stay as they were.
+- With `listener = 0` the guest offers no subscriptions, and other hosts'
+  work is found by the sweep. SQLite serves one host, whose own commits
+  wake its workers.
 
 ### How the Postgres guest runs library work
 
@@ -1181,7 +1219,7 @@ Base statements use `CREATE TABLE/INDEX IF NOT EXISTS`. The tables are
 `embeddings`, `discover_candidates`, `discover_store_calls`,
 `discover_store_call_hits`, `discover_feeds`, `discover_feed_parts`, `discover_tastes`, `discover_taste_generations`, `discover_taste_parts`, `discover_input_revisions`,
 `discover_taste_axis_choices`, `discover_taste_exclusions`, `discover_taste_settings`, `discover_fetches`,
-`discover_request_queue`,
+`discover_request_queue`, `patron_follows`,
 `playback_progress`, `playback_sessions`, `bookmarks`,
 `player_passwords`, `player_cards`, `player_card_tokens`,
 `user_preferences`, `encrypted_secrets`, `jobs`,
@@ -1437,6 +1475,11 @@ library holds as works, expressions and editions:
   it, if it still carries the token the refresh read first, in the batch
   that writes the row, so a mark left behind means that refresh failed;
   the heartbeat refreshes those works. Derived data.
+- `patron_follows`: the series, authors and narrators a person follows,
+  keyed `(subject_key, entity_kind, entity_id)` with the Discover subject
+  key, with whether they are notified, the series track new entries are
+  wished in, and when the follow was last checked for new titles (see
+  [Follows](../internals/discovery.md#follows)). Removed with its user.
 - `user_title_state`: one user's finished flag, ratings and tags for a
   work, keyed `(user_id, work_id)`. Fields imported for an account reach
   every user linked to that account, and each user edits their own with

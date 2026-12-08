@@ -485,6 +485,11 @@ pub struct DbCapabilities {
     /// means the adapter does not stream; otherwise at least `max_result_rows`.
     #[serde(default)]
     pub max_streamed_result_rows: u32,
+    /// The session publishes commit notices when their transaction commits
+    /// and serves `subscribe` / `awaitNotifications` / `unsubscribe`
+    /// ([`crate::db_notify`]). Hints only: subscribers still re-read.
+    #[serde(default)]
+    pub native_subscriptions: bool,
 }
 
 impl DbCapabilities {
@@ -720,6 +725,7 @@ impl DbCapabilities {
             max_lowered_statement_bytes: 0,
             max_streamed_result_bytes: FIRST_PARTY_MAX_STREAMED_RESULT_BYTES,
             max_streamed_result_rows: FIRST_PARTY_MAX_STREAMED_RESULT_ROWS,
+            native_subscriptions: false,
         }
     }
 

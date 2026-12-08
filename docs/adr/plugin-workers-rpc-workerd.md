@@ -10,6 +10,9 @@
   Cap'n payloads, `env.EVENTS` / outbox replace role factories and
   `HOST.notify`. Isolation, jail, network consent, workerd pin, and
   distribution-tier decisions below remain in force.
+- **Updated:** 2026-12-08 (the OAuth callback proxy named under "Still
+  deferred" is gone: browser sign-in is host-served and no guest listens;
+  see [Browser sign-in](../internals/guest-jail.md#browser-sign-in-oauth-and-similar))
 
 ## Context
 

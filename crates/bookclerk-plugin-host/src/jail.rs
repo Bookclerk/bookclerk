@@ -1158,14 +1158,11 @@ fn jail_net_policy(
     }
     let denied = grant.is_some_and(|g| g.network_mode.eq_ignore_ascii_case("deny"));
     match plugin.manifest.jail_network_need() {
-        JailNetworkNeed::Listen => {
-            if denied {
-                NetPolicy::Deny
-            } else {
-                NetPolicy::OutboundListen
-            }
-        }
-        JailNetworkNeed::None => NetPolicy::Deny,
+        // Only a workerd manifest reports `Listen`, and a workerd spawn is
+        // always fronted (handled above; `SpawnPlan::resolve_with` refuses
+        // the direct transport for it). Fail closed rather than hand an
+        // unfronted guest a listener.
+        JailNetworkNeed::Listen | JailNetworkNeed::None => NetPolicy::Deny,
         JailNetworkNeed::Outbound => {
             if denied {
                 NetPolicy::Deny
@@ -1533,13 +1530,31 @@ mod tests {
         network: JailNetworkNeed,
         entrypoint: &str,
     ) -> DiscoveredPlugin {
+        let network_toml = match network {
+            JailNetworkNeed::None => "mode = \"deny\"",
+            JailNetworkNeed::Outbound => "mode = \"outbound\"",
+            JailNetworkNeed::Listen => panic!("only workerd guests need Listen"),
+        };
+        native_plugin_from_toml(root, id, network_toml, "", entrypoint)
+    }
+
+    /// A native storefront with outbound network that signs in through the
+    /// browser (`[oauth]`).
+    fn sign_in_plugin_at(root: &Path, id: &str) -> DiscoveredPlugin {
+        native_plugin_from_toml(root, id, "mode = \"outbound\"", "[oauth]\n", "storefront")
+    }
+
+    /// Writes and parses a native test plugin with the given network table
+    /// body and optional `[oauth]` table.
+    fn native_plugin_from_toml(
+        root: &Path,
+        id: &str,
+        network_toml: &str,
+        oauth_toml: &str,
+        entrypoint: &str,
+    ) -> DiscoveredPlugin {
         let command = root.join("guest");
         std::fs::write(&command, b"#!/bin/sh\n").expect("write guest");
-        let (network_toml, oauth_toml) = match network {
-            JailNetworkNeed::None => ("mode = \"deny\"", ""),
-            JailNetworkNeed::Outbound => ("mode = \"outbound\"", ""),
-            JailNetworkNeed::Listen => ("mode = \"outbound\"", "[oauth]\n"),
-        };
         let toml = format!(
             r#"
 api_version = 3
@@ -2121,13 +2136,24 @@ entrypoints = ["{entrypoint}"]
         let install = tempfile::tempdir().expect("tempdir");
         let helpers = tempfile::tempdir().expect("tempdir");
         let config = config_at(files.path());
-        // Direct native: deny / outbound / outbound+oauth → Deny / Outbound / OutboundListen.
-        for (need, expected) in [
-            (JailNetworkNeed::None, NetPolicy::Deny),
-            (JailNetworkNeed::Outbound, NetPolicy::Outbound),
-            (JailNetworkNeed::Listen, NetPolicy::OutboundListen),
+        // Direct native: deny / outbound / outbound+oauth → Deny / Outbound /
+        // Outbound. Browser sign-in is host-served, so `[oauth]` grants no
+        // listener.
+        for (need, sign_in, expected) in [
+            (JailNetworkNeed::None, false, NetPolicy::Deny),
+            (JailNetworkNeed::Outbound, false, NetPolicy::Outbound),
+            (JailNetworkNeed::Outbound, true, NetPolicy::Outbound),
         ] {
-            let plugin = plugin_at(install.path(), "xx", need);
+            let plugin = if sign_in {
+                sign_in_plugin_at(install.path(), "xx")
+            } else {
+                plugin_at(install.path(), "xx", need)
+            };
+            assert_eq!(
+                plugin.manifest.jail_network_need(),
+                need,
+                "sign_in={sign_in}"
+            );
             let spec = build_spec(
                 &plugin,
                 &direct(&plugin),
@@ -2138,7 +2164,7 @@ entrypoints = ["{entrypoint}"]
                 Enforcement::Required,
                 None,
             );
-            assert_eq!(spec.net, expected, "{need:?}");
+            assert_eq!(spec.net, expected, "{need:?} sign_in={sign_in}");
         }
 
         // Workerd needs no IP socket: its bridge is a Unix socket and its
@@ -2209,15 +2235,15 @@ entrypoints = ["{entrypoint}"]
         );
         assert_eq!(denied.net, NetPolicy::LocalIpc);
 
-        // Direct native OAuth Listen + stored deny grant stays OS-Deny (no
+        // Direct native `[oauth]` + stored deny grant stays OS-Deny (no
         // workerd bridge to keep open).
-        let native_listen = plugin_at(install.path(), "oauth", JailNetworkNeed::Listen);
+        let native_sign_in = sign_in_plugin_at(install.path(), "signin");
         let native_denied = build_spec_with_grant(
-            &native_listen,
-            &direct(&native_listen),
+            &native_sign_in,
+            &direct(&native_sign_in),
             &config,
-            &plugin_data_dir(&config, &native_listen).unwrap(),
-            &plugin_scratch_dir(&config, &native_listen).unwrap(),
+            &plugin_data_dir(&config, &native_sign_in).unwrap(),
+            &plugin_scratch_dir(&config, &native_sign_in).unwrap(),
             None,
             JailRole::Combined,
             Enforcement::Required,
@@ -2225,7 +2251,7 @@ entrypoints = ["{entrypoint}"]
             Some(&PluginGrant {
                 schema_version: crate::GRANT_SCHEMA_VERSION,
                 plugin_key: String::new(),
-                plugin_id: "oauth".into(),
+                plugin_id: "signin".into(),
                 entrypoints: Default::default(),
                 producers: Default::default(),
                 consumers: Default::default(),

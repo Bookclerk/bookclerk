@@ -4,9 +4,9 @@
 //!
 //! See [`bookclerk_library::commit_signal`] for where the signals come
 //! from and what they promise. The backstop covers what no signal reaches
-//! on this node: another node's writes (until a database change feed
-//! reports them), a lease that expires with time, and a signal lost to a
-//! failed request.
+//! on this node: another node's writes on a database without native
+//! subscriptions (with them, the commit feed signals those too), a lease
+//! that expires with time, and a signal lost to a failed request.
 
 use std::future::Future;
 use std::time::Duration;

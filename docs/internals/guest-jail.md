@@ -311,9 +311,8 @@ guest in a kill-on-close Job Object, and proxies stdio until the guest exits.
 Native-behind-workerd guests get a **second** AppContainer (`NetPolicy::Deny`,
 no `internetClient` SIDs), spawned by the host as a sibling of the gateway
 container. IPC is an inherited duplex (Windows handle handoff through
-`bookclerk-jail`); the guest never opens a named pipe. OAuth callback pipes
-use the guest Package SID. Isolation::Required fails closed if either
-profile cannot be created. Windows `Isolation::Off` still requires
+`bookclerk-jail`); the guest never opens a named pipe. Isolation::Required
+fails closed if either profile cannot be created. Windows `Isolation::Off` still requires
 `bookclerk-jail.exe` beside the host so handle handoff can run with
 `Enforcement::Disabled`. A host-owned session Job (`KILL_ON_JOB_CLOSE`)
 covers both jail processes.

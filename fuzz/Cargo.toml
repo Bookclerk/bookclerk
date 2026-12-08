@@ -616,6 +616,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "follow_request"
+path = "fuzz_targets/follow_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "taste_request"
 path = "fuzz_targets/taste_request.rs"
 test = false

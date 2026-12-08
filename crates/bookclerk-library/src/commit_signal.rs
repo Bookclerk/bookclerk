@@ -25,11 +25,14 @@
 //!
 //! # Other sources
 //!
-//! [`signal_tables`] is the entry point for any other source of commit
-//! news. A database that can tell the host about other nodes' commits (a
-//! Postgres `LISTEN`/`NOTIFY` feed) hands the table names it hears about
-//! to it, and every worker on this node wakes as it does for a local
-//! write. Nothing here depends on where the news came from.
+//! [`signal`], [`signal_tables`] and [`signal_channels`] are the entry
+//! points for any other source of commit news. A database with native
+//! subscriptions (PostgreSQL `LISTEN`/`NOTIFY`) carries other nodes'
+//! commits: the host attaches [`commit_notices`] to each library write,
+//! so the adapter publishes the topics a commit changed, and the daemon's
+//! commit feed hands the channels it hears to [`signal_channels`]. Every
+//! worker on this node then wakes as it does for a local write. Nothing
+//! here depends on where the news came from.
 //!
 //! # Other processes on this node
 //!
@@ -53,7 +56,10 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::LazyLock;
 
-use bookclerk_plugin_abi::{DbPlanStatementKind, ExecuteReply, ExecuteRequest, TypedDbStatement};
+use bookclerk_plugin_abi::{
+    DbCommitNotice, DbPlanStatementKind, ExecuteReply, ExecuteRequest, SubscriptionChannel,
+    TypedDbStatement,
+};
 use tokio::sync::watch;
 
 /// What a background worker waits for: a family of tables whose committed
@@ -271,7 +277,7 @@ pub fn signal_topic(topic: CommitTopic) {
 
 /// Wakes the watches of the topics `tables` belong to. The entry point for
 /// a source of commit news other than this process's own requests (a
-/// database's change feed); see the module docs.
+/// database's change feed that reports tables); see the module docs.
 pub fn signal_tables<I, S>(tables: I)
 where
     I: IntoIterator<Item = S>,
@@ -591,6 +597,93 @@ impl PendingCommit {
     }
 }
 
+impl CommitTopic {
+    /// The topic as a database subscription channel: the same name as
+    /// [`Self::as_str`]. A database with native subscriptions publishes it
+    /// when a commit writes the topic's tables, and other nodes hear it.
+    #[must_use]
+    pub fn channel(self) -> SubscriptionChannel {
+        // Each topic name is a short lowercase word, a valid channel.
+        #[allow(clippy::expect_used)]
+        SubscriptionChannel::parse(self.as_str()).expect("topic names are valid channels")
+    }
+
+    /// The topic a subscription channel names, or `None` for any other
+    /// channel.
+    #[must_use]
+    pub fn from_channel(channel: &SubscriptionChannel) -> Option<Self> {
+        Self::from_name(channel.as_str())
+    }
+}
+
+/// Every topic's channel, in [`CommitTopic::ALL`] order: what a node
+/// subscribes to so it hears other nodes' commits.
+#[must_use]
+pub fn topic_channels() -> Vec<SubscriptionChannel> {
+    CommitTopic::ALL
+        .into_iter()
+        .map(CommitTopic::channel)
+        .collect()
+}
+
+/// The commit notices to attach to `request` for a database with native
+/// subscriptions: for each topic, the indexes of the statements that write
+/// its tables. The adapter publishes a topic's channel when the request's
+/// transaction commits and one of those statements changed a row, the same
+/// rule [`statement_topics`] applies to this node's own signals.
+///
+/// Reads and row locks are left out. A write whose table
+/// [`written_table`] cannot read is listed under every topic.
+#[must_use]
+pub fn commit_notices(request: &ExecuteRequest) -> Vec<DbCommitNotice> {
+    let mut per_topic: [Vec<u32>; CommitTopic::ALL.len()] = Default::default();
+    for (index, statement) in request.statements.iter().enumerate() {
+        let Ok(index) = u32::try_from(index) else {
+            break;
+        };
+        if statement.kind == DbPlanStatementKind::Select || is_row_lock(&statement.sql) {
+            continue;
+        }
+        match written_table(statement.sql.trim_start()) {
+            Some(table) => {
+                if let Some(topic) = CommitTopic::for_table(table) {
+                    per_topic[topic.index()].push(index);
+                }
+            }
+            None => {
+                if is_unplaced_write(&statement.sql) {
+                    for statements in &mut per_topic {
+                        statements.push(index);
+                    }
+                }
+            }
+        }
+    }
+    CommitTopic::ALL
+        .into_iter()
+        .zip(per_topic)
+        .filter(|(_, statements)| !statements.is_empty())
+        .map(|(topic, statements)| DbCommitNotice {
+            channel: topic.channel(),
+            statements,
+        })
+        .collect()
+}
+
+/// Wakes the watches of the topics other nodes' commits wrote, as a
+/// database subscription reported them: outside news, so it is not
+/// recorded for [`take_local_commits`]. Channels that name no topic are
+/// ignored.
+pub fn signal_channels(channels: &[SubscriptionChannel]) {
+    let mut topics = CommitTopics::default();
+    for channel in channels {
+        if let Some(topic) = CommitTopic::from_channel(channel) {
+            topics.insert(topic);
+        }
+    }
+    signal(topics);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -859,5 +952,76 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(5), watch.changed())
             .await
             .expect("signalled on commit");
+    }
+
+    #[test]
+    fn commit_notices_group_writes_by_topic() {
+        let request = ExecuteRequest {
+            statements: vec![
+                statement(DbPlanStatementKind::Select, "SELECT * FROM jobs"),
+                statement(
+                    DbPlanStatementKind::Execute,
+                    "INSERT INTO jobs (id) VALUES (?)",
+                ),
+                statement(
+                    DbPlanStatementKind::Execute,
+                    "UPDATE jobs SET id = id WHERE x = ?",
+                ),
+                statement(DbPlanStatementKind::Execute, "DELETE FROM domain_events"),
+                statement(DbPlanStatementKind::Execute, "UPDATE users SET name = ?"),
+                statement(DbPlanStatementKind::Execute, "UPDATE jobs SET state = ?"),
+            ],
+            ..ExecuteRequest::default()
+        };
+        let notices = commit_notices(&request);
+        assert_eq!(
+            notices,
+            vec![
+                DbCommitNotice {
+                    channel: CommitTopic::Jobs.channel(),
+                    statements: vec![1, 5],
+                },
+                DbCommitNotice {
+                    channel: CommitTopic::Events.channel(),
+                    statements: vec![3],
+                },
+            ]
+        );
+        bookclerk_plugin_abi::db_notify::validate_commit_notices(&notices, 6).expect("valid");
+    }
+
+    #[test]
+    fn an_unplaced_write_is_listed_under_every_topic() {
+        let request = ExecuteRequest {
+            statements: vec![statement(
+                DbPlanStatementKind::Execute,
+                "WITH x AS (SELECT 1) INSERT INTO jobs SELECT * FROM x",
+            )],
+            ..ExecuteRequest::default()
+        };
+        let notices = commit_notices(&request);
+        assert_eq!(notices.len(), CommitTopic::ALL.len());
+        assert!(notices.iter().all(|notice| notice.statements == [0]));
+        assert!(commit_notices(&ExecuteRequest::default()).is_empty());
+    }
+
+    #[test]
+    fn channels_name_their_topics() {
+        for topic in CommitTopic::ALL {
+            assert_eq!(CommitTopic::from_channel(&topic.channel()), Some(topic));
+        }
+        assert_eq!(topic_channels().len(), CommitTopic::ALL.len());
+        let other = SubscriptionChannel::parse("other").expect("valid");
+        assert_eq!(CommitTopic::from_channel(&other), None);
+    }
+
+    #[tokio::test]
+    async fn heard_channels_signal_as_outside_news() {
+        let mut watch = subscribe(CommitTopic::Links);
+        let other = SubscriptionChannel::parse("other").expect("valid");
+        signal_channels(&[other, CommitTopic::Links.channel()]);
+        tokio::time::timeout(std::time::Duration::from_secs(5), watch.changed())
+            .await
+            .expect("signalled");
     }
 }
