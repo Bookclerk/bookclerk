@@ -550,6 +550,42 @@ async fn a_sleeping_metrics_destination_is_held_like_any_other() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_data_point_over_the_record_limit_is_dropped_and_reported() {
+    use opentelemetry::KeyValue;
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan_for(
+        r#"{"enabled":true,"metrics":{"interval":10,"destinations":["sink"]}}"#,
+        vec![ObservabilitySignalKind::Metrics],
+        64 * 1024,
+        1024,
+    ));
+    let long = "X".repeat(4096);
+    for method in ["GET", long.as_str()] {
+        pipeline.span(crate::metrics::tests::finished(
+            "http.request",
+            vec![
+                KeyValue::new("method", method.to_owned()),
+                KeyValue::new("route", "/api/works"),
+                KeyValue::new("status", 200_i64),
+            ],
+        ));
+    }
+    settle().await;
+    tokio::time::advance(Duration::from_secs(11)).await;
+    settle().await;
+    let metrics = batches_of(&script, ObservabilitySignal::Metrics);
+    assert_eq!(metrics.len(), 1);
+    let batch = &metrics[0];
+    assert!(!batch.body.windows(long.len()).any(|w| w == long.as_bytes()));
+    let request = ExportMetricsServiceRequest::decode(batch.body.as_slice()).unwrap();
+    assert!(data_points(&request) > 0, "the small points still go");
+    assert!(batch.dropped_records.is_some_and(|n| n > 0));
+    assert_eq!(batch.dropped_records, Some(dropped_total(&pipeline)));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_record_too_large_for_any_batch_is_dropped_and_reported() {
     let script = Arc::new(Script::default());
     script.awake.store(true, Ordering::Relaxed);

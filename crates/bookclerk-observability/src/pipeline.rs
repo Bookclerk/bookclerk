@@ -298,8 +298,15 @@ impl Lane {
         }
     }
 
-    /// Adds records to the next batch's dropped count. The caller has
-    /// already metered them (or they were metered when first lost).
+    /// Counts `records` refused before they were queued (over the record
+    /// limit): metered with the next batch and reported to the plugin in it.
+    fn refuse(&self, records: u64) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.overflowed(records);
+    }
+
+    /// Counts `records` as lost and not yet reported to the plugin (they
+    /// were already metered).
     fn lost(&self, records: u64) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.unreported = state.unreported.saturating_add(records);
@@ -567,7 +574,15 @@ impl Pipeline {
                 let Some(request) = request else {
                     continue;
                 };
-                let request = encode::metrics_request(config.resource.clone(), request);
+                let mut request = encode::metrics_request(config.resource.clone(), request);
+                let oversized =
+                    drop_oversized_points(&mut request, config.max_record_bytes, config.encoding);
+                if oversized > 0 {
+                    lane.refuse(oversized);
+                }
+                if data_points(&request) == 0 {
+                    continue;
+                }
                 let records = u32::try_from(data_points(&request)).unwrap_or(u32::MAX);
                 let bytes = record_size(&request, config.encoding);
                 lane.push(
@@ -855,6 +870,64 @@ impl Pipeline {
 /// not say: 1 s, doubling, at most 1 min.
 fn backoff(attempt: u32) -> Duration {
     Duration::from_secs(1u64 << attempt.saturating_sub(1).min(6)).min(Duration::from_secs(60))
+}
+
+/// Removes each data point larger than `max_record` bytes in `encoding`,
+/// and each metric that holds no data point, as a log record over the plugin's record
+/// limit is dropped.
+///
+/// # Arguments
+///
+/// * `request` - the collection, edited in place.
+/// * `max_record` - the plugin's `max_record_bytes`.
+/// * `encoding` - the encoding the plugin receives, which sizes a point.
+///
+/// # Returns
+///
+/// How many data points were removed.
+fn drop_oversized_points(
+    request: &mut ExportMetricsServiceRequest,
+    max_record: usize,
+    encoding: ObservabilityEncodingKind,
+) -> u64 {
+    use opentelemetry_proto::tonic::metrics::v1::metric::Data;
+    let mut dropped = 0u64;
+    let mut fits = |size: usize| {
+        let fits = size <= max_record;
+        if !fits {
+            dropped = dropped.saturating_add(1);
+        }
+        fits
+    };
+    for scope in request
+        .resource_metrics
+        .iter_mut()
+        .flat_map(|r| &mut r.scope_metrics)
+    {
+        for metric in &mut scope.metrics {
+            match &mut metric.data {
+                Some(Data::Gauge(d)) => d.data_points.retain(|p| fits(record_size(p, encoding))),
+                Some(Data::Sum(d)) => d.data_points.retain(|p| fits(record_size(p, encoding))),
+                Some(Data::Histogram(d)) => {
+                    d.data_points.retain(|p| fits(record_size(p, encoding)));
+                }
+                Some(Data::ExponentialHistogram(d)) => {
+                    d.data_points.retain(|p| fits(record_size(p, encoding)));
+                }
+                Some(Data::Summary(d)) => d.data_points.retain(|p| fits(record_size(p, encoding))),
+                None => {}
+            }
+        }
+        scope.metrics.retain(|metric| match &metric.data {
+            Some(Data::Gauge(d)) => !d.data_points.is_empty(),
+            Some(Data::Sum(d)) => !d.data_points.is_empty(),
+            Some(Data::Histogram(d)) => !d.data_points.is_empty(),
+            Some(Data::ExponentialHistogram(d)) => !d.data_points.is_empty(),
+            Some(Data::Summary(d)) => !d.data_points.is_empty(),
+            None => false,
+        });
+    }
+    dropped
 }
 
 /// Halves a metrics request by metric, so each piece fits a batch; a

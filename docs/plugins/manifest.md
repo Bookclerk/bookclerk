@@ -477,7 +477,8 @@ flush_interval = 10             # seconds, 1 to 60; default 10
   observability settings do not choose for a destination.
 - `max_batch_bytes`, `max_batch_records`: the platform's request limits;
   the host never sends a larger batch.
-- `max_record_bytes`: a larger record is dropped and counted.
+- `max_record_bytes`: a larger record (a log record, a span or one metric
+  data point) is dropped and counted.
 - `flush_interval`: longest a record waits before its batch is sent.
 
 A destination does only this job: besides `observabilityDestination`

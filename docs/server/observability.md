@@ -232,6 +232,8 @@ with `current_revision`. Both need the operator (see the
   it is full the oldest records are dropped. Nothing is written to disk.
 - A metrics collection that is over the plugin's size or count limit is
   split by metric, then by data point, and goes out in several batches.
+  A single data point over the plugin's record size limit is dropped, as
+  an oversized log record or span is.
 - A batch is sent when it reaches the plugin's size or count limit, or
   after its flush interval. A sleeping destination plugin is woken at
   most once a minute for its batches, metrics included.
