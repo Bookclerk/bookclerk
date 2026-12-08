@@ -387,7 +387,10 @@ impl LibraryStore {
                 let operation_id = format!("follow-set-{}", Uuid::new_v4());
                 self.execute_host_batch(batch::request(&operation_id, statements))
                     .await?;
-                (created_at, Some(keeper.wish_track.clone()))
+                // The oldest row is the follow the list showed, so its
+                // track tells whether wishing started.
+                let previous = mine.first().copied().unwrap_or(keeper);
+                (created_at, Some(previous.wish_track.clone()))
             }
         };
         self.publish_follow_changed(&subject_key, choice.kind, &entity.id, true)

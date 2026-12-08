@@ -471,6 +471,20 @@ async fn a_follow_under_a_merged_id_is_changed_and_removed_as_one() {
                 .await
                 .unwrap();
         }
+        {
+            use sea_orm::sea_query::Expr;
+            use sea_orm::ColumnTrait as _;
+            // The older row had not started wishing; the newer one had.
+            crate::entities::patron_follows::Entity::update_many()
+                .col_expr(
+                    crate::entities::patron_follows::Column::WishTrack,
+                    Expr::value(Option::<String>::None),
+                )
+                .filter(crate::entities::patron_follows::Column::EntityId.eq("old-e"))
+                .exec(&store.db)
+                .await
+                .unwrap();
+        }
         let folded = store
             .set_follow(
                 &other,
@@ -486,6 +500,10 @@ async fn a_follow_under_a_merged_id_is_changed_and_removed_as_one() {
             .unwrap()
             .unwrap();
         assert!(!folded.follow.notify, "{profile:?}");
+        assert_eq!(
+            folded.previous_wish_track, None,
+            "the oldest row's track decides whether wishing started"
+        );
         let rows = stored_rows(&store, &other).await;
         assert_eq!(rows.len(), 1, "{profile:?}");
         assert_eq!(rows[0].notify, 0, "{profile:?}");
