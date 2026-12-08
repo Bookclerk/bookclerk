@@ -1551,15 +1551,33 @@ async fn finish_txn(txn_id: String, commit: bool) -> Result<()> {
 ///
 /// The engine's error when a live view cannot roll back.
 pub(crate) async fn guest_release_view(txn_id: String) -> Result<()> {
-    // One lookup, inside the rollback: a view that expires at any point
-    // before it (route already retired) or during it (worker gone) is
-    // already released.
+    guest_rollback_txn(txn_id).await.map(|_| ())
+}
+
+/// Rolls a worker's transaction back and says whether this call's rollback
+/// is the one that ended it.
+///
+/// # Returns
+///
+/// `true` when the worker ran this rollback and the engine confirmed it;
+/// `false` when the worker was already gone (its lifetime ended it, or it
+/// was lost) before or while the rollback was queued, so whatever ended the
+/// transaction was not confirmed to this caller.
+///
+/// # Errors
+///
+/// The engine's error when a live transaction cannot roll back.
+pub(crate) async fn guest_rollback_txn(txn_id: String) -> Result<bool> {
+    // One lookup, inside the rollback: a worker that ends at any point
+    // before it (route already retired) or during it (worker gone) has
+    // already released the transaction.
     match finish_txn(txn_id.clone(), false).await {
+        Ok(()) => Ok(true),
         Err(err) if err == WORKER_CLOSED || err == unknown_txn(&txn_id) => {
             SESSION.lock().await.routes.remove(&txn_id);
-            Ok(())
+            Ok(false)
         }
-        other => other,
+        Err(err) => Err(err),
     }
 }
 
@@ -3376,6 +3394,12 @@ mod tests {
         guest_release_view("never-opened".into())
             .await
             .expect("a view with no route is already released");
+        assert!(
+            !guest_rollback_txn("never-opened".into())
+                .await
+                .expect("no route"),
+            "a rollback that found no worker is not a confirmed rollback"
+        );
     }
 
     /// A worker its lifetime ended is remembered as expired; one closed on

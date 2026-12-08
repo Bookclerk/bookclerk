@@ -572,26 +572,42 @@ fn is_retryable_abort(err: &PluginError) -> bool {
     engine_code(err).is_some_and(|code| bookclerk_db_exec::is_retryable_abort_code(&code))
 }
 
+/// What rolling a transaction back after a retryable batch failure found.
+#[derive(Debug)]
+enum Rollback {
+    /// This call's rollback ran and the engine confirmed it.
+    Confirmed,
+    /// The worker had already ended the transaction (its lifetime passed,
+    /// or it was lost) without confirming a rollback to this call; carries
+    /// the answer for that end (`deadline_exceeded` or `internal`).
+    Gone(PluginError),
+    /// The rollback ran and failed.
+    Failed(PluginError),
+}
+
 /// The answer to a batch that failed with the retryable `err` and closed its
-/// transaction handle, given what rolling the transaction back answered.
+/// transaction handle, given what rolling the transaction back found.
 ///
-/// `transaction_aborted` invites a retry, so it is answered only when the
-/// rollback is confirmed. When the rollback failed the transaction still
-/// cannot commit (its handle is gone, so nothing sends `COMMIT`), but the
+/// `transaction_aborted` invites a retry, so it is answered only when this
+/// call's rollback is confirmed. When the worker had already ended the
+/// transaction the answer is that end's own (`deadline_exceeded` for an
+/// expired one). When the rollback failed the transaction still cannot
+/// commit (its handle is gone, so nothing sends `COMMIT`), but the
 /// connection may still hold it open: the answer is `internal`, which is not
 /// retried.
 ///
 /// # Arguments
 ///
 /// * `err` - the batch's retryable engine error.
-/// * `rollback` - what the rollback after it answered.
+/// * `rollback` - what the rollback after it found.
 ///
 /// # Returns
 ///
 /// The error the batch answers with.
-fn abort_answer(err: PluginError, rollback: Result<()>) -> PluginError {
+fn abort_answer(err: PluginError, rollback: Rollback) -> PluginError {
     match rollback {
-        Ok(()) => {
+        Rollback::Gone(gone) => gone,
+        Rollback::Confirmed => {
             let mut aborted = PluginError::transaction_aborted(format!(
                 "the database rolled the transaction back: {}",
                 err.message
@@ -599,7 +615,7 @@ fn abort_answer(err: PluginError, rollback: Result<()>) -> PluginError {
             aborted.details = err.details;
             aborted
         }
-        Err(rollback_err) => {
+        Rollback::Failed(rollback_err) => {
             tracing::error!(
                 error = %rollback_err.message,
                 "rollback after a retryable abort failed"
@@ -671,15 +687,26 @@ pub async fn guest_execute_on_handle(
                     // transaction. When a concurrent commit, rollback or
                     // close removed it first, that call decides the outcome,
                     // so this batch cannot report a rollback.
-                    let Some(kind) = take(scope, id).await else {
+                    if take(scope, id).await.is_none() {
                         return Err(PluginError::not_found(format!(
                             "transaction handle {id} was ended by another call while this \
                              batch ran; that call's answer is the transaction's outcome"
                         )));
-                    };
+                    }
                     // With the handle removed nothing can commit this
                     // transaction any more, whatever the rollback answers.
-                    Err(abort_answer(err, release(kind).await))
+                    let rollback = match crate::session::guest_rollback_txn(txn_id.clone())
+                        .await
+                        .map_err(plugin_error_from_engine)
+                    {
+                        Ok(true) => Rollback::Confirmed,
+                        // The worker ended first (its lifetime passed while
+                        // the batch failed, or it was lost): its own
+                        // rollback was not confirmed to this call.
+                        Ok(false) => Rollback::Gone(txn_gone(&txn_id).await),
+                        Err(rollback_err) => Rollback::Failed(rollback_err),
+                    };
+                    Err(abort_answer(err, rollback))
                 }
                 // The worker went away while the batch was queued or ran,
                 // or between the liveness check and the dispatch: the
@@ -920,7 +947,7 @@ mod tests {
         let mut details = serde_json::Map::new();
         details.insert("sqlstate".into(), "40001".into());
         err.details = Some(details.clone());
-        let answer = abort_answer(err, Ok(()));
+        let answer = abort_answer(err, Rollback::Confirmed);
         assert_eq!(
             answer.code,
             PluginErrorCode::TransactionAborted,
@@ -934,10 +961,25 @@ mod tests {
     #[test]
     fn a_failed_rollback_answers_internal_not_an_abort() {
         let err = PluginError::internal("database is locked");
-        let answer = abort_answer(err, Err(PluginError::internal("disk I/O error")));
+        let answer = abort_answer(
+            err,
+            Rollback::Failed(PluginError::internal("disk I/O error")),
+        );
         assert_eq!(answer.code, PluginErrorCode::Internal, "{answer:?}");
         assert!(answer.message.contains("did not commit"), "{answer:?}");
         assert!(answer.message.contains("disk I/O error"), "{answer:?}");
+    }
+
+    /// A worker that its lifetime ended before this call's rollback ran
+    /// confirmed nothing to it: the answer is the expiry, not an abort.
+    #[test]
+    fn a_rollback_that_found_the_worker_gone_answers_its_end() {
+        let err = PluginError::internal("could not serialize access");
+        let answer = abort_answer(
+            err,
+            Rollback::Gone(PluginError::deadline_exceeded("lifetime passed")),
+        );
+        assert_eq!(answer.code, PluginErrorCode::DeadlineExceeded, "{answer:?}");
     }
 
     /// Staged unit over an in-memory database that records the swap calls.
