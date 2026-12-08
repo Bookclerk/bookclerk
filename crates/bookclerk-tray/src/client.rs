@@ -343,6 +343,66 @@ fn clipboard_text_is_secret(current: &str, secret: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{clipboard_text_is_secret, is_loopback_base, TrayConfig};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// Answers one request on `127.0.0.1` with `status` and `body`; the
+    /// handle yields the request head it received.
+    fn serve_once(
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, std::thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::Builder::new()
+            .spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).unwrap();
+                String::from_utf8_lossy(&buf[..n]).to_string()
+            })
+            .unwrap();
+        (base, handle)
+    }
+
+    #[test]
+    fn the_tray_sends_the_token_to_a_loopback_daemon() {
+        let (base, server) = serve_once("202 Accepted", "{}");
+        let cfg = TrayConfig {
+            base_url: base,
+            auth_enabled: true,
+            operator_token: Some("secret-operator-token".into()),
+        };
+        cfg.trigger_scan().unwrap();
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /api/library/scan "), "{request}");
+        assert!(
+            request.contains("Bearer secret-operator-token"),
+            "{request}"
+        );
+
+        let (base, server) = serve_once("200 OK", r#"{"code":"abc","expires_in_secs":60}"#);
+        let cfg = TrayConfig {
+            base_url: base.clone(),
+            ..cfg
+        };
+        let prepared = cfg.prepare_tray_handoff().unwrap();
+        assert_eq!(
+            prepared.url,
+            format!("{base}/api/auth/tray-handoff?code=abc")
+        );
+        assert_eq!(prepared.expires_in_secs, 60);
+        assert!(server
+            .join()
+            .unwrap()
+            .contains("Bearer secret-operator-token"));
+    }
 
     #[test]
     fn only_loopback_bases_get_the_token() {

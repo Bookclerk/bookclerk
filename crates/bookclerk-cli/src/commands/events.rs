@@ -183,6 +183,20 @@ fn encode_path_segment(s: &str) -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn the_list_reaches_the_loopback_daemon() {
+        use crate::commands::daemon_cmd::test_daemon;
+        let (addr, server) = test_daemon::serve_once("[]");
+        run(
+            EventsCommand::List,
+            &test_daemon::config_for(addr),
+            OutputFormat::Json,
+        )
+        .await
+        .unwrap();
+        assert!(server.join().unwrap().starts_with("GET /api/events "));
+    }
+
     #[test]
     fn encode_path_segment_matches_encode_uri_component() {
         assert_eq!(encode_path_segment("plain"), "plain");

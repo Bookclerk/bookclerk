@@ -115,3 +115,22 @@ fn print_queue_detail(v: &Value) {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_list_reaches_the_loopback_daemon() {
+        use crate::commands::daemon_cmd::test_daemon;
+        let (addr, server) = test_daemon::serve_once("[]");
+        run(
+            QueuesCommand::List,
+            &test_daemon::config_for(addr),
+            OutputFormat::Json,
+        )
+        .await
+        .unwrap();
+        assert!(server.join().unwrap().starts_with("GET /api/queues "));
+    }
+}

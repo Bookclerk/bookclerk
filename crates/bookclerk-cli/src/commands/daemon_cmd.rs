@@ -453,9 +453,108 @@ fn post_json(url: &str, body: Value, bearer: Option<&str>) -> anyhow::Result<Val
         .map_err(|err| anyhow::anyhow!("daemon JSON: {err}"))
 }
 
+/// A one-request stand-in for bookclerkd that the CLI's command tests call.
+#[cfg(test)]
+pub(crate) mod test_daemon {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpListener};
+
+    /// Listens on `127.0.0.1`, answers one request with `200` and `body`
+    /// (JSON), and returns the address plus a handle that yields the raw
+    /// request it received.
+    pub(crate) fn serve_once(body: &'static str) -> (SocketAddr, std::thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = bookclerk_config::task::thread(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            // Read the head, then any body its Content-Length announces.
+            loop {
+                let n = stream.read(&mut buf).unwrap();
+                request.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                if let Some(head_end) = text.find("\r\n\r\n") {
+                    let length = text[..head_end]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if request.len() >= head_end + 4 + length || n == 0 {
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+            String::from_utf8_lossy(&request).to_string()
+        });
+        (addr, handle)
+    }
+
+    /// A configuration with operator auth off whose daemon listens on `addr`.
+    pub(crate) fn config_for(addr: SocketAddr) -> bookclerk_config::Config {
+        let mut config = bookclerk_config::Config::default();
+        config.daemon.auth.enabled = false;
+        config.daemon.listen = bookclerk_config::ListenAddrs::from(addr.to_string().as_str());
+        config
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn health_and_scan_reach_the_loopback_daemon() {
+        let (addr, server) = test_daemon::serve_once(r#"{"status":"ok"}"#);
+        run(
+            DaemonCommand::Health,
+            &test_daemon::config_for(addr),
+            OutputFormat::Json,
+        )
+        .await
+        .unwrap();
+        assert!(server.join().unwrap().starts_with("GET /health "));
+
+        let (addr, server) = test_daemon::serve_once(r#"{"job_id":"j1"}"#);
+        run(
+            DaemonCommand::Scan { account: None },
+            &test_daemon::config_for(addr),
+            OutputFormat::Json,
+        )
+        .await
+        .unwrap();
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /api/library/scan "), "{request}");
+        assert!(!request.to_ascii_lowercase().contains("authorization:"));
+    }
+
+    #[test]
+    fn the_prepare_call_carries_the_token_to_loopback() {
+        let (addr, server) = test_daemon::serve_once(r#"{"code":"abc"}"#);
+        let body = post_prepare(
+            &format!("http://{addr}/api/auth/tray-handoff/prepare"),
+            Some("secret-operator-token"),
+        )
+        .unwrap();
+        assert_eq!(body["code"], "abc");
+        let request = server.join().unwrap();
+        assert!(
+            request.contains("Bearer secret-operator-token"),
+            "{request}"
+        );
+    }
 
     /// A configuration whose daemon listens on `listen`.
     fn config_listening_on(listen: &str) -> Config {
