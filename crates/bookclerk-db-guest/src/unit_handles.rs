@@ -133,6 +133,9 @@ impl SessionScope {
     ///
     /// `unavailable` when a budget stays full until `deadline`.
     async fn take_budget(&self, deadline: tokio::time::Instant) -> Result<HandleBudget> {
+        if self.is_closed() {
+            return Err(session_closed());
+        }
         let full = |which: &str| {
             PluginError::unavailable(format!(
                 "the {which} handle budget stayed full; close a snapshot or transaction and try \
@@ -152,6 +155,29 @@ impl SessionScope {
             _adapter: adapter,
         })
     }
+}
+
+impl SessionScope {
+    /// Closes the session explicitly (`AdapterDatabaseSession.close`): no
+    /// new snapshot or transaction opens, calls on its handles answer
+    /// `not_found`, and every handle it still holds is rolled back or
+    /// discarded now rather than when the capability is released.
+    /// Closing twice is a no-op.
+    pub async fn close(&self) {
+        self.slots.close();
+        close_scope_handles(&self.key).await;
+    }
+
+    /// Whether [`Self::close`] ran.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.slots.is_closed()
+    }
+}
+
+/// The refusal of a new handle on a closed session.
+fn session_closed() -> PluginError {
+    PluginError::invalid_params("the database session is closed")
 }
 
 impl Drop for SessionScope {
@@ -187,11 +213,16 @@ enum HandleKind {
     Snapshot {
         /// Guest transaction id of the snapshot.
         txn_id: String,
+        /// When the granted lifetime ends.
+        expires: tokio::time::Instant,
     },
     /// A `beginTransaction` handle.
     Transaction {
         /// Guest transaction id of the read-write transaction.
         txn_id: String,
+        /// When the granted lifetime ends (no later than the worker's own
+        /// expiry, which starts a moment after).
+        expires: tokio::time::Instant,
     },
     /// A staged restore unit and its adapter-owned swap.
     Staged(Box<dyn StagedUnit>),
@@ -214,8 +245,8 @@ static HANDLES: LazyLock<Mutex<HashMap<String, HandleEntry>>> =
 enum HandleTarget {
     /// Read view or snapshot: its snapshot transaction id.
     Snapshot(String),
-    /// Read-write transaction: its transaction id.
-    Transaction(String),
+    /// Read-write transaction: its transaction id and lifetime end.
+    Transaction(String, tokio::time::Instant),
     /// Staged unit: its connection and whether it is the library unit.
     Staged(DatabaseConnection, bool),
 }
@@ -232,13 +263,18 @@ fn unknown_handle(id: &str) -> PluginError {
 ///
 /// `not_found` when the handle is unknown, closed, or not this session's.
 async fn target(scope: &SessionScope, id: &str) -> Result<HandleTarget> {
+    if scope.is_closed() {
+        return Err(unknown_handle(id));
+    }
     let handles = HANDLES.lock().await;
     match handles.get(id) {
         Some(entry) if entry.owner == scope.key => Ok(match &entry.kind {
-            HandleKind::ReadView { txn_id } | HandleKind::Snapshot { txn_id } => {
+            HandleKind::ReadView { txn_id } | HandleKind::Snapshot { txn_id, .. } => {
                 HandleTarget::Snapshot(txn_id.clone())
             }
-            HandleKind::Transaction { txn_id } => HandleTarget::Transaction(txn_id.clone()),
+            HandleKind::Transaction { txn_id, expires } => {
+                HandleTarget::Transaction(txn_id.clone(), *expires)
+            }
             HandleKind::Staged(unit) => {
                 HandleTarget::Staged(unit.connection().clone(), unit.is_library())
             }
@@ -259,7 +295,9 @@ async fn take(scope: &SessionScope, id: &str) -> Option<HandleKind> {
 /// Registers `kind` for `scope` under a fresh id.
 async fn register(scope: &SessionScope, kind: HandleKind, replaces_in_place: bool) -> DbUnitHandle {
     let id = uuid::Uuid::new_v4().to_string();
-    HANDLES.lock().await.insert(
+    let mut handles = HANDLES.lock().await;
+    sweep_expired(&mut handles, tokio::time::Instant::now());
+    handles.insert(
         id.clone(),
         HandleEntry {
             owner: Arc::clone(&scope.key),
@@ -270,6 +308,24 @@ async fn register(scope: &SessionScope, kind: HandleKind, replaces_in_place: boo
         id,
         replaces_in_place,
     }
+}
+
+/// How long an expired snapshot or transaction handle stays listed after
+/// its lifetime, so a late call still hears `deadline_exceeded` rather than
+/// `not_found`. Past it the entry is dropped: its worker already ended the
+/// transaction and freed the budget, and a session that keeps opening
+/// short handles and leaving them to expire cannot grow the table.
+const EXPIRED_HANDLE_TOMBSTONE: Duration = Duration::from_secs(60);
+
+/// Drops snapshot and transaction entries whose lifetime ended more than
+/// [`EXPIRED_HANDLE_TOMBSTONE`] before `now`.
+fn sweep_expired(handles: &mut HashMap<String, HandleEntry>, now: tokio::time::Instant) {
+    handles.retain(|_, entry| match &entry.kind {
+        HandleKind::Snapshot { expires, .. } | HandleKind::Transaction { expires, .. } => {
+            now < *expires + EXPIRED_HANDLE_TOMBSTONE
+        }
+        HandleKind::ReadView { .. } | HandleKind::Staged(_) => true,
+    });
 }
 
 /// Rolls back and closes every handle `key` still holds.
@@ -297,8 +353,8 @@ async fn close_scope_handles(key: &str) {
 async fn release(kind: HandleKind) -> Result<()> {
     match kind {
         HandleKind::ReadView { txn_id }
-        | HandleKind::Snapshot { txn_id }
-        | HandleKind::Transaction { txn_id } => crate::session::guest_release_view(txn_id)
+        | HandleKind::Snapshot { txn_id, .. }
+        | HandleKind::Transaction { txn_id, .. } => crate::session::guest_release_view(txn_id)
             .await
             .map_err(plugin_error_from_engine),
         HandleKind::Staged(unit) => unit.discard().await,
@@ -380,14 +436,14 @@ pub async fn guest_open_snapshot(
         DEFAULT_SNAPSHOT_MILLIS,
         HOST_MAX_SNAPSHOT_MILLIS,
     );
-    let txn_id = begin_handle(
+    let (txn_id, expires) = begin_handle(
         scope,
         on,
         TxnMode::Req(IsolationReq::ConsistentSnapshot),
         lifetime,
     )
     .await?;
-    Ok(register(scope, HandleKind::Snapshot { txn_id }, false).await)
+    Ok(register(scope, HandleKind::Snapshot { txn_id, expires }, false).await)
 }
 
 /// Opens a `beginTransaction` handle: a serializable read-write transaction
@@ -416,31 +472,36 @@ pub async fn guest_begin_transaction(
         DEFAULT_TRANSACTION_MILLIS,
         HOST_MAX_TRANSACTION_MILLIS,
     );
-    let txn_id = begin_handle(scope, on, TxnMode::Serializable, lifetime).await?;
+    let (txn_id, expires) = begin_handle(scope, on, TxnMode::Serializable, lifetime).await?;
     tracing::debug!(
         label = %options.label.chars().take(64).collect::<String>(),
         lifetime_ms = u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX),
         "database transaction handle opened"
     );
-    Ok(register(scope, HandleKind::Transaction { txn_id }, false).await)
+    Ok(register(scope, HandleKind::Transaction { txn_id, expires }, false).await)
 }
 
 /// Takes the budget and begins a snapshot or transaction worker within
 /// `lifetime`.
+///
+/// # Returns
+///
+/// The worker's transaction id and when the granted lifetime ends.
 async fn begin_handle(
     scope: &SessionScope,
     on: HandleConnection<'_>,
     mode: TxnMode,
     lifetime: Duration,
-) -> Result<String> {
+) -> Result<(String, tokio::time::Instant)> {
     let deadline = tokio::time::Instant::now() + lifetime;
     let budget = scope.take_budget(deadline).await?;
-    match on {
+    let txn_id = match on {
         HandleConnection::Library => guest_begin_handle(None, None, mode, deadline, budget).await,
         HandleConnection::Binding(conn, lanes) => {
             guest_begin_handle(Some(conn.clone()), Some(lanes), mode, deadline, budget).await
         }
-    }
+    }?;
+    Ok((txn_id, deadline))
 }
 
 /// The `engineCode` a typed engine error carries, if any.
@@ -493,7 +554,7 @@ pub async fn guest_execute_on_handle(
             request.isolation = IsolationReq::NestedSavepoint;
             guest_execute_atomic_on_txn_envelope(txn_id, request).await
         }
-        HandleTarget::Transaction(txn_id) => {
+        HandleTarget::Transaction(txn_id, expires) => {
             if !txn_is_live(&txn_id).await {
                 take(scope, id).await;
                 return Err(PluginError::deadline_exceeded(
@@ -512,6 +573,18 @@ pub async fn guest_execute_on_handle(
                     ));
                     aborted.details = err.details;
                     Err(aborted)
+                }
+                // A worker that stopped mid-batch after the lifetime ended
+                // expired and rolled back; one that stopped before it was
+                // lost, and keeps the internal error.
+                Err(err)
+                    if crate::session::is_worker_closed(&err)
+                        && tokio::time::Instant::now() >= expires =>
+                {
+                    take(scope, id).await;
+                    Err(PluginError::deadline_exceeded(
+                        "the transaction's lifetime passed while the batch ran; it was rolled back",
+                    ))
                 }
                 other => other,
             }
@@ -536,17 +609,14 @@ pub async fn guest_execute_on_handle(
 /// passed before commit was sent (rolled back), and the commit outcome
 /// otherwise: `outcome_unknown`, `transaction_aborted`, `conflict`.
 pub async fn guest_commit_transaction(scope: &SessionScope, id: &str) -> Result<()> {
-    let txn_id = match target(scope, id).await? {
-        HandleTarget::Transaction(txn_id) => txn_id,
-        HandleTarget::Snapshot(_) | HandleTarget::Staged(..) => {
-            return Err(PluginError::invalid_params(
-                "only a transaction handle can be committed with commitTransaction",
-            ))
-        }
-    };
+    // Only the call that removes the handle may send COMMIT: a concurrent
+    // close or rollback that removed it first owns its terminal operation.
     // The handle is gone whatever the outcome: committed, rolled back, or
     // unknown (resolved through the receipt, never on this handle).
-    take(scope, id).await;
+    let txn_id = match take_transaction(scope, id, "commitTransaction").await? {
+        Some(txn_id) => txn_id,
+        None => return Err(unknown_handle(id)),
+    };
     guest_commit_handle(&txn_id).await
 }
 
@@ -558,18 +628,44 @@ pub async fn guest_commit_transaction(scope: &SessionScope, id: &str) -> Result<
 /// `invalid_params` for a handle that is not a transaction, and the
 /// engine's error when the rollback fails.
 pub async fn guest_rollback_transaction(scope: &SessionScope, id: &str) -> Result<()> {
-    match target(scope, id).await {
-        Ok(HandleTarget::Transaction(_)) => {}
-        Ok(HandleTarget::Snapshot(_) | HandleTarget::Staged(..)) => {
-            return Err(PluginError::invalid_params(
-                "only a transaction handle can be rolled back with rollbackTransaction",
-            ))
-        }
-        Err(_) => return Ok(()),
-    }
-    match take(scope, id).await {
-        Some(kind) => release(kind).await,
+    match take_transaction(scope, id, "rollbackTransaction").await? {
+        Some(txn_id) => crate::session::guest_release_view(txn_id)
+            .await
+            .map_err(plugin_error_from_engine),
         None => Ok(()),
+    }
+}
+
+/// Removes the transaction handle `id` when `scope` owns it, checking
+/// owner and kind under one lock of the table.
+///
+/// # Returns
+///
+/// The transaction id when this call removed the handle; `None` when the
+/// handle is unknown, already closed or another session's.
+///
+/// # Errors
+///
+/// `invalid_params` (naming `method`) when the handle is this session's but
+/// not a transaction; it stays open.
+async fn take_transaction(scope: &SessionScope, id: &str, method: &str) -> Result<Option<String>> {
+    let mut handles = HANDLES.lock().await;
+    match handles.get(id) {
+        Some(entry) if entry.owner == scope.key => match &entry.kind {
+            HandleKind::Transaction { .. } => match handles.remove(id) {
+                Some(HandleEntry {
+                    kind: HandleKind::Transaction { txn_id, .. },
+                    ..
+                }) => Ok(Some(txn_id)),
+                _ => Ok(None),
+            },
+            HandleKind::ReadView { .. } | HandleKind::Snapshot { .. } | HandleKind::Staged(_) => {
+                Err(PluginError::invalid_params(format!(
+                    "only a transaction handle can be ended with {method}"
+                )))
+            }
+        },
+        _ => Ok(None),
     }
 }
 
@@ -590,7 +686,7 @@ pub async fn guest_export_handle_identity(
         HandleTarget::Staged(conn, _) => guest_export_identity_on(&conn)
             .await
             .map_err(plugin_error_from_engine),
-        HandleTarget::Transaction(_) => Err(PluginError::invalid_params(
+        HandleTarget::Transaction(..) => Err(PluginError::invalid_params(
             "identity is exported from a read view, snapshot or staged unit",
         )),
     }
@@ -611,7 +707,7 @@ pub async fn guest_import_handle_identity(
         HandleTarget::Staged(conn, _) => guest_import_identity_on(&conn, rows)
             .await
             .map_err(plugin_error_from_engine),
-        HandleTarget::Snapshot(_) | HandleTarget::Transaction(_) => Err(
+        HandleTarget::Snapshot(_) | HandleTarget::Transaction(..) => Err(
             PluginError::invalid_params("identity is imported into a staged unit only"),
         ),
     }
@@ -765,6 +861,48 @@ mod tests {
         bookclerk_plugin_database_sqlite::open_memory()
             .await
             .expect("memory database")
+    }
+
+    #[test]
+    fn expired_handles_leave_the_table_after_their_tombstone() {
+        let now = tokio::time::Instant::now();
+        let owner: Arc<str> = Arc::from("s");
+        let entry = |kind| HandleEntry {
+            owner: Arc::clone(&owner),
+            kind,
+        };
+        let mut handles = HashMap::new();
+        handles.insert(
+            "old-txn".to_string(),
+            entry(HandleKind::Transaction {
+                txn_id: "t1".into(),
+                expires: now,
+            }),
+        );
+        handles.insert(
+            "old-snap".to_string(),
+            entry(HandleKind::Snapshot {
+                txn_id: "t2".into(),
+                expires: now,
+            }),
+        );
+        handles.insert(
+            "recent".to_string(),
+            entry(HandleKind::Transaction {
+                txn_id: "t3".into(),
+                expires: now + EXPIRED_HANDLE_TOMBSTONE,
+            }),
+        );
+        handles.insert(
+            "view".to_string(),
+            entry(HandleKind::ReadView {
+                txn_id: "t4".into(),
+            }),
+        );
+        sweep_expired(&mut handles, now + EXPIRED_HANDLE_TOMBSTONE);
+        let mut left: Vec<&str> = handles.keys().map(String::as_str).collect();
+        left.sort_unstable();
+        assert_eq!(left, ["recent", "view"]);
     }
 
     #[tokio::test]

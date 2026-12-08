@@ -523,15 +523,10 @@ impl BackupKind {
                 request_bytes: crate::vat_admission::request_bytes(request),
                 deadline_unix_ms: request.request.deadline_unix_ms,
             }),
-            // Ending a transaction runs on the handle lanes too, so a vat
-            // whose loop is busy can still commit or roll back what it
-            // opened before the adapter's deadline.
-            Self::CommitTransaction(handle) | Self::RollbackTransaction(handle) => {
-                Some(Ingress::Handle {
-                    request_bytes: handle.len().max(1),
-                    deadline_unix_ms: 0,
-                })
-            }
+            // Ending a transaction runs beside the loop on lanes of its
+            // own, so neither a busy loop nor batches filling the handle
+            // lanes keep a commit or rollback from the adapter.
+            Self::CommitTransaction(_) | Self::RollbackTransaction(_) => Some(Ingress::HandleEnd),
             Self::OpenStagedUnit
             | Self::ExportHandleIdentity(_)
             | Self::ImportHandleIdentity(..)
@@ -3040,7 +3035,62 @@ fn spawn_db_call<T, F>(
     T: 'static,
     F: std::future::Future<Output = Result<T>> + 'static,
 {
-    let Some(reply) = gate_queued_call(reply, &session_cancel, &cancel, deadline_unix_ms) else {
+    spawn_db_call_ending(
+        calls,
+        admission,
+        deadline_unix_ms,
+        session_cancel,
+        cancel,
+        reply,
+        call,
+        DbCallEnd::default(),
+    );
+}
+
+/// What a database call does when its caller has gone.
+struct DbCallEnd<T> {
+    /// Run the call even when the caller left while it was queued: a
+    /// transaction's commit or rollback, which must reach the adapter so
+    /// the handle, its connection and the writer free at once rather than
+    /// when the adapter's lifetime timer ends.
+    must_run: bool,
+    /// Called with a result no caller is left to receive: an opened
+    /// snapshot or transaction is closed here, so it never stays open for
+    /// nobody.
+    orphan: Option<Box<dyn FnOnce(Result<T>)>>,
+}
+
+impl<T> Default for DbCallEnd<T> {
+    fn default() -> Self {
+        Self {
+            must_run: false,
+            orphan: None,
+        }
+    }
+}
+
+/// [`spawn_db_call`] with what happens when its caller has gone.
+///
+/// # Arguments
+///
+/// As for [`spawn_db_call`], plus `end`.
+#[allow(clippy::too_many_arguments)]
+fn spawn_db_call_ending<T, F>(
+    calls: &DbCallsInFlight,
+    admission: Admission,
+    deadline_unix_ms: u64,
+    session_cancel: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+    reply: oneshot::Sender<Result<T>>,
+    call: F,
+    end: DbCallEnd<T>,
+) where
+    T: 'static,
+    F: std::future::Future<Output = Result<T>> + 'static,
+{
+    let must_run = end.must_run;
+    let Some(reply) = gate_queued_call(reply, &session_cancel, &cancel, deadline_unix_ms, must_run)
+    else {
         return;
     };
     let running = calls.start();
@@ -3050,7 +3100,8 @@ fn spawn_db_call<T, F>(
         // Checked again once the task runs: the caller may have left, or
         // the deadline passed, since it was spawned. `call` has not been
         // polled yet, so the guest has seen nothing.
-        let Some(reply) = gate_queued_call(reply, &session_cancel, &cancel, deadline_unix_ms)
+        let Some(reply) =
+            gate_queued_call(reply, &session_cancel, &cancel, deadline_unix_ms, must_run)
         else {
             return;
         };
@@ -3060,7 +3111,11 @@ fn spawn_db_call<T, F>(
             () = wait_flag(cancel) => Err(crate::vat_admission::cancelled()),
             out = call => out,
         };
-        let _ = reply.send(out);
+        if let Err(unsent) = reply.send(out) {
+            if let Some(orphan) = end.orphan {
+                orphan(unsent);
+            }
+        }
     });
 }
 
@@ -3077,6 +3132,8 @@ fn spawn_db_call<T, F>(
 /// * `session_cancel` - The session's fence.
 /// * `cancel` - The caller's cancel flag.
 /// * `deadline_unix_ms` - The request's deadline (`0` = none).
+/// * `must_run` - Run it even when its caller has gone (a transaction's
+///   commit or rollback).
 ///
 /// # Returns
 ///
@@ -3087,8 +3144,9 @@ fn gate_queued_call<T>(
     session_cancel: &AtomicBool,
     cancel: &AtomicBool,
     deadline_unix_ms: u64,
+    must_run: bool,
 ) -> Option<oneshot::Sender<Result<T>>> {
-    if reply.is_closed() {
+    if reply.is_closed() && !must_run {
         // The caller gave up while the call was queued.
         return None;
     }
@@ -4311,6 +4369,7 @@ fn dispatch_db_call(
             };
             let session = sessions.borrow().session(&target);
             let deadline = kind.deadline_unix_ms();
+            let end = handle_call_end(&kind, session.clone());
             let call = async move {
                 let _in_flight = in_flight;
                 match session {
@@ -4318,7 +4377,7 @@ fn dispatch_db_call(
                     None => Err(target.not_open()),
                 }
             };
-            spawn_db_call(
+            spawn_db_call_ending(
                 calls,
                 admission,
                 deadline,
@@ -4326,8 +4385,54 @@ fn dispatch_db_call(
                 Arc::new(AtomicBool::new(false)),
                 reply,
                 call,
+                end,
             );
         }
+    }
+}
+
+/// What a handle call does once its caller has gone: a commit or rollback
+/// still runs, and a snapshot or transaction opened for nobody is closed.
+fn handle_call_end(
+    kind: &BackupKind,
+    session: Option<std::rc::Rc<dyn bookclerk_plugin_sdk::AdapterDatabaseSession>>,
+) -> DbCallEnd<BackupOutcome> {
+    match kind {
+        BackupKind::CommitTransaction(_) | BackupKind::RollbackTransaction(_) => DbCallEnd {
+            must_run: true,
+            orphan: None,
+        },
+        BackupKind::OpenSnapshot(_) | BackupKind::BeginTransaction(_) => DbCallEnd {
+            must_run: false,
+            orphan: session.map(|session| {
+                Box::new(move |out: Result<BackupOutcome>| {
+                    if let Ok(BackupOutcome::Handle(handle)) = out {
+                        drop(bookclerk_config::task::spawn_local(async move {
+                            if let Err(err) = session.close_handle(&handle.id).await {
+                                tracing::warn!(
+                                    error = %err,
+                                    "could not close a handle opened for a caller that left"
+                                );
+                            }
+                        }));
+                    }
+                }) as Box<dyn FnOnce(Result<BackupOutcome>)>
+            }),
+        },
+        BackupKind::OpenReadView
+        | BackupKind::OpenStagedUnit
+        | BackupKind::ExecuteOnHandle { .. }
+        | BackupKind::ExportHandleIdentity(_)
+        | BackupKind::ImportHandleIdentity(..)
+        | BackupKind::AssertHandleConstraints(_)
+        | BackupKind::CommitStagedUnit(_)
+        | BackupKind::CloseHandle(_)
+        | BackupKind::ExportIdentity
+        | BackupKind::ImportIdentity(_)
+        | BackupKind::ListUserRelations
+        | BackupKind::PrepareUnitRestore
+        | BackupKind::DropUserRelations(_)
+        | BackupKind::AssertRestoreConstraints => DbCallEnd::default(),
     }
 }
 

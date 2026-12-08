@@ -67,8 +67,8 @@ pub use bookclerk_plugin_abi::DbPlanStatementKind;
 pub use bookclerk_plugin_abi::{AdapterExecuteRequest, GuestReceiptPersist};
 pub use canonical::{build_canonical, canonical_statement, execute_canonical, query_canonical};
 pub use classify::{
-    classify_db_err, classify_db_err_message, is_retryable_abort, is_retryable_abort_code,
-    is_schema_apply_retryable, DbErrorClass,
+    classify_db_err, classify_db_err_message, is_engine_answer, is_retryable_abort,
+    is_retryable_abort_code, is_schema_apply_retryable, DbErrorClass,
 };
 pub use exec::{
     cap_query_sql, encoded_proxy_row_len, execute_physical_sql, json_cell_utf8_len,
@@ -92,14 +92,15 @@ pub use lower::{
     lower_canonical_sql_typed, lower_canonical_to_postgres,
 };
 pub use proxy_txn::{
-    arm_exec_budget, clear_exec_budget, consume_atomic_interrupt, consume_begin_injection,
-    consume_commit_injection, current_batch_scope, current_exec_budget, current_read_snapshot,
-    exec_deadline_expired, exec_deadline_remaining_ms, inject_atomic_interrupt,
-    inject_atomic_interrupt_after, inject_begin_failures, inject_commit_failures,
-    inject_savepoint_release_failures, inject_savepoint_rollback_failures, is_txn_broken,
-    note_begin_failed, note_commit_failed, note_query_row, query_row_cap, query_rows_seen,
-    record_query_rows_seen, take_txn_fault, txn_broken_err, with_batch_scope, with_exec_budget,
-    with_read_snapshot, AtomicInterruptKind, AtomicInterruptPhase, ExecBudget,
+    arm_exec_budget, clear_exec_budget, commit_rolled_back_code, consume_atomic_interrupt,
+    consume_begin_injection, consume_commit_injection, current_batch_scope, current_exec_budget,
+    current_read_snapshot, exec_deadline_expired, exec_deadline_remaining_ms,
+    inject_atomic_interrupt, inject_atomic_interrupt_after, inject_begin_failures,
+    inject_commit_failures, inject_savepoint_release_failures, inject_savepoint_rollback_failures,
+    is_txn_broken, note_begin_failed, note_commit_failed, note_commit_rolled_back, note_query_row,
+    query_row_cap, query_rows_seen, record_query_rows_seen, take_txn_fault, txn_broken_err,
+    with_batch_scope, with_exec_budget, with_read_snapshot, AtomicInterruptKind,
+    AtomicInterruptPhase, ExecBudget,
 };
 pub use schema_postgres::{
     binding_companions, collapse_companion_groups, collapse_host_schema_results,

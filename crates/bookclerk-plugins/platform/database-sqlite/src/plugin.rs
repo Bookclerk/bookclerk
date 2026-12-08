@@ -484,6 +484,13 @@ impl AdapterDatabaseSession for SqliteSession {
     async fn rollback_transaction(&self, handle: &str) -> Result<()> {
         guest_rollback_transaction(&self.scope, handle).await
     }
+
+    async fn close(&self) -> Result<()> {
+        // Ends every handle now; a caller that keeps the capability cannot
+        // commit a pending write or open another handle afterwards.
+        self.scope.close().await;
+        Ok(())
+    }
 }
 
 #[cfg(all(test, feature = "host-helpers"))]

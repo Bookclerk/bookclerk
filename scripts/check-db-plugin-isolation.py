@@ -173,6 +173,15 @@ def strip_cfg_test_regions(src: str) -> str:
         brace = src.find("{", idx)
         if brace < 0:
             break
+        # `#[cfg(test)] mod tests;` declares an out-of-line module: blank
+        # only up to its `;`, never the production item after it.
+        semi = src.find(";", idx)
+        if 0 <= semi < brace:
+            for k in range(idx, semi + 1):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = semi + 1
+            continue
         depth = 0
         j = brace
         while j < len(src):
@@ -527,7 +536,7 @@ STORE_TXN_ALLOWED_PREFIXES = (
     "crates/bookclerk-library/src/store/",
     "crates/bookclerk-library/src/store_txn",
 )
-STORE_TXN_CALL = re.compile(r"\brun_store_transaction\s*\(")
+STORE_TXN_NAME = re.compile(r"\brun_store_transaction\b")
 STORE_TXN_FORBIDDEN_IN_BODY = (
     (re.compile(r"\b(?:SystemTime|Instant|Utc|Local|OffsetDateTime)::now\b"), "reads the clock"),
     (re.compile(r"\bnow_unix(?:_ms|_secs)?\s*\("), "reads the clock"),
@@ -542,10 +551,48 @@ STORE_TXN_FORBIDDEN_IN_BODY = (
 )
 
 
+def skip_literal(src: str, j: int) -> int:
+    """Answers the index just past a string or char literal starting at `j`,
+    or `j` itself when none starts there, so delimiters inside literals
+    never count. Covers `"..."`, `b"..."`, raw `r#"..."#` and `'x'`."""
+    n = len(src)
+    k = j
+    if src[j] in "br" and j > 0 and (src[j - 1].isalnum() or src[j - 1] == "_"):
+        # Inside an identifier (`sub`, `for`), not a literal prefix.
+        return j
+    if src.startswith("b", k) and k + 1 < n and src[k + 1] in "\"'r":
+        k += 1
+    if src.startswith("r", k) and k + 1 < n and src[k + 1] in '#"':
+        h = k + 1
+        while h < n and src[h] == "#":
+            h += 1
+        if h < n and src[h] == '"':
+            close = '"' + "#" * (h - k - 1)
+            end = src.find(close, h + 1)
+            return n if end < 0 else end + len(close)
+        return j
+    if k < n and src[k] == '"':
+        k += 1
+        while k < n and src[k] != '"':
+            k += 2 if src[k] == "\\" else 1
+        return min(k + 1, n)
+    if k < n and src[k] == "'":
+        # A char literal ('x', '\n', '\u{..}'), not a lifetime ('a).
+        m = re.match(r"'(?:\\.[^']*|[^'\\])'", src[k:])
+        return k + m.end() if m else j
+    return j
+
+
 def call_arguments(src: str, open_paren: int) -> tuple[int, int]:
     """Answers the span of the argument list whose `(` is at `open_paren`."""
     depth = 0
-    for j in range(open_paren, len(src)):
+    j = open_paren
+    n = len(src)
+    while j < n:
+        past = skip_literal(src, j)
+        if past != j:
+            j = past
+            continue
         ch = src[j]
         if ch in "([{":
             depth += 1
@@ -553,7 +600,58 @@ def call_arguments(src: str, open_paren: int) -> tuple[int, int]:
             depth -= 1
             if depth == 0:
                 return open_paren + 1, j
-    return open_paren + 1, len(src)
+        j += 1
+    return open_paren + 1, n
+
+
+def last_argument(src: str, start: int, end: int) -> str:
+    """Answers the last top-level argument of the list `src[start:end]`."""
+    depth = 0
+    last = start
+    j = start
+    while j < end:
+        past = skip_literal(src, j)
+        if past != j:
+            j = past
+            continue
+        ch = src[j]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0 and src[j + 1 : end].strip():
+            last = j + 1
+        j += 1
+    return src[last:end].strip().rstrip(",").strip()
+
+
+def store_txn_call_paren(src: str, after_name: int) -> int | None:
+    """Answers where the argument list of a `run_store_transaction` call
+    opens, skipping a turbofish (`::<T, E>`), or `None` when the name is
+    not followed by a call."""
+    j = after_name
+    n = len(src)
+    while j < n and src[j].isspace():
+        j += 1
+    if src.startswith("::", j):
+        j += 2
+        while j < n and src[j].isspace():
+            j += 1
+        if j >= n or src[j] != "<":
+            return None
+        depth = 0
+        while j < n:
+            if src[j] == "<":
+                depth += 1
+            elif src[j] == ">" and src[j - 1] != "-":
+                depth -= 1
+                if depth == 0:
+                    j += 1
+                    break
+            j += 1
+        while j < n and src[j].isspace():
+            j += 1
+    return j if j < n and src[j] == "(" else None
 
 
 def check_store_transactions(rel: str, src: str) -> list[str]:
@@ -564,10 +662,13 @@ def check_store_transactions(rel: str, src: str) -> list[str]:
     regions and comments already blanked.
     """
     hits: list[str] = []
-    for m in STORE_TXN_CALL.finditer(src):
+    for m in STORE_TXN_NAME.finditer(src):
         # The definition itself (`fn run_store_transaction<..>(`) is not a call.
         head = src[max(0, m.start() - 8) : m.start()]
-        if head.rstrip().endswith("fn"):
+        if re.search(r"\bfn\s*$", head):
+            continue
+        paren = store_txn_call_paren(src, m.end())
+        if paren is None:
             continue
         line = src.count("\n", 0, m.start()) + 1
         if not rel.startswith(STORE_TXN_ALLOWED_PREFIXES):
@@ -575,8 +676,16 @@ def check_store_transactions(rel: str, src: str) -> list[str]:
                 f"{rel}:{line}: store transactions are opened only by named operations "
                 "in bookclerk-library's store modules"
             )
-        start, end = call_arguments(src, m.end() - 1)
+        start, end = call_arguments(src, paren)
         body = src[start:end]
+        # Only an inline closure can be checked here: a body passed by name
+        # (`run_store_transaction(&op, body)`) could read the clock or call
+        # a plugin unseen.
+        if not re.match(r"(?:move\s*)?\|", last_argument(src, start, end)):
+            hits.append(
+                f"{rel}:{line}: pass the store transaction body inline as a closure "
+                "so it can be checked"
+            )
         for rx, what in STORE_TXN_FORBIDDEN_IN_BODY:
             for b in rx.finditer(body):
                 bline = src.count("\n", 0, start + b.start()) + 1

@@ -273,10 +273,15 @@ A store transaction:
   expires;
 - claims its receipt as its first write and records the result with it,
   so a retry or a second caller with the same id gets the committed result
-  back (`StoreOutcome::replayed`) instead of running the body again;
+  back (`StoreOutcome::replayed`) instead of running the body again. A
+  receipt answers for 24 hours from its commit
+  (`STORE_RECEIPT_HORIZON_HOURS`); after that the same id runs the body
+  again, so a caller that may retry later than that needs its own guard
+  against repeating the write;
 - retries only an abort the engine marks retryable (`transaction_aborted`:
   a serialization failure, a deadlock victim, SQLite busy), at most 4
-  attempts inside one 10-second operation deadline (`with_deadline`);
+  attempts inside one operation deadline, 10 seconds unless the operation
+  sets another with `with_deadline`;
 - answers `LibraryError::OutcomeUnknown` with the operation id when commit
   was sent and no answer came back and the receipt cannot settle it yet;
   calling again with the same id resumes it.
@@ -286,8 +291,9 @@ media work or clock wait inside it, and side effects happen after
 `run_store_transaction` returns or through the outbox. Values a retry must
 see unchanged (ids, timestamps, random tokens) are computed before the
 call. `scripts/check-db-plugin-isolation.py` flags a store transaction
-opened outside `bookclerk-library`'s store modules and a body that reads
-the clock, draws a random id, sleeps, fetches or spawns.
+opened outside `bookclerk-library`'s store modules, a body passed by name
+rather than inline as a closure (it could not be checked), and a body that
+reads the clock, draws a random id, sleeps, fetches or spawns.
 
 `crates/bookclerk-library/clippy.toml` still disallows
 `sea_orm::TransactionTrait::begin` in the library crate, so a raw

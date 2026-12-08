@@ -2380,6 +2380,19 @@ struct RpcDatabaseProxy {
     store_attempt: Option<Arc<StoreAttemptState>>,
 }
 
+/// Sends a store commit's wake-up if the commit call is dropped before its
+/// answer: the commit may have landed, and a wake-up is only a hint, so
+/// sending one is safer than missing it.
+struct CommitWake(Option<Arc<StoreAttemptState>>);
+
+impl Drop for CommitWake {
+    fn drop(&mut self) {
+        if let Some(state) = self.0.take() {
+            state.pending.committed();
+        }
+    }
+}
+
 /// What a store transaction attempt's proxy records for the attempt.
 #[derive(Default)]
 struct StoreAttemptState {
@@ -3051,7 +3064,12 @@ impl bookclerk_library::store_txn::StoreTxnAttempt for RpcStoreAttempt {
         use bookclerk_library::store_txn::StoreCommit;
         // Once commit is sent the attempt is never rolled back from `Drop`.
         self.ended = true;
-        match self.session.db_commit_transaction(None, &self.handle).await {
+        // A commit call dropped mid-flight may still land (a queued commit
+        // runs even after its caller leaves), so its wake-up is sent anyway.
+        let mut wake = CommitWake(Some(Arc::clone(&self.state)));
+        let outcome = self.session.db_commit_transaction(None, &self.handle).await;
+        wake.0 = None;
+        match outcome {
             Ok(()) => {
                 self.state.pending.committed();
                 StoreCommit::Committed

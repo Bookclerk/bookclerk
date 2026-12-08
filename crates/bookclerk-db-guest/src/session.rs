@@ -734,7 +734,13 @@ async fn spawn_txn_worker_with(
 ) -> Result<String> {
     let (op_tx, op_rx) = mpsc::channel(32);
     let (ready_tx, ready_rx) = oneshot::channel();
-    let on_reader = matches!(hold.permit, TxnPermit::Library(LibraryPermit::ReadSnapshot));
+    // A library read view holds the reader permit; a v2 snapshot handle
+    // reads on a reader whatever connection permit it holds (a binding's
+    // lane or none), so a write on the same file commits beside it rather
+    // than waiting for it. An engine without a read pool ignores the hint
+    // and a transaction handle always stays on the writer.
+    let on_reader = matches!(hold.permit, TxnPermit::Library(LibraryPermit::ReadSnapshot))
+        || (hold.budget.is_some() && mode == TxnMode::Req(IsolationReq::ConsistentSnapshot));
     let worker = txn_worker(conn, hold, op_rx, ready_tx, mode, lifetime);
     if on_reader {
         // Every statement of the view, its `BEGIN` included, runs on one
@@ -1548,6 +1554,12 @@ pub(crate) async fn guest_release_view(txn_id: String) -> Result<()> {
 /// The error a call gets when the transaction's worker has ended.
 const WORKER_CLOSED: &str = "transaction worker closed";
 
+/// Whether `err` says the transaction worker stopped while the call was
+/// queued or running (it expired, or was lost).
+pub(crate) fn is_worker_closed(err: &PluginError) -> bool {
+    err.message == WORKER_CLOSED
+}
+
 /// Looks up the worker channel for a live txn id.
 async fn route(txn_id: &str) -> Result<mpsc::Sender<TxnOp>> {
     SESSION
@@ -2016,8 +2028,18 @@ async fn commit_handle_root(
     match txn.commit().await {
         Ok(()) => match bookclerk_db_exec::take_txn_fault() {
             None => Ok(()),
-            // A fault the SQLite proxy recorded during the commit itself:
-            // the engine's answer is unclear, so the outcome is too.
+            // A busy SQLite commit the proxy then rolled back: confirmed,
+            // and a fresh attempt can clear it.
+            Some(fault)
+                if bookclerk_db_exec::commit_rolled_back_code(&fault)
+                    .is_some_and(bookclerk_db_exec::is_retryable_abort_code) =>
+            {
+                Err(PluginError::transaction_aborted(format!(
+                    "the database rolled the transaction back at commit: {fault}"
+                )))
+            }
+            // Any other fault the SQLite proxy recorded during the commit
+            // itself: the engine's answer is unclear, so the outcome is too.
             Some(fault) => Err(PluginError::outcome_unknown(format!(
                 "the commit reported a fault ({fault}); the transaction may or may not have \
                  committed"

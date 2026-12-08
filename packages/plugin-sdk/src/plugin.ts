@@ -322,6 +322,33 @@ function unsupported(method: string): PluginError {
  * @returns `{ ok }` with the method's value (unchanged), or `{ err }`; never
  *   throws.
  */
+/**
+ * A commit failure without a typed answer says nothing about whether the
+ * engine committed, so it becomes `outcome_unknown` (the host reconciles
+ * from its receipt) instead of the `internal` an untyped error settles as,
+ * which the host would take for a confirmed rollback. Typed errors pass
+ * unchanged.
+ *
+ * @param err - What the adapter session's `commitTransaction` threw.
+ * @returns `err` when it carries a code, else an `outcome_unknown` error.
+ */
+function untypedCommitFailure(err: unknown): unknown {
+  if (err instanceof PluginError) return err;
+  const e = err as { wireCode?: unknown; code?: unknown } | null;
+  if (
+    e &&
+    typeof e === "object" &&
+    ((typeof e.wireCode === "string" && e.wireCode !== "") ||
+      (typeof e.code === "string" && e.code !== ""))
+  ) {
+    return err;
+  }
+  return PluginError.fromWire(
+    "outcome_unknown",
+    `commit failed without a typed answer (${errorMessage(err)}); the transaction may or may not have committed`,
+  );
+}
+
 async function settleAuthorCall(
   target: object,
   allowed: readonly string[],
@@ -3508,6 +3535,8 @@ export class DatabaseAdapterEntrypoint<
       this.invocation = invocationOf(context);
       try {
         return await (target as (...a: unknown[]) => unknown).apply(session, params);
+      } catch (err) {
+        throw name === "commitTransaction" ? untypedCommitFailure(err) : err;
       } finally {
         if (name === "close") ADAPTER_SESSIONS.delete(id as string);
       }

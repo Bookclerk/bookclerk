@@ -78,6 +78,29 @@ class DbPluginIsolationTests(unittest.TestCase):
             mod.check_store_transactions("crates/bookclerk-library/src/store_txn.rs", definition),
             [],
         )
+        # A non-generic definition is not a call either, wherever it sits.
+        plain = "fn run_store_transaction(&self) {}"
+        self.assertEqual(mod.check_store_transactions("crates/bookclerkd/src/x.rs", plain), [])
+        # A turbofish call is still a call.
+        turbofish = (
+            "store.run_store_transaction::<Vec<u8>, _>(&op, |txn| Box::pin(async move "
+            "{ let t = Utc::now(); Ok(()) }))"
+        )
+        hits = mod.check_store_transactions("crates/bookclerkd/src/routes.rs", turbofish)
+        self.assertEqual(len(hits), 2, hits)
+        self.assertIn("store modules", hits[0])
+        self.assertIn("clock", hits[1])
+
+    def test_out_of_line_test_modules_keep_the_next_item(self) -> None:
+        mod = _load_isolation_module()
+        src = "#[cfg(test)]\nmod tests;\nfn live() { run_store_transaction(&op, b) }\n"
+        stripped = mod.strip_cfg_test_regions(src)
+        self.assertIn("fn live()", stripped)
+        self.assertNotIn("mod tests", stripped)
+        inline = "#[cfg(test)]\nmod tests { fn t() {} }\nfn live() {}\n"
+        stripped = mod.strip_cfg_test_regions(inline)
+        self.assertNotIn("fn t()", stripped)
+        self.assertIn("fn live()", stripped)
 
     def test_store_transaction_bodies_run_sql_only(self) -> None:
         mod = _load_isolation_module()
@@ -94,8 +117,24 @@ class DbPluginIsolationTests(unittest.TestCase):
             self.assertEqual(len(hits), 1, (body, hits))
             self.assertIn(why, hits[0])
         # The same call after the transaction returns is fine.
-        after = "store.run_store_transaction(&op, body).await?; let t = Utc::now();"
+        after = (
+            "store.run_store_transaction(&op, |txn| Box::pin(async move { Ok(()) }))"
+            ".await?; let t = Utc::now();"
+        )
         self.assertEqual(mod.check_store_transactions(rel, after), [])
+        # A body passed by name cannot be checked, so it is refused.
+        named = "store.run_store_transaction(&op, body).await?;"
+        hits = mod.check_store_transactions(rel, named)
+        self.assertEqual(len(hits), 1, hits)
+        self.assertIn("inline", hits[0])
+        # Delimiters inside literals do not end the body early.
+        literal = (
+            'store.run_store_transaction(&op, |txn| Box::pin(async move { let l = ")))"; '
+            "let c = ')'; let r = r#\")\"#; let t = Utc::now(); Ok(()) }))"
+        )
+        hits = mod.check_store_transactions(rel, literal)
+        self.assertEqual(len(hits), 1, hits)
+        self.assertIn("clock", hits[0])
 
 
 if __name__ == "__main__":

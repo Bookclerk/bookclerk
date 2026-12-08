@@ -282,6 +282,25 @@ pub fn note_commit_failed(err: impl std::fmt::Display) {
     lock_faults().insert(task_key(), format!("database commit failed: {err}"));
 }
 
+/// Prefix of a fault [`note_commit_rolled_back`] records.
+const COMMIT_ROLLED_BACK: &str = "database commit failed (rolled back): ";
+
+/// Record that `COMMIT` failed with the engine error `err` and the
+/// transaction was then rolled back: a confirmed abort, not an unknown
+/// outcome. `err` starts with the engine code (`SQLITE_BUSY (5): ...`).
+pub fn note_commit_rolled_back(err: impl std::fmt::Display) {
+    lock_faults().insert(task_key(), format!("{COMMIT_ROLLED_BACK}{err}"));
+}
+
+/// The engine code of a fault [`note_commit_rolled_back`] recorded, or
+/// `None` for any other fault (whose commit outcome is not established).
+#[must_use]
+pub fn commit_rolled_back_code(fault: &str) -> Option<&str> {
+    fault
+        .strip_prefix(COMMIT_ROLLED_BACK)
+        .and_then(|rest| rest.split_whitespace().next())
+}
+
 /// Whether this task has a sticky begin/commit fault.
 #[must_use]
 pub fn is_txn_broken() -> bool {
@@ -607,5 +626,18 @@ mod tests {
         assert_eq!(budget.raw_query_byte_cap(), 64 * 1024);
         budget.set_query_byte_cap(0);
         assert_eq!(budget.raw_query_byte_cap(), 0, "0 clears the cap");
+    }
+
+    /// A rolled-back commit fault names its engine code and still reads as
+    /// a failed commit; any other fault names none.
+    #[tokio::test]
+    async fn a_rolled_back_commit_fault_carries_its_engine_code() {
+        super::note_commit_rolled_back("SQLITE_BUSY (5): database is locked");
+        let fault = super::take_txn_fault().expect("recorded");
+        assert!(fault.contains("database commit failed"), "{fault}");
+        assert_eq!(super::commit_rolled_back_code(&fault), Some("SQLITE_BUSY"));
+        super::note_commit_failed("SQLITE_BUSY (5)");
+        let other = super::take_txn_fault().expect("recorded");
+        assert_eq!(super::commit_rolled_back_code(&other), None);
     }
 }

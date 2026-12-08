@@ -15105,6 +15105,15 @@ function webhooksBinding(transport) {
 function unsupported(method) {
   return PluginError.fromWire("unsupported", `${method} not implemented`);
 }
+function untypedCommitFailure(err) {
+  if (err instanceof PluginError)
+    return err;
+  const e = err;
+  if (e && typeof e === "object" && (typeof e.wireCode === "string" && e.wireCode !== "" || typeof e.code === "string" && e.code !== "")) {
+    return err;
+  }
+  return PluginError.fromWire("outcome_unknown", `commit failed without a typed answer (${errorMessage(err)}); the transaction may or may not have committed`);
+}
 async function settleAuthorCall(target, allowed, method, args) {
   const fn = typeof method === "string" && allowed.includes(method) ? target[method] : void 0;
   if (typeof fn !== "function") {
@@ -17091,6 +17100,8 @@ var DatabaseAdapterEntrypoint = class extends NamedEntrypoint {
       this.invocation = invocationOf(context);
       try {
         return await target.apply(session2, params);
+      } catch (err) {
+        throw name === "commitTransaction" ? untypedCommitFailure(err) : err;
       } finally {
         if (name === "close")
           ADAPTER_SESSIONS.delete(id);

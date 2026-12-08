@@ -2695,10 +2695,12 @@ which every first-party adapter passes.
 
 Handle ids are scoped to the adapter session that issued them: an id from
 another session, or one already closed, answers `not_found` with the same
-message as an id that was never issued. Each session holds at most 8 open
-handles, and the adapter at most 32 across its sessions. When a session
-closes or its host goes away, the adapter rolls back every transaction it
-still holds. Only the host holds an `AdapterDatabaseSession`; integration
+message as an id that was never issued. Snapshots and transactions count
+against handle limits the adapter advertises (`DbCapabilities`); read views
+and staged units do not. The first-party adapters allow 8 per session and
+32 across their sessions. When a session closes (`close`) or its host goes
+away, the adapter rolls back every transaction it still holds, and a
+closed session's handles answer `not_found`. Only the host holds an `AdapterDatabaseSession`; integration
 plugins reach their bindings through `env.<BINDING>`, which has no handles.
 Host code reaches transactions through
 [named store transactions](database-limits.md#interactive-transactions);
@@ -2744,9 +2746,11 @@ an adapter must not assume one call ends before the next begins.
     places more (shared with `openSnapshot` and `beginTransaction`), so
     neither autocommit calls nor opens waiting on a view keep that view's
     reads from the guest.
-  - `commitTransaction`, `rollbackTransaction` and handle
-    upkeep (`closeHandle`, `commitStagedUnit` and the like) use reserved
-    slots, so a guest whose lanes are full can still finish what it began.
+  - `commitTransaction` and `rollbackTransaction` have 4 lanes and 64
+    waiting places of their own, and handle upkeep (`closeHandle`,
+    `commitStagedUnit` and the like) uses reserved slots, so a guest whose
+    lanes are full can still finish what it began. A snapshot or
+    transaction that opens after its caller left is closed at once.
   - An autocommit call or handle batch whose deadline (`deadlineUnixMs`) passes, or that is cancelled, fenced
     or abandoned by its caller before it runs, fails without the guest
     seeing it. The wait for a lane counts against the deadline.

@@ -9,6 +9,10 @@
 using Plugin = import "plugin.capnp";
 
 interface HostAdapterDatabaseSession {
+  # Retired: the host-private interactive `begin`. Kept so `execute` keeps
+  # its wire ordinal for installed guests built before the handle methods;
+  # current guests answer it unimplemented.
+  retiredBegin @0 () -> ();
   # Host-private envelope execute (guest receipt persist on the adapter).
-  execute @0 (request :Plugin.AdapterExecuteRequest) -> (result :Plugin.ExecuteResultReply);
+  execute @1 (request :Plugin.AdapterExecuteRequest) -> (result :Plugin.ExecuteResultReply);
 }

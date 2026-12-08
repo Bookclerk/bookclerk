@@ -7,8 +7,6 @@
 //! adapter-handle backend, and a SeaORM `begin()` on the store connection
 //! opens a transaction or snapshot handle on the adapter.
 
-#![allow(clippy::missing_docs_in_private_items)]
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -43,9 +41,12 @@ async fn open_sqlite_store() -> Option<(StagedGuest, LibraryStore)> {
     Some((staged, store))
 }
 
+/// Inputs of the test operation, fingerprinted into its receipt.
 #[derive(serde::Serialize)]
 struct SlotInputs<'a> {
+    /// Slot to insert.
     key: &'a str,
+    /// Its bump value.
     bump: i64,
 }
 
@@ -115,6 +116,8 @@ async fn insert_raw(conn: &impl sea_orm::ConnectionTrait, key: &str) {
     .unwrap_or_else(|err| panic!("insert {key}: {err}"));
 }
 
+/// A named operation commits, a rerun of its id replays from the receipt,
+/// and a failing body leaves nothing behind.
 #[tokio::test]
 async fn store_transactions_commit_replay_and_roll_back_through_sqlite_guest() {
     let _live = crate::authority::test_live_lock();
@@ -152,6 +155,8 @@ async fn store_transactions_commit_replay_and_roll_back_through_sqlite_guest() {
     );
 }
 
+/// A SeaORM `begin()` on the store opens an adapter transaction handle, and
+/// a snapshot keeps its point in time while another task writes.
 #[tokio::test]
 async fn proxy_transactions_and_snapshots_use_adapter_handles_through_sqlite_guest() {
     let _live = crate::authority::test_live_lock();
@@ -190,6 +195,8 @@ async fn proxy_transactions_and_snapshots_use_adapter_handles_through_sqlite_gue
     assert_eq!(slot_rows(&store, "after-snapshot").await, 1);
 }
 
+/// A refused statement, a cancelled operation and a dropped transaction all
+/// roll back on the adapter.
 #[tokio::test]
 async fn failed_statements_and_abandoned_handles_roll_back_through_sqlite_guest() {
     let _live = crate::authority::test_live_lock();
@@ -230,7 +237,9 @@ async fn failed_statements_and_abandoned_handles_roll_back_through_sqlite_guest(
     );
     assert_eq!(slot_rows(&store, "bad").await, 0);
 
-    // A caller cancelled mid-body drops its attempt, which rolls back.
+    // A caller cancelled mid-body drops its attempt, which rolls back at
+    // once: the next writer gets in long before the abandoned handle's
+    // 10-second lifetime would have ended it.
     let op = StoreOperation::new(
         "rpc_cancelled",
         1,
@@ -240,19 +249,44 @@ async fn failed_statements_and_abandoned_handles_roll_back_through_sqlite_guest(
             bump: 1,
         },
     )
-    .expect("operation");
-    let cancelled = tokio::time::timeout(
-        std::time::Duration::from_millis(300),
-        store.run_store_transaction(&op, |tx: &StoreTransaction| -> StoreTxnFuture<'_, ()> {
-            Box::pin(async move {
-                insert_raw(tx, "cancelled").await;
-                std::future::pending::<()>().await;
-                Ok(())
-            })
-        }),
+    .expect("operation")
+    .with_lifetime(std::time::Duration::from_secs(10))
+    .with_deadline(std::time::Duration::from_secs(10));
+    let inserted = Arc::new(tokio::sync::Notify::new());
+    let signal = Arc::clone(&inserted);
+    {
+        let run = store.run_store_transaction(
+            &op,
+            move |tx: &StoreTransaction| -> StoreTxnFuture<'_, ()> {
+                let signal = Arc::clone(&signal);
+                Box::pin(async move {
+                    insert_raw(tx, "cancelled").await;
+                    signal.notify_one();
+                    std::future::pending::<()>().await;
+                    Ok(())
+                })
+            },
+        );
+        tokio::select! {
+            out = run => panic!("the body never finishes: {out:?}"),
+            () = inserted.notified() => {}
+        }
+    }
+    let runs = Arc::new(AtomicUsize::new(0));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        insert_slot(
+            &store,
+            &StoreOperationId::new(),
+            "after-cancel",
+            None,
+            &runs,
+        ),
     )
-    .await;
-    assert!(cancelled.is_err(), "the body never finishes");
+    .await
+    .expect("the cancelled attempt's rollback freed the writer before its lifetime")
+    .expect("the writer is free again");
+    assert_eq!(slot_rows(&store, "cancelled").await, 0);
 
     // A proxy transaction dropped without commit or rollback closes its
     // handle.

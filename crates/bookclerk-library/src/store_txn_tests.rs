@@ -49,6 +49,7 @@ struct ScriptedAttempt {
 }
 
 impl Scripted {
+    /// A backend on `store` whose next attempts suffer `script`, in order.
     fn new(store: &LibraryStore, script: &[Fault]) -> Arc<Self> {
         Arc::new(Self {
             native: NativeStoreTxn {
@@ -59,6 +60,7 @@ impl Scripted {
         })
     }
 
+    /// How many attempts have begun so far.
     fn begun(&self) -> usize {
         self.begun.load(Ordering::SeqCst)
     }
@@ -201,6 +203,7 @@ async fn scripted(script: &[Fault]) -> (LibraryStore, Arc<Scripted>) {
     (base.with_store_txn(backend.clone()), backend)
 }
 
+/// A second run of a committed id answers from its receipt, body unrun.
 #[tokio::test]
 async fn a_committed_operation_replays_from_its_receipt() {
     let store = store().await;
@@ -218,6 +221,7 @@ async fn a_committed_operation_replays_from_its_receipt() {
     assert_eq!(slot_rows(&store, "once").await, 1);
 }
 
+/// An id reused with other inputs is a conflict, not a replay.
 #[tokio::test]
 async fn an_operation_id_reused_for_other_inputs_is_refused() {
     let store = store().await;
@@ -233,6 +237,7 @@ async fn an_operation_id_reused_for_other_inputs_is_refused() {
     assert_eq!(slot_rows(&store, "second").await, 0);
 }
 
+/// A retryable abort at commit runs the body again in a fresh attempt.
 #[tokio::test]
 async fn a_serialization_failure_at_commit_is_retried() {
     let (store, backend) = scripted(&[Fault::AbortAtCommit]).await;
@@ -253,6 +258,7 @@ async fn a_serialization_failure_at_commit_is_retried() {
     assert_eq!(slot_rows(&store, "retry-commit").await, 1);
 }
 
+/// A retryable statement failure inside the body is retried the same way.
 #[tokio::test]
 async fn a_retryable_abort_in_the_body_is_retried() {
     let (store, backend) = scripted(&[Fault::AbortInBody]).await;
@@ -289,6 +295,7 @@ async fn a_retryable_abort_in_the_body_is_retried() {
     assert_eq!(slot_rows(&store, "retry-body").await, 1);
 }
 
+/// A lost commit reply that did commit is answered from the receipt.
 #[tokio::test]
 async fn an_unknown_outcome_that_committed_resolves_from_the_receipt() {
     let (store, backend) = scripted(&[Fault::UnknownAfterCommit]).await;
@@ -307,6 +314,7 @@ async fn an_unknown_outcome_that_committed_resolves_from_the_receipt() {
     assert_eq!(slot_rows(&store, "landed").await, 1);
 }
 
+/// A lost commit reply that never committed is reported, then resumes.
 #[tokio::test]
 async fn an_unknown_outcome_without_a_commit_is_reported_then_resumed() {
     let (store, backend) = scripted(&[Fault::UnknownWithoutCommit]).await;
@@ -333,6 +341,7 @@ async fn an_unknown_outcome_without_a_commit_is_reported_then_resumed() {
     assert!(has_receipt(&store, &id).await);
 }
 
+/// A failure that is not retryable ends the operation on the first try.
 #[tokio::test]
 async fn a_failure_that_is_not_retryable_is_returned_at_once() {
     let (store, backend) = scripted(&[]).await;
@@ -353,6 +362,7 @@ async fn a_failure_that_is_not_retryable_is_returned_at_once() {
     assert!(!has_receipt(&store, &id).await, "the claim rolled back");
 }
 
+/// Retries end at the attempt limit, and earlier at the deadline.
 #[tokio::test]
 async fn retries_stop_at_the_attempt_limit_and_the_deadline() {
     let (store, backend) = scripted(&[Fault::AbortAtCommit; 10]).await;
@@ -377,6 +387,7 @@ async fn retries_stop_at_the_attempt_limit_and_the_deadline() {
     );
 }
 
+/// Ids are checked on parse, and fingerprints change with every input.
 #[test]
 fn operation_ids_are_validated_and_fingerprints_bind_the_inputs() {
     assert!(StoreOperationId::parse("op-1:a_b.c").is_ok());
@@ -403,6 +414,7 @@ fn operation_ids_are_validated_and_fingerprints_bind_the_inputs() {
     assert_eq!(long.lifetime_ms, super::STORE_TXN_MAX_MILLIS);
 }
 
+/// A receipt past its replay horizon frees its id for a new request.
 #[tokio::test]
 async fn a_receipt_past_its_horizon_is_reclaimed() {
     let store = store().await;
@@ -434,6 +446,7 @@ async fn a_receipt_past_its_horizon_is_reclaimed() {
     assert!(replay.replayed);
 }
 
+/// A receipt whose payload cannot be read fails rather than replaying.
 #[tokio::test]
 async fn an_unreadable_receipt_is_an_error_not_a_replay() {
     let store = store().await;
@@ -458,6 +471,7 @@ async fn an_unreadable_receipt_is_an_error_not_a_replay() {
     assert_eq!(runs.load(Ordering::SeqCst), 1, "the body did not run again");
 }
 
+/// Inputs that differ only in map order fingerprint the same.
 #[test]
 fn fingerprints_ignore_map_order() {
     let id = StoreOperationId::new();
@@ -478,6 +492,7 @@ fn fingerprints_ignore_map_order() {
     );
 }
 
+/// A body still running at the deadline is rolled back, never committed.
 #[tokio::test]
 async fn a_body_still_running_at_the_deadline_is_rolled_back() {
     let store = store().await;

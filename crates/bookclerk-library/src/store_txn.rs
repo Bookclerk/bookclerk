@@ -33,7 +33,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use sea_orm::{DatabaseConnection, DbErr, EntityTrait, Value};
+use sea_orm::{DatabaseConnection, EntityTrait, Value};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -337,17 +337,33 @@ impl StoreTxnAttempt for NativeAttempt {
             }
         };
         match txn.commit().await {
-            Ok(()) => StoreCommit::Committed,
+            // SeaORM's proxy commit cannot fail, so the first-party SQLite
+            // proxy records a failed `COMMIT` as a fault of this task.
+            Ok(()) => match bookclerk_db_exec::take_txn_fault() {
+                None => StoreCommit::Committed,
+                Some(fault)
+                    if bookclerk_db_exec::commit_rolled_back_code(&fault)
+                        .is_some_and(bookclerk_db_exec::is_retryable_abort_code) =>
+                {
+                    StoreCommit::Aborted {
+                        retryable: true,
+                        error: LibraryError::Unavailable(fault),
+                    }
+                }
+                Some(fault) => StoreCommit::Unknown(fault),
+            },
             Err(err) if bookclerk_db_exec::is_retryable_abort(&err) => StoreCommit::Aborted {
                 retryable: true,
                 error: LibraryError::Orm(err),
             },
-            // The connection went away with the commit in flight.
-            Err(err @ DbErr::Conn(_)) => StoreCommit::Unknown(err.to_string()),
-            Err(err) => StoreCommit::Aborted {
+            // The engine answered the commit with an error: rolled back.
+            Err(err) if bookclerk_db_exec::is_engine_answer(&err) => StoreCommit::Aborted {
                 retryable: false,
                 error: LibraryError::Orm(err),
             },
+            // A transport, pool or protocol failure (sea-orm reports most as
+            // `DbErr::Query`): the commit may have landed.
+            Err(err) => StoreCommit::Unknown(err.to_string()),
         }
     }
 
@@ -543,7 +559,7 @@ impl LibraryStore {
         else {
             return Ok(None);
         };
-        if receipt_expired(&row.expires_at, op.started_at) {
+        if receipt_expired(&row.expires_at, chrono::Utc::now()) {
             // Past its replay horizon the receipt answers nothing; the
             // claim reclaims the id.
             return Ok(None);
@@ -605,8 +621,11 @@ async fn backoff(attempt: u32, deadline: tokio::time::Instant) {
 /// id already committed (a replay outcome).
 async fn claim_receipt(txn: &StoreTransaction, op: &StoreOperation) -> Result<bool> {
     let created = op.started_at.to_rfc3339();
-    let expires =
-        (op.started_at + chrono::Duration::hours(STORE_RECEIPT_HORIZON_HOURS)).to_rfc3339();
+    // The replay horizon counts from the attempt that writes the receipt,
+    // which commits within one attempt lifetime, not from when the request
+    // was described (a resumed request may be described long before).
+    let now = chrono::Utc::now();
+    let expires = (now + chrono::Duration::hours(STORE_RECEIPT_HORIZON_HOURS)).to_rfc3339();
     let claimed = bookclerk_db_exec::execute_canonical(
         txn,
         "INSERT OR IGNORE INTO bookclerk_receipts (
@@ -636,7 +655,7 @@ async fn claim_receipt(txn: &StoreTransaction, op: &StoreOperation) -> Result<bo
     else {
         return Ok(false);
     };
-    if !receipt_expired(&row.expires_at, op.started_at) {
+    if !receipt_expired(&row.expires_at, now) {
         return Ok(false);
     }
     let reclaimed = bookclerk_db_exec::execute_canonical(

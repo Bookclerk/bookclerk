@@ -6924,12 +6924,8 @@ impl AdapterDatabaseSession for AdapterDatabaseSessionClient {
         // exited, the connection dropped) cannot say whether the engine
         // committed: the outcome is unknown, never "aborted".
         let reply = req.send().promise.await.map_err(commit_transport_error)?;
-        let result = reply
-            .get()
-            .map_err(commit_read_error)?
-            .get_result()
-            .map_err(commit_read_error)?;
-        read_empty(result)
+        let reply = reply.get().map_err(commit_read_error)?;
+        read_commit_reply(reply)
     }
 
     async fn rollback_transaction(&self, handle: &str) -> Result<()> {
@@ -6961,6 +6957,46 @@ fn commit_transport_error(err: capnp::Error) -> PluginError {
         "commit was sent but no reply came back ({err}); the transaction may or may not have \
          committed"
     ))
+}
+
+/// Decodes a `commitTransaction` reply strictly: only an explicit `ok` is
+/// a commit, and only an error with a readable, non-empty code is the
+/// adapter's typed answer. An absent result, an unreadable union or an
+/// error without a code says nothing about the engine, so it is
+/// `outcome_unknown` (the caller reconciles from its receipt).
+///
+/// # Errors
+///
+/// The adapter's typed error, or `outcome_unknown` as above.
+fn read_commit_reply(
+    reply: adapter_database_session_capnp::commit_transaction_results::Reader<'_>,
+) -> Result<()> {
+    if !reply.has_result() {
+        return Err(PluginError::outcome_unknown(
+            "the commit reply carried no result; the transaction may or may not have committed",
+        ));
+    }
+    let result = reply.get_result().map_err(commit_read_error)?;
+    let which = result.which().map_err(|err| {
+        PluginError::outcome_unknown(format!(
+            "the commit reply's result is not one this host knows ({err}); the transaction may \
+             or may not have committed"
+        ))
+    })?;
+    match which {
+        empty_reply::Ok(()) => Ok(()),
+        empty_reply::Err(err) => {
+            let err = err.map_err(commit_read_error)?;
+            let code = err.get_code().ok().map(text_of).unwrap_or_default();
+            if code.is_empty() {
+                return Err(PluginError::outcome_unknown(
+                    "the commit reply's error had no code; the transaction may or may not have \
+                     committed",
+                ));
+            }
+            Err(read_error(err))
+        }
+    }
 }
 
 /// Maps an unreadable `commitTransaction` reply to `outcome_unknown`: the
@@ -8063,12 +8099,15 @@ mod tests {
             match handle {
                 "lost" => Err(PluginError::outcome_unknown("reply lost")),
                 "skew" => Err(PluginError::transaction_aborted("serialization failure")),
+                "nocode" => Err(PluginError::from_wire("", "an error with no code")),
                 other => Self::known(other),
             }
         }
 
-        async fn rollback_transaction(&self, handle: &str) -> Result<()> {
-            Self::known(handle)
+        async fn rollback_transaction(&self, _handle: &str) -> Result<()> {
+            // Rolling back an unknown, expired or closed transaction
+            // succeeds: there is nothing left to undo.
+            Ok(())
         }
     }
 
@@ -8242,6 +8281,7 @@ mod tests {
                 for (handle, code) in [
                     ("lost", PluginErrorCode::OutcomeUnknown),
                     ("skew", PluginErrorCode::TransactionAborted),
+                    ("nocode", PluginErrorCode::OutcomeUnknown),
                     ("x", PluginErrorCode::NotFound),
                 ] {
                     let err = session
@@ -8250,14 +8290,10 @@ mod tests {
                         .expect_err("refused commit");
                     assert_eq!(err.code, code, "{handle}");
                 }
-                assert_eq!(
-                    session
-                        .rollback_transaction("x")
-                        .await
-                        .expect_err("unknown")
-                        .code,
-                    PluginErrorCode::NotFound
-                );
+                session
+                    .rollback_transaction("x")
+                    .await
+                    .expect("rolling back an unknown transaction succeeds");
 
                 let defaults = open_adapter_session(Arc::new(InlineOnlyAdapterPlugin)).await;
                 for err in [

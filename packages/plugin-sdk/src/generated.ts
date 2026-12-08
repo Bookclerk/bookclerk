@@ -6034,7 +6034,8 @@ export type IdentityExportReply =
 export interface DbUnitHandle {
   /**
    * Opaque, unguessable adapter-chosen id, valid only on the session that
-   * opened it and only while the handle is open. At most 128 ASCII bytes.
+   * opened it and only while the handle is open. 1 to 128 bytes of ASCII
+   * letters, digits, `-`, `_`, `.` or `:`; the host refuses any other id.
    */
   id: string;
   /**
@@ -6232,9 +6233,11 @@ export interface AdapterDatabaseSession {
    * Batches through `executeOnHandle` run in order inside it; nothing is
    * visible to others until `commitTransaction`. When the lifetime passes
    * before commit is sent, the adapter cancels running work, rolls back and
-   * refuses further calls. `unsupported` when `maxTransactionMillis` is `0`;
-   * `unavailable` or `deadlineExceeded` when no connection or writer frees
-   * up within the lifetime.
+   * refuses further calls (a commit already sent may still finish after the
+   * lifetime, so elapsed time alone does not prove a rollback).
+   * `unsupported` when `maxTransactionMillis` is `0`; `unavailable` or
+   * `deadline_exceeded` when no connection or writer frees up within the
+   * lifetime.
    *
    * @param lifetimeMillis - Requested lifetime; `0` means 2 s; clamped to `maxTransactionMillis`.
    * @param label - Host operation name, for the adapter's logs only.
@@ -6243,9 +6246,10 @@ export interface AdapterDatabaseSession {
   beginTransaction(lifetimeMillis: number, label: string): Promise<DbUnitHandleReply>;
   /**
    * Commit a transaction and close its handle. `ok` means committed;
-   * `outcomeUnknown` means commit was sent without confirmation;
-   * `transactionAborted` means a retryable confirmed rollback; any other
-   * error means a confirmed rollback.
+   * `outcome_unknown` means commit was sent without confirmation (also an
+   * absent result or an error without a code); `transaction_aborted` means
+   * a retryable confirmed rollback; any other error means a confirmed
+   * rollback.
    *
    * @param handle - Transaction `DbUnitHandle.id` from this session.
    * @returns {@link EmptyReply}

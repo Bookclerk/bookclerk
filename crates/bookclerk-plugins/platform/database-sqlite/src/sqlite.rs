@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use bookclerk_db_exec::{
     consume_begin_injection, consume_commit_injection, current_batch_scope, current_exec_budget,
     current_read_snapshot, is_txn_broken, note_begin_failed, note_commit_failed,
-    set_positional_result_columns, txn_broken_err, ExecBudget,
+    note_commit_rolled_back, set_positional_result_columns, txn_broken_err, ExecBudget,
 };
 #[cfg(feature = "host-helpers")]
 use bookclerk_library::{apply_host_schema, LibraryStore};
@@ -1883,10 +1883,23 @@ impl ProxyDatabaseTrait for SqliteProxy {
                         err
                     }
                     Err(err) => {
-                        note_commit_failed(format_rusqlite_error(&err));
                         tracing::error!(error = %err, "sqlite commit failed");
-                        if let Err(rb) = state.rollback() {
-                            tracing::error!(error = %rb, "sqlite rollback after commit failure");
+                        let contended = is_sqlite_lock_contention(&err);
+                        match state.rollback() {
+                            // A busy or locked `COMMIT` leaves the
+                            // transaction open; once the rollback succeeds
+                            // it is a confirmed, retryable abort.
+                            Ok(()) if contended => {
+                                note_commit_rolled_back(format_rusqlite_error(&err));
+                            }
+                            Ok(()) => note_commit_failed(format_rusqlite_error(&err)),
+                            Err(rb) => {
+                                note_commit_failed(format_rusqlite_error(&err));
+                                tracing::error!(
+                                    error = %rb,
+                                    "sqlite rollback after commit failure"
+                                );
+                            }
                         }
                         break state.txn_depth;
                     }

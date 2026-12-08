@@ -67,6 +67,17 @@ pub fn is_retryable_abort(err: &DbErr) -> bool {
     sqlx_engine_code(err).is_some_and(|code| is_retryable_abort_code(&code))
 }
 
+/// Whether the engine itself answered `err` (a driver `Database` error
+/// carrying an engine code), as opposed to a transport, pool or protocol
+/// failure where the engine's verdict never arrived.
+///
+/// A failed `COMMIT` the engine answered is a confirmed rollback; any other
+/// failure leaves the commit's outcome unknown.
+#[must_use]
+pub fn is_engine_answer(err: &DbErr) -> bool {
+    sqlx_engine_code(err).is_some()
+}
+
 /// Whether one driver code marks a confirmed, retryable abort: a
 /// serialization failure (`40001`), a deadlock victim (`40P01`), or SQLite
 /// busy or locked (by name, extended names included, or by numeric result
@@ -201,6 +212,18 @@ mod retryable_abort_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transport_failures_are_not_engine_answers() {
+        let io = DbErr::Query(RuntimeErr::SqlxError(std::sync::Arc::new(
+            sea_orm::sqlx::Error::Io(std::io::Error::other("connection reset")),
+        )));
+        assert!(!is_engine_answer(&io));
+        assert!(!is_engine_answer(&DbErr::Conn(RuntimeErr::Internal(
+            "gone".into()
+        ))));
+        assert!(!is_engine_answer(&DbErr::Custom("proxy".into())));
+    }
 
     #[test]
     fn classifies_adapter_code_tokens() {

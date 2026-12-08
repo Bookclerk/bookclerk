@@ -404,6 +404,15 @@ class Session extends AdapterDatabaseSession {
   }
   async commitTransaction(handle) {
     calls.committed = handle;
+    if (handle === "txn-untyped") {
+      // A failure with no code (the driver threw a bare Error).
+      throw new Error("socket closed");
+    }
+    if (handle === "txn-skew") {
+      const err = new Error("serialization failure");
+      err.code = "transaction_aborted";
+      throw err;
+    }
     const err = new Error("commit sent; reply lost");
     err.code = "outcome_unknown";
     throw err;
@@ -2073,6 +2082,21 @@ const jobParams = (commandType) => ({
   assert.equal(calls.committed, "txn-1");
   assert.equal(unknown.kind, "err");
   assert.equal(unknown.value.code, "outcome_unknown");
+  const commitAs = async (handle) =>
+    decodeReply(
+      await invoke(
+        "AdapterDatabaseSession",
+        "commitTransaction",
+        W.AdapterDatabaseSessionCommitTransactionParamsCodec,
+        { handle },
+        { target: id },
+      ),
+      W.AdapterDatabaseSessionCommitTransactionResultsCodec,
+    );
+  const untyped = await commitAs("txn-untyped");
+  assert.equal(untyped.value.code, "outcome_unknown", "an untyped commit failure is unknown");
+  const skew = await commitAs("txn-skew");
+  assert.equal(skew.value.code, "transaction_aborted", "a typed commit failure keeps its code");
   const noSnapshots = decodeReply(
     await invoke(
       "AdapterDatabaseSession",

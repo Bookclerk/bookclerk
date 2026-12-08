@@ -17,7 +17,11 @@ use bookclerk_db_guest::{
 use bookclerk_plugin_abi::db::{
     connect_params_from_bindings, DbConnectParams, PostgresConnectionBudget,
 };
-use bookclerk_plugin_abi::{HostAdapterDatabaseSession, SnapshotOptions, TransactionOptions};
+use bookclerk_plugin_abi::{
+    granted_lifetime, HostAdapterDatabaseSession, SnapshotOptions, TransactionOptions,
+    DEFAULT_SNAPSHOT_MILLIS, DEFAULT_TRANSACTION_MILLIS, HOST_MAX_SNAPSHOT_MILLIS,
+    HOST_MAX_TRANSACTION_MILLIS,
+};
 use bookclerk_plugin_database_postgres::{
     BindingLease, BindingPool, ConnectionBudget, MaintenanceConnection, DEFAULT_APPLICATION_NAME,
 };
@@ -306,6 +310,48 @@ impl PostgresSession {
             None => Ok(None),
         }
     }
+
+    /// A lease on the binding's pool taken within a handle's granted
+    /// lifetime, and the lifetime still left once it is held.
+    ///
+    /// The lifetime starts when the begin is received, so a cold binding's
+    /// pool wait spends it rather than starting a fresh clock (the handle
+    /// helper's own clock starts from the remainder).
+    ///
+    /// # Arguments
+    ///
+    /// * `requested_ms`, `default_ms`, `max_ms` - As for
+    ///   [`granted_lifetime`].
+    ///
+    /// # Errors
+    ///
+    /// The lease's error, or `deadline_exceeded` when the wait used the
+    /// whole lifetime.
+    async fn binding_within(
+        &self,
+        requested_ms: u32,
+        default_ms: u32,
+        max_ms: u32,
+    ) -> Result<(Option<BindingLease>, u32), PluginError> {
+        let lifetime = granted_lifetime(requested_ms, default_ms, max_ms);
+        let deadline = tokio::time::Instant::now() + lifetime;
+        let now_unix_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0);
+        let lifetime_ms = u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX);
+        let lease = self
+            .binding(now_unix_ms.saturating_add(lifetime_ms).max(1))
+            .await?;
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return Err(PluginError::deadline_exceeded(
+                "no binding connection freed up within the handle's lifetime",
+            ));
+        }
+        let left_ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX).max(1);
+        Ok((lease, left_ms))
+    }
 }
 
 /// A staged restore of one unit in its own schema of the same database,
@@ -564,7 +610,17 @@ impl AdapterDatabaseSession for PostgresSession {
     async fn open_snapshot(&self, options: SnapshotOptions) -> Result<DbUnitHandle, PluginError> {
         // An open handle keeps a connection checked out, which keeps a
         // binding's pool open after this lease ends.
-        match self.binding(0).await? {
+        let (lease, left_ms) = self
+            .binding_within(
+                options.lifetime_ms,
+                DEFAULT_SNAPSHOT_MILLIS,
+                HOST_MAX_SNAPSHOT_MILLIS,
+            )
+            .await?;
+        let options = SnapshotOptions {
+            lifetime_ms: left_ms,
+        };
+        match lease {
             Some(lease) => {
                 let on = HandleConnection::Binding(lease.connection(), lease.lanes());
                 guest_open_snapshot(&self.scope, on, options).await
@@ -577,7 +633,18 @@ impl AdapterDatabaseSession for PostgresSession {
         &self,
         options: TransactionOptions,
     ) -> Result<DbUnitHandle, PluginError> {
-        match self.binding(0).await? {
+        let (lease, left_ms) = self
+            .binding_within(
+                options.lifetime_ms,
+                DEFAULT_TRANSACTION_MILLIS,
+                HOST_MAX_TRANSACTION_MILLIS,
+            )
+            .await?;
+        let options = TransactionOptions {
+            lifetime_ms: left_ms,
+            ..options
+        };
+        match lease {
             Some(lease) => {
                 let on = HandleConnection::Binding(lease.connection(), lease.lanes());
                 guest_begin_transaction(&self.scope, on, options).await
@@ -592,6 +659,13 @@ impl AdapterDatabaseSession for PostgresSession {
 
     async fn rollback_transaction(&self, handle: &str) -> Result<(), PluginError> {
         guest_rollback_transaction(&self.scope, handle).await
+    }
+
+    async fn close(&self) -> Result<(), PluginError> {
+        // Ends every handle now; a caller that keeps the capability cannot
+        // commit a pending write or open another handle afterwards.
+        self.scope.close().await;
+        Ok(())
     }
 }
 

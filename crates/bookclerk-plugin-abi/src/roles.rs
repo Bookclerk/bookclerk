@@ -1430,8 +1430,10 @@ pub trait AdapterDatabaseSession {
     /// Begins a serializable read-write transaction pinned to one
     /// connection. Batches through [`Self::execute_on_handle`] run in order
     /// inside it; nothing is visible to others until
-    /// [`Self::commit_transaction`]. Past its lifetime the adapter cancels
-    /// running work, rolls back and refuses further calls.
+    /// [`Self::commit_transaction`]. Past its lifetime, if commit was not
+    /// yet sent, the adapter cancels running work, rolls back and refuses
+    /// further calls; a commit sent before the lifetime ended may finish
+    /// after it, so elapsed time alone does not prove a rollback.
     ///
     /// # Arguments
     ///
