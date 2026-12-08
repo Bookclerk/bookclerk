@@ -189,3 +189,84 @@ async fn proxy_transactions_and_snapshots_use_adapter_handles_through_sqlite_gue
     snapshot.commit().await.expect("close the snapshot");
     assert_eq!(slot_rows(&store, "after-snapshot").await, 1);
 }
+
+#[tokio::test]
+async fn failed_statements_and_abandoned_handles_roll_back_through_sqlite_guest() {
+    let _live = crate::authority::test_live_lock();
+    let Some((_staged, store)) = open_sqlite_store().await else {
+        return;
+    };
+
+    // A statement the adapter refuses fails the attempt; nothing commits.
+    let op = StoreOperation::new(
+        "rpc_bad_statement",
+        1,
+        StoreOperationId::new(),
+        &SlotInputs {
+            key: "bad",
+            bump: 1,
+        },
+    )
+    .expect("operation");
+    let err = store
+        .run_store_transaction(&op, |tx: &StoreTransaction| -> StoreTxnFuture<'_, ()> {
+            Box::pin(async move {
+                insert_raw(tx, "bad").await;
+                bookclerk_db_exec::execute_canonical(
+                    tx,
+                    "INSERT INTO bookclerk_no_such_table (x) VALUES (?)",
+                    [Value::from(1_i64)],
+                )
+                .await
+                .map_err(LibraryError::Orm)?;
+                Ok(())
+            })
+        })
+        .await
+        .expect_err("the refused statement fails the attempt");
+    assert!(
+        !matches!(err, LibraryError::OutcomeUnknown { .. }),
+        "{err:?}"
+    );
+    assert_eq!(slot_rows(&store, "bad").await, 0);
+
+    // A caller cancelled mid-body drops its attempt, which rolls back.
+    let op = StoreOperation::new(
+        "rpc_cancelled",
+        1,
+        StoreOperationId::new(),
+        &SlotInputs {
+            key: "cancelled",
+            bump: 1,
+        },
+    )
+    .expect("operation");
+    let cancelled = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        store.run_store_transaction(&op, |tx: &StoreTransaction| -> StoreTxnFuture<'_, ()> {
+            Box::pin(async move {
+                insert_raw(tx, "cancelled").await;
+                std::future::pending::<()>().await;
+                Ok(())
+            })
+        }),
+    )
+    .await;
+    assert!(cancelled.is_err(), "the body never finishes");
+
+    // A proxy transaction dropped without commit or rollback closes its
+    // handle.
+    {
+        let txn = store.db().begin().await.expect("begin opens a handle");
+        insert_raw(&txn, "dropped").await;
+    }
+
+    // Both abandoned handles are released: a new store transaction gets the
+    // writer, and neither write committed.
+    let runs = Arc::new(AtomicUsize::new(0));
+    insert_slot(&store, &StoreOperationId::new(), "after", None, &runs)
+        .await
+        .expect("the writer is free again");
+    assert_eq!(slot_rows(&store, "cancelled").await, 0);
+    assert_eq!(slot_rows(&store, "dropped").await, 0);
+}

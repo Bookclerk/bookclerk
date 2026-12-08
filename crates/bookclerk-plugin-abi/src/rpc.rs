@@ -8030,6 +8030,46 @@ mod tests {
         async fn close_handle(&self, handle: &str) -> Result<()> {
             Self::known(handle)
         }
+
+        async fn open_snapshot(
+            &self,
+            options: crate::SnapshotOptions,
+        ) -> Result<crate::DbUnitHandle> {
+            if options.lifetime_ms > crate::HOST_MAX_SNAPSHOT_MILLIS {
+                return Err(PluginError::invalid_params("snapshot lifetime too long"));
+            }
+            Ok(crate::DbUnitHandle {
+                id: "h".into(),
+                replaces_in_place: false,
+            })
+        }
+
+        async fn begin_transaction(
+            &self,
+            options: crate::TransactionOptions,
+        ) -> Result<crate::DbUnitHandle> {
+            if options.label == "busy" {
+                return Err(PluginError::transaction_aborted("writer busy"));
+            }
+            Ok(crate::DbUnitHandle {
+                id: format!("h{}", options.lifetime_ms)
+                    .trim_end_matches('0')
+                    .to_string(),
+                replaces_in_place: false,
+            })
+        }
+
+        async fn commit_transaction(&self, handle: &str) -> Result<()> {
+            match handle {
+                "lost" => Err(PluginError::outcome_unknown("reply lost")),
+                "skew" => Err(PluginError::transaction_aborted("serialization failure")),
+                other => Self::known(other),
+            }
+        }
+
+        async fn rollback_transaction(&self, handle: &str) -> Result<()> {
+            Self::known(handle)
+        }
     }
 
     /// Every unit-handle method crosses the vat with its arguments and its
@@ -8159,6 +8199,88 @@ mod tests {
     }
 
     /// Opens `plugin` over an in-memory vat and returns its adapter session.
+    /// The transaction and snapshot handle methods cross the vat with
+    /// their options and their typed answers (`transaction_aborted`,
+    /// `outcome_unknown`); an adapter that keeps the defaults answers
+    /// `unsupported`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn transaction_handle_methods_round_trip_over_the_vat() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let session = open_adapter_session(Arc::new(HandleAdapterPlugin)).await;
+                let snapshot = session
+                    .open_snapshot(crate::SnapshotOptions { lifetime_ms: 0 })
+                    .await
+                    .expect("snapshot");
+                assert_eq!(snapshot.id, "h");
+                let refused = session
+                    .open_snapshot(crate::SnapshotOptions {
+                        lifetime_ms: crate::HOST_MAX_SNAPSHOT_MILLIS + 1,
+                    })
+                    .await
+                    .expect_err("too long");
+                assert_eq!(refused.code, PluginErrorCode::InvalidParams);
+                let txn = session
+                    .begin_transaction(crate::TransactionOptions {
+                        lifetime_ms: 10,
+                        label: "store:test".into(),
+                    })
+                    .await
+                    .expect("begin");
+                assert_eq!(txn.id, "h1", "the lifetime crossed the vat");
+                let busy = session
+                    .begin_transaction(crate::TransactionOptions {
+                        lifetime_ms: 0,
+                        label: "busy".into(),
+                    })
+                    .await
+                    .expect_err("busy");
+                assert_eq!(busy.code, PluginErrorCode::TransactionAborted);
+                session.commit_transaction("h").await.expect("commit");
+                session.rollback_transaction("h").await.expect("rollback");
+                for (handle, code) in [
+                    ("lost", PluginErrorCode::OutcomeUnknown),
+                    ("skew", PluginErrorCode::TransactionAborted),
+                    ("x", PluginErrorCode::NotFound),
+                ] {
+                    let err = session
+                        .commit_transaction(handle)
+                        .await
+                        .expect_err("refused commit");
+                    assert_eq!(err.code, code, "{handle}");
+                }
+                assert_eq!(
+                    session
+                        .rollback_transaction("x")
+                        .await
+                        .expect_err("unknown")
+                        .code,
+                    PluginErrorCode::NotFound
+                );
+
+                let defaults = open_adapter_session(Arc::new(InlineOnlyAdapterPlugin)).await;
+                for err in [
+                    defaults
+                        .open_snapshot(crate::SnapshotOptions::default())
+                        .await
+                        .expect_err("default"),
+                    defaults
+                        .begin_transaction(crate::TransactionOptions::default())
+                        .await
+                        .expect_err("default"),
+                    defaults.commit_transaction("h").await.expect_err("default"),
+                    defaults
+                        .rollback_transaction("h")
+                        .await
+                        .expect_err("default"),
+                ] {
+                    assert_eq!(err.code, PluginErrorCode::Unsupported);
+                }
+            })
+            .await;
+    }
+
     async fn open_adapter_session(
         plugin: Arc<dyn PluginWorker>,
     ) -> Box<dyn crate::AdapterDatabaseSession> {

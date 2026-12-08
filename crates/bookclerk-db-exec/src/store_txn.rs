@@ -76,3 +76,62 @@ impl ConnectionTrait for StoreTransaction {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
+
+    use super::StoreTransaction;
+
+    /// Both variants forward every statement to the connection they wrap.
+    #[tokio::test]
+    async fn both_variants_forward_statements() {
+        let (adapter_db, adapter_log) =
+            crate::test_proxy::scripted(DbBackend::Postgres, None).await;
+        let (native_db, native_log) = crate::test_proxy::scripted(DbBackend::Sqlite, None).await;
+        let native_txn = native_db.begin().await.expect("begin");
+        for (txn, name, backend) in [
+            (
+                StoreTransaction::Adapter(adapter_db),
+                "StoreTransaction::Adapter",
+                DbBackend::Postgres,
+            ),
+            (
+                StoreTransaction::Native(native_txn),
+                "StoreTransaction::Native",
+                DbBackend::Sqlite,
+            ),
+        ] {
+            assert_eq!(format!("{txn:?}"), name);
+            assert_eq!(txn.get_database_backend(), backend);
+            let _ = txn.support_returning();
+            txn.execute_raw(Statement::from_string(backend, "UPDATE a SET b = 1"))
+                .await
+                .expect("execute");
+            txn.execute_unprepared("DELETE FROM a")
+                .await
+                .expect("unprepared");
+            assert!(txn
+                .query_one_raw(Statement::from_string(backend, "SELECT 1"))
+                .await
+                .expect("one")
+                .is_none());
+            assert!(txn
+                .query_all_raw(Statement::from_string(backend, "SELECT 2"))
+                .await
+                .expect("all")
+                .is_empty());
+        }
+        for log in [adapter_log, native_log] {
+            assert_eq!(
+                *log.lock().unwrap(),
+                [
+                    "UPDATE a SET b = 1",
+                    "DELETE FROM a",
+                    "SELECT 1",
+                    "SELECT 2"
+                ]
+            );
+        }
+    }
+}

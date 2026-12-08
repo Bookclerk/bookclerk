@@ -433,3 +433,27 @@ async fn a_receipt_past_its_horizon_is_reclaimed() {
         .expect("the new receipt answers");
     assert!(replay.replayed);
 }
+
+#[tokio::test]
+async fn an_unreadable_receipt_is_an_error_not_a_replay() {
+    let store = store().await;
+    let id = StoreOperationId::default();
+    let operation = op(&id, "garbled", 2);
+    assert_eq!(operation.id(), &id);
+    let runs = Arc::new(AtomicUsize::new(0));
+    insert_slot(&store, &operation, "garbled", 2, &runs)
+        .await
+        .expect("first run");
+    bookclerk_db_exec::execute_canonical(
+        store.db(),
+        "UPDATE bookclerk_receipts SET payload = ? WHERE operation_id = ?",
+        [Value::from("not json"), Value::from(id.as_str())],
+    )
+    .await
+    .expect("garble the receipt");
+    let err = insert_slot(&store, &operation, "garbled", 2, &runs)
+        .await
+        .expect_err("garbled receipt");
+    assert!(matches!(err, LibraryError::Other(_)), "{err:?}");
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "the body did not run again");
+}

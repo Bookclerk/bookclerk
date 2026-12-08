@@ -572,6 +572,33 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn serializable_is_set_on_postgres_only() {
+        let (pg, log) = crate::test_proxy::scripted(DbBackend::Postgres, None).await;
+        apply_serializable(&pg).await.expect("postgres");
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"]
+        );
+        let (lite, log) = crate::test_proxy::scripted(DbBackend::Sqlite, None).await;
+        apply_serializable(&lite).await.expect("sqlite");
+        assert!(log.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_proxy_snapshot_applies_nothing_on_top_of_its_handle() {
+        let (proxy, log) = crate::test_proxy::scripted(DbBackend::Sqlite, None).await;
+        let view = begin_consistent_snapshot(&proxy)
+            .await
+            .expect("proxy snapshot");
+        assert!(
+            log.lock().unwrap().is_empty(),
+            "no engine catalog read on a proxy: {:?}",
+            log.lock().unwrap()
+        );
+        view.rollback().await.expect("close");
+    }
+
+    #[tokio::test]
     async fn a_snapshot_is_taken_when_the_view_begins() {
         let (pg, log) = crate::test_proxy::scripted(
             DbBackend::Postgres,
