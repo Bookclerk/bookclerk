@@ -291,8 +291,7 @@ sign-in on the library's own origin and hands each browser request to the
 guest's `loginRequest`; the guest binds no listener (see
 [Browser sign-in](abi.md#browser-sign-in) and
 [how the host contains it](../internals/guest-jail.md#browser-sign-in-oauth-and-similar)).
-A direct native spawn (a diagnostic, never used by hosts) still grants
-`oauth` guests loopback listen rights that nothing uses any more.
+`oauth` adds no network right: the guest's jail is the same as without it.
 
 ### Pushed sockets
 
