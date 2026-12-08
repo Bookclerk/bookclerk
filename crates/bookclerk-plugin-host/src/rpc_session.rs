@@ -1206,7 +1206,12 @@ impl PluginSession {
         // `host_env:` / `host_file:` tokens.
         // `[[buckets]]` need the node's destinations, the `bucket:<BINDING>`
         // token and the operator's destination and prefix for the binding.
-        let buckets = crate::HostBuckets::granted(services.buckets, &manifest, &grant);
+        let buckets = crate::HostBuckets::granted(
+            services.buckets,
+            &manifest,
+            &grant,
+            services.webhooks.as_ref().map(|id| id.as_str()),
+        );
         let host = crate::HostGrants::granted(&manifest, &grant, &spawned.files_dir)
             .map(|host| host.with_state_files(crate::host_paths::state_files(config.paths())));
         let spawn_config = spawned.spawn_config.clone();

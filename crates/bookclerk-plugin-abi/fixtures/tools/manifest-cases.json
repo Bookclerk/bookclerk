@@ -291,6 +291,11 @@
       "error": "plugin.toml: [buckets][0] binding collides with another binding"
     },
     {
+      "name": "bucket binding takes the relay origin name",
+      "tables": "[[buckets]]\nbinding = \"ORIGIN\"\n",
+      "error": "plugin.toml: [buckets][0] binding collides with another binding"
+    },
+    {
       "name": "bucket binding collides with database",
       "tables": "[[databases]]\nbinding = \"FILES\"\n[[buckets]]\nbinding = \"FILES\"\n",
       "error": "plugin.toml: [buckets][0] binding collides with another binding"

@@ -2050,10 +2050,19 @@ def _validate_bindings(m: dict[str, Any]) -> None:
         raise ValueError(
             f"plugin.toml: [[buckets]] lists {len(buckets)} bindings; max is {_MAX_BUCKET_BINDINGS}"
         )
+    for index, bucket in enumerate(buckets):
+        # A row is exactly `binding = "<NAME>"`, as the Rust manifest's
+        # `deny_unknown_fields` reads it; `fmt` must not drop another key.
+        if (
+            not isinstance(bucket, dict)
+            or set(bucket) != {"binding"}
+            or not isinstance(bucket["binding"], str)
+        ):
+            raise ValueError(f"plugin.toml: [buckets][{index}] takes only a `binding` string")
     bindings: set[str] = set()
     for db in databases:
         name = str(db.get("binding") or "")
-        if not _DATABASE_BINDING_RE.match(name) or len(name) > 32:
+        if not _DATABASE_BINDING_RE.fullmatch(name) or len(name) > 32:
             raise ValueError(
                 f"plugin.toml: [[databases]] binding `{name}` must be `[A-Z][A-Z0-9_]*` "
                 "and at most 32 chars"
@@ -2102,8 +2111,13 @@ def _validate_bindings(m: dict[str, Any]) -> None:
     for index, producer in enumerate((m.get("queues") or {}).get("producers") or []):
         named.append(("queues.producers", str(producer.get("binding") or ""), index))
     for table, name, index in named:
-        if not _DATABASE_BINDING_RE.match(name) or len(name) > 32:
+        if not _DATABASE_BINDING_RE.fullmatch(name) or len(name) > 32:
             raise ValueError(f"plugin.toml: [{table}][{index}] binding must be `[A-Z][A-Z0-9_]*`")
+        # `ORIGIN` is the relay ingress binding, installed over any bucket of that name.
+        if table == "buckets" and name == "ORIGIN":
+            raise ValueError(
+                f"plugin.toml: [{table}][{index}] binding collides with another binding"
+            )
         if table in ("kv_namespaces", "buckets", "queues.producers") and name in reserved:
             raise ValueError(
                 f"plugin.toml: [{table}][{index}] binding collides with another binding"

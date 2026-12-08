@@ -2576,6 +2576,8 @@ function validateBindings(m: Manifest): void {
       throw new Error(`plugin.toml: [${table}][${index}] binding collides with another binding`);
     }
     if (
+      // `ORIGIN` is the relay ingress binding, installed over any bucket of that name.
+      (table === "buckets" && name === "ORIGIN") ||
       name === "CONFIG" ||
       name === "NETWORK" ||
       name === "HOST_ENV" ||

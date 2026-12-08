@@ -445,9 +445,14 @@ function BucketTargetFields({
   disabled: boolean;
   onChange: (target: BucketTarget) => void;
 }) {
+  // A stored mapping whose destination is not deployed here stays visible
+  // (and is kept unless the operator clears it), so a folder edit never
+  // silently targets a destination the form does not show.
+  const unavailable =
+    value.destination !== "" && !options.some((option) => option.id === value.destination);
   return (
     <div className="ml-6 mt-1.5 space-y-1.5">
-      {options.length === 0 ? (
+      {options.length === 0 && !unavailable ? (
         <p className="text-xs text-ink/70">
           No storage destination is deployed on this computer yet. Deploy one, then come back to
           choose where {binding} keeps its files.
@@ -461,13 +466,24 @@ function BucketTargetFields({
             disabled={disabled}
             onChange={(e) => onChange({ ...value, destination: e.target.value })}
           >
-            <option value="">Choose a destination…</option>
+            <option value="">{unavailable ? "Clear this mapping" : "Choose a destination…"}</option>
+            {unavailable ? (
+              <option value={value.destination}>
+                Not deployed on this computer ({value.destination.slice(0, 8)}…)
+              </option>
+            ) : null}
             {options.map((option) => (
               <option key={option.id} value={option.id}>
                 {option.label}
               </option>
             ))}
           </select>
+          {unavailable ? (
+            <span className="mt-1 block">
+              The chosen destination is not deployed here, so {binding} answers “unavailable” until
+              it is. Keep it to wait, or pick another.
+            </span>
+          ) : null}
         </label>
       )}
       <label className="block text-xs text-ink/70">

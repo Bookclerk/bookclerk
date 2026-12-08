@@ -333,6 +333,10 @@ async fn bucket_routes_answer_every_refusal_on_the_connection() {
             .await;
             assert!(refused_large.starts_with("HTTP/1.1 413"), "{refused_large}");
             assert!(refused_large.contains("payload_too_large"), "{refused_large}");
+            // A body that stalls: the refusal still comes back at once.
+            let stalled =
+                exchange(cmds.clone(), put("key=refused", "Content-Length: 100\r\n", "x")).await;
+            assert!(stalled.starts_with("HTTP/1.1 413"), "{stalled}");
             let broken = exchange(
                 cmds.clone(),
                 put("key=broken", "Transfer-Encoding: chunked\r\n", "zz\r\nnot hex\r\n0\r\n\r\n"),

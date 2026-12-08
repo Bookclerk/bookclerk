@@ -171,6 +171,9 @@ class Plugin extends BookclerkEntrypoint {
     calls.bucketGet = { meta: got.meta, text: await new Response(got.body).text() };
     calls.bucketList = await files.list({ prefix: "logs/" });
     calls.bucketEscape = await files.head("../x").catch((err) => err.code);
+    calls.bucketConditional = await files
+      .put("logs/a.json", new Blob(["x"]).stream(), { ifNoneMatch: true })
+      .catch((err) => err.code);
     await files.delete("logs/a.json");
     for (const msg of batch.messages) {
       if (msg.id === "msg-2") msg.retry({ delaySeconds: 7, reason: "again" });
@@ -1911,6 +1914,7 @@ function decodeReply(reply, resultsCodec, caps) {
 
   // env.FILES: R2-shaped bucket over `/bucket/*` with the bucket-only token.
   assert.deepEqual(calls.bucketPut, { key: "logs/a.json", bytesWritten: 12, etag: '"e1"' });
+  assert.equal(calls.bucketConditional, "unsupported");
   assert.deepEqual(calls.bucketHead, { key: "logs/a.json", size: 12 });
   assert.equal(calls.bucketMissing, null);
   assert.equal(calls.bucketGet.text, "bucket");

@@ -19128,6 +19128,13 @@ var GrantedBucket = class {
     return streamedRead(resp, key);
   }
   async put(key, body, options) {
+    const extra = options ?? {};
+    for (const field of ["ifMatch", "ifNoneMatch", "stageOnly", "commitToken", "sha256"]) {
+      const value = extra[field];
+      if (value != null && value !== false) {
+        throw PluginError.fromWire("unsupported", `a bucket write does not take \`${field}\``);
+      }
+    }
     const headers = { ...this.#auth };
     if (options?.contentType)
       headers["content-type"] = options.contentType;

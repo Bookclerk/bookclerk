@@ -62737,7 +62737,9 @@
           "prefix": {
             "type": "string",
             "description": "Prefix inside the destination; the plugin sees only the objects\nunder it. Never empty; stored with a trailing `/`.",
-            "example": "observability/"
+            "example": "observability/",
+            "maxLength": 512,
+            "minLength": 1
           }
         },
         "additionalProperties": false

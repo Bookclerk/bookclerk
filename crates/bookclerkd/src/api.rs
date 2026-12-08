@@ -1085,7 +1085,7 @@ struct BucketTargetView {
     destination: String,
     /// Prefix inside the destination; the plugin sees only the objects
     /// under it. Never empty; stored with a trailing `/`.
-    #[schema(example = "observability/")]
+    #[schema(example = "observability/", min_length = 1, max_length = 512)]
     prefix: String,
 }
 

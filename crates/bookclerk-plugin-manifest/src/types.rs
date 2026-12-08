@@ -3644,7 +3644,10 @@ impl PluginManifest {
                         "plugin.toml: [{table}][{index}] binding collides with another binding"
                     )));
                 }
-                if name == CONFIG_BINDING
+                // `ORIGIN` is the relay ingress binding, which the SDKs
+                // install over any bucket of that name.
+                if (table == "buckets" && name == "ORIGIN")
+                    || name == CONFIG_BINDING
                     || name == NETWORK_BINDING
                     || name == HOST_ENV_BINDING
                     || name == HOST_FILES_BINDING

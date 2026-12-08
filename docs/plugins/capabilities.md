@@ -433,7 +433,9 @@ operator picks:
 
 The plugin's keys are relative to that folder and can't leave it; the
 host joins and checks every key before it calls the destination. Choose a
-folder nothing else writes to. A destination removed later answers
+folder nothing else writes to. A storage plugin instance whose binding is mapped to
+itself does not get that binding, since the instance would
+wait on itself. A destination removed later answers
 `unavailable` until the operator maps the binding again. The mapping is
 part of the grant (`bucketTargets` in a `POST /api/plugins/{id}/consent`
 grant, `{ "<BINDING>": { "destination", "prefix" } }`), so changing it
@@ -510,8 +512,10 @@ the destination's `reports` redaction also hides titles, paths and
 account ids). Before approving a third-party destination, treat it as a
 service that sees what your server is doing. The manifest rules keep a
 destination to this one job, and a destination that binds a database
-or a [bucket](#buckets) may have no network grant, so what it keeps
-cannot leave the machine through it.
+or a [bucket](#buckets) may have no network grant, so the plugin itself
+can't send what it keeps anywhere. A bucket's files go wherever its
+storage destination writes: map it to the local folder to keep them on
+the machine, since an S3 or R2 destination sends them to that service.
 
 ## Consent before enable (and every spawn)
 

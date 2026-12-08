@@ -2821,12 +2821,32 @@ where
         })
         .await
         .context("granted dispatch closed")?;
-        let pumped = pump_http_body(reader, headers, prefix, &body_tx).await;
+        let mut resp_rx = resp_rx;
+        // Watch the destination's reply while the body streams: one that
+        // refuses early (not deployed, too large) is the answer at once,
+        // without waiting for upload bytes that may be slow to come.
+        let (pumped, early) = {
+            let pump = pump_http_body(reader, headers, prefix, &body_tx);
+            tokio::pin!(pump);
+            tokio::select! {
+                pumped = &mut pump => (pumped, None),
+                reply = &mut resp_rx => match reply {
+                    Ok(Err(refusal)) => return write_plugin_error(writer, &refusal).await,
+                    // A write that finished before its body did: let the
+                    // body run out, then answer with that result.
+                    other => (pump.await, Some(other)),
+                },
+            }
+        };
         if let Err(err) = &pumped {
             let _ = body_tx.send(Err(err.to_string())).await;
         }
         drop(body_tx);
-        let put = resp_rx.await.context("granted bucket put dropped")?;
+        let put = match early {
+            Some(reply) => reply,
+            None => resp_rx.await,
+        }
+        .context("granted bucket put dropped")?;
         if let Err(err) = pumped {
             if let Some((status, reason)) = body_error_response(&err) {
                 write_status(writer, status, &reason).await?;

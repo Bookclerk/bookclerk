@@ -263,12 +263,15 @@ impl HostBuckets {
     /// `None` when there are none or the node offers no backends.
     ///
     /// A binding approved without a target is left out (and logged): the
-    /// host never picks a destination for the operator.
+    /// host never picks a destination for the operator. So is one mapped to
+    /// `own_instance`, the session's own plugin instance: a storage guest
+    /// calling its own bucket would wait on the session that is running it.
     #[must_use]
     pub fn granted(
         backends: Option<Arc<dyn BucketBackends>>,
         manifest: &PluginManifest,
         grant: &PluginGrant,
+        own_instance: Option<&str>,
     ) -> Option<Self> {
         let backends = backends?;
         let mut buckets = Vec::new();
@@ -283,6 +286,13 @@ impl HostBuckets {
                 );
                 continue;
             };
+            if own_instance == Some(target.destination.as_str()) {
+                tracing::warn!(
+                    binding = %row.binding,
+                    "bucket binding is mapped to the plugin's own destination and is not handed out"
+                );
+                continue;
+            }
             let Ok(prefix) = BucketPrefix::parse(&target.prefix) else {
                 tracing::warn!(binding = %row.binding, "bucket binding has an unusable prefix");
                 continue;

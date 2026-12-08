@@ -263,17 +263,22 @@ mode = "deny"
         ),
     ]);
     let backends: Arc<dyn BucketBackends> = Arc::new(OneBackend(None));
-    let granted =
-        HostBuckets::granted(Some(Arc::clone(&backends)), &manifest, &grant).expect("one binding");
+    let granted = HostBuckets::granted(Some(Arc::clone(&backends)), &manifest, &grant, None)
+        .expect("one binding");
     let names: Vec<String> = granted
         .bindings()
         .into_iter()
         .map(|(name, _)| name)
         .collect();
     assert_eq!(names, ["FILES"]);
-    assert!(HostBuckets::granted(None, &manifest, &grant).is_none());
+    assert!(HostBuckets::granted(None, &manifest, &grant, None).is_none());
+    // Mapped to the session's own instance: never handed out, since the
+    // guest would wait on the session that runs it.
+    assert!(
+        HostBuckets::granted(Some(Arc::clone(&backends)), &manifest, &grant, Some(DEST)).is_none()
+    );
     grant.bindings.clear();
-    assert!(HostBuckets::granted(Some(backends), &manifest, &grant).is_none());
+    assert!(HostBuckets::granted(Some(backends), &manifest, &grant, None).is_none());
 }
 
 #[test]
@@ -354,7 +359,7 @@ fn an_unusable_stored_prefix_is_not_handed_out() {
         },
     )]);
     let backends: Arc<dyn BucketBackends> = Arc::new(OneBackend(None));
-    let granted = HostBuckets::granted(Some(backends), &manifest, &grant);
+    let granted = HostBuckets::granted(Some(backends), &manifest, &grant, None);
     assert!(granted.is_none_or(|g| g.bindings().is_empty()));
 }
 

@@ -5169,6 +5169,15 @@ class GrantedBucket implements StorageBinding {
     body: ReadableStream<Uint8Array>,
     options?: { contentType?: string; contentLength?: number },
   ): Promise<{ key: string; bytesWritten: number }> {
+    // A caller can pass a wider `WriteOptions`; a bucket write can't stage,
+    // check a digest or be conditional, so refuse rather than overwrite.
+    const extra = (options ?? {}) as Record<string, unknown>;
+    for (const field of ["ifMatch", "ifNoneMatch", "stageOnly", "commitToken", "sha256"]) {
+      const value = extra[field];
+      if (value != null && value !== false) {
+        throw PluginError.fromWire("unsupported", `a bucket write does not take \`${field}\``);
+      }
+    }
     const headers: Record<string, string> = { ...this.#auth };
     if (options?.contentType) headers["content-type"] = options.contentType;
     if (options?.contentLength != null) {
