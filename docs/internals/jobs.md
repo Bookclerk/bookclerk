@@ -247,7 +247,7 @@ The two Discover kinds carry a subject key (`operator`, `user:{id}` or
 `portal:{id}`) and build that person's stored shelves. Reads, the daily
 scheduler and Discover's host event consumer (`host:discover`, which
 consumes `wishlist_changed`, `listening_synced`, `book_acquired`,
-`holding_added`, `holding_removed` and `follow_changed` and admits jobs with a 30 s `run_after`) queue them. See
+`holding_added`, `holding_removed` and `follow_changed` and admits jobs with a 30 s `run_after`, or 2 s for the person whose own follow changed) queue them. See
 [Precomputed shelves](discovery.md#precomputed-shelves) and
 [Taste events](discovery.md#taste-events).
 

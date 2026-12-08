@@ -405,7 +405,8 @@ export function EntityPage({
     try {
       const result = await change();
       setDone(confirm?.(result) ?? null);
-      await load();
+      // The latest read, so a track picked while this ran stays picked.
+      await latestLoad.current();
     } catch {
       setNote(failed);
     } finally {
@@ -494,6 +495,12 @@ export function EntityPage({
   } else if (loaded.kind === "series") {
     const page = loaded.page;
     const shown = page.tracks.find((t) => t.key === page.track);
+    // A series already wished for in this track still offers the entries
+    // shown without a wish: a wish for the series stopped part way, or
+    // past its first 100 entries, or the listener dropped some and wants
+    // them back.
+    const wishingTrack = page.follow?.wish_track === page.track;
+    const unwishedEntries = page.entries.filter((e) => e.card && !e.wished).length;
     // The store's count is for the series as a whole, so it only stands in
     // for the total when the series has a single recording.
     const total =
@@ -532,7 +539,7 @@ export function EntityPage({
               <Button
                 variant="secondary"
                 className="h-8 px-3"
-                disabled={busy || page.follow?.wish_track === page.track}
+                disabled={busy || (wishingTrack && unwishedEntries === 0)}
                 onClick={() =>
                   void changeFollow(
                     () => wishForSeries(page.id, page.track),
@@ -544,9 +551,11 @@ export function EntityPage({
                   )
                 }
               >
-                {page.follow?.wish_track === page.track
-                  ? "Wishing for new entries"
-                  : "Wish for the series"}
+                {!wishingTrack
+                  ? "Wish for the series"
+                  : unwishedEntries > 0
+                    ? "Wish for the rest"
+                    : "Wishing for new entries"}
               </Button>
             ) : null}
           </div>

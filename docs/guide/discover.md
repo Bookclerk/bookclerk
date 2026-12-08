@@ -81,8 +81,9 @@ of.
 ### Following a series or person
 
 Select **Follow** on a series, author or narrator page to hear about new
-books. When a store lists a new one you don't have, Bookclerk tells you in
-the bell and wherever you get notifications, and the books show in the
+books. When Bookclerk first learns of a book you don't have after you
+follow, for example because a store lists it, Bookclerk tells you in the
+bell and wherever you get notifications, and the books show in the
 **From what you follow** row. The bell button beside **Following** turns
 the notifications off or on; select **Following** to stop following.
 
@@ -94,7 +95,10 @@ the notifications off or on; select **Following** to stop following.
 On a series page, **Wish for the series** adds every book you don't have,
 in the kind of recording the tab shows, to your wishlist, and follows the
 series so that new books in that kind are wished for when they come out.
-Taking a book off your wishlist keeps it off when later books arrive.
+Taking a book off your wishlist keeps it off when later books arrive. A
+long series gets its first 100 books at once; while some books on the tab
+have no wish, the button reads **Wish for the rest** and wishes for those
+too.
 
 Pages show what Bookclerk already knows. When it has not looked up a
 series or person at the stores in the last week, opening the page asks

@@ -100,7 +100,9 @@ pub struct Follow {
     /// Its name as the library keeps it.
     #[schema(example = "The Murderbot Diaries")]
     pub name: String,
-    /// Whether a new title sends the person a notification.
+    /// Whether a new title sends the person a notification. Only a person
+    /// with a patron account receives them; the operator and a sign-in
+    /// with no patron behind it get none.
     #[schema(example = true)]
     pub notify: bool,
     /// For a series: the recording track key every entry is wished for in
@@ -132,8 +134,9 @@ pub struct FollowChoice<'a> {
     pub kind: FollowKind,
     /// The `series` or `contributors` id.
     pub id: &'a str,
-    /// Whether a new title notifies.
-    pub notify: bool,
+    /// Whether a new title notifies; `None` keeps an existing follow's
+    /// choice and notifies on a new one.
+    pub notify: Option<bool>,
     /// For a series: the track key to keep wishing in; ignored otherwise.
     pub wish_track: Option<&'a str>,
 }
@@ -276,6 +279,9 @@ impl LibraryStore {
             .find(|r| r.entity_id == entity.id)
             .or_else(|| mine.first())
             .copied();
+        let notify = choice
+            .notify
+            .unwrap_or_else(|| mine.first().is_none_or(|k| k.notify != 0));
         let (created_at, previous_wish_track) = match keeper {
             None => {
                 let row = patron_follows::ActiveModel {
@@ -283,14 +289,21 @@ impl LibraryStore {
                     identity_id: Set(identity_id),
                     entity_kind: Set(choice.kind.as_str().to_string()),
                     entity_id: Set(entity.id.clone()),
-                    notify: Set(i64::from(choice.notify)),
+                    notify: Set(i64::from(notify)),
                     wish_track: Set(wish_track.clone()),
                     seen_at: Set(now.clone()),
                     created_at: Set(now.clone()),
                     updated_at: Set(now.clone()),
                 };
                 // A concurrent first follow wins; this one then only
-                // changes how it notifies and wishes.
+                // changes how it wishes, and how it notifies when chosen.
+                let mut changed = vec![
+                    patron_follows::Column::WishTrack,
+                    patron_follows::Column::UpdatedAt,
+                ];
+                if choice.notify.is_some() {
+                    changed.push(patron_follows::Column::Notify);
+                }
                 patron_follows::Entity::insert(row)
                     .on_conflict(
                         OnConflict::columns([
@@ -298,11 +311,7 @@ impl LibraryStore {
                             patron_follows::Column::EntityKind,
                             patron_follows::Column::EntityId,
                         ])
-                        .update_columns([
-                            patron_follows::Column::Notify,
-                            patron_follows::Column::WishTrack,
-                            patron_follows::Column::UpdatedAt,
-                        ])
+                        .update_columns(changed)
                         .to_owned(),
                     )
                     .exec_without_returning(&self.db)
@@ -341,7 +350,7 @@ impl LibraryStore {
                     vec![
                         batch::text(&entity.id),
                         batch::int_opt(identity_id.or(keeper.identity_id)),
-                        batch::int(i64::from(choice.notify)),
+                        batch::int(i64::from(notify)),
                         batch::text_opt(wish_track.as_deref()),
                         batch::text(&created_at),
                         batch::text(&now),
@@ -363,7 +372,7 @@ impl LibraryStore {
                 kind: choice.kind,
                 id: entity.id,
                 name: entity.name,
-                notify: choice.notify,
+                notify,
                 wish_track,
                 created_at,
             },
@@ -526,6 +535,40 @@ impl LibraryStore {
             .collect())
     }
 
+    /// The follow `subject_key` has of the series or person `survivor`
+    /// stands for, read now: of the rows a merge has not yet folded into
+    /// one, the oldest, as [`Self::list_follows`] shows it. `None` when
+    /// the person no longer follows it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn effective_follow_row(
+        &self,
+        subject_key: &str,
+        kind: FollowKind,
+        survivor: &str,
+    ) -> Result<Option<FollowRow>> {
+        let aliases = self.follow_aliases(kind, survivor).await?;
+        Ok(patron_follows::Entity::find()
+            .filter(patron_follows::Column::SubjectKey.eq(subject_key))
+            .filter(patron_follows::Column::EntityKind.eq(kind.as_str()))
+            .filter(patron_follows::Column::EntityId.is_in(aliases))
+            .order_by_asc(patron_follows::Column::CreatedAt)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::from_db_err)?
+            .map(|r| FollowRow {
+                kind,
+                subject_key: r.subject_key,
+                identity_id: r.identity_id,
+                entity_id: r.entity_id,
+                notify: r.notify != 0,
+                wish_track: r.wish_track,
+                seen_at: parse_time(&r.seen_at),
+            }))
+    }
+
     /// Moves a follow's seen time forward to `at`: titles known by then
     /// are no longer new to it. A seen time already past `at` (a later
     /// check finished first) stays.
@@ -578,7 +621,9 @@ impl LibraryStore {
         })
     }
 
-    /// Those of `work_ids` the library first knew after `after`.
+    /// Those of `work_ids` the library first knew after `after` and by
+    /// `until`: a check that moves a follow's seen time to `until` leaves
+    /// a later title to the next check rather than to both.
     ///
     /// # Errors
     ///
@@ -587,6 +632,7 @@ impl LibraryStore {
         &self,
         work_ids: &[String],
         after: DateTime<Utc>,
+        until: DateTime<Utc>,
     ) -> Result<BTreeSet<String>> {
         let rows = find_chunked_paged(self, work_ids, &[works::Column::Id], |chunk| {
             works::Entity::find().filter(works::Column::Id.is_in(chunk.iter().cloned()))
@@ -594,7 +640,10 @@ impl LibraryStore {
         .await?;
         Ok(rows
             .into_iter()
-            .filter(|w| parse_time(&w.created_at) > after)
+            .filter(|w| {
+                let known = parse_time(&w.created_at);
+                known > after && known <= until
+            })
             .map(|w| w.id)
             .collect())
     }
@@ -612,7 +661,8 @@ impl LibraryStore {
     /// * `work_ids` - The series' works.
     /// * `track_key` - The track to wish in.
     /// * `only` - When given, wish only for these works (the new ones).
-    /// * `limit` - Most wishes to make in one call.
+    /// * `limit` - Most wishes to make in one call; entries wished for
+    ///   already do not count.
     ///
     /// # Returns
     ///
@@ -633,12 +683,13 @@ impl LibraryStore {
         let Some(group) = groups.into_iter().find(|g| g.track.key() == track_key) else {
             return Ok(0);
         };
+        // Every candidate, not the first `limit`: the limit counts wishes
+        // made, so entries wished for already do not use it up.
         let wanted: Vec<(String, String)> = group
             .works
             .into_iter()
             .filter(|(work, entry)| !entry.held && only.is_none_or(|o| o.contains(work)))
             .filter_map(|(work, entry)| Some((work, entry.listing_ids.into_iter().next()?)))
-            .take(limit)
             .collect();
         if wanted.is_empty() {
             return Ok(0);
@@ -664,6 +715,9 @@ impl LibraryStore {
             .collect();
         let mut made = 0usize;
         for (work, listing) in wanted {
+            if made >= limit {
+                break;
+            }
             let (Some(edition), Some(title)) = (edition_of.get(&listing), title_of.get(&work))
             else {
                 continue;

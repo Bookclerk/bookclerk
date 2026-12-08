@@ -1139,7 +1139,7 @@ pub async fn fetch_allocated_subject_candidates(
                     budget: per_store,
                     allowance,
                     exclude_series_sets: exclude_sets,
-                    followed: &followed,
+                    followed: followed.as_deref(),
                 },
             )
             .await;
@@ -1164,50 +1164,77 @@ pub async fn fetch_allocated_subject_candidates(
             continue;
         };
         if !fetched.answered {
-            // The store's earlier rows stay, except titles browsed for a
-            // genre this fetch no longer browses (a starter genre once the
-            // taste filled in): those would keep their shelf forever.
-            prune_unbrowsed_genres(library, subject, &store_id, &browsed).await?;
-            report.stores_failed.push(store);
-            continue;
+            report.stores_failed.push(store.clone());
+            // A stored row a follow brought may name a follow since
+            // removed; with the follows read afresh, such rows are
+            // rewritten below, keeping the rest of the store's rows.
+            let stale_follows = followed.is_some()
+                && library
+                    .list_discover_candidates(subject)
+                    .await?
+                    .iter()
+                    .any(|c| c.store_key == store_id && from_a_follow(&c.origin));
+            if !stale_follows {
+                // The store's earlier rows stay, except titles browsed for
+                // a genre this fetch no longer browses (a starter genre
+                // once the taste filled in): those would keep their shelf
+                // forever.
+                prune_unbrowsed_genres(library, subject, &store_id, &browsed).await?;
+                continue;
+            }
         }
         report.priced += priced;
-        // One row per listing (the first seed that found it explains it),
-        // leaving out titles the library holds. Merging editions of one
-        // work across stores is the ranking's job.
-        let mut seen = HashSet::new();
-        let mut rows: Vec<CandidateRef> = fetched
-            .candidates
-            .into_iter()
-            .filter(|p| {
-                !candidate_is_owned(&p.candidate, &owned.asins, &owned.isbns, &owned.products)
-            })
-            .filter(|p| seen.insert(p.listing_id.clone()))
-            .map(|p| CandidateRef {
+        // One row per listing (the first seed that found it explains it,
+        // and a follow that found it too joins its origin, so the title
+        // still counts as followed), leaving out titles the library holds.
+        // Merging editions of one work across stores is the ranking's job.
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        let mut rows: Vec<CandidateRef> = Vec::new();
+        for p in fetched.candidates.into_iter().filter(|p| {
+            !candidate_is_owned(&p.candidate, &owned.asins, &owned.isbns, &owned.products)
+        }) {
+            if let Some(&at) = seen.get(&p.listing_id) {
+                if let Some(row) = rows.get_mut(at) {
+                    join_follow_origin(&mut row.origin, &p.candidate.origin);
+                }
+                continue;
+            }
+            seen.insert(p.listing_id.clone(), rows.len());
+            rows.push(CandidateRef {
                 listing_id: p.listing_id,
                 origin: p.candidate.origin,
                 seed_title: p.candidate.seed_title,
                 seed_categories: p.candidate.seed_categories,
                 starter_genre: p.candidate.starter_genre,
-            })
-            .collect();
-        if !fetched.complete {
+            });
+        }
+        if !fetched.complete || !fetched.answered {
             // An incomplete answer can omit titles saved by an earlier
-            // attempt. Keep those rows until a complete fetch replaces them.
-            let kept = library
+            // attempt. Keep those rows until a complete fetch replaces them,
+            // without what a follow brought: this fetch read the follows
+            // afresh, so a kept follow part could name one since removed.
+            let kept: Vec<CandidateRef> = library
                 .list_discover_candidates(subject)
                 .await?
                 .into_iter()
                 .filter(|c| c.store_key == store_id)
                 .filter(|c| still_browsed(c.starter_genre.as_deref(), &browsed))
-                .filter(|c| seen.insert(c.listing.id.clone()))
-                .map(|c| CandidateRef {
-                    listing_id: c.listing.id,
-                    origin: c.origin,
-                    seed_title: c.seed_title,
-                    seed_categories: c.seed_categories,
-                    starter_genre: c.starter_genre,
-                });
+                .filter(|c| !seen.contains_key(&c.listing.id))
+                .filter_map(|c| {
+                    let origin = if followed.is_some() {
+                        without_follow_origin(&c.origin)?
+                    } else {
+                        c.origin
+                    };
+                    Some(CandidateRef {
+                        listing_id: c.listing.id,
+                        origin,
+                        seed_title: c.seed_title,
+                        seed_categories: c.seed_categories,
+                        starter_genre: c.starter_genre,
+                    })
+                })
+                .collect();
             rows.extend(kept);
         }
         let key = CandidateStore {
@@ -1468,8 +1495,9 @@ struct FetchPlan<'a> {
     /// Whether GraphicAudio series sets are dropped.
     exclude_series_sets: bool,
     /// Pool listings of the series and people the subject follows; each
-    /// store adds its own as candidates, at no call.
-    followed: &'a [FollowedListing],
+    /// store adds its own as candidates, at no call. `None` when the
+    /// follows could not be read.
+    followed: Option<&'a [FollowedListing]>,
 }
 
 /// Asks one store for its deals, then about each seed and for each genre
@@ -1583,6 +1611,7 @@ async fn fetch_one_store(
     let now = Utc::now();
     let mut follows_answered = false;
     for f in followed
+        .unwrap_or_default()
         .iter()
         .filter(|f| {
             f.listing
@@ -1604,7 +1633,6 @@ async fn fetch_one_store(
             out.push(pooled);
         }
     }
-    answered += usize::from(follows_answered);
     let started = std::time::Instant::now();
     for ask in asks {
         let key = match ask {
@@ -1658,11 +1686,50 @@ async fn fetch_one_store(
             out.push(p);
         }
     }
+    // Only store calls count here; the follows are no answer from the
+    // store itself.
+    let remote_answered = answered > 0;
     StoreFetch {
         candidates: out,
-        answered: answered > 0,
-        complete,
+        answered: remote_answered || follows_answered,
+        // Follows alone are no full answer: a store whose calls all failed
+        // keeps its earlier candidates beside them.
+        complete: complete && remote_answered,
     }
+}
+
+/// True when a candidate's origin names a series or person the subject
+/// follows. A candidate found several ways joins its origins with `"; "`
+/// ([`crate::identity`]), so any part may name the follow.
+pub(crate) fn from_a_follow(origin: &str) -> bool {
+    origin
+        .split("; ")
+        .any(|part| part.starts_with(FOLLOW_ORIGIN))
+}
+
+/// Adds the follow parts of `other` to `origin`, for one listing found
+/// both by a call and by a follow; the ranking reads any part
+/// ([`from_a_follow`]).
+fn join_follow_origin(origin: &mut String, other: &str) {
+    for part in other.split("; ").filter(|p| p.starts_with(FOLLOW_ORIGIN)) {
+        if !origin.split("; ").any(|have| have == part) {
+            if !origin.is_empty() {
+                origin.push_str("; ");
+            }
+            origin.push_str(part);
+        }
+    }
+}
+
+/// `origin` without the parts that name a follow; `None` when nothing
+/// else is left. A fetch reads the follows afresh, so a stored follow part
+/// may name one the subject no longer has.
+fn without_follow_origin(origin: &str) -> Option<String> {
+    let rest: Vec<&str> = origin
+        .split("; ")
+        .filter(|part| !part.starts_with(FOLLOW_ORIGIN))
+        .collect();
+    (!rest.is_empty() && rest.iter().any(|p| !p.is_empty())).then(|| rest.join("; "))
 }
 
 /// Origin of a candidate a follow brings, before the followed name; the
@@ -1683,11 +1750,11 @@ pub(crate) struct FollowedListing {
 
 /// The pool listings of the works the subject's follows name that the
 /// library does not hold, at most [`MAX_FOLLOWED_WORKS`] works. Best
-/// effort: a failed read brings none, and the fetch goes on.
+/// effort: a failed read brings none (`None`), and the fetch goes on.
 async fn followed_listings(
     library: &LibraryStore,
     subject: &DiscoverSubject,
-) -> Vec<FollowedListing> {
+) -> Option<Vec<FollowedListing>> {
     let read = async {
         let mut origin_of: HashMap<String, String> = HashMap::new();
         let mut order: Vec<String> = Vec::new();
@@ -1726,10 +1793,10 @@ async fn followed_listings(
         )
     };
     match read.await {
-        Ok(listings) => listings,
+        Ok(listings) => Some(listings),
         Err(err) => {
             tracing::warn!(subject = %subject.key(), error = %err, "discover: follows could not be read");
-            Vec::new()
+            None
         }
     }
 }
@@ -7142,7 +7209,7 @@ mod tests {
             budget: 5,
             allowance: None,
             exclude_series_sets: false,
-            followed: &[],
+            followed: Some(&[]),
         };
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let store = FakeStore {
@@ -7248,14 +7315,14 @@ mod tests {
                 &bookclerk_library::FollowChoice {
                     kind: bookclerk_library::FollowKind::Series,
                     id: &series_id,
-                    notify: true,
+                    notify: Some(true),
                     wish_track: None,
                 },
             )
             .await
             .unwrap()
             .unwrap();
-        let followed = followed_listings(&library, &subject).await;
+        let followed = followed_listings(&library, &subject).await.unwrap();
         assert_eq!(followed.len(), 1);
         let plan = FetchPlan {
             seeds: &[],
@@ -7265,7 +7332,7 @@ mod tests {
             budget: 5,
             allowance: None,
             exclude_series_sets: false,
-            followed: &followed,
+            followed: Some(&followed),
         };
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let store = FakeStore {
@@ -7278,6 +7345,8 @@ mod tests {
         };
         let fetched = fetch_one_store(&library, &store, &plan).await;
         assert!(fetched.answered);
+        // The store itself returned nothing, so its earlier rows stay.
+        assert!(!fetched.complete);
         let found: Vec<(&str, &str)> = fetched
             .candidates
             .iter()
@@ -7299,6 +7368,26 @@ mod tests {
             .await
             .candidates
             .is_empty());
+    }
+
+    /// A listing a deal and a follow both found keeps the follow in its
+    /// origin; a kept row loses its follow parts, which the fetch rewrites.
+    #[test]
+    fn follow_origins_join_and_strip() {
+        let mut origin = String::from("chirp top deals");
+        join_follow_origin(&mut origin, "you follow Saga");
+        join_follow_origin(&mut origin, "you follow Saga");
+        join_follow_origin(&mut origin, "libro related to “Dune”");
+        assert_eq!(origin, "chirp top deals; you follow Saga");
+        assert!(from_a_follow(&origin));
+        assert_eq!(
+            without_follow_origin(&origin).as_deref(),
+            Some("chirp top deals")
+        );
+        assert_eq!(without_follow_origin("you follow Saga"), None);
+        let mut empty = String::new();
+        join_follow_origin(&mut empty, "you follow Saga");
+        assert_eq!(empty, "you follow Saga");
     }
 
     /// Prices answered once are stored on the listings for every later

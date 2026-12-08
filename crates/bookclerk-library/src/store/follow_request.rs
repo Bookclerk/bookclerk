@@ -26,7 +26,9 @@ pub const MAX_FOLLOW_ID_BYTES: usize = 128;
 #[derive(Debug, Clone, PartialEq, Eq, utoipa::ToSchema)]
 pub struct FollowRequest {
     /// Whether a new title sends a notification (to the inbox, and to the
-    /// addresses the caller chose for new titles). On unless false.
+    /// addresses the caller chose for new titles). On unless false. Only a
+    /// caller with a patron account receives them; the operator and a
+    /// sign-in with no patron behind it get none.
     #[schema(example = true)]
     pub notify: bool,
     /// For a series: keep wishing for every entry in this recording track

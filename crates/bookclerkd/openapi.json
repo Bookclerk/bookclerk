@@ -31155,6 +31155,7 @@
           "Discover"
         ],
         "summary": "Lists what the caller follows.",
+        "description": "A follow whose series or person the caller's scope now hides by name\nis left out, as its page is; it can still be removed.",
         "operationId": "list_follows",
         "responses": {
           "200": {
@@ -31294,7 +31295,7 @@
           "Discover"
         ],
         "summary": "Follows a series, author or narrator, or changes how.",
-        "description": "A new follow counts only titles the library learns from now on as\nnew. With `wish_track`, a series follow also keeps wishing for every\nentry of that track: when the follow starts wishing in it (a new\nfollow, or a changed track), the entries not held are wished for at\nonce, and every new entry as the stores list it.",
+        "description": "A new follow counts only titles the library learns from now on as\nnew. With `wish_track`, a series follow also keeps wishing for every\nentry of that track: when the follow starts wishing in it (a new\nfollow, or a changed track), up to 100 entries not held are wished for\nat once, and every new entry as the stores list it. Only entries the\ncaller's scope admits are wished for.",
         "operationId": "put_follow",
         "parameters": [
           {
@@ -31338,7 +31339,7 @@
             }
           },
           "400": {
-            "description": "The caller follows too many already. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The caller follows too many already, or the series has no such recording track (JSON); a `kind` that is not `series`, `author` or `narrator`, or a body that is not the follow object, is refused as plain text. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -31549,6 +31550,21 @@
           "204": {
             "description": "The follow is gone."
           },
+          "400": {
+            "description": "A `kind` that is not `series`, `author` or `narrator`, refused as plain text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "bad_request",
+                  "message": "The request could not be understood.",
+                  "status": 400
+                }
+              }
+            }
+          },
           "401": {
             "description": "The session ended.",
             "content": {
@@ -31697,7 +31713,7 @@
           "Discover"
         ],
         "summary": "Wishes for a whole series, and keeps wishing.",
-        "description": "Follows the series on one recording track (`track`, else the track the\nseries page opens on), wishes at once for its entries in that track\nthe library does not hold, and wishes for each new entry as the stores\nlist it. Wishes already open stay as they are. An existing follow keeps\nits notification choice; a new one notifies.",
+        "description": "Follows the series on one recording track (`track`, else the track the\nseries page opens on), wishes at once for up to 100 of its entries in\nthat track the library does not hold, and wishes for each new entry as\nthe stores list it. Only entries the caller's scope admits are wished\nfor, and wishes already open stay as they are, so asking again wishes\nfor the next ones. An existing follow keeps its notification choice; a\nnew one notifies.",
         "operationId": "wish_series",
         "parameters": [
           {
@@ -31711,14 +31727,21 @@
           }
         ],
         "requestBody": {
+          "description": "The track to wish in; leave the body out for the track the series page opens on.",
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SeriesWishRequest"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/SeriesWishRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -31732,7 +31755,7 @@
             }
           },
           "400": {
-            "description": "The series has no such track, or none at all. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The series has no such track, or none at all; or the caller follows too many already (remove a follow first). As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -31817,17 +31840,6 @@
                 "example": {
                   "error": "series not found"
                 }
-              }
-            }
-          },
-          "415": {
-            "description": "The request did not declare a JSON body.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Expected request with `Content-Type: application/json`"
               }
             }
           },
@@ -67133,7 +67145,7 @@
           },
           "notify": {
             "type": "boolean",
-            "description": "Whether a new title sends the person a notification.",
+            "description": "Whether a new title sends the person a notification. Only a person\nwith a patron account receives them; the operator and a sign-in\nwith no patron behind it get none.",
             "example": true
           },
           "wish_track": {
@@ -67169,7 +67181,7 @@
         "properties": {
           "notify": {
             "type": "boolean",
-            "description": "Whether a new title sends a notification (to the inbox, and to the\naddresses the caller chose for new titles). On unless false.",
+            "description": "Whether a new title sends a notification (to the inbox, and to the\naddresses the caller chose for new titles). On unless false. Only a\ncaller with a patron account receives them; the operator and a\nsign-in with no patron behind it get none.",
             "example": true
           },
           "wish_track": {

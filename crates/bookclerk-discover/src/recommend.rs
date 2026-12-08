@@ -24,6 +24,7 @@ use crate::identity::{
     merge_recommendation, push_edition, push_shelf_category, recommendation_map_key,
     same_edition_identifiers, StoreEdition,
 };
+use crate::precompute::from_a_follow;
 use crate::purchase::{
     purchase_hints_for, seed_purchase_hint, seed_source_is_trusted, PurchaseHint,
 };
@@ -266,15 +267,6 @@ pub struct Recommendation {
 /// not listed counts in full. Household books blended into a member's taste
 /// carry a multiplier below one.
 pub(crate) type TasteWeights = HashMap<String, f64>;
-
-/// True when a candidate's origin names a series or person the subject
-/// follows. A candidate found several ways joins its origins with `"; "`
-/// ([`crate::identity`]), so any part may name the follow.
-fn from_a_follow(origin: &str) -> bool {
-    origin
-        .split("; ")
-        .any(|part| part.starts_with(crate::precompute::FOLLOW_ORIGIN))
-}
 
 /// The multiplier `weights` gives `book` (one when unlisted).
 fn taste_multiplier(weights: &TasteWeights, book: &TasteTitle) -> f64 {

@@ -26,6 +26,17 @@ async fn scan(library: &LibraryStore, asin: &str, title: &str, position: &str) -
 
 /// Records Dune book `position` as a narrated Audible listing nobody holds.
 async fn pool_book(library: &LibraryStore, product: &str, title: &str, position: &str) {
+    pool_book_by(library, product, title, position, "Frank Herbert").await;
+}
+
+/// As [`pool_book`], written by `author`.
+async fn pool_book_by(
+    library: &LibraryStore,
+    product: &str,
+    title: &str,
+    position: &str,
+    author: &str,
+) {
     let draft = resolve::ListingDraft {
         plugin_key: "audible".into(),
         marketplace: Some("us".into()),
@@ -35,7 +46,7 @@ async fn pool_book(library: &LibraryStore, product: &str, title: &str, position:
         media_kind: Some(resolve::MediaKind::Audio),
         language: Some("en".into()),
         title: title.into(),
-        credits: vec![("Frank Herbert".into(), resolve::CreditRole::Author, None)],
+        credits: vec![(author.into(), resolve::CreditRole::Author, None)],
         series: vec![("Dune".into(), Some(position.into()))],
         store_ids: vec![resolve::DraftStoreId {
             kind: Some(resolve::StoreEntityKind::Series),
@@ -48,7 +59,7 @@ async fn pool_book(library: &LibraryStore, product: &str, title: &str, position:
         .record_catalog_listings(&[CatalogListing {
             draft,
             detail: ListingDetail {
-                authors: Some("Frank Herbert".into()),
+                authors: Some(author.into()),
                 series: Some("Dune".into()),
                 series_index: Some(position.into()),
                 ..ListingDetail::default()
@@ -193,6 +204,33 @@ async fn a_series_is_followed_wished_for_and_unfollowed() {
         "the backlog is not wished for again"
     );
 
+    // Asking again with no body keeps the follow's notification choice.
+    let (status, again) = call(
+        &app,
+        None,
+        Method::POST,
+        &format!("/api/series/{series}/wish"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["follow"]["notify"], false, "{again}");
+    // A track the series does not have is refused before it is saved.
+    let (status, _) = call(
+        &app,
+        None,
+        Method::PUT,
+        &format!("/api/follows/series/{series}"),
+        Some(serde_json::json!({ "wish_track": "narration:full:zz" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, list) = call(&app, None, Method::GET, "/api/follows", None).await;
+    assert_eq!(
+        list["follows"][0]["wish_track"], "narration:full:en",
+        "{list}"
+    );
+
     let (status, _) = call(
         &app,
         None,
@@ -251,8 +289,10 @@ async fn the_check_notifies_a_follower_and_wishes_for_new_entries() {
         .expect("read")
         .expect("identity");
     let member = identity.user_id.expect("a member user");
+    pool_book(&library, "B002", "Dune Messiah", "2").await;
 
-    // The member follows the series and keeps wishing in its narration.
+    // The member follows the series and keeps wishing in its narration:
+    // the book listed already is wished for at once.
     let (status, follow) = call(
         &app,
         Some(&cookie),
@@ -262,14 +302,22 @@ async fn the_check_notifies_a_follower_and_wishes_for_new_entries() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{follow}");
+    assert_eq!(
+        library
+            .list_wishlist(Some(identity.id))
+            .await
+            .expect("wishes")
+            .len(),
+        1
+    );
     // Nothing is new yet.
     let summary = crate::follows::run_follow_check(&state, None)
         .await
         .expect("check");
     assert!(summary.contains("sent 0"), "{summary}");
 
-    // A store lists book 2: the check tells the member and wishes for it.
-    pool_book(&library, "B002", "Dune Messiah", "2").await;
+    // A store lists book 3: the check tells the member and wishes for it.
+    pool_book(&library, "B003", "Children of Dune", "3").await;
     let summary = crate::follows::run_follow_check(&state, None)
         .await
         .expect("check");
@@ -279,14 +327,14 @@ async fn the_check_notifies_a_follower_and_wishes_for_new_entries() {
     assert_eq!(inbox.items.len(), 1);
     assert_eq!(
         inbox.items[0].notification.notification.title,
-        "New from Dune: Dune Messiah"
+        "New from Dune: Children of Dune"
     );
     let wishes = library
         .list_wishlist(Some(identity.id))
         .await
         .expect("wishes");
-    assert_eq!(wishes.len(), 1);
-    assert_eq!(wishes[0].title, "Dune Messiah");
+    assert_eq!(wishes.len(), 2);
+    assert!(wishes.iter().any(|w| w.title == "Children of Dune"));
 
     // Checked again, book 2 is no longer new.
     let summary = crate::follows::run_follow_check(&state, None)
@@ -302,4 +350,111 @@ async fn the_check_notifies_a_follower_and_wishes_for_new_entries() {
             .len(),
         1
     );
+}
+
+#[tokio::test]
+async fn a_scoped_member_wishes_for_and_hears_of_only_what_they_may_see() {
+    use bookclerk_library::control_plane::{
+        set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
+    };
+    let (state, app, library) = crate::auth::tests::phase2_harness(TOKEN).await;
+    library
+        .upsert_account("audible", "acct", "us", None, true, "audible")
+        .await
+        .expect("account");
+    let held = scan(&library, "B001", "Dune", "1").await;
+    library
+        .refresh_library_works(&[held])
+        .await
+        .expect("refresh");
+    pool_book(&library, "B002", "Dune Messiah", "2").await;
+    pool_book_by(&library, "B003", "Dune Apocrypha", "3", "Someone Else").await;
+    let series = dune_id(&app).await;
+    let cookie = crate::auth::tests::portal_cookie_for(&library, "test", "member-ext").await;
+    let identity = library
+        .get_portal_identity("test", "member-ext")
+        .await
+        .expect("read")
+        .expect("identity");
+    let member = identity.user_id.expect("a member user");
+    set_patron_scope(
+        &library,
+        member,
+        Some(PatronScope {
+            rules: vec![ScopeRule {
+                field: ScopeField::Author,
+                value: "Someone Else".into(),
+                effect: RuleEffect::Exclude,
+            }],
+            ..PatronScope::default()
+        }),
+    )
+    .await
+    .expect("scope");
+
+    // The series wish leaves out the book the scope hides.
+    let (status, wish) = call(
+        &app,
+        Some(&cookie),
+        Method::POST,
+        &format!("/api/series/{series}/wish"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{wish}");
+    assert_eq!(wish["wished"], 1, "{wish}");
+    let titles = |wishes: Vec<bookclerk_library::TitleRequestRecord>| -> Vec<String> {
+        wishes.into_iter().map(|w| w.title).collect()
+    };
+    assert_eq!(
+        titles(
+            library
+                .list_wishlist(Some(identity.id))
+                .await
+                .expect("wishes")
+        ),
+        ["Dune Messiah"]
+    );
+
+    // A hidden new title is neither wished for nor named.
+    pool_book_by(&library, "B004", "Dune Heresy", "4", "Someone Else").await;
+    let summary = crate::follows::run_follow_check(&state, None)
+        .await
+        .expect("check");
+    assert!(summary.contains("sent 0"), "{summary}");
+    assert!(summary.contains("made 0"), "{summary}");
+    assert!(library
+        .inbox(member, None, 10)
+        .await
+        .expect("inbox")
+        .items
+        .is_empty());
+
+    // Every entry hidden: the series answers as missing.
+    set_patron_scope(
+        &library,
+        member,
+        Some(PatronScope {
+            rules: ["Frank Herbert", "Someone Else"]
+                .into_iter()
+                .map(|author| ScopeRule {
+                    field: ScopeField::Author,
+                    value: author.into(),
+                    effect: RuleEffect::Exclude,
+                })
+                .collect(),
+            ..PatronScope::default()
+        }),
+    )
+    .await
+    .expect("scope");
+    let (status, _) = call(
+        &app,
+        Some(&cookie),
+        Method::PUT,
+        &format!("/api/follows/series/{series}"),
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

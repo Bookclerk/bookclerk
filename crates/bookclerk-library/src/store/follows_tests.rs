@@ -93,7 +93,7 @@ async fn a_follow_is_kept_once_and_announced() {
                 &FollowChoice {
                     kind: FollowKind::Series,
                     id: "nope",
-                    notify: true,
+                    notify: Some(true),
                     wish_track: None,
                 },
             )
@@ -108,7 +108,7 @@ async fn a_follow_is_kept_once_and_announced() {
                 &FollowChoice {
                     kind: FollowKind::Series,
                     id: &series,
-                    notify: true,
+                    notify: Some(true),
                     wish_track: Some("narration:full:en"),
                 },
             )
@@ -127,7 +127,7 @@ async fn a_follow_is_kept_once_and_announced() {
                 &FollowChoice {
                     kind: FollowKind::Series,
                     id: &series,
-                    notify: false,
+                    notify: Some(false),
                     wish_track: None,
                 },
             )
@@ -198,16 +198,26 @@ async fn a_followed_series_lists_its_works_and_finds_the_new_ones() {
         assert_eq!(followed.keys.len(), 1);
         assert_eq!(followed.keys[0].value, "SER-EXP");
         let new = store
-            .works_known_after(&followed.work_ids, seen)
+            .works_known_after(&followed.work_ids, seen, chrono::Utc::now())
             .await
             .unwrap();
         assert_eq!(new.len(), 1, "{profile:?}");
         assert_eq!(new.iter().next(), followed.work_ids.get(1));
         let both = store
-            .works_known_after(&followed.work_ids, before - Duration::hours(1))
+            .works_known_after(
+                &followed.work_ids,
+                before - Duration::hours(1),
+                chrono::Utc::now(),
+            )
             .await
             .unwrap();
         assert_eq!(both.len(), 2);
+        // A title known after the check began is left to the next one.
+        let by_seen = store
+            .works_known_after(&followed.work_ids, before - Duration::hours(1), seen)
+            .await
+            .unwrap();
+        assert_eq!(by_seen.len(), 1, "{profile:?}");
         assert!(store
             .followed_works(FollowKind::Author, "nope")
             .await
@@ -254,7 +264,7 @@ async fn a_person_keeps_a_bounded_number_of_follows() {
             &FollowChoice {
                 kind: FollowKind::Series,
                 id: &series,
-                notify: true,
+                notify: Some(true),
                 wish_track: None,
             },
         )
@@ -296,9 +306,11 @@ async fn a_followed_track_is_wished_for_once() {
             1,
             "{profile:?}"
         );
+        // The limit counts wishes made: the entry wished for already does
+        // not use it up.
         assert_eq!(
             store
-                .wish_followed_track(None, &works, "narration:full:en", None, 10)
+                .wish_followed_track(None, &works, "narration:full:en", None, 1)
                 .await
                 .unwrap(),
             1,
@@ -384,6 +396,13 @@ async fn a_follow_under_a_merged_id_is_changed_and_removed_as_one() {
         merge_series(&store, "old-a", &series).await;
         merge_series(&store, "old-b", &series).await;
         assert_eq!(store.list_follows(&subject).await.unwrap().len(), 1);
+        // The check reads the row the list shows: the oldest.
+        let effective = store
+            .effective_follow_row(&subject.key(), FollowKind::Series, &series)
+            .await
+            .unwrap()
+            .expect("followed");
+        assert_eq!(effective.entity_id, "old-a", "{profile:?}");
 
         // Changing it through the survivor folds both rows into one, keeps
         // the oldest time and the stored identity.
@@ -394,7 +413,7 @@ async fn a_follow_under_a_merged_id_is_changed_and_removed_as_one() {
                 &FollowChoice {
                     kind: FollowKind::Series,
                     id: &series,
-                    notify: false,
+                    notify: Some(false),
                     wish_track: Some("narration:full:en"),
                 },
             )
@@ -412,6 +431,23 @@ async fn a_follow_under_a_merged_id_is_changed_and_removed_as_one() {
         assert_eq!(rows[0].entity_id, series);
         assert_eq!(rows[0].identity_id, Some(9), "None keeps the identity");
         assert_eq!(rows[0].notify, 0);
+        // Setting only the track keeps how it notifies.
+        let kept = store
+            .set_follow(
+                &subject,
+                None,
+                &FollowChoice {
+                    kind: FollowKind::Series,
+                    id: &series,
+                    notify: None,
+                    wish_track: Some("narration:full:en"),
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!kept.follow.notify, "{profile:?}");
+        assert_eq!(stored_rows(&store, &subject).await[0].notify, 0);
 
         // A follow left under a merged id is removed through the survivor.
         stored_follow(&store, &subject, "old-c", "2026-03-01T00:00:00.000000Z").await;
@@ -424,6 +460,11 @@ async fn a_follow_under_a_merged_id_is_changed_and_removed_as_one() {
             stored_rows(&store, &subject).await.is_empty(),
             "{profile:?}"
         );
+        assert!(store
+            .effective_follow_row(&subject.key(), FollowKind::Series, &series)
+            .await
+            .unwrap()
+            .is_none());
     }
 }
 

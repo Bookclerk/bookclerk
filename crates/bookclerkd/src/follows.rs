@@ -24,8 +24,8 @@ use axum::Json;
 use bookclerk_library::notifications::{NewNotification, FOLLOW_NEW_TITLE_NOTIFICATION_TYPE};
 use bookclerk_library::{
     DiscoverSubject, EnqueueJobSpec, Follow, FollowChoice, FollowEntityId, FollowKind,
-    FollowRequest, FollowRow, FollowSet, JobKind, JobPayload, JobState, JobTrigger, LibraryError,
-    LibraryStore, SeriesWishRequest, WorkFacet,
+    FollowRequest, FollowRow, FollowSet, FollowedWorks, JobKind, JobPayload, JobState, JobTrigger,
+    LibraryError, LibraryStore, SeriesWishRequest, TrackGroup, WorkFacet, WorkScope,
 };
 use bookclerk_plugin_abi::{NotificationAlertAction, NotificationAudience, NotificationSeverity};
 use chrono::Utc;
@@ -33,9 +33,11 @@ use serde::Serialize;
 use tracing::warn;
 
 use crate::api::AppState;
+use crate::entity_pages::scoped_works;
 use crate::http_error::ErrorMessage;
 use crate::job_handler::JobExecCtx;
 use crate::jobs::{admit, job_cancelled, queue_limits, AdmitJob};
+use crate::library_works::{caller_scope, WorksError};
 
 /// How long a check queued by a follow or a fill waits, so a burst folds
 /// into one pass.
@@ -121,7 +123,19 @@ async fn caller(
     Ok((subject, identity_id))
 }
 
+/// The scope facet that hides a followed series or person by name.
+fn facet(kind: FollowKind) -> WorkFacet {
+    match kind {
+        FollowKind::Series => WorkFacet::Series,
+        FollowKind::Author => WorkFacet::Author,
+        FollowKind::Narrator => WorkFacet::Narrator,
+    }
+}
+
 /// Lists what the caller follows.
+///
+/// A follow whose series or person the caller's scope now hides by name
+/// is left out, as its page is; it can still be removed.
 #[utoipa::path(
     get,
     path = "/api/follows",
@@ -138,31 +152,154 @@ pub(crate) async fn list_follows(
     const ROUTE: &str = "GET /api/follows";
     let (subject, _) = caller(&state, &headers).await?;
     let library = state.library_snapshot().await;
-    let follows = library
+    let scope = caller_scope(&state, &library, &headers, ROUTE)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let mut follows = library
         .list_follows(&subject)
         .await
         .map_err(|e| failed(ROUTE, &e))?;
+    if let Some(scope) = scope {
+        follows.retain(|f| !scope.hides_name(facet(f.kind), &f.name));
+    }
     Ok(Json(FollowsJson { follows }))
 }
 
-/// True when the caller's scope hides the series or person by name.
-async fn hidden_by_scope(
+/// A followed series or person the caller may see, with what their scope
+/// admits of it.
+struct Visible {
+    /// The series or person and its works.
+    followed: FollowedWorks,
+    /// The caller's scope; `None` when nothing is hidden from them.
+    scope: Option<WorkScope>,
+}
+
+/// The works among `work_ids` that `scope` admits, in their order, judged
+/// as a page judges them ([`scoped_works`]); all of them without a scope.
+///
+/// # Errors
+///
+/// The page's error answer when the library cannot be read.
+async fn admitted(
+    state: &AppState,
+    library: &LibraryStore,
+    work_ids: &[String],
+    track: Option<&TrackGroup>,
+    scope: Option<&WorkScope>,
+    route: &str,
+) -> Result<Vec<String>, WorksError> {
+    let in_track = |w: &&String| track.is_none_or(|g| g.works.contains_key(*w));
+    let Some(scope) = scope else {
+        let mut seen = BTreeSet::new();
+        return Ok(work_ids
+            .iter()
+            .filter(in_track)
+            .filter(|w| seen.insert(w.as_str()))
+            .cloned()
+            .collect());
+    };
+    Ok(
+        scoped_works(state, library, work_ids, track, Some(scope), route)
+            .await?
+            .ids_in(work_ids),
+    )
+}
+
+/// Reads the series or person a follow route names, refusing (`missing`,
+/// 404) one the library does not know or the caller's scope hides: by
+/// name, or every work of it, as its page refuses it.
+async fn visible_followed(
     state: &AppState,
     library: &LibraryStore,
     headers: &HeaderMap,
     kind: FollowKind,
-    name: &str,
+    id: &str,
+    missing: &str,
     route: &str,
-) -> Result<bool, Response> {
-    let scope = crate::library_works::caller_scope(state, library, headers, route)
+) -> Result<Visible, Response> {
+    let Some(followed) = library
+        .followed_works(kind, id)
+        .await
+        .map_err(|e| failed(route, &e))?
+    else {
+        return Err(error(StatusCode::NOT_FOUND, missing));
+    };
+    let scope = caller_scope(state, library, headers, route)
         .await
         .map_err(IntoResponse::into_response)?;
-    let facet = match kind {
-        FollowKind::Series => WorkFacet::Series,
-        FollowKind::Author => WorkFacet::Author,
-        FollowKind::Narrator => WorkFacet::Narrator,
+    if let Some(scope) = scope.as_ref() {
+        if scope.hides_name(facet(kind), &followed.entity.name) {
+            return Err(error(StatusCode::NOT_FOUND, missing));
+        }
+        let scoped = scoped_works(state, library, &followed.work_ids, None, Some(scope), route)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        if scoped.all_hidden() {
+            return Err(error(StatusCode::NOT_FOUND, missing));
+        }
+    }
+    Ok(Visible { followed, scope })
+}
+
+/// The series track `key` names, or without one the track the series page
+/// opens on, with the works of it the caller's scope admits; `None` when
+/// the series has no such track the caller can see anything of.
+///
+/// As on the page, the default is the most held track, else the next one
+/// the caller can see anything of.
+async fn series_track(
+    state: &AppState,
+    library: &LibraryStore,
+    visible: &Visible,
+    key: Option<&str>,
+    route: &str,
+) -> Result<Option<(String, Vec<String>)>, Response> {
+    let works = &visible.followed.work_ids;
+    let groups = bookclerk_library::group_by_track(
+        &library
+            .work_recordings(works)
+            .await
+            .map_err(|e| failed(route, &e))?,
+    );
+    let order: Vec<usize> = match key {
+        Some(key) => groups
+            .iter()
+            .position(|g| g.track.key() == key)
+            .into_iter()
+            .collect(),
+        None => {
+            let first = bookclerk_library::default_track(&groups);
+            first
+                .into_iter()
+                .chain((0..groups.len()).filter(|i| Some(*i) != first))
+                .collect()
+        }
     };
-    Ok(scope.is_some_and(|s| s.hides_name(facet, name)))
+    for group in order.into_iter().filter_map(|i| groups.get(i)) {
+        let works = admitted(
+            state,
+            library,
+            works,
+            Some(group),
+            visible.scope.as_ref(),
+            route,
+        )
+        .await
+        .map_err(IntoResponse::into_response)?;
+        if !works.is_empty() {
+            return Ok(Some((group.track.key(), works)));
+        }
+    }
+    Ok(None)
+}
+
+/// The 400 for a series track that does not exist, or that the caller can
+/// see nothing of.
+fn no_such_track() -> Response {
+    error(
+        StatusCode::BAD_REQUEST,
+        "the series has no such recording track",
+    )
 }
 
 /// Follows a series, author or narrator, or changes how.
@@ -170,8 +307,9 @@ async fn hidden_by_scope(
 /// A new follow counts only titles the library learns from now on as
 /// new. With `wish_track`, a series follow also keeps wishing for every
 /// entry of that track: when the follow starts wishing in it (a new
-/// follow, or a changed track), the entries not held are wished for at
-/// once, and every new entry as the stores list it.
+/// follow, or a changed track), up to 100 entries not held are wished for
+/// at once, and every new entry as the stores list it. Only entries the
+/// caller's scope admits are wished for.
 #[utoipa::path(
     put,
     path = "/api/follows/{kind}/{id}",
@@ -182,7 +320,7 @@ async fn hidden_by_scope(
     request_body = FollowRequest,
     responses(
         (status = 200, description = "The follow.", body = Follow),
-        (status = 400, description = "The caller follows too many already.", body = ErrorMessage, example = json!({"error": "a person follows at most 500 series and people"})),
+        (status = 400, description = "The caller follows too many already, or the series has no such recording track (JSON); a `kind` that is not `series`, `author` or `narrator`, or a body that is not the follow object, is refused as plain text.", body = ErrorMessage, example = json!({"error": "a person follows at most 500 series and people"})),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 404, description = "No such series or person, or the caller's scope hides it.", body = ErrorMessage, example = json!({"error": "not found"})),
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
@@ -198,18 +336,37 @@ pub(crate) async fn put_follow(
     let id = entity_id(&id, "not found")?;
     let (subject, identity_id) = caller(&state, &headers).await?;
     let library = state.library_snapshot().await;
-    let set = follow_checked(
+    let visible = visible_followed(
         &state,
         &library,
         &headers,
+        kind,
+        id.as_str(),
+        "not found",
+        ROUTE,
+    )
+    .await?;
+    // A series track must be one the series has, and the caller can see.
+    let track = match (kind, body.wish_track.as_deref()) {
+        (FollowKind::Series, Some(key)) => Some(
+            series_track(&state, &library, &visible, Some(key), ROUTE)
+                .await?
+                .ok_or_else(no_such_track)?,
+        ),
+        _ => None,
+    };
+    let set = follow_checked(
+        &state,
+        &library,
         &subject,
         identity_id,
         &FollowChoice {
             kind,
             id: id.as_str(),
-            notify: body.notify,
-            wish_track: body.wish_track.as_deref(),
+            notify: Some(body.notify),
+            wish_track: track.as_ref().map(|(key, _)| key.as_str()),
         },
+        &visible.followed,
         ROUTE,
     )
     .await?;
@@ -218,60 +375,27 @@ pub(crate) async fn put_follow(
     // not on every change: an entry the person stopped wishing for since
     // is not wished for again.
     let track_started = !set.existed || set.previous_wish_track != follow.wish_track;
-    if let (FollowKind::Series, Some(track), true) =
-        (kind, follow.wish_track.as_deref(), track_started)
-    {
-        if let Some(followed) = library
-            .followed_works(kind, &follow.id)
+    if let (Some((key, works)), true) = (track.as_ref(), track_started) {
+        library
+            .wish_followed_track(identity_id, works, key, None, MAX_TRACK_WISHES)
             .await
-            .map_err(|e| failed(ROUTE, &e))?
-        {
-            library
-                .wish_followed_track(
-                    identity_id,
-                    &followed.work_ids,
-                    track,
-                    None,
-                    MAX_TRACK_WISHES,
-                )
-                .await
-                .map_err(|e| failed(ROUTE, &e))?;
-        }
+            .map_err(|e| failed(ROUTE, &e))?;
     }
     queue_check(&state, CHECK_DEBOUNCE).await;
     Ok(Json(follow))
 }
 
-/// Sets a follow after checking the caller may see what it names.
+/// Sets a follow the caller may see (`followed`, read by
+/// [`visible_followed`]).
 async fn follow_checked(
     state: &AppState,
     library: &LibraryStore,
-    headers: &HeaderMap,
     subject: &DiscoverSubject,
     identity_id: Option<i64>,
     choice: &FollowChoice<'_>,
+    followed: &FollowedWorks,
     route: &str,
 ) -> Result<FollowSet, Response> {
-    let not_found = || error(StatusCode::NOT_FOUND, "not found");
-    let Some(followed) = library
-        .followed_works(choice.kind, choice.id)
-        .await
-        .map_err(|e| failed(route, &e))?
-    else {
-        return Err(not_found());
-    };
-    if hidden_by_scope(
-        state,
-        library,
-        headers,
-        choice.kind,
-        &followed.entity.name,
-        route,
-    )
-    .await?
-    {
-        return Err(not_found());
-    }
     match library.set_follow(subject, identity_id, choice).await {
         Ok(Some(set)) => {
             // List the followed series or person at its stores when its
@@ -279,7 +403,7 @@ async fn follow_checked(
             crate::catalog_fill::want_page_entities(state, library, &followed.keys).await;
             Ok(set)
         }
-        Ok(None) => Err(not_found()),
+        Ok(None) => Err(error(StatusCode::NOT_FOUND, "not found")),
         Err(LibraryError::Invalid(message)) => Err(error(StatusCode::BAD_REQUEST, &message)),
         Err(e) => Err(failed(route, &e)),
     }
@@ -295,6 +419,7 @@ async fn follow_checked(
     ),
     responses(
         (status = 204, description = "The follow is gone."),
+        (status = 400, description = "A `kind` that is not `series`, `author` or `narrator`, refused as plain text."),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 404, description = "The caller does not follow it.", body = ErrorMessage, example = json!({"error": "not following"})),
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
@@ -319,18 +444,20 @@ pub(crate) async fn delete_follow(
 /// Wishes for a whole series, and keeps wishing.
 ///
 /// Follows the series on one recording track (`track`, else the track the
-/// series page opens on), wishes at once for its entries in that track
-/// the library does not hold, and wishes for each new entry as the stores
-/// list it. Wishes already open stay as they are. An existing follow keeps
-/// its notification choice; a new one notifies.
+/// series page opens on), wishes at once for up to 100 of its entries in
+/// that track the library does not hold, and wishes for each new entry as
+/// the stores list it. Only entries the caller's scope admits are wished
+/// for, and wishes already open stay as they are, so asking again wishes
+/// for the next ones. An existing follow keeps its notification choice; a
+/// new one notifies.
 #[utoipa::path(
     post,
     path = "/api/series/{id}/wish",
     params(("id" = String, Path, description = "The series' id.")),
-    request_body = SeriesWishRequest,
+    request_body(content = Option<SeriesWishRequest>, description = "The track to wish in; leave the body out for the track the series page opens on."),
     responses(
         (status = 200, description = "The follow, and how many entries were wished for now.", body = SeriesWishJson),
-        (status = 400, description = "The series has no such track, or none at all.", body = ErrorMessage, example = json!({"error": "the series has no such recording track"})),
+        (status = 400, description = "The series has no such track, or none at all; or the caller follows too many already (remove a follow first).", body = ErrorMessage, example = json!({"error": "the series has no such recording track"})),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 404, description = "No such series, or the caller's scope hides it.", body = ErrorMessage, example = json!({"error": "series not found"})),
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
@@ -347,75 +474,42 @@ pub(crate) async fn wish_series(
     let body = body.map(|Json(b)| b).unwrap_or_default();
     let (subject, identity_id) = caller(&state, &headers).await?;
     let library = state.library_snapshot().await;
-    let Some(followed) = library
-        .followed_works(FollowKind::Series, id.as_str())
-        .await
-        .map_err(|e| failed(ROUTE, &e))?
-    else {
-        return Err(error(StatusCode::NOT_FOUND, "series not found"));
-    };
     // Before the tracks are read, so a hidden series answers as missing
     // rather than revealing whether it has a track.
-    if hidden_by_scope(
+    let visible = visible_followed(
         &state,
         &library,
         &headers,
         FollowKind::Series,
-        &followed.entity.name,
+        id.as_str(),
+        "series not found",
         ROUTE,
     )
-    .await?
-    {
-        return Err(error(StatusCode::NOT_FOUND, "series not found"));
-    }
-    let groups = bookclerk_library::group_by_track(
-        &library
-            .work_recordings(&followed.work_ids)
-            .await
-            .map_err(|e| failed(ROUTE, &e))?,
-    );
-    let track = match body.track.as_deref() {
-        Some(key) => groups.iter().find(|g| g.track.key() == key),
-        None => bookclerk_library::default_track(&groups).and_then(|i| groups.get(i)),
-    }
-    .map(|g| g.track.key())
-    .ok_or_else(|| {
-        error(
-            StatusCode::BAD_REQUEST,
-            "the series has no such recording track",
-        )
-    })?;
-    let notify = library
-        .follow_of(&subject, FollowKind::Series, &followed.entity.id)
-        .await
-        .map_err(|e| failed(ROUTE, &e))?
-        .is_none_or(|f| f.notify);
+    .await?;
+    let (track, works) = series_track(&state, &library, &visible, body.track.as_deref(), ROUTE)
+        .await?
+        .ok_or_else(no_such_track)?;
     let follow = follow_checked(
         &state,
         &library,
-        &headers,
         &subject,
         identity_id,
         &FollowChoice {
             kind: FollowKind::Series,
-            id: &followed.entity.id,
-            notify,
+            id: &visible.followed.entity.id,
+            notify: None,
             wish_track: Some(&track),
         },
+        &visible.followed,
         ROUTE,
     )
     .await?
     .follow;
     let wished = library
-        .wish_followed_track(
-            identity_id,
-            &followed.work_ids,
-            &track,
-            None,
-            MAX_TRACK_WISHES,
-        )
+        .wish_followed_track(identity_id, &works, &track, None, MAX_TRACK_WISHES)
         .await
         .map_err(|e| failed(ROUTE, &e))?;
+    queue_check(&state, CHECK_DEBOUNCE).await;
     Ok(Json(SeriesWishJson { follow, wished }))
 }
 
@@ -475,9 +569,11 @@ pub(crate) async fn queue_check(state: &Arc<AppState>, delay: Duration) {
         for _ in 0..RECHECK_MAX_POLLS {
             tokio::time::sleep(RECHECK_POLL).await;
             let library = state.library_snapshot().await;
+            // A failed read is no sign the check ended: look again.
             match library.get_job(&id).await {
                 Ok(Some(job)) if job.state == JobState::Running => {}
-                _ => break,
+                Err(err) => warn!(error = %err, "the running follow check could not be read"),
+                Ok(_) => break,
             }
         }
         RECHECK_WAITING.store(false, Ordering::Release);
@@ -547,20 +643,30 @@ pub(crate) async fn run_follow_check(
             break;
         }
     }
-    Ok(format!(
+    let summary = format!(
         "checked {checked} follow(s), sent {notified} notification(s), made {wished} wish(es), \
          {failed} failed"
-    ))
+    );
+    // A follow that failed kept its seen time; failing the job retries it
+    // after a backoff, and the follows checked already are not new again.
+    if failed > 0 {
+        anyhow::bail!(summary);
+    }
+    Ok(summary)
 }
 
 /// Checks one follow: wishes for its series track's new entries, then
 /// notifies about its new titles since its last check, then moves its
-/// check time to `started`. A failed wish so leaves the follow neither
-/// notified nor moved on, and the next check retries both without
-/// notifying twice.
+/// check time to `started`. Titles first known after `started` are left
+/// to the next check. A failed wish or notification so leaves the follow
+/// not moved on, and the next check retries it; a wish made already is
+/// not made twice.
 ///
-/// A follow whose series or person another row already stood for in
-/// this run (`done`) only has its time moved.
+/// The follow is read afresh first, so one removed since the page was
+/// read sends nothing, and of follows a merge made one the oldest (the
+/// one the person's list shows) decides; another row of it that this run
+/// reaches later (`done`) only has its time moved. Only titles the
+/// follower's scope admits are wished for or named.
 ///
 /// # Returns
 ///
@@ -572,91 +678,147 @@ pub(crate) async fn run_follow_check(
 async fn check_one(
     state: &AppState,
     library: &LibraryStore,
-    row: &FollowRow,
+    stored: &FollowRow,
     started: chrono::DateTime<Utc>,
     done: &mut BTreeSet<(String, FollowKind, String)>,
 ) -> anyhow::Result<(bool, usize)> {
-    let Some(followed) = library.followed_works(row.kind, &row.entity_id).await? else {
+    const ROUTE: &str = "follow_check";
+    let Some(followed) = library
+        .followed_works(stored.kind, &stored.entity_id)
+        .await?
+    else {
         return Ok((false, 0));
     };
     if !done.insert((
-        row.subject_key.clone(),
-        row.kind,
+        stored.subject_key.clone(),
+        stored.kind,
         followed.entity.id.clone(),
     )) {
-        library.mark_follow_seen(row, started).await?;
+        library.mark_follow_seen(stored, started).await?;
         return Ok((false, 0));
     }
-    let known_since = library
-        .works_known_after(&followed.work_ids, row.seen_at)
+    let Some(row) = library
+        .effective_follow_row(&stored.subject_key, stored.kind, &followed.entity.id)
+        .await?
+    else {
+        return Ok((false, 0));
+    };
+    let subject = DiscoverSubject::parse(&row.subject_key);
+    let scope = match subject.as_ref() {
+        Some(subject) => {
+            bookclerk_library::control_plane::work_scope_for_subject(library, subject).await?
+        }
+        // A key no subject parses from sees nothing new.
+        None => {
+            library.mark_follow_seen(&row, started).await?;
+            return Ok((false, 0));
+        }
+    };
+    if scope
+        .as_ref()
+        .is_some_and(|s| s.hides_name(facet(row.kind), &followed.entity.name))
+    {
+        library.mark_follow_seen(&row, started).await?;
+        return Ok((false, 0));
+    }
+    let known: BTreeSet<String> = library
+        .works_known_after(&followed.work_ids, row.seen_at, started)
         .await?;
-    let new: Vec<String> = if known_since.is_empty() {
-        Vec::new()
-    } else {
-        let ids: Vec<String> = known_since.iter().cloned().collect();
-        let held = library.held_works(&ids).await?;
-        followed
-            .work_ids
-            .iter()
-            .filter(|w| known_since.contains(*w) && !held.contains(*w))
-            .cloned()
-            .collect()
+    let known_since: Vec<String> = followed
+        .work_ids
+        .iter()
+        .filter(|w| known.contains(*w))
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let scope_failed = |(status, _): WorksError| {
+        anyhow::anyhow!("the follower's scope could not be applied ({status})")
     };
     let mut made = 0usize;
-    if let Some(track) = row.wish_track.as_deref() {
+    if let (Some(track), false) = (row.wish_track.as_deref(), known_since.is_empty()) {
         // Only the new entries: the route wished for the backlog, and an
         // entry the person stopped wishing for is not wished for again.
-        // Every new entry, however many: the seen time moves past them
-        // all, so one left out would never be wished for.
-        if !new.is_empty() {
-            let only: BTreeSet<String> = new.iter().cloned().collect();
-            made = library
-                .wish_followed_track(
-                    row.identity_id,
-                    &followed.work_ids,
-                    track,
-                    Some(&only),
-                    only.len(),
-                )
-                .await?;
+        // Every new entry however many, and whatever else the library
+        // holds of it: the seen time moves past them all, so one left out
+        // would never be wished for, and the wish checks holdings in its
+        // own track.
+        let groups =
+            bookclerk_library::group_by_track(&library.work_recordings(&followed.work_ids).await?);
+        if let Some(group) = groups.iter().find(|g| g.track.key() == track) {
+            let only: BTreeSet<String> = admitted(
+                state,
+                library,
+                &known_since,
+                Some(group),
+                scope.as_ref(),
+                ROUTE,
+            )
+            .await
+            .map_err(scope_failed)?
+            .into_iter()
+            .collect();
+            if !only.is_empty() {
+                made = library
+                    .wish_followed_track(
+                        row.identity_id,
+                        &followed.work_ids,
+                        track,
+                        Some(&only),
+                        only.len(),
+                    )
+                    .await?;
+            }
         }
     }
     let mut sent = false;
-    if row.notify && !new.is_empty() {
-        if let Some(DiscoverSubject::User(user_id)) = DiscoverSubject::parse(&row.subject_key) {
-            sent = notify_new_titles(state, library, user_id, row.kind, &followed, &new).await;
+    if let (true, Some(DiscoverSubject::User(user_id))) = (row.notify, subject) {
+        // The titles the library does not hold in any recording, of those
+        // the follower may see.
+        let new: Vec<String> = if known_since.is_empty() {
+            Vec::new()
+        } else {
+            let visible = admitted(state, library, &known_since, None, scope.as_ref(), ROUTE)
+                .await
+                .map_err(scope_failed)?;
+            let held = library.held_works(&visible).await?;
+            visible.into_iter().filter(|w| !held.contains(w)).collect()
+        };
+        if !new.is_empty() {
+            sent = notify_new_titles(state, library, user_id, row.kind, &followed, &new).await?;
         }
     }
-    library.mark_follow_seen(row, started).await?;
+    library.mark_follow_seen(&row, started).await?;
     Ok((sent, made))
 }
 
-/// Sends one patron notification naming a follow's new titles. Best
-/// effort: a failure is logged.
+/// Sends one patron notification naming a follow's new titles.
 ///
 /// # Returns
 ///
-/// True when it was accepted.
+/// True when it was accepted; false when none of the titles could be
+/// named, or the notification can never be accepted (it breaks a message
+/// rule, or its patron is gone), which is logged.
+///
+/// # Errors
+///
+/// A failed read, or a refusal another try may get past, so the follow
+/// keeps its seen time and the next check sends it.
 async fn notify_new_titles(
     state: &AppState,
     library: &LibraryStore,
     user_id: i64,
     kind: FollowKind,
-    followed: &bookclerk_library::FollowedWorks,
+    followed: &FollowedWorks,
     new: &[String],
-) -> bool {
-    let titles: Vec<String> = match library.works_by_ids(new).await {
-        Ok(found) => new
-            .iter()
-            .filter_map(|id| found.get(id).map(|w| w.title.clone()))
-            .collect(),
-        Err(err) => {
-            warn!(error = %err, "follow check: titles could not be read");
-            return false;
-        }
-    };
+) -> anyhow::Result<bool> {
+    let found = library.works_by_ids(new).await?;
+    let titles: Vec<String> = new
+        .iter()
+        .filter_map(|id| found.get(id).map(|w| w.title.clone()))
+        .collect();
     let Some(first) = titles.first() else {
-        return false;
+        return Ok(false);
     };
     let name = &followed.entity.name;
     let title = match titles.len() {
@@ -693,11 +855,12 @@ async fn notify_new_titles(
     };
     let limits = crate::notify_jobs::notify_queue_limits(state).await;
     match library.route_notification(&notification, limits).await {
-        Ok(_) => true,
-        Err(err) => {
+        Ok(_) => Ok(true),
+        Err(err @ (LibraryError::Invalid(_) | LibraryError::NotFound(_))) => {
             warn!(error = %err, user_id, "follow check: a notification was refused");
-            false
+            Ok(false)
         }
+        Err(err) => Err(err.into()),
     }
 }
 

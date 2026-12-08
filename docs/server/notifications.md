@@ -46,7 +46,7 @@ types are:
 | Type | Audience | Sent when |
 | --- | --- | --- |
 | `test` | `operational` | An administrator sends a channel the test notification |
-| `follow_new_title` | `patron` | A store lists a new title in a series or by a person the patron follows, with notifications on (see [Follows](../internals/discovery.md#follows)) |
+| `follow_new_title` | `patron` | Bookclerk first learns of a title in a series or by a person the patron follows, after the follow's last check, with notifications on (see [Follows](../internals/discovery.md#follows)) |
 
 ## Channels and routes (administrators)
 

@@ -377,6 +377,8 @@ pub(crate) async fn run_catalog_fill(
     let scheme = source.plugin_key().to_string();
     let mut listed = 0usize;
     let mut books = 0usize;
+    // Whether this run queued a follow check for the books it pooled.
+    let mut check_queued = false;
     let mut tried: BTreeSet<(String, String, String, String)> = BTreeSet::new();
     'run: while listed < TARGETS_PER_RUN {
         let day = Utc::now().format("%Y-%m-%d").to_string();
@@ -423,6 +425,15 @@ pub(crate) async fn run_catalog_fill(
                 bookclerk_discover::fill_target(source.as_ref(), &library, &target, remaining)
                     .await;
             remaining = remaining.saturating_sub(report.calls);
+            // New titles a follower may want to hear about, or a followed
+            // series to wish for: queued as soon as any are pooled, so a
+            // later page that fails, or an error that ends the run, does
+            // not leave them unchecked. The debounce folds the rest of the
+            // run in.
+            if report.books > 0 && !check_queued {
+                crate::follows::queue_check(state, crate::follows::CHECK_DEBOUNCE).await;
+                check_queued = true;
+            }
             library
                 .add_catalog_fill_calls(&scheme, &day, report.calls)
                 .await?;
@@ -465,11 +476,6 @@ pub(crate) async fn run_catalog_fill(
             }
             tokio::time::sleep(FILL_PAUSE).await;
         }
-    }
-    // New titles a follower may want to hear about, or a followed series
-    // to wish for.
-    if books > 0 {
-        crate::follows::queue_check(state, crate::follows::CHECK_DEBOUNCE).await;
     }
     Ok(format!(
         "instance={instance} listed {listed} series, people or related lists, pooled {books} book(s)"
@@ -970,7 +976,7 @@ mod tests {
                     &bookclerk_library::FollowChoice {
                         kind: bookclerk_library::FollowKind::Series,
                         id: &series,
-                        notify: true,
+                        notify: Some(true),
                         wish_track: None,
                     },
                 )
