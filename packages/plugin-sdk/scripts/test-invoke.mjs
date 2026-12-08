@@ -375,7 +375,7 @@ class Session extends AdapterDatabaseSession {
       returning: true,
       affectedRows: true,
       schemaMigrations: false,
-      // Past one scalar: the adapter clamps it before the host sees it.
+      // Past one scalar: frames that large travel as a stream.
       maxStreamedResultBytes: 64 * 1024 * 1024,
       maxStreamedResultRows: 250_000,
     };
@@ -386,7 +386,16 @@ class Session extends AdapterDatabaseSession {
       case "frames-small":
         return new Uint8Array([1, 2, 3, 4]);
       case "frames-big":
-        return new Uint8Array(262_145);
+        return new Uint8Array(262_145).fill(7);
+      case "frames-lazy":
+      case "frames-dropped":
+        return () => {
+          calls.lazyOpened = request.operationId;
+          return (async function* () {
+            yield new Uint8Array([9, 8]);
+            yield new Uint8Array([7]);
+          })();
+        };
       default:
         // A look-alike that is not a real Uint8Array.
         return { byteLength: 4, length: 4 };
@@ -2009,14 +2018,15 @@ const jobParams = (commandType) => ({
   assert.equal(caps.value.schemaMigrations, false);
   assert.equal(
     caps.value.maxStreamedResultBytes,
-    262_144,
-    "an isolate adapter's streamed budget is clamped to one scalar",
+    64 * 1024 * 1024,
+    "an isolate adapter's streamed budget reaches the host as advertised",
   );
   assert.equal(caps.value.maxStreamedResultRows, 250_000, "the row budget is kept");
 
-  // executeStreamed: frames within one scalar travel inline, frames past it
-  // are a typed limit error, and anything but a Uint8Array is an internal
-  // error (never encoded from a look-alike's `length`).
+  // executeStreamed: frames within one scalar travel inline; frames past it,
+  // and frames the adapter makes on the host's read, travel as a stream the
+  // host opens later; anything but a Uint8Array or a function is refused
+  // (never encoded from a look-alike's `length`).
   const streamedRequest = (operationId) => ({
     request: {
       operationId,
@@ -2027,33 +2037,54 @@ const jobParams = (commandType) => ({
       receipt: { guestLen: 0, guestHash: "" },
     },
   });
-  const inline = decodeReply(
-    await invoke(
+  const streamed = async (operationId) => {
+    const reply = await invoke(
       "AdapterDatabaseSession",
       "executeStreamed",
       W.AdapterDatabaseSessionExecuteStreamedParamsCodec,
-      streamedRequest("frames-small"),
+      streamedRequest(operationId),
       { target: id },
-    ),
-    W.AdapterDatabaseSessionExecuteStreamedResultsCodec,
-  );
+    );
+    return {
+      reply,
+      result: decodeReply(reply, W.AdapterDatabaseSessionExecuteStreamedResultsCodec),
+    };
+  };
+  const readBody = async (descriptor) => {
+    const opened = await adapter.openFetchStream(descriptor.id);
+    assert.ok(opened.ok, `the stream opens: ${JSON.stringify(opened.err)}`);
+    return new Uint8Array(await new Response(opened.ok).arrayBuffer());
+  };
+  const inline = (await streamed("frames-small")).result;
   assert.equal(inline.kind, "inline");
   assert.deepEqual(Array.from(inline.value), [1, 2, 3, 4]);
   assert.equal(calls.streamed.operationId, "frames-small");
   assert.equal(calls.streamed.isolation, "atomicBatch");
-  const tooBig = decodeReply(
-    await invoke(
-      "AdapterDatabaseSession",
-      "executeStreamed",
-      W.AdapterDatabaseSessionExecuteStreamedParamsCodec,
-      streamedRequest("frames-big"),
-      { target: id },
-    ),
-    W.AdapterDatabaseSessionExecuteStreamedResultsCodec,
-  );
-  assert.equal(tooBig.kind, "err");
-  assert.equal(tooBig.value.code, "limit_exceeded");
-  assert.match(tooBig.value.message, /maxScalarBytes/);
+
+  const big = await streamed("frames-big");
+  assert.equal(big.result.kind, "stream", "frames past one scalar travel as a stream");
+  assert.equal(big.result.value.kind, "fetchStream");
+  assert.deepEqual(big.reply.caps, [big.result.value]);
+  const bigBody = await readBody(big.result.value);
+  assert.equal(bigBody.byteLength, 262_145);
+  assert.ok(bigBody.every((b) => b === 7));
+
+  calls.lazyOpened = undefined;
+  const lazy = await streamed("frames-lazy");
+  assert.equal(lazy.result.kind, "stream");
+  assert.equal(calls.lazyOpened, undefined, "lazy frames are made on the host's read, not before");
+  assert.deepEqual(Array.from(await readBody(lazy.result.value)), [9, 8, 7]);
+  assert.equal(calls.lazyOpened, "frames-lazy");
+  const again = await adapter.openFetchStream(lazy.result.value.id);
+  assert.equal(again.err?.code, "not_found", "a stream opens once");
+
+  calls.lazyOpened = undefined;
+  const unread = await streamed("frames-dropped");
+  await adapter.releaseFetchStream(unread.result.value.id);
+  const releasedStream = await adapter.openFetchStream(unread.result.value.id);
+  assert.equal(releasedStream.err?.code, "not_found", "a stream the host let go of is released");
+  assert.equal(calls.lazyOpened, undefined, "a released stream never runs its query");
+
   const lookAlike = await invoke(
     "AdapterDatabaseSession",
     "executeStreamed",
@@ -2061,7 +2092,10 @@ const jobParams = (commandType) => ({
     streamedRequest("frames-fake"),
     { target: id },
   );
-  assert.equal(lookAlike.status, 500, "a non-Uint8Array reply is an internal error");
+  const refused = decodeReply(lookAlike, W.AdapterDatabaseSessionExecuteStreamedResultsCodec);
+  assert.equal(refused.kind, "err", "a look-alike answer is refused, not encoded");
+  assert.equal(refused.value.code, "internal");
+  assert.deepEqual(lookAlike.caps, []);
 
   const relations = decodeReply(
     await invoke(

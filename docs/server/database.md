@@ -1011,8 +1011,10 @@ After `openSession` the host calls the typed
   arrives whole instead of being re-read in smaller pieces. On a native
   guest (such as first-party sqlite and Postgres), a read-only batch's
   rows stream from the engine as they are produced, and a plugin's reads
-  on database bindings that guest serves reach it the same way; an
-  isolate (workerd) guest answers within one buffered scalar. First-party
+  on database bindings that guest serves reach it the same way. An
+  isolate (workerd) guest built on the TypeScript or Python SDK streams
+  too: its batch runner sends a read's rows as a `ByteSource` while the
+  batch runs, and inlines only a reply that fits one scalar. First-party
   sqlite and Postgres stream up to 64 MiB and 250 000 rows. A result past the streamed budget still fails
   closed with `limit_exceeded`. Against a guest that doesn't stream, those
   reads fall back to pieces, halving a piece whose inline result would

@@ -2716,10 +2716,12 @@ a raw SeaORM `begin()` on an adapter-backed connection also opens a
 transaction handle, capped at 10 seconds. The host turns a commit that fails without a typed answer (the guest exited,
 the call was cut off) into `outcome_unknown`.
 
-On a native adapter, a read-only `executeStreamed` batch (every statement a
-row-returning `SELECT`, with no guest receipt) sends its rows while it runs,
-in one read transaction; any other batch commits before its first frame. An
-isolate (workerd) adapter answers within one buffered scalar. Adapters that
+A read-only `executeStreamed` batch (every statement a row-returning
+`SELECT`, with no guest receipt) sends its rows while it runs, in one read
+transaction; any other batch commits before its first frame. An isolate
+(workerd) adapter's frames past one scalar, or made by a function on the
+host's read, travel as a `ByteSource` (the TypeScript and Python batch
+runners do both). Adapters that
 do not stream advertise `0` for both streamed caps and answer `unsupported`
 (see [Streamed results](sql-contract/v1.md#streamed-results)).
 

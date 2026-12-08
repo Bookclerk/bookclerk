@@ -31,6 +31,8 @@ import {
   type SettledOpen,
   type StreamedFetch,
 } from "./fetch-stream.js";
+import { prepareStreamedFrames } from "./db-stream-reply.js";
+import type { StreamedFrames } from "./db-adapter.js";
 import "./cloudflare-workers.d.ts";
 import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
 import {
@@ -867,19 +869,24 @@ export class AdapterDatabaseSession extends RpcTarget {
 
   /**
    * The same atomic batch as {@link AdapterDatabaseSession.execute}, answered
-   * as concatenated `ExecuteStreamFrame` messages counted against the
-   * advertised `maxStreamedResultBytes` / `maxStreamedResultRows`; optional.
-   * Adapters that advertise `0` for both leave the default, which answers
-   * `unsupported`. An isolate adapter's frames travel inside one invoke
-   * reply, so its streamed budget is clamped to `MAX_SCALAR_BYTES` (256 KiB)
-   * and larger frames are a `limit_exceeded` (`maxScalarBytes`) error.
-   * `executeAdapterBatchStreamed` runs the batch, stores the replay receipt
-   * and checks that bound before it commits.
+   * as `ExecuteStreamFrame` messages counted against the advertised
+   * `maxStreamedResultBytes` / `maxStreamedResultRows`; optional. Adapters
+   * that advertise `0` for both leave the default, which answers
+   * `unsupported`.
+   *
+   * Return the frames whole as a `Uint8Array`, or a {@link StreamedFrames}
+   * function the SDK calls when the host reads the reply, so a read runs and
+   * leaves the isolate while the host drains it. Frames past one scalar
+   * (`MAX_SCALAR_BYTES`) travel as a stream either way. A batch that writes
+   * must commit before it answers, so no tentative row is ever sent.
+   * `executeAdapterBatchStreamed` does both: it answers a small read-only
+   * batch inline, streams a larger one, and commits any other batch, with
+   * its replay receipt, first.
    *
    * @param _request - Proven statements plus isolation and receipt.
-   * @returns Every frame of the committed reply, concatenated.
+   * @returns The frames, or a function that makes them on the host's read.
    */
-  executeStreamed(_request: AdapterExecuteRequest): Promise<Uint8Array> {
+  executeStreamed(_request: AdapterExecuteRequest): Promise<Uint8Array | StreamedFrames> {
     return Promise.reject(unsupported("executeStreamed"));
   }
 
@@ -2858,6 +2865,39 @@ const STOREFRONT_METHODS = Object.freeze([
 ]);
 
 /**
+ * Verbs the bridge uses on a body this isolate registered (a storefront's
+ * fetched file, an adapter's streamed frames).
+ */
+const STREAM_BODY_VERBS: ReadonlySet<string> = new Set([
+  "openFetchStream",
+  "releaseFetchStreams",
+  "fetchStreamFailure",
+]);
+
+/**
+ * Answers one of {@link STREAM_BODY_VERBS}: `openFetchStream` opens a body
+ * when the host reads it, `releaseFetchStreams` drops the ones the host let
+ * go of unopened, and `fetchStreamFailure` answers what a body failed with
+ * after sending bytes.
+ *
+ * @param method - The verb.
+ * @param args - Its arguments.
+ * @returns The verb's answer; an open is settled, not thrown, because a
+ *   thrown error loses its code on the RPC hop.
+ */
+function streamBodyVerb(method: string, args: unknown[]): unknown {
+  if (method === "openFetchStream") {
+    return settleOpenFetchStream(String(args[0] ?? ""));
+  }
+  if (method === "releaseFetchStreams") {
+    const ids = Array.isArray(args[0]) ? args[0].map(String) : [];
+    releaseFetchStreams(ids);
+    return null;
+  }
+  return takeFetchStreamFailure(String(args[0] ?? ""));
+}
+
+/**
  * `storefront` entrypoint (`ContentSource` interface). Export it as
  * `export class Storefront extends StorefrontEntrypoint`. Every method takes
  * and returns the typed ABI structs generated from `schema/plugin.capnp`.
@@ -2886,18 +2926,7 @@ export class StorefrontEntrypoint<
     method: string,
     ...args: unknown[]
   ): Promise<unknown> {
-    if (method === "openFetchStream") {
-      // Settled, not thrown: a thrown error loses its code on the RPC hop.
-      return settleOpenFetchStream(String(args[0] ?? ""));
-    }
-    if (method === "releaseFetchStreams") {
-      const ids = Array.isArray(args[0]) ? args[0].map(String) : [];
-      releaseFetchStreams(ids);
-      return null;
-    }
-    if (method === "fetchStreamFailure") {
-      return takeFetchStreamFailure(String(args[0] ?? ""));
-    }
+    if (STREAM_BODY_VERBS.has(method)) return streamBodyVerb(method, args);
     const result = await super.bookclerkInvoke(context, method, ...args);
     return method === "fetchTitle" ? prepareFetchReply(result as StreamedFetch) : result;
   }
@@ -3543,10 +3572,13 @@ export class DatabaseAdapterEntrypoint<
 
   /**
    * Adapter dispatch: `openSession` → session id; `dropUnit`; `session` → call
-   * on a retained session (`args` = `[id, method, ...params]`).
+   * on a retained session (`args` = `[id, method, ...params]`). A streamed
+   * answer past one scalar, or made on the host's read, stays in this isolate
+   * behind a marker, and `openFetchStream`, `releaseFetchStreams` and
+   * `fetchStreamFailure` serve it as they serve a storefront's files.
    *
    * @param context - Granted bindings for this invocation.
-   * @param method - `openSession`, `dropUnit`, or `session`.
+   * @param method - `openSession`, `dropUnit`, `session`, or a stream body verb.
    * @param args - Method arguments.
    * @returns Session id for `openSession`, else the session method result.
    * @internal
@@ -3588,13 +3620,15 @@ export class DatabaseAdapterEntrypoint<
       applyInvocationEnv(this, context);
       this.invocation = invocationOf(context);
       try {
-        return await (target as (...a: unknown[]) => unknown).apply(session, params);
+        const result = await (target as (...a: unknown[]) => unknown).apply(session, params);
+        return name === "executeStreamed" ? prepareStreamedFrames(result) : result;
       } catch (err) {
         throw name === "commitTransaction" ? untypedCommitFailure(err) : err;
       } finally {
         if (name === "close") ADAPTER_SESSIONS.delete(id as string);
       }
     }
+    if (STREAM_BODY_VERBS.has(method)) return streamBodyVerb(method, args);
     return super.bookclerkInvoke(context, method, ...args);
   }
 }

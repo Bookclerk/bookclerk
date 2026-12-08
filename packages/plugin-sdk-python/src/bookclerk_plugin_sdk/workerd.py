@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import inspect
 import json
@@ -2825,26 +2826,11 @@ class StorefrontEntrypoint(NamedEntrypoint):
         Raises:
             PluginError: ``unsupported`` for methods outside ``bookclerk_methods``.
         """
-        from .fetch_stream import open_fetch_stream, prepare_fetch_reply, release_fetch_streams
+        from .fetch_stream import prepare_fetch_reply
 
         method = str(method)
-        if method == "openFetchStream":
-            # Settled, not raised: a raised error loses its code and details
-            # on the Workers RPC hop to the adapter, which throws it again.
-            try:
-                value = await open_fetch_stream(str(py(args[0]) if args else ""))
-            except PluginError as err:
-                return js(_err_arm(err))
-            return js({"ok": bytes(value) if isinstance(value, bytearray) else value})
-        if method == "releaseFetchStreams":
-            ids = py(args[0]) if args else []
-            release_fetch_streams([str(i) for i in ids] if isinstance(ids, list) else [])
-            return None
-        if method == "fetchStreamFailure":
-            # A Python body is bytes or a JavaScript ``Response`` or
-            # ``ReadableStream``, none of which can fail with a typed error
-            # after sending bytes, so nothing is ever recorded.
-            return None
+        if method in _STREAM_BODY_VERBS:
+            return await _stream_body_verb(method, args)
         if method == "fetchTitle":
             target = getattr(self, method, None)
             if method not in type(self).bookclerk_methods or not callable(target):
@@ -3325,13 +3311,201 @@ def _fresh_session_id() -> str:
     return secrets.token_hex(16)
 
 
+_STREAM_BODY_VERBS: frozenset[str] = frozenset(
+    {"openFetchStream", "releaseFetchStreams", "fetchStreamFailure"}
+)
+"""Verbs the bridge uses on a body this isolate registered (a storefront's
+fetched file, an adapter's streamed frames)."""
+
+
+async def _stream_body_verb(method: str, args: tuple[Any, ...]) -> Any:
+    """Answer one of :data:`_STREAM_BODY_VERBS`.
+
+    ``openFetchStream`` opens a body when the host reads it, answering
+    ``{"ok": body}`` or ``{"err": {"code", "message", "details"}}`` (settled,
+    not raised: a raised error loses its code and details on the Workers RPC
+    hop); ``releaseFetchStreams`` drops the ones the host let go of unopened;
+    ``fetchStreamFailure`` answers ``None``, since no Python body records a
+    typed error after sending bytes.
+
+    Args:
+        method: The verb.
+        args: Its arguments.
+
+    Returns:
+        The verb's answer, converted with :func:`js`.
+    """
+    from .fetch_stream import open_fetch_stream, release_fetch_streams
+
+    if method == "openFetchStream":
+        try:
+            value = await open_fetch_stream(str(py(args[0]) if args else ""))
+        except PluginError as err:
+            return js(_err_arm(err))
+        return js({"ok": bytes(value) if isinstance(value, bytearray) else value})
+    if method == "releaseFetchStreams":
+        ids = py(args[0]) if args else []
+        release_fetch_streams([str(i) for i in ids] if isinstance(ids, list) else [])
+        return None
+    # A Python body is bytes, a JavaScript ``Response`` or ``ReadableStream``,
+    # or frames from Python, none of which records a typed error after
+    # sending bytes (a streamed read ends with its own ``err`` frame).
+    return None
+
+
+def prepare_streamed_frames(value: Any) -> Any:
+    """What ``executeStreamed`` returned, as it crosses to the bridge.
+
+    Frames within one scalar stay ``bytes``. Larger frames, and a function
+    that makes the frames on the host's read, are registered in this isolate
+    (see :mod:`bookclerk_plugin_sdk.fetch_stream`) and replaced by
+    ``{"fetchStream": id}``; the bridge answers the host with a byte stream
+    it opens through ``openFetchStream``.
+
+    Args:
+        value: The session's answer.
+
+    Returns:
+        The bytes, or the marker.
+
+    Raises:
+        PluginError: ``internal`` when the answer is neither bytes nor a
+            function; ``unavailable`` when the registry is full.
+    """
+    from .fetch_stream import register_fetch_reply, register_fetch_stream
+
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        frames = bytes(value)
+        if len(frames) <= MAX_SCALAR_BYTES:
+            return frames
+        # Bytes past one scalar are a write's frames (reads arrive as a
+        # function): the batch committed, so the reply must not be refused
+        # or dropped for room, here or in the bridge.
+        [stream_id] = register_fetch_reply([lambda: frames], pinned=True)
+        return {"fetchStream": stream_id, "pinned": True}
+    if callable(value):
+        make = value
+
+        async def opened() -> Any:
+            made = make()
+            if inspect.isawaitable(made):
+                made = await made
+            return _frames_body(made)
+
+        return {"fetchStream": register_fetch_stream(opened)}
+    raise PluginError.from_wire(
+        "internal",
+        "executeStreamed must return bytes of frames or a function that makes them",
+    )
+
+
+def _frames_body(source: Any) -> Any:
+    """Streamed frames as a body the registry hands the bridge.
+
+    Args:
+        source: ``bytes``, an async iterable of ``bytes``, or a JavaScript
+            ``ReadableStream``.
+
+    Returns:
+        ``bytes``, a JavaScript byte stream over the iterable (inside the
+        isolate; under the authoring stubs the iterator itself), or the
+        stream unchanged.
+    """
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        return bytes(source)
+    if hasattr(source, "__aiter__"):
+        return _js_byte_stream(source.__aiter__())
+    return source
+
+
+def _js_byte_stream(chunks: Any) -> Any:
+    """A JavaScript byte ``ReadableStream`` pulled from a Python async iterator.
+
+    Each pull takes one chunk; a cancel closes the iterator, which runs its
+    ``finally`` (a streamed read rolls back there). Under the authoring
+    stubs there is no JavaScript, so the iterator itself is returned.
+
+    Args:
+        chunks: Async iterator of ``bytes``.
+
+    Returns:
+        The stream, or ``chunks`` outside the isolate.
+    """
+    if _to_js is None or Object is None:
+        return chunks
+    from js import ReadableStream, Uint8Array  # type: ignore[import-not-found]
+    from pyodide.ffi import create_proxy  # type: ignore[import-not-found]
+
+    proxies: list[Any] = []
+    in_flight: asyncio.Task[Any] | None = None
+
+    def destroy() -> None:
+        # The JavaScript side holds the proxies until the stream settles.
+        for proxy in proxies:
+            with contextlib.suppress(Exception):
+                proxy.destroy()
+        proxies.clear()
+
+    async def pull(controller: Any) -> None:
+        nonlocal in_flight
+        # Empty chunks are skipped here: a pull that enqueues nothing is not
+        # called again, which would stall the stream.
+        while True:
+            in_flight = asyncio.ensure_future(chunks.__anext__())
+            try:
+                chunk = await in_flight
+            except StopAsyncIteration:
+                controller.close()
+                request = getattr(controller, "byobRequest", None)
+                if request is not None:
+                    request.respond(0)
+                destroy()
+                return
+            except BaseException:
+                # The stream errors and is never pulled or cancelled again.
+                destroy()
+                raise
+            finally:
+                in_flight = None
+            if chunk:
+                controller.enqueue(Uint8Array.new(_to_js(bytes(chunk))))
+                return
+
+    async def cancel(_reason: Any = None) -> None:
+        # ``aclose`` refuses while a step is running, so let the pending pull
+        # finish first; the generator's ``finally`` then rolls a read back.
+        pending = in_flight
+        if pending is not None:
+            with contextlib.suppress(BaseException):
+                await pending
+        close = getattr(chunks, "aclose", None)
+        try:
+            if close is not None:
+                await close()
+        finally:
+            destroy()
+
+    pull_proxy = create_proxy(pull)
+    cancel_proxy = create_proxy(cancel)
+    proxies.extend([pull_proxy, cancel_proxy])
+    source = _to_js(
+        {"type": "bytes", "pull": pull_proxy, "cancel": cancel_proxy},
+        dict_converter=Object.fromEntries,
+    )
+    return ReadableStream.new(source)
+
+
 class DatabaseAdapterEntrypoint(NamedEntrypoint):
     """``databaseAdapter`` entrypoint: opens typed SQL sessions for the host library.
 
     The adapter isolate drives sessions through two dispatch verbs on
     :meth:`bookclerkInvoke`: ``openSession`` returns a fresh session id, and
     ``session(id, method, *params)`` calls ``method`` on the retained
-    :class:`AdapterDatabaseSession`; ``close`` releases the entry.
+    :class:`AdapterDatabaseSession`; ``close`` releases the entry. A streamed
+    answer past one scalar, or made on the host's read, stays in this isolate
+    behind a marker (:func:`prepare_streamed_frames`), and ``openFetchStream``,
+    ``releaseFetchStreams`` and ``fetchStreamFailure`` serve it as they serve
+    a storefront's files.
     """
 
     bookclerk_methods = ("openSession", "dropUnit")
@@ -3359,7 +3533,8 @@ class DatabaseAdapterEntrypoint(NamedEntrypoint):
 
         Args:
             context: Granted bindings for this invocation.
-            method: ``openSession``, ``dropUnit``, or ``session``.
+            method: ``openSession``, ``dropUnit``, ``session``, or a stream
+                body verb.
             *args: For ``session``: ``(id, session_method, *params)``.
 
         Returns:
@@ -3408,7 +3583,11 @@ class DatabaseAdapterEntrypoint(NamedEntrypoint):
             finally:
                 if name == "close":
                     _ADAPTER_SESSIONS.pop(session_id, None)
+            if name == "executeStreamed":
+                result = prepare_streamed_frames(result)
             return js(result)
+        if method in _STREAM_BODY_VERBS:
+            return await _stream_body_verb(method, args)
         return await super().bookclerkInvoke(context, method, *args)
 
 
@@ -3732,21 +3911,27 @@ class AdapterDatabaseSession:
         """Typed atomic batch (``ExecuteRequest`` → ``ExecuteReply``)."""
         raise _unsupported("execute")
 
-    async def executeStreamed(self, _request: abi.AdapterExecuteRequest) -> bytes:
+    async def executeStreamed(self, _request: abi.AdapterExecuteRequest) -> Any:
         """The same atomic batch as ``execute``, answered as ``ExecuteStreamFrame`` bytes.
 
         The frames are counted against the advertised ``maxStreamedResultBytes``
         / ``maxStreamedResultRows``; adapters that advertise ``0`` for both
         keep this default, which answers ``unsupported``. The request carries
         the proven statements plus ``isolation`` and ``receipt``, like the
-        adapter-side ``execute`` envelope. An isolate adapter's frames travel
-        inside one invoke reply, so they must fit ``MAX_SCALAR_BYTES``;
-        ``db_value.execute_adapter_batch_streamed`` runs the batch, stores the
-        replay receipt and checks that bound and the advertised streamed
-        budget before it commits.
+        adapter-side ``execute`` envelope.
+
+        Return the frames whole as ``bytes``, or a function the SDK calls when
+        the host reads the reply (returning ``bytes`` or an async iterable of
+        ``bytes``), so a read runs and leaves the isolate while the host
+        drains it. Frames past one scalar (``MAX_SCALAR_BYTES``) travel as a
+        stream either way. A batch that writes must commit before it answers,
+        so no tentative row is ever sent.
+        ``db_value.execute_adapter_batch_streamed`` does both: it answers a
+        small read-only batch inline, streams a larger one, and commits any
+        other batch, with its replay receipt, first.
 
         Returns:
-            Every frame of the committed reply, concatenated.
+            The frames, or a function that makes them on the host's read.
         """
         raise _unsupported("executeStreamed")
 
