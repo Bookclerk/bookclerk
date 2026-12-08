@@ -5482,6 +5482,19 @@ struct DbStatement {
   maxRows @3 :UInt32;
   # Which outcome parts to return.
   resultSelection @4 :DbResultSelection;
+  # Execute-many: when non-empty the statement runs once per set, in order,
+  # inside the batch's transaction, and `parameters` must be empty. Each set
+  # binds the statement's placeholders the way `parameters` would. Only
+  # `execute` and `returning` statements take sets. The result sums
+  # `rowsAffected` and concatenates returned rows in set order. At most
+  # `maxParameterSets` sets.
+  parameterSets @5 :List(DbParameterSet);
+}
+
+# One row of binds for an execute-many statement (`parameterSets`).
+struct DbParameterSet {
+  # Positional bind values, one per placeholder.
+  values @0 :List(DbValue);
 }
 
 # Guest statement batch for `GuestDatabase.execute`; runs atomically.
@@ -5718,6 +5731,9 @@ struct AdapterStatement {
   resultSelection @4 :DbResultSelection;
   # Typed proof bound to `sql`.
   proof @5 :ResolvedStatement;
+  # Execute-many bind sets, as `DbStatement.parameterSets`. The proof covers
+  # every set: each set binds the same type at each position, or NULL.
+  parameterSets @6 :List(DbParameterSet);
 }
 
 # Host -> adapter batch: proven statements plus isolation and receipt.
@@ -5978,6 +5994,15 @@ struct DbCapabilities {
   # the begin's lifetime, then fails with `unavailable`. `0` means the
   # adapter offers no handles.
   maxAdapterHandles @28 :UInt32;
+  # Most parameter sets one execute-many statement may carry
+  # (`DbStatement.parameterSets`). `0` means the adapter takes no
+  # execute-many statements. Each set is still held to `maxBinds` and
+  # `maxPayloadBytes`, and the whole request to `maxRequestBytes`.
+  maxParameterSets @29 :UInt32;
+  # The adapter lowers a qualifying execute-many `INSERT` to fewer physical
+  # statements (multi-row `INSERT`) instead of one per set. Results are the
+  # same either way; this only advertises the acceleration.
+  bulkInsert @30 :Bool;
 }
 
 # Result union of `AdapterDatabaseSession.bootstrap`.

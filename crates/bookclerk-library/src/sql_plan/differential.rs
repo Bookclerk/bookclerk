@@ -81,6 +81,7 @@ mod tests {
                 } else {
                     DbResultSelection::AffectedRows
                 },
+                parameter_sets: Vec::new(),
             }],
         };
         let mut catalog = crate::migrations::host_sql_type_env();

@@ -16,6 +16,17 @@ from bookclerk_plugin_sdk.db_value import (
     encode_execute_request,
     encode_execute_result_reply,
     parse_db_value,
+    run_statement,
+)
+
+GOLDEN_EXECUTE_MANY = (
+    "00000000200000000000000004000300000000000000000000000000000000000000000000000000"
+    "0000000000000000090000000a000000090000000a00000009000000270000000000000000000000"
+    "00000000000000000400000001000300000001000000000009000000ea0000001500000007000000"
+    "1500000017000000494e5345525420494e544f2074202861292056414c55455320283f2900000000"
+    "00000000020001000800000000000100050000001f000000110000001f0000000400000002000100"
+    "00000200000000000100000000000000000000000000000004000000020001000000040000000000"
+    "000000000000000001000000120000006200000000000000"
 )
 
 I64_MIN = -(2**63)
@@ -535,6 +546,8 @@ class DbValueGoldens(unittest.TestCase):
             "maxTransactionMillis": 10_000,
             "maxSnapshotMillis": 900_000,
             "maxAdapterHandles": 32,
+            "maxParameterSets": 10000,
+            "bulkInsert": True,
         }
         self.assertEqual(decode_db_capabilities_reply(encode_db_capabilities_reply(caps)), caps)
         with self.assertRaises(PluginError) as ctx:
@@ -629,6 +642,124 @@ class DbValueGoldens(unittest.TestCase):
         import asyncio
 
         asyncio.run(self._test_first_missing_column_errors())
+
+
+class ExecuteMany(unittest.TestCase):
+    """Execute-many statements: wire layout, binding and the adapter runner."""
+
+    def _request(self) -> dict:
+        return {
+            "operationId": "",
+            "requestHash": "",
+            "deadlineUnixMs": 0,
+            "statements": [
+                {
+                    "sql": "INSERT INTO t (a) VALUES (?)",
+                    "parameters": [],
+                    "kind": "execute",
+                    "maxRows": 0,
+                    "resultSelection": "affectedRows",
+                    "parameterSets": [
+                        [{"kind": "int64", "value": 1}],
+                        [{"kind": "text", "value": "b"}],
+                    ],
+                }
+            ],
+        }
+
+    def test_layout_matches_rust_and_typescript_golden(self) -> None:
+        encoded = encode_execute_request(self._request())
+        self.assertEqual(encoded.hex(), GOLDEN_EXECUTE_MANY)
+        back = decode_execute_request(encoded)
+        sets = back["statements"][0]["parameterSets"]
+        self.assertEqual(len(sets), 2)
+
+    def test_plain_request_layout_is_unchanged(self) -> None:
+        req = self._request()
+        req["statements"][0]["parameterSets"] = []
+        req["statements"][0]["parameters"] = [{"kind": "int64", "value": 1}]
+        without = dict(req)
+        stmt = dict(req["statements"][0])
+        del stmt["parameterSets"]
+        without["statements"] = [stmt]
+        self.assertEqual(encode_execute_request(req), encode_execute_request(without))
+
+    def test_bind_each_sends_every_row(self) -> None:
+        seen: list[dict] = []
+
+        async def transport(req):
+            seen.append(req)
+            return {
+                "operationId": req["operationId"],
+                "statements": [{"rows": [], "columns": [], "rowsAffected": 2}],
+                "timing": {"attemptElapsedUs": 0, "dbExecutionUs": 0, "dbTimingSource": "t"},
+            }
+
+        binding = DatabaseBinding(transport)
+
+        async def run() -> None:
+            result = await (
+                binding.prepare("INSERT INTO t (a) VALUES (?)")
+                .bind_each([[{"kind": "int64", "value": 1}], [{"kind": "int64", "value": 2}]])
+                .run()
+            )
+            self.assertEqual(result["meta"]["changes"], 2)
+            stmt = seen[-1]["statements"][0]
+            self.assertEqual(stmt["parameters"], [])
+            self.assertEqual(len(stmt["parameterSets"]), 2)
+            rebound = (
+                binding.prepare("INSERT INTO t (a) VALUES (?)")
+                .bind_each([[{"kind": "int64", "value": 1}]])
+                .bind({"kind": "int64", "value": 3})
+            )
+            await rebound.run()
+            self.assertFalse(seen[-1]["statements"][0].get("parameterSets"))
+
+        asyncio.run(run())
+        with self.assertRaises(Exception) as caught:
+            binding.prepare("INSERT INTO t (a) VALUES (?)").bind_each([])
+        self.assertEqual(getattr(caught.exception, "code", None), "invalid_params")
+
+    def test_runner_folds_sets_without_run_many(self) -> None:
+        calls: list[list] = []
+
+        class Txn:
+            async def run(self, statement):
+                calls.append([v["value"] for v in statement["parameters"]])
+                return {"rows": [statement["parameters"]], "columns": ["a"], "rowsAffected": 1}
+
+        stmt = {
+            "sql": "INSERT INTO t (a) VALUES (?) RETURNING a",
+            "parameters": [],
+            "kind": "execute",
+            "maxRows": 10,
+            "resultSelection": "rows",
+            "parameterSets": [
+                {"values": [{"kind": "int64", "value": 1}]},
+                {"values": [{"kind": "int64", "value": 2}]},
+            ],
+        }
+
+        async def run() -> None:
+            folded = await run_statement(Txn(), stmt)
+            self.assertEqual(calls, [[1], [2]])
+            self.assertEqual(folded["rowsAffected"], 2)
+            self.assertEqual([r[0]["value"] for r in folded["rows"]], [1, 2])
+
+            class Many(Txn):
+                async def run_many(self, statement):
+                    return {
+                        "rows": [],
+                        "columns": [],
+                        "rowsAffected": len(statement["parameterSets"]),
+                    }
+
+            calls.clear()
+            via_many = await run_statement(Many(), stmt)
+            self.assertEqual(calls, [])
+            self.assertEqual(via_many["rowsAffected"], 2)
+
+        asyncio.run(run())
 
 
 if __name__ == "__main__":

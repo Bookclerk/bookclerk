@@ -120,6 +120,7 @@ fn stmt(sql: &str, parameters: Vec<DbValue>) -> TypedDbStatement {
         kind,
         max_rows: 0,
         result_selection,
+        parameter_sets: Vec::new(),
     }
 }
 

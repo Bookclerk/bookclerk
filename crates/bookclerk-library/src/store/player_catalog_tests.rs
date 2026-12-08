@@ -201,6 +201,7 @@ fn player_query_envelope(
             kind: DbPlanStatementKind::Select,
             max_rows: 0,
             result_selection: DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         }],
         request_hash: String::new(),
         deadline_unix_ms: 0,

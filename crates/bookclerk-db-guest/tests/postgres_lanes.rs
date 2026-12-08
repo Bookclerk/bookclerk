@@ -82,6 +82,7 @@ fn select(op: &str, sql: &str) -> ExecuteRequest {
             kind: DbPlanStatementKind::Select,
             max_rows: 10,
             result_selection: DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         }],
         deadline_unix_ms: 0,
     }
@@ -98,6 +99,7 @@ fn write(op: &str, sql: &str) -> ExecuteRequest {
             kind: DbPlanStatementKind::Execute,
             max_rows: 0,
             result_selection: DbResultSelection::AffectedRows,
+            parameter_sets: Vec::new(),
         }],
         deadline_unix_ms: 0,
     }

@@ -175,35 +175,13 @@ pub fn validate_execute_request(
             u64::from(n_stmt),
         )));
     }
-    for stmt in &req.statements {
-        caps.admit_statement(&stmt.sql, &stmt.parameters)
+    for (index, stmt) in req.statements.iter().enumerate() {
+        bookclerk_plugin_abi::validate_execute_many_shape(index, stmt)
             .map_err(crate::LibraryError::from_abi_err)?;
-        let n_binds = u32::try_from(stmt.parameters.len()).unwrap_or(u32::MAX);
-        if caps.max_binds > 0 && n_binds > caps.max_binds {
-            return Err(crate::LibraryError::LimitExceeded(LimitExceeded::new(
-                "maxBinds",
-                u64::from(caps.max_binds),
-                u64::from(n_binds),
-            )));
-        }
-        if caps.max_payload_bytes > 0 {
-            let mut binds_len = 0usize;
-            for param in &stmt.parameters {
-                binds_len = binds_len.saturating_add(
-                    bookclerk_plugin_abi::encoded_db_value_len(param).map_err(|err| {
-                        crate::LibraryError::Other(anyhow::anyhow!(err.to_string()))
-                    })?,
-                );
-            }
-            let payload = stmt.sql.len().saturating_add(binds_len);
-            let cap = usize::try_from(caps.max_payload_bytes).unwrap_or(usize::MAX);
-            if payload > cap {
-                return Err(crate::LibraryError::LimitExceeded(LimitExceeded::new(
-                    "maxPayloadBytes",
-                    u64::from(caps.max_payload_bytes),
-                    u64::try_from(payload).unwrap_or(u64::MAX),
-                )));
-            }
+        caps.admit_parameter_sets(stmt)
+            .map_err(crate::LibraryError::from_abi_err)?;
+        for set in stmt.bind_sets() {
+            validate_statement_binds(&stmt.sql, set, caps)?;
         }
     }
     let cap = atomic_request_cap_bytes(caps);
@@ -219,6 +197,49 @@ pub fn validate_execute_request(
             u64::try_from(cap).unwrap_or(u64::MAX),
             u64::try_from(bytes).unwrap_or(u64::MAX),
         )));
+    }
+    Ok(())
+}
+
+/// Holds one statement's bind row (its `parameters`, or one execute-many
+/// set) to the statement caps: portable text and patterns, `maxBinds` and
+/// `maxPayloadBytes`.
+///
+/// # Errors
+///
+/// Returns [`crate::LibraryError::LimitExceeded`] when a cap is exceeded.
+fn validate_statement_binds(
+    sql: &str,
+    parameters: &[bookclerk_plugin_abi::DbValue],
+    caps: &DbCapabilities,
+) -> crate::error::Result<()> {
+    caps.admit_statement(sql, parameters)
+        .map_err(crate::LibraryError::from_abi_err)?;
+    let n_binds = u32::try_from(parameters.len()).unwrap_or(u32::MAX);
+    if caps.max_binds > 0 && n_binds > caps.max_binds {
+        return Err(crate::LibraryError::LimitExceeded(LimitExceeded::new(
+            "maxBinds",
+            u64::from(caps.max_binds),
+            u64::from(n_binds),
+        )));
+    }
+    if caps.max_payload_bytes > 0 {
+        let mut binds_len = 0usize;
+        for param in parameters {
+            binds_len = binds_len.saturating_add(
+                bookclerk_plugin_abi::encoded_db_value_len(param)
+                    .map_err(|err| crate::LibraryError::Other(anyhow::anyhow!(err.to_string())))?,
+            );
+        }
+        let payload = sql.len().saturating_add(binds_len);
+        let cap = usize::try_from(caps.max_payload_bytes).unwrap_or(usize::MAX);
+        if payload > cap {
+            return Err(crate::LibraryError::LimitExceeded(LimitExceeded::new(
+                "maxPayloadBytes",
+                u64::from(caps.max_payload_bytes),
+                u64::try_from(payload).unwrap_or(u64::MAX),
+            )));
+        }
     }
     Ok(())
 }
@@ -665,6 +686,7 @@ mod limits_tests {
             kind: DbPlanStatementKind::Select,
             max_rows: 0,
             result_selection: DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         }
     }
 
@@ -960,6 +982,7 @@ mod limits_tests {
             kind: DbPlanStatementKind::Execute, // overwritten by authorize
             max_rows,
             result_selection: DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         };
         let req_of = |sql: &str, max_rows: u32| ExecuteRequest {
             operation_id: "op".into(),
@@ -1002,6 +1025,7 @@ mod limits_tests {
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -1035,6 +1059,7 @@ mod limits_tests {
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -1066,6 +1091,7 @@ mod limits_tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 1,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -1100,6 +1126,7 @@ mod limits_tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 1,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -1136,6 +1163,7 @@ mod limits_tests {
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::AffectedRows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -1190,6 +1218,7 @@ mod limits_tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 1,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };

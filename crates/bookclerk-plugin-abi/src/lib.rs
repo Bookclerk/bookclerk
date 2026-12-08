@@ -73,6 +73,7 @@ pub mod ai;
 pub mod backup_ops;
 pub mod db;
 pub mod db_execute;
+pub mod db_execute_many;
 pub mod db_handles;
 pub mod db_notify;
 mod db_rpc;
@@ -189,6 +190,10 @@ pub use db_execute::{
     HOST_MIN_STATEMENTS, POSTGRES_MAX_BINDS, POSTGRES_MAX_FUNCTION_ARGS,
     POSTGRES_MAX_SCHEMA_COLUMNS, SQLITE_MAX_BINDS, SQLITE_MAX_FUNCTION_ARGS,
     SQLITE_MAX_PATTERN_BYTES, SQLITE_MAX_SCHEMA_COLUMNS, SQL_CONTRACT_VERSION,
+};
+pub use db_execute_many::{
+    bind_type_template, merge_bind_template, validate_execute_many_shape,
+    FIRST_PARTY_MAX_PARAMETER_SETS, HOST_MIN_PARAMETER_SETS,
 };
 pub use db_handles::{
     granted_lifetime, validate_handle_id, SnapshotOptions, TransactionOptions,

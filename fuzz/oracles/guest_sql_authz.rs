@@ -236,6 +236,7 @@ pub fn request_for(sql: &str, text_binds: bool) -> ExecuteRequest {
                 }
                 DbPlanStatementKind::Execute => DbResultSelection::AffectedRows,
             },
+            parameter_sets: Vec::new(),
         }],
         deadline_unix_ms: 0,
     }

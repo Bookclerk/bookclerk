@@ -86,6 +86,7 @@ async fn postgres_a_table_created_by_another_connection_is_seen_by_the_next_batc
                 kind: bookclerk_plugin_abi::DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: bookclerk_plugin_abi::DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         },

@@ -36,6 +36,7 @@ fn exec(sql: &str, parameters: Vec<DbValue>) -> TypedDbStatement {
         kind: DbPlanStatementKind::Execute,
         max_rows: 0,
         result_selection: DbResultSelection::AffectedRows,
+        parameter_sets: Vec::new(),
     }
 }
 
@@ -47,6 +48,7 @@ fn query(sql: &str, parameters: Vec<DbValue>, max_rows: u32) -> TypedDbStatement
         kind: DbPlanStatementKind::Select,
         max_rows,
         result_selection: DbResultSelection::Rows,
+        parameter_sets: Vec::new(),
     }
 }
 

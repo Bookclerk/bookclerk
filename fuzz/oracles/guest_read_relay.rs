@@ -45,6 +45,7 @@ pub fn guest_request(selector: u8) -> ExecuteRequest {
                 kind: DbPlanStatementKind::Select,
                 max_rows,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             })
             .collect(),
         deadline_unix_ms: 0,
@@ -66,6 +67,7 @@ pub fn wrapped(guest: &ExecuteRequest) -> ExecuteRequest {
             kind: DbPlanStatementKind::Select,
             max_rows: 1,
             result_selection: DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         },
     );
     wrapped.request_hash.clear();

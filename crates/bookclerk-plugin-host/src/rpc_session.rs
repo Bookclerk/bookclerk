@@ -6861,6 +6861,7 @@ mod tests {
             kind: bookclerk_plugin_sdk::DbPlanStatementKind::Select,
             max_rows: 1,
             result_selection: bookclerk_plugin_sdk::DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         };
         let request = bookclerk_plugin_sdk::ExecuteRequest {
             operation_id: "op-person-42".into(),

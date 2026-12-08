@@ -185,6 +185,7 @@ where
     typed_aggregate_scalar_cap(&mut run).await;
     typed_wide_numeric_row_cap(&mut run).await;
     typed_universal_value_matrix(&mut run).await;
+    typed_execute_many_matches_row_by_row(&mut run).await;
 }
 
 /// Universal `DbValue` round-trip through declared table columns.
@@ -245,6 +246,7 @@ where
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::AffectedRows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -263,6 +265,7 @@ where
                 kind: DbPlanStatementKind::Select,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -878,6 +881,277 @@ where
     );
 }
 
+/// Rows for the execute-many vectors: `(id, label)` with a few NULL labels.
+fn many_rows(ids: impl IntoIterator<Item = i64>) -> Vec<Vec<DbValue>> {
+    ids.into_iter()
+        .map(|id| {
+            let label = if id % 7 == 0 {
+                DbValue::Null(bookclerk_plugin_abi::DbType::Text)
+            } else {
+                DbValue::Text(format!("row-{id}"))
+            };
+            vec![DbValue::Int64(id), label]
+        })
+        .collect()
+}
+
+/// One execute-many statement.
+fn many_stmt(sql: &str, kind: DbPlanStatementKind, sets: Vec<Vec<DbValue>>) -> TypedDbStatement {
+    TypedDbStatement {
+        parameter_sets: sets,
+        ..typed_stmt(sql, kind)
+    }
+}
+
+/// The same statement once per set, as separate statements of one batch.
+fn row_by_row(
+    sql: &str,
+    kind: DbPlanStatementKind,
+    sets: Vec<Vec<DbValue>>,
+) -> Vec<TypedDbStatement> {
+    sets.into_iter()
+        .map(|set| TypedDbStatement {
+            parameters: set,
+            ..typed_stmt(sql, kind)
+        })
+        .collect()
+}
+
+/// Every row of a vector table, ordered by id, as JSON.
+async fn many_table<F, Fut>(run: &mut F, operation_id: &str, table: &str) -> Vec<JsonValue>
+where
+    F: FnMut(ExecuteRequest, u32) -> Fut,
+    Fut: Future<Output = Result<ExecuteReply, String>>,
+{
+    // Pages of 500 ids stay under every adapter's `maxResultRows`.
+    let mut rows = Vec::new();
+    for page in 0..10 {
+        let (lo, hi) = (page * 500, page * 500 + 499);
+        let reply = run(
+            typed_request(
+                &format!("{operation_id}-{page}"),
+                select_plan(&format!(
+                    "SELECT id, label FROM {table} WHERE id >= {lo} AND id <= {hi} ORDER BY id"
+                )),
+            ),
+            0,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{operation_id}: {e}"));
+        rows.extend(
+            reply.statements[0]
+                .rows
+                .iter()
+                .map(|row| JsonValue::Array(row.values.iter().map(cell_to_json).collect())),
+        );
+    }
+    rows
+}
+
+/// Execute-many answers exactly as the same statement run once per set:
+/// the same rows, summed `rowsAffected`, the same `DO NOTHING` outcomes for
+/// existing and in-request duplicates, `RETURNING` rows in set order, and
+/// all-or-nothing failure. Run with more sets than one multi-row chunk
+/// holds, so an adapter that lowers to multi-row `INSERT` crosses a chunk
+/// boundary.
+async fn typed_execute_many_matches_row_by_row<F, Fut>(run: &mut F)
+where
+    F: FnMut(ExecuteRequest, u32) -> Fut,
+    Fut: Future<Output = Result<ExecuteReply, String>>,
+{
+    use DbPlanStatementKind::{Execute, Returning};
+    run(
+        typed_request(
+            "vec-many-setup",
+            exec_plan(&[
+                "CREATE TABLE IF NOT EXISTS vec_many_bulk (id BIGINT PRIMARY KEY, label TEXT)",
+                "CREATE TABLE IF NOT EXISTS vec_many_rows (id BIGINT PRIMARY KEY, label TEXT)",
+                "DELETE FROM vec_many_bulk",
+                "DELETE FROM vec_many_rows",
+            ]),
+        ),
+        0,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("execute-many setup: {e}"));
+
+    // Plain inserts across chunk boundaries (1,203 rows).
+    let insert = |table: &str| format!("INSERT INTO {table} (id, label) VALUES (?, ?)");
+    let rows = many_rows(1..=1203);
+    let bulk = run(
+        typed_request(
+            "vec-many-insert",
+            vec![many_stmt(&insert("vec_many_bulk"), Execute, rows.clone())],
+        ),
+        0,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("execute-many insert: {e}"));
+    assert_eq!(bulk.statements.len(), 1, "one statement, one result");
+    assert_eq!(bulk.statements[0].rows_affected, 1203);
+    for (i, chunk) in rows.chunks(90).enumerate() {
+        run(
+            typed_request(
+                &format!("vec-many-insert-rows-{i}"),
+                row_by_row(&insert("vec_many_rows"), Execute, chunk.to_vec()),
+            ),
+            0,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("row-by-row insert: {e}"));
+    }
+    let bulk_rows = many_table(run, "vec-many-read-bulk", "vec_many_bulk").await;
+    assert_eq!(bulk_rows.len(), 1203);
+    assert_eq!(
+        bulk_rows,
+        many_table(run, "vec-many-read-rows", "vec_many_rows").await,
+        "execute-many inserts the same rows as one statement per set"
+    );
+
+    // `DO NOTHING`: existing keys and a key repeated inside the request.
+    let conflict = |table: &str| {
+        format!("INSERT INTO {table} (id, label) VALUES (?, ?) ON CONFLICT (id) DO NOTHING")
+    };
+    let mut sets = many_rows(1195..=1210);
+    sets.extend(many_rows([1208, 1300, 1300]));
+    let bulk = run(
+        typed_request(
+            "vec-many-conflict",
+            vec![many_stmt(&conflict("vec_many_bulk"), Execute, sets.clone())],
+        ),
+        0,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("execute-many conflict: {e}"));
+    let per_set = run(
+        typed_request(
+            "vec-many-conflict-rows",
+            row_by_row(&conflict("vec_many_rows"), Execute, sets),
+        ),
+        0,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("row-by-row conflict: {e}"));
+    let summed: u64 = per_set.statements.iter().map(|s| s.rows_affected).sum();
+    assert_eq!(summed, 8, "1204..=1210 and one 1300 are new");
+    assert_eq!(bulk.statements[0].rows_affected, summed);
+    assert_eq!(
+        many_table(run, "vec-many-conflict-bulk", "vec_many_bulk").await,
+        many_table(run, "vec-many-conflict-rows-read", "vec_many_rows").await,
+    );
+
+    // `RETURNING`: rows concatenated in set order (descending ids, so an
+    // adapter that sorted by key would differ).
+    let returning =
+        |table: &str| format!("INSERT INTO {table} (id, label) VALUES (?, ?) RETURNING id");
+    let sets = many_rows((2001..=2012).rev());
+    let bulk = run(
+        typed_request(
+            "vec-many-returning",
+            vec![many_stmt(
+                &returning("vec_many_bulk"),
+                Returning,
+                sets.clone(),
+            )],
+        ),
+        0,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("execute-many returning: {e}"));
+    let per_set = run(
+        typed_request(
+            "vec-many-returning-rows",
+            row_by_row(&returning("vec_many_rows"), Returning, sets),
+        ),
+        0,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("row-by-row returning: {e}"));
+    let ids = |rows: &[bookclerk_plugin_abi::DbRow]| -> Vec<JsonValue> {
+        rows.iter().map(|r| cell_to_json(&r.values[0])).collect()
+    };
+    let per_set_ids: Vec<JsonValue> = per_set
+        .statements
+        .iter()
+        .flat_map(|s| ids(&s.rows))
+        .collect();
+    assert_eq!(ids(&bulk.statements[0].rows), per_set_ids);
+    assert_eq!(per_set_ids.first(), Some(&serde_json::json!(2012)));
+
+    // `UPDATE` sums its sets.
+    let update = |table: &str| format!("UPDATE {table} SET label = ? WHERE id <= ?");
+    let sets = vec![
+        vec![DbValue::Text("low".into()), DbValue::Int64(10)],
+        vec![DbValue::Text("lower".into()), DbValue::Int64(5)],
+    ];
+    let bulk = run(
+        typed_request(
+            "vec-many-update",
+            vec![many_stmt(&update("vec_many_bulk"), Execute, sets.clone())],
+        ),
+        0,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("execute-many update: {e}"));
+    assert_eq!(bulk.statements[0].rows_affected, 15);
+    run(
+        typed_request(
+            "vec-many-update-rows",
+            row_by_row(&update("vec_many_rows"), Execute, sets),
+        ),
+        0,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("row-by-row update: {e}"));
+
+    // A failing set (a duplicate key past the first chunk) fails the whole
+    // request: no set's effect survives, the earlier statement included.
+    let before = many_table(run, "vec-many-fail-before", "vec_many_bulk").await;
+    let mut sets = many_rows(3001..=3700);
+    sets.push(many_rows([3001]).remove(0));
+    let err = run(
+        typed_request(
+            "vec-many-fail",
+            vec![
+                typed_stmt("DELETE FROM vec_many_bulk WHERE id <= 3", Execute),
+                many_stmt(&insert("vec_many_bulk"), Execute, sets),
+            ],
+        ),
+        0,
+    )
+    .await
+    .expect_err("a duplicate key fails the statement");
+    assert!(!err.is_empty());
+    assert_eq!(
+        many_table(run, "vec-many-fail-after", "vec_many_bulk").await,
+        before,
+        "a failed execute-many statement rolls the request back"
+    );
+    assert_eq!(
+        many_table(run, "vec-many-final-bulk", "vec_many_bulk").await,
+        many_table(run, "vec-many-final-rows", "vec_many_rows").await,
+    );
+
+    // Different types at one position are refused before anything runs.
+    let err = run(
+        typed_request(
+            "vec-many-mixed",
+            vec![many_stmt(
+                &insert("vec_many_bulk"),
+                Execute,
+                vec![
+                    vec![DbValue::Int64(4001), DbValue::Text("a".into())],
+                    vec![DbValue::Text("4002".into()), DbValue::Text("b".into())],
+                ],
+            )],
+        ),
+        0,
+    )
+    .await
+    .expect_err("mixed bind types are refused");
+    assert!(err.contains("parameter") || err.contains("type"), "{err}");
+}
+
 /// Uncapped one-row `SELECT COUNT/SUM` proving RETURNING overflow did not mutate.
 async fn typed_table_fingerprint<F, Fut>(
     run: &mut F,
@@ -958,6 +1232,7 @@ fn typed_stmt(sql: impl Into<String>, kind: DbPlanStatementKind) -> TypedDbState
         kind,
         max_rows: 0,
         result_selection: selection_for_kind(kind),
+        parameter_sets: Vec::new(),
     }
 }
 
@@ -1049,6 +1324,7 @@ mod typed_value_matrix {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         }
@@ -1162,6 +1438,7 @@ mod typed_value_matrix {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -1229,6 +1506,7 @@ mod typed_value_matrix {
                     kind: DbPlanStatementKind::Execute,
                     max_rows: 0,
                     result_selection: DbResultSelection::AffectedRows,
+                    parameter_sets: Vec::new(),
                 },
                 TypedDbStatement {
                     sql: "INSERT INTO bookclerk_slots (slot_key, bump) VALUES ('typed-rb', 1)"
@@ -1237,6 +1515,7 @@ mod typed_value_matrix {
                     kind: DbPlanStatementKind::Execute,
                     max_rows: 0,
                     result_selection: DbResultSelection::AffectedRows,
+                    parameter_sets: Vec::new(),
                 },
             ],
             deadline_unix_ms: 0,
@@ -1267,6 +1546,7 @@ mod typed_value_matrix {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };

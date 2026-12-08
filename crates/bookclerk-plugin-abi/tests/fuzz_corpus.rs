@@ -3834,3 +3834,56 @@ fn observability_reply_seeds_are_current() {
         assert_notify_seed("observability_reply", name, &seed);
     }
 }
+
+/// Seeds for execute-many requests (`DbStatement.parameterSets`) through the
+/// `ExecuteRequest` decoder `abi_decode` selects with `0`: the decoded
+/// request keeps every set in order.
+#[test]
+// Test helper: a request that does not encode is a failed test.
+#[allow(clippy::expect_used)]
+fn execute_many_request_seeds_are_current() {
+    use bookclerk_plugin_abi::{
+        decode_execute_request_bytes, encoded_execute_request_bytes, DbPlanStatementKind,
+        DbResultSelection, DbType, DbValue, ExecuteRequest, TypedDbStatement,
+    };
+    let request = |selection: DbResultSelection, max_rows: u32, sql: &str| ExecuteRequest {
+        operation_id: "op-many".into(),
+        request_hash: String::new(),
+        statements: vec![TypedDbStatement {
+            sql: sql.into(),
+            parameters: Vec::new(),
+            kind: DbPlanStatementKind::Execute,
+            max_rows,
+            result_selection: selection,
+            parameter_sets: vec![
+                vec![DbValue::Int64(1), DbValue::Text("a".into())],
+                vec![DbValue::Int64(2), DbValue::Null(DbType::Text)],
+                vec![DbValue::Int64(3), DbValue::Text("c".into())],
+            ],
+        }],
+        deadline_unix_ms: 0,
+    };
+    let insert = request(
+        DbResultSelection::AffectedRows,
+        0,
+        "INSERT INTO t (a, b) VALUES (?, ?) ON CONFLICT DO NOTHING",
+    );
+    let returning = request(
+        DbResultSelection::Rows,
+        10,
+        "INSERT INTO t (a, b) VALUES (?, ?) RETURNING a",
+    );
+    let insert_bytes = encoded_execute_request_bytes(&insert).expect("encode");
+    let returning_bytes = encoded_execute_request_bytes(&returning).expect("encode");
+    for (bytes, want) in [(&insert_bytes, &insert), (&returning_bytes, &returning)] {
+        let back = decode_execute_request_bytes(bytes).expect("decode");
+        assert_eq!(
+            back.statements[0].parameter_sets,
+            want.statements[0].parameter_sets
+        );
+    }
+    check_abi_decode_seeds(&[
+        ("execute_many_request.bin", 0, &insert_bytes),
+        ("execute_many_request_returning.bin", 0, &returning_bytes),
+    ]);
+}
