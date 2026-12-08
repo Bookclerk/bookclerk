@@ -94,6 +94,58 @@ pub fn outcome_after_reply(
     }
 }
 
+/// Decodes an `ObservabilityReply` from an unpacked Cap'n Proto message,
+/// the form a destination's answer crosses the plugin boundary in.
+///
+/// # Arguments
+///
+/// * `bytes` - The message bytes.
+///
+/// # Returns
+///
+/// The handler's outcome, or its typed error.
+///
+/// # Errors
+///
+/// Returns the Cap'n Proto error the reader reports.
+pub fn decode_observability_reply_bytes(
+    bytes: &[u8],
+) -> capnp::Result<Result<ObservabilityOutcome, PluginError>> {
+    let words = (bytes.len() / 8).saturating_add(16);
+    let mut opts = capnp::message::ReaderOptions::new();
+    opts.traversal_limit_in_words(Some(words));
+    opts.nesting_limit(32);
+    let reader = capnp::serialize::read_message(&mut std::io::Cursor::new(bytes), opts)?;
+    crate::read_observability_reply(
+        reader.get_root::<crate::plugin_capnp::observability_reply::Reader<'_>>()?,
+    )
+}
+
+/// Encodes an `ObservabilityReply`, the inverse of
+/// [`decode_observability_reply_bytes`].
+///
+/// # Arguments
+///
+/// * `reply` - The outcome or error to encode.
+///
+/// # Returns
+///
+/// The unpacked message bytes.
+///
+/// # Errors
+///
+/// Returns the Cap'n Proto error the builder reports.
+pub fn encode_observability_reply_bytes(
+    reply: &Result<ObservabilityOutcome, PluginError>,
+) -> capnp::Result<Vec<u8>> {
+    let mut message = capnp::message::Builder::new_default();
+    crate::write_observability_reply(
+        message.init_root::<crate::plugin_capnp::observability_reply::Builder<'_>>(),
+        reply,
+    )?;
+    Ok(capnp::serialize::write_message_to_words(&message))
+}
+
 /// A platform's requested wait, cut to the cap; `None` for none or zero.
 fn retry_after(ms: Option<u64>) -> Option<Duration> {
     let ms = ms.filter(|ms| *ms > 0)?;

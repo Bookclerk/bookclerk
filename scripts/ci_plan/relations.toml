@@ -130,6 +130,8 @@ paths = [
     "fuzz/oracles/metadata_file_record.rs",
     "fuzz/corpus/notifier_reply/**",
     "fuzz/oracles/notifier_reply.rs",
+    "fuzz/corpus/observability_reply/**",
+    "fuzz/oracles/observability_reply.rs",
     "fuzz/corpus/notify_address_body/**",
     "fuzz/oracles/notify_address_body.rs",
     "fuzz/corpus/notify_raise/**",

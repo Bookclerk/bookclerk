@@ -245,6 +245,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "observability_reply"
+path = "fuzz_targets/observability_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "notify_raise"
 path = "fuzz_targets/notify_raise.rs"
 test = false
