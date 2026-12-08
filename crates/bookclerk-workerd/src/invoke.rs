@@ -279,6 +279,9 @@ const INTERFACES: &[InterfaceEntry] = &[
             "assertHandleConstraints",
             "commitStagedUnit",
             "closeHandle",
+            "subscribe",
+            "awaitNotifications",
+            "unsubscribe",
         ],
     },
 ];

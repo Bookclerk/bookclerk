@@ -121,6 +121,8 @@ import type {
   CliSchema,
   DbBootstrap,
   DbCapabilities,
+  DbNotifications,
+  DbSubscription,
   DbUnitHandle,
   DomainEvent,
   EventReadPage,
@@ -1010,6 +1012,45 @@ export class AdapterDatabaseSession extends RpcTarget {
    * @returns Resolves when the handle is released.
    */
   closeHandle(_handle: string): Promise<void> {
+    return Promise.resolve();
+  }
+
+  /**
+   * Start listening for commit hints on `channels`; optional. Adapters that
+   * advertise `nativeSubscriptions` implement it: the reply comes only once
+   * the subscription is listening, so a commit after it is never missed.
+   * Channels are 1 to 32 bytes of `a`-`z`, `0`-`9` and `_`, starting with a
+   * letter, at most `MAX_SUBSCRIPTION_CHANNELS` of them.
+   *
+   * @param _channels - The channels to hear, as the host names them.
+   * @returns The subscription, already listening.
+   */
+  subscribe(_channels: string[]): Promise<DbSubscription> {
+    return Promise.reject(unsupported("subscribe"));
+  }
+
+  /**
+   * Wait up to `waitMs` (at most `MAX_NOTIFICATION_WAIT_MS`) for hints on a
+   * subscription. Answers at once with what arrived since the last answer,
+   * each channel once, or with empty `channels` when the wait ends; sets
+   * `resynced` when hints may have been lost (a reconnected listener), so
+   * the host re-reads everything.
+   *
+   * @param _subscription - `DbSubscription.id` from this session.
+   * @param _waitMs - Longest wait, in milliseconds.
+   * @returns The channels heard, and whether the host must reconcile.
+   */
+  awaitNotifications(_subscription: string, _waitMs: number): Promise<DbNotifications> {
+    return Promise.reject(unsupported("awaitNotifications"));
+  }
+
+  /**
+   * Stop a subscription. Unknown or already-closed ids are success.
+   *
+   * @param _subscription - `DbSubscription.id` from this session.
+   * @returns Resolves when the subscription is gone.
+   */
+  unsubscribe(_subscription: string): Promise<void> {
     return Promise.resolve();
   }
 }
@@ -3356,6 +3397,9 @@ const ADAPTER_SESSION_METHODS: ReadonlySet<string> = new Set([
   "assertHandleConstraints",
   "commitStagedUnit",
   "closeHandle",
+  "subscribe",
+  "awaitNotifications",
+  "unsubscribe",
 ]);
 
 function freshSessionId(): string {

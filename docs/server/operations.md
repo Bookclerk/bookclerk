@@ -58,7 +58,9 @@ SIGHUP) **rebinds without a restart**. See
 [Changing settings without a restart](#changing-settings-without-a-restart).
 
 The tray opens `http://localhost:<port>` and leaves name resolution to the
-OS.
+OS. The port is the one of the `127.0.0.1` or `[::1]` bind, or else of a
+wildcard bind (`0.0.0.0` / `[::]`), whatever order `daemon.listen` lists
+them in.
 
 ### HTTP API
 
@@ -138,18 +140,40 @@ it may keep `/assets/` files and must not store the rest.
 
 ### The CLI against a running daemon
 
-These commands send the Bearer token when auth is on:
+These commands call the daemon and send the Bearer token when auth is on:
 
 ```sh
-bookclerk daemon health
 bookclerk daemon status
 bookclerk login
-bookclerk daemon token
 bookclerk daemon token rotate
 bookclerk daemon jobs
 bookclerk daemon scan [--account <id>]
 bookclerk daemon acquire [--asin <id>] [--account <id>]
 ```
+
+`bookclerk upload`, `bookclerk ingress`, `bookclerk events`,
+`bookclerk queues` and the `bookclerk libraries` commands that call the
+daemon do too. `bookclerk daemon health` calls the daemon without the
+token, and `bookclerk daemon token` reads the token without calling it.
+
+The CLI keeps the token on this machine:
+
+- It sends the token only on loopback: to the `127.0.0.1` or `[::1]` bind
+  in `daemon.listen`, with that bind's own port, or else to `127.0.0.1` or
+  `::1` on the port of a wildcard bind (`0.0.0.0` / `[::]`).
+- When the daemon listens only on other addresses (including other
+  loopback addresses such as `127.0.0.2`), these commands refuse to run
+  rather than send the token over plain HTTP. Add a loopback or wildcard
+  bind to use them. `bookclerk daemon health`, and every command when
+  operator auth is off, still use the first listed address.
+- It connects straight to the socket: `HTTP_PROXY`, `HTTPS_PROXY` and
+  `ALL_PROXY` are ignored, and it does not follow redirects.
+
+`bookclerk daemon token rotate` still rotates the token when it can't call
+the daemon, and says the reload failed.
+
+The tray follows the same rules: it sends the token only to a loopback
+address, never through a proxy.
 
 Every command and option is in the [CLI reference](cli-reference.md).
 
@@ -174,7 +198,8 @@ elevation instead.
 
 For a browser session, use the tray's **Copy sign-in link**, or run
 `bookclerk login`. Either gives a one-time loopback URL:
-`http://localhost:<port>/api/auth/tray-handoff?code=…`.
+`http://localhost:<port>/api/auth/tray-handoff?code=…`, on the port of the
+loopback bind.
 
 Under the hood, the CLI calls `POST /api/auth/tray-handoff/prepare` with
 the Bearer token, then opens `GET /api/auth/tray-handoff?code=…` with the

@@ -247,6 +247,8 @@ paths = [
     "fuzz/oracles/sharing_request.rs",
     "fuzz/corpus/connections_request/**",
     "fuzz/oracles/connections_request.rs",
+    "fuzz/corpus/follow_request/**",
+    "fuzz/oracles/follow_request.rs",
     "fuzz/corpus/taste_request/**",
     "fuzz/oracles/taste_request.rs",
     "fuzz/corpus/pace_request/**",

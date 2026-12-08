@@ -982,10 +982,12 @@ pub struct BindingCapabilities {
     pub plugin_kv: bool,
     /// Guest may use host-mediated work filesystem (`[work_fs]`).
     pub work_fs: bool,
-    /// Guest needs an OAuth-style callback tunnel (`[oauth]`).
+    /// Guest signs in through the browser (`[oauth]`): the host serves the
+    /// sign-in page on the library's origin and forwards each request to the
+    /// guest's `loginRequest`.
     ///
-    /// With native outbound, this upgrades jail network need to
-    /// [`JailNetworkNeed::Listen`].
+    /// It grants no listener: the guest's jail network need is the same as
+    /// without it (see [`PluginManifest::jail_network_need`]).
     pub oauth: bool,
     /// Guest may open host-brokered WebSockets (`[sockets]`): the
     /// `Sockets` binding plus the `SocketHandler` entrypoint that receives
@@ -1871,7 +1873,8 @@ pub struct PluginManifest {
     /// Host-mediated work filesystem binding (`[work_fs]`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_fs: Option<NamedBinding>,
-    /// OAuth callback tunnel binding (`[oauth]`).
+    /// Browser sign-in binding (`[oauth]`): the host serves the sign-in and
+    /// forwards it to the guest's `loginRequest`; it grants no listener.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<NamedBinding>,
     /// Host-brokered WebSocket binding (`[sockets]`, default `SOCKETS`).
@@ -3747,15 +3750,17 @@ impl PluginManifest {
         }
     }
 
-    /// Maps manifest network + oauth binding to OS jail network policy.
+    /// Maps the manifest's runtime and network mode to an OS jail network need.
     ///
     /// Native-behind-workerd guests are nested under `NetPolicy::Deny`; they
     /// must use the SDK socket capability, not ambient `AF_INET`. Direct-native
     /// diagnostics still map `mode = "outbound"` to
     /// [`JailNetworkNeed::Outbound`]. Fetch hostname allowlists (`domains`)
-    /// remain workerd-only. With `[oauth]`, native guests also need loopback
-    /// listen for the host callback tunnel ([`JailNetworkNeed::Listen`]).
-    /// Workerd always needs loopback listen/connect to its Cloudflare child.
+    /// remain workerd-only. `[oauth]` changes nothing here: browser sign-in is
+    /// served by the host and handed to the guest's `loginRequest`, so no guest
+    /// binds a listener. Only a workerd guest reports
+    /// [`JailNetworkNeed::Listen`], for its loopback bridge to the Cloudflare
+    /// child.
     ///
     /// # Returns
     ///
@@ -3767,7 +3772,6 @@ impl PluginManifest {
         }
         match self.capabilities.network.mode {
             NetworkMode::Deny => JailNetworkNeed::None,
-            NetworkMode::Outbound if self.oauth.is_some() => JailNetworkNeed::Listen,
             NetworkMode::Outbound => JailNetworkNeed::Outbound,
         }
     }
@@ -3919,7 +3923,7 @@ fn is_snake_case_type(name: &str) -> bool {
         })
 }
 
-/// OS jail network capability derived from manifest network + oauth binding.
+/// OS jail network capability derived from the manifest's runtime and network mode.
 ///
 /// Produced by [`PluginManifest::jail_network_need`]. Distinct from isolate
 /// hostname allowlists ([`crate::EgressPolicy`]), which apply only inside
@@ -3928,10 +3932,11 @@ fn is_snake_case_type(name: &str) -> bool {
 pub enum JailNetworkNeed {
     /// No IP sockets (`mode = "deny"` on native).
     None,
-    /// Native `outbound` without OAuth — coarse jail outbound (no hostname filter).
+    /// Native `outbound`, with or without `[oauth]`: coarse jail outbound (no
+    /// hostname filter) and no listener.
     Outbound,
-    /// Native `outbound` + `bindings.oauth`, or any workerd guest (loopback
-    /// listen/connect to the Cloudflare child / OAuth callback tunnel).
+    /// Any workerd guest: loopback listen/connect to its Cloudflare child.
+    /// Native guests never get it; browser sign-in needs no guest listener.
     Listen,
 }
 
@@ -5138,8 +5143,8 @@ mode = "outbound"
         .unwrap();
         assert_eq!(
             m.jail_network_need(),
-            JailNetworkNeed::Listen,
-            "native outbound + oauth needs loopback listen"
+            JailNetworkNeed::Outbound,
+            "[oauth] grants no listener: browser sign-in is host-served"
         );
         assert!(m.logo_kind().unwrap().is_none());
     }

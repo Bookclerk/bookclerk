@@ -2319,6 +2319,61 @@ export interface AdapterDatabaseSessionCloseHandleResults {
 }
 
 /**
+ * Params envelope of `AdapterDatabaseSession.subscribe`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionSubscribeParams {
+  channels: string[];
+}
+
+/**
+ * Results envelope of `AdapterDatabaseSession.subscribe`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionSubscribeResults {
+  result: T.DbSubscriptionReply;
+}
+
+/**
+ * Params envelope of `AdapterDatabaseSession.awaitNotifications`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionAwaitNotificationsParams {
+  subscription: string;
+  waitMs: number;
+}
+
+/**
+ * Results envelope of `AdapterDatabaseSession.awaitNotifications`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionAwaitNotificationsResults {
+  result: T.DbNotificationsReply;
+}
+
+/**
+ * Params envelope of `AdapterDatabaseSession.unsubscribe`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionUnsubscribeParams {
+  subscription: string;
+}
+
+/**
+ * Results envelope of `AdapterDatabaseSession.unsubscribe`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionUnsubscribeResults {
+  result: T.EmptyReply;
+}
+
+/**
  * Params envelope of `GuestDatabase.execute`.
  *
  * @internal
@@ -13316,13 +13371,13 @@ export const AdapterStatementCodec: StructCodec<T.AdapterStatement> = {
 };
 
 /**
- * Wire codec for `AdapterExecuteRequest` (2 data words, 4 pointers).
+ * Wire codec for `AdapterExecuteRequest` (2 data words, 5 pointers).
  *
  * @internal
  */
 export const AdapterExecuteRequestCodec: StructCodec<T.AdapterExecuteRequest> = {
   dataWords: 2,
-  pointerCount: 4,
+  pointerCount: 5,
   write(s, v, caps) {
     s.setText(0, v.operationId ?? "");
     s.setText(1, v.requestHash ?? "");
@@ -13338,6 +13393,13 @@ export const AdapterExecuteRequestCodec: StructCodec<T.AdapterExecuteRequest> = 
     if (v.receipt != null) {
       AdapterReceiptCodec.write(s.initStruct(3, 1, 1), v.receipt, caps);
     }
+    {
+      const list = v.commitNotices ?? [];
+      const items = s.initStructList(4, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        DbCommitNoticeCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
   },
   read(s, caps) {
     return {
@@ -13347,7 +13409,150 @@ export const AdapterExecuteRequestCodec: StructCodec<T.AdapterExecuteRequest> = 
       deadlineUnixMs: Number(s.getUint64(0)),
       isolation: fromOrd(A.ISOLATION_REQS, s.getUint16(4), "IsolationReq"),
       receipt: AdapterReceiptCodec.read(s.getStruct(3, 1, 1), caps),
+      commitNotices: s.getStructList(4, 0, 2).map((item) => DbCommitNoticeCodec.read(item, caps)),
     };
+  },
+};
+
+/**
+ * Wire codec for `DbCommitNotice` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const DbCommitNoticeCodec: StructCodec<T.DbCommitNotice> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.channel ?? "");
+    s.setUint32List(1, v.statements ?? []);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      channel: s.getText(0),
+      statements: s.getUint32List(1),
+    };
+  },
+};
+
+/**
+ * Wire codec for `DbSubscription` (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const DbSubscriptionCodec: StructCodec<T.DbSubscription> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.id ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      id: s.getText(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for `DbSubscriptionReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const DbSubscriptionReplyCodec: StructCodec<T.DbSubscriptionReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          DbSubscriptionCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("DbSubscriptionReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: DbSubscriptionCodec.read(s.getStruct(0, 0, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("DbSubscriptionReply", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `DbNotifications` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const DbNotificationsCodec: StructCodec<T.DbNotifications> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setTextList(0, v.channels ?? []);
+    s.setBool(0, v.resynced ?? false);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      channels: s.getTextList(0),
+      resynced: s.getBool(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for `DbNotificationsReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const DbNotificationsReplyCodec: StructCodec<T.DbNotificationsReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          DbNotificationsCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("DbNotificationsReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: DbNotificationsCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("DbNotificationsReply", disc);
+    }
   },
 };
 
@@ -13674,6 +13879,7 @@ export const DbCapabilitiesCodec: StructCodec<T.DbCapabilities> = {
     s.setBool(40, v.atomicUnitRestore ?? false);
     s.setUint32(14, v.maxStreamedResultBytes ?? 0);
     s.setUint32(15, v.maxStreamedResultRows ?? 0);
+    s.setBool(41, v.nativeSubscriptions ?? false);
   },
   read(s, caps) {
     void caps;
@@ -13702,6 +13908,7 @@ export const DbCapabilitiesCodec: StructCodec<T.DbCapabilities> = {
       atomicUnitRestore: s.getBool(40),
       maxStreamedResultBytes: s.getUint32(14),
       maxStreamedResultRows: s.getUint32(15),
+      nativeSubscriptions: s.getBool(41),
     };
   },
 };
@@ -18472,12 +18679,12 @@ export const AdapterDatabaseSessionExecuteParamsCodec: StructCodec<AdapterDataba
   pointerCount: 1,
   write(s, v, caps) {
     if (v.request != null) {
-      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 4), v.request, caps);
+      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 5), v.request, caps);
     }
   },
   read(s, caps) {
     return {
-      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 4), caps),
+      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 5), caps),
     };
   },
 };
@@ -18836,12 +19043,12 @@ export const AdapterDatabaseSessionExecuteStreamedParamsCodec: StructCodec<Adapt
   pointerCount: 1,
   write(s, v, caps) {
     if (v.request != null) {
-      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 4), v.request, caps);
+      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 5), v.request, caps);
     }
   },
   read(s, caps) {
     return {
-      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 4), caps),
+      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 5), caps),
     };
   },
 };
@@ -18957,13 +19164,13 @@ export const AdapterDatabaseSessionExecuteOnHandleParamsCodec: StructCodec<Adapt
   write(s, v, caps) {
     s.setText(0, v.handle ?? "");
     if (v.request != null) {
-      AdapterExecuteRequestCodec.write(s.initStruct(1, 2, 4), v.request, caps);
+      AdapterExecuteRequestCodec.write(s.initStruct(1, 2, 5), v.request, caps);
     }
   },
   read(s, caps) {
     return {
       handle: s.getText(0),
-      request: AdapterExecuteRequestCodec.read(s.getStruct(1, 2, 4), caps),
+      request: AdapterExecuteRequestCodec.read(s.getStruct(1, 2, 5), caps),
     };
   },
 };
@@ -19180,6 +19387,128 @@ export const AdapterDatabaseSessionCloseHandleParamsCodec: StructCodec<AdapterDa
  * @internal
  */
 export const AdapterDatabaseSessionCloseHandleResultsCodec: StructCodec<AdapterDatabaseSessionCloseHandleResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EmptyReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.subscribe` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionSubscribeParamsCodec: StructCodec<AdapterDatabaseSessionSubscribeParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setTextList(0, v.channels ?? []);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      channels: s.getTextList(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.subscribe` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionSubscribeResultsCodec: StructCodec<AdapterDatabaseSessionSubscribeResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      DbSubscriptionReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: DbSubscriptionReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.awaitNotifications` params envelope (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionAwaitNotificationsParamsCodec: StructCodec<AdapterDatabaseSessionAwaitNotificationsParams> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.subscription ?? "");
+    s.setUint32(0, v.waitMs ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      subscription: s.getText(0),
+      waitMs: s.getUint32(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.awaitNotifications` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionAwaitNotificationsResultsCodec: StructCodec<AdapterDatabaseSessionAwaitNotificationsResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      DbNotificationsReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: DbNotificationsReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.unsubscribe` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionUnsubscribeParamsCodec: StructCodec<AdapterDatabaseSessionUnsubscribeParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.subscription ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      subscription: s.getText(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.unsubscribe` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionUnsubscribeResultsCodec: StructCodec<AdapterDatabaseSessionUnsubscribeResults> = {
   dataWords: 0,
   pointerCount: 1,
   write(s, v, caps) {

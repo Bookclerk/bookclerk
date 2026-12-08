@@ -218,6 +218,7 @@ stateDiagram-v2
 | `discover_embed` | `discover_embed:node={id}` | `network` | `run_discover_embed` on the node whose plugin serves the text embedding model (pinned by `payload.node_id`); embeds works whose vector is missing or stale, then admits every stored feed's `discover_feed` (see [Embedding the library](discovery.md#embedding-the-library)) |
 | `intake_drain` | `intake_drain` | `network` | `run_intake_drain`: asks the stores about wishes saved since the last drain (purchase hints, edition lookups), pools their answers, then points each wish at its work and announces it (see [Batched intake](discovery.md#batched-intake)) |
 | `catalog_fill` | `catalog_fill:store={plugin key}` | `network` | `run_catalog_fill` on a node that runs the storefront instance (pinned by `payload.plugin_instance_id`; one fill per store at a time, so its daily call count has one writer): lists that store's due series, people and related lists, pools their books and records the store's profile and related lists, within the store's daily call cap (see [Catalog fill](discovery.md#catalog-fill)) |
+| `follow_check` | `follow_check` | `network` | `run_follow_check` (no network): pages through every follow, notifies followers about works the library learned of since the follow was last checked and wishes for new entries of a followed series track (see [Follows](discovery.md#follows)) |
 | `discover_request_queue` | `discover_request_queue` | `network` | `run_discover_request_queue` (no network; ranks the shared request queue) |
 | `cache_sweep` | `cache_sweep:node={id}` | `network` | `run_cache_sweep` (no network; one node's image caches and job scratch) |
 | `search_index_rebuild` | `search_index_rebuild:node={id}` | `network` | `run_search_index_rebuild` (no network; rebuilds one node's search index) |
@@ -246,7 +247,7 @@ The two Discover kinds carry a subject key (`operator`, `user:{id}` or
 `portal:{id}`) and build that person's stored shelves. Reads, the daily
 scheduler and Discover's host event consumer (`host:discover`, which
 consumes `wishlist_changed`, `listening_synced`, `book_acquired`,
-`holding_added` and `holding_removed` and admits jobs with a 30 s `run_after`) queue them. See
+`holding_added`, `holding_removed` and `follow_changed` and admits jobs with a 30 s `run_after`, or 2 s for the person whose own follow changed) queue them. See
 [Precomputed shelves](discovery.md#precomputed-shelves) and
 [Taste events](discovery.md#taste-events).
 
@@ -677,16 +678,39 @@ backstop pass. Topics are `jobs`, `events`, `deliveries`, `control` and
   `127.0.0.1` or `::1` bind from `daemon.listen` (with that bind's own
   port), or to `127.0.0.1` or `::1` on a wildcard bind's port, and never
   through a proxy that `HTTP_PROXY` names. A daemon that listens only on
-  other addresses, `127.0.0.2` included, gets no wake.
+  other addresses, `127.0.0.2` included, gets no wake. Every other CLI call
+  to the daemon follows the same rule; see
+  [Operations](../server/operations.md#the-cli-against-a-running-daemon).
 
 ### The backstop
 
 The backstop covers what no signal on this node reaches: writes by another
-node, a CLI wake that did not arrive, leases that expire with time, and a
-signal lost to a failed request. A Postgres change feed (`LISTEN`/`NOTIFY`)
-can later turn other nodes' commits into the same signals through
-`commit_signal::signal_tables`, the same entry the wake route's topics
-take, and the backstop then only covers leases and lost notices.
+node on a database without native subscriptions, a CLI wake that did not
+arrive, leases that expire with time, and a signal lost to a failed
+request.
+
+### Other nodes' commits
+
+On a database that advertises `nativeSubscriptions` (PostgreSQL with a
+listener connection), other nodes' commits become the same signals:
+
+1. The host attaches commit notices to every library write it sends
+   (`commit_signal::commit_notices`): for each topic, the statements that
+   write its tables. Reads and row locks are left out; a write whose table
+   cannot be read is listed under every topic.
+2. The adapter publishes a topic's channel inside the write's transaction,
+   only when one of those statements changed a row, so only a commit
+   publishes it.
+3. The daemon's commit feed (`bookclerk-plugin-host`'s `commit_feed`)
+   subscribes to every topic, then signals them all once to reconcile. It
+   long-polls `awaitNotifications` (up to 30 seconds a call) and signals
+   the topics it hears as outside news (never forwarded, never recorded
+   for the CLI). When the adapter answers `resynced` (its listener
+   reconnected) or a call fails, it signals every topic again, and after a
+   failure subscribes again with a pause that grows from 0.5 to 30
+   seconds.
+
+The backstop stays as the safety sweep.
 
 Control-plane documents read on a timer (the heartbeat's `node.runtime`
 and cache settings, a drop folder's `core.intake` settings) come from a

@@ -138,6 +138,7 @@ impl CanonicalExecuteRequest {
             guest_receipt: self.guest_receipt,
             proofs,
             isolation: self.isolation,
+            commit_notices: Vec::new(),
         };
         req.require_proofs()?;
         Ok(req)
@@ -159,6 +160,10 @@ pub struct AdapterExecuteRequest {
     pub proofs: Vec<crate::sql_proof::ResolvedStatement>,
     /// Isolation the adapter must realize.
     pub isolation: IsolationReq,
+    /// Wake-up hints to publish when the transaction commits
+    /// ([`crate::db_notify`]); empty unless the session advertises
+    /// `nativeSubscriptions`.
+    pub commit_notices: Vec<crate::db_notify::DbCommitNotice>,
 }
 
 #[cfg_attr(not(feature = "host"), allow(dead_code))]
@@ -176,6 +181,7 @@ impl AdapterExecuteRequest {
             guest_receipt,
             proofs: Vec::new(),
             isolation: IsolationReq::AtomicBatch,
+            commit_notices: Vec::new(),
         }
     }
 
@@ -183,6 +189,13 @@ impl AdapterExecuteRequest {
     #[must_use]
     pub fn with_proofs(mut self, proofs: Vec<ResolvedStatement>) -> Self {
         self.proofs = proofs;
+        self
+    }
+
+    /// Sets the commit notices ([`Self::commit_notices`]).
+    #[must_use]
+    pub fn with_commit_notices(mut self, notices: Vec<crate::db_notify::DbCommitNotice>) -> Self {
+        self.commit_notices = notices;
         self
     }
 

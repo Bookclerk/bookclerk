@@ -400,6 +400,14 @@ class Session extends AdapterDatabaseSession {
   async dropUserRelations(names) {
     calls.dropped = names;
   }
+  async subscribe(channels) {
+    calls.subscribed = channels;
+    return { id: "sub-1" };
+  }
+  async awaitNotifications(subscription, waitMs) {
+    calls.awaited = { subscription, waitMs };
+    return { channels: ["jobs"], resynced: false };
+  }
 }
 
 class DatabaseAdapter extends DatabaseAdapterEntrypoint {
@@ -2050,6 +2058,44 @@ const jobParams = (commandType) => ({
   );
   assert.deepEqual(dropped, { kind: "ok" });
   assert.deepEqual(calls.dropped, ["books"]);
+
+  // Native subscriptions: subscribe and awaitNotifications reach the
+  // session with their arguments in order; unsubscribe defaults to success.
+  const subscribed = decodeReply(
+    await invoke(
+      "AdapterDatabaseSession",
+      "subscribe",
+      W.AdapterDatabaseSessionSubscribeParamsCodec,
+      { channels: ["jobs", "events"] },
+      { target: id },
+    ),
+    W.AdapterDatabaseSessionSubscribeResultsCodec,
+  );
+  assert.deepEqual(subscribed, { kind: "ok", value: { id: "sub-1" } });
+  assert.deepEqual(calls.subscribed, ["jobs", "events"]);
+  const heard = decodeReply(
+    await invoke(
+      "AdapterDatabaseSession",
+      "awaitNotifications",
+      W.AdapterDatabaseSessionAwaitNotificationsParamsCodec,
+      { subscription: "sub-1", waitMs: 1500 },
+      { target: id },
+    ),
+    W.AdapterDatabaseSessionAwaitNotificationsResultsCodec,
+  );
+  assert.deepEqual(heard, { kind: "ok", value: { channels: ["jobs"], resynced: false } });
+  assert.deepEqual(calls.awaited, { subscription: "sub-1", waitMs: 1500 });
+  const released = decodeReply(
+    await invoke(
+      "AdapterDatabaseSession",
+      "unsubscribe",
+      W.AdapterDatabaseSessionUnsubscribeParamsCodec,
+      { subscription: "sub-1" },
+      { target: id },
+    ),
+    W.AdapterDatabaseSessionUnsubscribeResultsCodec,
+  );
+  assert.deepEqual(released, { kind: "ok" });
   const unsupported = decodeReply(
     await invoke(
       "AdapterDatabaseSession",

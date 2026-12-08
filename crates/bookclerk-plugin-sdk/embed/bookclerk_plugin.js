@@ -8731,7 +8731,7 @@ var AdapterStatementCodec = {
 };
 var AdapterExecuteRequestCodec = {
   dataWords: 2,
-  pointerCount: 4,
+  pointerCount: 5,
   write(s, v, caps) {
     s.setText(0, v.operationId ?? "");
     s.setText(1, v.requestHash ?? "");
@@ -8747,6 +8747,13 @@ var AdapterExecuteRequestCodec = {
     if (v.receipt != null) {
       AdapterReceiptCodec.write(s.initStruct(3, 1, 1), v.receipt, caps);
     }
+    {
+      const list = v.commitNotices ?? [];
+      const items = s.initStructList(4, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        DbCommitNoticeCodec.write(items[i], list[i], caps);
+      }
+    }
   },
   read(s, caps) {
     return {
@@ -8755,8 +8762,121 @@ var AdapterExecuteRequestCodec = {
       statements: s.getStructList(2, 1, 3).map((item) => AdapterStatementCodec.read(item, caps)),
       deadlineUnixMs: Number(s.getUint64(0)),
       isolation: fromOrd(ISOLATION_REQS, s.getUint16(4), "IsolationReq"),
-      receipt: AdapterReceiptCodec.read(s.getStruct(3, 1, 1), caps)
+      receipt: AdapterReceiptCodec.read(s.getStruct(3, 1, 1), caps),
+      commitNotices: s.getStructList(4, 0, 2).map((item) => DbCommitNoticeCodec.read(item, caps))
     };
+  }
+};
+var DbCommitNoticeCodec = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.channel ?? "");
+    s.setUint32List(1, v.statements ?? []);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      channel: s.getText(0),
+      statements: s.getUint32List(1)
+    };
+  }
+};
+var DbSubscriptionCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.id ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      id: s.getText(0)
+    };
+  }
+};
+var DbSubscriptionReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          DbSubscriptionCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("DbSubscriptionReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: DbSubscriptionCodec.read(s.getStruct(0, 0, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("DbSubscriptionReply", disc);
+    }
+  }
+};
+var DbNotificationsCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setTextList(0, v.channels ?? []);
+    s.setBool(0, v.resynced ?? false);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      channels: s.getTextList(0),
+      resynced: s.getBool(0)
+    };
+  }
+};
+var DbNotificationsReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          DbNotificationsCodec.write(s.initStruct(0, 1, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("DbNotificationsReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: DbNotificationsCodec.read(s.getStruct(0, 1, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("DbNotificationsReply", disc);
+    }
   }
 };
 var StatementResultCodec = {
@@ -9029,6 +9149,7 @@ var DbCapabilitiesCodec = {
     s.setBool(40, v.atomicUnitRestore ?? false);
     s.setUint32(14, v.maxStreamedResultBytes ?? 0);
     s.setUint32(15, v.maxStreamedResultRows ?? 0);
+    s.setBool(41, v.nativeSubscriptions ?? false);
   },
   read(s, caps) {
     void caps;
@@ -9056,7 +9177,8 @@ var DbCapabilitiesCodec = {
       consistentBackupRead: s.getBool(39),
       atomicUnitRestore: s.getBool(40),
       maxStreamedResultBytes: s.getUint32(14),
-      maxStreamedResultRows: s.getUint32(15)
+      maxStreamedResultRows: s.getUint32(15),
+      nativeSubscriptions: s.getBool(41)
     };
   }
 };
@@ -11695,12 +11817,12 @@ var AdapterDatabaseSessionExecuteParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.request != null) {
-      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 4), v.request, caps);
+      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 5), v.request, caps);
     }
   },
   read(s, caps) {
     return {
-      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 4), caps)
+      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 5), caps)
     };
   }
 };
@@ -11951,12 +12073,12 @@ var AdapterDatabaseSessionExecuteStreamedParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.request != null) {
-      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 4), v.request, caps);
+      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 5), v.request, caps);
     }
   },
   read(s, caps) {
     return {
-      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 4), caps)
+      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 5), caps)
     };
   }
 };
@@ -12036,13 +12158,13 @@ var AdapterDatabaseSessionExecuteOnHandleParamsCodec = {
   write(s, v, caps) {
     s.setText(0, v.handle ?? "");
     if (v.request != null) {
-      AdapterExecuteRequestCodec.write(s.initStruct(1, 2, 4), v.request, caps);
+      AdapterExecuteRequestCodec.write(s.initStruct(1, 2, 5), v.request, caps);
     }
   },
   read(s, caps) {
     return {
       handle: s.getText(0),
-      request: AdapterExecuteRequestCodec.read(s.getStruct(1, 2, 4), caps)
+      request: AdapterExecuteRequestCodec.read(s.getStruct(1, 2, 5), caps)
     };
   }
 };
@@ -12193,6 +12315,92 @@ var AdapterDatabaseSessionCloseHandleParamsCodec = {
   }
 };
 var AdapterDatabaseSessionCloseHandleResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EmptyReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var AdapterDatabaseSessionSubscribeParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setTextList(0, v.channels ?? []);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      channels: s.getTextList(0)
+    };
+  }
+};
+var AdapterDatabaseSessionSubscribeResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      DbSubscriptionReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: DbSubscriptionReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var AdapterDatabaseSessionAwaitNotificationsParamsCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.subscription ?? "");
+    s.setUint32(0, v.waitMs ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      subscription: s.getText(0),
+      waitMs: s.getUint32(0)
+    };
+  }
+};
+var AdapterDatabaseSessionAwaitNotificationsResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      DbNotificationsReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: DbNotificationsReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var AdapterDatabaseSessionUnsubscribeParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.subscription ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      subscription: s.getText(0)
+    };
+  }
+};
+var AdapterDatabaseSessionUnsubscribeResultsCodec = {
   dataWords: 0,
   pointerCount: 1,
   write(s, v, caps) {
@@ -14146,6 +14354,12 @@ function sessionArgs(method, params) {
     case "commitStagedUnit":
     case "closeHandle":
       return [String(params.handle ?? "")];
+    case "subscribe":
+      return [params.channels];
+    case "awaitNotifications":
+      return [String(params.subscription ?? ""), Number(params.waitMs ?? 0)];
+    case "unsubscribe":
+      return [String(params.subscription ?? "")];
     default:
       return [];
   }
@@ -14549,7 +14763,10 @@ var METHODS = {
     importHandleIdentity: session("importHandleIdentity", AdapterDatabaseSessionImportHandleIdentityParamsCodec, AdapterDatabaseSessionImportHandleIdentityResultsCodec, okEmpty),
     assertHandleConstraints: session("assertHandleConstraints", AdapterDatabaseSessionAssertHandleConstraintsParamsCodec, AdapterDatabaseSessionAssertHandleConstraintsResultsCodec, okEmpty),
     commitStagedUnit: session("commitStagedUnit", AdapterDatabaseSessionCommitStagedUnitParamsCodec, AdapterDatabaseSessionCommitStagedUnitResultsCodec, (value) => okValue(value)),
-    closeHandle: session("closeHandle", AdapterDatabaseSessionCloseHandleParamsCodec, AdapterDatabaseSessionCloseHandleResultsCodec, okEmpty)
+    closeHandle: session("closeHandle", AdapterDatabaseSessionCloseHandleParamsCodec, AdapterDatabaseSessionCloseHandleResultsCodec, okEmpty),
+    subscribe: session("subscribe", AdapterDatabaseSessionSubscribeParamsCodec, AdapterDatabaseSessionSubscribeResultsCodec, (value) => okValue(value)),
+    awaitNotifications: session("awaitNotifications", AdapterDatabaseSessionAwaitNotificationsParamsCodec, AdapterDatabaseSessionAwaitNotificationsResultsCodec, (value) => okValue(value)),
+    unsubscribe: session("unsubscribe", AdapterDatabaseSessionUnsubscribeParamsCodec, AdapterDatabaseSessionUnsubscribeResultsCodec, okEmpty)
   }
 };
 var CAP_KINDS = /* @__PURE__ */ new Set([
@@ -15678,6 +15895,42 @@ var AdapterDatabaseSession = class extends RpcTarget {
    * @returns Resolves when the handle is released.
    */
   closeHandle(_handle) {
+    return Promise.resolve();
+  }
+  /**
+   * Start listening for commit hints on `channels`; optional. Adapters that
+   * advertise `nativeSubscriptions` implement it: the reply comes only once
+   * the subscription is listening, so a commit after it is never missed.
+   * Channels are 1 to 32 bytes of `a`-`z`, `0`-`9` and `_`, starting with a
+   * letter, at most `MAX_SUBSCRIPTION_CHANNELS` of them.
+   *
+   * @param _channels - The channels to hear, as the host names them.
+   * @returns The subscription, already listening.
+   */
+  subscribe(_channels) {
+    return Promise.reject(unsupported("subscribe"));
+  }
+  /**
+   * Wait up to `waitMs` (at most `MAX_NOTIFICATION_WAIT_MS`) for hints on a
+   * subscription. Answers at once with what arrived since the last answer,
+   * each channel once, or with empty `channels` when the wait ends; sets
+   * `resynced` when hints may have been lost (a reconnected listener), so
+   * the host re-reads everything.
+   *
+   * @param _subscription - `DbSubscription.id` from this session.
+   * @param _waitMs - Longest wait, in milliseconds.
+   * @returns The channels heard, and whether the host must reconcile.
+   */
+  awaitNotifications(_subscription, _waitMs) {
+    return Promise.reject(unsupported("awaitNotifications"));
+  }
+  /**
+   * Stop a subscription. Unknown or already-closed ids are success.
+   *
+   * @param _subscription - `DbSubscription.id` from this session.
+   * @returns Resolves when the subscription is gone.
+   */
+  unsubscribe(_subscription) {
     return Promise.resolve();
   }
 };
@@ -17153,7 +17406,10 @@ var ADAPTER_SESSION_METHODS = /* @__PURE__ */ new Set([
   "importHandleIdentity",
   "assertHandleConstraints",
   "commitStagedUnit",
-  "closeHandle"
+  "closeHandle",
+  "subscribe",
+  "awaitNotifications",
+  "unsubscribe"
 ]);
 function freshSessionId() {
   const c = globalThis.crypto;

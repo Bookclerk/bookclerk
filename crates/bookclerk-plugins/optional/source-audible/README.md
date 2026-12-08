@@ -7,7 +7,8 @@ library scan, catalog lookups and download + decrypt. The guest links
 media crates.
 
 **Jail / network:** audible-rs opens HTTP sockets directly under coarse jail
-outbound (`NetPolicy::Outbound` / `OutboundListen` with oauth). Native plugins
+outbound (`NetPolicy::Outbound`). It binds no listener: browser sign-in is
+served by the host and handed to the guest's `loginRequest`. Native plugins
 must **not** declare `capabilities.network.domains` (workerd-only hostname
 allowlists). Prefer a workerd guest when you need enforceable domain filtering.
 

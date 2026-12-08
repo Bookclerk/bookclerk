@@ -131,8 +131,8 @@ pub struct PostgresConnectionBudget {
     /// databases and staging restores. Maintenance may also borrow unused
     /// binding room.
     pub maintenance: u32,
-    /// Connections set aside for long-lived notification listeners (none
-    /// are opened yet, so the default is 0).
+    /// Connections set aside for long-lived notification listeners (one
+    /// serves every subscription of the guest; 0 turns subscriptions off).
     pub listener: u32,
     /// Seconds an idle connection is kept before it is closed; `0` keeps
     /// idle connections open.
@@ -157,7 +157,7 @@ impl Default for PostgresConnectionBudget {
             library: 10,
             per_binding: 2,
             maintenance: 2,
-            listener: 0,
+            listener: 1,
             idle_timeout_secs: 300,
             acquire_timeout_secs: 30,
         }
@@ -419,7 +419,7 @@ mod tests {
     fn postgres_budgets_name_the_first_setting_out_of_range() {
         let base = PostgresConnectionBudget::default();
         assert_eq!(base.validate(), Ok(()));
-        assert_eq!(base.binding_room(), 8);
+        assert_eq!(base.binding_room(), 7);
         for (budget, needle) in [
             (
                 PostgresConnectionBudget { library: 0, ..base },
@@ -440,8 +440,8 @@ mod tests {
                 "acquire_timeout_secs",
             ),
             (
-                PostgresConnectionBudget { max: 11, ..base },
-                "(12) exceeds connections.max (11)",
+                PostgresConnectionBudget { max: 12, ..base },
+                "(13) exceeds connections.max (12)",
             ),
         ] {
             let err = budget.validate().unwrap_err();

@@ -43,8 +43,8 @@ pub async fn run(
     config: &Config,
     format: OutputFormat,
 ) -> anyhow::Result<()> {
-    let base = daemon_cmd::daemon_base_url(config);
     let token = daemon_cmd::operator_bearer(config).await?;
+    let base = daemon_cmd::daemon_base_url(config, token.as_deref())?;
     match command {
         EventsCommand::List => {
             let v =
@@ -182,6 +182,20 @@ fn encode_path_segment(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_list_reaches_the_loopback_daemon() {
+        use crate::commands::daemon_cmd::test_daemon;
+        let (addr, server) = test_daemon::serve_once("[]");
+        run(
+            EventsCommand::List,
+            &test_daemon::config_for(addr),
+            OutputFormat::Json,
+        )
+        .await
+        .unwrap();
+        assert!(server.join().unwrap().starts_with("GET /api/events "));
+    }
 
     #[test]
     fn encode_path_segment_matches_encode_uri_component() {

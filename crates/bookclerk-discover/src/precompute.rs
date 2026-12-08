@@ -1097,6 +1097,7 @@ pub async fn fetch_allocated_subject_candidates(
         library.mark_discover_fetch(subject, Utc::now()).await?;
         return Ok(report);
     }
+    let followed = std::sync::Arc::new(followed_listings(library, subject).await);
     let total = opts.storefront_max_remote_calls;
     let base = total / stores.len();
     let extra = total % stores.len();
@@ -1111,11 +1112,22 @@ pub async fn fetch_allocated_subject_candidates(
         });
         let fetch_id = plan.and_then(|(id, _)| id.map(str::to_string));
         if per_store == 0 {
+            // Not asked, but the follows were read afresh: a stored row a
+            // follow brought may name one since removed.
+            if let Some(followed) = followed.as_deref() {
+                let key = CandidateStore {
+                    key: &store_id,
+                    source: source.id(),
+                };
+                let listed = store_followed(followed, source.plugin_key(), &opts.region);
+                refresh_follow_origins(library, subject, key, taste.scope, &listed).await?;
+            }
             continue;
         }
         let seeds = seeds.clone();
         let starter = starter.clone();
         let genres = genres.clone();
+        let followed = followed.clone();
         let library = library.clone();
         let region = opts.region.clone();
         let exclude_sets = opts.exclude_graphicaudio_series_sets;
@@ -1137,6 +1149,7 @@ pub async fn fetch_allocated_subject_candidates(
                     budget: per_store,
                     allowance,
                     exclude_series_sets: exclude_sets,
+                    followed: followed.as_deref(),
                 },
             )
             .await;
@@ -1161,50 +1174,87 @@ pub async fn fetch_allocated_subject_candidates(
             continue;
         };
         if !fetched.answered {
-            // The store's earlier rows stay, except titles browsed for a
-            // genre this fetch no longer browses (a starter genre once the
-            // taste filled in): those would keep their shelf forever.
-            prune_unbrowsed_genres(library, subject, &store_id, &browsed).await?;
-            report.stores_failed.push(store);
-            continue;
+            report.stores_failed.push(store.clone());
+            // A stored row a follow brought may name a follow since
+            // removed; with the follows read afresh, such rows are
+            // rewritten below, keeping the rest of the store's rows.
+            let stale_follows = followed.is_some()
+                && library
+                    .list_discover_candidates(subject)
+                    .await?
+                    .iter()
+                    .any(|c| c.store_key == store_id && from_a_follow(&c.origin));
+            if !stale_follows {
+                // The store's earlier rows stay, except titles browsed for
+                // a genre this fetch no longer browses (a starter genre
+                // once the taste filled in): those would keep their shelf
+                // forever.
+                prune_unbrowsed_genres(library, subject, &store_id, &browsed).await?;
+                continue;
+            }
         }
         report.priced += priced;
-        // One row per listing (the first seed that found it explains it),
-        // leaving out titles the library holds. Merging editions of one
-        // work across stores is the ranking's job.
-        let mut seen = HashSet::new();
-        let mut rows: Vec<CandidateRef> = fetched
-            .candidates
-            .into_iter()
-            .filter(|p| {
-                !candidate_is_owned(&p.candidate, &owned.asins, &owned.isbns, &owned.products)
-            })
-            .filter(|p| seen.insert(p.listing_id.clone()))
-            .map(|p| CandidateRef {
+        // One row per listing (the first seed that found it explains it,
+        // and a follow that found it too joins its origin, so the title
+        // still counts as followed), leaving out titles the library holds.
+        // Merging editions of one work across stores is the ranking's job.
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        let mut rows: Vec<CandidateRef> = Vec::new();
+        for p in fetched.candidates.into_iter().filter(|p| {
+            !candidate_is_owned(&p.candidate, &owned.asins, &owned.isbns, &owned.products)
+        }) {
+            if let Some(&at) = seen.get(&p.listing_id) {
+                if let Some(row) = rows.get_mut(at) {
+                    join_follow_origin(&mut row.origin, &p.candidate.origin);
+                }
+                continue;
+            }
+            seen.insert(p.listing_id.clone(), rows.len());
+            rows.push(CandidateRef {
                 listing_id: p.listing_id,
                 origin: p.candidate.origin,
                 seed_title: p.candidate.seed_title,
                 seed_categories: p.candidate.seed_categories,
                 starter_genre: p.candidate.starter_genre,
-            })
-            .collect();
-        if !fetched.complete {
+            });
+        }
+        if !fetched.complete || !fetched.answered {
             // An incomplete answer can omit titles saved by an earlier
-            // attempt. Keep those rows until a complete fetch replaces them.
-            let kept = library
+            // attempt. Keep those rows until a complete fetch replaces them,
+            // without what a follow brought: this fetch read the follows
+            // afresh, so a kept follow part could name one since removed.
+            let kept: Vec<CandidateRef> = library
                 .list_discover_candidates(subject)
                 .await?
                 .into_iter()
                 .filter(|c| c.store_key == store_id)
                 .filter(|c| still_browsed(c.starter_genre.as_deref(), &browsed))
-                .filter(|c| seen.insert(c.listing.id.clone()))
-                .map(|c| CandidateRef {
-                    listing_id: c.listing.id,
-                    origin: c.origin,
-                    seed_title: c.seed_title,
-                    seed_categories: c.seed_categories,
-                    starter_genre: c.starter_genre,
-                });
+                .filter(|c| {
+                    // A listing this fetch found again keeps the kept row's
+                    // other origins beside its fresh one.
+                    let Some(&at) = seen.get(&c.listing.id) else {
+                        return true;
+                    };
+                    if let Some(row) = rows.get_mut(at) {
+                        join_other_origin(&mut row.origin, &c.origin);
+                    }
+                    false
+                })
+                .filter_map(|c| {
+                    let origin = if followed.is_some() {
+                        without_follow_origin(&c.origin)?
+                    } else {
+                        c.origin
+                    };
+                    Some(CandidateRef {
+                        listing_id: c.listing.id,
+                        origin,
+                        seed_title: c.seed_title,
+                        seed_categories: c.seed_categories,
+                        starter_genre: c.starter_genre,
+                    })
+                })
+                .collect();
             rows.extend(kept);
         }
         let key = CandidateStore {
@@ -1464,6 +1514,10 @@ struct FetchPlan<'a> {
     allowance: Option<CallAllowance<'a>>,
     /// Whether GraphicAudio series sets are dropped.
     exclude_series_sets: bool,
+    /// Pool listings of the series and people the subject follows; each
+    /// store adds its own as candidates, at no call. `None` when the
+    /// follows could not be read.
+    followed: Option<&'a [FollowedListing]>,
 }
 
 /// Asks one store for its deals, then about each seed and for each genre
@@ -1493,6 +1547,7 @@ async fn fetch_one_store(
         budget,
         allowance,
         exclude_series_sets,
+        followed,
     } = *plan;
     let id = source.id().to_string();
     // Answers are cached per instance: two instances of one storefront can
@@ -1571,6 +1626,22 @@ async fn fetch_one_store(
         answered += usize::from(!hits.is_empty());
         out.extend(hits.into_iter().filter(|p| keep(p)));
     }
+    // What the subject follows, from the pool: no store call, and the
+    // catalog fill keeps those listings current.
+    let now = Utc::now();
+    let mut follows_answered = false;
+    for f in store_followed(followed.unwrap_or_default(), source.plugin_key(), region) {
+        let mut candidate = crate::pool::candidate_from_listing(&id, &f.listing, now);
+        candidate.origin.clone_from(&f.origin);
+        let pooled = PooledCandidate {
+            listing_id: f.listing.id.clone(),
+            candidate,
+        };
+        if keep(&pooled) {
+            follows_answered = true;
+            out.push(pooled);
+        }
+    }
     let started = std::time::Instant::now();
     for ask in asks {
         let key = match ask {
@@ -1624,10 +1695,229 @@ async fn fetch_one_store(
             out.push(p);
         }
     }
+    // Only store calls count here; the follows are no answer from the
+    // store itself.
+    let remote_answered = answered > 0;
     StoreFetch {
         candidates: out,
-        answered: answered > 0,
-        complete,
+        answered: remote_answered || follows_answered,
+        // Follows alone are no full answer: a store whose calls all failed
+        // keeps its earlier candidates beside them.
+        complete: complete && remote_answered,
+    }
+}
+
+/// True when a candidate's origin names a series or person the subject
+/// follows. A candidate found several ways joins its origins with `"; "`
+/// ([`crate::identity`]), so any part may name the follow.
+pub(crate) fn from_a_follow(origin: &str) -> bool {
+    origin
+        .split("; ")
+        .any(|part| part.starts_with(FOLLOW_ORIGIN))
+}
+
+/// Adds the follow parts of `other` to `origin`, for one listing found
+/// both by a call and by a follow; the ranking reads any part
+/// ([`from_a_follow`]).
+fn join_follow_origin(origin: &mut String, other: &str) {
+    for part in other.split("; ").filter(|p| p.starts_with(FOLLOW_ORIGIN)) {
+        if !origin.split("; ").any(|have| have == part) {
+            if !origin.is_empty() {
+                origin.push_str("; ");
+            }
+            origin.push_str(part);
+        }
+    }
+}
+
+/// `origin` without the parts that name a follow; `None` when nothing
+/// else is left. A fetch reads the follows afresh, so a stored follow part
+/// may name one the subject no longer has.
+fn without_follow_origin(origin: &str) -> Option<String> {
+    if !from_a_follow(origin) {
+        return Some(origin.to_string());
+    }
+    let rest: Vec<&str> = origin
+        .split("; ")
+        .filter(|part| !part.is_empty() && !part.starts_with(FOLLOW_ORIGIN))
+        .collect();
+    (!rest.is_empty()).then(|| rest.join("; "))
+}
+
+/// Adds the parts of `other` that do not name a follow to `origin`, for a
+/// kept row whose listing a follow found again: the follow part is fresh,
+/// the rest (a deal, a seed) is kept.
+fn join_other_origin(origin: &mut String, other: &str) {
+    for part in other
+        .split("; ")
+        .filter(|p| !p.is_empty() && !p.starts_with(FOLLOW_ORIGIN))
+    {
+        if !origin.split("; ").any(|have| have == part) {
+            if !origin.is_empty() {
+                origin.push_str("; ");
+            }
+            origin.push_str(part);
+        }
+    }
+}
+
+/// Rewrites the follow parts of a store's stored rows from the follows
+/// read afresh, for a store this fetch does not ask (its share of calls is
+/// zero): a part naming a removed follow goes (and a row left with no
+/// origin with it), a row whose listing a follow still names keeps that
+/// follow's part, and a listing of `followed` not stored yet is added, as
+/// those come from the pool at no store call. Nothing is written when no
+/// row changes.
+///
+/// # Arguments
+///
+/// * `followed` - The followed listings this store lists in the region.
+///
+/// # Errors
+///
+/// Returns the library error.
+async fn refresh_follow_origins(
+    library: &LibraryStore,
+    subject: &DiscoverSubject,
+    store: CandidateStore<'_>,
+    scope: SeedScope,
+    followed: &[&FollowedListing],
+) -> Result<()> {
+    let stored: Vec<_> = library
+        .list_discover_candidates(subject)
+        .await?
+        .into_iter()
+        .filter(|c| c.store_key == store.key)
+        .collect();
+    let have: HashSet<&str> = stored.iter().map(|c| c.listing.id.as_str()).collect();
+    let added: Vec<CandidateRef> = followed
+        .iter()
+        .filter(|f| !have.contains(f.listing.id.as_str()))
+        .map(|f| CandidateRef {
+            listing_id: f.listing.id.clone(),
+            origin: f.origin.clone(),
+            seed_title: None,
+            seed_categories: None,
+            starter_genre: None,
+        })
+        .collect();
+    let followed_origin: HashMap<&str, &str> = followed
+        .iter()
+        .map(|f| (f.listing.id.as_str(), f.origin.as_str()))
+        .collect();
+    // A stored row changes when it names a follow (the part is rewritten)
+    // or a follow now names its listing (the part is added).
+    let changes = stored
+        .iter()
+        .any(|c| from_a_follow(&c.origin) || followed_origin.contains_key(c.listing.id.as_str()));
+    if added.is_empty() && !changes {
+        return Ok(());
+    }
+    let mut rows: Vec<CandidateRef> = stored
+        .into_iter()
+        .filter_map(|c| {
+            let mut origin = without_follow_origin(&c.origin).unwrap_or_default();
+            if let Some(fresh) = followed_origin.get(c.listing.id.as_str()) {
+                join_follow_origin(&mut origin, fresh);
+            }
+            (!origin.is_empty()).then_some(CandidateRef {
+                listing_id: c.listing.id,
+                origin,
+                seed_title: c.seed_title,
+                seed_categories: c.seed_categories,
+                starter_genre: c.starter_genre,
+            })
+        })
+        .collect();
+    rows.extend(added);
+    library
+        .replace_discover_candidates(subject, store, scope, &rows)
+        .await?;
+    Ok(())
+}
+
+/// The followed listings a store lists in `region` (a listing with no
+/// marketplace is listed in every region).
+fn store_followed<'a>(
+    followed: &'a [FollowedListing],
+    plugin_key: &str,
+    region: &str,
+) -> Vec<&'a FollowedListing> {
+    followed
+        .iter()
+        .filter(|f| f.listing.plugin_key.eq_ignore_ascii_case(plugin_key))
+        .filter(|f| {
+            f.listing.marketplace.is_empty() || f.listing.marketplace.eq_ignore_ascii_case(region)
+        })
+        .collect()
+}
+
+/// Origin of a candidate a follow brings, before the followed name; the
+/// ranking files such candidates on the "From what you follow" shelf.
+pub(crate) const FOLLOW_ORIGIN: &str = "you follow";
+
+/// Most works of followed series and people one fetch brings in.
+const MAX_FOLLOWED_WORKS: usize = 80;
+
+/// A pool listing of a work by a series or person the subject follows.
+#[derive(Debug, Clone)]
+pub(crate) struct FollowedListing {
+    /// The candidate's origin: [`FOLLOW_ORIGIN`] and the followed name.
+    origin: String,
+    /// The listing.
+    listing: bookclerk_library::CatalogListingRecord,
+}
+
+/// The pool listings of the works the subject's follows name that the
+/// library does not hold, at most [`MAX_FOLLOWED_WORKS`] works. Best
+/// effort: a failed read brings none (`None`), and the fetch goes on.
+async fn followed_listings(
+    library: &LibraryStore,
+    subject: &DiscoverSubject,
+) -> Option<Vec<FollowedListing>> {
+    let read = async {
+        let mut origin_of: HashMap<String, String> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        for follow in library.list_follows(subject).await? {
+            let Some(followed) = library.followed_works(follow.kind, &follow.id).await? else {
+                continue;
+            };
+            for work in followed.work_ids {
+                if !origin_of.contains_key(&work) {
+                    origin_of.insert(work.clone(), format!("{FOLLOW_ORIGIN} {}", follow.name));
+                    order.push(work);
+                }
+            }
+        }
+        let held = library.held_works(&order).await?;
+        let works: Vec<String> = order
+            .into_iter()
+            .filter(|w| !held.contains(w))
+            .take(MAX_FOLLOWED_WORKS)
+            .collect();
+        let by_work = library.pool_listings_of_works(&works).await?;
+        let ids: Vec<String> = by_work.values().flatten().cloned().collect();
+        let work_of: HashMap<String, String> = by_work
+            .iter()
+            .flat_map(|(work, ids)| ids.iter().map(move |id| (id.clone(), work.clone())))
+            .collect();
+        let listings = library.catalog_listings(&ids).await?;
+        Ok::<_, bookclerk_library::LibraryError>(
+            listings
+                .into_iter()
+                .filter_map(|listing| {
+                    let origin = origin_of.get(work_of.get(&listing.id)?)?.clone();
+                    Some(FollowedListing { origin, listing })
+                })
+                .collect(),
+        )
+    };
+    match read.await {
+        Ok(listings) => Some(listings),
+        Err(err) => {
+            tracing::warn!(subject = %subject.key(), error = %err, "discover: follows could not be read");
+            None
+        }
     }
 }
 
@@ -7039,6 +7329,7 @@ mod tests {
             budget: 5,
             allowance: None,
             exclude_series_sets: false,
+            followed: Some(&[]),
         };
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let store = FakeStore {
@@ -7076,6 +7367,244 @@ mod tests {
         };
         fetch_one_store(&library, &plain, &plan).await;
         assert_eq!(plain_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// A followed series' books the library lacks come into the store's
+    /// fetch from the pool, filed under the follow, at no store call.
+    #[tokio::test]
+    async fn a_followed_series_brings_its_books_into_the_fetch() {
+        use bookclerk_resolve as resolve;
+        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let draft = resolve::ListingDraft {
+            plugin_key: "rel".into(),
+            marketplace: Some("us".into()),
+            product_id: "S2".into(),
+            work_kind: Some(resolve::WorkKind::Book),
+            expression_kind: Some(resolve::ExpressionKind::Narration),
+            media_kind: Some(resolve::MediaKind::Audio),
+            language: Some("en".into()),
+            title: "Book Two".into(),
+            series: vec![("Saga".into(), Some("2".into()))],
+            store_ids: vec![resolve::DraftStoreId {
+                kind: Some(resolve::StoreEntityKind::Series),
+                name: "Saga".into(),
+                value: "SAGA".into(),
+            }],
+            ..resolve::ListingDraft::default()
+        };
+        library
+            .record_catalog_listing(&resolve::Listing::from_draft(&draft).unwrap())
+            .await
+            .unwrap();
+        let series = library
+            .library_entities_page(bookclerk_library::BrowseKind::Series, None, 10, None)
+            .await
+            .unwrap();
+        assert!(series.rows.is_empty(), "nothing is held");
+        let by_work = library.series_of_works(&[]).await.unwrap();
+        assert!(by_work.is_empty());
+        // The series' id, through the work's names.
+        let listing = library
+            .catalog_listings(
+                &library
+                    .pooled_products(&[bookclerk_library::ListedProduct::new("rel", "us", "S2")])
+                    .await
+                    .unwrap()
+                    .into_values()
+                    .map(|l| l.id)
+                    .collect::<Vec<_>>(),
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        let work = listing.work_id.clone().unwrap();
+        let series_id = library
+            .series_of_works(&[work])
+            .await
+            .unwrap()
+            .remove(0)
+            .entity
+            .id;
+        let subject = DiscoverSubject::Operator;
+        library
+            .set_follow(
+                &subject,
+                None,
+                &bookclerk_library::FollowChoice {
+                    kind: bookclerk_library::FollowKind::Series,
+                    id: &series_id,
+                    notify: Some(true),
+                    wish_track: None,
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let followed = followed_listings(&library, &subject).await.unwrap();
+        assert_eq!(followed.len(), 1);
+        let plan = FetchPlan {
+            seeds: &[],
+            taste_genres: &[],
+            starter_genres: &[],
+            region: "us",
+            budget: 5,
+            allowance: None,
+            exclude_series_sets: false,
+            followed: Some(&followed),
+        };
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let store = FakeStore {
+            id: "rel",
+            instance: None,
+            deals: Some(Vec::new()),
+            calls: std::sync::Arc::clone(&calls),
+            price_calls: std::sync::Arc::default(),
+            related: false,
+        };
+        let fetched = fetch_one_store(&library, &store, &plan).await;
+        assert!(fetched.answered);
+        // The store itself returned nothing, so its earlier rows stay.
+        assert!(!fetched.complete);
+        let found: Vec<(&str, &str)> = fetched
+            .candidates
+            .iter()
+            .map(|p| (p.candidate.product_id.as_str(), p.candidate.origin.as_str()))
+            .collect();
+        assert_eq!(found, [("S2", "you follow Saga")]);
+        // Only the deals call reached the store.
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // Another store's fetch brings none of them.
+        let other = FakeStore {
+            id: "other",
+            instance: None,
+            deals: Some(Vec::new()),
+            calls: std::sync::Arc::default(),
+            price_calls: std::sync::Arc::default(),
+            related: false,
+        };
+        assert!(fetch_one_store(&library, &other, &plan)
+            .await
+            .candidates
+            .is_empty());
+
+        // A store this fetch does not ask still has its follow parts
+        // rewritten from the follows read afresh, keeping other origins.
+        let key = CandidateStore {
+            key: "rel",
+            source: "rel",
+        };
+        let stored = |origin: &str| CandidateRef {
+            listing_id: listing.id.clone(),
+            origin: origin.to_string(),
+            seed_title: None,
+            seed_categories: None,
+            starter_genre: None,
+        };
+        let origins = || async {
+            library
+                .list_discover_candidates(&subject)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|c| c.store_key == "rel")
+                .map(|c| c.origin)
+                .collect::<Vec<_>>()
+        };
+        // A stored row from a deal gains the part of a follow naming it.
+        library
+            .replace_discover_candidates(
+                &subject,
+                key,
+                SeedScope::Household,
+                &[stored("rel deals")],
+            )
+            .await
+            .unwrap();
+        refresh_follow_origins(
+            &library,
+            &subject,
+            key,
+            SeedScope::Household,
+            &store_followed(&followed, "rel", "us"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(origins().await, ["rel deals; you follow Saga"]);
+        library
+            .replace_discover_candidates(&subject, key, SeedScope::Household, &[])
+            .await
+            .unwrap();
+        // A followed listing not stored yet comes in from the pool.
+        let listed = store_followed(&followed, "rel", "us");
+        assert_eq!(listed.len(), 1);
+        refresh_follow_origins(&library, &subject, key, SeedScope::Household, &listed)
+            .await
+            .unwrap();
+        assert_eq!(origins().await, ["you follow Saga"]);
+        library
+            .replace_discover_candidates(
+                &subject,
+                key,
+                SeedScope::Household,
+                &[stored("you follow Gone; rel deals")],
+            )
+            .await
+            .unwrap();
+        refresh_follow_origins(&library, &subject, key, SeedScope::Household, &listed)
+            .await
+            .unwrap();
+        assert_eq!(origins().await, ["rel deals; you follow Saga"]);
+        refresh_follow_origins(&library, &subject, key, SeedScope::Household, &[])
+            .await
+            .unwrap();
+        assert_eq!(
+            origins().await,
+            ["rel deals"],
+            "an unfollow strips its part"
+        );
+        library
+            .replace_discover_candidates(
+                &subject,
+                key,
+                SeedScope::Household,
+                &[stored("you follow Gone")],
+            )
+            .await
+            .unwrap();
+        refresh_follow_origins(&library, &subject, key, SeedScope::Household, &[])
+            .await
+            .unwrap();
+        assert!(
+            origins().await.is_empty(),
+            "a row only a follow brought goes"
+        );
+    }
+
+    /// A listing a deal and a follow both found keeps the follow in its
+    /// origin; a kept row loses its follow parts, which the fetch rewrites.
+    #[test]
+    fn follow_origins_join_and_strip() {
+        let mut origin = String::from("chirp top deals");
+        join_follow_origin(&mut origin, "you follow Saga");
+        join_follow_origin(&mut origin, "you follow Saga");
+        join_follow_origin(&mut origin, "libro related to “Dune”");
+        assert_eq!(origin, "chirp top deals; you follow Saga");
+        assert!(from_a_follow(&origin));
+        assert_eq!(
+            without_follow_origin(&origin).as_deref(),
+            Some("chirp top deals")
+        );
+        assert_eq!(without_follow_origin("you follow Saga"), None);
+        // A row with no origin at all is kept as it is.
+        assert_eq!(without_follow_origin("").as_deref(), Some(""));
+        let mut fresh = String::from("you follow Saga");
+        join_other_origin(&mut fresh, "chirp top deals; you follow Old");
+        assert_eq!(fresh, "you follow Saga; chirp top deals");
+        let mut empty = String::new();
+        join_follow_origin(&mut empty, "you follow Saga");
+        assert_eq!(empty, "you follow Saga");
     }
 
     /// Prices answered once are stored on the listings for every later

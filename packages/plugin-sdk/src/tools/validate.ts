@@ -205,7 +205,10 @@ export type Manifest = {
   queues?: QueuesToml;
   /** `[work_fs]` — scratch filesystem binding (default name `WORK_FS`). */
   work_fs?: { binding?: string };
-  /** `[oauth]` — loopback OAuth callback binding (default name `OAUTH`). */
+  /**
+   * `[oauth]` — browser sign-in (default name `OAUTH`): the host serves the
+   * sign-in and forwards each request to `loginRequest`; no listener.
+   */
   oauth?: { binding?: string };
   /**
    * `[sockets]` — host-brokered WebSockets (default name `SOCKETS`) that stay

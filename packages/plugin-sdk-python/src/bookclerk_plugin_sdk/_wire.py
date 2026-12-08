@@ -7781,6 +7781,9 @@ def _write_adapter_execute_request(s: _CapnpStruct, v: Any, caps: _CapTable) -> 
     s.set_u16(4, _ord(A.ISOLATION_REQS, v["isolation"], "IsolationReq"))
     if v.get("receipt") is not None:
         _adapter_receipt_codec.write(s.init_struct(3, 1, 1), v["receipt"], caps)
+    items = s.init_struct_list(4, len(v["commitNotices"]), 0, 2)
+    for item, elem in zip(items, v["commitNotices"], strict=True):
+        _db_commit_notice_codec.write(item, elem, caps)
 
 
 def _read_adapter_execute_request(s: _StructReader, caps: _CapTable) -> Any:
@@ -7791,11 +7794,108 @@ def _read_adapter_execute_request(s: _StructReader, caps: _CapTable) -> Any:
         "deadlineUnixMs": s.get_u64(0),
         "isolation": _from_ord(A.ISOLATION_REQS, s.get_u16(4), "IsolationReq"),
         "receipt": _adapter_receipt_codec.read(s.get_struct(3, 1, 1), caps),
+        "commitNotices": [_db_commit_notice_codec.read(item, caps) for item in s.get_struct_list(4, 0, 2)],
     }
 
 
-_adapter_execute_request_codec = _Codec(2, 4, _write_adapter_execute_request, _read_adapter_execute_request)
-"""Wire codec for ``AdapterExecuteRequest`` (2 data words, 4 pointers)."""
+_adapter_execute_request_codec = _Codec(2, 5, _write_adapter_execute_request, _read_adapter_execute_request)
+"""Wire codec for ``AdapterExecuteRequest`` (2 data words, 5 pointers)."""
+
+
+def _write_db_commit_notice(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["channel"])
+    s.set_u32_list(1, v["statements"])
+
+
+def _read_db_commit_notice(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "channel": s.get_text(0),
+        "statements": s.get_u32_list(1),
+    }
+
+
+_db_commit_notice_codec = _Codec(0, 2, _write_db_commit_notice, _read_db_commit_notice)
+"""Wire codec for ``DbCommitNotice`` (0 data words, 2 pointers)."""
+
+
+def _write_db_subscription(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["id"])
+
+
+def _read_db_subscription(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "id": s.get_text(0),
+    }
+
+
+_db_subscription_codec = _Codec(0, 1, _write_db_subscription, _read_db_subscription)
+"""Wire codec for ``DbSubscription`` (0 data words, 1 pointers)."""
+
+
+def _write_db_subscription_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _db_subscription_codec.write(s.init_struct(0, 0, 1), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown DbSubscriptionReply union member: {kind}")
+
+
+def _read_db_subscription_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _db_subscription_codec.read(s.get_struct(0, 0, 1), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown DbSubscriptionReply union member: {disc}")
+
+
+_db_subscription_reply_codec = _Codec(1, 1, _write_db_subscription_reply, _read_db_subscription_reply)
+"""Wire codec for ``DbSubscriptionReply`` (1 data words, 1 pointers)."""
+
+
+def _write_db_notifications(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text_list(0, v["channels"])
+    s.set_bool(0, v["resynced"])
+
+
+def _read_db_notifications(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "channels": s.get_text_list(0),
+        "resynced": s.get_bool(0),
+    }
+
+
+_db_notifications_codec = _Codec(1, 1, _write_db_notifications, _read_db_notifications)
+"""Wire codec for ``DbNotifications`` (1 data words, 1 pointers)."""
+
+
+def _write_db_notifications_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _db_notifications_codec.write(s.init_struct(0, 1, 1), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown DbNotificationsReply union member: {kind}")
+
+
+def _read_db_notifications_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _db_notifications_codec.read(s.get_struct(0, 1, 1), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown DbNotificationsReply union member: {disc}")
+
+
+_db_notifications_reply_codec = _Codec(1, 1, _write_db_notifications_reply, _read_db_notifications_reply)
+"""Wire codec for ``DbNotificationsReply`` (1 data words, 1 pointers)."""
 
 
 def _write_statement_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -8018,6 +8118,7 @@ def _write_db_capabilities(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_bool(40, v["atomicUnitRestore"])
     s.set_u32(14, v["maxStreamedResultBytes"])
     s.set_u32(15, v["maxStreamedResultRows"])
+    s.set_bool(41, v["nativeSubscriptions"])
 
 
 def _read_db_capabilities(s: _StructReader, caps: _CapTable) -> Any:
@@ -8046,6 +8147,7 @@ def _read_db_capabilities(s: _StructReader, caps: _CapTable) -> Any:
         "atomicUnitRestore": s.get_bool(40),
         "maxStreamedResultBytes": s.get_u32(14),
         "maxStreamedResultRows": s.get_u32(15),
+        "nativeSubscriptions": s.get_bool(41),
     }
 
 
@@ -11503,12 +11605,12 @@ _adapter_database_session_capabilities_results_codec = _Codec(0, 1, _write_adapt
 
 def _write_adapter_database_session_execute_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("request") is not None:
-        _adapter_execute_request_codec.write(s.init_struct(0, 2, 4), v["request"], caps)
+        _adapter_execute_request_codec.write(s.init_struct(0, 2, 5), v["request"], caps)
 
 
 def _read_adapter_database_session_execute_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "request": _adapter_execute_request_codec.read(s.get_struct(0, 2, 4), caps),
+        "request": _adapter_execute_request_codec.read(s.get_struct(0, 2, 5), caps),
     }
 
 
@@ -11755,12 +11857,12 @@ _adapter_database_session_assert_restore_constraints_results_codec = _Codec(0, 1
 
 def _write_adapter_database_session_execute_streamed_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("request") is not None:
-        _adapter_execute_request_codec.write(s.init_struct(0, 2, 4), v["request"], caps)
+        _adapter_execute_request_codec.write(s.init_struct(0, 2, 5), v["request"], caps)
 
 
 def _read_adapter_database_session_execute_streamed_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "request": _adapter_execute_request_codec.read(s.get_struct(0, 2, 4), caps),
+        "request": _adapter_execute_request_codec.read(s.get_struct(0, 2, 5), caps),
     }
 
 
@@ -11840,13 +11942,13 @@ _adapter_database_session_open_staged_unit_results_codec = _Codec(0, 1, _write_a
 def _write_adapter_database_session_execute_on_handle_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["handle"])
     if v.get("request") is not None:
-        _adapter_execute_request_codec.write(s.init_struct(1, 2, 4), v["request"], caps)
+        _adapter_execute_request_codec.write(s.init_struct(1, 2, 5), v["request"], caps)
 
 
 def _read_adapter_database_session_execute_on_handle_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "handle": s.get_text(0),
-        "request": _adapter_execute_request_codec.read(s.get_struct(1, 2, 4), caps),
+        "request": _adapter_execute_request_codec.read(s.get_struct(1, 2, 5), caps),
     }
 
 
@@ -12016,6 +12118,95 @@ def _read_adapter_database_session_close_handle_results(s: _StructReader, caps: 
 
 _adapter_database_session_close_handle_results_codec = _Codec(0, 1, _write_adapter_database_session_close_handle_results, _read_adapter_database_session_close_handle_results)
 """Wire codec for ``AdapterDatabaseSessionCloseHandleResults`` (0 data words, 1 pointers)."""
+
+
+def _write_adapter_database_session_subscribe_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text_list(0, v["channels"])
+
+
+def _read_adapter_database_session_subscribe_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "channels": s.get_text_list(0),
+    }
+
+
+_adapter_database_session_subscribe_params_codec = _Codec(0, 1, _write_adapter_database_session_subscribe_params, _read_adapter_database_session_subscribe_params)
+"""Wire codec for ``AdapterDatabaseSessionSubscribeParams`` (0 data words, 1 pointers)."""
+
+
+def _write_adapter_database_session_subscribe_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _db_subscription_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_adapter_database_session_subscribe_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _db_subscription_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_adapter_database_session_subscribe_results_codec = _Codec(0, 1, _write_adapter_database_session_subscribe_results, _read_adapter_database_session_subscribe_results)
+"""Wire codec for ``AdapterDatabaseSessionSubscribeResults`` (0 data words, 1 pointers)."""
+
+
+def _write_adapter_database_session_await_notifications_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["subscription"])
+    s.set_u32(0, v["waitMs"])
+
+
+def _read_adapter_database_session_await_notifications_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "subscription": s.get_text(0),
+        "waitMs": s.get_u32(0),
+    }
+
+
+_adapter_database_session_await_notifications_params_codec = _Codec(1, 1, _write_adapter_database_session_await_notifications_params, _read_adapter_database_session_await_notifications_params)
+"""Wire codec for ``AdapterDatabaseSessionAwaitNotificationsParams`` (1 data words, 1 pointers)."""
+
+
+def _write_adapter_database_session_await_notifications_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _db_notifications_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_adapter_database_session_await_notifications_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _db_notifications_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_adapter_database_session_await_notifications_results_codec = _Codec(0, 1, _write_adapter_database_session_await_notifications_results, _read_adapter_database_session_await_notifications_results)
+"""Wire codec for ``AdapterDatabaseSessionAwaitNotificationsResults`` (0 data words, 1 pointers)."""
+
+
+def _write_adapter_database_session_unsubscribe_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["subscription"])
+
+
+def _read_adapter_database_session_unsubscribe_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "subscription": s.get_text(0),
+    }
+
+
+_adapter_database_session_unsubscribe_params_codec = _Codec(0, 1, _write_adapter_database_session_unsubscribe_params, _read_adapter_database_session_unsubscribe_params)
+"""Wire codec for ``AdapterDatabaseSessionUnsubscribeParams`` (0 data words, 1 pointers)."""
+
+
+def _write_adapter_database_session_unsubscribe_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _empty_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_adapter_database_session_unsubscribe_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _empty_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_adapter_database_session_unsubscribe_results_codec = _Codec(0, 1, _write_adapter_database_session_unsubscribe_results, _read_adapter_database_session_unsubscribe_results)
+"""Wire codec for ``AdapterDatabaseSessionUnsubscribeResults`` (0 data words, 1 pointers)."""
 
 
 def _write_guest_database_execute_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

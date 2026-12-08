@@ -282,6 +282,7 @@ const TAGS: &[(&str, &str, &str)] = &[
     ("Discover", "/api/stores", "Recommendations, catalog search and title metadata."),
     ("Discover", "/api/series", "Recommendations, catalog search and title metadata."),
     ("Discover", "/api/contributors", "Recommendations, catalog search and title metadata."),
+    ("Discover", "/api/follows", "Recommendations, catalog search and title metadata."),
     ("Discover", "/api/works", "Recommendations, catalog search and title metadata."),
     ("Wishlist", "/api/wishlist", "Titles users have asked for."),
     ("Wishlist", "/api/request-queue", "Titles users have asked for."),

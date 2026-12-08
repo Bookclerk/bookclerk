@@ -30,6 +30,12 @@
 //!   batches) request bytes of their own (an open can wait in the guest for
 //!   another view to close; that view's next batch must still get through).
 //!
+//! - [`Ingress::Subscription`]: `subscribe` and the long waits of
+//!   `awaitNotifications` on lanes of their own, so a wait that holds its
+//!   lane for up to `maxNotificationWaitMs` never keeps a query, a handle
+//!   batch or a close from the guest. Ending a subscription is a control
+//!   call.
+//!
 //! Stopping the vat does not go through these slots: it is a
 //! [`VatStop`] signal the vat watches beside its queue.
 
@@ -114,6 +120,15 @@ pub(crate) const DB_VIEW_OPEN_QUEUE: usize = 64;
 /// (and so its close) from the guest.
 pub(crate) const DB_HANDLE_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 
+/// Subscription calls (`subscribe`, `awaitNotifications`) one vat sends
+/// its guest at once. A host keeps one wait open per subscription and opens
+/// a subscription rarely, so a few lanes are plenty.
+pub(crate) const DB_SUBSCRIPTION_LANES: usize = 4;
+
+/// Subscription calls that may wait for a lane before new ones are refused
+/// as `unavailable`.
+pub(crate) const DB_SUBSCRIPTION_QUEUE: usize = 4;
+
 /// A binding's share of `total` (at least one).
 const fn binding_share(total: usize) -> usize {
     let share = total * DB_BINDING_SHARE_NUM / DB_BINDING_SHARE_DEN;
@@ -153,6 +168,8 @@ pub(crate) enum Ingress<'a> {
     },
     /// An `openReadView`.
     ViewOpen,
+    /// A `subscribe` or an `awaitNotifications`.
+    Subscription,
 }
 
 /// The slots one admitted call holds until it ends.
@@ -194,6 +211,8 @@ impl VatAdmission {
             && full(&self.handle_bytes, DB_HANDLE_REQUEST_BYTES)
             && full(&self.view_opens.lanes, DB_VIEW_OPEN_LANES)
             && empty(&self.view_opens)
+            && full(&self.subscriptions.lanes, DB_SUBSCRIPTION_LANES)
+            && empty(&self.subscriptions)
     }
 }
 
@@ -295,6 +314,8 @@ pub(crate) struct VatAdmission {
     handle_bytes: Arc<Semaphore>,
     /// View-open lanes and their waiting room.
     view_opens: Lanes,
+    /// Subscription lanes and their waiting room.
+    subscriptions: Lanes,
     /// Every semaphore above has been closed and the shares are closed on
     /// creation.
     closed: AtomicBool,
@@ -319,6 +340,7 @@ impl VatAdmission {
             handles: Lanes::new(DB_HANDLE_LANES, DB_HANDLE_QUEUE),
             handle_bytes: Arc::new(Semaphore::new(DB_HANDLE_REQUEST_BYTES)),
             view_opens: Lanes::new(DB_VIEW_OPEN_LANES, DB_VIEW_OPEN_QUEUE),
+            subscriptions: Lanes::new(DB_SUBSCRIPTION_LANES, DB_SUBSCRIPTION_QUEUE),
             closed: AtomicBool::new(false),
         }
     }
@@ -332,7 +354,7 @@ impl VatAdmission {
     /// Most items that can sit in the vat's database channel: every
     /// autocommit, handle and view-open lane.
     pub(crate) const fn db_channel_capacity() -> usize {
-        DB_CALL_LANES + DB_HANDLE_LANES + DB_VIEW_OPEN_LANES
+        DB_CALL_LANES + DB_HANDLE_LANES + DB_VIEW_OPEN_LANES + DB_SUBSCRIPTION_LANES
     }
 
     /// Refuses every waiting and future admission: the vat is gone.
@@ -346,6 +368,7 @@ impl VatAdmission {
         self.handles.lanes.close();
         self.handle_bytes.close();
         self.view_opens.lanes.close();
+        self.subscriptions.lanes.close();
         if let Ok(shares) = self.bindings.lock() {
             for share in shares.values() {
                 share.close();
@@ -463,6 +486,15 @@ impl VatAdmission {
                     )));
                 };
                 let acquire = async { Ok(vec![acquire(&self.view_opens.lanes, 1).await?]) };
+                bounded_wait(acquire, fence, None, 0).await
+            }
+            Ingress::Subscription => {
+                let Some(_waiting) = self.subscriptions.enter() else {
+                    return Err(PluginError::unavailable(format!(
+                        "too many subscription calls are waiting ({DB_SUBSCRIPTION_QUEUE}); try again shortly"
+                    )));
+                };
+                let acquire = async { Ok(vec![acquire(&self.subscriptions.lanes, 1).await?]) };
                 bounded_wait(acquire, fence, None, 0).await
             }
         }

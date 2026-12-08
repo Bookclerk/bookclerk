@@ -33,6 +33,8 @@ import type {
   CatalogHit,
   DbBootstrap,
   DbCapabilities,
+  DbNotifications,
+  DbSubscription,
   DbUnitHandle,
   EventResult,
   ExecuteReply,
@@ -774,6 +776,12 @@ function sessionArgs(method: string, params: Record<string, unknown>): unknown[]
     case "commitStagedUnit":
     case "closeHandle":
       return [String(params.handle ?? "")];
+    case "subscribe":
+      return [params.channels as string[]];
+    case "awaitNotifications":
+      return [String(params.subscription ?? ""), Number(params.waitMs ?? 0)];
+    case "unsubscribe":
+      return [String(params.subscription ?? "")];
     default:
       return [];
   }
@@ -1631,6 +1639,24 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       "closeHandle",
       W.AdapterDatabaseSessionCloseHandleParamsCodec,
       W.AdapterDatabaseSessionCloseHandleResultsCodec,
+      okEmpty,
+    ),
+    subscribe: session(
+      "subscribe",
+      W.AdapterDatabaseSessionSubscribeParamsCodec,
+      W.AdapterDatabaseSessionSubscribeResultsCodec,
+      (value) => okValue(value as DbSubscription),
+    ),
+    awaitNotifications: session(
+      "awaitNotifications",
+      W.AdapterDatabaseSessionAwaitNotificationsParamsCodec,
+      W.AdapterDatabaseSessionAwaitNotificationsResultsCodec,
+      (value) => okValue(value as DbNotifications),
+    ),
+    unsubscribe: session(
+      "unsubscribe",
+      W.AdapterDatabaseSessionUnsubscribeParamsCodec,
+      W.AdapterDatabaseSessionUnsubscribeResultsCodec,
       okEmpty,
     ),
   },

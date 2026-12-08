@@ -41,6 +41,7 @@ mod embedding;
 mod entity_pages;
 mod event_worker;
 mod file_probes;
+mod follows;
 mod heartbeat;
 mod http_error;
 mod idle_wait;
@@ -792,6 +793,11 @@ async fn assemble_host(
     }
     start_job_runtime(state.clone()).await;
     start_event_runtime(state.clone());
+    // Other nodes' commits wake this node's workers when the library
+    // database can tell (PostgreSQL LISTEN/NOTIFY); see commit_feed.
+    if let Some(database) = state.database_registry.read().await.active() {
+        database.start_commit_feed();
+    }
     embedding::spawn_model_watcher(state.clone());
     config_authority::spawn_config_reconciler(state.clone());
     config_authority::spawn_deployment_reconciler(state.clone());
