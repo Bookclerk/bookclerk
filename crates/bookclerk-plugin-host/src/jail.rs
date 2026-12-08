@@ -1540,7 +1540,7 @@ mod tests {
 
     /// A native storefront with outbound network that signs in through the
     /// browser (`[oauth]`).
-    fn oauth_plugin_at(root: &Path, id: &str) -> DiscoveredPlugin {
+    fn sign_in_plugin_at(root: &Path, id: &str) -> DiscoveredPlugin {
         native_plugin_from_toml(root, id, "mode = \"outbound\"", "[oauth]\n", "storefront")
     }
 
@@ -2139,17 +2139,21 @@ entrypoints = ["{entrypoint}"]
         // Direct native: deny / outbound / outbound+oauth → Deny / Outbound /
         // Outbound. Browser sign-in is host-served, so `[oauth]` grants no
         // listener.
-        for (need, oauth, expected) in [
+        for (need, sign_in, expected) in [
             (JailNetworkNeed::None, false, NetPolicy::Deny),
             (JailNetworkNeed::Outbound, false, NetPolicy::Outbound),
             (JailNetworkNeed::Outbound, true, NetPolicy::Outbound),
         ] {
-            let plugin = if oauth {
-                oauth_plugin_at(install.path(), "xx")
+            let plugin = if sign_in {
+                sign_in_plugin_at(install.path(), "xx")
             } else {
                 plugin_at(install.path(), "xx", need)
             };
-            assert_eq!(plugin.manifest.jail_network_need(), need, "oauth={oauth}");
+            assert_eq!(
+                plugin.manifest.jail_network_need(),
+                need,
+                "sign_in={sign_in}"
+            );
             let spec = build_spec(
                 &plugin,
                 &direct(&plugin),
@@ -2160,7 +2164,7 @@ entrypoints = ["{entrypoint}"]
                 Enforcement::Required,
                 None,
             );
-            assert_eq!(spec.net, expected, "{need:?} oauth={oauth}");
+            assert_eq!(spec.net, expected, "{need:?} sign_in={sign_in}");
         }
 
         // Workerd needs no IP socket: its bridge is a Unix socket and its
@@ -2233,13 +2237,13 @@ entrypoints = ["{entrypoint}"]
 
         // Direct native `[oauth]` + stored deny grant stays OS-Deny (no
         // workerd bridge to keep open).
-        let native_oauth = oauth_plugin_at(install.path(), "oauth");
+        let native_sign_in = sign_in_plugin_at(install.path(), "signin");
         let native_denied = build_spec_with_grant(
-            &native_oauth,
-            &direct(&native_oauth),
+            &native_sign_in,
+            &direct(&native_sign_in),
             &config,
-            &plugin_data_dir(&config, &native_oauth).unwrap(),
-            &plugin_scratch_dir(&config, &native_oauth).unwrap(),
+            &plugin_data_dir(&config, &native_sign_in).unwrap(),
+            &plugin_scratch_dir(&config, &native_sign_in).unwrap(),
             None,
             JailRole::Combined,
             Enforcement::Required,
@@ -2247,7 +2251,7 @@ entrypoints = ["{entrypoint}"]
             Some(&PluginGrant {
                 schema_version: crate::GRANT_SCHEMA_VERSION,
                 plugin_key: String::new(),
-                plugin_id: "oauth".into(),
+                plugin_id: "signin".into(),
                 entrypoints: Default::default(),
                 producers: Default::default(),
                 consumers: Default::default(),
