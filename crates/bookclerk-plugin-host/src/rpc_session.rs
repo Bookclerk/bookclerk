@@ -2264,12 +2264,15 @@ impl PluginSession {
         cancel: Arc<AtomicBool>,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
         let name = name.to_string();
-        // Only observes the request: `None` unless a sink asks for the
-        // statement trace.
-        let trace = StatementTrace::start(&request.request, false);
-        let reply = self
-            .db_exec(DbTarget::Binding(name), DbExecMode::Plain, request, cancel)
-            .await;
+        // The batch runs in its own span; the statement trace only
+        // observes it (`None` unless a sink asks for the trace).
+        let (span, trace) = begin_batch(Some(&name), "plain", &request.request, false);
+        let reply = tracing::Instrument::instrument(
+            self.db_exec(DbTarget::Binding(name), DbExecMode::Plain, request, cancel),
+            span.clone(),
+        )
+        .await;
+        let _entered = span.enter();
         StatementTrace::end(trace, reply)
     }
 
@@ -2289,17 +2292,20 @@ impl PluginSession {
         cancel: Arc<AtomicBool>,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
         let name = name.to_string();
-        // Only observes the request: `None` unless a sink asks for the
-        // statement trace.
-        let trace = StatementTrace::start(&request.request, false);
-        let reply = self
-            .db_exec(
+        // The batch runs in its own span; the statement trace only
+        // observes it (`None` unless a sink asks for the trace).
+        let (span, trace) = begin_batch(Some(&name), "streamed", &request.request, false);
+        let reply = tracing::Instrument::instrument(
+            self.db_exec(
                 DbTarget::Binding(name),
                 DbExecMode::Streamed(limits),
                 request,
                 cancel,
-            )
-            .await;
+            ),
+            span.clone(),
+        )
+        .await;
+        let _entered = span.enter();
         StatementTrace::end(trace, reply)
     }
 
@@ -2319,17 +2325,20 @@ impl PluginSession {
         cancel: Arc<AtomicBool>,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
         let name = name.to_string();
-        // Only observes the request: `None` unless a sink asks for the
-        // statement trace.
-        let trace = StatementTrace::start(&envelope.request, false);
-        let reply = self
-            .db_exec(
+        // The batch runs in its own span; the statement trace only
+        // observes it (`None` unless a sink asks for the trace).
+        let (span, trace) = begin_batch(Some(&name), "envelope", &envelope.request, false);
+        let reply = tracing::Instrument::instrument(
+            self.db_exec(
                 DbTarget::Binding(name),
                 DbExecMode::Envelope,
                 envelope,
                 cancel,
-            )
-            .await;
+            ),
+            span.clone(),
+        )
+        .await;
+        let _entered = span.enter();
         StatementTrace::end(trace, reply)
     }
 
@@ -2361,12 +2370,15 @@ impl PluginSession {
         request: bookclerk_plugin_abi::AdapterExecuteRequest,
         cancel: Arc<AtomicBool>,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
-        // Only observes the request: `None` unless a sink asks for the
-        // statement trace.
-        let trace = StatementTrace::start(&request.request, false);
-        let reply = self
-            .db_exec(DbTarget::Library, DbExecMode::Plain, request, cancel)
-            .await;
+        // The batch runs in its own span; the statement trace only
+        // observes it (`None` unless a sink asks for the trace).
+        let (span, trace) = begin_batch(None, "plain", &request.request, false);
+        let reply = tracing::Instrument::instrument(
+            self.db_exec(DbTarget::Library, DbExecMode::Plain, request, cancel),
+            span.clone(),
+        )
+        .await;
+        let _entered = span.enter();
         StatementTrace::end(trace, reply)
     }
 
@@ -2387,17 +2399,20 @@ impl PluginSession {
         limits: bookclerk_plugin_abi::ExecuteStreamLimits,
         cancel: Arc<AtomicBool>,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
-        // Only observes the request: `None` unless a sink asks for the
-        // statement trace.
-        let trace = StatementTrace::start(&request.request, false);
-        let reply = self
-            .db_exec(
+        // The batch runs in its own span; the statement trace only
+        // observes it (`None` unless a sink asks for the trace).
+        let (span, trace) = begin_batch(None, "streamed", &request.request, false);
+        let reply = tracing::Instrument::instrument(
+            self.db_exec(
                 DbTarget::Library,
                 DbExecMode::Streamed(limits),
                 request,
                 cancel,
-            )
-            .await;
+            ),
+            span.clone(),
+        )
+        .await;
+        let _entered = span.enter();
         StatementTrace::end(trace, reply)
     }
 
@@ -2411,12 +2426,15 @@ impl PluginSession {
         envelope: bookclerk_plugin_abi::AdapterExecuteRequest,
         cancel: Arc<AtomicBool>,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
-        // Only observes the request: `None` unless a sink asks for the
-        // statement trace.
-        let trace = StatementTrace::start(&envelope.request, false);
-        let reply = self
-            .db_exec(DbTarget::Library, DbExecMode::Envelope, envelope, cancel)
-            .await;
+        // The batch runs in its own span; the statement trace only
+        // observes it (`None` unless a sink asks for the trace).
+        let (span, trace) = begin_batch(None, "envelope", &envelope.request, false);
+        let reply = tracing::Instrument::instrument(
+            self.db_exec(DbTarget::Library, DbExecMode::Envelope, envelope, cancel),
+            span.clone(),
+        )
+        .await;
+        let _entered = span.enter();
         StatementTrace::end(trace, reply)
     }
 
@@ -2431,16 +2449,19 @@ impl PluginSession {
         request: bookclerk_plugin_abi::AdapterExecuteRequest,
         cancel: Arc<AtomicBool>,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
-        // Only observes the request: `None` unless a sink asks for the
-        // statement trace.
-        let trace = StatementTrace::start(&request.request, true);
-        let reply = self
-            .call_as(Ingress::Control, |reply| Work::DbTxnExecuteRequest {
+        // The batch runs in its own span; the statement trace only
+        // observes it (`None` unless a sink asks for the trace).
+        let (span, trace) = begin_batch(None, "transaction", &request.request, true);
+        let reply = tracing::Instrument::instrument(
+            self.call_as(Ingress::Control, |reply| Work::DbTxnExecuteRequest {
                 request,
                 cancel,
                 reply,
-            })
-            .await;
+            }),
+            span.clone(),
+        )
+        .await;
+        let _entered = span.enter();
         StatementTrace::end(trace, reply)
     }
 
@@ -2532,17 +2553,20 @@ impl PluginSession {
         cancel: Arc<AtomicBool>,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
         let name = name.to_string();
-        // Only observes the request: `None` unless a sink asks for the
-        // statement trace.
-        let trace = StatementTrace::start(&request.request, true);
-        let reply = self
-            .call_as(Ingress::Control, |reply| Work::DbTxnExecuteBindingRequest {
+        // The batch runs in its own span; the statement trace only
+        // observes it (`None` unless a sink asks for the trace).
+        let (span, trace) = begin_batch(Some(&name), "transaction", &request.request, true);
+        let reply = tracing::Instrument::instrument(
+            self.call_as(Ingress::Control, |reply| Work::DbTxnExecuteBindingRequest {
                 name,
                 request,
                 cancel,
                 reply,
-            })
-            .await;
+            }),
+            span.clone(),
+        )
+        .await;
+        let _entered = span.enter();
         StatementTrace::end(trace, reply)
     }
 
@@ -2712,16 +2736,25 @@ impl PluginSession {
         handle: &str,
         request: bookclerk_plugin_abi::AdapterExecuteRequest,
     ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
-        let trace = StatementTrace::start(&request.request, false);
+        // The batch runs in its own span; the statement trace only
+        // observes it (`None` unless a sink asks for the trace).
+        let (span, trace) = begin_batch(binding, "handle", &request.request, false);
         let kind = BackupKind::ExecuteOnHandle {
             handle: handle.to_string(),
             request,
         };
-        let reply = match self.db_backup(binding, kind).await {
-            Ok(BackupOutcome::Reply(reply)) => Ok(reply),
-            Ok(_) => Err(PluginError::message("unexpected backup reply")),
-            Err(err) => Err(err),
-        };
+        let reply = tracing::Instrument::instrument(
+            async {
+                match self.db_backup(binding, kind).await {
+                    Ok(BackupOutcome::Reply(reply)) => Ok(reply),
+                    Ok(_) => Err(PluginError::message("unexpected backup reply")),
+                    Err(err) => Err(err),
+                }
+            },
+            span.clone(),
+        )
+        .await;
+        let _entered = span.enter();
         StatementTrace::end(trace, reply)
     }
 
@@ -4243,6 +4276,44 @@ impl DbSessions {
                 .map(|open| std::rc::Rc::clone(&open.host)),
         }
     }
+}
+
+/// Opens the span one database batch runs in (`db.batch`), and starts the
+/// statement trace that observes it.
+///
+/// The span carries only what the statement trace may: which session, how
+/// the batch is sent, and how many statements it holds. Never the SQL, a
+/// value, or the operation id.
+///
+/// # Arguments
+///
+/// * `binding` - The plugin database binding, or `None` for the library.
+/// * `mode` - How the batch is sent (`plain`, `streamed`, `envelope`,
+///   `transaction`, `handle`).
+/// * `request` - The batch.
+/// * `in_transaction` - Whether it runs inside an open adapter transaction.
+///
+/// # Returns
+///
+/// The span, and the statement trace if a sink asks for it.
+fn begin_batch(
+    binding: Option<&str>,
+    mode: &'static str,
+    request: &bookclerk_plugin_sdk::ExecuteRequest,
+    in_transaction: bool,
+) -> (tracing::Span, Option<StatementTrace>) {
+    let span = tracing::debug_span!(
+        "db.batch",
+        binding = binding.unwrap_or("library"),
+        mode,
+        statements = request.statements.len(),
+        in_transaction,
+    );
+    let trace = {
+        let _entered = span.enter();
+        StatementTrace::start(request, in_transaction)
+    };
+    (span, trace)
 }
 
 /// Starts one admitted database call beside the vat's loop.
@@ -6425,6 +6496,73 @@ fn meta_to_probe(meta: ObjectMetadata) -> bookclerk_storage::Result<ObjectProbe>
 
 #[cfg(test)]
 mod tests {
+    /// A database batch runs in a `db.batch` span that names its session,
+    /// how it is sent and how many statements it holds, and never carries
+    /// the SQL, a bound value or the operation id.
+    #[test]
+    fn a_batch_span_carries_only_its_shape() {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl Write for Buf {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("log buf").extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&bytes);
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_span_list(true)
+            .with_ansi(false)
+            .with_env_filter(tracing_subscriber::EnvFilter::new("trace"))
+            .with_writer(move || Buf(Arc::clone(&sink)))
+            .finish();
+        let _default = tracing::subscriber::set_default(subscriber);
+        tracing::callsite::rebuild_interest_cache();
+        let statement = |sql: &str| bookclerk_plugin_sdk::TypedDbStatement {
+            sql: sql.into(),
+            parameters: vec![bookclerk_plugin_abi::DbValue::Text("secret-value".into())],
+            kind: bookclerk_plugin_sdk::DbPlanStatementKind::Select,
+            max_rows: 1,
+            result_selection: bookclerk_plugin_sdk::DbResultSelection::Rows,
+        };
+        let request = bookclerk_plugin_sdk::ExecuteRequest {
+            operation_id: "op-person-42".into(),
+            request_hash: String::new(),
+            statements: vec![
+                statement("SELECT id FROM users WHERE email = 'who@example.com'"),
+                statement("SELECT 1"),
+            ],
+            deadline_unix_ms: 0,
+        };
+        let (span, trace) = super::begin_batch(Some("cache"), "plain", &request, true);
+        span.in_scope(|| tracing::info!("inside-the-batch"));
+        drop(trace);
+        drop(span);
+        let text = String::from_utf8(bytes.lock().expect("log buf").clone()).expect("utf-8 log");
+        let line = text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|v| v["fields"]["message"].as_str() == Some("inside-the-batch"))
+            .expect("the event inside the batch was written");
+        let batch = &line["spans"][0];
+        assert_eq!(batch["name"], "db.batch");
+        assert_eq!(batch["binding"], "cache");
+        assert_eq!(batch["mode"], "plain");
+        assert_eq!(batch["statements"], 2);
+        assert_eq!(batch["in_transaction"], true);
+        for leaked in ["secret-value", "op-person-42", "who@example.com"] {
+            assert!(!text.contains(leaked), "{leaked} reached the log: {text}");
+        }
+    }
+
     /// A reply channel whose receiver is already gone, for building calls
     /// that are never run.
     fn reply<T>() -> tokio::sync::oneshot::Sender<T> {

@@ -344,6 +344,33 @@ pub enum DbAtomicParams {
     WriteCredits(Box<crate::library_link::CreditBatchParams>),
 }
 
+impl DbAtomicParams {
+    /// The operation's name as its `op` tag spells it, for logs: a fixed
+    /// word that carries none of the operation's values.
+    #[must_use]
+    pub fn op_name(&self) -> &'static str {
+        match self {
+            Self::DeleteUser { .. } => "deleteUser",
+            Self::SetUserStatus { .. } => "setUserStatus",
+            Self::SetUserPasswordHash { .. } => "setUserPasswordHash",
+            Self::SetUserRole { .. } => "setUserRole",
+            Self::RedeemClaimTicket { .. } => "redeemClaimTicket",
+            Self::TakeOidcRpState { .. } => "takeOidcRpState",
+            Self::TakeWebauthnChallenge { .. } => "takeWebauthnChallenge",
+            Self::EnqueueJob { .. } => "enqueueJob",
+            Self::ReserveJobTemp { .. } => "reserveJobTemp",
+            Self::ConfirmTotpEnrollment { .. } => "confirmTotpEnrollment",
+            Self::DisableUserTotp { .. } => "disableUserTotp",
+            Self::PublishDomainEvent { .. } => "publishDomainEvent",
+            Self::SetAcquireStatus { .. } => "setAcquireStatus",
+            Self::DispatchEventDeliveries { .. } => "dispatchEventDeliveries",
+            Self::ClaimNextEventDelivery { .. } => "claimNextEventDelivery",
+            Self::LinkListing(_) => "linkListing",
+            Self::WriteCredits(_) => "writeCredits",
+        }
+    }
+}
+
 /// Serde default: one in-flight event delivery per (plugin, class).
 fn default_claim_max_in_flight() -> i64 {
     1
@@ -421,6 +448,21 @@ impl DbAtomicResult {
 
 #[cfg(test)]
 mod tests {
+    /// An operation's log name is its wire `op` tag.
+    #[test]
+    fn the_op_name_is_the_op_tag() {
+        for params in [
+            DbAtomicParams::DeleteUser { user_id: 7 },
+            DbAtomicParams::TakeOidcRpState {
+                state_hash: "ab".into(),
+            },
+            DbAtomicParams::DisableUserTotp { user_id: 7 },
+        ] {
+            let wire = serde_json::to_value(&params).expect("serialize");
+            assert_eq!(wire["op"], params.op_name());
+        }
+    }
+
     use super::*;
 
     #[test]

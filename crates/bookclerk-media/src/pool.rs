@@ -341,7 +341,8 @@ impl MediaPool {
     /// worker was found, and [`MediaError::Worker`] when the worker cannot be
     /// started or dies.
     pub async fn process_cover(&self, cover: Vec<u8>) -> Result<bookclerk_cover::CoverSet> {
-        self.covers.process(cover).await
+        let span = tracing::info_span!("media.job", job = "cover", bytes = cover.len());
+        tracing::Instrument::instrument(self.covers.process(cover), span).await
     }
 
     /// Reads the metadata embedded in one untrusted media file (`tags.read`):
@@ -373,7 +374,8 @@ impl MediaPool {
         size: u64,
         source: &S,
     ) -> Result<bookclerk_tags::TagRecord> {
-        self.tags.read(size, source).await
+        let span = tracing::info_span!("media.job", job = "tags", bytes = size);
+        tracing::Instrument::instrument(self.tags.read(size, source), span).await
     }
 
     /// Decodes one audio file to PCM for a player, from `start_ms` to its
@@ -406,7 +408,8 @@ impl MediaPool {
         start_ms: u64,
         source: S,
     ) -> Result<PcmStream> {
-        self.pcm.open(size, start_ms, source).await
+        let span = tracing::info_span!("media.job", job = "pcm", bytes = size);
+        tracing::Instrument::instrument(self.pcm.open(size, start_ms, source), span).await
     }
 
     /// Starts cutting a short sample of one audio file, folded to mono and
@@ -443,6 +446,22 @@ impl MediaPool {
     /// [`crate::MAX_SAMPLE_BYTES`], or more than [`crate::SAMPLE_TIMEOUT`]
     /// in all) end the stream with an error.
     pub async fn stream_sample<S: RangeSource + 'static>(
+        &self,
+        size: u64,
+        start_ms: u64,
+        length_ms: u64,
+        source: S,
+    ) -> Result<SampleStream> {
+        let span = tracing::info_span!("media.job", job = "sample", bytes = size);
+        tracing::Instrument::instrument(
+            self.stream_sample_in_span(size, start_ms, length_ms, source),
+            span,
+        )
+        .await
+    }
+
+    /// [`Self::stream_sample`] inside its span.
+    async fn stream_sample_in_span<S: RangeSource + 'static>(
         &self,
         size: u64,
         start_ms: u64,
@@ -491,6 +510,15 @@ impl MediaPool {
     /// be started, exits without a reply, or returns something unparseable,
     /// and propagates the job's own error otherwise.
     pub async fn run(&self, job: MediaJob) -> Result<MediaJobOutput> {
+        // The job, its wait for a slot, and the worker's stderr lines run in
+        // one span in the caller's trace. Only the job's kind is recorded:
+        // its paths can name a book.
+        let span = tracing::info_span!("media.job", job = job.label());
+        tracing::Instrument::instrument(self.run_in_span(job), span).await
+    }
+
+    /// [`Self::run`] inside its span.
+    async fn run_in_span(&self, job: MediaJob) -> Result<MediaJobOutput> {
         let label = job.label();
 
         // Checked before the output directory is created so a refusing pool
