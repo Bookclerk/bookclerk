@@ -605,7 +605,12 @@ def call_arguments(src: str, open_paren: int) -> tuple[int, int]:
 
 
 def last_argument(src: str, start: int, end: int) -> str:
-    """Answers the last top-level argument of the list `src[start:end]`."""
+    """Answers the last top-level argument of the list `src[start:end]`.
+
+    A closure runs to the end of the list, so once an argument starts with
+    one (`|..|`, `move |..|`) the rest is that argument: commas in its
+    return type (`-> StoreTxnFuture<'_, ()>`) or body never split it.
+    """
     depth = 0
     last = start
     j = start
@@ -615,6 +620,8 @@ def last_argument(src: str, start: int, end: int) -> str:
             j = past
             continue
         ch = src[j]
+        if ch == "|" and depth == 0 and src[last:j].strip() in ("", "move", "async move"):
+            return src[last:end].strip().rstrip(",").strip()
         if ch in "([{":
             depth += 1
         elif ch in ")]}":

@@ -304,7 +304,12 @@ struct PostgresSession {
 
 impl PostgresSession {
     /// A lease on the binding's pool, or `None` for the library.
+    ///
+    /// # Errors
+    ///
+    /// `invalid_params` once the session is closed, and the lease's error.
     async fn binding(&self, deadline_unix_ms: u64) -> Result<Option<BindingLease>, PluginError> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(pool) => Ok(Some(lease(pool, &self.budget, deadline_unix_ms).await?)),
             None => Ok(None),
@@ -333,6 +338,7 @@ impl PostgresSession {
         default_ms: u32,
         max_ms: u32,
     ) -> Result<(Option<BindingLease>, u32), PluginError> {
+        self.scope.ensure_open()?;
         let lifetime = granted_lifetime(requested_ms, default_ms, max_ms);
         let deadline = tokio::time::Instant::now() + lifetime;
         let now_unix_ms = std::time::SystemTime::now()
@@ -422,6 +428,7 @@ impl StagedUnit for PostgresStagedUnit {
 #[async_trait(?Send)]
 impl AdapterDatabaseSession for PostgresSession {
     async fn capabilities(&self) -> Result<DbCapabilities, PluginError> {
+        self.scope.ensure_open()?;
         // A binding's answer depends only on the engine, so it needs no
         // connection (and must not reopen an idle pool).
         match &self.dedicated {
@@ -431,6 +438,7 @@ impl AdapterDatabaseSession for PostgresSession {
     }
 
     async fn bootstrap(&self) -> Result<DbBootstrap, PluginError> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(_) => Ok(DbBootstrap::postgres()),
             None => guest_bootstrap().await,
@@ -569,7 +577,7 @@ impl AdapterDatabaseSession for PostgresSession {
             conn,
             schema,
         };
-        Ok(bookclerk_db_guest::guest_register_staged_unit(&self.scope, Box::new(unit), true).await)
+        bookclerk_db_guest::guest_register_staged_unit(&self.scope, Box::new(unit), true).await
     }
 
     async fn execute_on_handle(

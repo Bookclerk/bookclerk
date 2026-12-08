@@ -665,6 +665,28 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             await adapter.bookclerkInvoke({}, "session", session_id, "rollbackTransaction", "h")
         )
 
+    async def test_untyped_commit_failures_are_unknown(self) -> None:
+        """A commit failure without an ABI code is ``outcome_unknown``; typed ones pass."""
+
+        class Session(AdapterDatabaseSession):
+            async def commitTransaction(self, handle: str) -> None:
+                if handle == "reset":
+                    raise ConnectionResetError("read ECONNRESET")
+                raise PluginError.from_wire("transaction_aborted", "serialization failure")
+
+        class DatabaseAdapter(DatabaseAdapterEntrypoint):
+            async def openSession(self):
+                return Session()
+
+        adapter = DatabaseAdapter()
+        session_id = await adapter.bookclerkInvoke({}, "openSession")
+        with self.assertRaises(PluginError) as ctx:
+            await adapter.bookclerkInvoke({}, "session", session_id, "commitTransaction", "reset")
+        self.assertEqual(ctx.exception.code, "outcome_unknown")
+        with self.assertRaises(PluginError) as ctx:
+            await adapter.bookclerkInvoke({}, "session", session_id, "commitTransaction", "skew")
+        self.assertEqual(ctx.exception.code, "transaction_aborted")
+
     async def test_metadata_defaults(self) -> None:
         metadata = MetadataEntrypoint()
         self.assertEqual(await metadata.health(), {"ok": True, "detail": ""})

@@ -408,6 +408,12 @@ class Session extends AdapterDatabaseSession {
       // A failure with no code (the driver threw a bare Error).
       throw new Error("socket closed");
     }
+    if (handle === "txn-driver-code") {
+      // A driver's own code is not an ABI answer: the COMMIT may have landed.
+      const err = new Error("read ECONNRESET");
+      err.code = "ECONNRESET";
+      throw err;
+    }
     if (handle === "txn-skew") {
       const err = new Error("serialization failure");
       err.code = "transaction_aborted";
@@ -2095,6 +2101,8 @@ const jobParams = (commandType) => ({
     );
   const untyped = await commitAs("txn-untyped");
   assert.equal(untyped.value.code, "outcome_unknown", "an untyped commit failure is unknown");
+  const driver = await commitAs("txn-driver-code");
+  assert.equal(driver.value.code, "outcome_unknown", "a driver error code is not an answer");
   const skew = await commitAs("txn-skew");
   assert.equal(skew.value.code, "transaction_aborted", "a typed commit failure keeps its code");
   const noSnapshots = decodeReply(

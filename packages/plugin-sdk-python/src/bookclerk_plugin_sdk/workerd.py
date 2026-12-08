@@ -3291,6 +3291,31 @@ _ADAPTER_SESSION_METHODS: frozenset[str] = frozenset(
 )
 
 
+def _untyped_commit_failure(err: Exception) -> Exception:
+    """Map a commit failure without an ABI error code to ``outcome_unknown``.
+
+    An untyped error would settle as ``internal``, which the host takes for
+    a confirmed rollback. A driver's own failure (a reset connection, a
+    SQLSTATE) can come from a commit that reached the engine, so only a
+    ``PluginError`` with an ABI code is an answer; anything else leaves the
+    outcome to the host's receipt.
+
+    Args:
+        err: What the adapter session's ``commitTransaction`` raised.
+
+    Returns:
+        ``err`` when it is a ``PluginError`` with an ABI code, else an
+        ``outcome_unknown`` ``PluginError``.
+    """
+    if isinstance(err, PluginError) and err.code in PLUGIN_ERROR_CODES:
+        return err
+    return PluginError.from_wire(
+        "outcome_unknown",
+        f"commit failed without a typed answer ({err}); "
+        "the transaction may or may not have committed",
+    )
+
+
 def _fresh_session_id() -> str:
     import secrets
 
@@ -3373,6 +3398,10 @@ class DatabaseAdapterEntrypoint(NamedEntrypoint):
             self.invocation = _invocation_of(context)
             try:
                 result = await _await_maybe(target(*(py(a) for a in args[2:])))
+            except Exception as err:
+                if name == "commitTransaction":
+                    raise _untyped_commit_failure(err) from err
+                raise
             finally:
                 if name == "close":
                     _ADAPTER_SESSIONS.pop(session_id, None)
@@ -3875,7 +3904,10 @@ class AdapterDatabaseSession:
         Returning means committed. Raise ``outcome_unknown`` when commit was
         sent but its result never came back, ``transaction_aborted`` for a
         retryable confirmed rollback, and any other error for a confirmed
-        rollback.
+        rollback of this commit. A handle the session no longer holds
+        answers ``not_found``, which never resolves an earlier
+        ``outcome_unknown`` for it: the host reconciles that from its
+        receipt.
 
         Args:
             _handle: Transaction ``DbUnitHandle.id`` from this session.

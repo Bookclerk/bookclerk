@@ -321,6 +321,7 @@ impl StagedUnit for SqliteStagedUnit {
 #[async_trait(?Send)]
 impl AdapterDatabaseSession for SqliteSession {
     async fn capabilities(&self) -> Result<DbCapabilities> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => Ok(capabilities_for(conn)),
             None => guest_capabilities().await,
@@ -328,6 +329,7 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn bootstrap(&self) -> Result<DbBootstrap> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => Ok(bootstrap_for(conn)),
             None => guest_bootstrap().await,
@@ -335,6 +337,7 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn execute(&self, request: AdapterExecuteRequest) -> Result<ExecuteReply> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => guest_execute_request_on(conn, request).await,
             None => guest_execute_request(request).await,
@@ -342,6 +345,7 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn execute_streamed(&self, request: AdapterExecuteRequest) -> Result<ExecuteStream> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => guest_execute_streamed_request_on(conn, request).await,
             None => guest_execute_streamed_request(request).await,
@@ -349,6 +353,7 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn export_identity(&self) -> Result<Vec<DbIdentityHighWater>> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => guest_export_identity_on(conn)
                 .await
@@ -360,6 +365,7 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn import_identity(&self, rows: &[DbIdentityHighWater]) -> Result<()> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => guest_import_identity_on(conn, rows)
                 .await
@@ -371,6 +377,7 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn list_user_relations(&self) -> Result<Vec<String>> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => guest_list_user_relations_on(conn)
                 .await
@@ -382,6 +389,7 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn prepare_unit_restore(&self) -> Result<()> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => guest_prepare_unit_restore_on(conn)
                 .await
@@ -393,6 +401,7 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn drop_user_relations(&self, names: &[String]) -> Result<()> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => guest_drop_user_relations_on(conn, names)
                 .await
@@ -404,6 +413,7 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn assert_restore_constraints(&self) -> Result<()> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => guest_assert_restore_constraints_on(conn)
                 .await
@@ -415,10 +425,12 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn open_read_view(&self) -> Result<DbUnitHandle> {
+        self.scope.ensure_open()?;
         bookclerk_db_guest::guest_open_read_view(&self.scope, self.dedicated.clone()).await
     }
 
     async fn open_staged_unit(&self) -> Result<DbUnitHandle> {
+        self.scope.ensure_open()?;
         let live = self.unit_path.clone().ok_or_else(|| {
             PluginError::unsupported("this SQLite session has no database file to restore into")
         })?;
@@ -432,7 +444,7 @@ impl AdapterDatabaseSession for SqliteSession {
             live,
             library: self.dedicated.is_none(),
         };
-        Ok(bookclerk_db_guest::guest_register_staged_unit(&self.scope, Box::new(unit), true).await)
+        bookclerk_db_guest::guest_register_staged_unit(&self.scope, Box::new(unit), true).await
     }
 
     async fn execute_on_handle(
@@ -546,6 +558,52 @@ mod tests {
         assert_eq!(reply.statements.len(), 1);
         assert_eq!(reply.statements[0].rows.len(), 1);
         assert_eq!(reply.statements[0].rows[0].values[0], DbValue::Int64(7));
+    }
+
+    /// A closed session refuses every further call, writes and opens
+    /// included, while a session that stays open keeps working.
+    #[tokio::test]
+    async fn a_closed_session_refuses_further_calls() {
+        use bookclerk_plugin_abi::PluginErrorCode;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("closed.db");
+        let conn = crate::sqlite::open(&path).await.expect("open binding");
+        let database = SqliteDatabase {
+            dedicated: Some(conn),
+            unit_path: Some(path),
+        };
+        let open = database.open_session().await.expect("session");
+        let session = database.open_session().await.expect("session");
+        session.close().await.expect("close");
+        let refused = [
+            session
+                .execute(stamped_select("after-close", "SELECT 1 AS n"))
+                .await
+                .map(|_| ())
+                .expect_err("execute"),
+            session
+                .execute_streamed(stamped_select("after-close", "SELECT 1 AS n"))
+                .await
+                .map(|_| ())
+                .expect_err("execute_streamed"),
+            session
+                .open_read_view()
+                .await
+                .map(|_| ())
+                .expect_err("view"),
+            session
+                .open_staged_unit()
+                .await
+                .map(|_| ())
+                .expect_err("staged unit"),
+        ];
+        for err in refused {
+            assert_eq!(err.code, PluginErrorCode::InvalidParams, "{err:?}");
+        }
+        open.execute(stamped_select("still-open", "SELECT 1 AS n"))
+            .await
+            .expect("an open session still executes");
     }
 
     /// A binding session opens a read view and a staged unit, and committing

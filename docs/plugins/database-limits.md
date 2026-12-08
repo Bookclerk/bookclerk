@@ -274,7 +274,7 @@ A store transaction:
 - claims its receipt as its first write and records the result with it,
   so a retry or a second caller with the same id gets the committed result
   back (`StoreOutcome::replayed`) instead of running the body again. A
-  receipt answers for 24 hours from its commit
+  receipt answers for 24 hours from when the successful attempt claimed it
   (`STORE_RECEIPT_HORIZON_HOURS`); after that the same id runs the body
   again, so a caller that may retry later than that needs its own guard
   against repeating the write;

@@ -173,6 +173,20 @@ impl SessionScope {
     pub fn is_closed(&self) -> bool {
         self.slots.is_closed()
     }
+
+    /// Refuses a call on a session that [`Self::close`] released, as the
+    /// ABI's `close` requires ("further calls fail").
+    ///
+    /// # Errors
+    ///
+    /// `invalid_params` once the session is closed.
+    pub fn ensure_open(&self) -> Result<()> {
+        if self.is_closed() {
+            Err(session_closed())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// The refusal of a new handle on a closed session.
@@ -292,32 +306,26 @@ async fn take(scope: &SessionScope, id: &str) -> Option<HandleKind> {
     }
 }
 
-/// Registers `kind` for `scope` under a fresh id.
-async fn register(scope: &SessionScope, kind: HandleKind, replaces_in_place: bool) -> DbUnitHandle {
-    let id = uuid::Uuid::new_v4().to_string();
-    let mut handles = HANDLES.lock().await;
-    sweep_expired(&mut handles, tokio::time::Instant::now());
-    handles.insert(
-        id.clone(),
-        HandleEntry {
-            owner: Arc::clone(&scope.key),
-            kind,
-        },
-    );
-    DbUnitHandle {
-        id,
-        replaces_in_place,
-    }
-}
-
-/// Registers a snapshot or transaction that just opened, unless its session
-/// closed while it was opening: then the new worker is released at once
-/// rather than left holding its connection and budget slot unowned.
+/// Registers a handle that just opened, unless its session closed while it
+/// was opening: then the new view, worker or staged unit is released at
+/// once rather than left holding its connection, budget slot or files
+/// unowned.
+///
+/// # Arguments
+///
+/// * `scope` - The session that opened the handle.
+/// * `kind` - What the handle holds.
+/// * `replaces_in_place` - Whether committing it swaps the live unit in
+///   place (staged units only).
 ///
 /// # Errors
 ///
 /// `invalid_params` when the session closed meanwhile, after the release.
-async fn register_open(scope: &SessionScope, kind: HandleKind) -> Result<DbUnitHandle> {
+async fn register_open(
+    scope: &SessionScope,
+    kind: HandleKind,
+    replaces_in_place: bool,
+) -> Result<DbUnitHandle> {
     {
         // Checked under the table lock that `close` sweeps with, so a
         // handle is either swept by `close` or refused here.
@@ -334,7 +342,7 @@ async fn register_open(scope: &SessionScope, kind: HandleKind) -> Result<DbUnitH
             );
             return Ok(DbUnitHandle {
                 id,
-                replaces_in_place: false,
+                replaces_in_place,
             });
         }
     }
@@ -413,7 +421,7 @@ pub async fn guest_open_read_view(
             .await
             .map_err(plugin_error_from_engine)?,
     };
-    Ok(register(scope, HandleKind::ReadView { txn_id }, false).await)
+    register_open(scope, HandleKind::ReadView { txn_id }, false).await
 }
 
 /// [`guest_open_read_view`] on a binding's dedicated connection, holding
@@ -434,7 +442,7 @@ pub async fn guest_open_read_view_in_lanes(
     let txn_id = crate::session::guest_begin_snapshot_in_lane(conn, lane)
         .await
         .map_err(plugin_error_from_engine)?;
-    Ok(register(scope, HandleKind::ReadView { txn_id }, false).await)
+    register_open(scope, HandleKind::ReadView { txn_id }, false).await
 }
 
 /// Where a snapshot or transaction handle runs.
@@ -477,7 +485,7 @@ pub async fn guest_open_snapshot(
         lifetime,
     )
     .await?;
-    register_open(scope, HandleKind::Snapshot { txn_id, expires }).await
+    register_open(scope, HandleKind::Snapshot { txn_id, expires }, false).await
 }
 
 /// Opens a `beginTransaction` handle: a serializable read-write transaction
@@ -512,7 +520,7 @@ pub async fn guest_begin_transaction(
         lifetime_ms = u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX),
         "database transaction handle opened"
     );
-    register_open(scope, HandleKind::Transaction { txn_id, expires }).await
+    register_open(scope, HandleKind::Transaction { txn_id, expires }, false).await
 }
 
 /// Takes the budget and begins a snapshot or transaction worker within
@@ -813,12 +821,17 @@ pub async fn guest_close_handle(scope: &SessionScope, id: &str) -> Result<()> {
 }
 
 /// Registers a staged unit the adapter just created.
+///
+/// # Errors
+///
+/// `invalid_params` when the session closed while the unit was being
+/// created; the unit is discarded first.
 pub async fn guest_register_staged_unit(
     scope: &SessionScope,
     unit: Box<dyn StagedUnit>,
     replaces_in_place: bool,
-) -> DbUnitHandle {
-    register(scope, HandleKind::Staged(unit), replaces_in_place).await
+) -> Result<DbUnitHandle> {
+    register_open(scope, HandleKind::Staged(unit), replaces_in_place).await
 }
 
 #[cfg(test)]
@@ -908,6 +921,7 @@ mod tests {
                 txn_id: "never-routed".into(),
                 expires: tokio::time::Instant::now(),
             },
+            false,
         )
         .await
         .expect_err("closed session");
@@ -1125,7 +1139,9 @@ mod tests {
             library: true,
             log: Arc::clone(&log),
         };
-        let handle = guest_register_staged_unit(&scope, Box::new(unit), true).await;
+        let handle = guest_register_staged_unit(&scope, Box::new(unit), true)
+            .await
+            .expect("register");
         assert!(handle.replaces_in_place);
         guest_execute_on_handle(
             &scope,
@@ -1162,10 +1178,31 @@ mod tests {
             }),
             true,
         )
-        .await;
+        .await
+        .expect("register");
         guest_close_handle(&scope, &discarded.id)
             .await
             .expect("discard");
         assert_eq!(*log.lock().expect("log"), ["assert", "commit", "discard"]);
+
+        // A unit created after its session closed is discarded, never
+        // registered, so it can never be committed.
+        scope.close().await;
+        let refused = guest_register_staged_unit(
+            &scope,
+            Box::new(MemoryUnit {
+                conn: memory().await,
+                library: true,
+                log: Arc::clone(&log),
+            }),
+            true,
+        )
+        .await
+        .expect_err("closed session");
+        assert_eq!(refused.code, PluginErrorCode::InvalidParams);
+        assert_eq!(
+            *log.lock().expect("log"),
+            ["assert", "commit", "discard", "discard"]
+        );
     }
 }

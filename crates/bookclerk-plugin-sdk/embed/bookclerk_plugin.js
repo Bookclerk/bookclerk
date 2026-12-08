@@ -15105,11 +15105,12 @@ function webhooksBinding(transport) {
 function unsupported(method) {
   return PluginError.fromWire("unsupported", `${method} not implemented`);
 }
+var ABI_ERROR_CODES = new Set(PLUGIN_ERROR_CODES);
 function untypedCommitFailure(err) {
   if (err instanceof PluginError)
     return err;
   const e = err;
-  if (e && typeof e === "object" && (typeof e.wireCode === "string" && e.wireCode !== "" || typeof e.code === "string" && e.code !== "")) {
+  if (e && typeof e === "object" && (typeof e.wireCode === "string" && ABI_ERROR_CODES.has(e.wireCode) || typeof e.code === "string" && ABI_ERROR_CODES.has(e.code))) {
     return err;
   }
   return PluginError.fromWire("outcome_unknown", `commit failed without a typed answer (${errorMessage(err)}); the transaction may or may not have committed`);
@@ -15531,7 +15532,9 @@ var AdapterDatabaseSession = class extends RpcTarget {
    * reject with `outcome_unknown` when commit was sent but its result never
    * came back, `transaction_aborted` for a retryable confirmed rollback
    * (serialization failure or deadlock), and any other error for a
-   * confirmed rollback.
+   * confirmed rollback of this commit. A handle the session no longer holds
+   * answers `not_found`, which never resolves an earlier `outcome_unknown`
+   * for it: the host reconciles that from its receipt.
    *
    * @param _handle - Transaction `DbUnitHandle.id` from this session.
    * @returns Resolves once the commit is confirmed.

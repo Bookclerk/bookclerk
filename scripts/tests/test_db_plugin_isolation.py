@@ -127,6 +127,16 @@ class DbPluginIsolationTests(unittest.TestCase):
         hits = mod.check_store_transactions(rel, named)
         self.assertEqual(len(hits), 1, hits)
         self.assertIn("inline", hits[0])
+        # A typed inline closure's return-type comma does not split it.
+        typed = (
+            "store.run_store_transaction(&op, move |tx: &StoreTransaction| -> "
+            "StoreTxnFuture<'_, ()> { Box::pin(async move { Ok(()) }) }).await?;"
+        )
+        self.assertEqual(mod.check_store_transactions(rel, typed), [])
+        typed_clock = typed.replace("Ok(())", "let t = Utc::now(); Ok(())")
+        hits = mod.check_store_transactions(rel, typed_clock)
+        self.assertEqual(len(hits), 1, hits)
+        self.assertIn("clock", hits[0])
         # Delimiters inside literals do not end the body early.
         literal = (
             'store.run_store_transaction(&op, |txn| Box::pin(async move { let l = ")))"; '

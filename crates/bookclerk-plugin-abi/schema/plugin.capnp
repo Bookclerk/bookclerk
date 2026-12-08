@@ -5969,7 +5969,11 @@ interface AdapterDatabaseSession {
   # `outcome_unknown` means commit was sent without confirmation (also an
   # absent result or an error without a code); `transaction_aborted` means
   # a retryable confirmed rollback; any other error means a confirmed
-  # rollback.
+  # rollback of this commit. A handle the adapter no longer holds answers
+  # `not_found`, which says nothing about an earlier commit of that handle
+  # (its reply may have been lost after the engine committed), so it never
+  # resolves an earlier `outcome_unknown`: the caller reconciles that from
+  # its own receipt.
   commitTransaction @21 (
       handle :Text  # Transaction `DbUnitHandle.id` from this session.
   ) -> (result :EmptyReply);

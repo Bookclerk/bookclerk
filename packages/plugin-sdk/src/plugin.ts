@@ -109,7 +109,7 @@ import {
   type WebhooksTransport,
   type WebhookTransportReply,
 } from "./webhooks.js";
-import type { ObjectChangeKind } from "./abi.js";
+import { PLUGIN_ERROR_CODES, type ObjectChangeKind } from "./abi.js";
 import type {
   MoveManyTarget,
   AuthenticateUserParams,
@@ -322,15 +322,20 @@ function unsupported(method: string): PluginError {
  * @returns `{ ok }` with the method's value (unchanged), or `{ err }`; never
  *   throws.
  */
+/** The ABI's error codes, the only codes a commit failure may answer with. */
+const ABI_ERROR_CODES: ReadonlySet<string> = new Set(PLUGIN_ERROR_CODES);
+
 /**
  * A commit failure without a typed answer says nothing about whether the
  * engine committed, so it becomes `outcome_unknown` (the host reconciles
  * from its receipt) instead of the `internal` an untyped error settles as,
- * which the host would take for a confirmed rollback. Typed errors pass
- * unchanged.
+ * which the host would take for a confirmed rollback. Only an ABI error
+ * code is an answer: a driver's own code (`ECONNRESET`, a SQLSTATE) can
+ * come from a commit that reached the engine, so it is unknown too.
  *
  * @param err - What the adapter session's `commitTransaction` threw.
- * @returns `err` when it carries a code, else an `outcome_unknown` error.
+ * @returns `err` when it carries an ABI error code, else an
+ *   `outcome_unknown` error.
  */
 function untypedCommitFailure(err: unknown): unknown {
   if (err instanceof PluginError) return err;
@@ -338,8 +343,8 @@ function untypedCommitFailure(err: unknown): unknown {
   if (
     e &&
     typeof e === "object" &&
-    ((typeof e.wireCode === "string" && e.wireCode !== "") ||
-      (typeof e.code === "string" && e.code !== ""))
+    ((typeof e.wireCode === "string" && ABI_ERROR_CODES.has(e.wireCode)) ||
+      (typeof e.code === "string" && ABI_ERROR_CODES.has(e.code)))
   ) {
     return err;
   }
@@ -1072,7 +1077,9 @@ export class AdapterDatabaseSession extends RpcTarget {
    * reject with `outcome_unknown` when commit was sent but its result never
    * came back, `transaction_aborted` for a retryable confirmed rollback
    * (serialization failure or deadlock), and any other error for a
-   * confirmed rollback.
+   * confirmed rollback of this commit. A handle the session no longer holds
+   * answers `not_found`, which never resolves an earlier `outcome_unknown`
+   * for it: the host reconciles that from its receipt.
    *
    * @param _handle - Transaction `DbUnitHandle.id` from this session.
    * @returns Resolves once the commit is confirmed.

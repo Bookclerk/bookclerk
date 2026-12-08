@@ -1462,8 +1462,10 @@ pub trait AdapterDatabaseSession {
     /// `outcome_unknown` when the commit was sent without a confirmation
     /// (also when the reply never arrives); `transaction_aborted` for a
     /// retryable confirmed rollback (serialization failure, deadlock,
-    /// busy); any other error is a confirmed rollback. The default fails
-    /// with `unsupported`.
+    /// busy); any other error is a confirmed rollback of this commit. A
+    /// handle the adapter no longer holds answers `not_found`, which never
+    /// resolves an earlier `outcome_unknown` for it: the caller reconciles
+    /// that from its receipt. The default fails with `unsupported`.
     async fn commit_transaction(&self, handle: &str) -> Result<()> {
         let _ = handle;
         Err(PluginError::unsupported(
