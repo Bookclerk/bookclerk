@@ -227,6 +227,9 @@ impl Lane {
         }
         if bytes > max_record && !matches!(item, Item::Metrics(_)) {
             state.overflowed(u64::from(records));
+            drop(state);
+            // The lane task meters the loss now, batch or not.
+            self.wake.notify_one();
             return;
         }
         let was_empty = state.items.is_empty();
@@ -303,6 +306,8 @@ impl Lane {
     fn refuse(&self, records: u64) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.overflowed(records);
+        drop(state);
+        self.wake.notify_one();
     }
 
     /// Counts `records` as lost and not yet reported to the plugin (they
@@ -600,10 +605,21 @@ impl Pipeline {
         loop {
             let config = lane.config();
             let ready = {
-                let state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
                 if state.items.is_empty() {
-                    if state.closed {
-                        drop(state);
+                    // Records refused with nothing queued are metered now;
+                    // the plugin still hears of them in its next batch.
+                    let unmetered = std::mem::take(&mut state.unmetered);
+                    let closed = state.closed;
+                    drop(state);
+                    if unmetered > 0 {
+                        self.inner.metrics.record_dropped(
+                            &config.name,
+                            lane.signal.as_str(),
+                            unmetered,
+                        );
+                    }
+                    if closed {
                         lane.drained.notify_waiters();
                         return;
                     }

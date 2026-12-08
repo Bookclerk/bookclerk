@@ -612,6 +612,32 @@ async fn a_record_too_large_for_any_batch_is_dropped_and_reported() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_refused_record_is_metered_without_a_batch() {
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan_for(
+        r#"{"enabled":true,"logs":{"invocation_logs":false,"destinations":["sink"]},"metrics":{"enabled":false}}"#,
+        vec![ObservabilitySignalKind::Logs],
+        64 * 1024,
+        1024,
+    ));
+    pipeline.log(line(0, &"z".repeat(2048)));
+    settle().await;
+    assert!(script.batches.lock().unwrap().is_empty());
+    assert_eq!(dropped_total(&pipeline), 1);
+    pipeline.log(line(1, "small"));
+    settle().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle().await;
+    let batches = script.batches.lock().unwrap();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].dropped_records, Some(1));
+    drop(batches);
+    assert_eq!(dropped_total(&pipeline), 1, "metered once");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_full_buffer_drops_its_oldest_records() {
     let script = Arc::new(Script::default());
     let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
