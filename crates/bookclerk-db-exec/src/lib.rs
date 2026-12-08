@@ -22,6 +22,7 @@ mod classify;
 mod exec;
 pub mod guest_receipt;
 mod lower;
+pub mod notify;
 pub mod proxy_txn;
 mod schema_postgres;
 pub mod sql_v1;

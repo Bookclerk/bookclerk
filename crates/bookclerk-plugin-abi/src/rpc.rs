@@ -4330,6 +4330,64 @@ impl adapter_database_session_capnp::Server for AdapterDatabaseSessionServer {
         }
         Ok(())
     }
+
+    async fn subscribe(
+        self: Rc<Self>,
+        params: adapter_database_session_capnp::SubscribeParams,
+        mut results: adapter_database_session_capnp::SubscribeResults,
+    ) -> capnp::Result<()> {
+        let list = params.get()?.get_channels()?;
+        let parsed = if list.len() > crate::db_notify::MAX_SUBSCRIPTION_CHANNELS {
+            Err(PluginError::invalid_params(format!(
+                "subscribe names at most {} channels",
+                crate::db_notify::MAX_SUBSCRIPTION_CHANNELS
+            )))
+        } else {
+            list.iter()
+                .map(|name| crate::SubscriptionChannel::parse(&text_of(name.map_err(from_capnp)?)))
+                .collect::<Result<Vec<_>>>()
+                .and_then(|channels| {
+                    crate::db_notify::validate_subscribe_channels(&channels).map(|()| channels)
+                })
+        };
+        let outcome = match parsed {
+            Ok(channels) => self.inner.subscribe(&channels).await,
+            Err(err) => Err(err),
+        };
+        crate::db_rpc::write_subscription_reply(results.get().init_result(), outcome);
+        Ok(())
+    }
+
+    async fn await_notifications(
+        self: Rc<Self>,
+        params: adapter_database_session_capnp::AwaitNotificationsParams,
+        mut results: adapter_database_session_capnp::AwaitNotificationsResults,
+    ) -> capnp::Result<()> {
+        let params = params.get()?;
+        let subscription = crate::DbSubscriptionId(text_of(params.get_subscription()?));
+        let wait_ms = params
+            .get_wait_ms()
+            .min(crate::db_notify::MAX_NOTIFICATION_WAIT_MS);
+        crate::db_rpc::write_notifications_reply(
+            results.get().init_result(),
+            self.inner.await_notifications(&subscription, wait_ms).await,
+        );
+        Ok(())
+    }
+
+    async fn unsubscribe(
+        self: Rc<Self>,
+        params: adapter_database_session_capnp::UnsubscribeParams,
+        mut results: adapter_database_session_capnp::UnsubscribeResults,
+    ) -> capnp::Result<()> {
+        let subscription = crate::DbSubscriptionId(text_of(params.get()?.get_subscription()?));
+        let mut result = results.get().init_result();
+        match self.inner.unsubscribe(&subscription).await {
+            Ok(()) => result.set_ok(()),
+            Err(err) => write_error(result.init_err(), &err),
+        }
+        Ok(())
+    }
 }
 
 #[cfg(feature = "host")]
@@ -6841,6 +6899,72 @@ impl AdapterDatabaseSession for AdapterDatabaseSessionClient {
             .promise
             .await
             .map_err(|err| handle_method_error(err, "closeHandle"))?;
+        read_empty(
+            reply
+                .get()
+                .map_err(from_capnp)?
+                .get_result()
+                .map_err(from_capnp)?,
+        )
+    }
+
+    async fn subscribe(
+        &self,
+        channels: &[crate::SubscriptionChannel],
+    ) -> Result<crate::DbSubscriptionId> {
+        let count = u32::try_from(channels.len())
+            .map_err(|_| PluginError::invalid_params("too many subscription channels"))?;
+        let mut req = self.client.subscribe_request();
+        {
+            let mut list = req.get().init_channels(count);
+            for (i, channel) in (0..count).zip(channels) {
+                list.set(i, channel.as_str());
+            }
+        }
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| handle_method_error(err, "subscribe"))?;
+        crate::db_rpc::read_subscription_reply(
+            reply
+                .get()
+                .map_err(from_capnp)?
+                .get_result()
+                .map_err(from_capnp)?,
+        )
+    }
+
+    async fn await_notifications(
+        &self,
+        subscription: &crate::DbSubscriptionId,
+        wait_ms: u32,
+    ) -> Result<crate::DbNotifications> {
+        let mut req = self.client.await_notifications_request();
+        req.get().set_subscription(subscription.as_str());
+        req.get().set_wait_ms(wait_ms);
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| handle_method_error(err, "awaitNotifications"))?;
+        crate::db_rpc::read_notifications_reply(
+            reply
+                .get()
+                .map_err(from_capnp)?
+                .get_result()
+                .map_err(from_capnp)?,
+        )
+    }
+
+    async fn unsubscribe(&self, subscription: &crate::DbSubscriptionId) -> Result<()> {
+        let mut req = self.client.unsubscribe_request();
+        req.get().set_subscription(subscription.as_str());
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| handle_method_error(err, "unsubscribe"))?;
         read_empty(
             reply
                 .get()

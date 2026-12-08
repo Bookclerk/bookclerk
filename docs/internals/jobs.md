@@ -682,11 +682,32 @@ backstop pass. Topics are `jobs`, `events`, `deliveries`, `control` and
 ### The backstop
 
 The backstop covers what no signal on this node reaches: writes by another
-node, a CLI wake that did not arrive, leases that expire with time, and a
-signal lost to a failed request. A Postgres change feed (`LISTEN`/`NOTIFY`)
-can later turn other nodes' commits into the same signals through
-`commit_signal::signal_tables`, the same entry the wake route's topics
-take, and the backstop then only covers leases and lost notices.
+node on a database without native subscriptions, a CLI wake that did not
+arrive, leases that expire with time, and a signal lost to a failed
+request.
+
+### Other nodes' commits
+
+On a database that advertises `nativeSubscriptions` (PostgreSQL with a
+listener connection), other nodes' commits become the same signals:
+
+1. The host attaches commit notices to every library write it sends
+   (`commit_signal::commit_notices`): for each topic, the statements that
+   write its tables. Reads and row locks are left out; a write whose table
+   cannot be read is listed under every topic.
+2. The adapter publishes a topic's channel inside the write's transaction,
+   only when one of those statements changed a row, so only a commit
+   publishes it.
+3. The daemon's commit feed (`bookclerk-plugin-host`'s `commit_feed`)
+   subscribes to every topic, then signals them all once to reconcile. It
+   long-polls `awaitNotifications` (up to 30 seconds a call) and signals
+   the topics it hears as outside news (never forwarded, never recorded
+   for the CLI). When the adapter answers `resynced` (its listener
+   reconnected) or a call fails, it signals every topic again, and after a
+   failure subscribes again with a pause that grows from 0.5 to 30
+   seconds.
+
+The backstop stays as the safety sweep.
 
 Control-plane documents read on a timer (the heartbeat's `node.runtime`
 and cache settings, a drop folder's `core.intake` settings) come from a

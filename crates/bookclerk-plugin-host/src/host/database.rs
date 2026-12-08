@@ -120,6 +120,24 @@ fn stamp_library_adapter_request(
     )
 }
 
+/// Attaches the commit notices of a library request when the database
+/// publishes them to other nodes (`native_subscriptions`): see
+/// [`bookclerk_library::commit_signal::commit_notices`]. Other databases
+/// get the request unchanged.
+fn with_library_notices(
+    stamped: AdapterExecuteRequest,
+    caps: &DbCapabilities,
+) -> AdapterExecuteRequest {
+    if !caps.native_subscriptions {
+        return stamped;
+    }
+    let notices = bookclerk_library::commit_signal::commit_notices(&stamped.request);
+    if notices.is_empty() {
+        return stamped;
+    }
+    stamped.with_commit_notices(notices)
+}
+
 /// The SQL catalog an [`RpcDatabaseProxy`]'s statements typecheck against.
 enum ProxyCatalog {
     /// The host library schema, fixed for the life of the binary.
@@ -210,6 +228,17 @@ pub struct ExternalDatabase {
 const BINDING_RECEIPT_EXPIRY_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
 
 impl ExternalDatabase {
+    /// Starts the commit feed on this library database: other nodes'
+    /// commits, heard through the database's native subscriptions, wake
+    /// this process's workers ([`bookclerk_library::commit_signal`]). It
+    /// does nothing when the database offers no subscriptions, and ends
+    /// when this database's session is dropped. A long-running host (the
+    /// daemon) starts it once the library is open; short-lived commands
+    /// have no workers to wake.
+    pub fn start_commit_feed(&self) {
+        super::commit_feed::spawn(Arc::downgrade(&self.session));
+    }
+
     /// Spawn and describe a database plugin (connection happens later).
     ///
     /// # Errors
@@ -2553,7 +2582,10 @@ impl RpcDatabaseProxy {
         let cancel = Arc::new(AtomicBool::new(false));
         let on_txn = self.depth() > 0;
         let isolation = binding_isolation(on_txn);
-        let stamped = stamp_prepared_adapter_request(req, &catalog.stamp(), isolation)?;
+        let mut stamped = stamp_prepared_adapter_request(req, &catalog.stamp(), isolation)?;
+        if self.binding.is_none() {
+            stamped = with_library_notices(stamped, &self.caps);
+        }
         #[cfg(test)]
         note_outbound_adapter_sql(&stamped);
         // An open adapter transaction answers inline only; a standalone
@@ -2886,6 +2918,7 @@ impl RpcAtomicBackend {
         let remaining_ms = deadline_unix_ms.saturating_sub(unix_now_ms()).max(1);
         let stamped = stamp_library_adapter_request(typed, IsolationReq::AtomicBatch)
             .map_err(|err| bookclerk_library::LibraryError::Orm(DbErr::Custom(err.to_string())))?;
+        let stamped = with_library_notices(stamped, &self.caps);
         tokio::select! {
             () = tokio::time::sleep(std::time::Duration::from_millis(remaining_ms)) => {
                 cancel.store(true, Ordering::SeqCst);
@@ -3062,6 +3095,7 @@ impl bookclerk_library::TypedAtomicExec for RpcAtomicBackend {
         self.caps
             .admit_proven_execute(&envelope.request, &envelope.proofs)?;
         let validate_req = envelope.request.clone();
+        let envelope = with_library_notices(envelope, &self.caps);
         let cancel = Arc::new(AtomicBool::new(false));
         let reply = match self.caps.streamed() {
             Some(streamed) => {

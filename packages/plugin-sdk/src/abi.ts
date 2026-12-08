@@ -367,6 +367,24 @@ export const MAX_HOST_FILES_TOTAL_BYTES = 32768 as const;
 /** Most entries in `Bindings.hostFiles`. */
 export const MAX_HOST_FILE_ENTRIES = 64 as const;
 
+/**
+ * Longest database subscription channel name (`DbCommitNotice.channel`,
+ * `subscribe` channels), in bytes.
+ */
+export const MAX_SUBSCRIPTION_CHANNEL_BYTES = 32 as const;
+
+/** Most channels one `AdapterDatabaseSession.subscribe` names. */
+export const MAX_SUBSCRIPTION_CHANNELS = 16 as const;
+
+/** Most `commitNotices` on one `AdapterExecuteRequest`. */
+export const MAX_COMMIT_NOTICES_PER_REQUEST = 16 as const;
+
+/**
+ * Longest wait one `AdapterDatabaseSession.awaitNotifications` may ask for,
+ * in milliseconds; a longer `waitMs` is shortened to this.
+ */
+export const MAX_NOTIFICATION_WAIT_MS = 30000 as const;
+
 /** Maximum already-separated operations in one plugin-owned migration. */
 export const MAX_PLUGIN_MIGRATION_OPS = 256 as const;
 

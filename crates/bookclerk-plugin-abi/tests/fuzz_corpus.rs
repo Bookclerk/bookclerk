@@ -55,7 +55,7 @@ const ABI_DECODE_HAND_WRITTEN: u8 = 6;
 
 /// Hand-written decoders `abi_decode` appends after the generated table;
 /// matches `TRAILING` in `fuzz/fuzz_targets/abi_decode.rs`.
-const ABI_DECODE_TRAILING: u8 = 2;
+const ABI_DECODE_TRAILING: u8 = 4;
 
 /// Mirrors `fuzz/fuzz_targets/abi_decode.rs`: the first byte selects the
 /// decoder, the rest is the message.
@@ -106,14 +106,139 @@ fn fuzz_corpus_abi_decode_does_not_panic() {
                     assert!(!handle.id.is_empty(), "{}: empty handle id", path.display());
                 }
             }
-            trailing if trailing > total => {
+            trailing if trailing == total + 1 => {
                 let _ = bookclerk_plugin_abi::decode_staged_commit_reply_bytes(bytes);
+            }
+            trailing if trailing == total + 2 => {
+                if let Ok(id) = bookclerk_plugin_abi::decode_subscription_reply_bytes(bytes) {
+                    let again =
+                        bookclerk_plugin_abi::encoded_subscription_reply_bytes(Ok(id.clone()))
+                            .expect("re-encode");
+                    assert_eq!(
+                        bookclerk_plugin_abi::decode_subscription_reply_bytes(&again).ok(),
+                        Some(id),
+                        "{}: a subscription reply must round-trip",
+                        path.display()
+                    );
+                }
+            }
+            trailing if trailing > total + 2 => {
+                if let Ok(heard) = bookclerk_plugin_abi::decode_notifications_reply_bytes(bytes) {
+                    let again =
+                        bookclerk_plugin_abi::encoded_notifications_reply_bytes(Ok(heard.clone()))
+                            .expect("re-encode");
+                    assert_eq!(
+                        bookclerk_plugin_abi::decode_notifications_reply_bytes(&again).ok(),
+                        Some(heard),
+                        "{}: a notifications reply must round-trip",
+                        path.display()
+                    );
+                }
             }
             generated => {
                 let _ = bookclerk_plugin_abi::read_any_message(generated - HAND_WRITTEN, bytes);
             }
         }
     }
+}
+
+/// Writes (with `UPDATE_FUZZ_SEEDS`) or checks the `abi_decode` seeds in
+/// `seeds`: each file holds its selector byte, then the message.
+// Test helper: an unreadable seed is a failed test, not a handled error.
+#[allow(clippy::expect_used)]
+fn check_abi_decode_seeds(seeds: &[(&str, u8, &Vec<u8>)]) {
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/abi_decode");
+    for (name, selector, bytes) in seeds {
+        let path = corpus.join(name);
+        let mut seed = vec![*selector];
+        seed.extend_from_slice(bytes);
+        if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+            std::fs::write(&path, &seed).expect("write seed");
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("read seed"),
+            seed,
+            "{} is stale; rerun with UPDATE_FUZZ_SEEDS=1",
+            path.display()
+        );
+    }
+}
+
+/// Seeds for the subscription replies `abi_decode` appends after the
+/// unit-handle replies, and the decode invariants they pin.
+#[test]
+fn subscription_reply_seeds_are_current() {
+    use bookclerk_plugin_abi::{
+        decode_notifications_reply_bytes, decode_subscription_reply_bytes,
+        encoded_notifications_reply_bytes, encoded_subscription_reply_bytes, DbNotifications,
+        DbSubscriptionId, PluginError, PluginErrorCode, SubscriptionChannel,
+    };
+    let id = DbSubscriptionId("7d1e2f-subscription".into());
+    let subscribed = encoded_subscription_reply_bytes(Ok(id.clone())).expect("encode");
+    let subscribe_empty =
+        encoded_subscription_reply_bytes(Ok(DbSubscriptionId(String::new()))).expect("encode");
+    let subscribe_err =
+        encoded_subscription_reply_bytes(Err(PluginError::unsupported("no subscriptions")))
+            .expect("encode");
+    let heard = DbNotifications {
+        channels: vec![
+            SubscriptionChannel::parse("jobs").expect("valid"),
+            SubscriptionChannel::parse("events").expect("valid"),
+        ],
+        resynced: false,
+    };
+    let heard_ok = encoded_notifications_reply_bytes(Ok(heard.clone())).expect("encode");
+    let resynced = DbNotifications {
+        channels: Vec::new(),
+        resynced: true,
+    };
+    let resynced_ok = encoded_notifications_reply_bytes(Ok(resynced.clone())).expect("encode");
+    let heard_err =
+        encoded_notifications_reply_bytes(Err(PluginError::unavailable("listener lost")))
+            .expect("encode");
+
+    assert_eq!(
+        decode_subscription_reply_bytes(&subscribed).expect("ok"),
+        id
+    );
+    assert!(
+        decode_subscription_reply_bytes(&subscribe_empty).is_err(),
+        "an empty subscription id is refused"
+    );
+    assert_eq!(
+        decode_subscription_reply_bytes(&subscribe_err)
+            .expect_err("err member")
+            .code,
+        PluginErrorCode::Unsupported
+    );
+    assert_eq!(
+        decode_notifications_reply_bytes(&heard_ok).expect("ok"),
+        heard
+    );
+    assert_eq!(
+        decode_notifications_reply_bytes(&resynced_ok).expect("ok"),
+        resynced
+    );
+    assert_eq!(
+        decode_notifications_reply_bytes(&heard_err)
+            .expect_err("err member")
+            .code,
+        PluginErrorCode::Unavailable
+    );
+
+    let total = ABI_DECODE_HAND_WRITTEN + bookclerk_plugin_abi::READ_ANY_COUNT;
+    check_abi_decode_seeds(&[
+        ("subscription_reply_ok.bin", total + 2, &subscribed),
+        (
+            "subscription_reply_empty_id.bin",
+            total + 2,
+            &subscribe_empty,
+        ),
+        ("subscription_reply_err.bin", total + 2, &subscribe_err),
+        ("notifications_reply_ok.bin", total + 3, &heard_ok),
+        ("notifications_reply_resynced.bin", total + 3, &resynced_ok),
+        ("notifications_reply_err.bin", total + 3, &heard_err),
+    ]);
 }
 
 /// Seeds for the unit-handle replies `abi_decode` appends after the

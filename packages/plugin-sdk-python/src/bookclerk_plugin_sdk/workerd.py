@@ -3283,6 +3283,9 @@ _ADAPTER_SESSION_METHODS: frozenset[str] = frozenset(
         "assertHandleConstraints",
         "commitStagedUnit",
         "closeHandle",
+        "subscribe",
+        "awaitNotifications",
+        "unsubscribe",
     }
 )
 
@@ -3827,6 +3830,48 @@ class AdapterDatabaseSession:
 
         Args:
             _handle: ``DbUnitHandle.id`` from this session.
+        """
+        return None
+
+    async def subscribe(self, _channels: list[str]) -> Any:
+        """Start listening for commit hints on ``channels``; optional.
+
+        Adapters that advertise ``nativeSubscriptions`` implement it. Answer
+        only once the subscription is listening, so a commit after it is
+        never missed. Channels are 1 to 32 bytes of ``a``-``z``, ``0``-``9``
+        and ``_``, starting with a letter, at most
+        ``MAX_SUBSCRIPTION_CHANNELS`` of them.
+
+        Args:
+            _channels: The channels to hear, as the host names them.
+
+        Returns:
+            A ``DbSubscription`` (``id``), already listening.
+        """
+        raise _unsupported("subscribe")
+
+    async def awaitNotifications(self, _subscription: str, _wait_ms: int) -> Any:
+        """Wait up to ``wait_ms`` for commit hints on a subscription.
+
+        Answer at once with what arrived since the last answer, each channel
+        once, or with empty ``channels`` when the wait ends (at most
+        ``MAX_NOTIFICATION_WAIT_MS``). Set ``resynced`` when hints may have
+        been lost (a reconnected listener), so the host re-reads everything.
+
+        Args:
+            _subscription: ``DbSubscription.id`` from this session.
+            _wait_ms: Longest wait, in milliseconds.
+
+        Returns:
+            A ``DbNotifications`` (``channels``, ``resynced``).
+        """
+        raise _unsupported("awaitNotifications")
+
+    async def unsubscribe(self, _subscription: str) -> None:
+        """Stop a subscription. Unknown or already-closed ids are success.
+
+        Args:
+            _subscription: ``DbSubscription.id`` from this session.
         """
         return None
 

@@ -4,7 +4,9 @@
 //! the hand-written reply helpers every payload-free guest reply and guest
 //! error goes through (`read_empty`, `read_error`), and the unit-handle
 //! replies backup and restore read (`DbUnitHandleReply`,
-//! `StagedUnitCommitReply`).
+//! `StagedUnitCommitReply`), and the subscription replies the commit feed
+//! reads (`DbSubscriptionReply`, `DbNotificationsReply`), whose decoded
+//! values must encode back to themselves.
 //!
 //! The first input byte selects the decoder; the rest is the unpacked
 //! single-segment message. Each decoder runs with the traversal budget the
@@ -20,7 +22,9 @@
 use bookclerk_plugin_abi::{
     decode_db_capabilities_reply_bytes, decode_db_value_bytes, decode_empty_reply_bytes,
     decode_execute_request_bytes, decode_execute_result_reply_bytes, decode_plugin_error_bytes,
-    decode_staged_commit_reply_bytes, decode_unit_handle_reply_bytes, read_any_message,
+    decode_notifications_reply_bytes, decode_staged_commit_reply_bytes,
+    decode_subscription_reply_bytes, decode_unit_handle_reply_bytes,
+    encoded_notifications_reply_bytes, encoded_subscription_reply_bytes, read_any_message,
     LimitExceeded, PluginError, READ_ANY_COUNT,
 };
 use libfuzzer_sys::fuzz_target;
@@ -30,7 +34,7 @@ const HAND_WRITTEN: u8 = 6;
 
 /// Hand-written decoders after the generated table (appended so existing
 /// seeds keep their selectors).
-const TRAILING: u8 = 2;
+const TRAILING: u8 = 4;
 
 /// Largest message worth decoding; the wire caps replies far below this.
 const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -76,11 +80,36 @@ fuzz_target!(|data: &[u8]| {
             Ok(handle) => assert!(!handle.id.is_empty(), "a decoded handle has an id"),
             Err(err) => check_limit_parsers(&err),
         },
-        trailing if trailing > total => {
+        trailing if trailing == total + 1 => {
             if let Err(err) = decode_staged_commit_reply_bytes(bytes) {
                 check_limit_parsers(&err);
             }
         }
+        trailing if trailing == total + 2 => match decode_subscription_reply_bytes(bytes) {
+            Ok(id) => {
+                assert!(!id.as_str().is_empty(), "a decoded subscription has an id");
+                let again = encoded_subscription_reply_bytes(Ok(id.clone())).expect("re-encode");
+                assert_eq!(
+                    decode_subscription_reply_bytes(&again).expect("decode again"),
+                    id
+                );
+            }
+            Err(err) => check_limit_parsers(&err),
+        },
+        trailing if trailing > total + 2 => match decode_notifications_reply_bytes(bytes) {
+            Ok(heard) => {
+                let bound = usize::try_from(bookclerk_plugin_abi::db_notify::MAX_SUBSCRIPTION_CHANNELS)
+                    .unwrap_or(usize::MAX);
+                assert!(heard.channels.len() <= bound, "channel count is bounded");
+                let again =
+                    encoded_notifications_reply_bytes(Ok(heard.clone())).expect("re-encode");
+                assert_eq!(
+                    decode_notifications_reply_bytes(&again).expect("decode again"),
+                    heard
+                );
+            }
+            Err(err) => check_limit_parsers(&err),
+        },
         generated => {
             let _ = read_any_message(generated - HAND_WRITTEN, bytes);
         }

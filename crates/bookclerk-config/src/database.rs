@@ -264,8 +264,9 @@ pub struct PostgresConnectionsConfig {
     /// Connections set aside for creating and dropping binding databases and
     /// staging restores (default 2).
     pub maintenance: u32,
-    /// Connections set aside for long-lived notification listeners
-    /// (default 0: none are opened yet).
+    /// Connections set aside for the notification listener that wakes
+    /// this node's workers when another host commits (default 1; 0 turns
+    /// cross-host wake-ups off and leaves the one-minute safety sweep).
     pub listener: u32,
     /// Seconds an idle connection is kept before it is closed; `0` keeps idle
     /// connections open (default 300).
@@ -282,7 +283,7 @@ impl Default for PostgresConnectionsConfig {
             library: 10,
             per_binding: 2,
             maintenance: 2,
-            listener: 0,
+            listener: 1,
             idle_timeout_secs: 300,
             acquire_timeout_secs: 30,
         }
@@ -519,8 +520,8 @@ mod tests {
                 "acquire_timeout_secs",
             ),
             (
-                PostgresConnectionsConfig { max: 11, ..base },
-                "(12) exceeds max (11)",
+                PostgresConnectionsConfig { max: 12, ..base },
+                "(13) exceeds max (12)",
             ),
         ] {
             let err = with(bad).validate().unwrap_err().to_string();
