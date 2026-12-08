@@ -215,6 +215,9 @@ impl Destination for BucketDestination {
                 "a SHA-256 check on a bucket write",
             ));
         }
+        if options.if_match.is_some() || options.if_none_match {
+            return Err(PluginError::unsupported("a conditional bucket write"));
+        }
         let meta = ObjectMeta {
             content_type: options.content_type,
             content_length: options.content_length,

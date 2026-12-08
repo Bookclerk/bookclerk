@@ -472,7 +472,7 @@ The rules:
   that is not deployed on the node answers `unavailable`.
 - **Operations.** `head`, `list`, `get` (optionally a byte range), `put`
   and `delete`. A `put` streams; it can't stage, carry a SHA-256 or be
-  conditional, and `copy` is `unsupported`. A page holds at most
+  conditional (each answers `unsupported`), and `copy` is `unsupported`. A page holds at most
   `maxListPage` keys.
 - **Transports.** Native guests receive `Bindings.buckets`
   (`NamedBucket`), each a Cap'n Proto `Destination` that serves the

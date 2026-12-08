@@ -156,7 +156,7 @@ async fn keys_that_leave_the_prefix_are_refused_before_storage() {
 
 #[tokio::test]
 async fn staged_checked_and_copied_writes_are_unsupported() {
-    let (_dir, _backend, bucket) = bucket("p");
+    let (_dir, backend, bucket) = bucket("p");
     let staged = bucket
         .put(
             "k",
@@ -183,6 +183,24 @@ async fn staged_checked_and_copied_writes_are_unsupported() {
         .map(drop)
         .expect_err("checked");
     assert_eq!(checked.code, PluginErrorCode::Unsupported);
+    for options in [
+        WriteOptions {
+            if_match: Some("e1".to_string()),
+            ..WriteOptions::default()
+        },
+        WriteOptions {
+            if_none_match: true,
+            ..WriteOptions::default()
+        },
+    ] {
+        let conditional = bucket
+            .put("k", body(b"x"), options)
+            .await
+            .map(drop)
+            .expect_err("conditional");
+        assert_eq!(conditional.code, PluginErrorCode::Unsupported);
+    }
+    assert!(backend.list("").await.expect("list").is_empty());
     let copy = bucket.copy("a", "b").await.map(drop).expect_err("copy");
     assert_eq!(copy.code, PluginErrorCode::Unsupported);
 }
