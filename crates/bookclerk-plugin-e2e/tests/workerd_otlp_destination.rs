@@ -553,3 +553,33 @@ async fn the_otlp_destination_maps_the_receivers_answers() {
     );
     assert_eq!(receiver.seen.lock().unwrap().len(), before);
 }
+
+/// The deployment health probe asks the destination's own `health`, so an
+/// instance missing its endpoint is reported, and a configured one passes
+/// without a request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_health_probe_checks_the_destinations_settings() {
+    let receiver = Receiver::start().await;
+    let install = Install::new(receiver.port);
+    let unset = install
+        .spawn(&json!({ "preset": "custom" }), &json!({}))
+        .await;
+    let err = unset
+        .check_health()
+        .await
+        .expect_err("a destination with no endpoint is not healthy");
+    assert!(err.to_string().contains("endpoint"), "{err}");
+    let set = install
+        .spawn(
+            &json!({ "preset": "custom", "endpoint": format!("http://127.0.0.1:{}", receiver.port) }),
+            &json!({}),
+        )
+        .await;
+    set.check_health()
+        .await
+        .expect("a configured destination is healthy");
+    assert!(
+        receiver.seen.lock().unwrap().is_empty(),
+        "a probe never sends"
+    );
+}

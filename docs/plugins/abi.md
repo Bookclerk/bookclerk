@@ -2409,7 +2409,7 @@ The typed methods on `ObservabilityDestination` and
 
 | Method | Notes |
 | --- | --- |
-| `health` | Liveness and readiness: are the settings complete and the platform reachable |
+| `health` | Liveness and readiness: are the settings complete and the platform reachable. Deploying the instance runs it, and a not-ok answer keeps the instance from serving |
 | `logs` | `(batch)` → outcome. One OTLP `ExportLogsServiceRequest` |
 | `traces` | `(batch)` → outcome. One OTLP `ExportTraceServiceRequest` |
 | `metrics` | `(batch)` → outcome. One OTLP `ExportMetricsServiceRequest` |

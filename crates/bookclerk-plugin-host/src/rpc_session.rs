@@ -2081,6 +2081,7 @@ impl PluginSession {
                     Ok(stub) => call(stub).await.map_err(map_abi),
                     Err(err) => Err(map_abi(err)),
                 };
+                record_outcome(&tracing::Span::current(), &out);
                 let _ = reply.send(out);
             })
         });
@@ -3270,6 +3271,8 @@ fn spawn_db_call<T, F>(
             () = wait_flag(cancel) => Err(crate::vat_admission::cancelled()),
             out = call => out,
         };
+        // The task runs in the call's span (spawned while it was entered).
+        record_outcome(&tracing::Span::current(), &out);
         let _ = reply.send(out);
     });
 }
@@ -3715,6 +3718,7 @@ async fn primary_entrypoints<'a>(
 ///
 /// Never fails: errors reach `call`. The `Result` fits [`with_session`].
 async fn run_entrypoint_call<S: ?Sized>(
+    span: &tracing::Span,
     client: &PluginClient,
     account_id: &str,
     primary: &mut PrimaryState,
@@ -3726,7 +3730,7 @@ async fn run_entrypoint_call<S: ?Sized>(
         .await
         .and_then(|eps| pick(eps).ok_or_else(|| missing_entrypoint(name)))
         .map_err(host_err_to_abi);
-    call(stub).await;
+    tracing::Instrument::instrument(call(stub), span.clone()).await;
     Ok(())
 }
 
@@ -3767,9 +3771,46 @@ where
                 Ok(stub) => call(stub).await.map_err(map_abi),
                 Err(err) => Err(map_abi(err)),
             };
+            record_outcome(&tracing::Span::current(), &out);
             let _ = reply.send(out);
         })
     })
+}
+
+/// Records how a guest call ended on its `plugin.call` span, so its
+/// invocation log and built-in metrics tell a failed call from one that
+/// finished.
+///
+/// A deadline error records `exceededDeadline`, a cancelled call
+/// `canceled`, any other error `exception`, and a result `ok`.
+///
+/// # Arguments
+///
+/// * `span` - The call's span, which declares an empty `outcome` field.
+/// * `out` - The call's result.
+fn record_outcome<T>(span: &tracing::Span, out: &Result<T>) {
+    span.record("outcome", outcome_of(out));
+}
+
+/// The outcome name [`record_outcome`] records for a call's result.
+///
+/// # Arguments
+///
+/// * `out` - The call's result.
+///
+/// # Returns
+///
+/// `ok`, `exceededDeadline`, `canceled` or `exception`.
+fn outcome_of<T>(out: &Result<T>) -> &'static str {
+    match out {
+        Ok(_) => "ok",
+        Err(PluginError::Abi { code, .. }) => match code.as_str() {
+            "deadline_exceeded" => "exceededDeadline",
+            "cancelled" => "canceled",
+            _ => "exception",
+        },
+        Err(_) => "exception",
+    }
 }
 
 fn missing_entrypoint(name: &str) -> PluginError {
@@ -4465,7 +4506,8 @@ fn dispatch_db_call(
         parent: &caller,
         "plugin.call",
         method = work.label(),
-        plugin = %plugin
+        plugin = %plugin,
+        outcome = tracing::field::Empty
     );
     let in_flight = scope.begin(call_span.clone());
     // Entered only while the task is spawned, which carries the span into it.
@@ -4800,7 +4842,8 @@ fn vat_thread(
                         parent: &caller,
                         "plugin.call",
                         method = work.label(),
-                        plugin = %plugin_label
+                        plugin = %plugin_label,
+                        outcome = tracing::field::Empty
                     );
                     let in_flight = calls.begin(call_span.clone());
                     // Held until the call ends; a call that keeps running
@@ -4819,6 +4862,7 @@ fn vat_thread(
                                 result = client.describe() => result.map_err(map_abi),
                             };
                             let dead = described.is_err();
+                            record_outcome(&call_span, &described);
                             let _ = reply.send(described);
                             if session_cancel.load(Ordering::SeqCst)
                                 || (dead && sibling_exited(&mut child, guest.as_mut()))
@@ -4842,6 +4886,7 @@ fn vat_thread(
                                     Some(values),
                                 ) => result.map(|_| ()),
                             };
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                             if session_cancel.load(Ordering::SeqCst) {
                                 break;
@@ -4863,6 +4908,7 @@ fn vat_thread(
                                     }
                                 } => result,
                             };
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                             if session_cancel.load(Ordering::SeqCst) {
                                 break;
@@ -4881,6 +4927,7 @@ fn vat_thread(
                                 },
                             )
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::GetStream { key, range, reply } => {
@@ -4896,6 +4943,7 @@ fn vat_thread(
                                 },
                             )
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::PutStream {
@@ -4916,6 +4964,7 @@ fn vat_thread(
                                 },
                             )
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::Copy { from, to, reply } => {
@@ -4935,6 +4984,7 @@ fn vat_thread(
                                 },
                             )
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::Delete { key, reply } => {
@@ -4950,6 +5000,7 @@ fn vat_thread(
                                 },
                             )
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::StorageOp { op, reply } => {
@@ -4967,6 +5018,7 @@ fn vat_thread(
                                 },
                             )
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::StreamCopy {
@@ -4989,7 +5041,9 @@ fn vat_thread(
                             {
                                 Ok(d) => d.clone(),
                                 Err(err) => {
-                                    let _ = reply.send(Err(err));
+                                    let out = Err(err);
+                                    record_outcome(&call_span, &out);
+                                    let _ = reply.send(out);
                                     continue;
                                 }
                             };
@@ -5033,10 +5087,12 @@ fn vat_thread(
                                         .collect(),
                                 ) => out,
                             };
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::Storefront { call } => {
                             let open = run_entrypoint_call(
+                                &call_span,
                                 &client,
                                 &account_id,
                                 &mut primary,
@@ -5083,6 +5139,7 @@ fn vat_thread(
                         }
                         Work::Metadata { call } => {
                             let open = run_entrypoint_call(
+                                &call_span,
                                 &client,
                                 &account_id,
                                 &mut primary,
@@ -5099,6 +5156,7 @@ fn vat_thread(
                         }
                         Work::MediaDownload { call } => {
                             let open = run_entrypoint_call(
+                                &call_span,
                                 &client,
                                 &account_id,
                                 &mut primary,
@@ -5115,6 +5173,7 @@ fn vat_thread(
                         }
                         Work::MetadataFiles { call } => {
                             let open = run_entrypoint_call(
+                                &call_span,
                                 &client,
                                 &account_id,
                                 &mut primary,
@@ -5131,6 +5190,7 @@ fn vat_thread(
                         }
                         Work::Notifier { call } => {
                             let open = run_entrypoint_call(
+                                &call_span,
                                 &client,
                                 &account_id,
                                 &mut primary,
@@ -5147,6 +5207,7 @@ fn vat_thread(
                         }
                         Work::ObservabilityDestination { call } => {
                             let open = run_entrypoint_call(
+                                &call_span,
                                 &client,
                                 &account_id,
                                 &mut primary,
@@ -5164,6 +5225,7 @@ fn vat_thread(
                         }
                         Work::Ai { call } => {
                             let open = run_entrypoint_call(
+                                &call_span,
                                 &client,
                                 &account_id,
                                 &mut primary,
@@ -5180,6 +5242,7 @@ fn vat_thread(
                         }
                         Work::Provisioning { call } => {
                             let open = run_entrypoint_call(
+                                &call_span,
                                 &client,
                                 &account_id,
                                 &mut primary,
@@ -5197,6 +5260,7 @@ fn vat_thread(
                         }
                         Work::Ingress { call } => {
                             let open = run_entrypoint_call(
+                                &call_span,
                                 &client,
                                 &account_id,
                                 &mut primary,
@@ -5213,6 +5277,7 @@ fn vat_thread(
                         }
                         Work::SocketHandler { call } => {
                             let open = run_entrypoint_call(
+                                &call_span,
                                 &client,
                                 &account_id,
                                 &mut primary,
@@ -5229,6 +5294,7 @@ fn vat_thread(
                         }
                         Work::WebhookHandler { call } => {
                             let open = run_entrypoint_call(
+                                &call_span,
                                 &client,
                                 &account_id,
                                 &mut primary,
@@ -5274,11 +5340,15 @@ fn vat_thread(
                                     tokio::select! {
                                         biased;
                                         () = wait_flag(Arc::clone(&cancel)) => {
+                                            call_span.record("outcome", "canceled");
                                             tracing::debug!(
                                                 "remoteLibrary call aborted: fence lost"
                                             );
                                         }
-                                        () = call(stub) => {}
+                                        () = tracing::Instrument::instrument(
+                                            call(stub),
+                                            call_span.clone(),
+                                        ) => {}
                                     }
                                 } => {}
                             }
@@ -5324,6 +5394,7 @@ fn vat_thread(
                                     }
                                 } => result,
                             };
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::DeliverQueue {
@@ -5367,6 +5438,7 @@ fn vat_thread(
                                     }
                                 } => result,
                             };
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::RunScheduled {
@@ -5414,6 +5486,7 @@ fn vat_thread(
                                     }
                                 } => result,
                             };
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::CliDescribe { reply } => {
@@ -5441,6 +5514,7 @@ fn vat_thread(
                                 },
                             )
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::CliInvoke { params, reply } => {
@@ -5469,6 +5543,7 @@ fn vat_thread(
                                     }
                                 } => result,
                             };
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                             if session_cancel.load(Ordering::SeqCst) {
                                 break;
@@ -5497,6 +5572,7 @@ fn vat_thread(
                                 },
                             )
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::OidcAuthenticate { params, reply } => {
@@ -5524,6 +5600,7 @@ fn vat_thread(
                                 },
                             )
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::DatabaseMigrations { binding, reply } => {
@@ -5539,6 +5616,7 @@ fn vat_thread(
                                 },
                             )
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::DbOpen { values, reply } => {
@@ -5553,6 +5631,7 @@ fn vat_thread(
                                 Ok(())
                             })
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::DbDropUnit {
@@ -5565,6 +5644,7 @@ fn vat_thread(
                                 db.drop_unit(&unit_ref).await.map_err(map_abi)
                             })
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::DbCapabilities { reply } => {
@@ -5576,6 +5656,7 @@ fn vat_thread(
                                 }
                             })
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::DbBootstrap { reply } => {
@@ -5587,6 +5668,7 @@ fn vat_thread(
                                 }
                             })
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::DbBegin { isolation, reply } => {
@@ -5599,6 +5681,7 @@ fn vat_thread(
                                 Ok(())
                             })
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::DbCommit { reply } => {
@@ -5609,6 +5692,7 @@ fn vat_thread(
                                 txn.commit().await.map_err(map_abi)
                             })
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::DbRollback { reply } => {
@@ -5619,6 +5703,7 @@ fn vat_thread(
                                 txn.rollback().await.map_err(map_abi)
                             })
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::DbTxnExecuteRequest {
@@ -5656,6 +5741,7 @@ fn vat_thread(
                                     }
                                 } => out,
                             };
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::DbOpenBinding {
@@ -5682,6 +5768,7 @@ fn vat_thread(
                                 Ok(caps)
                             })
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::DbBeginBinding { name, isolation, reply } => {
@@ -5697,6 +5784,7 @@ fn vat_thread(
                                 Ok(())
                             })
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::DbBackup {
@@ -5736,6 +5824,7 @@ fn vat_thread(
                                 }
                             })
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::DbCommitBinding { name, reply } => {
@@ -5748,6 +5837,7 @@ fn vat_thread(
                                 txn.commit().await.map_err(map_abi)
                             })
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::DbRollbackBinding { name, reply } => {
@@ -5760,6 +5850,7 @@ fn vat_thread(
                                 txn.rollback().await.map_err(map_abi)
                             })
                             .await;
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                         Work::DbTxnExecuteBindingRequest {
@@ -5796,6 +5887,7 @@ fn vat_thread(
                                     }
                                 } => out,
                             };
+                            record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
                     }
@@ -6652,6 +6744,30 @@ fn meta_to_probe(meta: ObjectMetadata) -> bookclerk_storage::Result<ObjectProbe>
 
 #[cfg(test)]
 mod tests {
+    /// A call's outcome names how it ended, in the names the invocation
+    /// log and the built-in metrics use.
+    #[test]
+    fn a_calls_outcome_names_how_it_ended() {
+        use crate::PluginError;
+        assert_eq!(super::outcome_of(&Ok(())), "ok");
+        assert_eq!(
+            super::outcome_of::<()>(&Err(crate::vat_admission::deadline_exceeded())),
+            "exceededDeadline"
+        );
+        assert_eq!(
+            super::outcome_of::<()>(&Err(crate::vat_admission::cancelled())),
+            "canceled"
+        );
+        assert_eq!(
+            super::outcome_of::<()>(&Err(PluginError::from_abi(Some("not_found"), "gone"))),
+            "exception"
+        );
+        assert_eq!(
+            super::outcome_of::<()>(&Err(PluginError::message("broke"))),
+            "exception"
+        );
+    }
+
     /// A database batch runs in a `db.batch` span that names its session,
     /// how it is sent and how many statements it holds, and never carries
     /// the SQL, a bound value or the operation id.

@@ -21,7 +21,9 @@ observability on and name a destination.
 - **Logs**: the host's log lines at the level you choose, plus one
   **invocation log** for each finished unit of work (a web request, a
   job, an event delivery, a scheduled pass or a plugin call) with its
-  outcome and duration.
+  outcome and duration. A plugin call's outcome is `exception` when the
+  plugin answered with an error, `exceededDeadline` when its deadline
+  passed and `canceled` when it was called off.
 - **Traces**: the spans of the host's units of work, with the same trace
   ids that log lines and diagnostics reports carry.
 - **Metrics**: built-in metrics, collected every `interval` seconds.
@@ -242,7 +244,10 @@ with `current_revision`. Both need the operator (see the
 
 See [Observability destinations](../plugins/abi.md#observability-destinations)
 for the entrypoint and [`[observability]`](../plugins/manifest.md#observability-observability-destinations)
-for the manifest table.
+for the manifest table. Deploying a destination runs its `health`
+method, as for other plugins: answer not ok, with a detail naming the
+setting to fix, when the settings cannot reach the platform. The `otlp`
+plugin checks its settings this way without sending a request.
 
 ## Next steps
 

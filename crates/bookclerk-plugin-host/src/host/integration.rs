@@ -327,6 +327,16 @@ impl ExternalIntegration {
                 .await?;
             health_result(ok)?;
         }
+        if self
+            .session
+            .has_entrypoint(crate::Entrypoint::ObservabilityDestination)
+        {
+            let ok = self
+                .session
+                .observability_destination(|destination| async move { destination.health().await })
+                .await?;
+            health_result(ok)?;
+        }
         Ok(())
     }
 
@@ -761,6 +771,18 @@ impl Integration for ExternalIntegration {
             reports.push(
                 self.session
                     .ai(|models| async move { models.health().await })
+                    .await?,
+            );
+        }
+        if self
+            .session
+            .has_entrypoint(crate::Entrypoint::ObservabilityDestination)
+        {
+            reports.push(
+                self.session
+                    .observability_destination(
+                        |destination| async move { destination.health().await },
+                    )
                     .await?,
             );
         }
