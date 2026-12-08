@@ -2113,6 +2113,17 @@ enum PluginErrorCode $jsonEnum {
   # names it, and `details.setting` names the network setting whose value
   # names it, when one does (its destination awaits the operator's approval).
   networkNotGranted @14;
+  # The database rolled a read-write transaction back for a reason that a
+  # fresh attempt can clear: a serialization failure (also one reported at
+  # commit), a deadlock victim, or a busy writer after a confirmed rollback.
+  # The transaction is over and nothing it wrote is visible; run the whole
+  # transaction again.
+  transactionAborted @15;
+  # A commit was sent and no confirmation came back (lost connection,
+  # adapter exit, expiry while committing). The transaction may or may not
+  # have committed; resolve it through the operation's receipt before
+  # anything is replayed. Never retry blindly.
+  outcomeUnknown @16;
 }
 
 #############################################################################
@@ -5729,6 +5740,22 @@ struct DbCapabilities {
   # means the adapter does not stream. When set it is at least
   # `maxResultRows`.
   maxStreamedResultRows @23 :UInt32;
+  # Most snapshot and transaction handles one `AdapterDatabaseSession` may
+  # hold open at once (`openSnapshot`, `beginTransaction`). `0` means the
+  # adapter offers no handles; a BookclerkSQL v2 adapter offers at least 2.
+  maxSessionHandles @24 :UInt32;
+  # Longest lifetime, in milliseconds, `beginTransaction` accepts. A request
+  # for more is clamped to it. `0` means the adapter offers no read-write
+  # transactions.
+  maxTransactionMillis @25 :UInt32;
+  # Longest lifetime, in milliseconds, `openSnapshot` accepts. A request for
+  # more is clamped to it. `0` means the adapter offers no snapshots.
+  maxSnapshotMillis @26 :UInt32;
+  # Most snapshot and transaction handles open at once across every session
+  # of this adapter process. A begin past it waits for one to close, within
+  # the begin's lifetime, then fails with `unavailable`. `0` means the
+  # adapter offers no handles.
+  maxAdapterHandles @27 :UInt32;
 }
 
 # Result union of `AdapterDatabaseSession.bootstrap`.
@@ -5787,18 +5814,22 @@ struct IdentityExportReply {
   }
 }
 
-# Handle to an adapter-held consistent read view or staged unit, from
-# `AdapterDatabaseSession.openReadView` / `openStagedUnit`.
+# Handle to an adapter-held read view, snapshot, transaction or staged unit,
+# from `AdapterDatabaseSession.openReadView` / `openSnapshot` /
+# `beginTransaction` / `openStagedUnit`.
 struct DbUnitHandle {
-  # Opaque adapter-chosen id, valid only on the session that opened it.
+  # Opaque, unguessable adapter-chosen id, valid only on the session that
+  # opened it and only while the handle is open. At most 128 ASCII bytes.
   id @0 :Text;
   # Staged units only: true when `commitStagedUnit` replaces the live unit
   # under its existing identity; false when it answers a new `unitRef` the
-  # host must rebind to. Always false for read views.
+  # host must rebind to. Always false for read views, snapshots and
+  # transactions.
   replacesInPlace @1 :Bool;
 }
 
-# Result union of `AdapterDatabaseSession.openReadView` / `openStagedUnit`.
+# Result union of `AdapterDatabaseSession.openReadView` / `openSnapshot` /
+# `beginTransaction` / `openStagedUnit`.
 struct DbUnitHandleReply {
   union {
     # Success: the opened handle.
@@ -5882,7 +5913,8 @@ interface AdapterDatabaseSession {
   # `commitStagedUnit`; the live unit is untouched until then. `unsupported`
   # unless the adapter advertises `atomicUnitRestore`.
   openStagedUnit @12 () -> (result :DbUnitHandleReply);
-  # Run one atomic batch on a read view (reads only) or a staged unit.
+  # Run one atomic batch on a read view or snapshot (reads only), inside an
+  # open transaction (no commit of its own), or on a staged unit.
   executeOnHandle @13 (
       handle :Text,  # `DbUnitHandle.id` from this session.
       request :AdapterExecuteRequest  # Proven statements plus isolation and receipt.
@@ -5905,10 +5937,42 @@ interface AdapterDatabaseSession {
   commitStagedUnit @17 (
       handle :Text  # Staged `DbUnitHandle.id` from this session.
   ) -> (result :StagedUnitCommitReply);
-  # Release a read view, or discard an uncommitted staged unit. Unknown or
-  # already-closed handles are success.
+  # Release a read view, a snapshot or a transaction (rolling it back), or
+  # discard an uncommitted staged unit. Unknown or already-closed handles
+  # are success.
   closeHandle @18 (
       handle :Text  # `DbUnitHandle.id` from this session.
+  ) -> (result :EmptyReply);
+  # Open a read-only snapshot: every batch through `executeOnHandle` sees
+  # the one point in time fixed before this call returns, and anything but
+  # a `SELECT` is refused. The adapter ends the snapshot itself when its
+  # lifetime passes. `unsupported` when `maxSnapshotMillis` is `0`;
+  # `unavailable` when the session or adapter handle budget stays full.
+  openSnapshot @19 (
+      lifetimeMillis :UInt32  # Requested lifetime; `0` means 30 s; clamped to `maxSnapshotMillis`.
+  ) -> (result :DbUnitHandleReply);
+  # Begin a serializable read-write transaction pinned to one connection.
+  # Batches through `executeOnHandle` run in order inside it; nothing is
+  # visible to others until `commitTransaction`. When the lifetime passes
+  # before commit is sent, the adapter cancels running work, rolls back and
+  # refuses further calls. `unsupported` when `maxTransactionMillis` is `0`;
+  # `unavailable` or `deadlineExceeded` when no connection or writer frees
+  # up within the lifetime.
+  beginTransaction @20 (
+      lifetimeMillis :UInt32,  # Requested lifetime; `0` means 2 s; clamped to `maxTransactionMillis`.
+      label :Text  # Host operation name, for the adapter's logs only.
+  ) -> (result :DbUnitHandleReply);
+  # Commit a transaction and close its handle. `ok` means committed;
+  # `outcomeUnknown` means commit was sent without confirmation;
+  # `transactionAborted` means a retryable confirmed rollback; any other
+  # error means a confirmed rollback.
+  commitTransaction @21 (
+      handle :Text  # Transaction `DbUnitHandle.id` from this session.
+  ) -> (result :EmptyReply);
+  # Roll a transaction back and close its handle. An unknown, expired or
+  # already-closed transaction is success.
+  rollbackTransaction @22 (
+      handle :Text  # Transaction `DbUnitHandle.id` from this session.
   ) -> (result :EmptyReply);
 }
 

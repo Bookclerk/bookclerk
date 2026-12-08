@@ -1188,7 +1188,7 @@ pub trait Database {
         Err(PluginError::unsupported("dropUnit"))
     }
 
-    /// Host-private interactive-transaction view of the adapter connection.
+    /// Host-private view of the adapter connection (the envelope execute).
     ///
     /// First-party adapters override this. The default advertises no host
     /// machinery; hosts then fall back to the public typed `execute` plane.
@@ -1393,7 +1393,8 @@ pub trait AdapterDatabaseSession {
         ))
     }
 
-    /// Releases a read view, or discards an uncommitted staged unit.
+    /// Releases a read view, a snapshot or a transaction (rolling it back),
+    /// or discards an uncommitted staged unit.
     ///
     /// Unknown or already-closed handles are success.
     ///
@@ -1403,6 +1404,83 @@ pub trait AdapterDatabaseSession {
     async fn close_handle(&self, handle: &str) -> Result<()> {
         let _ = handle;
         Ok(())
+    }
+
+    /// Opens a read-only snapshot fixed at one point in time before this
+    /// returns; batches on it through [`Self::execute_on_handle`] see that
+    /// point, and anything but a `SELECT` is refused. The adapter closes it
+    /// when its lifetime passes.
+    ///
+    /// # Arguments
+    ///
+    /// * `options` - Requested lifetime (clamped to `maxSnapshotMillis`).
+    ///
+    /// # Errors
+    ///
+    /// `unavailable` when the session or adapter handle budget stays full;
+    /// the default fails with `unsupported` (adapters that advertise
+    /// `maxSnapshotMillis` implement it).
+    async fn open_snapshot(&self, options: crate::SnapshotOptions) -> Result<crate::DbUnitHandle> {
+        let _ = options;
+        Err(PluginError::unsupported(
+            "AdapterDatabaseSession.openSnapshot",
+        ))
+    }
+
+    /// Begins a serializable read-write transaction pinned to one
+    /// connection. Batches through [`Self::execute_on_handle`] run in order
+    /// inside it; nothing is visible to others until
+    /// [`Self::commit_transaction`]. Past its lifetime the adapter cancels
+    /// running work, rolls back and refuses further calls.
+    ///
+    /// # Arguments
+    ///
+    /// * `options` - Requested lifetime (clamped to `maxTransactionMillis`)
+    ///   and a label for logs.
+    ///
+    /// # Errors
+    ///
+    /// `unavailable` or `deadline_exceeded` when no connection or writer
+    /// frees up within the lifetime; the default fails with `unsupported`
+    /// (adapters that advertise `maxTransactionMillis` implement it).
+    async fn begin_transaction(
+        &self,
+        options: crate::TransactionOptions,
+    ) -> Result<crate::DbUnitHandle> {
+        let _ = options;
+        Err(PluginError::unsupported(
+            "AdapterDatabaseSession.beginTransaction",
+        ))
+    }
+
+    /// Commits a transaction and closes its handle.
+    ///
+    /// # Errors
+    ///
+    /// `outcome_unknown` when the commit was sent without a confirmation
+    /// (also when the reply never arrives); `transaction_aborted` for a
+    /// retryable confirmed rollback (serialization failure, deadlock,
+    /// busy); any other error is a confirmed rollback. The default fails
+    /// with `unsupported`.
+    async fn commit_transaction(&self, handle: &str) -> Result<()> {
+        let _ = handle;
+        Err(PluginError::unsupported(
+            "AdapterDatabaseSession.commitTransaction",
+        ))
+    }
+
+    /// Rolls a transaction back and closes its handle. An unknown, expired
+    /// or already-closed transaction is success.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the adapter cannot confirm the rollback (it then
+    /// quarantines the connection). The default fails with `unsupported`.
+    async fn rollback_transaction(&self, handle: &str) -> Result<()> {
+        let _ = handle;
+        Err(PluginError::unsupported(
+            "AdapterDatabaseSession.rollbackTransaction",
+        ))
     }
 }
 

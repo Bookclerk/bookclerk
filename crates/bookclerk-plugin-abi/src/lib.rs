@@ -72,6 +72,7 @@ pub mod ai;
 pub mod backup_ops;
 pub mod db;
 pub mod db_execute;
+pub mod db_handles;
 mod db_rpc;
 pub mod db_stream;
 pub mod db_value;
@@ -185,6 +186,12 @@ pub use db_execute::{
     POSTGRES_MAX_SCHEMA_COLUMNS, SQLITE_MAX_BINDS, SQLITE_MAX_FUNCTION_ARGS,
     SQLITE_MAX_PATTERN_BYTES, SQLITE_MAX_SCHEMA_COLUMNS, SQL_CONTRACT_VERSION,
 };
+pub use db_handles::{
+    granted_lifetime, validate_handle_id, SnapshotOptions, TransactionOptions,
+    DEFAULT_SNAPSHOT_MILLIS, DEFAULT_TRANSACTION_MILLIS, FIRST_PARTY_MAX_ADAPTER_HANDLES,
+    FIRST_PARTY_MAX_SESSION_HANDLES, HOST_MAX_SNAPSHOT_MILLIS, HOST_MAX_TRANSACTION_MILLIS,
+    MAX_HANDLE_ID_BYTES,
+};
 pub use db_value::{db_type_from_declared, normalize_db_value_for_column, DbType, DbValue};
 pub use error::{LimitExceeded, PluginError, PluginErrorCode, Result, REFRESH_KEPT_ELSEWHERE};
 pub use event_read::{
@@ -255,7 +262,7 @@ pub use sql_types::{
 };
 
 #[cfg(feature = "host")]
-pub use host_roles::{AdapterTransaction, HostAdapterDatabaseSession};
+pub use host_roles::HostAdapterDatabaseSession;
 #[cfg(feature = "host")]
 pub use host_rpc::HostAdapterDatabaseSessionClient;
 

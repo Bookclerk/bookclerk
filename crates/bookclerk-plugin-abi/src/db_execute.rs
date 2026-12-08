@@ -485,6 +485,22 @@ pub struct DbCapabilities {
     /// means the adapter does not stream; otherwise at least `max_result_rows`.
     #[serde(default)]
     pub max_streamed_result_rows: u32,
+    /// Most snapshot and transaction handles one session may hold open at
+    /// once. `0` means the adapter offers no handles.
+    #[serde(default)]
+    pub max_session_handles: u32,
+    /// Longest lifetime, in milliseconds, `beginTransaction` accepts (longer
+    /// requests are clamped). `0` means no read-write transactions.
+    #[serde(default)]
+    pub max_transaction_millis: u32,
+    /// Longest lifetime, in milliseconds, `openSnapshot` accepts (longer
+    /// requests are clamped). `0` means no snapshots.
+    #[serde(default)]
+    pub max_snapshot_millis: u32,
+    /// Most handles open at once across every session of the adapter
+    /// process. `0` means the adapter offers no handles.
+    #[serde(default)]
+    pub max_adapter_handles: u32,
 }
 
 impl DbCapabilities {
@@ -624,6 +640,9 @@ impl DbCapabilities {
                 self.max_streamed_result_rows
             ));
         }
+        if let Some(reason) = self.handle_failure_reason() {
+            return Some(reason);
+        }
         if self.sql_contract_version < SQL_CONTRACT_VERSION {
             return Some(format!(
                 "database guest sqlContractVersion {} is below host minimum {SQL_CONTRACT_VERSION}",
@@ -649,6 +668,48 @@ impl DbCapabilities {
             ));
         }
         None
+    }
+
+    /// Why the handle advertisement is inconsistent, or `None` when it is
+    /// (all zero, or session and adapter budgets set with at least one
+    /// handle kind offered).
+    fn handle_failure_reason(&self) -> Option<String> {
+        let budgets = [self.max_session_handles, self.max_adapter_handles];
+        let kinds = [self.max_transaction_millis, self.max_snapshot_millis];
+        if budgets.iter().chain(kinds.iter()).all(|v| *v == 0) {
+            return None;
+        }
+        if budgets.contains(&0) {
+            return Some(format!(
+                "database guest maxSessionHandles {} and maxAdapterHandles {} must both be set when it offers handles",
+                self.max_session_handles, self.max_adapter_handles
+            ));
+        }
+        if kinds.iter().all(|v| *v == 0) {
+            return Some(
+                "database guest advertises handle budgets but neither maxTransactionMillis nor maxSnapshotMillis".into(),
+            );
+        }
+        if self.max_session_handles > self.max_adapter_handles {
+            return Some(format!(
+                "database guest maxSessionHandles {} exceeds maxAdapterHandles {}",
+                self.max_session_handles, self.max_adapter_handles
+            ));
+        }
+        None
+    }
+
+    /// True when the adapter offers read-write transaction handles
+    /// (`beginTransaction`).
+    #[must_use]
+    pub fn supports_transactions(&self) -> bool {
+        self.max_session_handles != 0 && self.max_transaction_millis != 0
+    }
+
+    /// True when the adapter offers snapshot handles (`openSnapshot`).
+    #[must_use]
+    pub fn supports_snapshots(&self) -> bool {
+        self.max_session_handles != 0 && self.max_snapshot_millis != 0
     }
 
     /// True when the adapter can participate in a consistent canonical backup
@@ -720,6 +781,10 @@ impl DbCapabilities {
             max_lowered_statement_bytes: 0,
             max_streamed_result_bytes: FIRST_PARTY_MAX_STREAMED_RESULT_BYTES,
             max_streamed_result_rows: FIRST_PARTY_MAX_STREAMED_RESULT_ROWS,
+            max_session_handles: crate::FIRST_PARTY_MAX_SESSION_HANDLES,
+            max_transaction_millis: crate::HOST_MAX_TRANSACTION_MILLIS,
+            max_snapshot_millis: crate::HOST_MAX_SNAPSHOT_MILLIS,
+            max_adapter_handles: crate::FIRST_PARTY_MAX_ADAPTER_HANDLES,
         }
     }
 
@@ -738,7 +803,8 @@ impl DbCapabilities {
 
     /// The smallest advertisement the host connects to: every numeric cap at
     /// its `HOST_MIN_*` value, no streamed reads, no plugin databases, no
-    /// consistent backup read or atomic unit restore.
+    /// consistent backup read or atomic unit restore, and no handles (until
+    /// BookclerkSQL v2 is switched on, handles are not a connect minimum).
     ///
     /// Test kits run host and plugin code under this profile so a write that
     /// works on the shipped adapters also works on a plugin that advertises
@@ -763,6 +829,10 @@ impl DbCapabilities {
             atomic_unit_restore: false,
             max_streamed_result_bytes: 0,
             max_streamed_result_rows: 0,
+            max_session_handles: 0,
+            max_transaction_millis: 0,
+            max_snapshot_millis: 0,
+            max_adapter_handles: 0,
             ..Self::advertised_sqlite()
         }
     }

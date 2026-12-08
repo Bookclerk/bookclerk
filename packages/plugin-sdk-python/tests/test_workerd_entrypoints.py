@@ -650,6 +650,9 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             "importHandleIdentity": ("h", []),
             "assertHandleConstraints": ("h",),
             "commitStagedUnit": ("h",),
+            "openSnapshot": (0,),
+            "beginTransaction": (0, "op"),
+            "commitTransaction": ("h",),
         }
         for method, args in calls.items():
             with self.assertRaises(PluginError) as ctx:
@@ -657,6 +660,9 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ctx.exception.code, "unsupported", method)
         self.assertIsNone(
             await adapter.bookclerkInvoke({}, "session", session_id, "closeHandle", "h")
+        )
+        self.assertIsNone(
+            await adapter.bookclerkInvoke({}, "session", session_id, "rollbackTransaction", "h")
         )
 
     async def test_metadata_defaults(self) -> None:

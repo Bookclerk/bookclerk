@@ -559,7 +559,7 @@ var FEATURE_STORAGE_CHECKED_WRITE = "storage.checkedWrite";
 var FEATURE_STORAGE_CHANGES = "storage.changes";
 var FEATURE_STORAGE_CONDITIONED_MOVE = "storage.conditionedMove";
 var OBJECT_CHANGE_KINDS = ["changed", "upserted", "removed"];
-var PLUGIN_ERROR_CODES = ["invalid_params", "unauthorized", "forbidden", "not_found", "unavailable", "unsupported", "internal", "payload_too_large", "deadline_exceeded", "invalid_cursor", "cancelled", "conflict", "limit_exceeded", "rate_limited", "network_not_granted"];
+var PLUGIN_ERROR_CODES = ["invalid_params", "unauthorized", "forbidden", "not_found", "unavailable", "unsupported", "internal", "payload_too_large", "deadline_exceeded", "invalid_cursor", "cancelled", "conflict", "limit_exceeded", "rate_limited", "network_not_granted", "transaction_aborted", "outcome_unknown"];
 var CLI_ARG_KINDS = ["string", "bool", "int", "path"];
 var WORK_KINDS = ["unspecified", "book", "podcast"];
 var EXPRESSION_KINDS = ["unspecified", "text", "narration", "dramatisation", "graphic", "originalAudio"];
@@ -8835,7 +8835,7 @@ var ExecuteStreamReplyCodec = {
   }
 };
 var DbCapabilitiesCodec = {
-  dataWords: 8,
+  dataWords: 10,
   pointerCount: 0,
   write(s, v, caps) {
     void caps;
@@ -8863,6 +8863,10 @@ var DbCapabilitiesCodec = {
     s.setBool(40, v.atomicUnitRestore ?? false);
     s.setUint32(14, v.maxStreamedResultBytes ?? 0);
     s.setUint32(15, v.maxStreamedResultRows ?? 0);
+    s.setUint32(16, v.maxSessionHandles ?? 0);
+    s.setUint32(17, v.maxTransactionMillis ?? 0);
+    s.setUint32(18, v.maxSnapshotMillis ?? 0);
+    s.setUint32(19, v.maxAdapterHandles ?? 0);
   },
   read(s, caps) {
     void caps;
@@ -8890,7 +8894,11 @@ var DbCapabilitiesCodec = {
       consistentBackupRead: s.getBool(39),
       atomicUnitRestore: s.getBool(40),
       maxStreamedResultBytes: s.getUint32(14),
-      maxStreamedResultRows: s.getUint32(15)
+      maxStreamedResultRows: s.getUint32(15),
+      maxSessionHandles: s.getUint32(16),
+      maxTransactionMillis: s.getUint32(17),
+      maxSnapshotMillis: s.getUint32(18),
+      maxAdapterHandles: s.getUint32(19)
     };
   }
 };
@@ -8949,7 +8957,7 @@ var DbCapabilitiesReplyCodec = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          DbCapabilitiesCodec.write(s.initStruct(0, 8, 0), v.value, caps);
+          DbCapabilitiesCodec.write(s.initStruct(0, 10, 0), v.value, caps);
         }
         break;
       case "err":
@@ -8966,7 +8974,7 @@ var DbCapabilitiesReplyCodec = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: DbCapabilitiesCodec.read(s.getStruct(0, 8, 0), caps) };
+        return { kind: "ok", value: DbCapabilitiesCodec.read(s.getStruct(0, 10, 0), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
@@ -11928,6 +11936,120 @@ var AdapterDatabaseSessionCloseHandleResultsCodec = {
     };
   }
 };
+var AdapterDatabaseSessionOpenSnapshotParamsCodec = {
+  dataWords: 1,
+  pointerCount: 0,
+  write(s, v, caps) {
+    void caps;
+    s.setUint32(0, v.lifetimeMillis ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      lifetimeMillis: s.getUint32(0)
+    };
+  }
+};
+var AdapterDatabaseSessionOpenSnapshotResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      DbUnitHandleReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: DbUnitHandleReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var AdapterDatabaseSessionBeginTransactionParamsCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setUint32(0, v.lifetimeMillis ?? 0);
+    s.setText(0, v.label ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      lifetimeMillis: s.getUint32(0),
+      label: s.getText(0)
+    };
+  }
+};
+var AdapterDatabaseSessionBeginTransactionResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      DbUnitHandleReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: DbUnitHandleReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var AdapterDatabaseSessionCommitTransactionParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.handle ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      handle: s.getText(0)
+    };
+  }
+};
+var AdapterDatabaseSessionCommitTransactionResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EmptyReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var AdapterDatabaseSessionRollbackTransactionParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.handle ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      handle: s.getText(0)
+    };
+  }
+};
+var AdapterDatabaseSessionRollbackTransactionResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EmptyReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
 var PluginWorkerDatabaseMigrationsParamsCodec = {
   dataWords: 0,
   pointerCount: 1,
@@ -13827,7 +13949,13 @@ function sessionArgs(method, params) {
     case "assertHandleConstraints":
     case "commitStagedUnit":
     case "closeHandle":
+    case "commitTransaction":
+    case "rollbackTransaction":
       return [String(params.handle ?? "")];
+    case "openSnapshot":
+      return [Number(params.lifetimeMillis ?? 0)];
+    case "beginTransaction":
+      return [Number(params.lifetimeMillis ?? 0), String(params.label ?? "")];
     default:
       return [];
   }
@@ -14225,7 +14353,11 @@ var METHODS = {
     importHandleIdentity: session("importHandleIdentity", AdapterDatabaseSessionImportHandleIdentityParamsCodec, AdapterDatabaseSessionImportHandleIdentityResultsCodec, okEmpty),
     assertHandleConstraints: session("assertHandleConstraints", AdapterDatabaseSessionAssertHandleConstraintsParamsCodec, AdapterDatabaseSessionAssertHandleConstraintsResultsCodec, okEmpty),
     commitStagedUnit: session("commitStagedUnit", AdapterDatabaseSessionCommitStagedUnitParamsCodec, AdapterDatabaseSessionCommitStagedUnitResultsCodec, (value) => okValue(value)),
-    closeHandle: session("closeHandle", AdapterDatabaseSessionCloseHandleParamsCodec, AdapterDatabaseSessionCloseHandleResultsCodec, okEmpty)
+    closeHandle: session("closeHandle", AdapterDatabaseSessionCloseHandleParamsCodec, AdapterDatabaseSessionCloseHandleResultsCodec, okEmpty),
+    openSnapshot: session("openSnapshot", AdapterDatabaseSessionOpenSnapshotParamsCodec, AdapterDatabaseSessionOpenSnapshotResultsCodec, (value) => okValue(value)),
+    beginTransaction: session("beginTransaction", AdapterDatabaseSessionBeginTransactionParamsCodec, AdapterDatabaseSessionBeginTransactionResultsCodec, (value) => okValue(value)),
+    commitTransaction: session("commitTransaction", AdapterDatabaseSessionCommitTransactionParamsCodec, AdapterDatabaseSessionCommitTransactionResultsCodec, okEmpty),
+    rollbackTransaction: session("rollbackTransaction", AdapterDatabaseSessionRollbackTransactionParamsCodec, AdapterDatabaseSessionRollbackTransactionResultsCodec, okEmpty)
   }
 };
 var CAP_KINDS = /* @__PURE__ */ new Set([
@@ -15347,13 +15479,65 @@ var AdapterDatabaseSession = class extends RpcTarget {
     return Promise.reject(unsupported("commitStagedUnit"));
   }
   /**
-   * Release a read view, or discard an uncommitted staged unit. Unknown or
-   * already-closed handles are success.
+   * Release a read view, a snapshot or a transaction (rolling it back), or
+   * discard an uncommitted staged unit. Unknown or already-closed handles
+   * are success.
    *
    * @param _handle - `DbUnitHandle.id` from this session.
    * @returns Resolves when the handle is released.
    */
   closeHandle(_handle) {
+    return Promise.resolve();
+  }
+  /**
+   * Open a read-only snapshot fixed at one point in time before this
+   * returns; batches through {@link AdapterDatabaseSession.executeOnHandle}
+   * may only `SELECT`, and the adapter ends the snapshot when its lifetime
+   * passes. Optional: adapters that advertise `maxSnapshotMillis` override
+   * it; the default answers `unsupported`.
+   *
+   * @param _lifetimeMillis - Requested lifetime (`0` = 30 s), clamped to `maxSnapshotMillis`.
+   * @returns The snapshot handle, unguessable and scoped to this session.
+   */
+  openSnapshot(_lifetimeMillis) {
+    return Promise.reject(unsupported("openSnapshot"));
+  }
+  /**
+   * Begin a serializable read-write transaction pinned to one connection.
+   * Batches through {@link AdapterDatabaseSession.executeOnHandle} run in
+   * order inside it; when the lifetime passes before commit is sent, the
+   * adapter rolls back and refuses further calls. Optional: adapters that
+   * advertise `maxTransactionMillis` override it; the default answers
+   * `unsupported`.
+   *
+   * @param _lifetimeMillis - Requested lifetime (`0` = 2 s), clamped to `maxTransactionMillis`.
+   * @param _label - Host operation name, for the adapter's logs only.
+   * @returns The transaction handle, unguessable and scoped to this session.
+   */
+  beginTransaction(_lifetimeMillis, _label) {
+    return Promise.reject(unsupported("beginTransaction"));
+  }
+  /**
+   * Commit a transaction and close its handle. Resolving means committed;
+   * reject with `outcome_unknown` when commit was sent but its result never
+   * came back, `transaction_aborted` for a retryable confirmed rollback
+   * (serialization failure or deadlock), and any other error for a
+   * confirmed rollback.
+   *
+   * @param _handle - Transaction `DbUnitHandle.id` from this session.
+   * @returns Resolves once the commit is confirmed.
+   */
+  commitTransaction(_handle) {
+    return Promise.reject(unsupported("commitTransaction"));
+  }
+  /**
+   * Roll a transaction back and close its handle. Unknown, expired or
+   * already-closed transactions are success.
+   *
+   * @param _handle - Transaction `DbUnitHandle.id` from this session.
+   * @returns Resolves when the transaction is rolled back.
+   */
+  rollbackTransaction(_handle) {
     return Promise.resolve();
   }
 };
@@ -16829,7 +17013,11 @@ var ADAPTER_SESSION_METHODS = /* @__PURE__ */ new Set([
   "importHandleIdentity",
   "assertHandleConstraints",
   "commitStagedUnit",
-  "closeHandle"
+  "closeHandle",
+  "openSnapshot",
+  "beginTransaction",
+  "commitTransaction",
+  "rollbackTransaction"
 ]);
 function freshSessionId() {
   const c = globalThis.crypto;

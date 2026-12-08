@@ -999,13 +999,69 @@ export class AdapterDatabaseSession extends RpcTarget {
   }
 
   /**
-   * Release a read view, or discard an uncommitted staged unit. Unknown or
-   * already-closed handles are success.
+   * Release a read view, a snapshot or a transaction (rolling it back), or
+   * discard an uncommitted staged unit. Unknown or already-closed handles
+   * are success.
    *
    * @param _handle - `DbUnitHandle.id` from this session.
    * @returns Resolves when the handle is released.
    */
   closeHandle(_handle: string): Promise<void> {
+    return Promise.resolve();
+  }
+
+  /**
+   * Open a read-only snapshot fixed at one point in time before this
+   * returns; batches through {@link AdapterDatabaseSession.executeOnHandle}
+   * may only `SELECT`, and the adapter ends the snapshot when its lifetime
+   * passes. Optional: adapters that advertise `maxSnapshotMillis` override
+   * it; the default answers `unsupported`.
+   *
+   * @param _lifetimeMillis - Requested lifetime (`0` = 30 s), clamped to `maxSnapshotMillis`.
+   * @returns The snapshot handle, unguessable and scoped to this session.
+   */
+  openSnapshot(_lifetimeMillis: number): Promise<DbUnitHandle> {
+    return Promise.reject(unsupported("openSnapshot"));
+  }
+
+  /**
+   * Begin a serializable read-write transaction pinned to one connection.
+   * Batches through {@link AdapterDatabaseSession.executeOnHandle} run in
+   * order inside it; when the lifetime passes before commit is sent, the
+   * adapter rolls back and refuses further calls. Optional: adapters that
+   * advertise `maxTransactionMillis` override it; the default answers
+   * `unsupported`.
+   *
+   * @param _lifetimeMillis - Requested lifetime (`0` = 2 s), clamped to `maxTransactionMillis`.
+   * @param _label - Host operation name, for the adapter's logs only.
+   * @returns The transaction handle, unguessable and scoped to this session.
+   */
+  beginTransaction(_lifetimeMillis: number, _label: string): Promise<DbUnitHandle> {
+    return Promise.reject(unsupported("beginTransaction"));
+  }
+
+  /**
+   * Commit a transaction and close its handle. Resolving means committed;
+   * reject with `outcome_unknown` when commit was sent but its result never
+   * came back, `transaction_aborted` for a retryable confirmed rollback
+   * (serialization failure or deadlock), and any other error for a
+   * confirmed rollback.
+   *
+   * @param _handle - Transaction `DbUnitHandle.id` from this session.
+   * @returns Resolves once the commit is confirmed.
+   */
+  commitTransaction(_handle: string): Promise<void> {
+    return Promise.reject(unsupported("commitTransaction"));
+  }
+
+  /**
+   * Roll a transaction back and close its handle. Unknown, expired or
+   * already-closed transactions are success.
+   *
+   * @param _handle - Transaction `DbUnitHandle.id` from this session.
+   * @returns Resolves when the transaction is rolled back.
+   */
+  rollbackTransaction(_handle: string): Promise<void> {
     return Promise.resolve();
   }
 }
@@ -3352,6 +3408,10 @@ const ADAPTER_SESSION_METHODS: ReadonlySet<string> = new Set([
   "assertHandleConstraints",
   "commitStagedUnit",
   "closeHandle",
+  "openSnapshot",
+  "beginTransaction",
+  "commitTransaction",
+  "rollbackTransaction",
 ]);
 
 function freshSessionId(): string {

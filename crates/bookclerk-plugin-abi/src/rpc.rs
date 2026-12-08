@@ -4330,41 +4330,70 @@ impl adapter_database_session_capnp::Server for AdapterDatabaseSessionServer {
         }
         Ok(())
     }
-}
 
-#[cfg(feature = "host")]
-impl host_adapter_database_session_capnp::Server for AdapterDatabaseSessionServer {
-    async fn begin(
+    async fn open_snapshot(
         self: Rc<Self>,
-        params: host_adapter_database_session_capnp::BeginParams,
-        mut results: host_adapter_database_session_capnp::BeginResults,
+        params: adapter_database_session_capnp::OpenSnapshotParams,
+        mut results: adapter_database_session_capnp::OpenSnapshotResults,
     ) -> capnp::Result<()> {
-        let isolation = params
-            .get()?
-            .get_isolation()
-            .map_err(|err| capnp::Error::failed(err.to_string()))
-            .and_then(|iso| {
-                crate::db_rpc::read_isolation(iso)
-                    .map_err(|err| capnp::Error::failed(err.to_string()))
-            })?;
+        let lifetime_ms = params.get()?.get_lifetime_millis();
+        crate::db_rpc::write_unit_handle_reply(
+            results.get().init_result(),
+            self.inner
+                .open_snapshot(crate::SnapshotOptions { lifetime_ms })
+                .await,
+        );
+        Ok(())
+    }
+
+    async fn begin_transaction(
+        self: Rc<Self>,
+        params: adapter_database_session_capnp::BeginTransactionParams,
+        mut results: adapter_database_session_capnp::BeginTransactionResults,
+    ) -> capnp::Result<()> {
+        let params = params.get()?;
+        let options = crate::TransactionOptions {
+            lifetime_ms: params.get_lifetime_millis(),
+            label: params.get_label().ok().map(text_of).unwrap_or_default(),
+        };
+        crate::db_rpc::write_unit_handle_reply(
+            results.get().init_result(),
+            self.inner.begin_transaction(options).await,
+        );
+        Ok(())
+    }
+
+    async fn commit_transaction(
+        self: Rc<Self>,
+        params: adapter_database_session_capnp::CommitTransactionParams,
+        mut results: adapter_database_session_capnp::CommitTransactionResults,
+    ) -> capnp::Result<()> {
+        let handle = text_of(params.get()?.get_handle()?);
         let mut result = results.get().init_result();
-        match &self.host {
-            Some(host) => match host.begin(isolation).await {
-                Ok(txn) => {
-                    result.set_ok(crate::host_rpc::new_adapter_transaction_client(Arc::from(
-                        txn,
-                    )));
-                }
-                Err(err) => write_error(result.init_err(), &err),
-            },
-            None => write_error(
-                result.init_err(),
-                &PluginError::unsupported("interactive adapter transactions"),
-            ),
+        match self.inner.commit_transaction(&handle).await {
+            Ok(()) => result.set_ok(()),
+            Err(err) => write_error(result.init_err(), &err),
         }
         Ok(())
     }
 
+    async fn rollback_transaction(
+        self: Rc<Self>,
+        params: adapter_database_session_capnp::RollbackTransactionParams,
+        mut results: adapter_database_session_capnp::RollbackTransactionResults,
+    ) -> capnp::Result<()> {
+        let handle = text_of(params.get()?.get_handle()?);
+        let mut result = results.get().init_result();
+        match self.inner.rollback_transaction(&handle).await {
+            Ok(()) => result.set_ok(()),
+            Err(err) => write_error(result.init_err(), &err),
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "host")]
+impl host_adapter_database_session_capnp::Server for AdapterDatabaseSessionServer {
     async fn execute(
         self: Rc<Self>,
         params: host_adapter_database_session_capnp::ExecuteParams,
@@ -6849,6 +6878,98 @@ impl AdapterDatabaseSession for AdapterDatabaseSessionClient {
                 .map_err(from_capnp)?,
         )
     }
+
+    async fn open_snapshot(&self, options: crate::SnapshotOptions) -> Result<crate::DbUnitHandle> {
+        let mut req = self.client.open_snapshot_request();
+        req.get().set_lifetime_millis(options.lifetime_ms);
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| handle_method_error(err, "openSnapshot"))?;
+        crate::db_rpc::read_unit_handle_reply(
+            reply
+                .get()
+                .map_err(from_capnp)?
+                .get_result()
+                .map_err(from_capnp)?,
+        )
+    }
+
+    async fn begin_transaction(
+        &self,
+        options: crate::TransactionOptions,
+    ) -> Result<crate::DbUnitHandle> {
+        let mut req = self.client.begin_transaction_request();
+        req.get().set_lifetime_millis(options.lifetime_ms);
+        req.get().set_label(&options.label);
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| handle_method_error(err, "beginTransaction"))?;
+        crate::db_rpc::read_unit_handle_reply(
+            reply
+                .get()
+                .map_err(from_capnp)?
+                .get_result()
+                .map_err(from_capnp)?,
+        )
+    }
+
+    async fn commit_transaction(&self, handle: &str) -> Result<()> {
+        let mut req = self.client.commit_transaction_request();
+        req.get().set_handle(handle);
+        // Once the request is on its way, a transport failure (the adapter
+        // exited, the connection dropped) cannot say whether the engine
+        // committed: the outcome is unknown, never "aborted".
+        let reply = req.send().promise.await.map_err(commit_transport_error)?;
+        let result = reply
+            .get()
+            .map_err(commit_read_error)?
+            .get_result()
+            .map_err(commit_read_error)?;
+        read_empty(result)
+    }
+
+    async fn rollback_transaction(&self, handle: &str) -> Result<()> {
+        let mut req = self.client.rollback_transaction_request();
+        req.get().set_handle(handle);
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| handle_method_error(err, "rollbackTransaction"))?;
+        read_empty(
+            reply
+                .get()
+                .map_err(from_capnp)?
+                .get_result()
+                .map_err(from_capnp)?,
+        )
+    }
+}
+
+/// Maps a transport failure of `commitTransaction` (sent, no reply) to
+/// `outcome_unknown`, except a guest that predates the method, which never
+/// received a commit (`unsupported`).
+fn commit_transport_error(err: capnp::Error) -> PluginError {
+    if err.kind == capnp::ErrorKind::Unimplemented {
+        return handle_method_error(err, "commitTransaction");
+    }
+    PluginError::outcome_unknown(format!(
+        "commit was sent but no reply came back ({err}); the transaction may or may not have \
+         committed"
+    ))
+}
+
+/// Maps an unreadable `commitTransaction` reply to `outcome_unknown`: the
+/// adapter answered, but not legibly, so whether it committed is unknown.
+fn commit_read_error(err: capnp::Error) -> PluginError {
+    PluginError::outcome_unknown(format!(
+        "the commit reply could not be read ({err}); the transaction may or may not have \
+         committed"
+    ))
 }
 
 /// Maps a transport failure of a unit-handle call, turning a guest that

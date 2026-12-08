@@ -398,6 +398,16 @@ class Session extends AdapterDatabaseSession {
   async dropUserRelations(names) {
     calls.dropped = names;
   }
+  async beginTransaction(lifetimeMillis, label) {
+    calls.begun = { lifetimeMillis, label };
+    return { id: "txn-1", replacesInPlace: false };
+  }
+  async commitTransaction(handle) {
+    calls.committed = handle;
+    const err = new Error("commit sent; reply lost");
+    err.code = "outcome_unknown";
+    throw err;
+  }
 }
 
 class DatabaseAdapter extends DatabaseAdapterEntrypoint {
@@ -2035,6 +2045,57 @@ const jobParams = (commandType) => ({
   );
   assert.deepEqual(dropped, { kind: "ok" });
   assert.deepEqual(calls.dropped, ["books"]);
+
+  // Transaction handles: positional arguments reach the session, and a
+  // typed commit outcome travels back as its wire code.
+  const begun = decodeReply(
+    await invoke(
+      "AdapterDatabaseSession",
+      "beginTransaction",
+      W.AdapterDatabaseSessionBeginTransactionParamsCodec,
+      { lifetimeMillis: 2500, label: "claim_redeem" },
+      { target: id },
+    ),
+    W.AdapterDatabaseSessionBeginTransactionResultsCodec,
+  );
+  assert.deepEqual(begun, { kind: "ok", value: { id: "txn-1", replacesInPlace: false } });
+  assert.deepEqual(calls.begun, { lifetimeMillis: 2500, label: "claim_redeem" });
+  const unknown = decodeReply(
+    await invoke(
+      "AdapterDatabaseSession",
+      "commitTransaction",
+      W.AdapterDatabaseSessionCommitTransactionParamsCodec,
+      { handle: "txn-1" },
+      { target: id },
+    ),
+    W.AdapterDatabaseSessionCommitTransactionResultsCodec,
+  );
+  assert.equal(calls.committed, "txn-1");
+  assert.equal(unknown.kind, "err");
+  assert.equal(unknown.value.code, "outcome_unknown");
+  const noSnapshots = decodeReply(
+    await invoke(
+      "AdapterDatabaseSession",
+      "openSnapshot",
+      W.AdapterDatabaseSessionOpenSnapshotParamsCodec,
+      { lifetimeMillis: 0 },
+      { target: id },
+    ),
+    W.AdapterDatabaseSessionOpenSnapshotResultsCodec,
+  );
+  assert.equal(noSnapshots.kind, "err");
+  assert.equal(noSnapshots.value.code, "unsupported", "snapshots are optional");
+  const rolledBack = decodeReply(
+    await invoke(
+      "AdapterDatabaseSession",
+      "rollbackTransaction",
+      W.AdapterDatabaseSessionRollbackTransactionParamsCodec,
+      { handle: "gone" },
+      { target: id },
+    ),
+    W.AdapterDatabaseSessionRollbackTransactionResultsCodec,
+  );
+  assert.deepEqual(rolledBack, { kind: "ok" }, "rolling back an unknown handle succeeds");
   const unsupported = decodeReply(
     await invoke(
       "AdapterDatabaseSession",

@@ -91,6 +91,32 @@ where
     }
 }
 
+/// Makes a freshly begun transaction serializable (a BookclerkSQL v2
+/// read-write transaction handle).
+///
+/// PostgreSQL gets `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE`, which
+/// must be the transaction's first statement. SQLite needs no statement:
+/// its one writer makes every write transaction serializable, and a write
+/// that finds another connection's newer snapshot fails with `SQLITE_BUSY`
+/// rather than writing on a stale read.
+///
+/// # Errors
+///
+/// The engine's error when the setting is refused.
+pub async fn apply_serializable<C>(conn: &C) -> Result<(), DbErr>
+where
+    C: ConnectionTrait,
+{
+    if conn.get_database_backend() == DbBackend::Postgres {
+        conn.execute_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+        ))
+        .await?;
+    }
+    Ok(())
+}
+
 /// Identity high-water from `sqlite_sequence` and [`SQL_IDENTITY_TABLE`].
 ///
 /// # Errors

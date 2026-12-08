@@ -700,7 +700,13 @@ function sessionArgs(method: string, params: Record<string, unknown>): unknown[]
     case "assertHandleConstraints":
     case "commitStagedUnit":
     case "closeHandle":
+    case "commitTransaction":
+    case "rollbackTransaction":
       return [String(params.handle ?? "")];
+    case "openSnapshot":
+      return [Number(params.lifetimeMillis ?? 0)];
+    case "beginTransaction":
+      return [Number(params.lifetimeMillis ?? 0), String(params.label ?? "")];
     default:
       return [];
   }
@@ -1534,6 +1540,30 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       "closeHandle",
       W.AdapterDatabaseSessionCloseHandleParamsCodec,
       W.AdapterDatabaseSessionCloseHandleResultsCodec,
+      okEmpty,
+    ),
+    openSnapshot: session(
+      "openSnapshot",
+      W.AdapterDatabaseSessionOpenSnapshotParamsCodec,
+      W.AdapterDatabaseSessionOpenSnapshotResultsCodec,
+      (value) => okValue(value as DbUnitHandle),
+    ),
+    beginTransaction: session(
+      "beginTransaction",
+      W.AdapterDatabaseSessionBeginTransactionParamsCodec,
+      W.AdapterDatabaseSessionBeginTransactionResultsCodec,
+      (value) => okValue(value as DbUnitHandle),
+    ),
+    commitTransaction: session(
+      "commitTransaction",
+      W.AdapterDatabaseSessionCommitTransactionParamsCodec,
+      W.AdapterDatabaseSessionCommitTransactionResultsCodec,
+      okEmpty,
+    ),
+    rollbackTransaction: session(
+      "rollbackTransaction",
+      W.AdapterDatabaseSessionRollbackTransactionParamsCodec,
+      W.AdapterDatabaseSessionRollbackTransactionResultsCodec,
       okEmpty,
     ),
   },

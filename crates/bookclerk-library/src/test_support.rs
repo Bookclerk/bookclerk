@@ -299,7 +299,8 @@ fn from_guest_error(err: PluginError) -> LibraryError {
         PluginErrorCode::Unavailable
         | PluginErrorCode::Cancelled
         | PluginErrorCode::DeadlineExceeded
-        | PluginErrorCode::RateLimited => LibraryError::Unavailable(err.to_string()),
+        | PluginErrorCode::RateLimited
+        | PluginErrorCode::TransactionAborted => LibraryError::Unavailable(err.to_string()),
         PluginErrorCode::InvalidParams
         | PluginErrorCode::Unauthorized
         | PluginErrorCode::Forbidden
@@ -311,6 +312,7 @@ fn from_guest_error(err: PluginError) -> LibraryError {
         | PluginErrorCode::Conflict
         | PluginErrorCode::LimitExceeded
         | PluginErrorCode::NetworkNotGranted
+        | PluginErrorCode::OutcomeUnknown
         | PluginErrorCode::Unknown => LibraryError::Other(anyhow::anyhow!(err.to_string())),
     }
 }
