@@ -52,6 +52,9 @@ pub struct LibraryStore {
     /// When set, named security methods run as one guest atomic batch
     /// instead of a local SeaORM transaction.
     atomic: Option<Arc<dyn AtomicTxnBackend>>,
+    /// When set, named store transactions run on adapter transaction
+    /// handles ([`crate::store_txn`]) instead of a native SeaORM `begin()`.
+    pub(crate) store_txn: Option<Arc<dyn crate::store_txn::StoreTxnBackend>>,
     /// When set, granted guest SQL runs as one guest `executeAtomic`.
     typed_exec: Option<Arc<dyn crate::TypedAtomicExec>>,
     /// Negotiated guest `maxBinds` (defaults to the host minimum for in-process tests).
@@ -119,6 +122,7 @@ impl LibraryStore {
         Self {
             db,
             atomic: None,
+            store_txn: None,
             typed_exec: None,
             max_binds: bookclerk_plugin_abi::HOST_MIN_BINDS,
             max_statements: bookclerk_plugin_abi::HOST_MIN_STATEMENTS,

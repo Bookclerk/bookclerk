@@ -18,6 +18,7 @@ use bookclerk_config::{Config, DatabasePluginKind};
 use bookclerk_db_exec::db_value_from_sea;
 use bookclerk_library::database_credential::resolve_postgres_url;
 use bookclerk_library::EntityKind;
+use bookclerk_plugin_abi::PluginErrorCode as AbiPluginErrorCode;
 use bookclerk_plugin_abi::{
     binding_values_from_params, catalog_page_statement, reserved_catalog_relation_missing,
     sql_catalog_page_rows, AdapterExecuteRequest, DbBootstrap, DbCapabilities, DbConnectParams,
@@ -501,6 +502,7 @@ impl ExternalDatabase {
             caps: caps.clone(),
             binding: None,
             handle: None,
+            store_attempt: None,
         }));
         let db = Database::connect_proxy(canonical_seaorm_backend(), proxy).await?;
         Ok((db, caps))
@@ -807,6 +809,10 @@ pub async fn open_library_store(
     let store = bookclerk_library::LibraryStore::from_connection(db)
         .with_db_capabilities(caps)
         .with_atomic_txn(backend.clone())
+        .with_store_txn(Arc::new(RpcStoreTxn {
+            session: ext.session.clone(),
+            caps: backend.caps.clone(),
+        }))
         .with_typed_exec(backend);
     store.ensure_users_bridged().await?;
     Ok(store)
@@ -1691,6 +1697,7 @@ impl ExternalDatabase {
             caps: binding_caps.clone(),
             binding: Some(key),
             handle: None,
+            store_attempt: None,
         }));
         let db = Database::connect_proxy(canonical_seaorm_backend(), proxy)
             .await
@@ -2223,6 +2230,7 @@ impl RpcUnitHandles {
             caps: self.caps.clone(),
             binding: self.binding.clone(),
             handle: Some(handle.id.clone()),
+            store_attempt: None,
         }));
         let bound = Arc::new(RpcHandleOps {
             session: self.session.clone(),
@@ -2367,6 +2375,41 @@ struct RpcDatabaseProxy {
     binding: Option<String>,
     /// Adapter read view or staged unit every statement runs on, if any.
     handle: Option<String>,
+    /// When `handle` is a store transaction attempt: its typed fault and
+    /// pending commit signals ([`RpcStoreTxn`]).
+    store_attempt: Option<Arc<StoreAttemptState>>,
+}
+
+/// What a store transaction attempt's proxy records for the attempt.
+#[derive(Default)]
+struct StoreAttemptState {
+    /// Wire code of the attempt's first failed statement, as the adapter
+    /// typed it (`transaction_aborted` makes the attempt retryable).
+    fault: Mutex<Option<String>>,
+    /// Commit signals sent once the attempt commits.
+    pending: bookclerk_library::commit_signal::PendingCommit,
+}
+
+impl StoreAttemptState {
+    /// Records `err`'s wire code when no statement failed before.
+    fn note_fault(&self, err: &crate::PluginError) {
+        if let crate::PluginError::Abi { code, .. } = err {
+            let mut fault = self.fault.lock().unwrap_or_else(|e| e.into_inner());
+            if fault.is_none() {
+                *fault = Some(code.clone());
+            }
+        }
+    }
+
+    /// True when the adapter rolled the attempt back for a retryable
+    /// reason.
+    fn aborted(&self) -> bool {
+        self.fault
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_deref()
+            == Some(AbiPluginErrorCode::TransactionAborted.as_str())
+    }
 }
 
 /// One task's open transaction on an [`RpcDatabaseProxy`].
@@ -2543,12 +2586,24 @@ impl RpcDatabaseProxy {
         if let Some(handle) = self.handle.as_deref() {
             let stamped =
                 stamp_prepared_adapter_request(req, &catalog.stamp(), IsolationReq::AtomicBatch)?;
-            let reply = self
+            let reply = match self
                 .session
                 .db_execute_on_handle(self.binding.as_deref(), handle, stamped)
-                .await?;
+                .await
+            {
+                Ok(reply) => reply,
+                Err(err) => {
+                    if let Some(attempt) = &self.store_attempt {
+                        attempt.note_fault(&err);
+                    }
+                    return Err(err);
+                }
+            };
             bookclerk_library::validate_execute_reply(&validate_req, &reply, &self.caps)
                 .map_err(map_reply_validation_err)?;
+            if let (Some(attempt), None) = (&self.store_attempt, self.binding.as_deref()) {
+                attempt.pending.record(&validate_req, &reply);
+            }
             return Ok(reply);
         }
         if let Some((txn, pending)) = self.current_txn() {
@@ -2868,6 +2923,131 @@ impl ProxyDatabaseTrait for RpcDatabaseProxy {
             })
         }) {
             tracing::error!(error = %err, "database plugin rollback failed");
+        }
+    }
+}
+
+/// Host [`bookclerk_library::store_txn::StoreTxnBackend`]: each attempt
+/// of a named store transaction is one adapter transaction handle on the
+/// library session, with a SeaORM proxy pinned to it.
+struct RpcStoreTxn {
+    /// The library's plugin session.
+    session: Arc<PluginSession>,
+    /// Negotiated guest capabilities.
+    caps: DbCapabilities,
+}
+
+/// One attempt opened by [`RpcStoreTxn`].
+struct RpcStoreAttempt {
+    /// The library's plugin session.
+    session: Arc<PluginSession>,
+    /// The adapter transaction handle.
+    handle: String,
+    /// The proxy connection pinned to `handle`.
+    txn: bookclerk_library::store_txn::StoreTransaction,
+    /// What the proxy recorded for this attempt.
+    state: Arc<StoreAttemptState>,
+}
+
+#[async_trait]
+impl bookclerk_library::store_txn::StoreTxnBackend for RpcStoreTxn {
+    async fn begin(
+        &self,
+        label: &str,
+        lifetime_ms: u32,
+    ) -> bookclerk_library::Result<Box<dyn bookclerk_library::store_txn::StoreTxnAttempt>> {
+        let options = bookclerk_plugin_abi::TransactionOptions {
+            lifetime_ms,
+            label: label.to_string(),
+        };
+        let handle = self
+            .session
+            .db_begin_transaction(None, options)
+            .await
+            .map_err(map_plugin_err)?;
+        let state = Arc::new(StoreAttemptState::default());
+        let proxy: Arc<Box<dyn ProxyDatabaseTrait>> = Arc::new(Box::new(RpcDatabaseProxy {
+            session: self.session.clone(),
+            txns: Arc::default(),
+            caps: self.caps.clone(),
+            binding: None,
+            handle: Some(handle.id.clone()),
+            store_attempt: Some(Arc::clone(&state)),
+        }));
+        let conn = match Database::connect_proxy(canonical_seaorm_backend(), proxy).await {
+            Ok(conn) => conn,
+            Err(err) => {
+                let _ = self.session.db_rollback_transaction(None, &handle.id).await;
+                return Err(bookclerk_library::LibraryError::Orm(err));
+            }
+        };
+        Ok(Box::new(RpcStoreAttempt {
+            session: self.session.clone(),
+            handle: handle.id,
+            txn: bookclerk_library::store_txn::StoreTransaction::Adapter(conn),
+            state,
+        }))
+    }
+}
+
+#[async_trait]
+impl bookclerk_library::store_txn::StoreTxnAttempt for RpcStoreAttempt {
+    fn transaction(&self) -> &bookclerk_library::store_txn::StoreTransaction {
+        &self.txn
+    }
+
+    fn is_retryable_abort(&self, _err: &bookclerk_library::LibraryError) -> bool {
+        // The adapter types the abort on the statement that hit it and
+        // closes the handle, so every later failure of the attempt follows
+        // from it.
+        self.state.aborted()
+    }
+
+    async fn commit(self: Box<Self>) -> bookclerk_library::store_txn::StoreCommit {
+        use bookclerk_library::store_txn::StoreCommit;
+        match self.session.db_commit_transaction(None, &self.handle).await {
+            Ok(()) => {
+                self.state.pending.committed();
+                StoreCommit::Committed
+            }
+            Err(crate::PluginError::Abi { code, message, .. })
+                if code == AbiPluginErrorCode::OutcomeUnknown.as_str() =>
+            {
+                // The commit may have landed: a wake-up for it is only a
+                // hint, so sending one is safer than missing it.
+                self.state.pending.committed();
+                StoreCommit::Unknown(message)
+            }
+            Err(err) => {
+                self.state.pending.discarded();
+                let retryable = matches!(
+                    &err,
+                    crate::PluginError::Abi { code, .. }
+                        if code == AbiPluginErrorCode::TransactionAborted.as_str()
+                );
+                let error = match &err {
+                    crate::PluginError::Abi { code, .. }
+                        if code == AbiPluginErrorCode::Conflict.as_str() =>
+                    {
+                        bookclerk_library::LibraryError::Conflict(err.to_string())
+                    }
+                    _ => map_plugin_err(err),
+                };
+                StoreCommit::Aborted { retryable, error }
+            }
+        }
+    }
+
+    async fn rollback(self: Box<Self>) {
+        self.state.pending.discarded();
+        if let Err(err) = self
+            .session
+            .db_rollback_transaction(None, &self.handle)
+            .await
+        {
+            // The adapter still rolls the transaction back when its
+            // lifetime passes.
+            tracing::warn!(error = %err, "store transaction rollback failed");
         }
     }
 }

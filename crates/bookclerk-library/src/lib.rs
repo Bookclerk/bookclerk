@@ -54,6 +54,7 @@ mod session_client;
 /// Host-owned generic SQL atomic plans for database adapters.
 pub mod sql_plan;
 mod store;
+pub mod store_txn;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 mod token_hash;

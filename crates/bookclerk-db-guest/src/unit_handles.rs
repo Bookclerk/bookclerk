@@ -771,6 +771,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_session_holds_at_most_its_budget_of_handles() {
+        let scope = SessionScope::new();
+        let soon = || tokio::time::Instant::now() + std::time::Duration::from_millis(100);
+        let mut held = Vec::new();
+        for _ in 0..FIRST_PARTY_MAX_SESSION_HANDLES {
+            held.push(scope.take_budget(soon()).await.expect("within budget"));
+        }
+        let ninth = scope.take_budget(soon()).await.expect_err("over budget");
+        assert_eq!(ninth.code, PluginErrorCode::Unavailable);
+        let other = SessionScope::new();
+        drop(
+            other
+                .take_budget(soon())
+                .await
+                .expect("another session has its own budget"),
+        );
+        held.pop();
+        held.push(
+            scope
+                .take_budget(soon())
+                .await
+                .expect("a released slot is free again"),
+        );
+    }
+
+    #[tokio::test]
     async fn unknown_handles_are_not_found_and_close_is_idempotent() {
         let scope = SessionScope::new();
         let id = "no-such-handle";

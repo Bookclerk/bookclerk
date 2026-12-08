@@ -708,6 +708,7 @@ pub(crate) enum TxnMode {
 
 /// A held share of the handle budgets (one session slot and one adapter
 /// slot), freed when the handle's transaction worker ends, however it ends.
+#[derive(Debug)]
 pub(crate) struct HandleBudget {
     /// The session's slot.
     pub(crate) _session: OwnedSemaphorePermit,

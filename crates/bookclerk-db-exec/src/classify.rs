@@ -58,6 +58,32 @@ pub fn is_schema_apply_retryable(err: &DbErr) -> bool {
     )
 }
 
+/// True when `err` is a confirmed abort the engine marks retryable: a
+/// serialization failure (`40001`), a deadlock victim (`40P01`), or SQLite
+/// busy or locked. Reads the driver's typed code only, never message text,
+/// so a store transaction wrapper may retry the whole transaction on it.
+#[must_use]
+pub fn is_retryable_abort(err: &DbErr) -> bool {
+    sqlx_engine_code(err).is_some_and(|code| is_retryable_abort_token(&code))
+}
+
+/// [`is_retryable_abort`] for one driver code: a SQLSTATE, a `SQLITE_*`
+/// name, or SQLite's numeric (possibly extended) result code.
+fn is_retryable_abort_token(token: &str) -> bool {
+    let upper = token.to_ascii_uppercase();
+    if matches!(upper.as_str(), "40001" | "40P01")
+        || upper.starts_with("SQLITE_BUSY")
+        || upper.starts_with("SQLITE_LOCKED")
+    {
+        return true;
+    }
+    // SQLite reports `SQLITE_BUSY` (5) and `SQLITE_LOCKED` (6), extended
+    // codes keeping the primary code in the low byte.
+    upper
+        .parse::<u32>()
+        .is_ok_and(|code| matches!(code & 0xff, 5 | 6))
+}
+
 /// SQLSTATE / driver token from sqlx when `err` is a driver `Database` error.
 pub(crate) fn sqlx_engine_code(err: &DbErr) -> Option<String> {
     match err {
@@ -130,6 +156,38 @@ pub fn classify_db_err_message(message: &str) -> DbErrorClass {
         return DbErrorClass::Conflict;
     }
     DbErrorClass::Other
+}
+
+#[cfg(test)]
+mod retryable_abort_tests {
+    use super::is_retryable_abort_token;
+
+    #[test]
+    fn retryable_tokens_are_serialization_deadlock_and_busy() {
+        for token in [
+            "40001",
+            "40P01",
+            "SQLITE_BUSY",
+            "sqlite_locked",
+            "5",
+            "6",
+            "261",
+            "517",
+        ] {
+            assert!(is_retryable_abort_token(token), "{token}");
+        }
+        for token in [
+            "23505",
+            "SQLITE_CONSTRAINT",
+            "19",
+            "2067",
+            "42P01",
+            "",
+            "busy",
+        ] {
+            assert!(!is_retryable_abort_token(token), "{token}");
+        }
+    }
 }
 
 #[cfg(test)]
