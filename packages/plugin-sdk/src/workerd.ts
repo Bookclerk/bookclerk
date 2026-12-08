@@ -371,6 +371,7 @@ export {
   guestReplayPayload,
   runAdapterBatch,
   shouldSkipRemainingGuestWork,
+  streamsIncrementally,
 } from "./db-adapter.js";
 export type {
   AdapterBatchOptions,
@@ -378,6 +379,9 @@ export type {
   AdapterBatchRequest,
   AdapterBatchStatement,
   AdapterTransaction,
+  StreamedFrames,
+  StreamedFramesSource,
+  StreamedStatement,
 } from "./db-adapter.js";
 export {
   canonicalExecuteRequestHash,

@@ -20,6 +20,7 @@ import {
   withRemoteFailure,
 } from "./fetch-stream.js";
 import type { CapTable } from "./db-capnp.js";
+import { adoptStreamedFrames } from "./db-stream-reply.js";
 import { MAX_BATCH_KEYS, MAX_SCALAR_BYTES } from "./abi.js";
 import { PluginError } from "./errors.js";
 import type {
@@ -1430,7 +1431,7 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       "capabilities",
       W.AdapterDatabaseSessionCapabilitiesParamsCodec,
       W.AdapterDatabaseSessionCapabilitiesResultsCodec,
-      (value) => okValue(clampIsolateStreamedCaps(value as DbCapabilities)),
+      (value) => okValue(value as DbCapabilities),
     ),
     execute: session(
       "execute",
@@ -1486,16 +1487,35 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.AdapterDatabaseSessionAssertRestoreConstraintsResultsCodec,
       okEmpty,
     ),
-    // An isolate adapter answers with the frames in memory, which travel as
-    // the `inline` member of the invoke reply; frames past one scalar cannot
-    // cross that reply, so they become a typed limit error instead of a
-    // transport failure.
-    executeStreamed: session(
-      "executeStreamed",
-      W.AdapterDatabaseSessionExecuteStreamedParamsCodec,
-      W.AdapterDatabaseSessionExecuteStreamedResultsCodec,
-      (value) => inlineStreamReply(value),
-    ),
+    // Frames within one scalar travel inline in the invoke reply. Larger
+    // frames, and frames the adapter makes on the host's read, stay in the
+    // adapter's isolate behind a marker and go out as a `ByteSource` the
+    // launcher reads from `GET /fetch/stream`, opened through the adapter's
+    // own `openFetchStream` (and dropped there through `releaseFetchStreams`).
+    executeStreamed: spec<
+      W.AdapterDatabaseSessionExecuteStreamedParams,
+      W.AdapterDatabaseSessionExecuteStreamedResults["result"]
+    >({
+      params: W.AdapterDatabaseSessionExecuteStreamedParamsCodec,
+      results: W.AdapterDatabaseSessionExecuteStreamedResultsCodec,
+      stub: "databaseAdapter",
+      call: async (s, p, cx) => {
+        const crossed = await sessionCall("executeStreamed")(s, p, cx);
+        const opener = {} as GrantedContext;
+        return adoptStreamedFrames(
+          crossed,
+          async (id) =>
+            withRemoteFailure(
+              openedFetchBody(await named(s, opener, "openFetchStream", [id])),
+              () => named(s, opener, "fetchStreamFailure", [id]),
+            ),
+          async (ids) => {
+            await named(s, opener, "releaseFetchStreams", [ids]);
+          },
+        );
+      },
+      ok: (value) => streamReply(value),
+    }),
     openReadView: session(
       "openReadView",
       W.AdapterDatabaseSessionOpenReadViewParamsCodec,
@@ -1626,53 +1646,38 @@ function replyCapTable(caps: CapDescriptor[]): CapTable {
 }
 
 /**
- * Clamps an isolate adapter's streamed result budget to one scalar.
- *
- * The frames of an isolate adapter cross the invoke reply as a single
- * scalar, so a larger advertised budget would only fail after the batch
- * committed. With the clamp, the adapter's own result cap and the host's
- * budget agree on what can be delivered.
- *
- * @param caps - The adapter's advertised capabilities.
- * @returns The same capabilities with `maxStreamedResultBytes` at most
- *   `MAX_SCALAR_BYTES` (a `0`, no streaming, is kept).
- */
-function clampIsolateStreamedCaps(caps: DbCapabilities): DbCapabilities {
-  const bytes = caps.maxStreamedResultBytes ?? 0;
-  if (bytes <= MAX_SCALAR_BYTES) {
-    return caps;
-  }
-  return { ...caps, maxStreamedResultBytes: MAX_SCALAR_BYTES };
-}
-
-/**
- * Wraps an isolate adapter's streamed frames as the invoke reply's `inline`
- * member, or as a `limit_exceeded` error when they do not fit one scalar.
+ * The invoke reply for an isolate adapter's streamed frames: bytes within
+ * one scalar travel `inline`, a registered body as a `stream`.
  *
  * Only a real `Uint8Array` is encoded: a look-alike object could report a
  * small `byteLength` and a huge `length`, and the encoder would size its
  * buffer from the latter.
  *
- * @param frames - Every `ExecuteStreamFrame` the adapter produced, concatenated.
+ * @param value - What {@link adoptStreamedFrames} answered.
  * @returns The `ExecuteStreamReply` the launcher relays to the host.
  */
-function inlineStreamReply(frames: unknown): ExecuteStreamReply {
-  if (!(frames instanceof Uint8Array)) {
+function streamReply(value: unknown): ExecuteStreamReply {
+  if (value instanceof FetchStreamRef) {
+    return { kind: "stream", value } as unknown as ExecuteStreamReply;
+  }
+  if (!(value instanceof Uint8Array)) {
     throw new InvokeError(500, "internal", "executeStreamed must return a Uint8Array of frames");
   }
-  if (frames.byteLength > MAX_SCALAR_BYTES) {
+  if (value.byteLength > MAX_SCALAR_BYTES) {
+    // The adapter side registers frames past one scalar; bytes this large
+    // here came from an adapter that skipped it.
     return {
       kind: "err",
       value: wireError(
         PluginError.limitExceeded({
           limit: "maxScalarBytes",
           cap: MAX_SCALAR_BYTES,
-          used: frames.byteLength,
+          used: value.byteLength,
         }),
       ),
     };
   }
-  return { kind: "inline", value: frames };
+  return { kind: "inline", value };
 }
 
 function wireError(err: unknown): WirePluginError {

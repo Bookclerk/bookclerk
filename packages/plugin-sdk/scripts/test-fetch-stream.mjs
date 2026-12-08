@@ -1268,3 +1268,84 @@ const separately = (files) =>
 }
 
 console.log("fetch-stream: ok");
+
+// A pinned reply (a committed database write's frames) registers past a
+// full registry and is never dropped to make room for a later reply.
+{
+  fs.clearFetchStreams();
+  const fill = (length) =>
+    fs.registerFetchReply(
+      Array.from({ length }, () => ({
+        open: () => text(""),
+        startOffset: 0,
+      })),
+    );
+  fill(fs.MAX_PENDING_FETCH_STREAMS);
+  const [pinned] = fs.registerFetchReply(
+    [{ open: () => text("committed"), startOffset: 0 }],
+    undefined,
+    undefined,
+    true,
+  );
+  assert.ok(pinned, "a pinned reply registers past a full registry");
+  // Making room for the rest of the registry drops every unpinned reply;
+  // the pinned one still counts against the room.
+  fill(fs.MAX_PENDING_FETCH_STREAMS - 1);
+  assert.equal(
+    await new Response(await fs.openFetchStream(pinned.id)).text(),
+    "committed",
+    "a pinned reply is never dropped for room",
+  );
+  fs.clearFetchStreams();
+}
+
+// Committed frames past one scalar cross pinned; a read's function does
+// not, and the bridge registers the marker the same way.
+{
+  fs.clearFetchStreams();
+  const reply = await load("db-stream-reply.js");
+  const big = reply.prepareStreamedFrames(new Uint8Array(abi.MAX_SCALAR_BYTES + 1));
+  assert.equal(big.pinned, true);
+  const lazy = reply.prepareStreamedFrames(() => new Uint8Array([1]));
+  assert.equal(lazy.pinned, undefined);
+  let released = [];
+  const ref = reply.adoptStreamedFrames(
+    big,
+    async () => new Response("x").body,
+    async (ids) => {
+      released = ids;
+    },
+  );
+  assert.ok(ref instanceof fs.FetchStreamRef);
+  assert.deepEqual(released, []);
+  // A bridge registration that fails releases the adapter-side body.
+  fs.registerFetchReply(
+    Array.from({ length: fs.MAX_PENDING_FETCH_STREAMS }, () => ({
+      open: () => text(""),
+      startOffset: 0,
+    })),
+    undefined,
+    undefined,
+    true,
+  );
+  assert.throws(
+    () =>
+      reply.adoptStreamedFrames(
+        { fetchStream: "adapter-read" },
+        async () => new Response("").body,
+        async (ids) => {
+          released = ids;
+        },
+      ),
+    (err) => err.wireCode === "unavailable",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(released, ["adapter-read"]);
+  // A pinned marker still registers.
+  assert.ok(
+    reply.adoptStreamedFrames(big, async () => new Response("x").body) instanceof fs.FetchStreamRef,
+  );
+  fs.clearFetchStreams();
+}
+
+console.log("fetch-stream pinned: ok");

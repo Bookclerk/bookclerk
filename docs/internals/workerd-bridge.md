@@ -270,18 +270,31 @@ message as JSON. Entry `i` describes capability index `i`:
   { "kind": "cancellation", "token": "<grant>" },   // Cancellation    → granted GET  /cancel (long poll)
   { "kind": "eventPublisher", "token": "<grant>" }, // EventPublisher  → granted POST /events/publish
   { "kind": "guestDatabase", "token": "<grant>", "binding": "DB" }, // GuestDatabase → granted POST /db/execute
-  { "kind": "adapterSession", "id": "<isolate object id>" }         // reply cap: AdapterDatabaseSession
+  { "kind": "adapterSession", "id": "<isolate object id>" },        // reply cap: AdapterDatabaseSession
+  { "kind": "fetchStream", "id": "<isolate stream id>" }            // reply cap: ByteSource from GET /fetch/stream
 ]
 ```
 
 Host-served kinds carry a **grant token** the isolate presents on the granted
 channel; the launcher mints them per call and revokes them when the call
-returns (`RevokeGrant`). The only isolate-served kind is `adapterSession`:
-`Database.openSession` replies with `AdapterSessionReply.ok` pointing at an
+returns (`RevokeGrant`). Two kinds are isolate-served. The first is
+`adapterSession`: `Database.openSession` replies with `AdapterSessionReply.ok` pointing at an
 isolate object; later `AdapterDatabaseSession.*` calls name it in
 `X-Bookclerk-Target`. `close` (or the owning `open` being dropped) releases it.
 
-Streams are never capabilities on this transport: `Destination.get`,
+The second is `fetchStream`, a `ByteSource` the isolate
+keeps until the host reads it: a storefront's fetched file
+(`FetchedStream.body`), or an isolate database adapter's
+`executeStreamed` frames when they pass one scalar or are made on the
+host's read. The launcher opens `GET /fetch/stream?id=` on the first pull
+and streams the body as the host pulls; dropping the `ByteSource` unread
+sends `DELETE /fetch/stream?id=`, and dropping it mid-read closes the
+connection, which cancels the body in the isolate. Frames of a batch that
+already committed are pinned: neither registry drops them to make room, so
+the host is never told a committed write failed.
+
+`fetchStream` is the only stream capability on this transport, and only
+in a reply: `Destination.get`,
 `Destination.put`, and `Source.open` use the dedicated body routes, and
 `JobController.input` / `output` and the `MediaDownloader.downloadMedia` `sink`
 reach the launcher through the granted `GET /open` / `PUT /put` routes.

@@ -233,19 +233,26 @@ function sweep(now: number): void {
  *   adapter side), if any.
  * @param keep - Ids whose replies must not be dropped for this one (the
  *   storefront-side ids it adopts, when both live in this isolate).
+ * @param pinned - The reply answers work that already committed (a
+ *   database write's frames): it is registered even past
+ *   {@link MAX_PENDING_FETCH_STREAMS} and never dropped to make room, so
+ *   the host is not told a committed batch failed. It still expires after
+ *   {@link FETCH_STREAM_TTL_MS} unread.
  * @returns One handle per entry.
  * @throws {PluginError} `unavailable` when replies the host is reading leave
- *   too little room.
+ *   too little room (never for a pinned reply).
  * @internal
  */
 export function registerFetchReply(
   entries: readonly BodyEntry[],
   release?: ReleaseRemote,
   keep?: ReadonlySet<string>,
+  pinned = false,
 ): FetchStreamRef[] {
   const now = Date.now();
   sweep(now);
   flushReleasesLater();
+  if (pinned) return addReply(entries, now, release, true);
   if (release && unconfirmed.size >= MAX_UNCONFIRMED_RELEASES) {
     throw PluginError.fromWire(
       "unavailable",
@@ -289,7 +296,26 @@ export function registerFetchReply(
     for (const old of drop) forgetReply(old);
     flushReleasesLater();
   }
-  const reply: PendingReply = { reading: false, ids: new Set() };
+  return addReply(entries, now, release, false);
+}
+
+/**
+ * Adds one reply's bodies to the registry, room already made.
+ *
+ * @param entries - The reply's bodies.
+ * @param now - Current time (epoch milliseconds).
+ * @param release - Releases the bodies' other-isolate halves, if any.
+ * @param pinned - Never dropped to make room (see {@link registerFetchReply}).
+ * @returns One handle per entry.
+ */
+function addReply(
+  entries: readonly BodyEntry[],
+  now: number,
+  release: ReleaseRemote | undefined,
+  pinned: boolean,
+): FetchStreamRef[] {
+  // A pinned reply counts as one the host is reading: never dropped for room.
+  const reply: PendingReply = { reading: pinned, ids: new Set() };
   if (release) reply.releaseRemote = release;
   const refs = entries.map((body) => {
     const id = crypto.randomUUID();
