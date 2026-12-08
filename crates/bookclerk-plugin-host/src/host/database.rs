@@ -3986,6 +3986,45 @@ mod tests {
     use bookclerk_config::Paths;
     use bookclerk_plugin_sdk::DbCapabilities;
 
+    /// A library write to a database with native subscriptions carries a
+    /// notice for each topic it may touch; a read carries none, and a
+    /// database without subscriptions gets the request unchanged.
+    #[test]
+    fn library_writes_carry_commit_notices_only_with_native_subscriptions() {
+        let request = |kind: DbPlanStatementKind| {
+            AdapterExecuteRequest::new(
+                ExecuteRequest {
+                    operation_id: "op".into(),
+                    request_hash: String::new(),
+                    statements: vec![TypedDbStatement {
+                        sql: "UPDATE jobs SET state = 'done'".into(),
+                        parameters: vec![],
+                        kind,
+                        max_rows: 0,
+                        result_selection: DbResultSelection::Rows,
+                    }],
+                    deadline_unix_ms: 0,
+                },
+                bookclerk_plugin_abi::GuestReceiptPersist::default(),
+            )
+        };
+        let plain = DbCapabilities::advertised_sqlite();
+        let native = DbCapabilities {
+            native_subscriptions: true,
+            ..plain.clone()
+        };
+        let write = with_library_notices(request(DbPlanStatementKind::Execute), &native);
+        assert!(!write.commit_notices.is_empty());
+        assert!(write
+            .commit_notices
+            .iter()
+            .all(|notice| notice.statements == [0]));
+        let read = with_library_notices(request(DbPlanStatementKind::Select), &native);
+        assert!(read.commit_notices.is_empty());
+        let unchanged = with_library_notices(request(DbPlanStatementKind::Execute), &plain);
+        assert!(unchanged.commit_notices.is_empty());
+    }
+
     fn config_at(files: &std::path::Path) -> Config {
         Config {
             paths: Some(Paths::from_files_dir(files.to_path_buf())),
@@ -4704,6 +4743,28 @@ mode = "deny"
             .db_close_handle(None, &view.id)
             .await
             .expect("closing twice is success");
+        // SQLite offers no native subscriptions: the calls cross the
+        // session and the guest refuses them, and the commit feed ends at
+        // once.
+        let jobs = bookclerk_library::commit_signal::CommitTopic::Jobs.channel();
+        let subscription = bookclerk_plugin_abi::DbSubscriptionId("s".into());
+        for err in [
+            ext.session
+                .db_subscribe(vec![jobs])
+                .await
+                .expect_err("no subscriptions on SQLite"),
+            ext.session
+                .db_await_notifications(&subscription, 10)
+                .await
+                .expect_err("no subscriptions on SQLite"),
+        ] {
+            assert_eq!(refused(err), PluginErrorCode::Unsupported);
+        }
+        ext.session
+            .db_unsubscribe(&subscription)
+            .await
+            .expect("unsubscribing is success");
+        ext.start_commit_feed();
         assert_eq!(
             refused(
                 ext.session

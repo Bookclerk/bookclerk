@@ -17,6 +17,10 @@
 //! subscriber re-reads the database: notifications sent while the
 //! connection was down are gone.
 //!
+//! The task reads a `Feed` that a `Connect` opens: a `PgListener` in
+//! the guest, a scripted feed in the tests, so the reconnect and resync
+//! paths are tested without a server.
+//!
 //! Channels stay `LISTEN`ed after their last subscription ends; the set is
 //! small (the host's handful of topics) and `UNLISTEN` would race a new
 //! subscription to the same channel.
@@ -44,6 +48,62 @@ const FIRST_RECONNECT_PAUSE: Duration = Duration::from_millis(250);
 
 /// Longest pause between reconnect attempts.
 const MAX_RECONNECT_PAUSE: Duration = Duration::from_secs(30);
+
+/// One notification a [`Feed`] heard.
+#[derive(Debug)]
+struct Heard {
+    /// The engine channel name (`bookclerk_<channel>`).
+    channel: String,
+    /// The payload: the origin of the process that published it.
+    payload: String,
+}
+
+/// A source of notifications on one listening connection.
+#[async_trait::async_trait]
+trait Feed: Send {
+    /// `LISTEN`s on the engine channel `name`.
+    ///
+    /// # Errors
+    ///
+    /// The engine's error text when the `LISTEN` fails.
+    async fn listen(&mut self, name: &str) -> Result<(), String>;
+
+    /// The next notification. Cancel safe: a call dropped before it answers
+    /// loses nothing.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(None)` when the connection dropped and was re-established with
+    /// every channel listened again, so notifications may have been missed.
+    ///
+    /// # Errors
+    ///
+    /// The error text when the connection is lost for good.
+    async fn recv(&mut self) -> Result<Option<Heard>, String>;
+}
+
+/// Opens [`Feed`]s on the listener connection, first and after a loss.
+#[async_trait::async_trait]
+trait Connect: Send + Sync {
+    /// A fresh feed listening on nothing.
+    ///
+    /// # Errors
+    ///
+    /// `unavailable` when no connection can be taken.
+    async fn connect(&self) -> Result<Box<dyn Feed>, PluginError>;
+}
+
+/// Takes the listener connection itself, once per listener task.
+#[async_trait::async_trait]
+trait Open: Send + Sync {
+    /// The connector for a new listener task.
+    ///
+    /// # Errors
+    ///
+    /// `unavailable` when the listener reserve has no room or the server
+    /// cannot be reached.
+    async fn open(&self) -> Result<Box<dyn Connect>, PluginError>;
+}
 
 /// The open subscriptions by id, shared by the guest's sessions and the
 /// listener task.
@@ -90,10 +150,10 @@ enum Command {
 
 /// Every subscription of the guest process and the task that feeds them.
 pub struct Subscriptions {
-    /// Budget the listener connection comes out of.
-    budget: Arc<ConnectionBudget>,
-    /// Library server URL (mediated when the listener connects).
-    url: String,
+    /// The budget sets a listener connection aside.
+    available: bool,
+    /// Takes the listener connection when the task starts.
+    open: Box<dyn Open>,
     /// Subscriptions by id.
     subscriptions: Registry,
     /// The listener task's request channel, once it started.
@@ -106,9 +166,15 @@ impl Subscriptions {
     /// the first [`Self::subscribe`].
     #[must_use]
     pub fn new(budget: Arc<ConnectionBudget>, url: String) -> Self {
+        let available = budget.settings().listener > 0;
+        Self::with_open(available, Box::new(PgOpen { budget, url }))
+    }
+
+    /// Subscriptions whose listener task starts through `open`.
+    fn with_open(available: bool, open: Box<dyn Open>) -> Self {
         Self {
-            budget,
-            url,
+            available,
+            open,
             subscriptions: Arc::new(Mutex::new(HashMap::new())),
             task: tokio::sync::Mutex::new(None),
         }
@@ -118,7 +184,7 @@ impl Subscriptions {
     /// listener connection aside).
     #[must_use]
     pub fn available(&self) -> bool {
-        self.budget.settings().listener > 0
+        self.available
     }
 
     /// Subscribes to `channels`, answering once each is `LISTEN`ed.
@@ -176,10 +242,8 @@ impl Subscriptions {
         let sender = match task.as_ref().filter(|sender| !sender.is_closed()) {
             Some(sender) => sender.clone(),
             None => {
-                let connection = self.budget.listener(&self.url).await.map_err(|err| {
-                    PluginError::unavailable(format!("database listener cannot connect: {err}"))
-                })?;
-                let sender = start(connection, Arc::clone(&self.subscriptions)).await?;
+                let connector = self.open.open().await?;
+                let sender = start(connector, Arc::clone(&self.subscriptions)).await?;
                 *task = Some(sender.clone());
                 sender
             }
@@ -230,46 +294,98 @@ impl Subscriptions {
     }
 }
 
-/// Connects the `PgListener` on `connection` and starts the task that owns
+/// Takes the listener connection from the budget's reserve.
+struct PgOpen {
+    /// Budget the listener connection comes out of.
+    budget: Arc<ConnectionBudget>,
+    /// Library server URL (mediated when the listener connects).
+    url: String,
+}
+
+#[async_trait::async_trait]
+impl Open for PgOpen {
+    async fn open(&self) -> Result<Box<dyn Connect>, PluginError> {
+        let connection = self.budget.listener(&self.url).await.map_err(|err| {
+            PluginError::unavailable(format!("database listener cannot connect: {err}"))
+        })?;
+        Ok(Box::new(PgConnect(connection)))
+    }
+}
+
+/// Opens `PgListener`s on the listener pool.
+struct PgConnect(
+    /// The listener connection, held for the task's life.
+    ListenerConnection,
+);
+
+#[async_trait::async_trait]
+impl Connect for PgConnect {
+    async fn connect(&self) -> Result<Box<dyn Feed>, PluginError> {
+        let listener = PgListener::connect_with(self.0.connection().get_postgres_connection_pool())
+            .await
+            .map_err(|err| {
+                PluginError::unavailable(format!("database listener cannot connect: {err}"))
+            })?;
+        Ok(Box::new(PgFeed(listener)))
+    }
+}
+
+/// A [`Feed`] over a `PgListener`.
+struct PgFeed(
+    /// The listener.
+    PgListener,
+);
+
+#[async_trait::async_trait]
+impl Feed for PgFeed {
+    async fn listen(&mut self, name: &str) -> Result<(), String> {
+        self.0.listen(name).await.map_err(|err| err.to_string())
+    }
+
+    async fn recv(&mut self) -> Result<Option<Heard>, String> {
+        // `PgListener::try_recv` is cancel safe.
+        self.0
+            .try_recv()
+            .await
+            .map(|heard| {
+                heard.map(|notification| Heard {
+                    channel: notification.channel().to_string(),
+                    payload: notification.payload().to_string(),
+                })
+            })
+            .map_err(|err| err.to_string())
+    }
+}
+
+/// Opens the first feed through `connector` and starts the task that owns
 /// it.
 ///
 /// # Errors
 ///
-/// `unavailable` when the listener cannot take its connection.
+/// `unavailable` when the first feed cannot connect.
 async fn start(
-    connection: ListenerConnection,
+    connector: Box<dyn Connect>,
     subscriptions: Registry,
 ) -> Result<mpsc::Sender<Command>, PluginError> {
-    let listener = connect(&connection).await?;
+    let feed = connector.connect().await?;
     let (sender, commands) = mpsc::channel(MAX_SUBSCRIPTIONS);
-    tokio::spawn(run(connection, listener, commands, subscriptions));
+    tokio::spawn(run(connector, feed, commands, subscriptions));
     Ok(sender)
-}
-
-/// A `PgListener` on the listener pool.
-///
-/// # Errors
-///
-/// `unavailable` when no connection can be taken.
-async fn connect(connection: &ListenerConnection) -> Result<PgListener, PluginError> {
-    PgListener::connect_with(connection.connection().get_postgres_connection_pool())
-        .await
-        .map_err(|err| PluginError::unavailable(format!("database listener cannot connect: {err}")))
 }
 
 /// The listener task: serves `LISTEN` requests and dispatches what it
 /// hears until every [`Subscriptions`] handle is gone.
 async fn run(
-    connection: ListenerConnection,
-    listener: PgListener,
+    connector: Box<dyn Connect>,
+    feed: Box<dyn Feed>,
     mut commands: mpsc::Receiver<Command>,
     subscriptions: Registry,
 ) {
     let mut listened: BTreeSet<SubscriptionChannel> = BTreeSet::new();
-    let mut listener = Some(listener);
+    let mut feed = Some(feed);
     let mut pause = FIRST_RECONNECT_PAUSE;
     loop {
-        let Some(active) = listener.as_mut() else {
+        let Some(active) = feed.as_mut() else {
             // Lost: answer requests with `unavailable` while waiting to
             // reconnect, then reconnect with every channel listened.
             tokio::select! {
@@ -282,9 +398,9 @@ async fn run(
                     )));
                 }
                 () = tokio::time::sleep(pause) => {
-                    match reconnect(&connection, &listened).await {
+                    match reconnect(connector.as_ref(), &listened).await {
                         Ok(fresh) => {
-                            listener = Some(fresh);
+                            feed = Some(fresh);
                             pause = FIRST_RECONNECT_PAUSE;
                             // Whatever was sent while it was down is lost.
                             resync(&subscriptions);
@@ -307,14 +423,14 @@ async fn run(
                 let Some(Command::Listen { channels, done }) = command else {
                     break;
                 };
-                let _ = done.send(listen_new(active, &mut listened, channels).await);
+                let _ = done.send(listen_new(active.as_mut(), &mut listened, channels).await);
             }
-            // `PgListener::try_recv` is cancel safe: a request that wins the
-            // race loses no notification.
-            heard = active.try_recv() => match heard {
-                Ok(Some(notification)) => {
-                    if notification.payload() != notify_origin() {
-                        if let Some(channel) = channel_from_engine(notification.channel()) {
+            // `Feed::recv` is cancel safe: a request that wins the race
+            // loses no notification.
+            heard = active.recv() => match heard {
+                Ok(Some(heard)) => {
+                    if heard.payload != notify_origin() {
+                        if let Some(channel) = channel_from_engine(&heard.channel) {
                             dispatch(&subscriptions, &channel);
                         }
                     }
@@ -330,7 +446,7 @@ async fn run(
                     );
                     // Dropped first, so its pooled connection is free for
                     // the reconnect.
-                    listener = None;
+                    feed = None;
                     resync(&subscriptions);
                 }
             },
@@ -345,7 +461,7 @@ async fn run(
 /// `unavailable` when a `LISTEN` fails; channels listened before it stay
 /// recorded.
 async fn listen_new(
-    listener: &mut PgListener,
+    feed: &mut dyn Feed,
     listened: &mut BTreeSet<SubscriptionChannel>,
     channels: Vec<SubscriptionChannel>,
 ) -> Result<(), PluginError> {
@@ -353,8 +469,7 @@ async fn listen_new(
         if listened.contains(&channel) {
             continue;
         }
-        listener
-            .listen(&engine_channel(&channel))
+        feed.listen(&engine_channel(&channel))
             .await
             .map_err(|err| {
                 PluginError::unavailable(format!("database listener cannot LISTEN: {err}"))
@@ -364,26 +479,22 @@ async fn listen_new(
     Ok(())
 }
 
-/// A fresh `PgListener` listening on every channel of `listened`.
+/// A fresh feed listening on every channel of `listened`.
 ///
 /// # Errors
 ///
 /// `unavailable` when it cannot connect or `LISTEN`.
 async fn reconnect(
-    connection: &ListenerConnection,
+    connector: &dyn Connect,
     listened: &BTreeSet<SubscriptionChannel>,
-) -> Result<PgListener, PluginError> {
-    let mut listener = connect(connection).await?;
-    let names: Vec<String> = listened.iter().map(engine_channel).collect();
-    if !names.is_empty() {
-        listener
-            .listen_all(names.iter().map(String::as_str))
-            .await
-            .map_err(|err| {
-                PluginError::unavailable(format!("database listener cannot LISTEN: {err}"))
-            })?;
+) -> Result<Box<dyn Feed>, PluginError> {
+    let mut feed = connector.connect().await?;
+    for channel in listened {
+        feed.listen(&engine_channel(channel)).await.map_err(|err| {
+            PluginError::unavailable(format!("database listener cannot LISTEN: {err}"))
+        })?;
     }
-    Ok(listener)
+    Ok(feed)
 }
 
 /// Folds a hint on `channel` into every subscription that names it.
@@ -490,7 +601,16 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_server_leaves_no_subscription_behind() {
-        let subs = Subscriptions::new(budget(1), "postgres://u@127.0.0.1:1/db".into());
+        let quick = ConnectionBudget::new(
+            bookclerk_plugin_abi::PostgresConnectionBudget {
+                listener: 1,
+                acquire_timeout_secs: 1,
+                ..Default::default()
+            },
+            "test",
+        )
+        .expect("budget");
+        let subs = Subscriptions::new(quick, "postgres://u@127.0.0.1:1/db".into());
         let err = subs.subscribe(&[ch("jobs")]).await.expect_err("no server");
         assert_eq!(err.code, bookclerk_plugin_abi::PluginErrorCode::Unavailable);
         assert!(lock(&subs.subscriptions).is_empty());
@@ -506,10 +626,8 @@ mod tests {
     async fn a_wait_answers_at_once_when_pending_and_empty_at_its_timeout() {
         let (registry, subscription) = registry_with("a", &["jobs"]);
         let subs = Subscriptions {
-            budget: budget(1),
-            url: String::new(),
             subscriptions: Arc::clone(&registry),
-            task: tokio::sync::Mutex::new(None),
+            ..Subscriptions::new(budget(1), String::new())
         };
         let id = DbSubscriptionId("a".into());
         let answer = subs
@@ -530,5 +648,176 @@ mod tests {
         assert_eq!(answer.expect("wait").channels, vec![ch("jobs")]);
         assert!(started.elapsed() < Duration::from_secs(25));
         drop(subscription);
+    }
+
+    /// What a scripted feed answers to `recv`.
+    type Script = mpsc::UnboundedSender<Result<Option<Heard>, String>>;
+
+    /// A feed that answers `recv` from a channel and records its `LISTEN`s.
+    struct ScriptedFeed {
+        /// Answers to `recv`, in order; a closed channel never answers.
+        heard: mpsc::UnboundedReceiver<Result<Option<Heard>, String>>,
+        /// Engine channels listened, across every feed of the test.
+        listens: Arc<Mutex<Vec<String>>>,
+        /// An engine channel whose `LISTEN` fails.
+        refuse: Option<String>,
+    }
+
+    #[async_trait::async_trait]
+    impl Feed for ScriptedFeed {
+        async fn listen(&mut self, name: &str) -> Result<(), String> {
+            if self.refuse.as_deref() == Some(name) {
+                return Err("permission denied".into());
+            }
+            lock(&self.listens).push(name.to_string());
+            Ok(())
+        }
+
+        async fn recv(&mut self) -> Result<Option<Heard>, String> {
+            match self.heard.recv().await {
+                Some(answer) => answer,
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    /// Hands out scripted feeds in order; once they run out, fails.
+    struct ScriptedConnect(Mutex<std::collections::VecDeque<Option<ScriptedFeed>>>);
+
+    #[async_trait::async_trait]
+    impl Connect for ScriptedConnect {
+        async fn connect(&self) -> Result<Box<dyn Feed>, PluginError> {
+            match lock(&self.0).pop_front().flatten() {
+                Some(feed) => Ok(Box::new(feed)),
+                None => Err(PluginError::unavailable("no server")),
+            }
+        }
+    }
+
+    /// Opens the scripted connector once.
+    struct ScriptedOpen(Mutex<Option<ScriptedConnect>>);
+
+    #[async_trait::async_trait]
+    impl Open for ScriptedOpen {
+        async fn open(&self) -> Result<Box<dyn Connect>, PluginError> {
+            lock(&self.0)
+                .take()
+                .map(|connect| Box::new(connect) as Box<dyn Connect>)
+                .ok_or_else(|| PluginError::unavailable("opened twice"))
+        }
+    }
+
+    /// A scripted feed, the script that drives it, and the shared `LISTEN`
+    /// record.
+    fn feed(listens: &Arc<Mutex<Vec<String>>>, refuse: Option<&str>) -> (ScriptedFeed, Script) {
+        let (script, heard) = mpsc::unbounded_channel();
+        let feed = ScriptedFeed {
+            heard,
+            listens: Arc::clone(listens),
+            refuse: refuse.map(str::to_string),
+        };
+        (feed, script)
+    }
+
+    fn heard(channel: &str, payload: &str) -> Result<Option<Heard>, String> {
+        Ok(Some(Heard {
+            channel: channel.into(),
+            payload: payload.into(),
+        }))
+    }
+
+    /// Subscribes, dispatches what the feed hears (dropping this process's
+    /// echo and foreign channels), resyncs on a re-established connection,
+    /// refuses work while reconnecting, reconnects after a failed attempt
+    /// with every channel listened again, and refuses a channel whose
+    /// `LISTEN` fails without keeping its subscription.
+    #[tokio::test]
+    async fn the_listener_task_dispatches_resyncs_and_reconnects() {
+        let listens = Arc::new(Mutex::new(Vec::new()));
+        let (first, script) = feed(&listens, None);
+        let (second, rescript) = feed(&listens, Some("bookclerk_links"));
+        let connect = ScriptedConnect(Mutex::new([Some(first), None, Some(second)].into()));
+        let subs =
+            Subscriptions::with_open(true, Box::new(ScriptedOpen(Mutex::new(Some(connect)))));
+        let short = Duration::from_millis(30);
+        let long = Duration::from_secs(10);
+
+        let jobs = subs.subscribe(&[ch("jobs")]).await.expect("subscribe");
+        let both = subs
+            .subscribe(&[ch("jobs"), ch("events")])
+            .await
+            .expect("second subscribe");
+        assert_eq!(*lock(&listens), ["bookclerk_jobs", "bookclerk_events"]);
+
+        script
+            .send(heard("bookclerk_events", "elsewhere"))
+            .expect("script");
+        let answer = subs.wait(&both, long).await.expect("wait");
+        assert_eq!(answer.channels, vec![ch("events")]);
+        assert_eq!(
+            subs.wait(&jobs, short).await.expect("wait"),
+            DbNotifications::default()
+        );
+
+        script
+            .send(heard("bookclerk_jobs", notify_origin()))
+            .expect("script");
+        script.send(heard("not_ours", "elsewhere")).expect("script");
+        assert_eq!(
+            subs.wait(&jobs, short).await.expect("wait"),
+            DbNotifications::default()
+        );
+
+        script.send(Ok(None)).expect("script");
+        assert!(subs.wait(&jobs, long).await.expect("wait").resynced);
+        assert!(subs.wait(&both, long).await.expect("wait").resynced);
+
+        script.send(Err("connection reset".into())).expect("script");
+        assert!(subs.wait(&jobs, long).await.expect("wait").resynced);
+        let err = subs
+            .subscribe(&[ch("jobs")])
+            .await
+            .expect_err("reconnecting");
+        assert!(err.message.contains("reconnecting"), "{err}");
+        assert_eq!(lock(&subs.subscriptions).len(), 2);
+
+        // The first reconnect fails; the second listens on both channels
+        // again and resyncs.
+        assert!(subs.wait(&jobs, long).await.expect("wait").resynced);
+        assert_eq!(
+            lock(&listens)[2..],
+            ["bookclerk_events".to_string(), "bookclerk_jobs".to_string()]
+        );
+        rescript
+            .send(heard("bookclerk_jobs", "elsewhere"))
+            .expect("script");
+        assert_eq!(
+            subs.wait(&jobs, long).await.expect("wait").channels,
+            vec![ch("jobs")]
+        );
+
+        let err = subs.subscribe(&[ch("links")]).await.expect_err("refused");
+        assert!(err.message.contains("cannot LISTEN"), "{err}");
+        assert_eq!(lock(&subs.subscriptions).len(), 2);
+        drop(script);
+    }
+
+    /// A full registry refuses another subscription, and a connector that
+    /// cannot open its first feed leaves none behind.
+    #[tokio::test]
+    async fn a_full_registry_or_a_failed_first_feed_refuses_subscribing() {
+        let connect = ScriptedConnect(Mutex::new([None].into()));
+        let subs =
+            Subscriptions::with_open(true, Box::new(ScriptedOpen(Mutex::new(Some(connect)))));
+        let err = subs.subscribe(&[ch("jobs")]).await.expect_err("no feed");
+        assert_eq!(err.code, bookclerk_plugin_abi::PluginErrorCode::Unavailable);
+        assert!(lock(&subs.subscriptions).is_empty());
+
+        for i in 0..MAX_SUBSCRIPTIONS {
+            let (_, subscription) = registry_with("x", &["jobs"]);
+            lock(&subs.subscriptions).insert(format!("s{i}"), subscription);
+        }
+        let err = subs.subscribe(&[ch("jobs")]).await.expect_err("full");
+        assert!(err.message.contains("at most"), "{err}");
     }
 }

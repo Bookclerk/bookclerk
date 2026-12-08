@@ -7987,8 +7987,18 @@ mod tests {
             request: crate::host_envelope::AdapterExecuteRequest,
         ) -> Result<crate::ExecuteReply> {
             Self::known(handle)?;
+            // Echo the commit notices into the operation id so the test
+            // sees what crossed the vat.
+            let mut operation_id = request.request.operation_id;
+            for notice in &request.commit_notices {
+                operation_id.push_str(&format!(
+                    " {}{:?}",
+                    notice.channel.as_str(),
+                    notice.statements
+                ));
+            }
             Ok(crate::ExecuteReply {
-                operation_id: request.request.operation_id,
+                operation_id,
                 statements: Vec::new(),
                 timing: crate::DbTiming::default(),
             })
@@ -8033,6 +8043,155 @@ mod tests {
         async fn close_handle(&self, handle: &str) -> Result<()> {
             Self::known(handle)
         }
+
+        async fn subscribe(
+            &self,
+            channels: &[crate::SubscriptionChannel],
+        ) -> Result<crate::DbSubscriptionId> {
+            Ok(crate::DbSubscriptionId(format!("s{}", channels.len())))
+        }
+
+        async fn await_notifications(
+            &self,
+            subscription: &crate::DbSubscriptionId,
+            wait_ms: u32,
+        ) -> Result<crate::DbNotifications> {
+            if subscription.as_str() != "s1" {
+                return Err(PluginError::not_found("unknown subscription"));
+            }
+            Ok(crate::DbNotifications {
+                channels: vec![crate::SubscriptionChannel::parse("bookclerk_jobs")?],
+                resynced: wait_ms == crate::db_notify::MAX_NOTIFICATION_WAIT_MS,
+            })
+        }
+
+        async fn unsubscribe(&self, subscription: &crate::DbSubscriptionId) -> Result<()> {
+            if subscription.as_str() == "s1" {
+                Ok(())
+            } else {
+                Err(PluginError::internal("could not release"))
+            }
+        }
+    }
+
+    /// The subscription methods and an execute request's commit notices
+    /// cross the vat with their arguments and replies; the server refuses
+    /// a channel list past its bound, a repeated channel and a notice that
+    /// names a statement the request lacks; an adapter that keeps the
+    /// defaults answers `unsupported` (and `unsubscribe` succeeds); an
+    /// adapter built before the methods existed answers `unsupported`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn subscription_methods_round_trip_over_the_vat() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let jobs = crate::SubscriptionChannel::parse("bookclerk_jobs").expect("channel");
+                let session = open_adapter_session(Arc::new(HandleAdapterPlugin)).await;
+                let id = session
+                    .subscribe(std::slice::from_ref(&jobs))
+                    .await
+                    .expect("subscribe");
+                assert_eq!(id.as_str(), "s1");
+                let heard = session
+                    .await_notifications(&id, u32::MAX)
+                    .await
+                    .expect("notifications");
+                assert_eq!(heard.channels, vec![jobs.clone()]);
+                assert!(heard.resynced, "the wait is capped at the maximum");
+                let quick = session.await_notifications(&id, 5).await.expect("quick");
+                assert!(!quick.resynced);
+                let unknown = crate::DbSubscriptionId("nope".into());
+                assert_eq!(
+                    session
+                        .await_notifications(&unknown, 5)
+                        .await
+                        .expect_err("unknown")
+                        .code,
+                    PluginErrorCode::NotFound
+                );
+                session.unsubscribe(&id).await.expect("unsubscribe");
+                assert_eq!(
+                    session.unsubscribe(&unknown).await.expect_err("fails").code,
+                    PluginErrorCode::Internal
+                );
+
+                let too_many: Vec<_> = (0..=crate::db_notify::MAX_SUBSCRIPTION_CHANNELS)
+                    .map(|i| crate::SubscriptionChannel::parse(&format!("c{i}")).expect("name"))
+                    .collect();
+                for channels in [too_many, vec![jobs.clone(), jobs.clone()]] {
+                    assert_eq!(
+                        session
+                            .subscribe(&channels)
+                            .await
+                            .expect_err("refused")
+                            .code,
+                        PluginErrorCode::InvalidParams
+                    );
+                }
+
+                let notice = |statements: Vec<u32>| crate::db_notify::DbCommitNotice {
+                    channel: jobs.clone(),
+                    statements,
+                };
+                let reply = session
+                    .execute_on_handle(
+                        "h",
+                        adapter_streamed_request("noticed")
+                            .with_commit_notices(vec![notice(vec![0])]),
+                    )
+                    .await
+                    .expect("notices cross");
+                assert_eq!(reply.operation_id, "noticed bookclerk_jobs[0]");
+                for statements in [vec![3], vec![0, 0, 0]] {
+                    let err = session
+                        .execute_on_handle(
+                            "h",
+                            adapter_streamed_request("bad")
+                                .with_commit_notices(vec![notice(statements)]),
+                        )
+                        .await
+                        .expect_err("bad notice");
+                    assert!(err.message.contains("commit notice"), "{err}");
+                }
+
+                let defaults = open_adapter_session(Arc::new(InlineOnlyAdapterPlugin)).await;
+                assert_eq!(
+                    defaults
+                        .subscribe(std::slice::from_ref(&jobs))
+                        .await
+                        .expect_err("default")
+                        .code,
+                    PluginErrorCode::Unsupported
+                );
+                assert_eq!(
+                    defaults
+                        .await_notifications(&id, 5)
+                        .await
+                        .expect_err("default")
+                        .code,
+                    PluginErrorCode::Unsupported
+                );
+                defaults
+                    .unsubscribe(&id)
+                    .await
+                    .expect("default unsubscribe");
+
+                let bare = AdapterDatabaseSessionClient {
+                    client: capnp_rpc::new_client(BareAdapterSession),
+                };
+                for err in [
+                    bare.subscribe(std::slice::from_ref(&jobs))
+                        .await
+                        .expect_err("unimplemented"),
+                    bare.await_notifications(&id, 5)
+                        .await
+                        .expect_err("unimplemented"),
+                    bare.unsubscribe(&id).await.expect_err("unimplemented"),
+                ] {
+                    assert_eq!(err.code, PluginErrorCode::Unsupported, "{err}");
+                }
+            })
+            .await;
     }
 
     /// Every unit-handle method crosses the vat with its arguments and its

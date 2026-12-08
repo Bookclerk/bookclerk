@@ -788,6 +788,24 @@ mod tests {
         assert!(b.try_listener_slot().is_some());
     }
 
+    /// A listener asked for while the reserve is taken fails at once,
+    /// before any connection is tried.
+    #[tokio::test]
+    async fn a_taken_listener_reserve_refuses_another_listener() {
+        let b = budget(PostgresConnectionBudget {
+            listener: 1,
+            ..PostgresConnectionBudget::default()
+        });
+        let _slot = b.try_listener_slot().expect("one listener slot");
+        let Err(err) = b.listener("postgres://u@127.0.0.1:1/db").await else {
+            panic!("the reserve is taken");
+        };
+        assert!(matches!(
+            err,
+            DbErr::ConnectionAcquire(ConnAcquireErr::Timeout)
+        ));
+    }
+
     #[test]
     fn pool_options_name_the_connection_unless_the_url_does() {
         let b = budget(PostgresConnectionBudget::default());

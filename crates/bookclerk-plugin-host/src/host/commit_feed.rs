@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use bookclerk_library::commit_signal::{self, CommitTopics};
 use bookclerk_plugin_abi::db_notify::MAX_NOTIFICATION_WAIT_MS;
-use bookclerk_plugin_abi::{DbSubscriptionId, SubscriptionChannel};
+use bookclerk_plugin_abi::{DbNotifications, DbSubscriptionId, SubscriptionChannel};
 
 use crate::rpc_session::PluginSession;
 use crate::PluginError;
@@ -46,7 +46,96 @@ const RETRY_MAX: Duration = Duration::from_secs(30);
 /// when the session is dropped, or at once when the database does not
 /// offer native subscriptions.
 pub(crate) fn spawn(session: Weak<PluginSession>) {
-    bookclerk_config::task::spawn_service("commit_feed", run(session));
+    bookclerk_config::task::spawn_service("commit_feed", async move {
+        run(session, &wake_workers).await;
+    });
+}
+
+/// The library database calls the feed makes: the plugin session in the
+/// daemon, a script in the tests.
+#[async_trait::async_trait]
+trait HintSource: Send + Sync {
+    /// Whether the database offers native subscriptions.
+    ///
+    /// # Errors
+    ///
+    /// When the capabilities cannot be read.
+    async fn native_subscriptions(&self) -> Result<bool, PluginError>;
+
+    /// Subscribes to `channels` (`subscribe`).
+    ///
+    /// # Errors
+    ///
+    /// When the adapter refuses or the session is closed.
+    async fn subscribe(
+        &self,
+        channels: Vec<SubscriptionChannel>,
+    ) -> Result<DbSubscriptionId, PluginError>;
+
+    /// Waits up to `wait_ms` for hints (`awaitNotifications`).
+    ///
+    /// # Errors
+    ///
+    /// When the adapter refuses or the session is closed.
+    async fn await_notifications(
+        &self,
+        subscription: &DbSubscriptionId,
+        wait_ms: u32,
+    ) -> Result<DbNotifications, PluginError>;
+
+    /// Ends a subscription (`unsubscribe`).
+    ///
+    /// # Errors
+    ///
+    /// When the adapter cannot release it.
+    async fn unsubscribe(&self, subscription: &DbSubscriptionId) -> Result<(), PluginError>;
+}
+
+#[async_trait::async_trait]
+impl HintSource for PluginSession {
+    async fn native_subscriptions(&self) -> Result<bool, PluginError> {
+        Ok(self.db_capabilities().await?.native_subscriptions)
+    }
+
+    async fn subscribe(
+        &self,
+        channels: Vec<SubscriptionChannel>,
+    ) -> Result<DbSubscriptionId, PluginError> {
+        self.db_subscribe(channels).await
+    }
+
+    async fn await_notifications(
+        &self,
+        subscription: &DbSubscriptionId,
+        wait_ms: u32,
+    ) -> Result<DbNotifications, PluginError> {
+        self.db_await_notifications(subscription, wait_ms).await
+    }
+
+    async fn unsubscribe(&self, subscription: &DbSubscriptionId) -> Result<(), PluginError> {
+        self.db_unsubscribe(subscription).await
+    }
+}
+
+/// What the feed wakes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Wake<'a> {
+    /// Every topic (a reconcile).
+    All,
+    /// The topics behind these channels.
+    Channels(&'a [SubscriptionChannel]),
+}
+
+/// Something that wakes workers: [`wake_workers`] in the daemon, a recorder
+/// in the tests.
+type Waker = dyn Fn(Wake<'_>) + Send + Sync;
+
+/// Wakes this process's workers through the commit signals.
+fn wake_workers(wake: Wake<'_>) {
+    match wake {
+        Wake::All => commit_signal::signal(CommitTopics::all()),
+        Wake::Channels(channels) => commit_signal::signal_channels(channels),
+    }
 }
 
 /// Whether `err` says the database has no subscriptions at all, so asking
@@ -66,12 +155,12 @@ enum Ended {
 
 /// The feed: subscribes, reconciles, and hands heard topics to the commit
 /// signals until the session goes away.
-async fn run(session: Weak<PluginSession>) {
+async fn run<S: HintSource + ?Sized>(session: Weak<S>, wake: &Waker) {
     match session.upgrade() {
         None => return,
-        Some(live) => match live.db_capabilities().await {
-            Ok(caps) if caps.native_subscriptions => {}
-            Ok(_) => {
+        Some(live) => match live.native_subscriptions().await {
+            Ok(true) => {}
+            Ok(false) => {
                 tracing::debug!(
                     "the library database offers no native subscriptions; other nodes' work is found by the workers' backstop"
                 );
@@ -86,7 +175,7 @@ async fn run(session: Weak<PluginSession>) {
     let channels = commit_signal::topic_channels();
     let mut pause = RETRY_MIN;
     loop {
-        match follow(&session, &channels, &mut pause).await {
+        match follow(&session, &channels, &mut pause, wake).await {
             Ended::Stop => return,
             Ended::Retry => {
                 tokio::time::sleep(pause).await;
@@ -99,15 +188,16 @@ async fn run(session: Weak<PluginSession>) {
 /// One subscription: subscribes to `channels`, reconciles, then waits for
 /// hints until a call fails. `pause` is reset once the subscription is
 /// listening.
-async fn follow(
-    session: &Weak<PluginSession>,
+async fn follow<S: HintSource + ?Sized>(
+    session: &Weak<S>,
     channels: &[SubscriptionChannel],
     pause: &mut Duration,
+    wake: &Waker,
 ) -> Ended {
     let Some(live) = session.upgrade() else {
         return Ended::Stop;
     };
-    let subscription = match live.db_subscribe(channels.to_vec()).await {
+    let subscription = match live.subscribe(channels.to_vec()).await {
         Ok(subscription) => subscription,
         Err(err) if is_unsupported(&err) => return Ended::Stop,
         Err(err) => {
@@ -119,11 +209,11 @@ async fn follow(
     *pause = RETRY_MIN;
     // Subscribed first, so nothing committed from here on is missed; now
     // the reconcile pass picks up what came before.
-    commit_signal::signal(CommitTopics::all());
-    let ended = listen(session, &subscription, channels).await;
+    wake(Wake::All);
+    let ended = listen(session, &subscription, channels, wake).await;
     if let Some(live) = session.upgrade() {
         // Best effort: a lost listener already forgot the subscription.
-        if let Err(err) = live.db_unsubscribe(&subscription).await {
+        if let Err(err) = live.unsubscribe(&subscription).await {
             tracing::debug!(error = %err, "could not release a commit-hint subscription");
         }
     }
@@ -132,17 +222,18 @@ async fn follow(
 
 /// Waits for hints on `subscription` and signals what it hears until a call
 /// fails or the session goes away.
-async fn listen(
-    session: &Weak<PluginSession>,
+async fn listen<S: HintSource + ?Sized>(
+    session: &Weak<S>,
     subscription: &DbSubscriptionId,
     channels: &[SubscriptionChannel],
+    wake: &Waker,
 ) -> Ended {
     loop {
         let Some(live) = session.upgrade() else {
             return Ended::Stop;
         };
         let heard = live
-            .db_await_notifications(subscription, MAX_NOTIFICATION_WAIT_MS)
+            .await_notifications(subscription, MAX_NOTIFICATION_WAIT_MS)
             .await;
         drop(live);
         let heard = match heard
@@ -157,15 +248,20 @@ async fn listen(
         };
         if heard.resynced {
             tracing::debug!("the library database's listener reconnected; reconciling every topic");
-            commit_signal::signal(CommitTopics::all());
+            wake(Wake::All);
         } else {
-            commit_signal::signal_channels(&heard.channels);
+            wake(Wake::Channels(&heard.channels));
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    use bookclerk_library::commit_signal::CommitTopic;
+
     use super::*;
 
     #[test]
@@ -183,19 +279,173 @@ mod tests {
 
     #[tokio::test]
     async fn a_dropped_session_ends_the_feed() {
-        tokio::time::timeout(Duration::from_secs(5), run(Weak::new()))
+        let none = Weak::<PluginSession>::new;
+        tokio::time::timeout(Duration::from_secs(5), run(none(), &wake_workers))
             .await
             .expect("ends at once");
         let channels = commit_signal::topic_channels();
         let mut pause = RETRY_MAX;
         assert!(matches!(
-            follow(&Weak::new(), &channels, &mut pause).await,
+            follow(&none(), &channels, &mut pause, &wake_workers).await,
             Ended::Stop
         ));
         let subscription = DbSubscriptionId("s".into());
         assert!(matches!(
-            listen(&Weak::new(), &subscription, &channels).await,
+            listen(&none(), &subscription, &channels, &wake_workers).await,
             Ended::Stop
         ));
+    }
+
+    /// One answer a scripted call gives.
+    type Answer<T> = Result<T, PluginError>;
+
+    /// A database that answers each call from a script and records the
+    /// subscriptions released.
+    struct Script {
+        /// The capabilities answer.
+        native: Mutex<Option<Answer<bool>>>,
+        /// `subscribe` answers, in order.
+        subscribes: Mutex<VecDeque<Answer<DbSubscriptionId>>>,
+        /// `awaitNotifications` answers, in order.
+        answers: Mutex<VecDeque<Answer<DbNotifications>>>,
+        /// Subscriptions released, in order.
+        released: Mutex<Vec<String>>,
+    }
+
+    impl Script {
+        fn new(
+            native: Answer<bool>,
+            subscribes: Vec<Answer<DbSubscriptionId>>,
+            answers: Vec<Answer<DbNotifications>>,
+        ) -> Arc<Self> {
+            Arc::new(Self {
+                native: Mutex::new(Some(native)),
+                subscribes: Mutex::new(subscribes.into()),
+                answers: Mutex::new(answers.into()),
+                released: Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    fn unsupported() -> PluginError {
+        PluginError::from_abi(Some("unsupported"), "no subscriptions")
+    }
+
+    #[async_trait::async_trait]
+    impl HintSource for Script {
+        async fn native_subscriptions(&self) -> Result<bool, PluginError> {
+            self.native
+                .lock()
+                .expect("lock")
+                .take()
+                .expect("asked once")
+        }
+
+        async fn subscribe(
+            &self,
+            _channels: Vec<SubscriptionChannel>,
+        ) -> Result<DbSubscriptionId, PluginError> {
+            self.subscribes
+                .lock()
+                .expect("lock")
+                .pop_front()
+                .unwrap_or_else(|| Err(unsupported()))
+        }
+
+        async fn await_notifications(
+            &self,
+            _subscription: &DbSubscriptionId,
+            wait_ms: u32,
+        ) -> Result<DbNotifications, PluginError> {
+            assert_eq!(wait_ms, MAX_NOTIFICATION_WAIT_MS);
+            self.answers
+                .lock()
+                .expect("lock")
+                .pop_front()
+                .unwrap_or_else(|| Err(unsupported()))
+        }
+
+        async fn unsubscribe(&self, subscription: &DbSubscriptionId) -> Result<(), PluginError> {
+            self.released
+                .lock()
+                .expect("lock")
+                .push(subscription.as_str().to_string());
+            Err(PluginError::unavailable("already gone"))
+        }
+    }
+
+    /// What the feed woke, as `None` for every topic or the channel names.
+    type Woken = Arc<Mutex<Vec<Option<Vec<String>>>>>;
+
+    /// Runs the feed on `script` to its end and returns what it woke.
+    async fn run_script(script: &Arc<Script>) -> Vec<Option<Vec<String>>> {
+        let woken: Woken = Arc::default();
+        let record = Arc::clone(&woken);
+        let wake = move |wake: Wake<'_>| {
+            record.lock().expect("lock").push(match wake {
+                Wake::All => None,
+                Wake::Channels(channels) => Some(
+                    channels
+                        .iter()
+                        .map(|channel| channel.as_str().to_string())
+                        .collect(),
+                ),
+            });
+        };
+        let session = Arc::downgrade(script);
+        tokio::time::timeout(Duration::from_secs(20), run(session, &wake))
+            .await
+            .expect("the feed ends");
+        let woken = woken.lock().expect("lock").clone();
+        woken
+    }
+
+    fn heard(channels: &[SubscriptionChannel], resynced: bool) -> Answer<DbNotifications> {
+        Ok(DbNotifications {
+            channels: channels.to_vec(),
+            resynced,
+        })
+    }
+
+    /// The feed reconciles after each subscribe and each resync, wakes the
+    /// topics it hears, subscribes again after a failed call or a stray
+    /// answer (releasing the old subscription), and stops on `unsupported`.
+    #[tokio::test]
+    async fn the_feed_reconciles_wakes_and_resubscribes() {
+        let jobs = CommitTopic::Jobs.channel();
+        let stray = SubscriptionChannel::parse("stray").expect("channel");
+        let script = Script::new(
+            Ok(true),
+            vec![
+                Err(PluginError::unavailable("listener connecting")),
+                Ok(DbSubscriptionId("s1".into())),
+                Ok(DbSubscriptionId("s2".into())),
+                Ok(DbSubscriptionId("s3".into())),
+            ],
+            vec![
+                heard(std::slice::from_ref(&jobs), false),
+                heard(&[], true),
+                Err(PluginError::unavailable("listener lost")),
+                heard(&[stray], false),
+            ],
+        );
+        let woken = run_script(&script).await;
+        let jobs_woken = Some(vec![jobs.as_str().to_string()]);
+        assert_eq!(woken, [None, jobs_woken, None, None, None]);
+        assert_eq!(*script.released.lock().expect("lock"), ["s1", "s2", "s3"]);
+    }
+
+    /// A database without subscriptions, or whose capabilities cannot be
+    /// read, never gets a subscribe; one that refuses subscribing stops the
+    /// feed at once.
+    #[tokio::test]
+    async fn the_feed_does_not_start_without_subscriptions() {
+        for native in [Ok(false), Err(PluginError::unavailable("closed"))] {
+            let script = Script::new(native, vec![Ok(DbSubscriptionId("s".into()))], vec![]);
+            assert!(run_script(&script).await.is_empty());
+            assert_eq!(script.subscribes.lock().expect("lock").len(), 1);
+        }
+        let script = Script::new(Ok(true), vec![Err(unsupported())], vec![]);
+        assert!(run_script(&script).await.is_empty());
     }
 }
