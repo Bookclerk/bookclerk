@@ -6,7 +6,8 @@
 
 use crate::atomic_ops::{atomic_status, AcquireWriteGuard, DbAtomicParams};
 use bookclerk_plugin_abi::{
-    DbPlanStatementKind, DbResultSelection, DbType, DbValue, ExecuteRequest, TypedDbStatement,
+    DbPlanStatementKind, DbResultSelection, DbType, DbValue, ExecuteRequest, TxnLockName,
+    TypedDbStatement,
 };
 use sea_orm::DbErr;
 use serde_json::Value as JsonValue;
@@ -49,6 +50,9 @@ struct AtomicPlan {
     prior_receipt_index: Option<usize>,
     /// SHA-256 hex of the idempotency-relevant request; compared on receipt replay.
     expected_hash: Option<String>,
+    /// Named transaction locks the adapter takes before the first statement
+    /// (empty for plans whose statements are guarded on their own).
+    locks: Vec<TxnLockName>,
 }
 
 /// Bindings shared by every receipt select/insert in one atomic attempt.
@@ -399,6 +403,7 @@ fn plan_atomic(
 fn outcome_last(statements: Vec<SqlStmt>) -> AtomicPlan {
     let outcome_index = statements.len().saturating_sub(1);
     AtomicPlan {
+        locks: Vec::new(),
         statements,
         outcome_index,
         payload_index: None,
@@ -627,6 +632,7 @@ fn compiled_from_inner(
 ) -> CompiledAtomic {
     let statements = inner.statements.into_iter().map(typed).collect();
     CompiledAtomic {
+        locks: inner.locks,
         request: ExecuteRequest {
             operation_id: operation_id.to_string(),
             request_hash: String::new(),
@@ -1248,6 +1254,7 @@ fn wrap_status_op(plan: AtomicPlan, ctx: &ReceiptCtx, payload: PayloadKind) -> A
     statements.push(select_receipt(ctx));
     let receipt_select_index = statements.len() - 1;
     AtomicPlan {
+        locks: plan.locks,
         statements,
         outcome_index: 0,
         payload_index: None,
@@ -1428,6 +1435,7 @@ fn wrap_consume(
         select_receipt(ctx),
     ];
     AtomicPlan {
+        locks: Vec::new(),
         statements,
         outcome_index: 0,
         payload_index: None,
@@ -1630,6 +1638,7 @@ fn plan_delete_user(user_id: i64) -> AtomicPlan {
     ));
 
     AtomicPlan {
+        locks: Vec::new(),
         statements,
         outcome_index,
         payload_index: None,
@@ -1689,6 +1698,7 @@ fn plan_set_user_status(user_id: i64, status: &str, now: &str) -> AtomicPlan {
         ),
     ];
     AtomicPlan {
+        locks: Vec::new(),
         statements,
         outcome_index: 1,
         payload_index: Some(4),
@@ -1702,6 +1712,7 @@ fn plan_set_user_status(user_id: i64, status: &str, now: &str) -> AtomicPlan {
 /// Plans a password-hash write that bumps `security_version` and clears elevated sessions.
 fn plan_set_user_password_hash(user_id: i64, password_hash: Option<&str>, now: &str) -> AtomicPlan {
     AtomicPlan {
+        locks: Vec::new(),
         statements: vec![
             sql(
                 &format!(
@@ -1763,6 +1774,7 @@ fn plan_confirm_totp_enrollment(
         created_at
     };
     AtomicPlan {
+        locks: Vec::new(),
         statements: vec![
             sql(
                 &format!(
@@ -1824,6 +1836,7 @@ fn plan_confirm_totp_enrollment(
 fn plan_disable_user_totp(user_id: i64, now: &str) -> AtomicPlan {
     let account_id = user_id.to_string();
     AtomicPlan {
+        locks: Vec::new(),
         statements: vec![
             sql(
                 &format!(
@@ -1871,6 +1884,7 @@ fn plan_set_user_role(user_id: i64, role: &str, now: &str) -> AtomicPlan {
     let mut outcome_params = vec![j_i64(user_id), j_str(role)];
     outcome_params.extend(last_owner_params(user_id));
     AtomicPlan {
+        locks: Vec::new(),
         statements: vec![
             sql(
                 "UPDATE users SET updated_at = updated_at \
@@ -1946,6 +1960,7 @@ fn plan_redeem_claim(
     let token = j_str(token_hash);
     let now_v = j_str(now);
     AtomicPlan {
+        locks: Vec::new(),
         statements: vec![
             sql(
                 "UPDATE claim_tickets SET redeemed_at = ? \
@@ -2083,6 +2098,7 @@ fn plan_redeem_claim(
 /// Inner `DELETE … RETURNING` for an OIDC RP state; wrapping adds the receipt copy.
 fn plan_take_oidc_rp_state(state_hash: &str, now: &str) -> AtomicPlan {
     AtomicPlan {
+        locks: Vec::new(),
         statements: vec![sql(
             "DELETE FROM oidc_rp_states \
              WHERE state_hash = ? \
@@ -2101,6 +2117,7 @@ fn plan_take_oidc_rp_state(state_hash: &str, now: &str) -> AtomicPlan {
 /// Inner `DELETE … RETURNING` for a WebAuthn challenge; wrapping adds the receipt copy.
 fn plan_take_webauthn_challenge(challenge_id: &str, kind: &str, now: &str) -> AtomicPlan {
     AtomicPlan {
+        locks: Vec::new(),
         statements: vec![sql(
             "DELETE FROM webauthn_challenges \
              WHERE challenge_id = ? AND kind = ? \
@@ -2114,28 +2131,6 @@ fn plan_take_webauthn_challenge(challenge_id: &str, kind: &str, now: &str) -> At
         prior_receipt_index: None,
         expected_hash: None,
     }
-}
-
-/// Write-locks the portable `job-queue` serialization slot for this batch.
-fn plan_lock_job_queue() -> Vec<SqlStmt> {
-    plan_lock_slot(super::JOB_QUEUE_SLOT)
-}
-
-/// Inserts the slot row if missing, then bumps it so COUNT+mutate serializes.
-fn plan_lock_slot(slot_key: &str) -> Vec<SqlStmt> {
-    vec![
-        sql(
-            "INSERT OR IGNORE INTO bookclerk_slots (slot_key, bump) \
-             SELECT ?, 0 WHERE NOT EXISTS (\
-                SELECT 1 FROM bookclerk_slots WHERE slot_key = ?\
-             )",
-            vec![j_str(slot_key), j_str(slot_key)],
-        ),
-        sql(
-            "UPDATE bookclerk_slots SET bump = bump + 1 WHERE slot_key = ?",
-            vec![j_str(slot_key)],
-        ),
-    ]
 }
 
 /// Dedup + cap + insert for a durable job row.
@@ -2167,7 +2162,7 @@ fn plan_enqueue_job(
     } else {
         "state IN ('pending', 'running')"
     };
-    let mut statements = plan_lock_job_queue();
+    let mut statements = Vec::new();
     statements.push(sql(
         &format!(
             "INSERT INTO jobs (\
@@ -2215,9 +2210,10 @@ fn plan_enqueue_job(
         vec![j_str(&dedup)],
     ));
     AtomicPlan {
+        locks: vec![super::job_queue_lock()],
         statements,
-        outcome_index: 3,
-        payload_index: Some(4),
+        outcome_index: 1,
+        payload_index: Some(2),
         consume_once: None,
         receipt_select_index: None,
         prior_receipt_index: None,
@@ -2233,7 +2229,7 @@ fn plan_reserve_job_temp(
     quota_bytes: i64,
     now: &str,
 ) -> AtomicPlan {
-    let mut statements = plan_lock_job_queue();
+    let mut statements = Vec::new();
     statements.push(sql(
         "INSERT OR IGNORE INTO job_temp_paths (job_id, path, created_at, reserved_bytes) \
                  SELECT ?, ?, ?, 0 WHERE NOT EXISTS (\
@@ -2267,8 +2263,9 @@ fn plan_reserve_job_temp(
                 vec![j_str(job_id), j_str(path), j_i64(reserved_bytes)],
             ));
     AtomicPlan {
+        locks: vec![super::job_queue_lock()],
         statements,
-        outcome_index: 4,
+        outcome_index: 2,
         payload_index: None,
         consume_once: None,
         receipt_select_index: None,
@@ -2341,6 +2338,7 @@ fn plan_publish_domain_event(row: &PublishRow<'_>, now: &str) -> AtomicPlan {
     let mut status_binds = vec![j_str(row.id)];
     status_binds.extend(dedup_binds());
     AtomicPlan {
+        locks: Vec::new(),
         statements: vec![
             sql(
                 "INSERT INTO domain_events (\
@@ -2600,6 +2598,7 @@ fn plan_set_acquire_status(
     let outcome_index = statements.len();
     statements.push(status_stmt);
     AtomicPlan {
+        locks: Vec::new(),
         statements,
         outcome_index,
         payload_index: None,
@@ -2732,6 +2731,7 @@ fn plan_dispatch_event_deliveries(
         created_binds,
     ));
     AtomicPlan {
+        locks: Vec::new(),
         statements,
         outcome_index,
         payload_index: Some(payload_index),
@@ -2760,8 +2760,7 @@ fn plan_claim_event_delivery_cas(
     } else {
         resource_class.trim()
     };
-    let slot = super::event_inflight_slot(plugin_id, class);
-    let mut statements = plan_lock_slot(&slot);
+    let mut statements = Vec::new();
     statements.push(sql(
         "UPDATE event_deliveries SET \
             state = 'running', \
@@ -2807,6 +2806,7 @@ fn plan_claim_event_delivery_cas(
     let outcome_index = statements.len() - 2;
     let payload_index = statements.len() - 1;
     AtomicPlan {
+        locks: vec![super::event_inflight_lock(plugin_id, class)],
         statements,
         outcome_index,
         payload_index: Some(payload_index),
@@ -2834,6 +2834,7 @@ fn plan_lease_next_event_delivery(
         plugin_ids_json
     };
     AtomicPlan {
+        locks: Vec::new(),
         statements: vec![
             sql(
                 "UPDATE event_deliveries SET \
@@ -5076,6 +5077,7 @@ mod tests {
         compiled: &crate::sql_plan::CompiledAtomic,
     ) -> DbAtomicResult {
         let plan = AtomicPlan {
+            locks: Vec::new(),
             statements: compiled
                 .request
                 .statements

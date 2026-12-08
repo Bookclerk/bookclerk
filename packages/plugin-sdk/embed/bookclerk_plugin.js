@@ -8739,7 +8739,7 @@ var AdapterStatementCodec = {
 };
 var AdapterExecuteRequestCodec = {
   dataWords: 2,
-  pointerCount: 5,
+  pointerCount: 7,
   write(s, v, caps) {
     s.setText(0, v.operationId ?? "");
     s.setText(1, v.requestHash ?? "");
@@ -8762,6 +8762,8 @@ var AdapterExecuteRequestCodec = {
         DbCommitNoticeCodec.write(items[i], list[i], caps);
       }
     }
+    s.setTextList(5, v.locks ?? []);
+    s.setUint32List(6, v.skipLockedStatements ?? []);
   },
   read(s, caps) {
     return {
@@ -8771,7 +8773,9 @@ var AdapterExecuteRequestCodec = {
       deadlineUnixMs: Number(s.getUint64(0)),
       isolation: fromOrd(ISOLATION_REQS, s.getUint16(4), "IsolationReq"),
       receipt: AdapterReceiptCodec.read(s.getStruct(3, 1, 1), caps),
-      commitNotices: s.getStructList(4, 0, 2).map((item) => DbCommitNoticeCodec.read(item, caps))
+      commitNotices: s.getStructList(4, 0, 2).map((item) => DbCommitNoticeCodec.read(item, caps)),
+      locks: s.getTextList(5),
+      skipLockedStatements: s.getUint32List(6)
     };
   }
 };
@@ -9162,6 +9166,8 @@ var DbCapabilitiesCodec = {
     s.setUint32(17, v.maxTransactionMillis ?? 0);
     s.setUint32(18, v.maxSnapshotMillis ?? 0);
     s.setUint32(19, v.maxAdapterHandles ?? 0);
+    s.setBool(42, v.nativeTransactionLocks ?? false);
+    s.setBool(43, v.skipLockedClaims ?? false);
   },
   read(s, caps) {
     void caps;
@@ -9194,7 +9200,9 @@ var DbCapabilitiesCodec = {
       maxSessionHandles: s.getUint32(16),
       maxTransactionMillis: s.getUint32(17),
       maxSnapshotMillis: s.getUint32(18),
-      maxAdapterHandles: s.getUint32(19)
+      maxAdapterHandles: s.getUint32(19),
+      nativeTransactionLocks: s.getBool(42),
+      skipLockedClaims: s.getBool(43)
     };
   }
 };
@@ -11833,12 +11841,12 @@ var AdapterDatabaseSessionExecuteParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.request != null) {
-      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 5), v.request, caps);
+      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 7), v.request, caps);
     }
   },
   read(s, caps) {
     return {
-      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 5), caps)
+      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 7), caps)
     };
   }
 };
@@ -12089,12 +12097,12 @@ var AdapterDatabaseSessionExecuteStreamedParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.request != null) {
-      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 5), v.request, caps);
+      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 7), v.request, caps);
     }
   },
   read(s, caps) {
     return {
-      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 5), caps)
+      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 7), caps)
     };
   }
 };
@@ -12174,13 +12182,13 @@ var AdapterDatabaseSessionExecuteOnHandleParamsCodec = {
   write(s, v, caps) {
     s.setText(0, v.handle ?? "");
     if (v.request != null) {
-      AdapterExecuteRequestCodec.write(s.initStruct(1, 2, 5), v.request, caps);
+      AdapterExecuteRequestCodec.write(s.initStruct(1, 2, 7), v.request, caps);
     }
   },
   read(s, caps) {
     return {
       handle: s.getText(0),
-      request: AdapterExecuteRequestCodec.read(s.getStruct(1, 2, 5), caps)
+      request: AdapterExecuteRequestCodec.read(s.getStruct(1, 2, 7), caps)
     };
   }
 };
@@ -14143,7 +14151,7 @@ async function executeAdapterBatch(request, begin, options) {
   return inTransaction(begin, (txn) => runAdapterBatch(request, txn, options));
 }
 function streamsIncrementally(request) {
-  return request.receipt.guestLen === 0 && request.statements.length > 0 && request.statements.every((s) => s.kind === "select" && s.resultSelection === "rows");
+  return request.receipt.guestLen === 0 && (request.locks ?? []).length === 0 && request.statements.length > 0 && request.statements.every((s) => s.kind === "select" && s.resultSelection === "rows");
 }
 async function executeAdapterBatchStreamed(request, begin, options) {
   if (streamsIncrementally(request)) {
@@ -14327,8 +14335,14 @@ async function runAdapterBatch(request, txn, options) {
   const guestLen = request.receipt.guestLen;
   const guestHash = request.receipt.guestHash;
   const statements = [];
-  for (const statement of request.statements) {
-    statements.push(await txn.run(statement));
+  const locks = request.locks ?? [];
+  if (locks.length > 0 && txn.lock !== void 0) {
+    await txn.lock(locks);
+  }
+  const skipLocked = new Set(request.skipLockedStatements ?? []);
+  for (const [index, statement] of request.statements.entries()) {
+    const runClaim = skipLocked.has(index) ? txn.runSkipLocked : void 0;
+    statements.push(await (runClaim !== void 0 ? runClaim.call(txn, statement) : txn.run(statement)));
     if (guestLen > 0 && shouldSkipRemainingGuestWork(statements, total, guestHash)) {
       while (statements.length < total) {
         statements.push(affected(0));

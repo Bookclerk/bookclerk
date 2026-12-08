@@ -167,7 +167,17 @@ pub async fn execute_compiled_on_capped(
     max_result_rows: u32,
 ) -> Result<DbAtomicResult> {
     let hash = compiled.expected_hash.clone();
-    let reply = execute_typed_on(db, &compiled.request, max_result_rows).await?;
+    let reply = execute_typed_on_session_with(
+        db,
+        &compiled.request,
+        TxnConcurrency {
+            locks: compiled.locks.clone(),
+            skip_locked_statements: Vec::new(),
+        },
+        max_result_rows,
+        AtomicSession::default(),
+    )
+    .await?;
     Ok(interpret_typed_exec(&compiled, &reply, &hash))
 }
 
@@ -191,7 +201,8 @@ pub async fn execute_compiled_on_with_caps(
         compiled.request.clone(),
         crate::migrations::host_stamp_catalog(),
     )
-    .map_err(LibraryError::from_db_err)?;
+    .map_err(LibraryError::from_db_err)?
+    .with_locks(compiled.locks.clone());
     let reply = bookclerk_db_exec::execute_typed_envelope_on_connection(
         db,
         &envelope,
@@ -249,6 +260,16 @@ pub async fn execute_typed_on_binding(
     .map_err(LibraryError::from_db_err)
 }
 
+/// Named locks and skip-locked claims for one host batch
+/// (`AdapterExecuteRequest.locks` / `skipLockedStatements`).
+#[derive(Debug, Clone, Default)]
+pub struct TxnConcurrency {
+    /// Locks the adapter takes before the first statement.
+    pub locks: Vec<bookclerk_plugin_abi::TxnLockName>,
+    /// Statement indexes that run as skip-locked claims.
+    pub skip_locked_statements: Vec<u32>,
+}
+
 /// [`execute_typed_on`] with session cancel / deadline checks.
 ///
 /// Always merges the host library type environment. Binding schema apply
@@ -263,11 +284,39 @@ pub async fn execute_typed_on_session(
     max_result_rows: u32,
     session: AtomicSession,
 ) -> Result<bookclerk_plugin_abi::ExecuteReply> {
+    execute_typed_on_session_with(
+        db,
+        req,
+        TxnConcurrency::default(),
+        max_result_rows,
+        session,
+    )
+    .await
+}
+
+/// [`execute_typed_on_session`] with named locks and skip-locked claims.
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Orm`] when a statement fails, the session is
+/// interrupted, or `concurrency` is malformed.
+pub async fn execute_typed_on_session_with(
+    db: &sea_orm::DatabaseConnection,
+    req: &ExecuteRequest,
+    concurrency: TxnConcurrency,
+    max_result_rows: u32,
+    session: AtomicSession,
+) -> Result<bookclerk_plugin_abi::ExecuteReply> {
     let envelope = bookclerk_db_exec::stamp_adapter_execute_with(
         req.clone(),
         crate::migrations::host_stamp_catalog(),
     )
-    .map_err(LibraryError::from_db_err)?;
+    .map_err(LibraryError::from_db_err)?
+    .with_locks(concurrency.locks)
+    .with_skip_locked_statements(concurrency.skip_locked_statements);
+    envelope
+        .validate_concurrency()
+        .map_err(|err| LibraryError::from_db_err(sea_orm::DbErr::Custom(err.to_string())))?;
     let reply = bookclerk_db_exec::execute_typed_envelope_on_connection(
         db,
         &envelope,

@@ -10253,3 +10253,6 @@ fn listing_text_changes_only_for_a_set_field_that_differs() {
         assert!(changed.changes(&row), "{changed:?}");
     }
 }
+
+#[path = "txn_lock_tests.rs"]
+mod txn_lock_tests;

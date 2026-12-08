@@ -139,6 +139,8 @@ impl CanonicalExecuteRequest {
             proofs,
             isolation: self.isolation,
             commit_notices: Vec::new(),
+            locks: Vec::new(),
+            skip_locked_statements: Vec::new(),
         };
         req.require_proofs()?;
         Ok(req)
@@ -164,6 +166,13 @@ pub struct AdapterExecuteRequest {
     /// ([`crate::db_notify`]); empty unless the session advertises
     /// `nativeSubscriptions`.
     pub commit_notices: Vec<crate::db_notify::DbCommitNotice>,
+    /// Named transaction-scoped locks taken before the first statement
+    /// ([`crate::db_locks`]), at most
+    /// [`crate::db_locks::MAX_TXN_LOCKS_PER_REQUEST`], none repeated.
+    pub locks: Vec<crate::db_locks::TxnLockName>,
+    /// Indexes of the statements that are skip-locked claims
+    /// ([`crate::db_locks::claim_subquery_end`]).
+    pub skip_locked_statements: Vec<u32>,
 }
 
 #[cfg_attr(not(feature = "host"), allow(dead_code))]
@@ -182,6 +191,8 @@ impl AdapterExecuteRequest {
             proofs: Vec::new(),
             isolation: IsolationReq::AtomicBatch,
             commit_notices: Vec::new(),
+            locks: Vec::new(),
+            skip_locked_statements: Vec::new(),
         }
     }
 
@@ -197,6 +208,41 @@ impl AdapterExecuteRequest {
     pub fn with_commit_notices(mut self, notices: Vec<crate::db_notify::DbCommitNotice>) -> Self {
         self.commit_notices = notices;
         self
+    }
+
+    /// Sets the named transaction locks ([`Self::locks`]).
+    #[must_use]
+    pub fn with_locks(mut self, locks: Vec<crate::db_locks::TxnLockName>) -> Self {
+        self.locks = locks;
+        self
+    }
+
+    /// Sets the skip-locked claim statements ([`Self::skip_locked_statements`]).
+    #[must_use]
+    pub fn with_skip_locked_statements(mut self, indexes: Vec<u32>) -> Self {
+        self.skip_locked_statements = indexes;
+        self
+    }
+
+    /// Checks [`Self::locks`] and [`Self::skip_locked_statements`]
+    /// ([`crate::db_locks::validate_txn_locks`],
+    /// [`crate::db_locks::validate_skip_locked_statements`]).
+    ///
+    /// # Errors
+    ///
+    /// `invalid_params` when either list is malformed.
+    pub fn validate_concurrency(&self) -> crate::Result<()> {
+        crate::db_locks::validate_txn_locks(&self.locks)?;
+        if self.skip_locked_statements.is_empty() {
+            return Ok(());
+        }
+        let sqls: Vec<&str> = self
+            .request
+            .statements
+            .iter()
+            .map(|stmt| stmt.sql.as_str())
+            .collect();
+        crate::db_locks::validate_skip_locked_statements(&self.skip_locked_statements, &sqls)
     }
 
     /// Sets isolation (default [`IsolationReq::AtomicBatch`]).

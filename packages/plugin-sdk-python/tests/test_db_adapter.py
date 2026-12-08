@@ -32,6 +32,7 @@ from bookclerk_plugin_sdk.db_value import (
     guest_replay_payload,
     run_adapter_batch,
     should_skip_remaining_guest_work,
+    streams_incrementally,
 )
 from bookclerk_plugin_sdk.workerd import PluginError
 
@@ -676,6 +677,55 @@ class BatchTest(unittest.TestCase):
         self.assertEqual(len(reply["statements"]), 4)
         engine.db.execute("ROLLBACK")
         self.assertFalse(engine.has_notes())
+
+    def test_locks_come_first_and_claims_run_skip_locked(self) -> None:
+        engine = self._engine()
+        calls: list[tuple[str, Any]] = []
+
+        class _LockingTxn(_Txn):
+            async def lock(self, names: list[str]) -> None:
+                assert not self.engine.ran, "locks come before the first statement"
+                calls.append(("lock", list(names)))
+
+            async def run(self, statement: dict[str, Any]) -> dict[str, Any]:
+                calls.append(("run", False))
+                return await super().run(statement)
+
+            async def run_skip_locked(self, statement: dict[str, Any]) -> dict[str, Any]:
+                calls.append(("run", True))
+                return await super().run(statement)
+
+        request = _request("write")
+        request["locks"] = ["job-queue", "event-inflight:ab"]
+        request["skipLockedStatements"] = [1]
+        engine.db.execute("BEGIN")
+        _run(run_adapter_batch(request, _LockingTxn(engine), SOURCE))
+        engine.db.execute("ROLLBACK")
+        self.assertEqual(calls[0], ("lock", ["job-queue", "event-inflight:ab"]))
+        self.assertEqual(sum(1 for c in calls if c[0] == "lock"), 1)
+        self.assertEqual([c[1] for c in calls[1:4]], [False, True, False])
+        # A single-writer adapter without `lock` still runs the batch.
+        engine.db.execute("BEGIN")
+        reply = _run(run_adapter_batch(request, _Txn(engine), SOURCE))
+        engine.db.execute("ROLLBACK")
+        self.assertEqual(len(reply["statements"]), 4)
+
+    def test_a_batch_with_locks_never_streams(self) -> None:
+        read = {
+            "operationId": "r",
+            "statements": [
+                {
+                    "sql": "SELECT 1",
+                    "parameters": [],
+                    "kind": "select",
+                    "maxRows": 1,
+                    "resultSelection": "rows",
+                }
+            ],
+            "receipt": {"guestLen": 0, "guestHash": ""},
+        }
+        self.assertTrue(streams_incrementally(read))
+        self.assertFalse(streams_incrementally({**read, "locks": ["job-queue"]}))
 
 
 def _prior(hash_: str, status: str, payload: str) -> dict[str, Any]:

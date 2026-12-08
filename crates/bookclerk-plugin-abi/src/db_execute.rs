@@ -506,6 +506,16 @@ pub struct DbCapabilities {
     /// process. `0` means the adapter offers no handles.
     #[serde(default)]
     pub max_adapter_handles: u32,
+    /// Transaction locks map to engine locks (PostgreSQL advisory locks), so
+    /// transactions naming different locks write at the same time. Locks
+    /// are honoured either way ([`crate::db_locks`]).
+    #[serde(default)]
+    pub native_transaction_locks: bool,
+    /// Skip-locked claims pass over candidates another transaction holds
+    /// (PostgreSQL `FOR UPDATE SKIP LOCKED`). Claims are correct either way
+    /// ([`crate::db_locks::claim_subquery_end`]).
+    #[serde(default)]
+    pub skip_locked_claims: bool,
 }
 
 impl DbCapabilities {
@@ -791,6 +801,8 @@ impl DbCapabilities {
             max_transaction_millis: crate::HOST_MAX_TRANSACTION_MILLIS,
             max_snapshot_millis: crate::HOST_MAX_SNAPSHOT_MILLIS,
             max_adapter_handles: crate::FIRST_PARTY_MAX_ADAPTER_HANDLES,
+            native_transaction_locks: false,
+            skip_locked_claims: false,
         }
     }
 
@@ -803,6 +815,8 @@ impl DbCapabilities {
             max_function_args: POSTGRES_MAX_FUNCTION_ARGS,
             max_schema_columns: POSTGRES_MAX_SCHEMA_COLUMNS,
             max_pattern_bytes: SQLITE_MAX_PATTERN_BYTES,
+            native_transaction_locks: true,
+            skip_locked_claims: true,
             ..Self::advertised_sqlite()
         }
     }

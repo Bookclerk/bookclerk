@@ -77,6 +77,8 @@ SQLITE_CAPS: dict[str, Any] = {
     "maxTransactionMillis": 10_000,
     "maxSnapshotMillis": 900_000,
     "maxAdapterHandles": 32,
+    "nativeTransactionLocks": False,
+    "skipLockedClaims": False,
 }
 INLINE_ONLY_CAPS = {**SQLITE_CAPS, "maxStreamedResultBytes": 0, "maxStreamedResultRows": 0}
 TINY_CAPS = {**SQLITE_CAPS, "maxStreamedResultBytes": 4096, "maxStreamedResultRows": 4}

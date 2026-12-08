@@ -21,6 +21,7 @@ mod canonical;
 mod classify;
 mod exec;
 pub mod guest_receipt;
+pub mod locks;
 mod lower;
 pub mod notify;
 pub mod proxy_txn;
@@ -111,6 +112,7 @@ pub use schema_postgres::{
     lower_binding_ddl_execute_request, lower_binding_sql_for_backend, postgres_identity_companions,
     realize_binding_ddl, realize_host_ddl, schema_sql_for_backend,
 };
+pub use locks::acquire_txn_locks;
 pub use store_txn::StoreTransaction;
 pub use typed::{
     db_value_from_sea, db_value_to_sea, execute_canonical_stamped, execute_typed_envelope,

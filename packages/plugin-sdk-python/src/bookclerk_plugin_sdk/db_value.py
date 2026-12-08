@@ -18,7 +18,7 @@ import time
 import uuid
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, Protocol, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, Protocol, TypedDict
 
 from ._abi import (
     DB_RESULT_SELECTIONS,
@@ -1767,11 +1767,17 @@ class AdapterBatchRequest(TypedDict):
         statements: Wrapped statements in execution order (proofs are not read).
         receipt: ``{"guestLen", "guestHash"}``; ``guestLen`` ``0`` means the
             batch carries no guest receipt.
+        locks: Named transaction locks to take before the first statement
+            (``AdapterExecuteRequest.locks``); absent or empty when none.
+        skipLockedStatements: Indexes of ``statements`` that are skip-locked
+            claims (``AdapterExecuteRequest.skipLockedStatements``).
     """
 
     operationId: str
     statements: list[TypedDbStatement]
     receipt: dict[str, Any]
+    locks: NotRequired[list[str]]
+    skipLockedStatements: NotRequired[list[int]]
 
 
 class AdapterTransaction(Protocol):
@@ -1787,6 +1793,19 @@ class AdapterTransaction(Protocol):
     as a cursor, for a read-only ``executeStreamed`` batch. Without it,
     :meth:`run` answers each statement whole and its rows go out once it
     returns.
+
+    Two more optional methods serve transaction locks and skip-locked claims:
+
+    * ``async def lock(names: list[str]) -> None`` takes the request's named
+      locks, held until the transaction ends; the runner calls it once,
+      before the first statement. An adapter whose engine lets two
+      transactions write at once implements it (one engine lock per name, in
+      a fixed order); one whose transactions already exclude every other
+      writer (SQLite, D1) may leave it out.
+    * ``async def run_skip_locked(statement) -> StatementResult`` runs one
+      skip-locked claim, letting its candidate subquery pass over rows
+      another transaction holds (PostgreSQL ``FOR UPDATE SKIP LOCKED``).
+      Without it the runner calls :meth:`run`, which is also correct.
     """
 
     async def run(self, statement: TypedDbStatement) -> StatementResult:
@@ -1861,8 +1880,8 @@ opened, so the function opens its own connection or transaction."""
 def streams_incrementally(request: AdapterBatchRequest) -> bool:
     """True when a batch can stream while it runs.
 
-    It carries no guest receipt and every statement is a ``SELECT`` returning
-    rows, so there is nothing to commit and no tentative result to hide.
+    It carries no guest receipt and no transaction locks, and every statement
+    is a ``SELECT`` returning rows, so there is nothing to commit and no tentative result to hide.
     Everything else commits first.
 
     Args:
@@ -1874,6 +1893,7 @@ def streams_incrementally(request: AdapterBatchRequest) -> bool:
     statements = request["statements"]
     return (
         int(request["receipt"].get("guestLen", 0)) == 0
+        and not request.get("locks")
         and len(statements) > 0
         and all(s["kind"] == "select" and s["resultSelection"] == "rows" for s in statements)
     )
@@ -2180,11 +2200,15 @@ async def run_adapter_batch(
 
     After the prior-receipt ``SELECT``, a completed receipt for this operation
     skips the remaining guest work (its results are padded so the wrap shape
-    stays intact) and the host replays the stored reply.
+    stays intact) and the host replays the stored reply. The request's
+    transaction locks are taken first, through the transaction's optional
+    ``lock``, and each skip-locked claim runs through its optional
+    ``run_skip_locked`` (see :class:`AdapterTransaction`).
 
     Args:
         request: The adapter request.
-        txn: The open transaction (only :meth:`AdapterTransaction.run` is used).
+        txn: The open transaction (:meth:`AdapterTransaction.run`, and
+            ``lock`` / ``run_skip_locked`` when offered).
         timing_source: Observability source on the reply timing.
 
     Returns:
@@ -2200,8 +2224,17 @@ async def run_adapter_batch(
     guest_len = int(request["receipt"].get("guestLen", 0))
     guest_hash = str(request["receipt"].get("guestHash", ""))
     statements: list[StatementResult] = []
-    for statement in statements_in:
-        statements.append(await txn.run(statement))
+    locks = list(request.get("locks") or [])
+    lock = getattr(txn, "lock", None)
+    if locks and lock is not None:
+        await lock(locks)
+    skip_locked = set(request.get("skipLockedStatements") or [])
+    run_skip_locked = getattr(txn, "run_skip_locked", None)
+    for index, statement in enumerate(statements_in):
+        if index in skip_locked and run_skip_locked is not None:
+            statements.append(await run_skip_locked(statement))
+        else:
+            statements.append(await txn.run(statement))
         if guest_len > 0 and should_skip_remaining_guest_work(statements, total, guest_hash):
             while len(statements) < total:
                 statements.append({"rows": [], "columns": [], "rowsAffected": 0})

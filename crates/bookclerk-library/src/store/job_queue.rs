@@ -1887,10 +1887,9 @@ impl LibraryStore {
 
 /// Serializes admission and quota updates for the current transaction.
 ///
-/// Takes the portable `bookclerk_slots` write lock for
-/// [`crate::sql_plan::JOB_QUEUE_SLOT`] so `COUNT` then `INSERT` is safe on
-/// every engine (`READ COMMITTED` PostgreSQL included) without an
-/// engine-specific advisory lock.
+/// Takes the named [`crate::sql_plan::JOB_QUEUE_LOCK`] transaction lock so
+/// `COUNT` then `INSERT` is safe on every engine (`READ COMMITTED`
+/// PostgreSQL included); the named-atomic plans name the same lock.
 ///
 /// # Errors
 ///
@@ -1899,7 +1898,7 @@ pub(crate) async fn lock_job_queue<C>(db: &C, in_process: bool) -> Result<()>
 where
     C: ConnectionTrait + StreamTrait,
 {
-    crate::sql_plan::lock_serialization_slot(db, in_process, crate::sql_plan::JOB_QUEUE_SLOT).await
+    crate::sql_plan::lock_in_process(db, in_process, &[crate::sql_plan::job_queue_lock()]).await
 }
 
 /// Transactional admission used by the local path and guest atomic execute.
@@ -2104,55 +2103,72 @@ async fn claim_candidate_on<C: ConnectionTrait>(
         .started_at
         .clone()
         .unwrap_or_else(|| now_s.to_string());
-    let mut update = jobs::Entity::update_many()
-        .col_expr(
-            jobs::Column::State,
-            sea_orm::sea_query::Expr::value(JobState::Running.as_str()),
-        )
-        .col_expr(
-            jobs::Column::AttemptCount,
-            sea_orm::sea_query::Expr::value(attempt),
-        )
-        .col_expr(
-            jobs::Column::LeaseOwner,
-            sea_orm::sea_query::Expr::value(Some(owner.to_string())),
-        )
-        .col_expr(
-            jobs::Column::LeaseExpiresAt,
-            sea_orm::sea_query::Expr::value(Some(lease_expires.to_string())),
-        )
-        .col_expr(
-            jobs::Column::LeaseGeneration,
-            sea_orm::sea_query::Expr::value(generation),
-        )
-        .col_expr(
-            jobs::Column::StartedAt,
-            sea_orm::sea_query::Expr::value(Some(started.clone())),
-        )
-        .col_expr(
-            jobs::Column::UpdatedAt,
-            sea_orm::sea_query::Expr::value(now_s.to_string()),
-        )
-        .col_expr(
-            jobs::Column::ErrorKind,
-            sea_orm::sea_query::Expr::value(Option::<String>::None),
-        )
-        .col_expr(
-            jobs::Column::ErrorMessage,
-            sea_orm::sea_query::Expr::value(Option::<String>::None),
-        );
-    if let Some(payload_json) = &payload_json {
-        update = update.col_expr(
-            jobs::Column::Payload,
-            sea_orm::sea_query::Expr::value(payload_json.clone()),
-        );
-    }
     let written_payload = payload_json;
-    let update = update
-        .filter(jobs::Column::Id.eq(&model.id))
-        .filter(jobs::Column::State.eq(JobState::Pending.as_str()))
-        .filter(jobs::Column::LeaseGeneration.eq(model.lease_generation));
-    let res = exec_bumped_via(db, store, update, LiveTopic::Jobs, Bump::Always).await?;
+    let claim = JobClaimWrite {
+        job_id: &model.id,
+        expected_generation: model.lease_generation,
+        attempt,
+        owner,
+        lease_expires,
+        generation,
+        started: &started,
+        now: now_s,
+        payload: written_payload.as_deref(),
+    };
+    let res = match store {
+        Some(store) => claim.run(store).await?,
+        None => {
+            let payload_json = written_payload.clone();
+            let mut update = jobs::Entity::update_many()
+                .col_expr(
+                    jobs::Column::State,
+                    sea_orm::sea_query::Expr::value(JobState::Running.as_str()),
+                )
+                .col_expr(
+                    jobs::Column::AttemptCount,
+                    sea_orm::sea_query::Expr::value(attempt),
+                )
+                .col_expr(
+                    jobs::Column::LeaseOwner,
+                    sea_orm::sea_query::Expr::value(Some(owner.to_string())),
+                )
+                .col_expr(
+                    jobs::Column::LeaseExpiresAt,
+                    sea_orm::sea_query::Expr::value(Some(lease_expires.to_string())),
+                )
+                .col_expr(
+                    jobs::Column::LeaseGeneration,
+                    sea_orm::sea_query::Expr::value(generation),
+                )
+                .col_expr(
+                    jobs::Column::StartedAt,
+                    sea_orm::sea_query::Expr::value(Some(started.clone())),
+                )
+                .col_expr(
+                    jobs::Column::UpdatedAt,
+                    sea_orm::sea_query::Expr::value(now_s.to_string()),
+                )
+                .col_expr(
+                    jobs::Column::ErrorKind,
+                    sea_orm::sea_query::Expr::value(Option::<String>::None),
+                )
+                .col_expr(
+                    jobs::Column::ErrorMessage,
+                    sea_orm::sea_query::Expr::value(Option::<String>::None),
+                );
+            if let Some(payload_json) = &payload_json {
+                update = update.col_expr(
+                    jobs::Column::Payload,
+                    sea_orm::sea_query::Expr::value(payload_json.clone()),
+                );
+            }
+                let update = update
+                .filter(jobs::Column::Id.eq(&model.id))
+                .filter(jobs::Column::State.eq(JobState::Pending.as_str()))
+                .filter(jobs::Column::LeaseGeneration.eq(model.lease_generation));
+            exec_bumped_via(db, None, update, LiveTopic::Jobs, Bump::Always).await?
+        }
+    };
     if res != 1 {
         return Ok(None);
     }
@@ -2176,6 +2192,99 @@ async fn claim_candidate_on<C: ConnectionTrait>(
     try_map_job(claimed)
         .map(Some)
         .map_err(|reason| LibraryError::Other(anyhow::anyhow!("claimed unreadable job: {reason}")))
+}
+
+/// The columns one job claim writes, run as a skip-locked claim.
+struct JobClaimWrite<'a> {
+    /// The job being claimed.
+    job_id: &'a str,
+    /// The lease generation the claimer read; the claim fails when the
+    /// row moved on since (a fence against a stale candidate).
+    expected_generation: i64,
+    /// The attempt count after this claim.
+    attempt: i64,
+    /// The lease owner (worker id).
+    owner: &'a str,
+    /// RFC 3339 lease expiry.
+    lease_expires: &'a str,
+    /// The lease generation after this claim (`expected_generation + 1`).
+    generation: i64,
+    /// RFC 3339 first start, kept across attempts.
+    started: &'a str,
+    /// RFC 3339 claim time; also the row's change stamp.
+    now: &'a str,
+    /// The rewritten payload of a resumed job, when it changes.
+    payload: Option<&'a str>,
+}
+
+impl JobClaimWrite<'_> {
+    /// Claims the job in one batch: an `UPDATE … WHERE id IN (SELECT id
+    /// FROM jobs WHERE id = ? AND state = 'pending' AND lease_generation =
+    /// ?)` marked as a skip-locked claim, then the live counter bump keyed
+    /// to the row's new change stamp.
+    ///
+    /// Choosing the row and claiming it stay one statement. On PostgreSQL
+    /// the subquery passes over a row another transaction holds (`FOR
+    /// UPDATE SKIP LOCKED`), so a losing claimer answers "not claimed" at
+    /// once instead of waiting for the winner to commit, and a claimer that
+    /// claimed nothing takes no counter lock either. SQLite runs the same
+    /// statement under its writer lock. Either way the generation guard
+    /// fences a stale candidate exactly as the compare-and-swap did.
+    ///
+    /// # Returns
+    ///
+    /// The rows claimed: `1`, or `0` when the job was not pending at the
+    /// read generation or another claimer holds it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError`] when the batch fails.
+    async fn run(&self, store: &LibraryStore) -> Result<u64> {
+        use crate::control_plane::batch::{exec, int, request, rows_affected, text};
+        let mut sets = String::from(
+            "state = 'running', attempt_count = ?, lease_owner = ?, lease_expires_at = ?, \
+             lease_generation = ?, started_at = ?, updated_at = ?, error_kind = NULL, \
+             error_message = NULL",
+        );
+        let mut params = vec![
+            int(self.attempt),
+            text(self.owner),
+            text(self.lease_expires),
+            int(self.generation),
+            text(self.started),
+            text(self.now),
+        ];
+        if let Some(payload) = self.payload {
+            sets.push_str(", payload = ?");
+            params.push(text(payload));
+        }
+        params.push(text(self.job_id));
+        params.push(int(self.expected_generation));
+        let claim = exec(
+            &format!(
+                "UPDATE jobs SET {sets} WHERE id IN (\
+                    SELECT id FROM jobs WHERE id = ? AND state = 'pending' \
+                    AND lease_generation = ?\
+                 )"
+            ),
+            params,
+        );
+        let statements = vec![
+            claim,
+            crate::control_plane::bump_if_stamped(LiveTopic::Jobs, self.now)?,
+        ];
+        let reply = store
+            .execute_host_batch_with(
+                request(&format!("jobs.claim:{}", Uuid::new_v4()), statements),
+                crate::sql_plan::TxnConcurrency {
+                    locks: Vec::new(),
+                    skip_locked_statements: vec![0],
+                },
+                8,
+            )
+            .await?;
+        Ok(rows_affected(&reply, 0))
+    }
 }
 
 /// Transactional quota reservation for one scratch path.

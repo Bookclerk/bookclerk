@@ -29,6 +29,7 @@ const {
   guestReplayPayload,
   runAdapterBatch,
   shouldSkipRemainingGuestWork,
+  streamsIncrementally,
 } = await import(join(dist, "db-adapter.js"));
 const { decodeExecuteStream } = await import(join(dist, "db-stream.js"));
 const { encodeExecuteReply } = await import(join(dist, "db-execute.js"));
@@ -828,6 +829,58 @@ async function readFrames(answer) {
   assert.equal(decoded.statements[0].rows[2].values[0].value.length, 300 * 1024);
   // With no target, one rows frame would pass a scalar and is halved.
   assert.deepEqual(decodeExecuteStream(encodeExecuteStream(reply, 2 ** 40), LIMITS), decoded);
+}
+
+// Transaction locks are taken once, before the first statement, and each
+// skip-locked claim runs with its hint; a batch with locks never streams.
+{
+  const engine = new Engine();
+  engine.db.exec("BEGIN");
+  const calls = [];
+  const req = request("write", (r) => ({
+    ...r,
+    locks: ["job-queue", "event-inflight:ab"],
+    skipLockedStatements: [1],
+  }));
+  await runAdapterBatch(
+    req,
+    {
+      lock: async (names) => {
+        assert.equal(engine.ran.length, 0, "locks come before the first statement");
+        calls.push(["lock", [...names]]);
+      },
+      run: async (s) => {
+        calls.push(["run", false]);
+        return engine.run(s);
+      },
+      runSkipLocked: async (s) => {
+        calls.push(["run", true]);
+        return engine.run(s);
+      },
+    },
+    OPTIONS,
+  );
+  engine.db.exec("ROLLBACK");
+  assert.deepEqual(calls[0], ["lock", ["job-queue", "event-inflight:ab"]]);
+  assert.equal(calls.filter((c) => c[0] === "lock").length, 1);
+  assert.deepEqual(
+    calls.slice(1, 4).map((c) => c[1]),
+    [false, true, false],
+  );
+  // A single-writer adapter without `lock` still runs the batch.
+  engine.db.exec("BEGIN");
+  const reply = await runAdapterBatch(req, { run: async (s) => engine.run(s) }, OPTIONS);
+  engine.db.exec("ROLLBACK");
+  assert.equal(reply.statements.length, 4);
+  const read = {
+    operationId: "r",
+    statements: [
+      { sql: "SELECT 1", parameters: [], kind: "select", maxRows: 1, resultSelection: "rows" },
+    ],
+    receipt: { guestLen: 0, guestHash: "" },
+  };
+  assert.equal(streamsIncrementally(read), true);
+  assert.equal(streamsIncrementally({ ...read, locks: ["job-queue"] }), false);
 }
 
 console.log("db-adapter ok");

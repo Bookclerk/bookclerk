@@ -1,0 +1,121 @@
+//! Named transaction locks the host takes for COUNT+mutate admissions.
+//!
+//! A host batch names its locks on the request
+//! (`AdapterExecuteRequest.locks`); the database plugin takes them before
+//! the first statement, inside the batch's transaction, and the engine
+//! releases them when that transaction ends (see
+//! [`bookclerk_plugin_abi::db_locks`] and the SQL contract's "Locks and
+//! claims" section). A lock gives exclusion, never a fresher view: under
+//! `READ COMMITTED` every later statement reads what committed before it
+//! started, which is what makes `COUNT` then `INSERT` safe.
+//!
+//! These replace the `bookclerk_slots` rows that only ever served as a
+//! write lock (`job-queue`, `event-inflight:…`): a slot bump wrote one row
+//! and one WAL record per admission, the named lock writes nothing.
+
+use bookclerk_plugin_abi::TxnLockName;
+use sea_orm::{ConnectionTrait, DatabaseBackend, StreamTrait};
+use sha2::{Digest, Sha256};
+
+use crate::error::{LibraryError, Result};
+
+/// Lock name for job admission and scratch-quota reservation.
+pub const JOB_QUEUE_LOCK: &str = "job-queue";
+
+/// The lock that serializes job admission (`COUNT` of active jobs then
+/// `INSERT`) and scratch-quota reservation (`SUM` then `UPDATE`).
+#[must_use]
+pub fn job_queue_lock() -> TxnLockName {
+    // A constant inside the name grammar; `lock_names_satisfy_the_grammar` pins it.
+    #[allow(clippy::expect_used)]
+    TxnLockName::parse(JOB_QUEUE_LOCK).expect("constant lock name")
+}
+
+/// The lock that serializes in-flight event claims for one plugin and
+/// resource class (`COUNT` of running deliveries then the claim `UPDATE`).
+///
+/// Plugin ids and class names are free text, so the name carries a digest
+/// of both rather than the text: it always fits the lock-name grammar and
+/// two different pairs never share a lock in practice.
+#[must_use]
+pub fn event_inflight_lock(plugin_id: &str, resource_class: &str) -> TxnLockName {
+    let class = if resource_class.trim().is_empty() {
+        crate::EVENT_RESOURCE_CLASS_NETWORK
+    } else {
+        resource_class.trim()
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(plugin_id.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(class.as_bytes());
+    let digest = hasher.finalize();
+    let name = format!("event-inflight:{}", hex::encode(&digest[..16]));
+    // 15 bytes of prefix plus 32 lowercase hex digits: always inside the
+    // grammar and under the length cap.
+    #[allow(clippy::expect_used)]
+    TxnLockName::parse(&name).expect("digest lock name")
+}
+
+/// Takes `locks` on the caller's open transaction, for the in-process
+/// fallbacks local tools and tests run without a database plugin.
+///
+/// PostgreSQL takes the advisory locks the adapter would. SQLite has one
+/// writer and a deferred `BEGIN` does not claim it, so this runs one
+/// statement that writes nothing (a zero-row `UPDATE`) and claims the
+/// writer lock, as the adapter's `BEGIN IMMEDIATE` does; reads after it
+/// then cannot race another writer.
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Orm`] when a lock statement fails, or
+/// [`LibraryError::Other`] on an engine Bookclerk does not support.
+pub async fn lock_in_process<C>(db: &C, in_process: bool, locks: &[TxnLockName]) -> Result<()>
+where
+    C: ConnectionTrait + StreamTrait,
+{
+    if locks.is_empty() {
+        return Ok(());
+    }
+    match ConnectionTrait::get_database_backend(db) {
+        DatabaseBackend::Postgres => bookclerk_db_exec::acquire_txn_locks(db, locks)
+            .await
+            .map_err(LibraryError::from_db_err),
+        DatabaseBackend::Sqlite => {
+            const CLAIM_WRITER: &str =
+                "UPDATE bookclerk_slots SET bump = bump WHERE slot_key = ? AND bump < 0";
+            crate::sql_plan::execute_sql_on(
+                in_process,
+                db,
+                CLAIM_WRITER,
+                [JOB_QUEUE_LOCK.into()],
+                crate::migrations::host_sql_type_env(),
+            )
+            .await
+            .map(|_| ())
+        }
+        _ => Err(LibraryError::Other(anyhow::anyhow!(
+            "transaction locks need PostgreSQL or SQLite"
+        ))),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_names_satisfy_the_grammar() {
+        assert_eq!(job_queue_lock().as_str(), JOB_QUEUE_LOCK);
+        let a = event_inflight_lock("Some Plugin/ID", "");
+        assert!(a.as_str().starts_with("event-inflight:"));
+        assert_eq!(a, event_inflight_lock("Some Plugin/ID", "network"));
+        assert_ne!(a, event_inflight_lock("Some Plugin/ID", "cpu"));
+        assert_ne!(a, event_inflight_lock("other", "network"));
+        // A plugin/class split at another place is another lock.
+        assert_ne!(
+            event_inflight_lock("ab", "c"),
+            event_inflight_lock("a", "bc")
+        );
+    }
+}

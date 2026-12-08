@@ -3822,13 +3822,8 @@ async fn lock_plugin_in_flight<C>(
 where
     C: ConnectionTrait + StreamTrait,
 {
-    let class = if resource_class.trim().is_empty() {
-        EVENT_RESOURCE_CLASS_NETWORK
-    } else {
-        resource_class.trim()
-    };
-    let key = crate::sql_plan::event_inflight_slot(plugin_id, class);
-    crate::sql_plan::lock_serialization_slot(db, in_process, &key).await
+    let lock = crate::sql_plan::event_inflight_lock(plugin_id, resource_class);
+    crate::sql_plan::lock_in_process(db, in_process, &[lock]).await
 }
 
 async fn plugin_in_flight_at_cap<C: ConnectionTrait>(

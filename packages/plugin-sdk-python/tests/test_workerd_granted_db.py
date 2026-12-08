@@ -39,6 +39,8 @@ _CAPS = {
     "maxTransactionMillis": 10_000,
     "maxSnapshotMillis": 900_000,
     "maxAdapterHandles": 32,
+    "nativeTransactionLocks": False,
+    "skipLockedClaims": False,
 }
 
 

@@ -1115,7 +1115,8 @@ pub async fn guest_execute_atomic(
 ///
 /// Only SQLite serves one (its library file and each binding file run in
 /// WAL with read connections), and only for a batch whose every statement
-/// is a `SELECT` returning rows, with no guest receipt to write. The host
+/// is a `SELECT` returning rows, with no guest receipt to write and no
+/// transaction lock to take (a lock is held by the writer). The host
 /// wraps a read-only guest batch without a receipt, so every guest read
 /// qualifies. Such a batch skips the writer gate: its
 /// `BEGIN` opens on a read connection (see
@@ -1124,6 +1125,7 @@ pub async fn guest_execute_atomic(
 fn reads_beside_writer(conn: &DatabaseConnection, envelope: &AdapterExecuteRequest) -> bool {
     conn.get_database_backend() == DbBackend::Sqlite
         && envelope.guest_receipt.is_absent()
+        && envelope.locks.is_empty()
         && !envelope.request.statements.is_empty()
         && envelope.request.statements.iter().all(|stmt| {
             let select = match stmt.kind {
