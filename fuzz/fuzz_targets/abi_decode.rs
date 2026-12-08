@@ -107,6 +107,7 @@ fuzz_target!(|data: &[u8]| {
                     decode_notifications_reply_bytes(&again).expect("decode again"),
                     heard
                 );
+                check_admission(&heard);
             }
             Err(err) => check_limit_parsers(&err),
         },
@@ -115,6 +116,31 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 });
+
+/// The host admits a guest's notifications answer
+/// ([`bookclerk_plugin_abi::DbNotifications::admit`]) exactly when an
+/// independent membership and uniqueness check over the channel names
+/// accepts it, and admitting changes nothing. The subscribed set is the
+/// host's commit topics.
+fn check_admission(heard: &bookclerk_plugin_abi::DbNotifications) {
+    const SUBSCRIBED: [&str; 5] = ["jobs", "events", "deliveries", "control", "links"];
+    let subscribed: Vec<_> = SUBSCRIBED
+        .iter()
+        .map(|name| bookclerk_plugin_abi::SubscriptionChannel::parse(name).expect("valid name"))
+        .collect();
+    let names: Vec<&str> = heard.channels.iter().map(|c| c.as_str()).collect();
+    let mut seen = std::collections::HashSet::new();
+    let expected = names
+        .iter()
+        .all(|name| SUBSCRIBED.contains(name) && seen.insert(*name));
+    match heard.clone().admit(&subscribed) {
+        Ok(admitted) => {
+            assert!(expected, "admitted an answer the oracle refuses: {names:?}");
+            assert_eq!(&admitted, heard, "admitting changes nothing");
+        }
+        Err(_) => assert!(!expected, "refused an answer the oracle accepts: {names:?}"),
+    }
+}
 
 /// Runs the host-side limit parsers over a guest-produced error.
 fn check_limit_parsers(err: &PluginError) {

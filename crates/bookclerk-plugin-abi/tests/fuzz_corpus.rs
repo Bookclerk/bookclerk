@@ -129,16 +129,50 @@ fn fuzz_corpus_abi_decode_does_not_panic() {
                             .expect("re-encode");
                     assert_eq!(
                         bookclerk_plugin_abi::decode_notifications_reply_bytes(&again).ok(),
-                        Some(heard),
+                        Some(heard.clone()),
                         "{}: a notifications reply must round-trip",
                         path.display()
                     );
+                    check_admission(&heard, &path);
                 }
             }
             generated => {
                 let _ = bookclerk_plugin_abi::read_any_message(generated - HAND_WRITTEN, bytes);
             }
         }
+    }
+}
+
+/// The `abi_decode` admission oracle: the host admits a notifications
+/// answer exactly when every channel is one of the commit topics and none
+/// repeats, and admitting changes nothing.
+// Test helper: the fixed topic names always parse.
+#[allow(clippy::expect_used)]
+fn check_admission(heard: &bookclerk_plugin_abi::DbNotifications, path: &Path) {
+    const SUBSCRIBED: [&str; 5] = ["jobs", "events", "deliveries", "control", "links"];
+    let subscribed: Vec<_> = SUBSCRIBED
+        .iter()
+        .map(|name| bookclerk_plugin_abi::SubscriptionChannel::parse(name).expect("valid name"))
+        .collect();
+    let names: Vec<&str> = heard.channels.iter().map(|c| c.as_str()).collect();
+    let mut seen = std::collections::HashSet::new();
+    let expected = names
+        .iter()
+        .all(|name| SUBSCRIBED.contains(name) && seen.insert(*name));
+    let admitted = heard.clone().admit(&subscribed);
+    assert_eq!(
+        admitted.is_ok(),
+        expected,
+        "{}: admission disagrees with the oracle for {names:?}",
+        path.display()
+    );
+    if let Ok(admitted) = admitted {
+        assert_eq!(
+            &admitted,
+            heard,
+            "{}: admitting changes nothing",
+            path.display()
+        );
     }
 }
 
@@ -196,6 +230,17 @@ fn subscription_reply_seeds_are_current() {
     let heard_err =
         encoded_notifications_reply_bytes(Err(PluginError::unavailable("listener lost")))
             .expect("encode");
+    let channels = |names: &[&str]| DbNotifications {
+        channels: names
+            .iter()
+            .map(|name| SubscriptionChannel::parse(name).expect("valid"))
+            .collect(),
+        resynced: false,
+    };
+    let repeated = channels(&["jobs", "jobs"]);
+    let heard_repeat = encoded_notifications_reply_bytes(Ok(repeated.clone())).expect("encode");
+    let stray = channels(&["stray"]);
+    let heard_stray = encoded_notifications_reply_bytes(Ok(stray.clone())).expect("encode");
 
     assert_eq!(
         decode_subscription_reply_bytes(&subscribed).expect("ok"),
@@ -238,7 +283,15 @@ fn subscription_reply_seeds_are_current() {
         ("notifications_reply_ok.bin", total + 3, &heard_ok),
         ("notifications_reply_resynced.bin", total + 3, &resynced_ok),
         ("notifications_reply_err.bin", total + 3, &heard_err),
+        ("notifications_reply_repeat.bin", total + 3, &heard_repeat),
+        ("notifications_reply_stray.bin", total + 3, &heard_stray),
     ]);
+    // Both decode (the codec checks only bounds and names); the host's
+    // admission refuses them.
+    for (bytes, heard) in [(&heard_repeat, repeated), (&heard_stray, stray)] {
+        assert_eq!(decode_notifications_reply_bytes(bytes).expect("ok"), heard);
+        check_admission(&heard, Path::new("seed"));
+    }
 }
 
 /// Seeds for the unit-handle replies `abi_decode` appends after the
