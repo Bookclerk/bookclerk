@@ -343,21 +343,32 @@ impl LibraryStore {
                         params,
                     ));
                 }
+                // Without a notification choice the column is not written,
+                // so a change saved since `notify` was read stays.
+                let (notify_set, mut params) = match choice.notify {
+                    Some(chosen) => ("notify = ?, ", vec![batch::int(i64::from(chosen))]),
+                    None => ("", Vec::new()),
+                };
+                let mut head = vec![
+                    batch::text(&entity.id),
+                    batch::int_opt(identity_id.or(keeper.identity_id)),
+                ];
+                head.append(&mut params);
+                head.extend([
+                    batch::text_opt(wish_track.as_deref()),
+                    batch::text(&created_at),
+                    batch::text(&now),
+                    batch::text(&subject_key),
+                    batch::text(choice.kind.as_str()),
+                    batch::text(&keeper.entity_id),
+                ]);
                 statements.push(batch::exec(
-                    "UPDATE patron_follows SET entity_id = ?, identity_id = ?, notify = ?, \
-                     wish_track = ?, created_at = ?, updated_at = ? \
-                     WHERE subject_key = ? AND entity_kind = ? AND entity_id = ?",
-                    vec![
-                        batch::text(&entity.id),
-                        batch::int_opt(identity_id.or(keeper.identity_id)),
-                        batch::int(i64::from(notify)),
-                        batch::text_opt(wish_track.as_deref()),
-                        batch::text(&created_at),
-                        batch::text(&now),
-                        batch::text(&subject_key),
-                        batch::text(choice.kind.as_str()),
-                        batch::text(&keeper.entity_id),
-                    ],
+                    &format!(
+                        "UPDATE patron_follows SET entity_id = ?, identity_id = ?, {notify_set}\
+                         wish_track = ?, created_at = ?, updated_at = ? \
+                         WHERE subject_key = ? AND entity_kind = ? AND entity_id = ?"
+                    ),
+                    head,
                 ));
                 let operation_id = format!("follow-set-{}", Uuid::new_v4());
                 self.execute_host_batch(batch::request(&operation_id, statements))

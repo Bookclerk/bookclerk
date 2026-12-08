@@ -377,8 +377,6 @@ pub(crate) async fn run_catalog_fill(
     let scheme = source.plugin_key().to_string();
     let mut listed = 0usize;
     let mut books = 0usize;
-    // Whether this run queued a follow check for the books it pooled.
-    let mut check_queued = false;
     let mut tried: BTreeSet<(String, String, String, String)> = BTreeSet::new();
     'run: while listed < TARGETS_PER_RUN {
         let day = Utc::now().format("%Y-%m-%d").to_string();
@@ -426,13 +424,13 @@ pub(crate) async fn run_catalog_fill(
                     .await;
             remaining = remaining.saturating_sub(report.calls);
             // New titles a follower may want to hear about, or a followed
-            // series to wish for: queued as soon as any are pooled, so a
-            // later page that fails, or an error that ends the run, does
-            // not leave them unchecked. The debounce folds the rest of the
-            // run in.
-            if report.books > 0 && !check_queued {
+            // series to wish for: queued for every target that pooled any,
+            // so a later page that fails, or an error that ends the run,
+            // does not leave them unchecked. A check already waiting takes
+            // this one's place, and one already running gets a check after
+            // it, so a long fill is covered to its end.
+            if report.books > 0 {
                 crate::follows::queue_check(state, crate::follows::CHECK_DEBOUNCE).await;
-                check_queued = true;
             }
             library
                 .add_catalog_fill_calls(&scheme, &day, report.calls)

@@ -1219,7 +1219,17 @@ pub async fn fetch_allocated_subject_candidates(
                 .into_iter()
                 .filter(|c| c.store_key == store_id)
                 .filter(|c| still_browsed(c.starter_genre.as_deref(), &browsed))
-                .filter(|c| !seen.contains_key(&c.listing.id))
+                .filter(|c| {
+                    // A listing this fetch found again keeps the kept row's
+                    // other origins beside its fresh one.
+                    let Some(&at) = seen.get(&c.listing.id) else {
+                        return true;
+                    };
+                    if let Some(row) = rows.get_mut(at) {
+                        join_other_origin(&mut row.origin, &c.origin);
+                    }
+                    false
+                })
                 .filter_map(|c| {
                     let origin = if followed.is_some() {
                         without_follow_origin(&c.origin)?
@@ -1725,11 +1735,31 @@ fn join_follow_origin(origin: &mut String, other: &str) {
 /// else is left. A fetch reads the follows afresh, so a stored follow part
 /// may name one the subject no longer has.
 fn without_follow_origin(origin: &str) -> Option<String> {
+    if !from_a_follow(origin) {
+        return Some(origin.to_string());
+    }
     let rest: Vec<&str> = origin
         .split("; ")
-        .filter(|part| !part.starts_with(FOLLOW_ORIGIN))
+        .filter(|part| !part.is_empty() && !part.starts_with(FOLLOW_ORIGIN))
         .collect();
-    (!rest.is_empty() && rest.iter().any(|p| !p.is_empty())).then(|| rest.join("; "))
+    (!rest.is_empty()).then(|| rest.join("; "))
+}
+
+/// Adds the parts of `other` that do not name a follow to `origin`, for a
+/// kept row whose listing a follow found again: the follow part is fresh,
+/// the rest (a deal, a seed) is kept.
+fn join_other_origin(origin: &mut String, other: &str) {
+    for part in other
+        .split("; ")
+        .filter(|p| !p.is_empty() && !p.starts_with(FOLLOW_ORIGIN))
+    {
+        if !origin.split("; ").any(|have| have == part) {
+            if !origin.is_empty() {
+                origin.push_str("; ");
+            }
+            origin.push_str(part);
+        }
+    }
 }
 
 /// Origin of a candidate a follow brings, before the followed name; the
@@ -7385,6 +7415,11 @@ mod tests {
             Some("chirp top deals")
         );
         assert_eq!(without_follow_origin("you follow Saga"), None);
+        // A row with no origin at all is kept as it is.
+        assert_eq!(without_follow_origin("").as_deref(), Some(""));
+        let mut fresh = String::from("you follow Saga");
+        join_other_origin(&mut fresh, "chirp top deals; you follow Old");
+        assert_eq!(fresh, "you follow Saga; chirp top deals");
         let mut empty = String::new();
         join_follow_origin(&mut empty, "you follow Saga");
         assert_eq!(empty, "you follow Saga");

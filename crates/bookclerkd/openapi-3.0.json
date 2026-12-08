@@ -31710,15 +31710,11 @@
           "400": {
             "description": "A `kind` that is not `series`, `author` or `narrator`, refused as plain text.",
             "content": {
-              "application/json": {
+              "text/plain": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiError"
+                  "type": "string"
                 },
-                "example": {
-                  "error": "bad_request",
-                  "message": "The request could not be understood.",
-                  "status": 400
-                }
+                "example": "Invalid URL: unknown variant `editor`, expected one of `series`, `author`, `narrator`"
               }
             }
           },

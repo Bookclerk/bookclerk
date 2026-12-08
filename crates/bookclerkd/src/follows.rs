@@ -419,7 +419,7 @@ async fn follow_checked(
     ),
     responses(
         (status = 204, description = "The follow is gone."),
-        (status = 400, description = "A `kind` that is not `series`, `author` or `narrator`, refused as plain text."),
+        (status = 400, description = "A `kind` that is not `series`, `author` or `narrator`, refused as plain text.", body = String, content_type = "text/plain", example = json!("Invalid URL: unknown variant `editor`, expected one of `series`, `author`, `narrator`")),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 404, description = "The caller does not follow it.", body = ErrorMessage, example = json!({"error": "not following"})),
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
@@ -682,21 +682,44 @@ async fn check_one(
     started: chrono::DateTime<Utc>,
     done: &mut BTreeSet<(String, FollowKind, String)>,
 ) -> anyhow::Result<(bool, usize)> {
-    const ROUTE: &str = "follow_check";
     let Some(followed) = library
         .followed_works(stored.kind, &stored.entity_id)
         .await?
     else {
         return Ok((false, 0));
     };
-    if !done.insert((
+    let key = (
         stored.subject_key.clone(),
         stored.kind,
         followed.entity.id.clone(),
-    )) {
+    );
+    if done.contains(&key) {
         library.mark_follow_seen(stored, started).await?;
         return Ok((false, 0));
     }
+    // Done only once checked: a failed check leaves the other rows of the
+    // follow unmarked too, so the retry still finds its titles new.
+    let checked = check_followed(state, library, stored, &followed, started).await;
+    if checked.is_ok() {
+        done.insert(key);
+    }
+    checked
+}
+
+/// Checks the follow `stored` names, whose series or person is
+/// `followed`; see [`check_one`].
+///
+/// # Errors
+///
+/// Returns the library error.
+async fn check_followed(
+    state: &AppState,
+    library: &LibraryStore,
+    stored: &FollowRow,
+    followed: &FollowedWorks,
+    started: chrono::DateTime<Utc>,
+) -> anyhow::Result<(bool, usize)> {
+    const ROUTE: &str = "follow_check";
     let Some(row) = library
         .effective_follow_row(&stored.subject_key, stored.kind, &followed.entity.id)
         .await?
@@ -785,7 +808,7 @@ async fn check_one(
             visible.into_iter().filter(|w| !held.contains(w)).collect()
         };
         if !new.is_empty() {
-            sent = notify_new_titles(state, library, user_id, row.kind, &followed, &new).await?;
+            sent = notify_new_titles(state, library, user_id, row.kind, followed, &new).await?;
         }
     }
     library.mark_follow_seen(&row, started).await?;

@@ -297,7 +297,10 @@ async fn a_followed_track_is_wished_for_once() {
                 .unwrap(),
             0
         );
-        let only_second = std::collections::BTreeSet::from([works[1].clone()]);
+        // The entry first in the order the helper reads them (by id), so
+        // the limited call below must skip it to make its one wish.
+        let first = works.iter().min().expect("works").clone();
+        let only_second = std::collections::BTreeSet::from([first]);
         assert_eq!(
             store
                 .wish_followed_track(None, &works, "narration:full:en", Some(&only_second), 10)
