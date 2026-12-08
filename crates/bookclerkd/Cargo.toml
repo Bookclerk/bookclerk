@@ -34,6 +34,7 @@ bookclerk-config.workspace = true
 bookclerk-enrich.workspace = true
 bookclerk-acquire.workspace = true
 bookclerk-library.workspace = true
+bookclerk-observability.workspace = true
 bookclerk-media.workspace = true
 bookclerk-cover.workspace = true
 # Upload ingest: archive caps, resolver drafts and tag evidence.

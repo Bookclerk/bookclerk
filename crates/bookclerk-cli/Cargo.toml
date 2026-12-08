@@ -25,6 +25,7 @@ bookclerk-config.workspace = true
 bookclerk-enrich.workspace = true
 bookclerk-acquire.workspace = true
 bookclerk-library.workspace = true
+bookclerk-observability.workspace = true
 bookclerk-media.workspace = true
 bookclerk-migrate.workspace = true
 bookclerk-node-client.workspace = true

@@ -92,6 +92,9 @@ type MetadataFilesCall = EntrypointCall<dyn bookclerk_plugin_sdk::MetadataFiles>
 /// Typed call against the opened `notifier` entrypoint.
 type NotifierCall = EntrypointCall<dyn bookclerk_plugin_sdk::Notifier>;
 
+/// Typed call against the opened `observabilityDestination` entrypoint.
+type ObservabilityCall = EntrypointCall<dyn bookclerk_plugin_abi::ObservabilityDestination>;
+
 /// Typed call against the opened `ai` entrypoint.
 type AiCall = EntrypointCall<dyn bookclerk_plugin_sdk::AiModels>;
 
@@ -233,6 +236,12 @@ enum Work {
     Ai {
         /// Typed call; replies through the sender it captured.
         call: AiCall,
+    },
+    /// One typed `observabilityDestination` method on the opened primary
+    /// entrypoints.
+    ObservabilityDestination {
+        /// Typed call; replies through the sender it captured.
+        call: ObservabilityCall,
     },
     /// One typed `provisioning` method on the opened primary entrypoints.
     Provisioning {
@@ -426,6 +435,7 @@ impl Work {
             Work::MetadataFiles { .. } => "metadata_files",
             Work::Notifier { .. } => "notifier",
             Work::Ai { .. } => "ai",
+            Work::ObservabilityDestination { .. } => "observabilityDestination",
             Work::Provisioning { .. } => "provisioning",
             Work::Ingress { .. } => "ingress",
             Work::SocketHandler { .. } => "socket_handler",
@@ -1858,6 +1868,27 @@ impl PluginSession {
             + 'static,
     {
         self.entrypoint_call(call, |call| Work::Ai { call }).await
+    }
+
+    /// One typed `observabilityDestination` method (`logs`, `traces` or
+    /// `metrics`) on the opened primary entrypoints.
+    ///
+    /// `call` runs on the vat thread; its output crosses back to the caller's
+    /// runtime.
+    ///
+    /// # Errors
+    ///
+    /// Returns a plugin error when the guest did not export
+    /// `observabilityDestination` or the method fails.
+    pub async fn observability_destination<T, F, Fut>(&self, call: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Box<dyn bookclerk_plugin_abi::ObservabilityDestination>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = std::result::Result<T, bookclerk_plugin_sdk::PluginError>>
+            + 'static,
+    {
+        self.entrypoint_call(call, |call| Work::ObservabilityDestination { call })
+            .await
     }
 
     /// One typed `provisioning` method (`provision` or `deprovision`) on
@@ -4254,12 +4285,14 @@ impl DbSessions {
 /// * `calls` - The vat's count of running calls.
 /// * `scope` - The calls the plugin process is serving.
 /// * `session_cancel` - The session's fence.
+/// * `plugin` - The plugin key, named on the call's span.
 fn dispatch_db_call(
     admitted: Admitted<DbWork>,
     sessions: &std::cell::RefCell<DbSessions>,
     calls: &DbCallsInFlight,
     scope: &crate::call_scope::CallScope,
     session_cancel: &Arc<AtomicBool>,
+    plugin: &str,
 ) {
     let Admitted {
         work,
@@ -4268,7 +4301,12 @@ fn dispatch_db_call(
     } = admitted;
     // The call runs in the caller's trace, and stays in flight (so the
     // guest's stderr lines are filed under it) until its task ends.
-    let call_span = tracing::info_span!(parent: &caller, "plugin.call", method = work.label());
+    let call_span = tracing::info_span!(
+        parent: &caller,
+        "plugin.call",
+        method = work.label(),
+        plugin = %plugin
+    );
     let in_flight = scope.begin(call_span.clone());
     // Entered only while the task is spawned, which carries the span into it.
     let _entered = call_span.enter();
@@ -4369,6 +4407,9 @@ fn vat_thread(
         let _ = ready.send(Err(PluginError::message("plugin spawn already released")));
         return;
     };
+    // Each call's span names the plugin, so observability destinations can
+    // attribute the call and its invocation log.
+    let plugin_label = spawned.id.clone();
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -4509,6 +4550,7 @@ fn vat_thread(
                     let calls = calls.clone();
                     let session_cancel = Arc::clone(&session_cancel);
                     let stop = Arc::clone(&stop);
+                    let plugin_label = plugin_label.clone();
                     async move {
                         loop {
                             let admitted = tokio::select! {
@@ -4517,7 +4559,14 @@ fn vat_thread(
                                 admitted = db_rx.recv() => admitted,
                             };
                             let Some(admitted) = admitted else { break };
-                            dispatch_db_call(admitted, &db, &db_calls, &calls, &session_cancel);
+                            dispatch_db_call(
+                                admitted,
+                                &db,
+                                &db_calls,
+                                &calls,
+                                &session_cancel,
+                                &plugin_label,
+                            );
                         }
                     }
                 });
@@ -4590,7 +4639,8 @@ fn vat_thread(
                     let call_span = tracing::info_span!(
                         parent: &caller,
                         "plugin.call",
-                        method = work.label()
+                        method = work.label(),
+                        plugin = %plugin_label
                     );
                     let in_flight = calls.begin(call_span.clone());
                     // Held until the call ends; a call that keeps running
@@ -4928,6 +4978,23 @@ fn vat_thread(
                                 |eps| {
                                     eps.notifier.clone().map(|stub| {
                                         Box::new(stub) as Box<dyn bookclerk_plugin_sdk::Notifier>
+                                    })
+                                },
+                                call,
+                            );
+                            let _ = with_session(&session_cancel, &mut child, &mut guest, open)
+                                .await;
+                        }
+                        Work::ObservabilityDestination { call } => {
+                            let open = run_entrypoint_call(
+                                &client,
+                                &account_id,
+                                &mut primary,
+                                "observabilityDestination",
+                                |eps| {
+                                    eps.observability_destination.clone().map(|stub| {
+                                        Box::new(stub)
+                                            as Box<dyn bookclerk_plugin_abi::ObservabilityDestination>
                                     })
                                 },
                                 call,
@@ -6478,6 +6545,7 @@ mod tests {
             Work::MetadataFiles { call: noop() },
             Work::Notifier { call: noop() },
             Work::Ai { call: noop() },
+            Work::ObservabilityDestination { call: noop() },
             Work::Provisioning { call: noop() },
             Work::Ingress { call: noop() },
             Work::SocketHandler { call: noop() },

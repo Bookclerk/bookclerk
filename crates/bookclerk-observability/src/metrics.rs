@@ -121,10 +121,7 @@ impl BuiltInMetrics {
                 "bookclerk.invocation.duration",
                 "Wall time of each unit of work",
             ),
-            http_duration: seconds(
-                "http.server.request.duration",
-                "Duration of web requests",
-            ),
+            http_duration: seconds("http.server.request.duration", "Duration of web requests"),
             job_duration: seconds("bookclerk.job.duration", "Duration of job runs"),
             dropped: meter
                 .u64_counter("bookclerk.observability.dropped")
@@ -184,7 +181,8 @@ impl BuiltInMetrics {
                     &[
                         KeyValue::new(
                             "kind",
-                            attribute(span, "job_kind").map_or_else(String::new, |k| k.into_owned()),
+                            attribute(span, "job_kind")
+                                .map_or_else(String::new, |k| k.into_owned()),
                         ),
                         KeyValue::new("outcome", outcome.as_str()),
                     ],
@@ -245,7 +243,9 @@ pub fn data_points(request: &ExportMetricsServiceRequest) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opentelemetry::trace::{SpanContext, SpanId, SpanKind, Status, TraceFlags, TraceId, TraceState};
+    use opentelemetry::trace::{
+        SpanContext, SpanId, SpanKind, Status, TraceFlags, TraceId, TraceState,
+    };
     use opentelemetry::InstrumentationScope;
     use opentelemetry_sdk::trace::{SpanEvents, SpanLinks};
     use std::time::SystemTime;

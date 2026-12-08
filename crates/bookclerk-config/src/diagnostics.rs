@@ -863,7 +863,10 @@ fn without_repeated_span_fields(
 /// # Returns
 ///
 /// The redacted value, or `None` when the span has no such field.
-pub(crate) fn span_field<R>(span: &tracing_subscriber::registry::SpanRef<'_, R>, name: &str) -> Option<String>
+pub(crate) fn span_field<R>(
+    span: &tracing_subscriber::registry::SpanRef<'_, R>,
+    name: &str,
+) -> Option<String>
 where
     R: for<'a> LookupSpan<'a>,
 {

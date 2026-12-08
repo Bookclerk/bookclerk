@@ -148,6 +148,13 @@ enum Commands {
         /// Nested `nodes` verb (list, set, label).
         command: commands::nodes::NodesCommand,
     },
+    /// Observability: which logs, traces and metrics go to which
+    /// observability destinations.
+    Observability {
+        #[command(subcommand)]
+        /// Nested `observability` verb (get, set).
+        command: commands::observability::ObservabilityCommand,
+    },
     /// The library's people: patron scopes, member controls and
     /// Administrator switches.
     Users {
@@ -450,6 +457,9 @@ async fn run(cli: Cli, config: Config) -> anyhow::Result<()> {
         Commands::Events { command } => commands::events::run(command, &config, format).await,
         Commands::Ingress { command } => commands::ingress::run(command, &config, format).await,
         Commands::Nodes { command } => commands::nodes::run(command, &config, format).await,
+        Commands::Observability { command } => {
+            commands::observability::run(command, &config, format).await
+        }
         Commands::Libraries { command } => commands::libraries::run(command, &config, format).await,
         Commands::Queues { command } => commands::queues::run(command, &config, format).await,
         Commands::Users { command } => commands::users::run(command, &config, format).await,

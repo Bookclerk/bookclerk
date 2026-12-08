@@ -1,0 +1,387 @@
+//! Observability on this node: the pipeline from the tap to observability
+//! destinations, its settings refresh, and the `core.observability` web API.
+//!
+//! The pipeline itself lives in `bookclerk-observability` and knows nothing
+//! about plugins; [`IntegrationSender`] hands its batches to destination
+//! plugin instances running here. Each node sends its own logs, traces and
+//! metrics through the destinations deployed on it, and re-reads the
+//! settings document on every `configuration.changed` delivery plus a slow
+//! backstop, so a change applies everywhere without a restart.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use bookclerk_library::control_plane::{
+    list_all_plugin_instances, load_library_row, load_observability_settings,
+    load_or_create_node_identity, replace_observability_settings, ConfigActor,
+    ObservabilityReplace,
+};
+use bookclerk_observability::settings::{
+    check_destinations, destination_name, ObservabilitySettingsV1,
+};
+use bookclerk_observability::{
+    DestinationKey, Pipeline, Plan, ResourceBase, RunningDestination, Sender,
+};
+use bookclerk_plugin_abi::{ObservabilityBatch, ObservabilityOutcome, PluginError};
+use bookclerk_plugin_manifest::ObservabilityManifest;
+use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
+
+use crate::api::AppState;
+use crate::config_authority::{events_error, RevisionConflict};
+use crate::http_error::ErrorMessage;
+
+/// The process's pipeline, once [`start`] ran.
+static PIPELINE: OnceLock<Pipeline> = OnceLock::new();
+
+/// Wakes the settings refresh.
+static REFRESH: Notify = Notify::const_new();
+
+/// Slowest the plan is re-resolved without a wake: picks up destination
+/// instances that started or stopped here.
+const BACKSTOP: Duration = Duration::from_secs(30);
+
+/// Hands batches to destination plugin instances running on this node.
+struct IntegrationSender {
+    /// The daemon, without keeping it alive.
+    state: Weak<AppState>,
+}
+
+#[async_trait]
+impl Sender for IntegrationSender {
+    async fn send(
+        &self,
+        destination: &DestinationKey,
+        batch: ObservabilityBatch,
+    ) -> Result<ObservabilityOutcome, PluginError> {
+        let Some(state) = self.state.upgrade() else {
+            return Err(PluginError::unavailable("the daemon is stopping"));
+        };
+        let integration = {
+            let integrations = state.integrations.read().await;
+            integrations
+                .all()
+                .iter()
+                .find(|i| i.plugin_instance_id() == Some(destination.0.as_str()))
+                .cloned()
+        };
+        let Some(integration) = integration else {
+            return Err(PluginError::unavailable(
+                "the destination instance is not running on this node",
+            ));
+        };
+        integration
+            .observability_send(batch)
+            .await
+            .unwrap_or_else(|err| Err(PluginError::unavailable(err.to_string())))
+    }
+
+    fn is_awake(&self, destination: &DestinationKey) -> bool {
+        let Some(state) = self.state.upgrade() else {
+            return true;
+        };
+        // A registry being rebuilt counts as awake: the batch goes on its
+        // flush interval rather than waiting a minute.
+        let Ok(integrations) = state.integrations.try_read() else {
+            return true;
+        };
+        integrations
+            .all()
+            .iter()
+            .find(|i| i.plugin_instance_id() == Some(destination.0.as_str()))
+            .is_none_or(|i| !i.is_asleep())
+    }
+}
+
+/// Starts the pipeline, installs it as the tap's sink and starts its
+/// settings refresh. Calling it again does nothing.
+pub(crate) fn start(state: &Arc<AppState>) {
+    if PIPELINE.get().is_some() {
+        return;
+    }
+    let sender = Arc::new(IntegrationSender {
+        state: Arc::downgrade(state),
+    });
+    let pipeline = Pipeline::start(sender, ResourceBase::default());
+    if PIPELINE.set(pipeline.clone()).is_err() {
+        return;
+    }
+    bookclerk_config::telemetry_tap::install_sink(Some(Arc::new(pipeline)));
+    let state = Arc::clone(state);
+    bookclerk_config::task::spawn_service("observability.refresh", async move {
+        loop {
+            if let Err(err) = refresh(&state).await {
+                tracing::warn!(error = %err, "observability settings refresh failed");
+            }
+            tokio::select! {
+                () = REFRESH.notified() => {}
+                () = tokio::time::sleep(BACKSTOP) => {}
+            }
+        }
+    });
+}
+
+/// Asks the refresh to re-read the settings now.
+pub(crate) fn wake() {
+    REFRESH.notify_one();
+}
+
+/// Sends what the pipeline holds, for at most a few seconds.
+pub(crate) async fn shutdown() {
+    if let Some(pipeline) = PIPELINE.get() {
+        bookclerk_config::telemetry_tap::install_sink(None);
+        pipeline.shutdown().await;
+    }
+}
+
+/// Re-reads the settings and the destinations running here, and applies the
+/// plan when it changed.
+async fn refresh(state: &AppState) -> anyhow::Result<()> {
+    let Some(pipeline) = PIPELINE.get() else {
+        return Ok(());
+    };
+    let library = state.library_snapshot().await;
+    let settings = load_observability_settings(&library)
+        .await?
+        .map(|doc| doc.body)
+        .unwrap_or_default();
+    let resource = resource_base(state, &library).await;
+    let running = running_destinations(state, &library).await?;
+    let (plan, notes) = Plan::resolve(&settings, resource, |name| running.get(name).cloned());
+    if *pipeline.plan() != plan {
+        for note in notes {
+            tracing::info!(note = %note, "observability destination not used here");
+        }
+        tracing::info!(
+            destinations = plan.destinations.len(),
+            "applied observability settings"
+        );
+        pipeline.apply(plan);
+    }
+    Ok(())
+}
+
+/// What the OTel resource says about this node.
+async fn resource_base(
+    state: &AppState,
+    library: &bookclerk_library::LibraryStore,
+) -> ResourceBase {
+    let files_dir = state.config.read().await.paths().files_dir.clone();
+    ResourceBase {
+        service_version: env!("CARGO_PKG_VERSION").to_string(),
+        node_id: load_or_create_node_identity(&files_dir)
+            .map(|node| node.node_id)
+            .unwrap_or_default(),
+        library_id: load_library_row(library)
+            .await
+            .ok()
+            .flatten()
+            .map(|row| row.library_id)
+            .unwrap_or_default(),
+        host_name: host_name(),
+    }
+}
+
+/// This machine's host name, when the platform tells it.
+fn host_name() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+}
+
+/// The destination instances running here, by destination name.
+async fn running_destinations(
+    state: &AppState,
+    library: &bookclerk_library::LibraryStore,
+) -> anyhow::Result<BTreeMap<String, RunningDestination>> {
+    let destinations: Vec<(String, String, ObservabilityManifest)> = {
+        let integrations = state.integrations.read().await;
+        integrations
+            .all()
+            .iter()
+            .filter_map(|i| {
+                Some((
+                    i.plugin_instance_id()?.to_string(),
+                    i.id().to_string(),
+                    i.observability_destination()?,
+                ))
+            })
+            .collect()
+    };
+    if destinations.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let instances = list_all_plugin_instances(library).await?;
+    Ok(destinations
+        .into_iter()
+        .filter_map(|(instance_id, plugin_id, manifest)| {
+            let instance = instances.iter().find(|i| i.id.as_str() == instance_id)?;
+            Some((
+                destination_name(&instance.display_name, &plugin_id),
+                RunningDestination {
+                    key: DestinationKey(instance_id),
+                    manifest,
+                },
+            ))
+        })
+        .collect())
+}
+
+/// The `[observability]` table of each destination instance installed in
+/// the library, by destination name, for checking a settings document.
+async fn installed_destinations(
+    state: &AppState,
+    library: &bookclerk_library::LibraryStore,
+) -> Result<BTreeMap<String, ObservabilityManifest>, Response> {
+    let config = state.config.read().await.clone();
+    let plugins = crate::api::discover_plugins_for_settings(&config).await;
+    let instances = list_all_plugin_instances(library)
+        .await
+        .map_err(events_error)?;
+    Ok(instances
+        .iter()
+        .filter_map(|instance| {
+            let plugin = plugins
+                .iter()
+                .find(|p| p.plugin_key().canonical() == instance.plugin_key)?;
+            let table = plugin.manifest.observability.clone()?;
+            Some((
+                destination_name(&instance.display_name, &plugin.manifest.id),
+                table,
+            ))
+        })
+        .collect())
+}
+
+/// Body of `GET /api/config/domains/core.observability` and of an applied
+/// `PUT`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct ObservabilityDomainResponse {
+    /// Compare-and-swap revision; send it back as `expected_revision`. 0
+    /// while nobody has written the document and the defaults apply.
+    #[schema(example = 3)]
+    revision: i64,
+    /// RFC 3339 time of the last write, when there was one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "2026-12-08T07:10:00Z")]
+    updated_at: Option<String>,
+    /// Audit identity of the last writer, when there was one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "operator")]
+    updated_by: Option<String>,
+    /// The settings at that revision.
+    settings: ObservabilitySettingsV1,
+}
+
+/// JSON body for `PUT /api/config/domains/core.observability`.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PutObservabilityDomainRequest {
+    /// Revision the caller read (0 for the defaults of an absent document).
+    /// A mismatch is a conflict.
+    #[schema(example = 3)]
+    expected_revision: i64,
+    /// The replacement document.
+    settings: ObservabilitySettingsV1,
+}
+
+/// `GET /api/config/domains/core.observability`.
+#[utoipa::path(
+    get,
+    path = "/api/config/domains/core.observability",
+    responses(
+        (status = 200, description = "The `core.observability` settings, or the defaults at revision 0 when none were saved.", body = ObservabilityDomainResponse),
+        (status = 500, description = "The configuration could not be read.", body = ErrorMessage, example = json!({"error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"})),
+    ),
+)]
+pub(crate) async fn get_observability_domain(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<ObservabilityDomainResponse>, Response> {
+    let library = state.library_snapshot().await;
+    let doc = load_observability_settings(&library)
+        .await
+        .map_err(events_error)?;
+    Ok(Json(match doc {
+        Some(doc) => ObservabilityDomainResponse {
+            revision: doc.revision,
+            updated_at: Some(doc.updated_at),
+            updated_by: Some(doc.updated_by),
+            settings: doc.body,
+        },
+        None => ObservabilityDomainResponse {
+            revision: 0,
+            updated_at: None,
+            updated_by: None,
+            settings: ObservabilitySettingsV1::default(),
+        },
+    }))
+}
+
+/// `PUT /api/config/domains/core.observability`.
+#[utoipa::path(
+    put,
+    path = "/api/config/domains/core.observability",
+    request_body = PutObservabilityDomainRequest,
+    responses(
+        (status = 200, description = "The settings after the change.", body = ObservabilityDomainResponse),
+        (status = 400, description = "A value is out of range, or a destination name matches no observability destination instance that carries the signal.", body = ErrorMessage, example = json!({"error": "destination `loki` does not carry traces"})),
+        (status = 409, description = "`expected_revision` is stale; `current_revision` is the revision to retry against.", body = RevisionConflict, example = json!({"error": "revision_conflict", "current_revision": 4})),
+        (status = 500, description = "The configuration could not be read or written.", body = ErrorMessage, example = json!({"error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"})),
+    ),
+)]
+pub(crate) async fn put_observability_domain(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<PutObservabilityDomainRequest>,
+) -> Result<Json<ObservabilityDomainResponse>, Response> {
+    let bad = |message: String| {
+        (StatusCode::BAD_REQUEST, Json(ErrorMessage::new(message))).into_response()
+    };
+    body.settings
+        .validate()
+        .map_err(|err| bad(err.to_string()))?;
+    let library = state.library_snapshot().await;
+    let installed = installed_destinations(&state, &library).await?;
+    check_destinations(&body.settings, &installed).map_err(|err| bad(err.0))?;
+    let outcome = replace_observability_settings(
+        &library,
+        &ConfigActor::Operator {
+            id: "operator".into(),
+        },
+        body.expected_revision,
+        &body.settings,
+        &uuid::Uuid::new_v4().to_string(),
+    )
+    .await
+    .map_err(events_error)?;
+    match outcome {
+        ObservabilityReplace::Applied(doc) => {
+            wake();
+            Ok(Json(ObservabilityDomainResponse {
+                revision: doc.revision,
+                updated_at: Some(doc.updated_at),
+                updated_by: Some(doc.updated_by),
+                settings: doc.body,
+            }))
+        }
+        ObservabilityReplace::Replayed { revision }
+        | ObservabilityReplace::Conflict {
+            current_revision: revision,
+        } => Err((
+            StatusCode::CONFLICT,
+            Json(RevisionConflict {
+                error: "revision_conflict",
+                current_revision: revision,
+            }),
+        )
+            .into_response()),
+    }
+}

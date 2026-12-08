@@ -214,13 +214,11 @@ pub const MAX_NOTIFICATION_FIELD_BYTES: u32 = crate::plugin_capnp::MAX_NOTIFICAT
 pub const MAX_NOTIFIER_ADDRESS_BYTES: u32 = crate::plugin_capnp::MAX_NOTIFIER_ADDRESS_BYTES;
 
 /// Largest observability batch body the host sends, in bytes.
-pub const MAX_OBSERVABILITY_BATCH_BYTES: u32 =
-    crate::plugin_capnp::MAX_OBSERVABILITY_BATCH_BYTES;
+pub const MAX_OBSERVABILITY_BATCH_BYTES: u32 = crate::plugin_capnp::MAX_OBSERVABILITY_BATCH_BYTES;
 
 /// Longest one observability destination handler call may run, in
 /// milliseconds.
-pub const OBSERVABILITY_CALL_DEADLINE_MS: u32 =
-    crate::plugin_capnp::OBSERVABILITY_CALL_DEADLINE_MS;
+pub const OBSERVABILITY_CALL_DEADLINE_MS: u32 = crate::plugin_capnp::OBSERVABILITY_CALL_DEADLINE_MS;
 
 /// Longest message in an observability outcome, in UTF-8 bytes.
 pub const MAX_OBSERVABILITY_MESSAGE_BYTES: u32 =

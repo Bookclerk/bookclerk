@@ -331,6 +331,7 @@ pub(crate) fn job_span(job: &JobRecord) -> tracing::Span {
         job_id = %job.id,
         job_kind = job.kind.as_str(),
         attempt = job.attempt_count,
+        outcome = tracing::field::Empty,
     );
     if let Some(parent) = &job.trace_parent {
         bookclerk_config::trace_context::set_remote_parent(&span, parent);
@@ -578,6 +579,8 @@ async fn run_fenced_job(
         }
         Ok(detail) => {
             info!(job_id = %fence.job_id, kind = job.kind.as_str(), %detail, "job succeeded");
+            // The job span's outcome feeds invocation logs and job metrics.
+            tracing::Span::current().record("outcome", "ok");
             match library.complete_job(&fence, Some(&detail)).await {
                 Ok(true) => {
                     if let Err(err) = library
@@ -605,6 +608,7 @@ async fn run_fenced_job(
                 .unwrap_or(false);
             match classify_handler_failure(ctx.is_cancelled(), operator_cancel) {
                 HandlerFailKind::OperatorCancel => {
+                    tracing::Span::current().record("outcome", "canceled");
                     match library.fail_job(&fence, "cancelled", "cancelled").await {
                         Ok(true) => {
                             info!(job_id = %fence.job_id, "job cancelled");
@@ -633,6 +637,7 @@ async fn run_fenced_job(
                     );
                 }
                 HandlerFailKind::Handler => {
+                    tracing::Span::current().record("outcome", "exception");
                     note_job_failure(&fence.job_id, &err);
                     // A failure no retry can fix ends the job now.
                     let failed = if !may_retry(&err) {

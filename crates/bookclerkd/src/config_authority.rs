@@ -53,6 +53,7 @@ pub fn spawn_config_reconciler(state: Arc<AppState>) {
             if let Err(err) = reconcile_output(&state).await {
                 tracing::warn!(error = %err, "core.output reconcile failed");
             }
+            crate::observability::wake();
         },
     );
 }

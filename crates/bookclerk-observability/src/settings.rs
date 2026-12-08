@@ -373,9 +373,9 @@ pub struct TargetDirective {
 /// Returns an error when the directive has no `=`, an empty or malformed
 /// target, or an unknown level.
 pub fn parse_directive(raw: &str) -> Result<TargetDirective, InvalidSettings> {
-    let (prefix, level) = raw
-        .split_once('=')
-        .ok_or_else(|| InvalidSettings(format!("logs.targets entry `{raw}` is not target=level")))?;
+    let (prefix, level) = raw.split_once('=').ok_or_else(|| {
+        InvalidSettings(format!("logs.targets entry `{raw}` is not target=level"))
+    })?;
     let prefix = prefix.trim();
     if prefix.is_empty()
         || prefix.len() > MAX_NAME_BYTES
@@ -387,8 +387,9 @@ pub fn parse_directive(raw: &str) -> Result<TargetDirective, InvalidSettings> {
             "logs.targets entry `{raw}` names no valid target"
         )));
     }
-    let level = LogLevel::parse(level)
-        .ok_or_else(|| InvalidSettings(format!("logs.targets entry `{raw}` has an unknown level")))?;
+    let level = LogLevel::parse(level).ok_or_else(|| {
+        InvalidSettings(format!("logs.targets entry `{raw}` has an unknown level"))
+    })?;
     Ok(TargetDirective {
         prefix: prefix.to_string(),
         level,
@@ -423,14 +424,20 @@ impl ObservabilitySettingsV1 {
                 "metrics.interval must be {MIN_METRICS_INTERVAL_SECS}..={MAX_METRICS_INTERVAL_SECS}"
             )));
         }
-        check_names("logs.destinations", self.logs.destinations.iter().map(String::as_str))?;
+        check_names(
+            "logs.destinations",
+            self.logs.destinations.iter().map(String::as_str),
+        )?;
         check_names(
             "traces.destinations",
             self.traces.destinations.iter().map(String::as_str),
         )?;
         check_names(
             "metrics.destinations",
-            self.metrics.destinations.iter().map(MetricsDestination::name),
+            self.metrics
+                .destinations
+                .iter()
+                .map(MetricsDestination::name),
         )?;
         for (name, options) in &self.destinations {
             check_name("destinations", name)?;
@@ -453,7 +460,9 @@ impl ObservabilitySettingsV1 {
     /// The logs sampling rate in effect.
     #[must_use]
     pub fn logs_rate(&self) -> f64 {
-        self.logs.head_sampling_rate.unwrap_or(self.head_sampling_rate)
+        self.logs
+            .head_sampling_rate
+            .unwrap_or(self.head_sampling_rate)
     }
 
     /// The traces sampling rate in effect.
@@ -472,9 +481,222 @@ impl ObservabilitySettingsV1 {
             .iter()
             .map(String::as_str)
             .chain(self.traces.destinations.iter().map(String::as_str))
-            .chain(self.metrics.destinations.iter().map(MetricsDestination::name))
+            .chain(
+                self.metrics
+                    .destinations
+                    .iter()
+                    .map(MetricsDestination::name),
+            )
             .collect()
     }
+}
+
+/// The destination name of a plugin instance: its display name, or its
+/// plugin's id for the default instance (which has none).
+#[must_use]
+pub fn destination_name(display_name: &str, plugin_id: &str) -> String {
+    if display_name.trim().is_empty() {
+        plugin_id.to_string()
+    } else {
+        display_name.to_string()
+    }
+}
+
+/// Refuses a document that names a destination no installed observability
+/// destination instance answers to, or routes a signal to one whose plugin
+/// does not carry it.
+///
+/// # Arguments
+///
+/// * `settings` - The document to check.
+/// * `installed` - Each destination instance's `[observability]` table, by
+///   destination name.
+///
+/// # Errors
+///
+/// Returns an error naming the first destination that does not fit.
+pub fn check_destinations(
+    settings: &ObservabilitySettingsV1,
+    installed: &BTreeMap<String, bookclerk_plugin_manifest::ObservabilityManifest>,
+) -> Result<(), InvalidSettings> {
+    use bookclerk_plugin_manifest::ObservabilitySignalKind as Signal;
+    let routes = settings
+        .logs
+        .destinations
+        .iter()
+        .map(|name| (name.as_str(), Signal::Logs))
+        .chain(
+            settings
+                .traces
+                .destinations
+                .iter()
+                .map(|name| (name.as_str(), Signal::Traces)),
+        )
+        .chain(
+            settings
+                .metrics
+                .destinations
+                .iter()
+                .map(|d| (d.name(), Signal::Metrics)),
+        );
+    for (name, signal) in routes {
+        let Some(table) = installed.get(name) else {
+            return Err(InvalidSettings(format!(
+                "no observability destination instance is named `{name}`"
+            )));
+        };
+        if !table.sends(signal) {
+            return Err(InvalidSettings(format!(
+                "destination `{name}` does not carry {}",
+                signal.as_str()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The keys [`ObservabilitySettingsV1::set_key`] accepts, besides
+/// `destinations.<name>.<option>`.
+pub const SETTING_KEYS: &[&str] = &[
+    "enabled",
+    "head_sampling_rate",
+    "logs.enabled",
+    "logs.head_sampling_rate",
+    "logs.invocation_logs",
+    "logs.level",
+    "logs.targets",
+    "logs.persist",
+    "logs.destinations",
+    "traces.enabled",
+    "traces.head_sampling_rate",
+    "traces.persist",
+    "traces.destinations",
+    "metrics.enabled",
+    "metrics.interval",
+    "metrics.built_in",
+    "metrics.persist",
+    "metrics.destinations",
+];
+
+impl ObservabilitySettingsV1 {
+    /// Sets one dotted key from text, as `bookclerk observability set`
+    /// takes it. Lists are comma-separated; an empty value clears a list or
+    /// an optional field. A metrics destination is `name` or
+    /// `name:delta` / `name:cumulative`. The result is not validated: call
+    /// [`Self::validate`] after.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unknown key or a value of the wrong type.
+    pub fn set_key(&mut self, key: &str, value: &str) -> Result<(), InvalidSettings> {
+        let value = value.trim();
+        let flag = || parse_bool(key, value);
+        let rate = || -> Result<Option<f64>, InvalidSettings> {
+            if value.is_empty() {
+                return Ok(None);
+            }
+            value
+                .parse::<f64>()
+                .map(Some)
+                .map_err(|_| InvalidSettings(format!("{key} must be a number from 0 to 1")))
+        };
+        match key {
+            "enabled" => self.enabled = flag()?,
+            "head_sampling_rate" => {
+                self.head_sampling_rate =
+                    rate()?.ok_or_else(|| InvalidSettings(format!("{key} needs a value")))?;
+            }
+            "logs.enabled" => self.logs.enabled = flag()?,
+            "logs.head_sampling_rate" => self.logs.head_sampling_rate = rate()?,
+            "logs.invocation_logs" => self.logs.invocation_logs = flag()?,
+            "logs.level" => {
+                self.logs.level = LogLevel::parse(value).ok_or_else(|| {
+                    InvalidSettings(format!("{key} must be trace, debug, info, warn or error"))
+                })?;
+            }
+            "logs.targets" => self.logs.targets = list(value),
+            "logs.persist" => self.logs.persist = flag()?,
+            "logs.destinations" => self.logs.destinations = list(value),
+            "traces.enabled" => self.traces.enabled = flag()?,
+            "traces.head_sampling_rate" => self.traces.head_sampling_rate = rate()?,
+            "traces.persist" => self.traces.persist = flag()?,
+            "traces.destinations" => self.traces.destinations = list(value),
+            "metrics.enabled" => self.metrics.enabled = flag()?,
+            "metrics.interval" => {
+                self.metrics.interval = value
+                    .parse()
+                    .map_err(|_| InvalidSettings(format!("{key} must be a number of seconds")))?;
+            }
+            "metrics.built_in" => self.metrics.built_in = flag()?,
+            "metrics.persist" => self.metrics.persist = flag()?,
+            "metrics.destinations" => {
+                self.metrics.destinations = list(value)
+                    .into_iter()
+                    .map(|entry| match entry.rsplit_once(':') {
+                        Some((name, "delta")) => Ok(MetricsDestination::Detailed {
+                            name: name.to_string(),
+                            temporality: Some(Temporality::Delta),
+                        }),
+                        Some((name, "cumulative")) => Ok(MetricsDestination::Detailed {
+                            name: name.to_string(),
+                            temporality: Some(Temporality::Cumulative),
+                        }),
+                        Some((_, other)) => Err(InvalidSettings(format!(
+                            "{key}: `{other}` is not delta or cumulative"
+                        ))),
+                        None => Ok(MetricsDestination::Name(entry)),
+                    })
+                    .collect::<Result<_, _>>()?;
+            }
+            _ => return self.set_destination_key(key, value),
+        }
+        Ok(())
+    }
+
+    /// Sets one `destinations.<name>.<option>` key.
+    fn set_destination_key(&mut self, key: &str, value: &str) -> Result<(), InvalidSettings> {
+        let unknown = || InvalidSettings(format!("`{key}` is not an observability setting"));
+        let rest = key.strip_prefix("destinations.").ok_or_else(unknown)?;
+        let (name, option) = rest.rsplit_once('.').ok_or_else(unknown)?;
+        let entry = self.destinations.entry(name.to_string()).or_default();
+        let text = || (!value.is_empty()).then(|| value.to_string());
+        match option {
+            "redaction" => {
+                entry.redaction = match value {
+                    "secrets" => Redaction::Secrets,
+                    "reports" => Redaction::Reports,
+                    _ => return Err(InvalidSettings(format!("{key} must be secrets or reports"))),
+                };
+            }
+            "service_name" => entry.service_name = text(),
+            "environment" => entry.environment = text(),
+            "host_name" => entry.host_name = parse_bool(key, value)?,
+            _ => return Err(unknown()),
+        }
+        if *entry == DestinationOptions::default() {
+            self.destinations.remove(name);
+        }
+        Ok(())
+    }
+}
+
+/// Parses `true` / `false` (also `on` / `off`, `yes` / `no`, `1` / `0`).
+fn parse_bool(key: &str, value: &str) -> Result<bool, InvalidSettings> {
+    match value.to_ascii_lowercase().as_str() {
+        "true" | "on" | "yes" | "1" => Ok(true),
+        "false" | "off" | "no" | "0" => Ok(false),
+        _ => Err(InvalidSettings(format!("{key} must be true or false"))),
+    }
+}
+
+/// Splits a comma-separated list, dropping empty entries.
+fn list(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// `true`, for serde defaults.
@@ -495,9 +717,9 @@ fn sixty() -> u32 {
 /// Rejects a sampling rate outside 0.0..=1.0 (or not a number).
 fn check_rate(field: &str, rate: Option<f64>) -> Result<(), InvalidSettings> {
     match rate {
-        Some(rate) if !(0.0..=1.0).contains(&rate) => Err(InvalidSettings(format!(
-            "{field} must be between 0 and 1"
-        ))),
+        Some(rate) if !(0.0..=1.0).contains(&rate) => {
+            Err(InvalidSettings(format!("{field} must be between 0 and 1")))
+        }
         _ => Ok(()),
     }
 }
@@ -530,8 +752,7 @@ fn check_name(field: &str, name: &str) -> Result<(), InvalidSettings> {
 
 /// Rejects empty, overlong or control-character text.
 fn check_text(field: &str, text: &str) -> Result<(), InvalidSettings> {
-    if text.trim().is_empty() || text.len() > MAX_NAME_BYTES || text.chars().any(char::is_control)
-    {
+    if text.trim().is_empty() || text.len() > MAX_NAME_BYTES || text.chars().any(char::is_control) {
         return Err(InvalidSettings(format!(
             "{field}: `{}` must be 1..={MAX_NAME_BYTES} bytes of text",
             text.escape_debug()
@@ -583,13 +804,22 @@ mod tests {
     fn out_of_range_values_are_refused() {
         let cases = [
             (r#"{"head_sampling_rate":1.5}"#, "head_sampling_rate"),
-            (r#"{"logs":{"head_sampling_rate":-0.1}}"#, "logs.head_sampling_rate"),
+            (
+                r#"{"logs":{"head_sampling_rate":-0.1}}"#,
+                "logs.head_sampling_rate",
+            ),
             (r#"{"metrics":{"interval":5}}"#, "metrics.interval"),
             (r#"{"logs":{"destinations":["a","a"]}}"#, "twice"),
             (r#"{"logs":{"destinations":[""]}}"#, "logs.destinations"),
             (r#"{"logs":{"targets":["bookclerk"]}}"#, "target=level"),
-            (r#"{"logs":{"targets":["bookclerk=loud"]}}"#, "unknown level"),
-            (r#"{"destinations":{"x":{"service_name":"a\nb"}}}"#, "service_name"),
+            (
+                r#"{"logs":{"targets":["bookclerk=loud"]}}"#,
+                "unknown level",
+            ),
+            (
+                r#"{"destinations":{"x":{"service_name":"a\nb"}}}"#,
+                "service_name",
+            ),
         ];
         for (json, needle) in cases {
             let settings: ObservabilitySettingsV1 = serde_json::from_str(json).unwrap();
@@ -601,7 +831,82 @@ mod tests {
     #[test]
     fn unknown_keys_are_refused() {
         assert!(serde_json::from_str::<ObservabilitySettingsV1>(r#"{"exporter":"x"}"#).is_err());
-        assert!(serde_json::from_str::<ObservabilitySettingsV1>(r#"{"logs":{"lvl":"x"}}"#).is_err());
+        assert!(
+            serde_json::from_str::<ObservabilitySettingsV1>(r#"{"logs":{"lvl":"x"}}"#).is_err()
+        );
+    }
+
+    #[test]
+    fn keys_set_from_text() {
+        let mut settings = ObservabilitySettingsV1::default();
+        for (key, value) in [
+            ("enabled", "true"),
+            ("traces.head_sampling_rate", "0.1"),
+            ("logs.destinations", "grafana, loki"),
+            ("metrics.destinations", "grafana,datadog:delta"),
+            ("destinations.loki.redaction", "reports"),
+            ("logs.level", "warn"),
+        ] {
+            settings.set_key(key, value).unwrap();
+        }
+        settings.validate().unwrap();
+        assert!(settings.enabled);
+        assert_eq!(settings.logs.destinations, vec!["grafana", "loki"]);
+        assert_eq!(
+            settings.metrics.destinations[1].temporality(),
+            Some(TemporalityKind::Delta)
+        );
+        assert_eq!(settings.options_for("loki").redaction, Redaction::Reports);
+        settings
+            .set_key("destinations.loki.redaction", "secrets")
+            .unwrap();
+        assert!(settings.destinations.is_empty(), "defaults leave no entry");
+        settings.set_key("traces.head_sampling_rate", "").unwrap();
+        assert_eq!(settings.traces.head_sampling_rate, None);
+        assert!(settings.set_key("exporter", "x").is_err());
+        assert!(settings
+            .set_key("metrics.destinations", "x:hourly")
+            .is_err());
+        assert!(settings.set_key("logs.enabled", "maybe").is_err());
+    }
+
+    #[test]
+    fn a_signal_must_reach_an_instance_that_carries_it() {
+        use bookclerk_plugin_manifest::{
+            ObservabilityEncodingKind, ObservabilityManifest, ObservabilitySignalKind,
+        };
+        let table = |signals: &[ObservabilitySignalKind]| ObservabilityManifest {
+            signals: signals.to_vec(),
+            encoding: ObservabilityEncodingKind::OtlpJson,
+            temporality: TemporalityKind::Cumulative,
+            max_batch_bytes: 1 << 20,
+            max_batch_records: 100,
+            max_record_bytes: 1 << 16,
+            flush_interval: 10,
+        };
+        let installed = BTreeMap::from([
+            ("otlp".to_string(), table(&ObservabilitySignalKind::ALL)),
+            ("loki".to_string(), table(&[ObservabilitySignalKind::Logs])),
+        ]);
+        let ok: ObservabilitySettingsV1 = serde_json::from_str(
+            r#"{"logs":{"destinations":["otlp","loki"]},"traces":{"destinations":["otlp"]},"metrics":{"destinations":["otlp"]}}"#,
+        )
+        .unwrap();
+        check_destinations(&ok, &installed).unwrap();
+        let wrong: ObservabilitySettingsV1 =
+            serde_json::from_str(r#"{"traces":{"destinations":["loki"]}}"#).unwrap();
+        assert!(check_destinations(&wrong, &installed)
+            .unwrap_err()
+            .0
+            .contains("does not carry traces"));
+        let unknown: ObservabilitySettingsV1 =
+            serde_json::from_str(r#"{"logs":{"destinations":["datadog"]}}"#).unwrap();
+        assert!(check_destinations(&unknown, &installed)
+            .unwrap_err()
+            .0
+            .contains("`datadog`"));
+        assert_eq!(destination_name("", "otlp"), "otlp");
+        assert_eq!(destination_name("Grafana Cloud", "otlp"), "Grafana Cloud");
     }
 
     #[test]

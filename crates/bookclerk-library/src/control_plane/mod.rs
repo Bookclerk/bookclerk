@@ -21,6 +21,7 @@ mod clerk_links;
 mod collections;
 mod download_requests;
 mod library_links;
+mod observability;
 pub(crate) use catalog_lookup::{
     read_paged, read_shrinking, read_shrinking_with_tail, result_page,
 };
@@ -298,6 +299,9 @@ pub use node_status::{
     GuestReservation, NodeHeartbeat, NodeSampler, NodeStatus, AVAILABILITY_FULL_PPM,
     AVAILABILITY_TAU, DEFAULT_GUEST_CPU_MILLICORES, DEFAULT_GUEST_MEMORY_BYTES,
     NODE_HEARTBEAT_INTERVAL, NODE_LIVE_INTERVALS,
+};
+pub use observability::{
+    load_observability_settings, replace_observability_settings, ObservabilityReplace,
 };
 pub use output::{
     import_output_if_absent, is_output_setting_key, load_output, overlay_output,

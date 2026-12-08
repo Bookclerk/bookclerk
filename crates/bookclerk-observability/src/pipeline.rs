@@ -21,7 +21,9 @@ use bookclerk_plugin_abi::{
     MetricsTemporality, ObservabilityBatch, ObservabilityEncoding, ObservabilityOutcome,
     ObservabilitySignal, PluginError, OBSERVABILITY_CALL_DEADLINE_MS,
 };
-use bookclerk_plugin_manifest::{ObservabilityEncodingKind, ObservabilitySignalKind, TemporalityKind};
+use bookclerk_plugin_manifest::{
+    ObservabilityEncodingKind, ObservabilitySignalKind, TemporalityKind,
+};
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
 use opentelemetry_proto::tonic::resource::v1::Resource;
 use opentelemetry_proto::tonic::trace::v1::Span;
@@ -393,10 +395,16 @@ impl Pipeline {
             for (signal, on) in [
                 (ObservabilitySignalKind::Logs, destination.logs),
                 (ObservabilitySignalKind::Traces, destination.traces),
-                (ObservabilitySignalKind::Metrics, destination.metrics.is_some()),
+                (
+                    ObservabilitySignalKind::Metrics,
+                    destination.metrics.is_some(),
+                ),
             ] {
                 if on {
-                    wanted.push(((destination.key.clone(), signal), LaneConfig::new(destination, &plan)));
+                    wanted.push((
+                        (destination.key.clone(), signal),
+                        LaneConfig::new(destination, &plan),
+                    ));
                 }
             }
         }
@@ -521,7 +529,12 @@ impl Pipeline {
                 let request = encode::metrics_request(config.resource.clone(), request);
                 let records = u32::try_from(data_points(&request)).unwrap_or(u32::MAX);
                 let bytes = record_size(&request, config.encoding);
-                lane.push(Item::Metrics(request), bytes, records, record::nanos(std::time::SystemTime::now()));
+                lane.push(
+                    Item::Metrics(request),
+                    bytes,
+                    records,
+                    record::nanos(std::time::SystemTime::now()),
+                );
             }
         }
     }
@@ -543,7 +556,10 @@ impl Pipeline {
                     let full = state.bytes.saturating_add(ENVELOPE_BYTES) >= config.max_batch_bytes
                         || u32::try_from(state.items.len()).unwrap_or(u32::MAX)
                             >= config.max_batch_records
-                        || state.items.iter().any(|q| matches!(q.item, Item::Metrics(_)));
+                        || state
+                            .items
+                            .iter()
+                            .any(|q| matches!(q.item, Item::Metrics(_)));
                     let hold = if self.inner.sender.is_awake(&lane.key) {
                         config.flush_interval
                     } else {
@@ -610,9 +626,11 @@ impl Pipeline {
                         lane.put_back(pieces);
                     } else {
                         lane.lost(records);
-                        self.inner
-                            .metrics
-                            .record_dropped(&config.name, lane.signal.as_str(), records);
+                        self.inner.metrics.record_dropped(
+                            &config.name,
+                            lane.signal.as_str(),
+                            records,
+                        );
                     }
                     return;
                 }
@@ -621,7 +639,11 @@ impl Pipeline {
         let record_count: u32 = items.iter().map(|q| q.records).sum();
         let first = items.iter().map(|q| q.time_unix_nano).min().unwrap_or(0);
         let last = items.iter().map(|q| q.time_unix_nano).max().unwrap_or(0);
-        let queued_at = items.iter().map(|q| q.at).min().unwrap_or_else(Instant::now);
+        let queued_at = items
+            .iter()
+            .map(|q| q.at)
+            .min()
+            .unwrap_or_else(Instant::now);
         drop(items);
         let mut attempt = 1u32;
         loop {
@@ -665,7 +687,11 @@ impl Pipeline {
                 BatchDecision::Retry { after, message }
                     if attempt < MAX_ATTEMPTS
                         && queued_at.elapsed() < MAX_RETRY_AGE
-                        && !lane.state.lock().unwrap_or_else(PoisonError::into_inner).closed =>
+                        && !lane
+                            .state
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .closed =>
                 {
                     let wait = after.unwrap_or_else(|| backoff(attempt));
                     span.in_scope(|| {
@@ -720,7 +746,10 @@ impl Pipeline {
                         Item::Span(_) | Item::Metrics(_) => None,
                     })
                     .collect();
-                encode(&encode::logs_request(config.resource.clone(), logs), config.encoding)
+                encode(
+                    &encode::logs_request(config.resource.clone(), logs),
+                    config.encoding,
+                )
             }
             ObservabilitySignalKind::Traces => {
                 let spans = items
@@ -730,7 +759,10 @@ impl Pipeline {
                         Item::Log(_) | Item::Metrics(_) => None,
                     })
                     .collect();
-                encode(&encode::traces_request(config.resource.clone(), spans), config.encoding)
+                encode(
+                    &encode::traces_request(config.resource.clone(), spans),
+                    config.encoding,
+                )
             }
             ObservabilitySignalKind::Metrics => match items.first().map(|q| &q.item) {
                 Some(Item::Metrics(request)) => encode(request, config.encoding),

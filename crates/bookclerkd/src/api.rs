@@ -1460,6 +1460,10 @@ fn operator_only_routes() -> OpenApiRouter<Arc<AppState>> {
             crate::config_authority::put_output_domain
         ))
         .routes(routes!(
+            crate::observability::get_observability_domain,
+            crate::observability::put_observability_domain
+        ))
+        .routes(routes!(
             crate::config_authority::get_plugin_instances,
             crate::config_authority::post_plugin_instance
         ))
@@ -2134,8 +2138,15 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
             TraceLayer::new_for_http()
                 .make_span_with(move |request: &Request| request_span(request, &signed_in))
                 // `log_request_outcome` logs slow responses and server errors
-                // with the route; the trace layer adds nothing per response.
-                .on_response(())
+                // with the route; the trace layer only records the status on
+                // the span, for invocation logs and request metrics.
+                .on_response(
+                    |response: &axum::http::Response<_>,
+                     _latency: Duration,
+                     span: &tracing::Span| {
+                        span.record("status", response.status().as_u16());
+                    },
+                )
                 .on_failure(
                     |failure: ServerErrorsFailureClass,
                      latency: Duration,
@@ -2230,6 +2241,7 @@ fn request_span(request: &Request, signed_in: &SignedInRoutes) -> tracing::Span 
         method = %request.method(),
         path = traced_path(request.uri().path()),
         route = request_route(request),
+        status = tracing::field::Empty,
     );
     if signed_in.contains(request.uri().path()) {
         if let Some(parent) = trusted_traceparent(request.headers()) {
@@ -4011,7 +4023,7 @@ fn instance_settings_group(
 }
 
 /// Discovers plugins on a blocking thread with a 2s timeout; returns empty on failure.
-async fn discover_plugins_for_settings(
+pub(crate) async fn discover_plugins_for_settings(
     config: &Config,
 ) -> Vec<bookclerk_plugin_host::DiscoveredPlugin> {
     const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);

@@ -34,6 +34,11 @@ const NOTIFY_VALIDATE_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 const NOTIFY_DELIVERABILITY_TIMEOUT: std::time::Duration =
     std::time::Duration::from_millis(bookclerk_plugin_abi::DELIVERABILITY_CHECK_DEADLINE_MS as u64);
 
+/// Longest an observability destination's `logs`, `traces` or `metrics`
+/// handler may run (the ABI's `observabilityCallDeadlineMs`).
+const OBSERVABILITY_CALL_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_millis(bookclerk_plugin_abi::OBSERVABILITY_CALL_DEADLINE_MS as u64);
+
 /// External integration backed by a discovered plugin binary.
 pub struct ExternalIntegration {
     /// Cap'n Proto session (never given `library.db`); opened once with the
@@ -65,6 +70,9 @@ pub struct ExternalIntegration {
     /// Model tasks the manifest declares under `[ai].serves`; models of
     /// any other task are dropped from the plugin's listing.
     ai_serves: Vec<bookclerk_plugin_sdk::AiTask>,
+    /// The `[observability]` table cut to the granted signals, for an
+    /// observability destination; `None` otherwise.
+    observability: Option<bookclerk_plugin_manifest::ObservabilityManifest>,
 }
 
 impl ExternalIntegration {
@@ -200,6 +208,14 @@ impl ExternalIntegration {
             .filter(|cron| session.grant().allows_cron(cron.as_str()))
             .cloned()
             .collect();
+        let observability = plugin.manifest.observability.clone().and_then(|mut table| {
+            table
+                .signals
+                .retain(|signal| session.grant().allows_observability(*signal));
+            (!table.signals.is_empty()
+                && session.has_entrypoint(crate::Entrypoint::ObservabilityDestination))
+            .then_some(table)
+        });
         Self {
             session,
             opened_config,
@@ -214,6 +230,7 @@ impl ExternalIntegration {
             user_poll: crate::user_poll::PollGeneration::default(),
             plugin_instance_id: None,
             ai_serves: plugin.manifest.ai.serves.clone(),
+            observability,
         }
     }
 
@@ -892,6 +909,70 @@ impl Integration for ExternalIntegration {
 
     fn supports_notifier(&self) -> bool {
         self.session.has_entrypoint(crate::Entrypoint::Notifier)
+    }
+
+    fn observability_destination(
+        &self,
+    ) -> Option<bookclerk_plugin_manifest::ObservabilityManifest> {
+        self.observability.clone()
+    }
+
+    async fn observability_send(
+        &self,
+        batch: bookclerk_plugin_abi::ObservabilityBatch,
+    ) -> bookclerk_integrations::Result<
+        std::result::Result<
+            bookclerk_plugin_abi::ObservabilityOutcome,
+            bookclerk_plugin_abi::PluginError,
+        >,
+    > {
+        use bookclerk_plugin_abi::ObservabilitySignal;
+        let Some(table) = &self.observability else {
+            return Ok(Err(bookclerk_plugin_abi::PluginError::forbidden(
+                "this plugin is not an approved observability destination",
+            )));
+        };
+        let signal = match batch.signal {
+            ObservabilitySignal::Logs => bookclerk_plugin_manifest::ObservabilitySignalKind::Logs,
+            ObservabilitySignal::Traces => {
+                bookclerk_plugin_manifest::ObservabilitySignalKind::Traces
+            }
+            ObservabilitySignal::Metrics => {
+                bookclerk_plugin_manifest::ObservabilitySignalKind::Metrics
+            }
+        };
+        // Only signals the operator granted reach the plugin.
+        if !table.sends(signal) {
+            return Ok(Err(bookclerk_plugin_abi::PluginError::forbidden(format!(
+                "the {} signal is not granted to this plugin",
+                signal.as_str()
+            ))));
+        }
+        // As for notifier sends, the deadline runs on the vat side so a
+        // stalled handler frees the session; it answers `deadline_exceeded`,
+        // which the pipeline retries.
+        Ok(self
+            .session
+            .observability_destination(move |destination| async move {
+                let call = async {
+                    match batch.signal {
+                        ObservabilitySignal::Logs => destination.logs(batch).await,
+                        ObservabilitySignal::Traces => destination.traces(batch).await,
+                        ObservabilitySignal::Metrics => destination.metrics(batch).await,
+                    }
+                };
+                Ok(tokio::time::timeout(OBSERVABILITY_CALL_TIMEOUT, call)
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(bookclerk_plugin_abi::PluginError::deadline_exceeded(
+                            format!(
+                                "the handler took longer than {} s",
+                                OBSERVABILITY_CALL_TIMEOUT.as_secs()
+                            ),
+                        ))
+                    }))
+            })
+            .await?)
     }
 
     async fn notify_send(

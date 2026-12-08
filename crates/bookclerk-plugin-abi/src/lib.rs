@@ -308,7 +308,6 @@ pub use limits::{
     MAX_NOTIFICATION_FIELD_BYTES, MAX_NOTIFICATION_HTML_BYTES, MAX_NOTIFICATION_TEXT_BYTES,
     MAX_NOTIFICATION_TITLE_BYTES, MAX_NOTIFIER_ADDRESS_BYTES, MAX_OBSERVABILITY_BATCH_BYTES,
     MAX_OBSERVABILITY_MESSAGE_BYTES, MAX_OBSERVABILITY_RETRY_AFTER_MS, MAX_ORIGIN_HEADERS,
-    OBSERVABILITY_CALL_DEADLINE_MS,
     MAX_ORIGIN_HEADER_BYTES, MAX_ORIGIN_REFUSAL_BODY_BYTES, MAX_ORIGIN_SOCKETS_PER_INSTANCE,
     MAX_ORIGIN_TARGET_BYTES, MAX_PLUGIN_MIGRATION_OPS, MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES,
     MAX_PLUGIN_MIGRATION_TOTAL_OPS, MAX_PROVISION_SECRETS, MAX_PROVISION_SECRET_BYTES,
@@ -322,7 +321,7 @@ pub use limits::{
     MAX_SOCKET_TRUST_ANCHOR_BYTES, MAX_SOCKET_URL_BYTES, MAX_STREAM_WINDOW_BYTES,
     MAX_WEBHOOK_BODY_BYTES, MAX_WEBHOOK_HEADERS, MAX_WEBHOOK_HEADER_VALUE_BYTES,
     MAX_WEBHOOK_LEASE_ID_BYTES, MAX_WEBHOOK_NAME_BYTES, MAX_WEBHOOK_PULL_BATCH,
-    MAX_WEBHOOK_VISIBILITY_MS, PRODUCT_API_VERSION,
+    MAX_WEBHOOK_VISIBILITY_MS, OBSERVABILITY_CALL_DEADLINE_MS, PRODUCT_API_VERSION,
 };
 pub use media::{
     check_record_kinds, decode_plain_fetch_bytes, encode_plain_fetch_bytes, media_support_is_empty,
@@ -347,10 +346,10 @@ pub use roles::{
     BindingValues, Bindings, ByteRange, Cancellation, ContentSource, Database, Destination,
     Entrypoints, EventConsumer, EventPublisher, GuestDatabase, Ingress, JobController, JobRunner,
     KvNamespace, MediaDownloader, MetadataFiles, MetadataProvider, NamedKvBinding,
-    NamedQueueBinding, NeverCancel, NotificationRaiser, Notifier, ObservabilityDestination, Oidc, Origin, OriginReply,
-    PluginCli, PluginWorker, ProgressSink, Provisioning, QueueConsumer, QueueProducer, ReadResult,
-    RemoteLibrary, ScheduledHandler, SocketHandler, Sockets, Source, WebhookHandler, Webhooks,
-    PURCHASE_HINTS_BUDGET, PURCHASE_HINTS_CONCURRENCY,
+    NamedQueueBinding, NeverCancel, NotificationRaiser, Notifier, ObservabilityDestination, Oidc,
+    Origin, OriginReply, PluginCli, PluginWorker, ProgressSink, Provisioning, QueueConsumer,
+    QueueProducer, ReadResult, RemoteLibrary, ScheduledHandler, SocketHandler, Sockets, Source,
+    WebhookHandler, Webhooks, PURCHASE_HINTS_BUDGET, PURCHASE_HINTS_CONCURRENCY,
 };
 #[cfg(feature = "host")]
 pub use rpc::AdapterSessionHandle;
@@ -363,12 +362,11 @@ pub use rpc::{
     EventPublisherClient, EventReadCodec, EventReadMessage, HostBindings, IngressClient,
     JobRunnerClient, KvNamespaceClient, MediaDownloaderClient, MetadataFilesClient,
     MetadataProviderClient, NoOrigin, NotificationRaiserClient, NotifierClient,
-    ObservabilityDestinationClient, OidcClient,
-    OpenedEntrypoints, OriginClient, PluginCliClient, PluginClient, PluginServer,
-    ProvisioningClient, QueueConsumerClient, QueueProducerClient, RemoteLibraryClient,
-    ScheduledHandlerClient, SocketCodec, SocketHandlerClient, SocketWireMessage, SocketsClient,
-    SourceClient, SourceServer, WebhookCodec, WebhookHandlerClient, WebhookWireMessage,
-    WebhooksClient,
+    ObservabilityDestinationClient, OidcClient, OpenedEntrypoints, OriginClient, PluginCliClient,
+    PluginClient, PluginServer, ProvisioningClient, QueueConsumerClient, QueueProducerClient,
+    RemoteLibraryClient, ScheduledHandlerClient, SocketCodec, SocketHandlerClient,
+    SocketWireMessage, SocketsClient, SourceClient, SourceServer, WebhookCodec,
+    WebhookHandlerClient, WebhookWireMessage, WebhooksClient,
 };
 pub use rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, HealthOk, JobCheckpoint, JobInvocation,

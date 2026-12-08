@@ -355,7 +355,10 @@ mod tests {
             level: Level::WARN,
             target: "bookclerk_library::jobs".into(),
             message: "copied /home/patron/books/Dune.m4b".into(),
-            fields: vec![("title".into(), "Dune".into()), ("count".into(), "3".into())],
+            fields: vec![
+                ("title".into(), "Dune".into()),
+                ("count".into(), "3".into()),
+            ],
             trace_id: Some([1; 16]),
             span_id: Some([2; 8]),
             plugin: Some("libro".into()),

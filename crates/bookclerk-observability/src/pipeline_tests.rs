@@ -85,7 +85,9 @@ async fn settle() {
 
 /// The records in a protobuf logs batch.
 fn records(batch: &ObservabilityBatch) -> usize {
-    ExportLogsServiceRequest::decode(batch.body.as_slice()).unwrap().resource_logs[0]
+    ExportLogsServiceRequest::decode(batch.body.as_slice())
+        .unwrap()
+        .resource_logs[0]
         .scope_logs
         .iter()
         .map(|s| s.log_records.len())
@@ -133,9 +135,11 @@ async fn a_sleeping_destination_gets_its_batch_after_a_minute() {
     let batches = script.batches.lock().unwrap();
     assert_eq!(batches.len(), 1);
     let json: serde_json::Value = serde_json::from_slice(&batches[0].body).unwrap();
-    assert!(json["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["body"]["stringValue"]
-        .as_str()
-        .is_some_and(|body| body == "quiet"));
+    assert!(
+        json["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["body"]["stringValue"]
+            .as_str()
+            .is_some_and(|body| body == "quiet")
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -237,7 +241,10 @@ fn split_metrics_halves_by_metric() {
                 .collect()
         })
         .collect();
-    assert_eq!(names, vec![vec!["a".to_string()], vec!["b".into(), "c".into()]]);
+    assert_eq!(
+        names,
+        vec![vec!["a".to_string()], vec!["b".into(), "c".into()]]
+    );
 }
 
 #[test]

@@ -2967,7 +2967,10 @@ impl PluginManifest {
             || !network.domains.is_empty()
             || !network.tcp.is_empty()
             || !network.address_cidrs.is_empty()
-            || self.settings.iter().any(|setting| setting.network.is_some())
+            || self
+                .settings
+                .iter()
+                .any(|setting| setting.network.is_some())
     }
 
     /// Checks the `[observability]` table against the plugin's entrypoints

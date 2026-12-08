@@ -420,6 +420,51 @@ pub trait Integration: Send + Sync {
         false
     }
 
+    /// The `[observability]` table of an observability destination, cut to
+    /// the signals its grant allows; `None` for any other integration.
+    ///
+    /// Default: `None`.
+    fn observability_destination(
+        &self,
+    ) -> Option<bookclerk_plugin_manifest::ObservabilityManifest> {
+        None
+    }
+
+    /// Whether the guest is asleep behind the on-demand proxy, so a call
+    /// would start it. The observability pipeline holds batches for a
+    /// sleeping destination until they are full or a minute old.
+    ///
+    /// Default: `false` (a resident guest).
+    fn is_asleep(&self) -> bool {
+        false
+    }
+
+    /// Hands one batch to the destination's handler for `batch.signal`
+    /// (`ObservabilityDestination.logs`, `traces` or `metrics`).
+    ///
+    /// The guest's own error travels inside the successful result, as for
+    /// [`Self::notify_send`], so the pipeline can classify it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the call cannot be made (the guest did not
+    /// start or its session ended). The default returns
+    /// [`IntegrationError::Message`]: not a destination.
+    async fn observability_send(
+        &self,
+        _batch: bookclerk_plugin_abi::ObservabilityBatch,
+    ) -> Result<
+        std::result::Result<
+            bookclerk_plugin_abi::ObservabilityOutcome,
+            bookclerk_plugin_abi::PluginError,
+        >,
+    > {
+        Err(IntegrationError::message(format!(
+            "integration `{}` is not an observability destination",
+            self.id()
+        )))
+    }
+
     /// Delivers one checked notification through `Notifier.send`.
     ///
     /// # Returns

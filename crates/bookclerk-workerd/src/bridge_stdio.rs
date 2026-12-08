@@ -37,14 +37,14 @@ use bookclerk_plugin_abi::{
     HealthOk, HostBindings, Ingress, IngressClient, Invocation, JobController, JobOutcome,
     JobRunner, JobRunnerClient, ListOptions, ListPage, MediaDownloadParams, MediaDownloader,
     MediaDownloaderClient, MetadataFiles, MetadataFilesClient, MetadataProvider,
-    MetadataProviderClient, Notifier, NotifierClient, ObjectMetadata, Oidc, OidcClient,
-    OpenedEntrypoints, PluginCapabilities, PluginCli, PluginCliClient, PluginClient,
-    ObservabilityDestination, ObservabilityDestinationClient, PluginDescribe, PluginMigration,
-    PluginWorker, Provisioning, ProvisioningClient, PutResult,
-    QueueConsumer, QueueConsumerClient, ReadResult, RemoteLibrary, RemoteLibraryClient,
-    ScheduledController, ScheduledHandler, ScheduledHandlerClient, SocketHandler,
-    SocketHandlerClient, WebhookHandler, WebhookHandlerClient, WriteOptions, MAX_SCALAR_BYTES,
-    MAX_STREAM_WINDOW_BYTES, PRODUCT_API_VERSION,
+    MetadataProviderClient, Notifier, NotifierClient, ObjectMetadata, ObservabilityDestination,
+    ObservabilityDestinationClient, Oidc, OidcClient, OpenedEntrypoints, PluginCapabilities,
+    PluginCli, PluginCliClient, PluginClient, PluginDescribe, PluginMigration, PluginWorker,
+    Provisioning, ProvisioningClient, PutResult, QueueConsumer, QueueConsumerClient, ReadResult,
+    RemoteLibrary, RemoteLibraryClient, ScheduledController, ScheduledHandler,
+    ScheduledHandlerClient, SocketHandler, SocketHandlerClient, WebhookHandler,
+    WebhookHandlerClient, WriteOptions, MAX_SCALAR_BYTES, MAX_STREAM_WINDOW_BYTES,
+    PRODUCT_API_VERSION,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
