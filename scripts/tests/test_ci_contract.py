@@ -292,6 +292,18 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('[ "$PR_RUN" = "true" ]', step["run"])
         self.assertIn("--linux-only", step["run"])
         self.assertEqual(step["env"]["PR_RUN"], "${{ github.event_name == 'pull_request' && !inputs.private-head }}")
+        # Dependency bumps run every platform on the pull request: tray-icon
+        # 0.27 broke only the Windows tray build, which surfaced in the queue.
+        self.assertIn('[ "$PR_RUN" = "true" ] && [ "$BUMP_PR" != "true" ]', step["run"])
+        bump = " ".join(step["env"]["BUMP_PR"].split())
+        self.assertIn("github.event_name == 'pull_request' && !github.event.pull_request.draft", bump)
+        self.assertIn("github.event.pull_request.user.login == 'dependabot[bot]'", bump)
+        # deps/ branches count only from this repository, never a fork's.
+        self.assertIn(
+            "(github.event.pull_request.head.repo.full_name == github.repository"
+            " && startsWith(github.event.pull_request.head.ref, 'deps/'))",
+            bump,
+        )
         for name in ("confinement", "native-gateway", "tray"):
             with self.subTest(job=name):
                 self.assertEqual(

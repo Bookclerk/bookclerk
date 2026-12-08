@@ -96,10 +96,11 @@ bundles React and React Email with esbuild. An update there usually needs
 modules drift check passes, and it shouldn't hold back the `tooling` round.
 
 Majors are grouped too. When one of them breaks the build, fix it on that
-pull request, or add the `hold` label and turn its auto-merge off. The
-Windows and macOS legs run only in the merge queue, so a major that breaks
-only those platforms leaves the queue there (as tray-icon 0.27 did); fix it
-the same way.
+pull request, or add the `hold` label and turn its auto-merge off.
+Dependency bump pull requests run the Windows and macOS legs too, not only
+the merge queue (see [Platform legs](ci.md#platform-legs-in-the-merge-queue)),
+so a major that breaks only those platforms fails on its pull request
+instead of ejecting the groups queued with it.
 
 `scripts/tests/test_dev_env.py` checks that every entry is grouped, that
 every lockfile outside `examples/` is covered, and that the vitest packages
