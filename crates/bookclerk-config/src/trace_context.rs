@@ -389,15 +389,17 @@ where
 ///
 /// * `span` - A root span that has not been entered yet.
 /// * `parent` - The caller's trace parent.
+///
+/// The caller's sampled flag is not followed: Bookclerk records every unit
+/// of work, so built-in metrics and invocation logs count it, and the
+/// observability settings' head sampling decides which traces leave the
+/// host. A caller that sent `00` would otherwise hide its requests from
+/// both.
 pub fn set_remote_parent(span: &tracing::Span, parent: &TraceParent) {
     let context = SpanContext::new(
         TraceId::from_bytes(parent.trace_id),
         SpanId::from_bytes(parent.parent_id),
-        if parent.sampled {
-            TraceFlags::SAMPLED
-        } else {
-            TraceFlags::default()
-        },
+        TraceFlags::SAMPLED,
         true,
         TraceState::default(),
     );
@@ -648,6 +650,26 @@ mod tests {
             let outgoing = traceparent_of(&child).expect("traced");
             assert_eq!(outgoing.trace_id_hex(), parent.trace_id_hex());
             assert_ne!(outgoing.parent_id_hex(), parent.parent_id_hex());
+        });
+    }
+
+    /// A caller's unsampled flag does not stop the span being recorded, so
+    /// the tap still sees it.
+    #[test]
+    fn an_unsampled_remote_parent_is_still_recorded() {
+        let subscriber = tracing_subscriber::registry()
+            .with(otel_layer())
+            .with(trace_id_layer());
+        tracing::subscriber::with_default(subscriber, || {
+            let unsampled = EXAMPLE.replace("-01", "-00");
+            let parent = TraceParent::parse(unsampled.as_bytes()).expect("valid");
+            assert!(!parent.sampled());
+            let root = tracing::info_span!(target: "bookclerk::test", "root");
+            set_remote_parent(&root, &parent);
+            let _root = root.enter();
+            let outgoing = traceparent_of(&root).expect("traced");
+            assert!(outgoing.sampled());
+            assert_eq!(outgoing.trace_id_hex(), parent.trace_id_hex());
         });
     }
 

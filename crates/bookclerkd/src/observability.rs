@@ -236,14 +236,42 @@ async fn running_destinations(
         .collect())
 }
 
+/// Longest a settings write waits to list the installed plugins.
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The `[observability]` table of each destination instance installed in
 /// the library, by destination name, for checking a settings document.
+///
+/// # Errors
+///
+/// Answers 503 when the plugins cannot be listed, and the database error's
+/// response when the instances cannot be read.
 async fn installed_destinations(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
 ) -> Result<BTreeMap<String, ObservabilityManifest>, Response> {
     let config = state.config.read().await.clone();
-    let plugins = crate::api::discover_plugins_for_settings(&config).await;
+    // Unlike the settings page's best-effort listing, a failed discovery
+    // must not read as "no such destination".
+    let unavailable = |reason: String| {
+        tracing::warn!(error = %reason, "plugin discovery for observability settings failed");
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorMessage::new(
+                "the installed plugins could not be listed; try again".to_string(),
+            )),
+        )
+            .into_response()
+    };
+    let task = bookclerk_config::task::spawn_blocking(move || {
+        bookclerk_plugin_host::discover_plugins(&config)
+    });
+    let plugins = match tokio::time::timeout(DISCOVERY_TIMEOUT, task).await {
+        Ok(Ok(Ok(plugins))) => plugins,
+        Ok(Ok(Err(err))) => return Err(unavailable(err.to_string())),
+        Ok(Err(err)) => return Err(unavailable(err.to_string())),
+        Err(_) => return Err(unavailable("timed out".into())),
+    };
     let instances = list_all_plugin_instances(library)
         .await
         .map_err(events_error)?;
@@ -336,6 +364,7 @@ pub(crate) async fn get_observability_domain(
         (status = 400, description = "A value is out of range, or a destination name matches no observability destination instance that carries the signal.", body = ErrorMessage, example = json!({"error": "destination `loki` does not carry traces"})),
         (status = 409, description = "`expected_revision` is stale; `current_revision` is the revision to retry against.", body = RevisionConflict, example = json!({"error": "revision_conflict", "current_revision": 4})),
         (status = 500, description = "The configuration could not be read or written.", body = ErrorMessage, example = json!({"error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"})),
+        (status = 503, description = "The installed plugins could not be listed to check the destination names; nothing was written.", body = ErrorMessage, example = json!({"error": "the installed plugins could not be listed; try again"})),
     ),
 )]
 pub(crate) async fn put_observability_domain(

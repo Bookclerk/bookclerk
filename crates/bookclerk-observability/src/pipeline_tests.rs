@@ -196,6 +196,56 @@ async fn a_failed_batch_is_reported_as_dropped_in_the_next_one() {
     assert_eq!(batches[1].dropped_records, Some(3));
 }
 
+/// The `bookclerk.observability.dropped` total in a cumulative collection.
+fn dropped_total(pipeline: &Pipeline) -> u64 {
+    use opentelemetry_proto::tonic::metrics::v1::{metric::Data, number_data_point::Value};
+    let Some(request) = pipeline.inner.metrics.collect(TemporalityKind::Cumulative) else {
+        return 0;
+    };
+    request
+        .resource_metrics
+        .iter()
+        .flat_map(|rm| &rm.scope_metrics)
+        .flat_map(|sm| &sm.metrics)
+        .filter(|m| m.name == "bookclerk.observability.dropped")
+        .filter_map(|m| match &m.data {
+            Some(Data::Sum(sum)) => Some(sum.data_points.iter()),
+            _ => None,
+        })
+        .flatten()
+        .map(|point| match point.value {
+            Some(Value::AsInt(v)) => u64::try_from(v).unwrap_or(0),
+            Some(Value::AsDouble(_)) | None => 0,
+        })
+        .sum()
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_lost_record_is_metered_once() {
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    script
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(Ok(ObservabilityOutcome::Failed("no".into())));
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan(2, ObservabilityEncodingKind::OtlpProtobuf));
+    pipeline.log(line(0, "a"));
+    pipeline.log(line(1, "b"));
+    settle().await;
+    pipeline.log(line(2, &"x".repeat(5000)));
+    pipeline.log(line(3, "c"));
+    pipeline.log(line(4, "d"));
+    settle().await;
+    pipeline.log(line(5, "e"));
+    pipeline.log(line(6, "f"));
+    settle().await;
+    assert_eq!(script.batches.lock().unwrap().len(), 3);
+    // Two with the failed batch and one too large: three, not five.
+    assert_eq!(dropped_total(&pipeline), 3);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_retired_destination_still_sends_what_it_holds() {
     let script = Arc::new(Script::default());

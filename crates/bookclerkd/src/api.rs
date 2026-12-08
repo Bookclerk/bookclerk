@@ -2255,6 +2255,14 @@ fn request_span(request: &Request, signed_in: &SignedInRoutes) -> tracing::Span 
 /// with `{token}` in place of the token and nothing after it.
 const TRACED_SIGN_IN_PATH: &str = "/api/portal/sign-in/{token}";
 
+/// Prefix of every inbound webhook URL (`/hooks/{token}/{name}`).
+const WEBHOOK_PATH_PREFIX: &str = "/hooks/";
+
+/// The path an `http.request` span records for any inbound webhook URL:
+/// its token is a capability, and the span can leave the host through an
+/// observability destination.
+const TRACED_WEBHOOK_PATH: &str = "/hooks/{token}/{name}";
+
 /// The path an `http.request` span records for any one-click unsubscribe
 /// link, in place of the token in it.
 const TRACED_UNSUBSCRIBE_PATH: &str = "/unsubscribe/{token}";
@@ -2265,7 +2273,9 @@ const TRACED_UNSUBSCRIBE_PATH: &str = "/unsubscribe/{token}";
 /// page is live while the person signs in, so its span records
 /// [`TRACED_SIGN_IN_PATH`] instead. A one-click unsubscribe path's segment
 /// is a bearer credential, so its span records [`TRACED_UNSUBSCRIBE_PATH`]
-/// and logs never hold a usable link. Every other path is recorded as sent.
+/// and logs never hold a usable link; an inbound webhook URL records
+/// [`TRACED_WEBHOOK_PATH`] for the same reason. Every other path is
+/// recorded as sent.
 ///
 /// # Arguments
 ///
@@ -2275,6 +2285,8 @@ fn traced_path(path: &str) -> &str {
         TRACED_SIGN_IN_PATH
     } else if path.starts_with(bookclerk_library::notifications::UNSUBSCRIBE_PATH) {
         TRACED_UNSUBSCRIBE_PATH
+    } else if path.starts_with(WEBHOOK_PATH_PREFIX) {
+        TRACED_WEBHOOK_PATH
     } else {
         path
     }
@@ -10013,6 +10025,10 @@ default_port = 5432
         assert_eq!(super::traced_path("/unsubscribe/"), "/unsubscribe/{token}");
         assert_eq!(super::traced_path("/api/status"), "/api/status");
         assert_eq!(super::traced_path("/unsubscribed"), "/unsubscribed");
+        assert_eq!(
+            super::traced_path("/hooks/q3J9Xb2LmN8vR4tY7wZ1aC5dE0fG6hJ2kL9mN3pQ7rS/events"),
+            "/hooks/{token}/{name}"
+        );
     }
 
     /// A response names its request's trace; a request with credentials

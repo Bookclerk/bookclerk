@@ -52,6 +52,11 @@ pub const MAX_ATTEMPTS: u32 = 5;
 /// Oldest a batch's records may be for it to be sent again.
 pub const MAX_RETRY_AGE: Duration = Duration::from_secs(15 * 60);
 
+/// Longest the pipeline waits for one send, waking the plugin included:
+/// twice the ABI's call deadline, which the plugin host enforces on the
+/// handler call itself.
+pub const SEND_GUARD: Duration = Duration::from_millis(2 * OBSERVABILITY_CALL_DEADLINE_MS as u64);
+
 /// Longest shutdown waits for lanes to empty.
 pub const SHUTDOWN_FLUSH: Duration = Duration::from_secs(5);
 
@@ -148,12 +153,36 @@ struct LaneState {
     items: VecDeque<Queued>,
     /// Sum of their sizes.
     bytes: usize,
-    /// Records lost since the last batch.
-    dropped: u64,
+    /// Records lost since the last batch that went out, for its
+    /// `dropped_records`.
+    unreported: u64,
+    /// Records lost to the buffer (full, or a record too large) not yet
+    /// counted in the dropped metric.
+    unmetered: u64,
     /// Set when the lane is retired: send what is left, then stop.
     closed: bool,
     /// Whether a batch is being sent.
     sending: bool,
+}
+
+impl LaneState {
+    /// Counts records the buffer lost: reported on the next batch and
+    /// metered when that batch is taken.
+    fn overflowed(&mut self, records: u64) {
+        self.unreported = self.unreported.saturating_add(records);
+        self.unmetered = self.unmetered.saturating_add(records);
+    }
+}
+
+/// What [`Lane::take`] hands the sending task.
+#[derive(Debug)]
+struct Taken {
+    /// The batch's records.
+    items: Vec<Queued>,
+    /// Records lost since the last batch went out, for `dropped_records`.
+    unreported: u64,
+    /// Buffer losses to add to the dropped metric now.
+    unmetered: u64,
 }
 
 /// One destination's buffer for one signal, and its sending task.
@@ -197,7 +226,7 @@ impl Lane {
             return;
         }
         if bytes > max_record && !matches!(item, Item::Metrics(_)) {
-            state.dropped = state.dropped.saturating_add(u64::from(records));
+            state.overflowed(u64::from(records));
             return;
         }
         let was_empty = state.items.is_empty();
@@ -212,7 +241,7 @@ impl Lane {
         while state.bytes > LANE_BUFFER_BYTES && state.items.len() > 1 {
             if let Some(old) = state.items.pop_front() {
                 state.bytes = state.bytes.saturating_sub(old.bytes);
-                state.dropped = state.dropped.saturating_add(u64::from(old.records));
+                state.overflowed(u64::from(old.records));
             }
         }
         let full = state.bytes.saturating_add(ENVELOPE_BYTES) >= max_batch
@@ -223,8 +252,9 @@ impl Lane {
         }
     }
 
-    /// Takes the next batch's records from the front of the lane.
-    fn take(&self, config: &LaneConfig) -> (Vec<Queued>, u64) {
+    /// Takes the next batch's records from the front of the lane, with the
+    /// losses not yet reported to the plugin and those not yet metered.
+    fn take(&self, config: &LaneConfig) -> Taken {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let budget = config.max_batch_bytes.saturating_sub(ENVELOPE_BYTES);
         let mut taken = Vec::new();
@@ -252,8 +282,11 @@ impl Lane {
             }
         }
         state.sending = !taken.is_empty();
-        let dropped = std::mem::take(&mut state.dropped);
-        (taken, dropped)
+        Taken {
+            unreported: std::mem::take(&mut state.unreported),
+            unmetered: std::mem::take(&mut state.unmetered),
+            items: taken,
+        }
     }
 
     /// Puts records that did not fit back at the front, in order.
@@ -265,10 +298,11 @@ impl Lane {
         }
     }
 
-    /// Adds records lost from a batch to the next batch's dropped count.
+    /// Adds records to the next batch's dropped count. The caller has
+    /// already metered them (or they were metered when first lost).
     fn lost(&self, records: u64) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.dropped = state.dropped.saturating_add(records);
+        state.unreported = state.unreported.saturating_add(records);
     }
 
     /// Marks the in-flight batch finished and wakes shutdown if empty.
@@ -466,8 +500,15 @@ impl Pipeline {
         }
         let deadline = Instant::now() + SHUTDOWN_FLUSH;
         for lane in lanes {
-            while !lane.is_idle() {
+            loop {
+                // Register before checking, so a lane that empties in
+                // between still wakes this wait.
                 let drained = lane.drained.notified();
+                tokio::pin!(drained);
+                drained.as_mut().enable();
+                if lane.is_idle() {
+                    break;
+                }
                 if tokio::time::timeout_at(deadline, drained).await.is_err() {
                     return;
                 }
@@ -587,14 +628,20 @@ impl Pipeline {
 
     /// Cuts, encodes and sends the lane's next batch.
     async fn send_next(&self, lane: &Lane, config: &LaneConfig) {
-        let (mut items, dropped) = lane.take(config);
-        if dropped > 0 {
+        let Taken {
+            mut items,
+            unreported: dropped,
+            unmetered,
+        } = lane.take(config);
+        if unmetered > 0 {
             self.inner
                 .metrics
-                .record_dropped(&config.name, lane.signal.as_str(), dropped);
+                .record_dropped(&config.name, lane.signal.as_str(), unmetered);
         }
         let body = loop {
             if items.is_empty() {
+                // Nothing goes out now: the next batch reports the losses.
+                lane.lost(dropped);
                 return;
             }
             match self.body(lane.signal, config, &items) {
@@ -610,7 +657,11 @@ impl Pipeline {
                             item: Item::Metrics(request),
                             ..
                         }) => split_metrics(request),
-                        _ => Vec::new(),
+                        Some(Queued {
+                            item: Item::Log(_) | Item::Span(_),
+                            ..
+                        })
+                        | None => Vec::new(),
                     };
                     if split.len() > 1 {
                         let pieces = split
@@ -625,13 +676,15 @@ impl Pipeline {
                             .collect();
                         lane.put_back(pieces);
                     } else {
-                        lane.lost(records);
                         self.inner.metrics.record_dropped(
                             &config.name,
                             lane.signal.as_str(),
                             records,
                         );
+                        lane.lost(records);
                     }
+                    // Nothing goes out now: the next batch reports the losses.
+                    lane.lost(dropped);
                     return;
                 }
             }
@@ -659,7 +712,12 @@ impl Pipeline {
                 last_time_unix_nano: last,
             };
             let span = send_span();
-            let deadline = Duration::from_millis(u64::from(OBSERVABILITY_CALL_DEADLINE_MS));
+            // The plugin host cuts the handler call itself at the ABI's
+            // deadline. This guard only catches a sender that never answers,
+            // so it leaves room for waking a sleeping plugin first: firing at
+            // the call deadline would resend a batch whose first copy may
+            // still arrive.
+            let deadline = SEND_GUARD;
             let reply = tokio::time::timeout(deadline, self.inner.sender.send(&lane.key, batch))
                 .instrument(span.clone())
                 .await
@@ -766,7 +824,7 @@ impl Pipeline {
             }
             ObservabilitySignalKind::Metrics => match items.first().map(|q| &q.item) {
                 Some(Item::Metrics(request)) => encode(request, config.encoding),
-                _ => Err("no metrics in the batch".into()),
+                Some(Item::Log(_) | Item::Span(_)) | None => Err("no metrics in the batch".into()),
             },
         }
     }

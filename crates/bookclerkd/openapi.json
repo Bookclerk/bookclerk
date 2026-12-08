@@ -8581,6 +8581,19 @@
               }
             }
           },
+          "503": {
+            "description": "The installed plugins could not be listed to check the destination names; nothing was written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the installed plugins could not be listed; try again"
+                }
+              }
+            }
+          },
           "504": {
             "description": "The request ran past the API's time budget.",
             "content": {
