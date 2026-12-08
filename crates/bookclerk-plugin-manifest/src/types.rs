@@ -4032,6 +4032,7 @@ type = "secret"
                 PluginFamily::Ingress,
                 PluginFamily::Integration,
                 PluginFamily::Integration,
+                PluginFamily::Integration,
             ]
         );
     }

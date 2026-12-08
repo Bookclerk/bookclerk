@@ -435,7 +435,7 @@ impl Work {
             Work::MetadataFiles { .. } => "metadata_files",
             Work::Notifier { .. } => "notifier",
             Work::Ai { .. } => "ai",
-            Work::ObservabilityDestination { .. } => "observabilityDestination",
+            Work::ObservabilityDestination { .. } => "observability_destination",
             Work::Provisioning { .. } => "provisioning",
             Work::Ingress { .. } => "ingress",
             Work::SocketHandler { .. } => "socket_handler",

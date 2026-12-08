@@ -42,6 +42,7 @@ pub struct ObservabilitySettingsV1 {
     /// Master switch. While `false` nothing is recorded for any destination,
     /// whatever the signal blocks say.
     #[serde(default)]
+    #[schema(example = true)]
     pub enabled: bool,
     /// Share of units of work (0.0 to 1.0) whose logs and traces are kept,
     /// unless a signal sets its own rate.
@@ -60,6 +61,7 @@ pub struct ObservabilitySettingsV1 {
     /// Per-destination options, keyed by destination name. A destination
     /// with no entry uses [`DestinationOptions::default`].
     #[serde(default)]
+    #[schema(example = json!({"otlp": {"redaction": "secrets"}}))]
     pub destinations: BTreeMap<String, DestinationOptions>,
 }
 
@@ -82,16 +84,19 @@ impl Default for ObservabilitySettingsV1 {
 pub struct LogsSettings {
     /// Whether logs are recorded at all.
     #[serde(default = "yes")]
+    #[schema(example = true)]
     pub enabled: bool,
     /// Share of units of work whose logs are kept; the top-level rate when
     /// absent. Decided once per unit of work, so a kept invocation keeps
     /// every one of its logs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = 1.0)]
     pub head_sampling_rate: Option<f64>,
     /// Whether each finished unit of work (a web request, a job, an event
     /// delivery, a scheduled pass, a plugin call) writes one invocation log
     /// with its outcome and duration.
     #[serde(default = "yes")]
+    #[schema(example = true)]
     pub invocation_logs: bool,
     /// Least severe level sent.
     #[serde(default)]
@@ -100,12 +105,15 @@ pub struct LogsSettings {
     /// `bookclerk_library::jobs=debug`); the longest matching target prefix
     /// wins.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(example = json!(["bookclerk_library::jobs=debug"]))]
     pub targets: Vec<String>,
     /// Keep logs in the local store when one is deployed.
     #[serde(default = "yes")]
+    #[schema(example = true)]
     pub persist: bool,
     /// Destination names that receive logs.
     #[serde(default)]
+    #[schema(example = json!(["otlp"]))]
     pub destinations: Vec<String>,
 }
 
@@ -129,16 +137,20 @@ impl Default for LogsSettings {
 pub struct TracesSettings {
     /// Whether traces are recorded at all.
     #[serde(default)]
+    #[schema(example = true)]
     pub enabled: bool,
     /// Share of traces kept; the top-level rate when absent. Decided once
     /// per trace at its root span.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = 0.1)]
     pub head_sampling_rate: Option<f64>,
     /// Keep traces in the local store when one is deployed.
     #[serde(default = "yes")]
+    #[schema(example = true)]
     pub persist: bool,
     /// Destination names that receive traces.
     #[serde(default)]
+    #[schema(example = json!(["otlp"]))]
     pub destinations: Vec<String>,
 }
 
@@ -162,6 +174,7 @@ impl Default for TracesSettings {
 pub struct MetricsSettings {
     /// Whether metrics are recorded at all.
     #[serde(default = "yes")]
+    #[schema(example = true)]
     pub enabled: bool,
     /// Seconds between two collections, 10 to 3600.
     #[serde(default = "sixty")]
@@ -169,9 +182,11 @@ pub struct MetricsSettings {
     pub interval: u32,
     /// Whether the host's built-in metrics are recorded.
     #[serde(default = "yes")]
+    #[schema(example = true)]
     pub built_in: bool,
     /// Keep metrics in the local store when one is deployed.
     #[serde(default = "yes")]
+    #[schema(example = true)]
     pub persist: bool,
     /// Destinations that receive metrics: a bare name (cumulative
     /// temporality) or an object choosing the temporality.
@@ -200,6 +215,7 @@ pub enum MetricsDestination {
     /// A destination name and the temporality it receives.
     Detailed {
         /// Destination name.
+        #[schema(example = "otlp")]
         name: String,
         /// `cumulative` (Prometheus, Mimir, Grafana Cloud) or `delta`
         /// (Datadog, New Relic); the plugin's declared temporality when
@@ -258,13 +274,16 @@ pub struct DestinationOptions {
     pub redaction: Redaction,
     /// `service.name` sent to this destination; `bookclerkd` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "bookclerkd")]
     pub service_name: Option<String>,
     /// `deployment.environment.name` sent to this destination, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "home")]
     pub environment: Option<String>,
     /// Whether `host.name` is sent. Off by default: it can name a person's
     /// computer.
     #[serde(default)]
+    #[schema(example = false)]
     pub host_name: bool,
 }
 

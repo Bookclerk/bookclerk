@@ -64953,16 +64953,19 @@
           "service_name": {
             "type": "string",
             "description": "`service.name` sent to this destination; `bookclerkd` when absent.",
+            "example": "bookclerkd",
             "nullable": true
           },
           "environment": {
             "type": "string",
             "description": "`deployment.environment.name` sent to this destination, if any.",
+            "example": "home",
             "nullable": true
           },
           "host_name": {
             "type": "boolean",
-            "description": "Whether `host.name` is sent. Off by default: it can name a person's\ncomputer."
+            "description": "Whether `host.name` is sent. Off by default: it can name a person's\ncomputer.",
+            "example": false
           }
         },
         "additionalProperties": false
@@ -69921,17 +69924,20 @@
         "properties": {
           "enabled": {
             "type": "boolean",
-            "description": "Whether logs are recorded at all."
+            "description": "Whether logs are recorded at all.",
+            "example": true
           },
           "head_sampling_rate": {
             "type": "number",
             "format": "double",
             "description": "Share of units of work whose logs are kept; the top-level rate when\nabsent. Decided once per unit of work, so a kept invocation keeps\nevery one of its logs.",
+            "example": 1.0,
             "nullable": true
           },
           "invocation_logs": {
             "type": "boolean",
-            "description": "Whether each finished unit of work (a web request, a job, an event\ndelivery, a scheduled pass, a plugin call) writes one invocation log\nwith its outcome and duration."
+            "description": "Whether each finished unit of work (a web request, a job, an event\ndelivery, a scheduled pass, a plugin call) writes one invocation log\nwith its outcome and duration.",
+            "example": true
           },
           "level": {
             "allOf": [
@@ -69946,18 +69952,25 @@
             "items": {
               "type": "string"
             },
-            "description": "Per-target overrides of `level`, each `target=level` (for example\n`bookclerk_library::jobs=debug`); the longest matching target prefix\nwins."
+            "description": "Per-target overrides of `level`, each `target=level` (for example\n`bookclerk_library::jobs=debug`); the longest matching target prefix\nwins.",
+            "example": [
+              "bookclerk_library::jobs=debug"
+            ]
           },
           "persist": {
             "type": "boolean",
-            "description": "Keep logs in the local store when one is deployed."
+            "description": "Keep logs in the local store when one is deployed.",
+            "example": true
           },
           "destinations": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Destination names that receive logs."
+            "description": "Destination names that receive logs.",
+            "example": [
+              "otlp"
+            ]
           }
         },
         "additionalProperties": false
@@ -70357,7 +70370,8 @@
             "properties": {
               "name": {
                 "type": "string",
-                "description": "Destination name."
+                "description": "Destination name.",
+                "example": "otlp"
               },
               "temporality": {
                 "description": "`cumulative` (Prometheus, Mimir, Grafana Cloud) or `delta`\n(Datadog, New Relic); the plugin's declared temporality when\nabsent.",
@@ -70380,7 +70394,8 @@
         "properties": {
           "enabled": {
             "type": "boolean",
-            "description": "Whether metrics are recorded at all."
+            "description": "Whether metrics are recorded at all.",
+            "example": true
           },
           "interval": {
             "type": "integer",
@@ -70391,11 +70406,13 @@
           },
           "built_in": {
             "type": "boolean",
-            "description": "Whether the host's built-in metrics are recorded."
+            "description": "Whether the host's built-in metrics are recorded.",
+            "example": true
           },
           "persist": {
             "type": "boolean",
-            "description": "Keep metrics in the local store when one is deployed."
+            "description": "Keep metrics in the local store when one is deployed.",
+            "example": true
           },
           "destinations": {
             "type": "array",
@@ -71975,7 +71992,8 @@
         "properties": {
           "enabled": {
             "type": "boolean",
-            "description": "Master switch. While `false` nothing is recorded for any destination,\nwhatever the signal blocks say."
+            "description": "Master switch. While `false` nothing is recorded for any destination,\nwhatever the signal blocks say.",
+            "example": true
           },
           "head_sampling_rate": {
             "type": "number",
@@ -72012,6 +72030,11 @@
             "description": "Per-destination options, keyed by destination name. A destination\nwith no entry uses [`DestinationOptions::default`].",
             "additionalProperties": {
               "$ref": "#/components/schemas/DestinationOptions"
+            },
+            "example": {
+              "otlp": {
+                "redaction": "secrets"
+              }
             }
           }
         },
@@ -85797,24 +85820,30 @@
         "properties": {
           "enabled": {
             "type": "boolean",
-            "description": "Whether traces are recorded at all."
+            "description": "Whether traces are recorded at all.",
+            "example": true
           },
           "head_sampling_rate": {
             "type": "number",
             "format": "double",
             "description": "Share of traces kept; the top-level rate when absent. Decided once\nper trace at its root span.",
+            "example": 0.1,
             "nullable": true
           },
           "persist": {
             "type": "boolean",
-            "description": "Keep traces in the local store when one is deployed."
+            "description": "Keep traces in the local store when one is deployed.",
+            "example": true
           },
           "destinations": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Destination names that receive traces."
+            "description": "Destination names that receive traces.",
+            "example": [
+              "otlp"
+            ]
           }
         },
         "additionalProperties": false
