@@ -163,6 +163,8 @@ class UploadAnswerTests(unittest.TestCase):
         self.assertEqual(sr.refusal_text(b'{"error":"unauthorized","reason":"audience"}'), "unauthorized: audience")
         self.assertEqual(sr.refusal_text(b'{"error":"<script>"}'), "no readable reason")
         self.assertEqual(sr.refusal_text(b"not json"), "no readable reason")
+        self.assertEqual(sr.refusal_text(b"error code: 1010"), "edge refusal, error code 1010")
+        self.assertEqual(sr.refusal_text(b"error code: <b>"), "no readable reason")
 
 
 class OriginTests(unittest.TestCase):
@@ -250,6 +252,7 @@ class _Stand(BaseHTTPRequestHandler):
 
     stored: dict[str, bytes] = {}
     seen: list[tuple[str, str, str]] = []
+    agents: list[str] = []
 
     def log_message(self, *args: object) -> None:  # noqa: D401 - silence
         return
@@ -264,6 +267,7 @@ class _Stand(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802 - http.server naming
         auth = self.headers.get("Authorization", "")
         self.seen.append(("GET", self.path, auth))
+        self.agents.append(self.headers.get("User-Agent", ""))
         if self.path.startswith("/token?"):
             self._send(200, json.dumps({"value": "aaa.bbb.ccc"}).encode())
         elif self.path.startswith("/ci/sealed/") and auth == "Bearer aaa.bbb.ccc":
@@ -278,6 +282,7 @@ class _Stand(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 - http.server naming
         auth = self.headers.get("Authorization", "")
         self.seen.append(("POST", self.path, auth))
+        self.agents.append(self.headers.get("User-Agent", ""))
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         kind = self.path.rsplit("/", 1)[1]
         if kind == "osv-advisories-report":
@@ -296,6 +301,7 @@ class TransferTests(unittest.TestCase):
     def setUp(self) -> None:
         _Stand.stored = {}
         _Stand.seen = []
+        _Stand.agents = []
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Stand)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.origin = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -322,6 +328,9 @@ class TransferTests(unittest.TestCase):
         token_call = _Stand.seen[0]
         self.assertEqual(token_call[2], "bearer rt")
         self.assertIn("audience=http%3A%2F%2F127.0.0.1%3A", token_call[1])
+        # Cloudflare's browser integrity check refuses urllib's default
+        # agent, so every request names the script instead.
+        self.assertEqual(set(_Stand.agents), {sr.USER_AGENT})
 
     def test_refusals_are_reported_plainly(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
