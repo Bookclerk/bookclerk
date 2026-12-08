@@ -28,9 +28,10 @@ pub fn pending_begin_isolation() -> IsolationReq {
 
 /// Begins a consistent capture transaction.
 ///
-/// Sets [`IsolationReq::ConsistentSnapshot`] for RPC proxies, and applies
-/// `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY` on a native Postgres
-/// connection (the host RPC proxy always reports the canonical sqlite backend).
+/// Sets [`IsolationReq::ConsistentSnapshot`] for RPC proxies, whose adapter
+/// opens a snapshot handle fixed at open (so nothing is applied on top), and
+/// applies `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY` on a
+/// native Postgres connection (or a first read on native SQLite).
 ///
 /// # Errors
 ///
@@ -41,7 +42,15 @@ pub async fn begin_consistent_snapshot(
     BEGIN_ISOLATION
         .scope(IsolationReq::ConsistentSnapshot, async {
             let txn = db.begin().await?;
-            apply_begin_isolation(&txn, IsolationReq::ConsistentSnapshot).await?;
+            // A proxy reports the canonical sqlite backend, but its snapshot
+            // handle is already fixed, and the contract has no engine
+            // catalog to read.
+            if !matches!(
+                db.inner,
+                sea_orm::DatabaseConnectionType::ProxyDatabaseConnection(_)
+            ) {
+                apply_begin_isolation(&txn, IsolationReq::ConsistentSnapshot).await?;
+            }
             Ok(txn)
         })
         .await

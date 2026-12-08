@@ -2921,21 +2921,23 @@ impl ProxyDatabaseTrait for RpcDatabaseProxy {
         };
         let session = self.session.clone();
         let binding = self.binding.clone();
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        if tokio::runtime::Handle::try_current().is_err() {
             // The adapter still rolls the transaction back when its
             // lifetime passes.
             tracing::error!("database plugin rollback skipped: no tokio runtime");
             return;
-        };
-        if let Err(err) = tokio::task::block_in_place(|| {
-            handle.block_on(async move {
-                session
-                    .db_close_handle(binding.as_deref(), &txn_handle)
-                    .await
-            })
-        }) {
-            tracing::error!(error = %err, "database plugin rollback failed");
         }
+        // Each handle is independent on the adapter, so the close need not
+        // finish before the caller goes on: it runs as its own task, which
+        // works on a current-thread runtime too (unlike `block_in_place`).
+        drop(bookclerk_config::task::spawn(async move {
+            if let Err(err) = session
+                .db_close_handle(binding.as_deref(), &txn_handle)
+                .await
+            {
+                tracing::error!(error = %err, "database plugin rollback failed");
+            }
+        }));
     }
 }
 
