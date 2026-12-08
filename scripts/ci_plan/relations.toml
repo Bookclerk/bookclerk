@@ -158,6 +158,13 @@ paths = [
     "fuzz/oracles/sign_in_answer.rs",
 ]
 
+[[test_input]]
+package = "bookclerk-observability"
+paths = [
+    "fuzz/corpus/observability_settings/**",
+    "fuzz/oracles/observability_settings.rs",
+]
+
 # The email notifier's end-to-end test spawns its committed bundle.
 [[test_input]]
 package = "bookclerk-plugin-e2e"
