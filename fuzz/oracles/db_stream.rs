@@ -16,12 +16,17 @@
 //! - a streaming decoder (the one a row-at-a-time `iterate()` reads with)
 //!   fed the same chunks accepts exactly what one push accepts, hands out
 //!   every row of it once and in order, and finishes with the same reply
-//!   minus its rows.
+//!   minus its rows;
+//! - a relay (`ExecuteStreamRelay`, what the host and the launcher forward
+//!   an adapter's stream through) fed the same chunks forwards only a
+//!   prefix of the input, and what it forwards, ended with its `Err` frame
+//!   when it failed, decodes to the same reply one push accepts, or fails
+//!   where one push fails.
 
 use bookclerk_plugin_abi::{
-    decode_execute_stream, encode_execute_stream, DbCapabilities, DbRow, ExecuteReply,
-    ExecuteStreamDecoder, ExecuteStreamFrame, ExecuteStreamLimits, PluginError, PluginErrorCode,
-    FIRST_PARTY_MAX_STREAMED_RESULT_BYTES,
+    decode_execute_stream, encode_execute_stream, encode_execute_stream_error, DbCapabilities,
+    DbRow, ExecuteReply, ExecuteStreamDecoder, ExecuteStreamFrame, ExecuteStreamLimits,
+    ExecuteStreamRelay, PluginError, PluginErrorCode, FIRST_PARTY_MAX_STREAMED_RESULT_BYTES,
 };
 
 /// Largest input worth checking; a frame the wire would carry is far
@@ -152,6 +157,8 @@ pub fn check(data: &[u8]) {
         }
     }
 
+    check_relay(stream, limits, chunk, whole.as_ref().ok());
+
     match (whole, split) {
         (Ok(whole), Ok(split)) => {
             assert_eq!(whole, split, "chunked decode must agree with one push");
@@ -220,4 +227,57 @@ fn stream_rows(
         }
     }
     Ok((rows, decoder.finish()?))
+}
+
+/// Checks the relay against one push: fed `stream` in `chunk`-byte pieces,
+/// it forwards a prefix of the input, and the forwarded bytes (ended with
+/// the relay's `Err` frame when it failed) decode to `whole`, or fail when
+/// `whole` is `None`.
+///
+/// # Arguments
+///
+/// * `stream` - The frame bytes.
+/// * `limits` - Budget the relay holds the stream to.
+/// * `chunk` - Bytes per push.
+/// * `whole` - What one push decoded, when it accepted the stream.
+///
+/// # Panics
+///
+/// When the relay forwards bytes it did not receive, or what it forwards
+/// does not decode to what one push decoded.
+fn check_relay(
+    stream: &[u8],
+    limits: ExecuteStreamLimits,
+    chunk: usize,
+    whole: Option<&ExecuteReply>,
+) {
+    let mut relay = ExecuteStreamRelay::new(limits);
+    let mut out = Vec::new();
+    let mut failure = None;
+    for piece in stream.chunks(chunk) {
+        if let Err(err) = relay.push(piece, &mut out) {
+            failure = Some(err);
+            break;
+        }
+    }
+    let failure = failure.or_else(|| relay.finish().err());
+    assert!(
+        stream.starts_with(&out),
+        "a relay forwards only bytes it received, in order"
+    );
+    if let Some(err) = &failure {
+        out.extend(
+            encode_execute_stream_error(err)
+                .unwrap_or_else(|err| panic!("an error frame encodes: {err}")),
+        );
+    }
+    match (whole, decode_execute_stream(&out, limits)) {
+        (Some(whole), Ok(relayed)) => {
+            assert!(failure.is_none(), "a relay fails nothing one push accepts");
+            assert_eq!(&relayed, whole, "relayed frames decode to the same reply");
+        }
+        (None, Err(_)) => {}
+        (Some(_), Err(err)) => panic!("relayed frames of an accepted stream were refused: {err}"),
+        (None, Ok(_)) => panic!("a relay in chunks of {chunk} passed a stream one push refuses"),
+    }
 }

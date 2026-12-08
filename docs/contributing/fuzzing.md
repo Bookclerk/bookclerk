@@ -284,7 +284,14 @@ only that. The others check:
   that decode to the same reply. A streaming decoder (the one the Rust
   SDK's `iterate()` reads with, which keeps no rows) fed the same chunks
   accepts exactly what one push accepts, hands out every row of it once
-  and in order, and finishes with the same reply minus its rows. The
+  and in order, and finishes with the same reply minus its rows. A relay
+  (`ExecuteStreamRelay`, which the host and the launcher forward an
+  adapter's stream through) fed the same chunks forwards only a prefix of
+  its input, and what it forwards, ended with its `err` frame when it
+  failed, decodes to what one push decodes, or fails where it fails. The
+  host's check of a binding read's frames against the request
+  (`GuestReadRelay`, fed frames this decoder accepted) is compared with
+  the inline validation on generated replies in `bookclerk-library`. The
   shared oracle is
   `fuzz/oracles/db_stream.rs`, replayed from `bookclerk-plugin-abi`. The
   TypeScript and Python SDK decoders replay the same seeds and, on every

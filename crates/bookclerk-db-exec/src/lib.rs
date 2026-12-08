@@ -97,7 +97,7 @@ pub use proxy_txn::{
     inject_savepoint_release_failures, inject_savepoint_rollback_failures, is_txn_broken,
     note_begin_failed, note_commit_failed, note_query_row, query_row_cap, query_rows_seen,
     record_query_rows_seen, take_txn_fault, txn_broken_err, with_batch_scope, with_exec_budget,
-    with_read_snapshot, AtomicInterruptKind, AtomicInterruptPhase, ExecBudget,
+    with_read_snapshot, AtomicInterruptKind, AtomicInterruptPhase, ExecBudget, RowPageSender,
 };
 pub use schema_postgres::{
     binding_companions, collapse_companion_groups, collapse_host_schema_results,
@@ -108,11 +108,12 @@ pub use schema_postgres::{
 };
 pub use typed::{
     db_value_from_sea, db_value_to_sea, execute_canonical_stamped, execute_typed_envelope,
-    execute_typed_envelope_on_connection, execute_typed_on_open_connection,
-    execute_typed_on_open_envelope, execute_typed_on_session, execute_typed_on_session_then,
-    execute_typed_on_txn, execute_typed_on_txn_envelope, load_in_read_view,
-    load_physical_sql_type_env, load_sql_type_env, load_sql_type_env_capped,
+    execute_typed_envelope_on_connection, execute_typed_envelope_streamed,
+    execute_typed_on_open_connection, execute_typed_on_open_envelope, execute_typed_on_session,
+    execute_typed_on_session_then, execute_typed_on_txn, execute_typed_on_txn_envelope,
+    load_in_read_view, load_physical_sql_type_env, load_sql_type_env, load_sql_type_env_capped,
     postgres_install_schema_revision, postgres_snapshot_key, proofs_for_host_plan,
     query_canonical_stamped, sqlite_snapshot_key, stamp_adapter_execute,
-    stamp_adapter_execute_with, stamp_host_proofs, stamp_host_proofs_with, StampCatalog,
+    stamp_adapter_execute_with, stamp_host_proofs, stamp_host_proofs_with, streams_incrementally,
+    StampCatalog,
 };

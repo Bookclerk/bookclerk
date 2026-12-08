@@ -1064,13 +1064,21 @@ fn reads_beside_writer(conn: &DatabaseConnection, envelope: &AdapterExecuteReque
         })
 }
 
-/// [`guest_execute_atomic`] answered as a streamed reply: the batch runs
-/// under the advertised streamed budget and its reply is framed.
+/// [`guest_execute_atomic`] answered as a streamed reply.
+///
+/// A batch that only reads ([`bookclerk_db_exec::streams_incrementally`])
+/// streams: its rows go out as the engine produces them, a page at a time,
+/// through a channel of a few frames, so the guest holds about one page
+/// whatever the result's size (see [`spawn_streamed_read`]). Any other
+/// batch runs to its commit first and is then framed whole, under the
+/// process-wide buffered budget ([`GUEST_BUFFERED_STREAM_BYTES`]), so a
+/// write never reports a result before it committed.
 ///
 /// # Errors
 ///
 /// Returns `unsupported` when this engine advertises no streamed budget, and
-/// otherwise what [`guest_execute_atomic`] returns.
+/// otherwise what [`guest_execute_atomic`] returns before any frame. Once
+/// streaming, a failure is the stream's `Err` frame.
 pub async fn guest_execute_streamed_request(
     envelope: AdapterExecuteRequest,
 ) -> std::result::Result<ExecuteStream, bookclerk_plugin_abi::PluginError> {
@@ -1083,6 +1091,22 @@ pub async fn guest_execute_streamed_request(
     let deadline =
         (envelope.request.deadline_unix_ms > 0).then_some(envelope.request.deadline_unix_ms);
     let reads = reads_beside_writer(&conn, &envelope);
+    if bookclerk_db_exec::streams_incrementally(&envelope) {
+        let permit = if reads {
+            None
+        } else {
+            Some(library_permit(deadline).await?)
+        };
+        return Ok(spawn_streamed_read(
+            conn,
+            envelope,
+            library_typed_session(deadline),
+            caps,
+            permit,
+            reads,
+        ));
+    }
+    let buffered = buffered_stream_budget(caps, deadline).await?;
     // Boxed for the same reason as in `guest_execute_atomic`.
     let batch = Box::pin(guest_execute_typed(
         &conn,
@@ -1096,16 +1120,17 @@ pub async fn guest_execute_streamed_request(
         let _permit = library_permit(deadline).await?;
         batch.await?
     };
-    ExecuteStream::from_reply(&reply)
+    Ok(spawn_buffered_reply(reply, buffered))
 }
 
 /// [`guest_execute_atomic_on`] answered as a streamed reply (per-binding
-/// sessions).
+/// sessions); reads stream and other batches are framed after their commit,
+/// as in [`guest_execute_streamed_request`].
 ///
 /// # Errors
 ///
 /// Returns `unsupported` when this engine advertises no streamed budget, and
-/// otherwise what [`guest_execute_atomic_on`] returns.
+/// otherwise what [`guest_execute_atomic_on`] returns before any frame.
 pub async fn guest_execute_streamed_request_on(
     conn: &DatabaseConnection,
     envelope: AdapterExecuteRequest,
@@ -1116,6 +1141,17 @@ pub async fn guest_execute_streamed_request_on(
     let deadline =
         (envelope.request.deadline_unix_ms > 0).then_some(envelope.request.deadline_unix_ms);
     let reads = reads_beside_writer(conn, &envelope);
+    if bookclerk_db_exec::streams_incrementally(&envelope) {
+        return Ok(spawn_streamed_read(
+            conn.clone(),
+            envelope,
+            bookclerk_db_exec::AtomicSession::from_deadline(deadline),
+            caps,
+            None,
+            reads,
+        ));
+    }
+    let buffered = buffered_stream_budget(caps, deadline).await?;
     let batch = Box::pin(guest_execute_typed(
         conn,
         envelope,
@@ -1127,7 +1163,133 @@ pub async fn guest_execute_streamed_request_on(
     } else {
         batch.await?
     };
-    ExecuteStream::from_reply(&reply)
+    Ok(spawn_buffered_reply(reply, buffered))
+}
+
+/// Bytes of finished streamed replies (batches that write, framed after
+/// their commit) this guest process holds at once.
+///
+/// Each such batch reserves its whole streamed budget before it runs, so
+/// at most two budget-sized replies wait for slow readers together; a read
+/// streams instead and reserves nothing here.
+pub const GUEST_BUFFERED_STREAM_BYTES: usize = 128 * 1024 * 1024;
+
+/// The process-wide budget behind [`GUEST_BUFFERED_STREAM_BYTES`].
+static BUFFERED_STREAM_BYTES: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(GUEST_BUFFERED_STREAM_BYTES)));
+
+/// Reserves a buffered reply's budget: its streamed result budget, at most
+/// [`GUEST_BUFFERED_STREAM_BYTES`], waiting no longer than the deadline.
+///
+/// # Errors
+///
+/// `deadline_exceeded` when the deadline passes while waiting.
+async fn buffered_stream_budget(
+    caps: bookclerk_db_exec::ExecCaps,
+    deadline_unix_ms: Option<u64>,
+) -> std::result::Result<OwnedSemaphorePermit, PluginError> {
+    let want = usize::try_from(caps.max_atomic_result_bytes)
+        .unwrap_or(usize::MAX)
+        .clamp(1, GUEST_BUFFERED_STREAM_BYTES);
+    let want = u32::try_from(want).unwrap_or(u32::MAX);
+    let wait = Arc::clone(&BUFFERED_STREAM_BYTES).acquire_many_owned(want);
+    let acquired = match deadline_unix_ms.and_then(until_unix_ms) {
+        Some(left) => tokio::time::timeout(left, wait).await.map_err(|_| {
+            PluginError::deadline_exceeded(
+                "the streamed reply's buffer budget did not free up before the deadline",
+            )
+        })?,
+        None => wait.await,
+    };
+    acquired.map_err(|_| PluginError::unavailable("the guest is shutting down"))
+}
+
+/// Answers a finished `reply` as a stream: a task frames it into the
+/// channel as the reader takes frames, and gives back `budget` once the
+/// last frame is out or the reader has gone away.
+fn spawn_buffered_reply(reply: ExecuteReply, budget: OwnedSemaphorePermit) -> ExecuteStream {
+    let (writer, stream) = bookclerk_plugin_abi::execute_stream_channel();
+    tokio::spawn(async move {
+        let _budget = budget;
+        // A reader that went away is the only failure; nothing waits for it.
+        let _ = writer.reply(&reply).await;
+    });
+    stream
+}
+
+/// Streams one read-only batch: a task runs it on `conn` and sends each
+/// page of rows as the engine produces it, then the `End` frame once the
+/// read transaction ends.
+///
+/// The stream's life is bounded by the request deadline, slow reader
+/// included: a batch still running or still waiting for its reader then is
+/// stopped and the stream ends with `deadline_exceeded`. A reader that goes
+/// away stops the batch at its next row or send. Either way the read
+/// transaction is rolled back and `permit` (a PostgreSQL lane, or the
+/// SQLite writer gate when the read cannot run beside the writer) is
+/// released before the task waits for anything else.
+fn spawn_streamed_read(
+    conn: DatabaseConnection,
+    envelope: AdapterExecuteRequest,
+    session: bookclerk_db_exec::AtomicSession,
+    caps: bookclerk_db_exec::ExecCaps,
+    permit: Option<LibraryPermit>,
+    reads_beside_writer: bool,
+) -> ExecuteStream {
+    let (writer, stream) = bookclerk_plugin_abi::execute_stream_channel();
+    let deadline = session.deadline_unix_ms;
+    tokio::spawn(async move {
+        let outcome = {
+            let _permit = permit;
+            let timing_source = match conn.get_database_backend() {
+                DbBackend::Postgres => "postgres_txn",
+                DbBackend::Sqlite => "sqlite_txn",
+                other => panic!("BookclerkSQL does not support SeaORM backend {other:?}"),
+            };
+            let batch = Box::pin(bookclerk_db_exec::execute_typed_envelope_streamed(
+                bookclerk_db_exec::PhysicalEngine::from_adapter_backend(
+                    conn.get_database_backend(),
+                ),
+                &conn,
+                &envelope,
+                timing_source,
+                caps,
+                session,
+                &writer,
+            ));
+            let run = async {
+                let reply = if reads_beside_writer {
+                    bookclerk_db_exec::with_read_snapshot(batch).await
+                } else {
+                    batch.await
+                };
+                reply.map_err(|err| plugin_error_from_db_err(&err))
+            };
+            match deadline.and_then(until_unix_ms) {
+                Some(left) => tokio::time::timeout(left, run).await.unwrap_or_else(|_| {
+                    Err(PluginError::deadline_exceeded(
+                        "the streamed read did not finish before its deadline",
+                    ))
+                }),
+                None => run.await,
+            }
+        };
+        match outcome {
+            Ok(reply) => {
+                let end = writer.end(&reply.timing);
+                // The transaction is over; only the last frame is left, still
+                // bounded by the deadline.
+                // A reader that went away, or a passed deadline, only drops
+                // the frame; nothing is left to clean up.
+                match deadline.and_then(until_unix_ms) {
+                    Some(left) => drop(tokio::time::timeout(left, end).await),
+                    None => drop(end.await),
+                }
+            }
+            Err(err) => writer.fail(&err),
+        }
+    });
+    stream
 }
 
 /// The streamed execution caps of `conn`'s engine family.
@@ -3485,7 +3647,13 @@ mod tests {
         let mut env = bookclerk_library::migrations::host_sql_type_env();
         env.merge(&bookclerk_plugin_abi::sql_type_env_from_canonical_ddl(ddl));
         let stamped = stamp_req_env(req, &env).expect("stamp proofs");
+        // The read streams, so the budget fails it in the frames.
+        let limits =
+            bookclerk_plugin_abi::ExecuteStreamLimits::from_capabilities(&capabilities_for(&db));
         let err = guest_execute_streamed_request_on(&db, stamped)
+            .await
+            .unwrap_or_else(|err| panic!("the read opens: {err}"))
+            .collect(limits)
             .await
             .expect_err("75 MiB of rows exceed the 64 MiB streamed budget");
         let limit = err
@@ -3538,7 +3706,13 @@ mod tests {
         let mut env = bookclerk_library::migrations::host_sql_type_env();
         env.merge(&bookclerk_plugin_abi::sql_type_env_from_canonical_ddl(&ddl));
         let stamped = stamp_req_env(req, &env).expect("stamp proofs");
+        // The read streams, so the budget fails it in the frames.
+        let limits =
+            bookclerk_plugin_abi::ExecuteStreamLimits::from_capabilities(&capabilities_for(&db));
         let err = guest_execute_streamed_request_on(&db, stamped)
+            .await
+            .unwrap_or_else(|err| panic!("the read opens: {err}"))
+            .collect(limits)
             .await
             .expect_err("100 million NULL cells exceed the 64 MiB streamed budget");
         let limit = err

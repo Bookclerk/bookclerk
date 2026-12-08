@@ -393,6 +393,19 @@ enum DbWork {
         /// Reply channel.
         reply: oneshot::Sender<Result<bookclerk_plugin_sdk::ExecuteReply>>,
     },
+    /// An autocommit batch whose reply is opened as a stream
+    /// (`AdapterDatabaseSession.executeStreamed`) and handed to the caller
+    /// unread: the caller pulls the frames as it reads them.
+    OpenStream {
+        /// The session the batch runs on.
+        target: DbTarget,
+        /// Typed atomic request.
+        request: bookclerk_plugin_abi::AdapterExecuteRequest,
+        /// The caller's cancel flag.
+        cancel: Arc<AtomicBool>,
+        /// Reply channel: the opened stream.
+        reply: oneshot::Sender<Result<bookclerk_plugin_abi::ExecuteStream>>,
+    },
     /// Opening a read view, or a batch on an open view or staged unit
     /// ([`BackupKind::beside_loop_ingress`]).
     Handle {
@@ -462,6 +475,7 @@ impl DbWork {
     fn label(&self) -> &'static str {
         match self {
             DbWork::Execute { .. } => "db_execute",
+            DbWork::OpenStream { .. } => "db_open_stream",
             DbWork::Handle { .. } => "db_handle",
         }
     }
@@ -499,8 +513,6 @@ impl DbTarget {
 enum DbExecMode {
     /// `AdapterDatabaseSession.execute`.
     Plain,
-    /// `AdapterDatabaseSession.executeStreamed`, collected under the budget.
-    Streamed(bookclerk_plugin_abi::ExecuteStreamLimits),
     /// `HostAdapterDatabaseSession.execute` (host-private envelope).
     Envelope,
 }
@@ -945,6 +957,13 @@ pub struct PluginSession {
 }
 
 impl PluginSession {
+    /// Whether every admission slot of this session is free (see
+    /// [`VatAdmission::is_idle`]).
+    #[cfg(test)]
+    pub(crate) fn admission_is_idle(&self) -> bool {
+        self.admission.is_idle()
+    }
+
     /// Spawns a plugin guest and connects Cap'n Proto on stdio.
     ///
     /// # Errors
@@ -1509,7 +1528,7 @@ impl PluginSession {
         let ingress = Ingress::DbCall {
             binding: target.binding(),
             request_bytes: crate::vat_admission::request_bytes(&request),
-            streamed: matches!(mode, DbExecMode::Streamed(_)),
+            streamed: false,
             deadline_unix_ms: request.request.deadline_unix_ms,
             cancel: &cancel,
         };
@@ -1523,6 +1542,54 @@ impl PluginSession {
             reply,
         })
         .await
+    }
+
+    /// Opens a streamed autocommit batch on `target` and hands back the
+    /// unread stream (see [`crate::db_stream`]).
+    ///
+    /// The call waits for a stream slot before it takes a lane, holds the
+    /// lane only until the adapter has opened its reply, and leaves the
+    /// slot with the stream until the stream is dropped.
+    ///
+    /// # Errors
+    ///
+    /// As an autocommit call: admission refusals, the fence, cancellation,
+    /// a passed deadline, or the adapter's refusal to open the reply.
+    async fn db_open_stream(
+        &self,
+        target: DbTarget,
+        request: bookclerk_plugin_abi::AdapterExecuteRequest,
+        limits: bookclerk_plugin_abi::ExecuteStreamLimits,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<crate::db_stream::DbStream> {
+        let deadline_unix_ms = request.request.deadline_unix_ms;
+        let ingress = Ingress::DbCall {
+            binding: target.binding(),
+            request_bytes: crate::vat_admission::request_bytes(&request),
+            streamed: true,
+            deadline_unix_ms,
+            cancel: &cancel,
+        };
+        self.fence_check()?;
+        let mut admission = self.admission.admit(ingress, &self.authority_fence).await?;
+        let slots = admission.take_stream_slots();
+        let stream_cancel = Arc::clone(&cancel);
+        let stream = self
+            .send_admitted(&self.db_tx, admission, |reply| DbWork::OpenStream {
+                target,
+                request,
+                cancel,
+                reply,
+            })
+            .await?;
+        Ok(crate::db_stream::DbStream::new(
+            stream,
+            limits,
+            deadline_unix_ms,
+            slots,
+            stream_cancel,
+            Arc::clone(&self.authority_fence),
+        ))
     }
 
     /// Opens the session's primary entrypoints with the granted binding
@@ -2292,15 +2359,32 @@ impl PluginSession {
         // Only observes the request: `None` unless a sink asks for the
         // statement trace.
         let trace = StatementTrace::start(&request.request, false);
-        let reply = self
-            .db_exec(
-                DbTarget::Binding(name),
-                DbExecMode::Streamed(limits),
-                request,
-                cancel,
-            )
-            .await;
+        let reply = match self
+            .db_open_stream(DbTarget::Binding(name), request, limits, cancel)
+            .await
+        {
+            Ok(stream) => stream.collect().await,
+            Err(err) => Err(err),
+        };
         StatementTrace::end(trace, reply)
+    }
+
+    /// Typed `AdapterDatabaseSession.executeStreamed` on a named plugin
+    /// database binding, handed back unread (see [`crate::db_stream`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns a plugin error when the binding is not open, the adapter
+    /// refuses the call, admission refuses it, or `cancel` is set.
+    pub async fn db_open_streamed_binding_request(
+        &self,
+        name: &str,
+        request: bookclerk_plugin_abi::AdapterExecuteRequest,
+        limits: bookclerk_plugin_abi::ExecuteStreamLimits,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<crate::db_stream::DbStream> {
+        self.db_open_stream(DbTarget::Binding(name.to_string()), request, limits, cancel)
+            .await
     }
 
     /// Host-private envelope execute on a named plugin database binding.
@@ -2373,9 +2457,11 @@ impl PluginSession {
     /// Typed `AdapterDatabaseSession.executeStreamed`, collected into one
     /// reply.
     ///
-    /// The vat thread decodes the adapter's frames as they arrive and stops
-    /// with `limit_exceeded` as soon as the collected rows or bytes pass
-    /// `limits`, so a runaway result never fully lands in host memory.
+    /// The frames are decoded as they arrive, on the caller's task, and the
+    /// read stops with `limit_exceeded` as soon as the collected rows or
+    /// bytes pass `limits`, so a runaway result never fully lands in host
+    /// memory. A caller that can use rows one at a time opens the stream
+    /// instead ([`Self::db_open_streamed_request`]).
     ///
     /// # Errors
     ///
@@ -2390,15 +2476,32 @@ impl PluginSession {
         // Only observes the request: `None` unless a sink asks for the
         // statement trace.
         let trace = StatementTrace::start(&request.request, false);
-        let reply = self
-            .db_exec(
-                DbTarget::Library,
-                DbExecMode::Streamed(limits),
-                request,
-                cancel,
-            )
-            .await;
+        let reply = match self
+            .db_open_stream(DbTarget::Library, request, limits, cancel)
+            .await
+        {
+            Ok(stream) => stream.collect().await,
+            Err(err) => Err(err),
+        };
         StatementTrace::end(trace, reply)
+    }
+
+    /// Typed `AdapterDatabaseSession.executeStreamed` on the library
+    /// session, handed back unread: the caller reads the rows as they
+    /// arrive (see [`crate::db_stream`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns a plugin error when the adapter refuses the call, admission
+    /// refuses it, or `cancel` is set.
+    pub async fn db_open_streamed_request(
+        &self,
+        request: bookclerk_plugin_abi::AdapterExecuteRequest,
+        limits: bookclerk_plugin_abi::ExecuteStreamLimits,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<crate::db_stream::DbStream> {
+        self.db_open_stream(DbTarget::Library, request, limits, cancel)
+            .await
     }
 
     /// Typed `HostAdapterDatabaseSession.execute`.
@@ -2837,7 +2940,7 @@ impl Drop for PluginSession {
 }
 
 /// Maps ABI errors onto host [`PluginError`].
-fn map_abi(err: bookclerk_plugin_sdk::PluginError) -> PluginError {
+pub(crate) fn map_abi(err: bookclerk_plugin_sdk::PluginError) -> PluginError {
     if err.code == bookclerk_plugin_sdk::PluginErrorCode::RateLimited {
         return PluginError::RateLimited {
             retry_after: err.retry_after(),
@@ -2848,30 +2951,6 @@ fn map_abi(err: bookclerk_plugin_sdk::PluginError) -> PluginError {
         return PluginError::RefreshKeptElsewhere(err.message);
     }
     PluginError::from_abi_error(err)
-}
-
-/// Collects an adapter's streamed reply into one [`ExecuteReply`] under
-/// `limits`, mapping every ABI error to the host error type.
-///
-/// # Arguments
-///
-/// * `opened` - Outcome of `executeStreamed`: the stream handle, or the
-///   adapter's refusal.
-/// * `limits` - Row and byte ceilings the collected frames must respect.
-///
-/// # Errors
-///
-/// Returns the adapter's error, `limit_exceeded` when the frames pass
-/// `limits`, or a decode error for malformed frames.
-async fn collect_streamed(
-    opened: std::result::Result<
-        bookclerk_plugin_abi::ExecuteStream,
-        bookclerk_plugin_sdk::PluginError,
-    >,
-    limits: bookclerk_plugin_abi::ExecuteStreamLimits,
-) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
-    let stream = opened.map_err(map_abi)?;
-    stream.collect(limits).await.map_err(map_abi)
 }
 
 /// Maps a host-side [`PluginError`] back to the guest ABI error, keeping the
@@ -4292,16 +4371,38 @@ fn dispatch_db_call(
                         Some(s) => s.execute(request).await.map_err(map_abi),
                         None => Err(target.not_open()),
                     },
-                    DbExecMode::Streamed(limits) => match session {
-                        Some(s) => {
-                            collect_streamed(s.execute_streamed(request).await, limits).await
-                        }
-                        None => Err(target.not_open()),
-                    },
                     DbExecMode::Envelope => match host {
                         Some(h) => h.execute(request).await.map_err(map_abi),
                         None => Err(target.not_open()),
                     },
+                }
+            };
+            spawn_db_call(
+                calls,
+                admission,
+                deadline,
+                Arc::clone(session_cancel),
+                cancel,
+                reply,
+                call,
+            );
+        }
+        DbWork::OpenStream {
+            target,
+            request,
+            cancel,
+            reply,
+        } => {
+            let deadline = request.request.deadline_unix_ms;
+            let session = sessions.borrow().session(&target);
+            // Holds the call's lane only until the adapter opens its reply;
+            // the frames then cross as the caller reads them, beside the
+            // loop, under the stream slot the caller holds.
+            let call = async move {
+                let _in_flight = in_flight;
+                match session {
+                    Some(s) => s.execute_streamed(request).await.map_err(map_abi),
+                    None => Err(target.not_open()),
                 }
             };
             spawn_db_call(

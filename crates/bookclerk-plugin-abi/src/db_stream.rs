@@ -72,7 +72,7 @@ fn row_size_estimate(row: &DbRow) -> usize {
 ///
 /// Returns [`PluginError::invalid_params`] when a TEXT cell contains U+0000,
 /// or [`PluginError::internal`] when a frame cannot be serialized.
-fn push_rows_frames(out: &mut Vec<u8>, rows: &[DbRow]) -> Result<()> {
+fn push_rows_frames(out: &mut Vec<Vec<u8>>, rows: &[DbRow]) -> Result<()> {
     if rows.is_empty() {
         return Ok(());
     }
@@ -83,8 +83,34 @@ fn push_rows_frames(out: &mut Vec<u8>, rows: &[DbRow]) -> Result<()> {
         push_rows_frames(out, left)?;
         return push_rows_frames(out, right);
     }
-    out.extend_from_slice(&encoded);
+    out.push(encoded);
     Ok(())
+}
+
+/// Encodes `rows` of one statement as `Rows` frames of about
+/// [`STREAM_FRAME_TARGET_BYTES`] each, in order; a frame is larger only when
+/// one row alone is.
+///
+/// # Errors
+///
+/// Returns [`PluginError::invalid_params`] when a TEXT cell contains U+0000,
+/// or [`PluginError::internal`] when a frame cannot be serialized.
+pub fn encode_rows_frames(rows: &[DbRow]) -> Result<Vec<Vec<u8>>> {
+    let target = usize::try_from(STREAM_FRAME_TARGET_BYTES).unwrap_or(usize::MAX);
+    let mut frames = Vec::new();
+    let mut start = 0usize;
+    let mut size = 0usize;
+    for (i, row) in rows.iter().enumerate() {
+        let estimate = row_size_estimate(row);
+        if size > 0 && size + estimate > target {
+            push_rows_frames(&mut frames, &rows[start..i])?;
+            start = i;
+            size = 0;
+        }
+        size += estimate;
+    }
+    push_rows_frames(&mut frames, &rows[start..])?;
+    Ok(frames)
 }
 
 /// Frames `reply` as the byte sequence `executeStreamed` carries.
@@ -100,7 +126,6 @@ pub fn encode_execute_stream(reply: &ExecuteReply) -> Result<Vec<u8>> {
             PluginError::internal("execute reply has more than u32::MAX statements")
         })?,
     })?;
-    let target = usize::try_from(STREAM_FRAME_TARGET_BYTES).unwrap_or(usize::MAX);
     for (index, stmt) in reply.statements.iter().enumerate() {
         out.extend_from_slice(&encoded_execute_stream_frame_bytes(
             &ExecuteStreamFrame::Statement {
@@ -110,18 +135,9 @@ pub fn encode_execute_stream(reply: &ExecuteReply) -> Result<Vec<u8>> {
                 rows_affected: stmt.rows_affected,
             },
         )?);
-        let mut start = 0usize;
-        let mut size = 0usize;
-        for (i, row) in stmt.rows.iter().enumerate() {
-            let estimate = row_size_estimate(row);
-            if size > 0 && size + estimate > target {
-                push_rows_frames(&mut out, &stmt.rows[start..i])?;
-                start = i;
-                size = 0;
-            }
-            size += estimate;
+        for frame in encode_rows_frames(&stmt.rows)? {
+            out.extend_from_slice(&frame);
         }
-        push_rows_frames(&mut out, &stmt.rows[start..])?;
     }
     out.extend_from_slice(&encoded_execute_stream_frame_bytes(
         &ExecuteStreamFrame::End(reply.timing.clone()),
@@ -268,6 +284,16 @@ impl ExecuteStreamDecoder {
             retain_rows: false,
             ..Self::new(limits)
         }
+    }
+
+    /// Bytes of the stream that complete frames the decoder has accepted:
+    /// everything pushed so far except a frame still being assembled. A
+    /// relay forwards exactly these bytes (see
+    /// [`crate::db_stream_pipe::ExecuteStreamRelay`]).
+    #[must_use]
+    pub fn consumed(&self) -> u64 {
+        self.seen
+            .saturating_sub(u64::try_from(self.buf.len()).unwrap_or(u64::MAX))
     }
 
     /// True once the final frame (`End` or `Err`) has been decoded.
@@ -1264,8 +1290,9 @@ mod tests {
                 values: vec![crate::db_value::DbValue::Text(wide.clone())],
             })
             .collect::<Vec<_>>();
-        let mut out = Vec::new();
-        push_rows_frames(&mut out, &rows).unwrap_or_else(|err| panic!("{err}"));
+        let mut parts = Vec::new();
+        push_rows_frames(&mut parts, &rows).unwrap_or_else(|err| panic!("{err}"));
+        let out = parts.concat();
         let mut frames = 0usize;
         let mut cursor = 0usize;
         while cursor < out.len() {

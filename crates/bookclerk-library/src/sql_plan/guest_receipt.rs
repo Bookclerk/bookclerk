@@ -25,7 +25,7 @@ use chrono::{DateTime, Duration, Utc};
 use super::named::apply_write_predicate;
 
 /// Prior-receipt `SELECT` prefix ahead of the guest statements.
-const WRAP_PREFIX: usize = GUEST_RECEIPT_WRAP_PREFIX;
+pub(super) const WRAP_PREFIX: usize = GUEST_RECEIPT_WRAP_PREFIX;
 
 /// Host `operationKind` stored on guest-typed receipts.
 const GUEST_TYPED_KIND: &str = "guestTyped";
@@ -295,23 +295,39 @@ fn unwrap_read_only_reply(
         )));
     }
     if let Some(prior) = reply.statements.get(GUEST_RECEIPT_PRIOR_INDEX) {
-        if !prior.rows.is_empty() {
-            // A receipt row without a text hash is a malformed reply, never
-            // "no receipt": refuse it rather than serve the reads.
-            let Some(prior_hash) = receipt_hash_from(prior) else {
-                return Err(PluginError::internal(
-                    "guest read-only receipt wrap returned a prior receipt without request_hash",
-                ));
-            };
-            if prior_hash != guest_hash {
-                return Err(PluginError::conflict(
-                    "executeAtomic operationId was already committed with a different requestHash",
-                ));
-            }
-        }
+        check_read_only_prior(prior, guest_hash)?;
     }
     reply.statements.drain(..WRAP_PREFIX);
     Ok(reply)
+}
+
+/// Checks the prior-receipt select of a read-only wrap: no receipt, or one
+/// for the same request.
+///
+/// # Errors
+///
+/// [`PluginError::conflict`] for a receipt under another hash, and
+/// [`PluginError::internal`] for a receipt row without a text hash.
+pub(super) fn check_read_only_prior(
+    prior: &bookclerk_plugin_abi::StatementResult,
+    guest_hash: &str,
+) -> Result<(), PluginError> {
+    if prior.rows.is_empty() {
+        return Ok(());
+    }
+    // A receipt row without a text hash is a malformed reply, never "no
+    // receipt": refuse it rather than serve the reads.
+    let Some(prior_hash) = receipt_hash_from(prior) else {
+        return Err(PluginError::internal(
+            "guest read-only receipt wrap returned a prior receipt without request_hash",
+        ));
+    };
+    if prior_hash != guest_hash {
+        return Err(PluginError::conflict(
+            "executeAtomic operationId was already committed with a different requestHash",
+        ));
+    }
+    Ok(())
 }
 
 /// True when the guest slice is empty rows and zero `rows_affected` (gated retry).

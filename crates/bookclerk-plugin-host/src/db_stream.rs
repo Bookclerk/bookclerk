@@ -1,0 +1,148 @@
+//! Open database streams on the host side.
+//!
+//! [`PluginSession::db_open_streamed_request`](crate::PluginSession::db_open_streamed_request)
+//! answers with a [`DbStream`] as soon as the adapter has opened its reply.
+//! The rows have not crossed yet: the stream pulls them from the guest only
+//! as its reader asks, a window at a time, so a reader of any size of result
+//! holds about one window, and a slow reader slows the guest's producer
+//! rather than filling host memory.
+//!
+//! A stream holds one of its vat's stream slots ([`crate::vat_admission`])
+//! until it is dropped, and no call lane, so open streams never keep other
+//! calls from the guest. Its life is bounded by the request's deadline, the
+//! caller's cancel flag and the session's authority fence: past any of them
+//! the next read fails and the source is dropped, which cancels the guest's
+//! producer through the released `ByteSource`.
+
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use bookclerk_plugin_abi::{ExecuteFrames, ExecuteStream, ExecuteStreamBody, ExecuteStreamLimits};
+use tokio::io::{AsyncRead, ReadBuf};
+
+use crate::vat_admission::StreamSlots;
+use crate::PluginError;
+
+/// One open streamed reply from a database adapter.
+pub struct DbStream {
+    /// The adapter's frames, behind a reader that holds the stream slots
+    /// and checks the cancel flag and fence on every read.
+    stream: ExecuteStream,
+    /// The budget the frames are held to.
+    limits: ExecuteStreamLimits,
+    /// The request deadline in Unix milliseconds (`0` = none).
+    deadline_unix_ms: u64,
+}
+
+impl std::fmt::Debug for DbStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DbStream")
+            .field("limits", &self.limits)
+            .field("deadline_unix_ms", &self.deadline_unix_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DbStream {
+    /// Wraps an opened `stream` with the slots, flags and deadline that
+    /// bound it.
+    pub(crate) fn new(
+        stream: ExecuteStream,
+        limits: ExecuteStreamLimits,
+        deadline_unix_ms: u64,
+        slots: StreamSlots,
+        cancel: Arc<AtomicBool>,
+        fence: Arc<AtomicBool>,
+    ) -> Self {
+        let stream = match stream.into_body() {
+            // Inline frames are already in memory and never reach the guest
+            // again, so the slot is free at once.
+            ExecuteStreamBody::Inline(bytes) => ExecuteStream::inline(bytes),
+            ExecuteStreamBody::Reader(inner) => ExecuteStream::reader(Box::pin(Bounded {
+                inner,
+                _slots: slots,
+                cancel,
+                fence,
+            })),
+        };
+        Self {
+            stream,
+            limits,
+            deadline_unix_ms,
+        }
+    }
+
+    /// The budget the frames are held to.
+    #[must_use]
+    pub fn limits(&self) -> ExecuteStreamLimits {
+        self.limits
+    }
+
+    /// Reads the reply frame by frame (see [`ExecuteFrames`]), rows handed
+    /// out once as they arrive, until the deadline.
+    #[must_use]
+    pub fn frames(self) -> ExecuteFrames {
+        self.stream
+            .frames(self.limits)
+            .with_deadline(self.deadline_unix_ms)
+    }
+
+    /// The reply as validated frames to relay onward (to a plugin's
+    /// `GuestDatabase.executeStreamed`): only whole frames the decoder
+    /// accepted, and an `Err` frame in place of whatever breaks.
+    #[must_use]
+    pub fn validated(self) -> ExecuteStream {
+        self.stream.validated(self.limits)
+    }
+
+    /// Reads the whole reply into memory, for a caller that needs every
+    /// row at once.
+    ///
+    /// # Errors
+    ///
+    /// The adapter's error, a budget overrun, a decode failure, a broken or
+    /// truncated stream, cancellation, the fence, or a passed deadline.
+    pub async fn collect(self) -> crate::Result<bookclerk_plugin_sdk::ExecuteReply> {
+        self.frames().collect().await.map_err(map_abi_error)
+    }
+}
+
+/// Maps an ABI error from a stream to the host error, keeping its code.
+fn map_abi_error(err: bookclerk_plugin_abi::PluginError) -> PluginError {
+    crate::rpc_session::map_abi(err)
+}
+
+/// A stream reader that keeps its vat's stream slots and stops at the
+/// caller's cancel flag or the session's fence.
+struct Bounded {
+    /// The adapter's frames.
+    inner: Pin<Box<dyn AsyncRead + Send>>,
+    /// Held until the reader is dropped.
+    _slots: StreamSlots,
+    /// The caller's cancel flag.
+    cancel: Arc<AtomicBool>,
+    /// The session's authority fence.
+    fence: Arc<AtomicBool>,
+}
+
+impl AsyncRead for Bounded {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.fence.load(Ordering::SeqCst) {
+            return Poll::Ready(Err(std::io::Error::other(
+                bookclerk_plugin_abi::PluginError::cancelled("fence lost"),
+            )));
+        }
+        if self.cancel.load(Ordering::SeqCst) {
+            return Poll::Ready(Err(std::io::Error::other(
+                bookclerk_plugin_abi::PluginError::cancelled("rpc cancelled"),
+            )));
+        }
+        self.inner.as_mut().poll_read(cx, buf)
+    }
+}

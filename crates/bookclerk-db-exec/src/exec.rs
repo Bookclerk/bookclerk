@@ -354,6 +354,18 @@ fn pg_row_payload_len(row: &QueryResult) -> usize {
         .saturating_add(cells.saturating_mul(ENCODED_CELL_OVERHEAD_BYTES))
 }
 
+/// Lower bound of one engine row's encoded size, for paging a streamed
+/// read: a PostgreSQL row's cell bytes and framing ([`pg_row_payload_len`]),
+/// and for any other engine the row framing alone (its pages are bounded by
+/// row count instead).
+pub(crate) fn row_payload_len(row: &QueryResult) -> usize {
+    if row.try_as_pg_row().is_some() {
+        pg_row_payload_len(row)
+    } else {
+        ENCODED_ROW_OVERHEAD_BYTES
+    }
+}
+
 /// Lower bound of one SQLite proxy row's encoded size, as
 /// the PostgreSQL path charges a PostgreSQL row.
 ///

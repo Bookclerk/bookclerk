@@ -1100,7 +1100,10 @@ fn write_execute_stream_reply(
         Ok(stream) => match stream.into_body() {
             crate::db_stream::ExecuteStreamBody::Inline(bytes) => result.set_inline(&bytes),
             crate::db_stream::ExecuteStreamBody::Reader(reader) => {
-                result.set_stream(byte_source_from_async_read(reader, MAX_STREAM_WINDOW_BYTES));
+                result.set_stream(byte_source_from_async_read(
+                    reader,
+                    crate::db_stream_pipe::DB_STREAM_WINDOW_BYTES,
+                ));
             }
         },
         Err(err) => write_error(result.init_err(), &err),
@@ -1122,7 +1125,10 @@ fn read_execute_stream_reply(
             bytes.map_err(from_capnp)?.to_vec(),
         )),
         execute_stream_reply::Stream(source) => Ok(crate::db_stream::ExecuteStream::reader(
-            async_read_from_byte_source(source.map_err(from_capnp)?, MAX_STREAM_WINDOW_BYTES),
+            async_read_from_byte_source(
+                source.map_err(from_capnp)?,
+                crate::db_stream_pipe::DB_STREAM_WINDOW_BYTES,
+            ),
         )),
         execute_stream_reply::Err(err) => Err(read_error(err.map_err(from_capnp)?)),
     }

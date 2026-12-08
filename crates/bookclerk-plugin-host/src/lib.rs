@@ -62,6 +62,7 @@ mod bundled_platform;
 mod call_scope;
 mod consent;
 mod crates_io;
+mod db_stream;
 mod deployment;
 mod destinations;
 mod discover;
@@ -155,6 +156,7 @@ pub use consent::{
     WORKERD_GRANT_NETWORK_MODE_ENV, WORKERD_GRANT_POLICY_ENV, WORKERD_GRANT_SUBREQUESTS_ENV,
 };
 pub use crates_io::search_crates_io;
+pub use db_stream::DbStream;
 pub use deployment::{
     load_authorized_local_packages, reconcile_deployment_catalog, reconcile_local_deployments,
     AuthorizedLocalPackages, DeploymentCatalogSnapshot, DeploymentRuntime, DeploymentSpawn,

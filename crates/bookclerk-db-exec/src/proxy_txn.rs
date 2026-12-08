@@ -87,7 +87,16 @@ pub struct ExecBudget {
     positional_columns: Mutex<Option<Vec<DbColumn>>>,
     /// Host cancel flag of the owning atomic session, when it has one.
     cancel: Option<Arc<AtomicBool>>,
+    /// Where an engine proxy sends the in-flight query's rows a page at a
+    /// time instead of returning them, for a streamed read (crosses
+    /// `spawn_blocking`; taken by the first query that sees it).
+    row_pages: Mutex<Option<RowPageSender>>,
 }
+
+/// The sending half an engine proxy hands a streamed read's row pages to
+/// ([`ExecBudget::take_row_pages`]). Its capacity is the backpressure: a
+/// proxy blocks on a full channel while the reader is behind.
+pub type RowPageSender = tokio::sync::mpsc::Sender<Vec<sea_orm::ProxyRow>>;
 
 impl ExecBudget {
     /// Builds a budget for one atomic attempt.
@@ -137,6 +146,7 @@ impl ExecBudget {
             query_rows_seen: AtomicUsize::new(0),
             positional_columns: Mutex::new(None),
             cancel,
+            row_pages: Mutex::new(None),
         })
     }
 
@@ -230,6 +240,23 @@ impl ExecBudget {
     #[must_use]
     pub fn take_positional_columns(&self) -> Option<Vec<DbColumn>> {
         self.positional_columns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    /// Asks the next query of this request to send its rows to `pages`, a
+    /// page at a time, and to return none itself. A proxy that cannot
+    /// leaves it unset and returns its rows as usual.
+    pub fn set_row_pages(&self, pages: RowPageSender) {
+        *self.row_pages.lock().unwrap_or_else(|e| e.into_inner()) = Some(pages);
+    }
+
+    /// Takes the page sink [`Self::set_row_pages`] left, if any: an engine
+    /// proxy that streams rows calls this once per query.
+    #[must_use]
+    pub fn take_row_pages(&self) -> Option<RowPageSender> {
+        self.row_pages
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()

@@ -74,6 +74,7 @@ pub mod db;
 pub mod db_execute;
 mod db_rpc;
 pub mod db_stream;
+pub mod db_stream_pipe;
 pub mod db_value;
 pub mod entity_listing;
 pub mod error;
@@ -270,9 +271,13 @@ pub use db_rpc::{
     encoded_unit_handle_reply_bytes,
 };
 pub use db_stream::{
-    decode_execute_stream, encode_execute_stream, encode_execute_stream_error, ExecuteStream,
-    ExecuteStreamBody, ExecuteStreamDecoder, ExecuteStreamFrame, ExecuteStreamLimits,
-    STREAM_FRAME_TARGET_BYTES,
+    decode_execute_stream, encode_execute_stream, encode_execute_stream_error, encode_rows_frames,
+    ExecuteStream, ExecuteStreamBody, ExecuteStreamDecoder, ExecuteStreamFrame,
+    ExecuteStreamLimits, STREAM_FRAME_TARGET_BYTES,
+};
+pub use db_stream_pipe::{
+    execute_stream_channel, ExecuteFrames, ExecuteStreamRelay, ExecuteStreamWriter,
+    DB_STREAM_BUFFERED_FRAMES, DB_STREAM_WINDOW_BYTES,
 };
 pub use entity_listing::{
     decode_entity_listing_bytes, encode_entity_listing_bytes, validate_entity_listing,
