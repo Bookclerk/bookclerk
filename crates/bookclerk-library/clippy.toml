@@ -8,13 +8,14 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 
-# Host writes reach the database through an external adapter guest that
-# refuses interactive transactions, so a `begin()` on the store connection
-# fails on every production deployment. Write a canonical batch through
-# `LibraryStore::execute_host_batch` (or a named atomic operation) instead.
-# The native-connection tools (backend migration, backup restore) and the
-# in-process engine executor are allowed one site each, with the reason
-# beside the allow.
+# Host writes reach the database through an external adapter guest. Write a
+# canonical batch through `LibraryStore::execute_host_batch`, a named atomic
+# operation, or a named store transaction through
+# `LibraryStore::run_store_transaction`, which runs on a deadline-bound
+# adapter transaction handle with a durable receipt; a raw `begin()` has
+# neither. The wrapper's native path, the native-connection tools (backend
+# migration, backup restore) and the in-process engine executor are allowed
+# one site each, with the reason beside the allow.
 #
 # The store connection is SeaORM's proxy, whose rows are maps sorted by
 # column name, so a positional read sees the columns in alphabetical order
@@ -29,7 +30,7 @@ allow-expect-in-tests = true
 # `JoinSetExt` methods) or starts long-lived work outside it on purpose
 # (`spawn_detached`), which then opens a root span per unit of work.
 disallowed-methods = [
-    { path = "sea_orm::TransactionTrait::begin", reason = "host writes go to the database plugin as one atomic batch; see docs/plugins/database-limits.md#interactive-transactions" },
+    { path = "sea_orm::TransactionTrait::begin", reason = "host writes go to the database plugin as an atomic batch or a named store transaction (LibraryStore::run_store_transaction); see docs/plugins/database-limits.md#interactive-transactions" },
     { path = "sea_orm::Select::into_tuple", reason = "proxy rows are sorted by column name, not SELECT order; use a FromQueryResult struct or SelectColumnExt::into_column (see crate::column_read)" },
     { path = "sea_orm::QueryResult::try_get_by_index", reason = "proxy rows are sorted by column name, not SELECT order; read by name or with column_read::only_column" },
     { path = "sea_orm::QueryResult::try_get_by_index_nullable", reason = "proxy rows are sorted by column name, not SELECT order; read by name or with column_read::only_column" },

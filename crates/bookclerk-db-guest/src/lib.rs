@@ -13,6 +13,7 @@ pub use host_session::{
     host_session, host_session_in_lanes, host_session_on, BoundGuestHostAdapterSession,
     GuestHostAdapterSession,
 };
+pub use session::inject_commit_outcome_unknown;
 pub use session::{
     bootstrap_for, capabilities_for, guest_assert_restore_constraints,
     guest_assert_restore_constraints_on, guest_assert_restore_constraints_on_txn, guest_begin,
@@ -32,7 +33,9 @@ pub use session::{
 };
 pub use sql::{guest_sql, GuestStatement};
 pub use unit_handles::{
-    guest_assert_handle_constraints, guest_close_handle, guest_commit_staged_unit,
-    guest_execute_on_handle, guest_export_handle_identity, guest_import_handle_identity,
-    guest_open_read_view, guest_open_read_view_in_lanes, guest_register_staged_unit, StagedUnit,
+    guest_assert_handle_constraints, guest_begin_transaction, guest_close_handle,
+    guest_commit_staged_unit, guest_commit_transaction, guest_execute_on_handle,
+    guest_export_handle_identity, guest_import_handle_identity, guest_open_read_view,
+    guest_open_read_view_in_lanes, guest_open_snapshot, guest_register_staged_unit,
+    guest_rollback_transaction, HandleConnection, SessionScope, StagedUnit,
 };

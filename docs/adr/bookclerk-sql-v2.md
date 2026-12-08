@@ -6,8 +6,9 @@
   [SQL database contract](sql-database-contract.md) (D1 as a supported
   backend, host minimums that D1 can satisfy, the host-private interactive
   `begin` proxy, and slot rows as the only exclusion primitive). The
-  AGENTS.md rule against interactive host transactions changes only when
-  the wrapper below and its conformance tests land.
+  AGENTS.md rule against interactive host transactions changed on
+  2026-12-08, when the transaction and snapshot handles and the
+  `LibraryStore` wrapper landed.
 - **Related:** [#1634](https://github.com/Bookclerk/bookclerk/issues/1634),
   [BookclerkSQL v1](../plugins/sql-contract/v1.md),
   [Event delivery model](event-delivery-model.md),

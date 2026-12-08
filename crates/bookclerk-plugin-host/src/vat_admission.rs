@@ -113,6 +113,17 @@ pub(crate) const DB_VIEW_OPEN_LANES: usize = 4;
 /// `unavailable`.
 pub(crate) const DB_HANDLE_QUEUE: usize = 256;
 
+/// `commitTransaction` / `rollbackTransaction` calls one vat sends its
+/// guest at once, on lanes of their own: ending a transaction frees its
+/// connection and the writer, so batches filling the handle lanes or their
+/// waiting room must never keep it out.
+pub(crate) const DB_HANDLE_END_LANES: usize = 4;
+
+/// Transaction endings that may wait for a lane before new ones are refused
+/// as `unavailable`: twice the first-party adapter's handle budget, so
+/// every open transaction can queue its ending.
+pub(crate) const DB_HANDLE_END_QUEUE: usize = 64;
+
 /// View opens that may wait for a lane before new ones are refused as
 /// `unavailable`; apart from [`DB_HANDLE_QUEUE`], so waiting opens never
 /// keep a batch from a free handle lane.
@@ -172,6 +183,9 @@ pub(crate) enum Ingress<'a> {
     },
     /// An `openReadView`.
     ViewOpen,
+    /// A `commitTransaction` or `rollbackTransaction`, on lanes no batch
+    /// can take.
+    HandleEnd,
     /// A `subscribe` or an `awaitNotifications`.
     Subscription,
 }
@@ -238,6 +252,8 @@ impl VatAdmission {
             && full(&self.handle_bytes, DB_HANDLE_REQUEST_BYTES)
             && full(&self.view_opens.lanes, DB_VIEW_OPEN_LANES)
             && empty(&self.view_opens)
+            && full(&self.handle_ends.lanes, DB_HANDLE_END_LANES)
+            && empty(&self.handle_ends)
             && full(&self.subscriptions.lanes, DB_SUBSCRIPTION_LANES)
             && empty(&self.subscriptions)
     }
@@ -342,6 +358,8 @@ pub(crate) struct VatAdmission {
     handle_bytes: Arc<Semaphore>,
     /// View-open lanes and their waiting room.
     view_opens: Lanes,
+    /// Transaction-ending lanes and their waiting room.
+    handle_ends: Lanes,
     /// Subscription lanes and their waiting room.
     subscriptions: Lanes,
     /// Every semaphore above has been closed and the shares are closed on
@@ -368,6 +386,7 @@ impl VatAdmission {
             handles: Lanes::new(DB_HANDLE_LANES, DB_HANDLE_QUEUE),
             handle_bytes: Arc::new(Semaphore::new(DB_HANDLE_REQUEST_BYTES)),
             view_opens: Lanes::new(DB_VIEW_OPEN_LANES, DB_VIEW_OPEN_QUEUE),
+            handle_ends: Lanes::new(DB_HANDLE_END_LANES, DB_HANDLE_END_QUEUE),
             subscriptions: Lanes::new(DB_SUBSCRIPTION_LANES, DB_SUBSCRIPTION_QUEUE),
             closed: AtomicBool::new(false),
         }
@@ -380,9 +399,13 @@ impl VatAdmission {
     }
 
     /// Most items that can sit in the vat's database channel: every
-    /// autocommit, handle and view-open lane.
+    /// autocommit, handle, view-open and transaction-ending lane.
     pub(crate) const fn db_channel_capacity() -> usize {
-        DB_CALL_LANES + DB_HANDLE_LANES + DB_VIEW_OPEN_LANES + DB_SUBSCRIPTION_LANES
+        DB_CALL_LANES
+            + DB_HANDLE_LANES
+            + DB_VIEW_OPEN_LANES
+            + DB_HANDLE_END_LANES
+            + DB_SUBSCRIPTION_LANES
     }
 
     /// Refuses every waiting and future admission: the vat is gone.
@@ -396,6 +419,7 @@ impl VatAdmission {
         self.handles.lanes.close();
         self.handle_bytes.close();
         self.view_opens.lanes.close();
+        self.handle_ends.lanes.close();
         self.subscriptions.lanes.close();
         if let Ok(shares) = self.bindings.lock() {
             for share in shares.values() {
@@ -520,6 +544,16 @@ impl VatAdmission {
                     )));
                 };
                 let acquire = async { Ok(vec![acquire(&self.view_opens.lanes, 1).await?]) };
+                bounded_wait(acquire, fence, None, 0).await
+            }
+            Ingress::HandleEnd => {
+                let Some(_waiting) = self.handle_ends.enter() else {
+                    return Err(PluginError::unavailable(format!(
+                        "too many transaction endings are waiting ({DB_HANDLE_END_QUEUE}); the \
+                         adapter rolls an unended transaction back when its lifetime passes"
+                    )));
+                };
+                let acquire = async { Ok(vec![acquire(&self.handle_ends.lanes, 1).await?]) };
                 bounded_wait(acquire, fence, None, 0).await
             }
             Ingress::Subscription => {

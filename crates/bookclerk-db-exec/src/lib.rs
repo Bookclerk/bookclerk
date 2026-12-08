@@ -26,6 +26,7 @@ pub mod notify;
 pub mod proxy_txn;
 mod schema_postgres;
 pub mod sql_v1;
+mod store_txn;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod test_proxy;
@@ -59,15 +60,17 @@ pub fn take_positional_result_columns() -> Option<Vec<DbColumn>> {
 
 pub use b64::{b64_string_to_bytes, bytes_to_b64_string};
 pub use backup::{
-    apply_begin_isolation, assert_restore_constraints, begin_consistent_snapshot,
-    drop_user_relations, export_identity, import_identity, list_user_relations,
-    pending_begin_isolation, prepare_unit_restore,
+    apply_begin_isolation, apply_serializable, assert_restore_constraints,
+    begin_consistent_snapshot, drop_user_relations, export_identity, import_identity,
+    list_user_relations, pending_begin_isolation, prepare_unit_restore,
 };
 pub use bookclerk_plugin_abi::DbPlanStatementKind;
 pub use bookclerk_plugin_abi::{AdapterExecuteRequest, GuestReceiptPersist};
 pub use canonical::{build_canonical, canonical_statement, execute_canonical, query_canonical};
 pub use classify::{
-    classify_db_err, classify_db_err_message, is_schema_apply_retryable, DbErrorClass,
+    classify_db_err, classify_db_err_message, is_commit_rollback_code,
+    is_confirmed_commit_rollback, is_retryable_abort, is_retryable_abort_code,
+    is_schema_apply_retryable, DbErrorClass,
 };
 pub use exec::{
     cap_query_sql, encoded_proxy_row_len, execute_physical_sql, json_cell_utf8_len,
@@ -91,13 +94,14 @@ pub use lower::{
     lower_canonical_sql_typed, lower_canonical_to_postgres,
 };
 pub use proxy_txn::{
-    arm_exec_budget, clear_exec_budget, consume_atomic_interrupt, consume_begin_injection,
-    consume_commit_injection, current_batch_scope, current_exec_budget, current_read_snapshot,
-    exec_deadline_expired, exec_deadline_remaining_ms, inject_atomic_interrupt,
-    inject_atomic_interrupt_after, inject_begin_failures, inject_commit_failures,
-    inject_savepoint_release_failures, inject_savepoint_rollback_failures, is_txn_broken,
-    note_begin_failed, note_commit_failed, note_query_row, query_row_cap, query_rows_seen,
-    record_query_rows_seen, take_txn_fault, txn_broken_err, with_batch_scope, with_exec_budget,
+    arm_exec_budget, clear_exec_budget, commit_rolled_back_code, consume_atomic_interrupt,
+    consume_begin_injection, consume_commit_injection, current_batch_scope, current_exec_budget,
+    current_read_snapshot, exec_deadline_expired, exec_deadline_remaining_ms,
+    inject_atomic_interrupt, inject_atomic_interrupt_after, inject_begin_failures,
+    inject_commit_failures, inject_savepoint_release_failures, inject_savepoint_rollback_failures,
+    is_txn_broken, note_begin_failed, note_commit_failed, note_commit_rolled_back, note_query_row,
+    note_rollback_failed, query_row_cap, query_rows_seen, record_query_rows_seen,
+    take_rollback_failure, take_txn_fault, txn_broken_err, with_batch_scope, with_exec_budget,
     with_read_snapshot, AtomicInterruptKind, AtomicInterruptPhase, ExecBudget, RowPageSender,
 };
 pub use schema_postgres::{
@@ -107,6 +111,7 @@ pub use schema_postgres::{
     lower_binding_ddl_execute_request, lower_binding_sql_for_backend, postgres_identity_companions,
     realize_binding_ddl, realize_host_ddl, schema_sql_for_backend,
 };
+pub use store_txn::StoreTransaction;
 pub use typed::{
     db_value_from_sea, db_value_to_sea, execute_canonical_stamped, execute_typed_envelope,
     execute_typed_envelope_on_connection, execute_typed_envelope_streamed,

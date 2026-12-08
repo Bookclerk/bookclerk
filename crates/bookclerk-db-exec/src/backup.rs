@@ -28,9 +28,10 @@ pub fn pending_begin_isolation() -> IsolationReq {
 
 /// Begins a consistent capture transaction.
 ///
-/// Sets [`IsolationReq::ConsistentSnapshot`] for RPC proxies, and applies
-/// `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY` on a native Postgres
-/// connection (the host RPC proxy always reports the canonical sqlite backend).
+/// Sets [`IsolationReq::ConsistentSnapshot`] for RPC proxies, whose adapter
+/// opens a snapshot handle fixed at open (so nothing is applied on top), and
+/// applies `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY` on a
+/// native Postgres connection (or a first read on native SQLite).
 ///
 /// # Errors
 ///
@@ -41,7 +42,15 @@ pub async fn begin_consistent_snapshot(
     BEGIN_ISOLATION
         .scope(IsolationReq::ConsistentSnapshot, async {
             let txn = db.begin().await?;
-            apply_begin_isolation(&txn, IsolationReq::ConsistentSnapshot).await?;
+            // A proxy reports the canonical sqlite backend, but its snapshot
+            // handle is already fixed, and the contract has no engine
+            // catalog to read.
+            if !matches!(
+                db.inner,
+                sea_orm::DatabaseConnectionType::ProxyDatabaseConnection(_)
+            ) {
+                apply_begin_isolation(&txn, IsolationReq::ConsistentSnapshot).await?;
+            }
             Ok(txn)
         })
         .await
@@ -89,6 +98,32 @@ where
             Ok(())
         }
     }
+}
+
+/// Makes a freshly begun transaction serializable (a BookclerkSQL v2
+/// read-write transaction handle).
+///
+/// PostgreSQL gets `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE`, which
+/// must be the transaction's first statement. SQLite needs no statement:
+/// its one writer makes every write transaction serializable, and a write
+/// that finds another connection's newer snapshot fails with `SQLITE_BUSY`
+/// rather than writing on a stale read.
+///
+/// # Errors
+///
+/// The engine's error when the setting is refused.
+pub async fn apply_serializable<C>(conn: &C) -> Result<(), DbErr>
+where
+    C: ConnectionTrait,
+{
+    if conn.get_database_backend() == DbBackend::Postgres {
+        conn.execute_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+        ))
+        .await?;
+    }
+    Ok(())
 }
 
 /// Identity high-water from `sqlite_sequence` and [`SQL_IDENTITY_TABLE`].
@@ -535,6 +570,33 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn serializable_is_set_on_postgres_only() {
+        let (pg, log) = crate::test_proxy::scripted(DbBackend::Postgres, None).await;
+        apply_serializable(&pg).await.expect("postgres");
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"]
+        );
+        let (lite, log) = crate::test_proxy::scripted(DbBackend::Sqlite, None).await;
+        apply_serializable(&lite).await.expect("sqlite");
+        assert!(log.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_proxy_snapshot_applies_nothing_on_top_of_its_handle() {
+        let (proxy, log) = crate::test_proxy::scripted(DbBackend::Sqlite, None).await;
+        let view = begin_consistent_snapshot(&proxy)
+            .await
+            .expect("proxy snapshot");
+        assert!(
+            log.lock().unwrap().is_empty(),
+            "no engine catalog read on a proxy: {:?}",
+            log.lock().unwrap()
+        );
+        view.rollback().await.expect("close");
+    }
 
     #[tokio::test]
     async fn a_snapshot_is_taken_when_the_view_begins() {

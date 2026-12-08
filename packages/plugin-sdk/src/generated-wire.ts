@@ -2374,6 +2374,79 @@ export interface AdapterDatabaseSessionUnsubscribeResults {
 }
 
 /**
+ * Params envelope of `AdapterDatabaseSession.openSnapshot`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionOpenSnapshotParams {
+  lifetimeMillis: number;
+}
+
+/**
+ * Results envelope of `AdapterDatabaseSession.openSnapshot`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionOpenSnapshotResults {
+  result: T.DbUnitHandleReply;
+}
+
+/**
+ * Params envelope of `AdapterDatabaseSession.beginTransaction`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionBeginTransactionParams {
+  lifetimeMillis: number;
+  label: string;
+}
+
+/**
+ * Results envelope of `AdapterDatabaseSession.beginTransaction`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionBeginTransactionResults {
+  result: T.DbUnitHandleReply;
+}
+
+/**
+ * Params envelope of `AdapterDatabaseSession.commitTransaction`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionCommitTransactionParams {
+  handle: string;
+}
+
+/**
+ * Results envelope of `AdapterDatabaseSession.commitTransaction`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionCommitTransactionResults {
+  result: T.EmptyReply;
+}
+
+/**
+ * Params envelope of `AdapterDatabaseSession.rollbackTransaction`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionRollbackTransactionParams {
+  handle: string;
+}
+
+/**
+ * Results envelope of `AdapterDatabaseSession.rollbackTransaction`.
+ *
+ * @internal
+ */
+export interface AdapterDatabaseSessionRollbackTransactionResults {
+  result: T.EmptyReply;
+}
+
+/**
  * Params envelope of `GuestDatabase.execute`.
  *
  * @internal
@@ -13846,12 +13919,12 @@ export const ExecuteStreamReplyCodec: StructCodec<T.ExecuteStreamReply> = {
 };
 
 /**
- * Wire codec for `DbCapabilities` (8 data words, 0 pointers).
+ * Wire codec for `DbCapabilities` (10 data words, 0 pointers).
  *
  * @internal
  */
 export const DbCapabilitiesCodec: StructCodec<T.DbCapabilities> = {
-  dataWords: 8,
+  dataWords: 10,
   pointerCount: 0,
   write(s, v, caps) {
     void caps;
@@ -13880,6 +13953,10 @@ export const DbCapabilitiesCodec: StructCodec<T.DbCapabilities> = {
     s.setUint32(14, v.maxStreamedResultBytes ?? 0);
     s.setUint32(15, v.maxStreamedResultRows ?? 0);
     s.setBool(41, v.nativeSubscriptions ?? false);
+    s.setUint32(16, v.maxSessionHandles ?? 0);
+    s.setUint32(17, v.maxTransactionMillis ?? 0);
+    s.setUint32(18, v.maxSnapshotMillis ?? 0);
+    s.setUint32(19, v.maxAdapterHandles ?? 0);
   },
   read(s, caps) {
     void caps;
@@ -13909,6 +13986,10 @@ export const DbCapabilitiesCodec: StructCodec<T.DbCapabilities> = {
       maxStreamedResultBytes: s.getUint32(14),
       maxStreamedResultRows: s.getUint32(15),
       nativeSubscriptions: s.getBool(41),
+      maxSessionHandles: s.getUint32(16),
+      maxTransactionMillis: s.getUint32(17),
+      maxSnapshotMillis: s.getUint32(18),
+      maxAdapterHandles: s.getUint32(19),
     };
   },
 };
@@ -13985,7 +14066,7 @@ export const DbCapabilitiesReplyCodec: StructCodec<T.DbCapabilitiesReply> = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          DbCapabilitiesCodec.write(s.initStruct(0, 8, 0), v.value, caps);
+          DbCapabilitiesCodec.write(s.initStruct(0, 10, 0), v.value, caps);
         }
         break;
       case "err":
@@ -14002,7 +14083,7 @@ export const DbCapabilitiesReplyCodec: StructCodec<T.DbCapabilitiesReply> = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: DbCapabilitiesCodec.read(s.getStruct(0, 8, 0), caps) };
+        return { kind: "ok", value: DbCapabilitiesCodec.read(s.getStruct(0, 10, 0), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
@@ -19509,6 +19590,168 @@ export const AdapterDatabaseSessionUnsubscribeParamsCodec: StructCodec<AdapterDa
  * @internal
  */
 export const AdapterDatabaseSessionUnsubscribeResultsCodec: StructCodec<AdapterDatabaseSessionUnsubscribeResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EmptyReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.openSnapshot` params envelope (1 data words, 0 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionOpenSnapshotParamsCodec: StructCodec<AdapterDatabaseSessionOpenSnapshotParams> = {
+  dataWords: 1,
+  pointerCount: 0,
+  write(s, v, caps) {
+    void caps;
+    s.setUint32(0, v.lifetimeMillis ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      lifetimeMillis: s.getUint32(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.openSnapshot` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionOpenSnapshotResultsCodec: StructCodec<AdapterDatabaseSessionOpenSnapshotResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      DbUnitHandleReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: DbUnitHandleReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.beginTransaction` params envelope (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionBeginTransactionParamsCodec: StructCodec<AdapterDatabaseSessionBeginTransactionParams> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setUint32(0, v.lifetimeMillis ?? 0);
+    s.setText(0, v.label ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      lifetimeMillis: s.getUint32(0),
+      label: s.getText(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.beginTransaction` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionBeginTransactionResultsCodec: StructCodec<AdapterDatabaseSessionBeginTransactionResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      DbUnitHandleReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: DbUnitHandleReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.commitTransaction` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionCommitTransactionParamsCodec: StructCodec<AdapterDatabaseSessionCommitTransactionParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.handle ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      handle: s.getText(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.commitTransaction` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionCommitTransactionResultsCodec: StructCodec<AdapterDatabaseSessionCommitTransactionResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      EmptyReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.rollbackTransaction` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionRollbackTransactionParamsCodec: StructCodec<AdapterDatabaseSessionRollbackTransactionParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.handle ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      handle: s.getText(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `AdapterDatabaseSession.rollbackTransaction` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const AdapterDatabaseSessionRollbackTransactionResultsCodec: StructCodec<AdapterDatabaseSessionRollbackTransactionResults> = {
   dataWords: 0,
   pointerCount: 1,
   write(s, v, caps) {

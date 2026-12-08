@@ -22,6 +22,7 @@ serde_json.workspace = true
 # Postgres TLS on the hosts' one provider (aws-lc-rs); see docs/internals/tls.md.
 sqlx.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

@@ -309,6 +309,50 @@ pub fn note_commit_failed(err: impl std::fmt::Display) {
     lock_faults().insert(task_key(), format!("database commit failed: {err}"));
 }
 
+/// Prefix of a fault [`note_rollback_failed`] records.
+const ROLLBACK_FAILED: &str = "database rollback failed: ";
+
+/// Record that an explicit `ROLLBACK` failed and the transaction is still
+/// open: the caller must not report the rollback as done.
+pub fn note_rollback_failed(err: impl std::fmt::Display) {
+    lock_faults().insert(task_key(), format!("{ROLLBACK_FAILED}{err}"));
+}
+
+/// Takes this task's fault when it is one [`note_rollback_failed`]
+/// recorded; any other fault stays in place.
+#[must_use]
+pub fn take_rollback_failure() -> Option<String> {
+    let mut faults = lock_faults();
+    let key = task_key();
+    if faults
+        .get(&key)
+        .is_some_and(|fault| fault.starts_with(ROLLBACK_FAILED))
+    {
+        faults.remove(&key)
+    } else {
+        None
+    }
+}
+
+/// Prefix of a fault [`note_commit_rolled_back`] records.
+const COMMIT_ROLLED_BACK: &str = "database commit failed (rolled back): ";
+
+/// Record that `COMMIT` failed with the engine error `err` and the
+/// transaction was then rolled back: a confirmed abort, not an unknown
+/// outcome. `err` starts with the engine code (`SQLITE_BUSY (5): ...`).
+pub fn note_commit_rolled_back(err: impl std::fmt::Display) {
+    lock_faults().insert(task_key(), format!("{COMMIT_ROLLED_BACK}{err}"));
+}
+
+/// The engine code of a fault [`note_commit_rolled_back`] recorded, or
+/// `None` for any other fault (whose commit outcome is not established).
+#[must_use]
+pub fn commit_rolled_back_code(fault: &str) -> Option<&str> {
+    fault
+        .strip_prefix(COMMIT_ROLLED_BACK)
+        .and_then(|rest| rest.split_whitespace().next())
+}
+
 /// Whether this task has a sticky begin/commit fault.
 #[must_use]
 pub fn is_txn_broken() -> bool {
@@ -634,5 +678,30 @@ mod tests {
         assert_eq!(budget.raw_query_byte_cap(), 64 * 1024);
         budget.set_query_byte_cap(0);
         assert_eq!(budget.raw_query_byte_cap(), 0, "0 clears the cap");
+    }
+
+    /// A rolled-back commit fault names its engine code and still reads as
+    /// a failed commit; any other fault names none.
+    #[tokio::test]
+    async fn a_rolled_back_commit_fault_carries_its_engine_code() {
+        super::note_commit_rolled_back("SQLITE_BUSY (5): database is locked");
+        let fault = super::take_txn_fault().expect("recorded");
+        assert!(fault.contains("database commit failed"), "{fault}");
+        assert_eq!(super::commit_rolled_back_code(&fault), Some("SQLITE_BUSY"));
+        super::note_commit_failed("SQLITE_BUSY (5)");
+        let other = super::take_txn_fault().expect("recorded");
+        assert_eq!(super::commit_rolled_back_code(&other), None);
+    }
+
+    /// Only a failed rollback's fault is taken as one; another fault stays.
+    #[tokio::test]
+    async fn a_failed_rollback_is_taken_apart_from_other_faults() {
+        super::note_begin_failed("SQLITE_BUSY (5)");
+        assert_eq!(super::take_rollback_failure(), None);
+        assert!(super::is_txn_broken(), "the begin fault stays");
+        super::note_rollback_failed("SQLITE_IOERR (10): disk I/O error");
+        let fault = super::take_rollback_failure().expect("recorded");
+        assert!(fault.contains("rollback failed"), "{fault}");
+        assert!(!super::is_txn_broken());
     }
 }

@@ -173,6 +173,15 @@ def strip_cfg_test_regions(src: str) -> str:
         brace = src.find("{", idx)
         if brace < 0:
             break
+        # `#[cfg(test)] mod tests;` declares an out-of-line module: blank
+        # only up to its `;`, never the production item after it.
+        semi = src.find(";", idx)
+        if 0 <= semi < brace:
+            for k in range(idx, semi + 1):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = semi + 1
+            continue
         depth = 0
         j = brace
         while j < len(src):
@@ -193,11 +202,19 @@ def strip_cfg_test_regions(src: str) -> str:
 
 
 def strip_comments(src: str) -> str:
-    """Blank line/block comments while preserving newlines."""
+    """Blank line/block comments while preserving newlines.
+
+    String and char literals are copied whole (see `skip_literal`), so a
+    `//` or `/*` inside one (`"https://..."`) never starts a comment."""
     out: list[str] = []
     i = 0
     n = len(src)
     while i < n:
+        past = skip_literal(src, i)
+        if past != i:
+            out.append(src[i:past])
+            i = past
+            continue
         if src.startswith("//", i):
             while i < n and src[i] != "\n":
                 out.append(" ")
@@ -516,6 +533,221 @@ def check_library_no_backend_ident(path: Path) -> list[str]:
     return hits
 
 
+# Store transactions (docs/adr/bookclerk-sql-v2.md, "named store
+# operations"): host code opens one only from `bookclerk-library`'s store
+# modules, and the body passed to `run_store_transaction` runs database
+# statements only. A retry reruns the body, so values it must see unchanged
+# (ids, timestamps, random tokens) are computed before the call, and side
+# effects happen after it returns or through the outbox.
+STORE_TXN_SCAN_GLOBS = ("crates/*/src/**/*.rs",)
+STORE_TXN_ALLOWED_PREFIXES = (
+    "crates/bookclerk-library/src/store/",
+    "crates/bookclerk-library/src/store_txn",
+)
+STORE_TXN_NAME = re.compile(r"\brun_store_transaction\b")
+STORE_TXN_FORBIDDEN_IN_BODY = (
+    (re.compile(r"\b(?:SystemTime|Instant|Utc|Local|OffsetDateTime)::now\b"), "reads the clock"),
+    (re.compile(r"\bnow_unix(?:_ms|_secs)?\s*\("), "reads the clock"),
+    (re.compile(r"\bUuid::(?:new_v4|now_v7)\b"), "draws a random id"),
+    (re.compile(r"\b(?:thread_rng|OsRng|rand::)"), "draws randomness"),
+    (re.compile(r"\b(?:tokio::time::)?sleep(?:_until)?\s*\("), "waits on the clock"),
+    (re.compile(r"\b(?:reqwest|hyper)::"), "calls the network"),
+    (re.compile(r"\.fetch\s*\("), "calls the network"),
+    (re.compile(r"\b(?:tokio::|std::thread::|task::)?spawn(?:_blocking)?\s*\("), "starts a task"),
+    (re.compile(r"\b(?:std::process::|tokio::process::)?Command::new\b"), "starts a process"),
+    (re.compile(r"\bplugin_host\b|\bPluginSession\b"), "calls a plugin"),
+)
+
+
+def skip_literal(src: str, j: int) -> int:
+    """Answers the index just past a string or char literal starting at `j`,
+    or `j` itself when none starts there, so delimiters inside literals
+    never count. Covers `"..."`, `b"..."`, raw `r#"..."#` and `'x'`."""
+    n = len(src)
+    k = j
+    if src[j] in "br" and j > 0 and (src[j - 1].isalnum() or src[j - 1] == "_"):
+        # Inside an identifier (`sub`, `for`), not a literal prefix.
+        return j
+    if src.startswith("b", k) and k + 1 < n and src[k + 1] in "\"'r":
+        k += 1
+    if src.startswith("r", k) and k + 1 < n and src[k + 1] in '#"':
+        h = k + 1
+        while h < n and src[h] == "#":
+            h += 1
+        if h < n and src[h] == '"':
+            close = '"' + "#" * (h - k - 1)
+            end = src.find(close, h + 1)
+            return n if end < 0 else end + len(close)
+        return j
+    if k < n and src[k] == '"':
+        k += 1
+        while k < n and src[k] != '"':
+            k += 2 if src[k] == "\\" else 1
+        return min(k + 1, n)
+    if k < n and src[k] == "'":
+        # A char literal ('x', '\n', '\u{..}'), not a lifetime ('a).
+        m = re.match(r"'(?:\\.[^']*|[^'\\])'", src[k:])
+        return k + m.end() if m else j
+    return j
+
+
+def call_arguments(src: str, open_paren: int) -> tuple[int, int]:
+    """Answers the span of the argument list whose `(` is at `open_paren`."""
+    depth = 0
+    j = open_paren
+    n = len(src)
+    while j < n:
+        past = skip_literal(src, j)
+        if past != j:
+            j = past
+            continue
+        ch = src[j]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                return open_paren + 1, j
+        j += 1
+    return open_paren + 1, n
+
+
+def last_argument_span(src: str, start: int, end: int) -> tuple[int, int]:
+    """Answers the span of the last top-level argument of `src[start:end]`,
+    without surrounding whitespace or a trailing comma.
+
+    A closure runs to the end of the list, so once an argument starts with
+    one (`|..|`, `move |..|`) the rest is that argument: commas in its
+    return type (`-> StoreTxnFuture<'_, ()>`) or body never split it.
+    """
+    depth = 0
+    last = start
+    j = start
+    while j < end:
+        past = skip_literal(src, j)
+        if past != j:
+            j = past
+            continue
+        ch = src[j]
+        if ch == "|" and depth == 0 and src[last:j].strip() in ("", "move", "async move"):
+            break
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0 and src[j + 1 : end].strip():
+            last = j + 1
+        j += 1
+    lo, hi = last, end
+    while lo < hi and src[lo].isspace():
+        lo += 1
+    while hi > lo and (src[hi - 1].isspace() or src[hi - 1] == ","):
+        hi -= 1
+    return lo, hi
+
+
+def last_argument(src: str, start: int, end: int) -> str:
+    """Answers the last top-level argument of the list `src[start:end]`
+    (see `last_argument_span`)."""
+    lo, hi = last_argument_span(src, start, end)
+    return src[lo:hi]
+
+
+def mask_literals(src: str, start: int, end: int) -> str:
+    """Answers `src[start:end]` with the contents of string and char
+    literals blanked (newlines kept), so a pattern never matches inside a
+    literal such as `"rand::"`."""
+    out: list[str] = []
+    j = start
+    while j < end:
+        past = skip_literal(src, j)
+        if past != j:
+            out.append("".join("\n" if c == "\n" else " " for c in src[j:min(past, end)]))
+            j = past
+            continue
+        out.append(src[j])
+        j += 1
+    return "".join(out)
+
+
+def store_txn_call_paren(src: str, after_name: int) -> int | None:
+    """Answers where the argument list of a `run_store_transaction` call
+    opens, skipping a turbofish (`::<T, E>`), or `None` when the name is
+    not followed by a call."""
+    j = after_name
+    n = len(src)
+    while j < n and src[j].isspace():
+        j += 1
+    if src.startswith("::", j):
+        j += 2
+        while j < n and src[j].isspace():
+            j += 1
+        if j >= n or src[j] != "<":
+            return None
+        depth = 0
+        while j < n:
+            if src[j] == "<":
+                depth += 1
+            elif src[j] == ">" and src[j - 1] != "-":
+                depth -= 1
+                if depth == 0:
+                    j += 1
+                    break
+            j += 1
+        while j < n and src[j].isspace():
+            j += 1
+    return j if j < n and src[j] == "(" else None
+
+
+def check_store_transactions(rel: str, src: str) -> list[str]:
+    """Flags store transactions outside the store modules and bodies that
+    do more than run database statements.
+
+    `rel` is the repository-relative path, `src` the source with test
+    regions and comments already blanked.
+    """
+    hits: list[str] = []
+    # Names are looked for with literal contents blanked (same length, so
+    # offsets still index `src`): `"run_store_transaction(&op, body)"` in a
+    # string is not a call.
+    for m in STORE_TXN_NAME.finditer(mask_literals(src, 0, len(src))):
+        # The definition itself (`fn run_store_transaction<..>(`) is not a call.
+        head = src[max(0, m.start() - 8) : m.start()]
+        if re.search(r"\bfn\s*$", head):
+            continue
+        paren = store_txn_call_paren(src, m.end())
+        if paren is None:
+            continue
+        line = src.count("\n", 0, m.start()) + 1
+        if not rel.startswith(STORE_TXN_ALLOWED_PREFIXES):
+            hits.append(
+                f"{rel}:{line}: store transactions are opened only by named operations "
+                "in bookclerk-library's store modules"
+            )
+        start, end = call_arguments(src, paren)
+        lo, hi = last_argument_span(src, start, end)
+        # Only an inline closure can be checked here: a body passed by name
+        # (`run_store_transaction(&op, body)`) could read the clock or call
+        # a plugin unseen.
+        if not re.match(r"(?:move\s*)?\|", src[lo:hi]):
+            hits.append(
+                f"{rel}:{line}: pass the store transaction body inline as a closure "
+                "so it can be checked"
+            )
+            continue
+        # Only the closure runs on each attempt: the other arguments are
+        # evaluated once, before the wrapper starts.
+        body = mask_literals(src, lo, hi)
+        for rx, what in STORE_TXN_FORBIDDEN_IN_BODY:
+            for b in rx.finditer(body):
+                bline = src.count("\n", 0, lo + b.start()) + 1
+                hits.append(
+                    f"{rel}:{bline}: a store transaction body {what} (`{b.group(0).strip()}`); "
+                    "compute it before the transaction or do it after the commit"
+                )
+    return hits
+
+
 def main() -> int:
     files = iter_plugin_sources()
     if not files:
@@ -539,6 +771,14 @@ def main() -> int:
         hits.extend(check_no_sqlite_fallback(path))
     for path in iter_glob_sources(UNPREFIXED_BOOKKEEPING_GLOBS, skip_tests):
         hits.extend(check_prefixed_bookkeeping(path))
+    for path in iter_glob_sources(STORE_TXN_SCAN_GLOBS, skip_tests):
+        # Test-only modules (`*_tests.rs`, declared under `#[cfg(test)]`)
+        # drive the wrapper on purpose.
+        if path.name.endswith("_tests.rs"):
+            continue
+        rel = path.relative_to(ROOT).as_posix()
+        src = strip_comments(strip_cfg_test_regions(path.read_text(encoding="utf-8")))
+        hits.extend(check_store_transactions(rel, src))
     if hits:
         print("Database plugin isolation violations:", file=sys.stderr)
         for h in hits:

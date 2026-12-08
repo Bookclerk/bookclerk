@@ -11,8 +11,9 @@ use bookclerk_config::task::JoinSetExt;
 
 use super::{
     binding_share, Admission, Ingress, VatAdmission, VatStop, DB_CALL_LANES, DB_CALL_QUEUE,
-    DB_HANDLE_LANES, DB_HANDLE_QUEUE, DB_HANDLE_REQUEST_BYTES, DB_REQUEST_BYTES, DB_STREAM_LANES,
-    DB_VIEW_OPEN_LANES, DB_VIEW_OPEN_QUEUE, VAT_CONTROL_SLOTS, VAT_LOOP_SLOTS,
+    DB_HANDLE_END_LANES, DB_HANDLE_LANES, DB_HANDLE_QUEUE, DB_HANDLE_REQUEST_BYTES,
+    DB_REQUEST_BYTES, DB_STREAM_LANES, DB_VIEW_OPEN_LANES, DB_VIEW_OPEN_QUEUE, VAT_CONTROL_SLOTS,
+    VAT_LOOP_SLOTS,
 };
 
 /// A flag that never rises.
@@ -315,6 +316,32 @@ async fn control_slots_stay_free_while_every_other_class_is_full() {
         held.push(admit_now(&admission, Ingress::Control).await);
     }
     assert!(still_waits(&admission, Ingress::Control).await);
+}
+
+/// Transaction endings have lanes of their own: batches holding every
+/// handle lane never keep a commit or rollback waiting.
+#[tokio::test]
+async fn transaction_endings_get_in_while_handle_lanes_are_full() {
+    let admission = VatAdmission::new();
+    let mut held = Vec::new();
+    for _ in 0..DB_HANDLE_LANES {
+        held.push(
+            admit_now(
+                &admission,
+                Ingress::Handle {
+                    request_bytes: 64,
+                    deadline_unix_ms: 0,
+                },
+            )
+            .await,
+        );
+    }
+    for _ in 0..DB_HANDLE_END_LANES {
+        held.push(admit_now(&admission, Ingress::HandleEnd).await);
+    }
+    assert!(still_waits(&admission, Ingress::HandleEnd).await);
+    held.clear();
+    assert!(admission.is_idle());
 }
 
 /// Waits until `count` callers sit in `lanes`' waiting room.

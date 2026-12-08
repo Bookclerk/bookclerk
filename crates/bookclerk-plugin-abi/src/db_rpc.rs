@@ -441,6 +441,10 @@ pub(super) fn write_db_capabilities(mut b: db_caps_capnp::Builder<'_>, caps: &Db
     b.set_max_streamed_result_bytes(caps.max_streamed_result_bytes);
     b.set_max_streamed_result_rows(caps.max_streamed_result_rows);
     b.set_native_subscriptions(caps.native_subscriptions);
+    b.set_max_session_handles(caps.max_session_handles);
+    b.set_max_transaction_millis(caps.max_transaction_millis);
+    b.set_max_snapshot_millis(caps.max_snapshot_millis);
+    b.set_max_adapter_handles(caps.max_adapter_handles);
 }
 
 /// Decodes negotiated database capabilities from a Cap'n Proto reader.
@@ -475,6 +479,10 @@ pub(super) fn read_db_capabilities(r: db_caps_capnp::Reader<'_>) -> Result<DbCap
         max_streamed_result_bytes: r.get_max_streamed_result_bytes(),
         max_streamed_result_rows: r.get_max_streamed_result_rows(),
         native_subscriptions: r.get_native_subscriptions(),
+        max_session_handles: r.get_max_session_handles(),
+        max_transaction_millis: r.get_max_transaction_millis(),
+        max_snapshot_millis: r.get_max_snapshot_millis(),
+        max_adapter_handles: r.get_max_adapter_handles(),
     })
 }
 
@@ -1656,11 +1664,7 @@ pub(super) fn read_unit_handle_reply(
         db_unit_handle_reply::Ok(ok) => {
             let ok = ok.map_err(from_capnp)?;
             let id = text_of(ok.get_id().map_err(from_capnp)?);
-            if id.is_empty() {
-                return Err(PluginError::internal(
-                    "adapter opened a unit handle without an id",
-                ));
-            }
+            crate::validate_handle_id(&id)?;
             Ok(DbUnitHandle {
                 id,
                 replaces_in_place: ok.get_replaces_in_place(),

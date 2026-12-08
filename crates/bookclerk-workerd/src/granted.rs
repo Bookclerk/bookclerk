@@ -2446,12 +2446,12 @@ fn plugin_error_status(err: &PluginError) -> u16 {
         C::Unauthorized => 401,
         C::Forbidden | C::NetworkNotGranted => 403,
         C::NotFound => 404,
-        C::Conflict => 409,
+        C::Conflict | C::TransactionAborted => 409,
         C::PayloadTooLarge | C::LimitExceeded => 413,
         C::RateLimited => 429,
         C::Unsupported => 501,
         C::Unavailable | C::DeadlineExceeded | C::Cancelled => 503,
-        C::Internal | C::Unknown => 500,
+        C::Internal | C::OutcomeUnknown | C::Unknown => 500,
     }
 }
 

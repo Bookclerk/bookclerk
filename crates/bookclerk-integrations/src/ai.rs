@@ -383,6 +383,8 @@ fn plugin_failure(plugin: &dyn Integration, err: &PluginError) -> PluginError {
         | PluginErrorCode::Conflict
         | PluginErrorCode::LimitExceeded
         | PluginErrorCode::NetworkNotGranted
+        | PluginErrorCode::TransactionAborted
+        | PluginErrorCode::OutcomeUnknown
         | PluginErrorCode::Unknown => {
             warn!(
                 plugin = plugin.plugin_key(),

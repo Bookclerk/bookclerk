@@ -2780,14 +2780,33 @@ which every first-party adapter passes.
 | `AdapterDatabaseSession.close` | Releases the session and its engine connection |
 | `AdapterDatabaseSession.openReadView` | Opens a consistent, read-only image of the unit and answers an opaque `DbUnitHandle`. The snapshot is fixed before the handle is answered, and the adapter rolls the view back once it outlives its lifetime cap (15 minutes in the first-party adapters). Backup capture reads every table through it. Required with `consistentBackupRead`; others answer `unsupported` |
 | `AdapterDatabaseSession.openStagedUnit` | Opens a fresh, empty unit beside the live one for a restore. `replacesInPlace` is true when committing keeps the live unit's identity. Required with `atomicUnitRestore`; others answer `unsupported` |
-| `AdapterDatabaseSession.executeOnHandle` | Runs one typed atomic batch on a read view (`SELECT` only) or a staged unit |
+| `AdapterDatabaseSession.executeOnHandle` | Runs one typed atomic batch on a handle: a read view or a snapshot (`SELECT` only, each selecting `rows`), a staged unit, or a transaction (the batch's writes stay inside the transaction; only `commitTransaction` commits them) |
 | `AdapterDatabaseSession.exportHandleIdentity` / `importHandleIdentity` | Identity high-water marks as a handle sees them, or applied to a staged unit |
 | `AdapterDatabaseSession.assertHandleConstraints` | Fails with `conflict` unless every constraint of a staged unit holds |
 | `AdapterDatabaseSession.commitStagedUnit` | Atomically makes a staged unit the live unit and closes the handle. On failure the live unit is unchanged. Answers the committed `unitRef` |
-| `AdapterDatabaseSession.closeHandle` | Releases a read view or discards an uncommitted staged unit. Unknown ids are success |
+| `AdapterDatabaseSession.closeHandle` | Releases a read view or snapshot, rolls back an open transaction, or discards an uncommitted staged unit. Unknown ids are success |
 | `AdapterDatabaseSession.subscribe` | Starts listening for post-commit hints on up to 16 channels and answers a `DbSubscription` once listening. Required with `nativeSubscriptions`; others answer `unsupported`. See [native subscriptions](sql-contract/v2.md#native-subscriptions) |
 | `AdapterDatabaseSession.awaitNotifications` | Waits up to `waitMs` (at most 30,000) for hints on a subscription and answers `DbNotifications`: the channels other processes' commits published since the last answer, each once, and `resynced` when hints may have been lost |
 | `AdapterDatabaseSession.unsubscribe` | Ends a subscription. Unknown ids are success |
+| `AdapterDatabaseSession.openSnapshot` | Opens a read-only snapshot (`SnapshotOptions.lifetimeMillis`, `0` for the adapter's default) fixed before the handle is answered, for `executeOnHandle` reads. The adapter closes it when its lifetime ends. Adapters without handles answer `unsupported` (the TS and Python SDK default) |
+| `AdapterDatabaseSession.beginTransaction` | Opens a read-write transaction handle (`TransactionOptions.lifetimeMillis`, `label`), serializable by default and pinned to one connection. Past its lifetime the adapter rolls it back and refuses its statements and commit. The SDK default answers `unsupported` |
+| `AdapterDatabaseSession.commitTransaction` | Commits and closes a transaction handle. Answers `transaction_aborted` when the engine aborted it retryably (a serialization failure, a deadlock victim, SQLite busy) and `outcome_unknown` when the commit was sent and its answer was lost, or when the failure carries no ABI error code (a driver's own code, such as `ECONNRESET`, included). A handle the session no longer holds answers `not_found`, which never resolves an earlier `outcome_unknown`: the caller reconciles from its receipt. The SDK default answers `unsupported` |
+| `AdapterDatabaseSession.rollbackTransaction` | Rolls back and closes a transaction handle. An id the session does not hold is success (the SDK default) |
+
+Handle ids are scoped to the adapter session that issued them: an id from
+another session, or one already closed, answers `not_found` with the same
+message as an id that was never issued. Snapshots and transactions count
+against handle limits the adapter advertises (`DbCapabilities`); read views
+and staged units do not. The first-party adapters allow 8 per session and
+32 across their sessions. When a session closes (`close`) or its host goes
+away, the adapter rolls back every transaction it still holds, and a
+closed session's handles answer `not_found`. Only the host holds an `AdapterDatabaseSession`; integration
+plugins reach their bindings through `env.<BINDING>`, which has no handles.
+Host code reaches transactions through
+[named store transactions](database-limits.md#interactive-transactions);
+a raw SeaORM `begin()` on an adapter-backed connection also opens a
+transaction handle, capped at 10 seconds. The host turns a commit that fails without a typed answer (the guest exited,
+the call was cut off) into `outcome_unknown`.
 
 A read-only `executeStreamed` batch (every statement a row-returning
 `SELECT`, with no guest receipt) sends its rows while it runs, in one read
@@ -2801,12 +2820,6 @@ do not stream advertise `0` for both streamed caps and answer `unsupported`
 Some methods are host-private: never visible to plugin authors, and only
 in first-party guests built with the abi `host` feature.
 
-- `HostAdapterDatabaseSession.begin` opens a native interactive SeaORM
-  transaction and returns an `AdapterTransaction` (`execute`, `commit`,
-  `rollback`).
-- The host records a sticky per-task fault when `begin` fails, so later
-  statements can't fall back to autocommit. A failed `commit` is surfaced
-  to `LibraryStore` (SeaORM's proxy hook is infallible).
 - `AdapterDatabaseSession.execute` and `HostAdapterDatabaseSession.execute`
   carry the same `AdapterExecuteRequest` (canonical SQL, structured
   proofs, an optional receipt-persist hint).
@@ -2819,13 +2832,12 @@ The host sends independent calls on one adapter session concurrently, so
 an adapter must not assume one call ends before the next begins.
 
 - `execute`, `executeStreamed`, the host-private envelope `execute`,
-  `openReadView` and `executeOnHandle` may all be in flight at once, on the
-  library session and on each binding session.
+  `openReadView`, `openSnapshot`, `beginTransaction` and `executeOnHandle`
+  may all be in flight at once, on the library session and on each binding
+  session, and so may several transaction handles of one session.
 - Each caller still sends its next call only after the last one answered,
   so the calls of one caller (and the batches on one handle) stay in
   order.
-- Calls on an open `AdapterTransaction`, and its `begin`, `commit` and
-  `rollback`, stay one at a time.
 - The host admits each call before it queues it, so what waits for, or
   runs on, one guest is always bounded:
   - Up to 32 autocommit calls (`execute`, `executeStreamed`, the envelope
@@ -2842,21 +2854,21 @@ an adapter must not assume one call ends before the next begins.
     streams, so no binding can take them all.
   - `executeOnHandle` has 8 lanes, 256 waiting places and 16 MiB of
     request bytes of its own, and `openReadView` 4 lanes and 64 waiting
-    places more, so neither autocommit calls nor opens waiting on a view
-    keep that view's reads from the guest.
+    places more (shared with `openSnapshot` and `beginTransaction`), so
+    neither autocommit calls nor opens waiting on a view keep that view's
+    reads from the guest.
   - `subscribe` and `awaitNotifications` have 4 lanes and 4 waiting places
     of their own, so a long wait for hints never holds up other calls.
-  - `commit`, `rollback`, statements on an open transaction and handle
-    upkeep (`closeHandle`, `commitStagedUnit`, `unsubscribe` and the like) use reserved
-    slots, so a guest whose lanes are full can still finish what it began.
-  - An autocommit call, handle batch or statement on an open transaction
-    whose deadline (`deadlineUnixMs`) passes, or that is cancelled, fenced
+  - `commitTransaction` and `rollbackTransaction` have 4 lanes and 64
+    waiting places of their own, and handle upkeep (`closeHandle`,
+    `commitStagedUnit`, `unsubscribe` and the like) uses reserved slots, so
+    a guest whose lanes are full can still finish what it began. A snapshot
+    or transaction that opens after its caller left is closed at once.
+  - An autocommit call or handle batch whose deadline (`deadlineUnixMs`) passes, or that is cancelled, fenced
     or abandoned by its caller before it runs, fails without the guest
-    seeing it. For autocommit calls and handle batches the wait for a lane
-    counts against the deadline; statements on an open transaction are
-    checked when they reach the front of the guest's queue. `commit`,
-    `rollback` and handle upkeep end work already started, so they run
-    even when their caller has left. A call past a full waiting room fails
+    seeing it. The wait for a lane counts against the deadline.
+    `commitTransaction`, `rollbackTransaction` and handle upkeep end work
+    already started, so they run even when their caller has left. A call past a full waiting room fails
     at once with `unavailable`.
   - Stopping the guest doesn't queue behind its calls: calls still waiting
     for a slot or queued are answered `unavailable` at once, and calls

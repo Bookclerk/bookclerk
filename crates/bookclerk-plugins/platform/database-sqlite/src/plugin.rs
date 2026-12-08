@@ -9,16 +9,19 @@
 use async_trait::async_trait;
 use bookclerk_db_guest::{
     bootstrap_for, capabilities_for, guest_assert_restore_constraints,
-    guest_assert_restore_constraints_on, guest_bootstrap, guest_capabilities,
-    guest_drop_user_relations, guest_drop_user_relations_on, guest_execute_request,
-    guest_execute_request_on, guest_execute_streamed_request, guest_execute_streamed_request_on,
-    guest_export_identity, guest_export_identity_on, guest_import_identity,
-    guest_import_identity_on, guest_list_user_relations, guest_list_user_relations_on,
-    guest_prepare_unit_restore, guest_prepare_unit_restore_on, host_session, host_session_on,
-    set_connection, StagedUnit,
+    guest_assert_restore_constraints_on, guest_begin_transaction, guest_bootstrap,
+    guest_capabilities, guest_commit_transaction, guest_drop_user_relations,
+    guest_drop_user_relations_on, guest_execute_request, guest_execute_request_on,
+    guest_execute_streamed_request, guest_execute_streamed_request_on, guest_export_identity,
+    guest_export_identity_on, guest_import_identity, guest_import_identity_on,
+    guest_list_user_relations, guest_list_user_relations_on, guest_open_snapshot,
+    guest_prepare_unit_restore, guest_prepare_unit_restore_on, guest_rollback_transaction,
+    host_session, host_session_on, set_connection, ConnectionLanes, HandleConnection, SessionScope,
+    StagedUnit,
 };
 use bookclerk_plugin_abi::db::{connect_params_from_bindings, DbConnectParams};
 use bookclerk_plugin_abi::HostAdapterDatabaseSession;
+use bookclerk_plugin_abi::{SnapshotOptions, TransactionOptions};
 use bookclerk_plugin_sdk::database_adapter::plugin_error_from_engine;
 use bookclerk_plugin_sdk::manifest_capabilities;
 use bookclerk_plugin_sdk::{
@@ -222,6 +225,7 @@ impl Database for SqliteDatabase {
         Ok(Box::new(SqliteSession {
             dedicated: self.dedicated.clone(),
             unit_path: self.unit_path.clone(),
+            scope: SessionScope::new(),
         }))
     }
 
@@ -242,6 +246,21 @@ struct SqliteSession {
     dedicated: Option<DatabaseConnection>,
     /// File that holds this unit (see [`SqliteDatabase::unit_path`]).
     unit_path: Option<PathBuf>,
+    /// The handles this session opened; dropping it rolls back and closes
+    /// every one still open.
+    scope: SessionScope,
+}
+
+impl SqliteSession {
+    /// Where this session's snapshot and transaction handles run. SQLite
+    /// has no connection lanes, so a binding's handles take the default
+    /// (ungated) lanes.
+    fn handle_connection<'a>(&'a self, lanes: &'a ConnectionLanes) -> HandleConnection<'a> {
+        match &self.dedicated {
+            Some(conn) => HandleConnection::Binding(conn, lanes),
+            None => HandleConnection::Library,
+        }
+    }
 }
 
 /// A staged restore copy of one SQLite unit, in the guest's scratch
@@ -302,6 +321,7 @@ impl StagedUnit for SqliteStagedUnit {
 #[async_trait(?Send)]
 impl AdapterDatabaseSession for SqliteSession {
     async fn capabilities(&self) -> Result<DbCapabilities> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => Ok(capabilities_for(conn)),
             None => guest_capabilities().await,
@@ -309,6 +329,7 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn bootstrap(&self) -> Result<DbBootstrap> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => Ok(bootstrap_for(conn)),
             None => guest_bootstrap().await,
@@ -316,6 +337,7 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn execute(&self, request: AdapterExecuteRequest) -> Result<ExecuteReply> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => guest_execute_request_on(conn, request).await,
             None => guest_execute_request(request).await,
@@ -323,6 +345,7 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn execute_streamed(&self, request: AdapterExecuteRequest) -> Result<ExecuteStream> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => guest_execute_streamed_request_on(conn, request).await,
             None => guest_execute_streamed_request(request).await,
@@ -330,6 +353,7 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn export_identity(&self) -> Result<Vec<DbIdentityHighWater>> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => guest_export_identity_on(conn)
                 .await
@@ -341,6 +365,7 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn import_identity(&self, rows: &[DbIdentityHighWater]) -> Result<()> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => guest_import_identity_on(conn, rows)
                 .await
@@ -352,6 +377,7 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn list_user_relations(&self) -> Result<Vec<String>> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => guest_list_user_relations_on(conn)
                 .await
@@ -363,6 +389,7 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn prepare_unit_restore(&self) -> Result<()> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => guest_prepare_unit_restore_on(conn)
                 .await
@@ -374,6 +401,7 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn drop_user_relations(&self, names: &[String]) -> Result<()> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => guest_drop_user_relations_on(conn, names)
                 .await
@@ -385,6 +413,7 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn assert_restore_constraints(&self) -> Result<()> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(conn) => guest_assert_restore_constraints_on(conn)
                 .await
@@ -396,10 +425,12 @@ impl AdapterDatabaseSession for SqliteSession {
     }
 
     async fn open_read_view(&self) -> Result<DbUnitHandle> {
-        bookclerk_db_guest::guest_open_read_view(self.dedicated.clone()).await
+        self.scope.ensure_open()?;
+        bookclerk_db_guest::guest_open_read_view(&self.scope, self.dedicated.clone()).await
     }
 
     async fn open_staged_unit(&self) -> Result<DbUnitHandle> {
+        self.scope.ensure_open()?;
         let live = self.unit_path.clone().ok_or_else(|| {
             PluginError::unsupported("this SQLite session has no database file to restore into")
         })?;
@@ -413,7 +444,7 @@ impl AdapterDatabaseSession for SqliteSession {
             live,
             library: self.dedicated.is_none(),
         };
-        Ok(bookclerk_db_guest::guest_register_staged_unit(Box::new(unit), true).await)
+        bookclerk_db_guest::guest_register_staged_unit(&self.scope, Box::new(unit), true).await
     }
 
     async fn execute_on_handle(
@@ -421,11 +452,11 @@ impl AdapterDatabaseSession for SqliteSession {
         handle: &str,
         request: AdapterExecuteRequest,
     ) -> Result<ExecuteReply> {
-        bookclerk_db_guest::guest_execute_on_handle(handle, request).await
+        bookclerk_db_guest::guest_execute_on_handle(&self.scope, handle, request).await
     }
 
     async fn export_handle_identity(&self, handle: &str) -> Result<Vec<DbIdentityHighWater>> {
-        bookclerk_db_guest::guest_export_handle_identity(handle).await
+        bookclerk_db_guest::guest_export_handle_identity(&self.scope, handle).await
     }
 
     async fn import_handle_identity(
@@ -433,19 +464,44 @@ impl AdapterDatabaseSession for SqliteSession {
         handle: &str,
         rows: &[DbIdentityHighWater],
     ) -> Result<()> {
-        bookclerk_db_guest::guest_import_handle_identity(handle, rows).await
+        bookclerk_db_guest::guest_import_handle_identity(&self.scope, handle, rows).await
     }
 
     async fn assert_handle_constraints(&self, handle: &str) -> Result<()> {
-        bookclerk_db_guest::guest_assert_handle_constraints(handle).await
+        bookclerk_db_guest::guest_assert_handle_constraints(&self.scope, handle).await
     }
 
     async fn commit_staged_unit(&self, handle: &str) -> Result<StagedUnitCommit> {
-        bookclerk_db_guest::guest_commit_staged_unit(handle).await
+        bookclerk_db_guest::guest_commit_staged_unit(&self.scope, handle).await
     }
 
     async fn close_handle(&self, handle: &str) -> Result<()> {
-        bookclerk_db_guest::guest_close_handle(handle).await
+        bookclerk_db_guest::guest_close_handle(&self.scope, handle).await
+    }
+
+    async fn open_snapshot(&self, options: SnapshotOptions) -> Result<DbUnitHandle> {
+        let lanes = ConnectionLanes::default();
+        guest_open_snapshot(&self.scope, self.handle_connection(&lanes), options).await
+    }
+
+    async fn begin_transaction(&self, options: TransactionOptions) -> Result<DbUnitHandle> {
+        let lanes = ConnectionLanes::default();
+        guest_begin_transaction(&self.scope, self.handle_connection(&lanes), options).await
+    }
+
+    async fn commit_transaction(&self, handle: &str) -> Result<()> {
+        guest_commit_transaction(&self.scope, handle).await
+    }
+
+    async fn rollback_transaction(&self, handle: &str) -> Result<()> {
+        guest_rollback_transaction(&self.scope, handle).await
+    }
+
+    async fn close(&self) -> Result<()> {
+        // Ends every handle now; a caller that keeps the capability cannot
+        // commit a pending write or open another handle afterwards.
+        self.scope.close().await;
+        Ok(())
     }
 }
 
@@ -502,6 +558,52 @@ mod tests {
         assert_eq!(reply.statements.len(), 1);
         assert_eq!(reply.statements[0].rows.len(), 1);
         assert_eq!(reply.statements[0].rows[0].values[0], DbValue::Int64(7));
+    }
+
+    /// A closed session refuses every further call, writes and opens
+    /// included, while a session that stays open keeps working.
+    #[tokio::test]
+    async fn a_closed_session_refuses_further_calls() {
+        use bookclerk_plugin_abi::PluginErrorCode;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("closed.db");
+        let conn = crate::sqlite::open(&path).await.expect("open binding");
+        let database = SqliteDatabase {
+            dedicated: Some(conn),
+            unit_path: Some(path),
+        };
+        let open = database.open_session().await.expect("session");
+        let session = database.open_session().await.expect("session");
+        session.close().await.expect("close");
+        let refused = [
+            session
+                .execute(stamped_select("after-close", "SELECT 1 AS n"))
+                .await
+                .map(|_| ())
+                .expect_err("execute"),
+            session
+                .execute_streamed(stamped_select("after-close", "SELECT 1 AS n"))
+                .await
+                .map(|_| ())
+                .expect_err("execute_streamed"),
+            session
+                .open_read_view()
+                .await
+                .map(|_| ())
+                .expect_err("view"),
+            session
+                .open_staged_unit()
+                .await
+                .map(|_| ())
+                .expect_err("staged unit"),
+        ];
+        for err in refused {
+            assert_eq!(err.code, PluginErrorCode::InvalidParams, "{err:?}");
+        }
+        open.execute(stamped_select("still-open", "SELECT 1 AS n"))
+            .await
+            .expect("an open session still executes");
     }
 
     /// A streamed read's rows count once against the row cap: the proxy

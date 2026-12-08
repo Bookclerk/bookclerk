@@ -18,6 +18,7 @@ use bookclerk_config::{Config, DatabasePluginKind};
 use bookclerk_db_exec::db_value_from_sea;
 use bookclerk_library::database_credential::resolve_postgres_url;
 use bookclerk_library::EntityKind;
+use bookclerk_plugin_abi::PluginErrorCode as AbiPluginErrorCode;
 use bookclerk_plugin_abi::{
     binding_values_from_params, catalog_page_statement, reserved_catalog_relation_missing,
     sql_catalog_page_rows, AdapterExecuteRequest, DbBootstrap, DbCapabilities, DbConnectParams,
@@ -527,11 +528,11 @@ impl ExternalDatabase {
         let _ = &bootstrap;
         let proxy: Arc<Box<dyn ProxyDatabaseTrait>> = Arc::new(Box::new(RpcDatabaseProxy {
             session: self.session.clone(),
-            txn_depth: Arc::new(Mutex::new(HashMap::new())),
+            txns: Arc::default(),
             caps: caps.clone(),
             binding: None,
             handle: None,
-            pending: Arc::default(),
+            store_attempt: None,
         }));
         let db = Database::connect_proxy(canonical_seaorm_backend(), proxy).await?;
         Ok((db, caps))
@@ -838,6 +839,10 @@ pub async fn open_library_store(
     let store = bookclerk_library::LibraryStore::from_connection(db)
         .with_db_capabilities(caps)
         .with_atomic_txn(backend.clone())
+        .with_store_txn(Arc::new(RpcStoreTxn {
+            session: ext.session.clone(),
+            caps: backend.caps.clone(),
+        }))
         .with_typed_exec(backend);
     store.ensure_users_bridged().await?;
     Ok(store)
@@ -954,7 +959,6 @@ impl GuestDatabase for BindingGuestDatabase {
             &self.cancel,
             request.deadline_unix_ms,
             self.caps.max_result_rows,
-            false,
         )
         .await?;
         let policy = bookclerk_library::GuestSqlPolicy::binding_owned().with_sql_types(env);
@@ -1002,7 +1006,6 @@ impl GuestDatabase for BindingGuestDatabase {
             &self.cancel,
             request.deadline_unix_ms,
             self.caps.max_result_rows,
-            false,
         )
         .await?;
         let policy = bookclerk_library::GuestSqlPolicy::binding_owned().with_sql_types(env);
@@ -1112,53 +1115,22 @@ pub fn backup_adapter_id(plugin_id: &str) -> String {
     }
 }
 
-/// Nested savepoint when a binding transaction is already open; else atomic batch.
-fn binding_isolation(on_txn: bool) -> IsolationReq {
-    if on_txn {
-        IsolationReq::NestedSavepoint
-    } else {
-        IsolationReq::AtomicBatch
-    }
-}
-
-/// Typed execute on a named binding session, or on its open transaction.
-async fn exec_binding_request(
-    session: &PluginSession,
-    key: &str,
-    stamped: AdapterExecuteRequest,
-    cancel: &Arc<AtomicBool>,
-    on_txn: bool,
-) -> std::result::Result<ExecuteReply, crate::PluginError> {
-    if on_txn {
-        session
-            .db_txn_execute_binding_request(key, stamped, Arc::clone(cancel))
-            .await
-    } else {
-        session
-            .db_execute_binding_request(key, stamped, Arc::clone(cancel))
-            .await
-    }
-}
-
-/// Where a binding catalog read runs: the binding session (or its open
-/// transaction), or an adapter read view / staged unit of the binding.
+/// Where a binding catalog read runs: the binding session, or an adapter
+/// handle of the binding (read view, staged unit, snapshot or transaction).
 #[derive(Clone, Copy)]
 enum BindingExec<'a> {
-    /// The binding session; `on_txn` routes to its open transaction.
-    Session {
-        /// True while the binding has an open interactive transaction.
-        on_txn: bool,
-    },
-    /// An adapter read view or staged unit of the binding.
+    /// The binding session, as one autocommit batch.
+    Session,
+    /// An adapter handle of the binding.
     Handle(&'a str),
 }
 
 impl BindingExec<'_> {
-    /// Isolation the stamped catalog read asks for.
+    /// Isolation the stamped catalog read asks for (the adapter runs a
+    /// batch on a transaction or snapshot inside it either way).
     fn isolation(self) -> IsolationReq {
         match self {
-            Self::Session { on_txn } => binding_isolation(on_txn),
-            Self::Handle(_) => IsolationReq::AtomicBatch,
+            Self::Session | Self::Handle(_) => IsolationReq::AtomicBatch,
         }
     }
 
@@ -1171,8 +1143,10 @@ impl BindingExec<'_> {
         cancel: &Arc<AtomicBool>,
     ) -> std::result::Result<ExecuteReply, crate::PluginError> {
         match self {
-            Self::Session { on_txn } => {
-                exec_binding_request(session, key, stamped, cancel, on_txn).await
+            Self::Session => {
+                session
+                    .db_execute_binding_request(key, stamped, Arc::clone(cancel))
+                    .await
             }
             Self::Handle(handle) => {
                 session
@@ -1194,11 +1168,10 @@ async fn load_binding_sql_type_env_on(
     cancel: &Arc<AtomicBool>,
     deadline_unix_ms: u64,
     max_result_rows: u32,
-    on_txn: bool,
 ) -> std::result::Result<SqlTypeEnv, AbiPluginError> {
     let route = match handle {
         Some(handle) => BindingExec::Handle(handle),
-        None => BindingExec::Session { on_txn },
+        None => BindingExec::Session,
     };
     load_binding_sql_type_env_via(
         session,
@@ -1218,7 +1191,6 @@ async fn load_binding_sql_type_env(
     cancel: &Arc<AtomicBool>,
     deadline_unix_ms: u64,
     max_result_rows: u32,
-    on_txn: bool,
 ) -> std::result::Result<SqlTypeEnv, AbiPluginError> {
     load_binding_sql_type_env_via(
         session,
@@ -1226,7 +1198,7 @@ async fn load_binding_sql_type_env(
         cancel,
         deadline_unix_ms,
         max_result_rows,
-        BindingExec::Session { on_txn },
+        BindingExec::Session,
     )
     .await
 }
@@ -1752,11 +1724,11 @@ impl ExternalDatabase {
         }
         let proxy: Arc<Box<dyn ProxyDatabaseTrait>> = Arc::new(Box::new(RpcDatabaseProxy {
             session: self.session.clone(),
-            txn_depth: Arc::new(Mutex::new(HashMap::new())),
+            txns: Arc::default(),
             caps: binding_caps.clone(),
             binding: Some(key),
             handle: None,
-            pending: Arc::default(),
+            store_attempt: None,
         }));
         let db = Database::connect_proxy(canonical_seaorm_backend(), proxy)
             .await
@@ -2285,11 +2257,11 @@ impl RpcUnitHandles {
     ) -> bookclerk_library::Result<bookclerk_library::UnitHandle> {
         let proxy: Arc<Box<dyn ProxyDatabaseTrait>> = Arc::new(Box::new(RpcDatabaseProxy {
             session: self.session.clone(),
-            txn_depth: Arc::new(Mutex::new(HashMap::new())),
+            txns: Arc::default(),
             caps: self.caps.clone(),
             binding: self.binding.clone(),
             handle: Some(handle.id.clone()),
-            pending: Arc::default(),
+            store_attempt: None,
         }));
         let bound = Arc::new(RpcHandleOps {
             session: self.session.clone(),
@@ -2424,19 +2396,72 @@ impl bookclerk_library::UnitHandleControl for RpcHandleOps {
 struct RpcDatabaseProxy {
     /// Cap'n Proto session shared with [`ExternalDatabase`].
     session: Arc<PluginSession>,
-    /// Per-task nested begin depth (vat holds a single transaction).
-    txn_depth: Arc<Mutex<HashMap<TaskKey, usize>>>,
+    /// Each task's open transaction: its nesting depth and adapter handle.
+    /// Tasks hold independent transactions, each pinned to one connection
+    /// in the adapter.
+    txns: Arc<Mutex<HashMap<TaskKey, ProxyTxn>>>,
     /// Negotiated guest capabilities (statement/bind/request byte limits).
     caps: DbCapabilities,
     /// Binding key when this proxy is a plugin database unit (`plugin_id/binding`).
     binding: Option<String>,
     /// Adapter read view or staged unit every statement runs on, if any.
     handle: Option<String>,
+    /// When `handle` is a store transaction attempt: its typed fault and
+    /// pending commit signals ([`RpcStoreTxn`]).
+    store_attempt: Option<Arc<StoreAttemptState>>,
+}
+
+/// What a store transaction attempt's proxy records for the attempt.
+#[derive(Default)]
+struct StoreAttemptState {
+    /// Set once any statement of the attempt answered
+    /// `transaction_aborted`: the adapter rolled the attempt back for a
+    /// retryable reason, whatever failed before it.
+    aborted: std::sync::atomic::AtomicBool,
+    /// Commit signals sent once the attempt commits.
+    pending: bookclerk_library::commit_signal::PendingCommit,
+}
+
+impl StoreAttemptState {
+    /// Records a failed statement: a `transaction_aborted` answer marks the
+    /// attempt retryable for good.
+    fn note_fault(&self, err: &crate::PluginError) {
+        if let crate::PluginError::Abi { code, .. } = err {
+            if code == AbiPluginErrorCode::TransactionAborted.as_str() {
+                self.aborted
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+    }
+
+    /// True when the adapter rolled the attempt back for a retryable
+    /// reason.
+    fn aborted(&self) -> bool {
+        self.aborted.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+/// One task's open transaction on an [`RpcDatabaseProxy`].
+#[derive(Default)]
+struct ProxyTxn {
+    /// SeaORM `begin` nesting depth; the adapter transaction ends at `0`.
+    depth: usize,
+    /// The adapter transaction (or, for a consistent capture, snapshot)
+    /// handle, set once `beginTransaction` / `openSnapshot` answered.
+    handle: Option<String>,
+    /// Whether `handle` is a snapshot (a consistent capture), which ends
+    /// by closing rather than committing.
+    snapshot: bool,
     /// Commit signals of the open library transaction, sent once it
-    /// commits ([`bookclerk_library::commit_signal`]). Unused on bindings
-    /// and handles, whose tables no host worker waits on.
+    /// commits ([`bookclerk_library::commit_signal`]). Unused on bindings,
+    /// whose tables no host worker waits on.
     pending: Arc<bookclerk_library::commit_signal::PendingCommit>,
 }
+
+/// Lifetime the proxy asks for a SeaORM transaction. A raw `begin()` names
+/// no deadline of its own, so it gets the adapter maximum; the named
+/// `LibraryStore` wrapper asks for its own, shorter one.
+const PROXY_TRANSACTION_MILLIS: u32 = bookclerk_plugin_abi::HOST_MAX_TRANSACTION_MILLIS;
 
 impl std::fmt::Debug for RpcDatabaseProxy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2445,40 +2470,57 @@ impl std::fmt::Debug for RpcDatabaseProxy {
 }
 
 impl RpcDatabaseProxy {
-    /// Locks the per-task txn depth map, recovering a poisoned mutex.
-    fn lock_depth(&self) -> std::sync::MutexGuard<'_, HashMap<TaskKey, usize>> {
-        self.txn_depth.lock().unwrap_or_else(|e| e.into_inner())
+    /// Locks the per-task transaction map, recovering a poisoned mutex.
+    fn lock_txns(&self) -> std::sync::MutexGuard<'_, HashMap<TaskKey, ProxyTxn>> {
+        self.txns.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Current nested begin depth for this task.
-    fn depth(&self) -> usize {
-        self.lock_depth().get(&task_key()).copied().unwrap_or(0)
+    /// This task's open adapter transaction handle and its pending commit
+    /// signals, when one is open.
+    fn current_txn(
+        &self,
+    ) -> Option<(String, Arc<bookclerk_library::commit_signal::PendingCommit>)> {
+        let map = self.lock_txns();
+        let txn = map.get(&task_key())?;
+        let handle = txn.handle.clone()?;
+        Some((handle, Arc::clone(&txn.pending)))
     }
 
-    /// Increments depth; returns the previous depth.
+    /// Increments this task's depth; returns the previous depth.
     fn push_depth(&self) -> usize {
-        let mut map = self.lock_depth();
-        let entry = map.entry(task_key()).or_insert(0);
-        let prev = *entry;
-        *entry = prev.saturating_add(1);
+        let mut map = self.lock_txns();
+        let entry = map.entry(task_key()).or_default();
+        let prev = entry.depth;
+        entry.depth = prev.saturating_add(1);
         prev
     }
 
-    /// Decrements depth; returns the depth after decrement (`0` means fully closed).
-    fn pop_depth(&self) -> Option<usize> {
-        let mut map = self.lock_depth();
+    /// Records the handle of the transaction (or snapshot) this task just
+    /// began.
+    fn set_txn_handle(&self, handle: String, snapshot: bool) {
+        if let Some(txn) = self.lock_txns().get_mut(&task_key()) {
+            txn.handle = Some(handle);
+            txn.snapshot = snapshot;
+        }
+    }
+
+    /// Decrements this task's depth.
+    ///
+    /// # Returns
+    ///
+    /// `None` when no transaction is open; `Some((0, txn))` when the
+    /// outermost level closed (the entry is removed and handed back so the
+    /// caller ends the adapter transaction); `Some((depth, None))` for a
+    /// nested level.
+    fn pop_depth(&self) -> Option<(usize, Option<ProxyTxn>)> {
+        let mut map = self.lock_txns();
         let key = task_key();
         let entry = map.get_mut(&key)?;
-        if *entry == 0 {
-            map.remove(&key);
-            return None;
+        if entry.depth <= 1 {
+            return map.remove(&key).map(|txn| (0, Some(txn)));
         }
-        *entry -= 1;
-        let next = *entry;
-        if next == 0 {
-            map.remove(&key);
-        }
-        Some(next)
+        entry.depth -= 1;
+        Some((entry.depth, None))
     }
 
     /// Serializes a SeaORM statement into a typed `ExecuteRequest` statement.
@@ -2535,14 +2577,14 @@ impl RpcDatabaseProxy {
             return Ok(ProxyCatalog::Host);
         };
         let cancel = Arc::new(AtomicBool::new(false));
+        let txn = self.current_txn().map(|(handle, _)| handle);
         load_binding_sql_type_env_on(
             &self.session,
             binding,
-            self.handle.as_deref(),
+            self.handle.as_deref().or(txn.as_deref()),
             &cancel,
             0,
             self.caps.max_result_rows,
-            self.depth() > 0,
         )
         .await
         .map(ProxyCatalog::Binding)
@@ -2571,38 +2613,69 @@ impl RpcDatabaseProxy {
             .map_err(map_reply_validation_err)?;
         let validate_req = req.clone();
         if let Some(handle) = self.handle.as_deref() {
-            let stamped =
+            let mut stamped =
                 stamp_prepared_adapter_request(req, &catalog.stamp(), IsolationReq::AtomicBatch)?;
-            let reply = self
+            // A library write inside a transaction carries its commit
+            // notices: the adapter publishes them in the transaction, so
+            // they go out only if it commits.
+            if self.binding.is_none() {
+                stamped = with_library_notices(stamped, &self.caps);
+            }
+            let reply = match self
                 .session
                 .db_execute_on_handle(self.binding.as_deref(), handle, stamped)
+                .await
+            {
+                Ok(reply) => reply,
+                Err(err) => {
+                    if let Some(attempt) = &self.store_attempt {
+                        attempt.note_fault(&err);
+                    }
+                    return Err(err);
+                }
+            };
+            bookclerk_library::validate_execute_reply(&validate_req, &reply, &self.caps)
+                .map_err(map_reply_validation_err)?;
+            if let (Some(attempt), None) = (&self.store_attempt, self.binding.as_deref()) {
+                attempt.pending.record(&validate_req, &reply);
+            }
+            return Ok(reply);
+        }
+        if let Some((txn, pending)) = self.current_txn() {
+            let mut stamped = stamp_prepared_adapter_request(
+                req,
+                &catalog.stamp(),
+                IsolationReq::NestedSavepoint,
+            )?;
+            if self.binding.is_none() {
+                stamped = with_library_notices(stamped, &self.caps);
+            }
+            #[cfg(test)]
+            note_outbound_adapter_sql(&stamped);
+            // A transaction answers inline only.
+            let reply = self
+                .session
+                .db_execute_on_handle(self.binding.as_deref(), &txn, stamped)
                 .await?;
             bookclerk_library::validate_execute_reply(&validate_req, &reply, &self.caps)
                 .map_err(map_reply_validation_err)?;
+            if self.binding.is_none() {
+                pending.record(&validate_req, &reply);
+            }
             return Ok(reply);
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        let on_txn = self.depth() > 0;
-        let isolation = binding_isolation(on_txn);
-        let mut stamped = stamp_prepared_adapter_request(req, &catalog.stamp(), isolation)?;
+        let mut stamped =
+            stamp_prepared_adapter_request(req, &catalog.stamp(), IsolationReq::AtomicBatch)?;
         if self.binding.is_none() {
             stamped = with_library_notices(stamped, &self.caps);
         }
         #[cfg(test)]
         note_outbound_adapter_sql(&stamped);
-        // An open adapter transaction answers inline only; a standalone
-        // batch is read as frames when the adapter streams, which lifts the
-        // result ceiling to the streamed budget.
-        let streamed = (!on_txn).then(|| self.caps.streamed()).flatten();
-        let reply = if on_txn {
-            if let Some(binding) = self.binding.as_deref() {
-                self.session
-                    .db_txn_execute_binding_request(binding, stamped, cancel)
-                    .await
-            } else {
-                self.session.db_txn_execute_request(stamped, cancel).await
-            }
-        } else if streamed.is_some() {
+        // A standalone batch is read as frames when the adapter streams,
+        // which lifts the result ceiling to the streamed budget.
+        let streamed = self.caps.streamed();
+        let reply = if streamed.is_some() {
             let limits = ExecuteStreamLimits::from_capabilities(&self.caps);
             if let Some(binding) = self.binding.as_deref() {
                 self.session
@@ -2628,36 +2701,81 @@ impl RpcDatabaseProxy {
         }
         .map_err(map_reply_validation_err)?;
         if self.binding.is_none() {
-            if on_txn {
-                self.pending.record(&validate_req, &reply);
-            } else {
-                bookclerk_library::commit_signal::signal_committed(&validate_req, &reply);
-            }
+            bookclerk_library::commit_signal::signal_committed(&validate_req, &reply);
         }
         Ok(reply)
     }
 
-    /// Commit the guest transaction for this proxy's library or binding session.
-    async fn commit_rpc(&self) -> crate::Result<()> {
-        match self.binding.as_deref() {
-            Some(binding) => self.session.db_commit_binding(binding).await,
-            None => {
-                let committed = self.session.db_commit().await;
-                match &committed {
-                    Ok(()) => self.pending.committed(),
-                    Err(_) => self.pending.discarded(),
+    /// Opens the adapter transaction for this task's outermost `begin`: a
+    /// snapshot for a consistent capture, a serializable transaction
+    /// otherwise.
+    ///
+    /// # Returns
+    ///
+    /// The handle id, and whether it is a snapshot.
+    async fn begin_rpc(&self) -> crate::Result<(String, bool)> {
+        let binding = self.binding.as_deref();
+        match bookclerk_db_exec::pending_begin_isolation() {
+            IsolationReq::ConsistentSnapshot => {
+                if !self.caps.supports_snapshots() {
+                    return Err(crate::PluginError::from_abi_error(
+                        bookclerk_plugin_abi::PluginError::unsupported(
+                            "the database plugin offers no snapshot handles (maxSnapshotMillis is 0)",
+                        ),
+                    ));
                 }
-                committed
+                let options = bookclerk_plugin_abi::SnapshotOptions { lifetime_ms: 0 };
+                let handle = self.session.db_open_snapshot(binding, options).await?;
+                Ok((handle.id, true))
+            }
+            IsolationReq::AtomicBatch | IsolationReq::NestedSavepoint => {
+                if !self.caps.supports_transactions() {
+                    return Err(crate::PluginError::from_abi_error(
+                        bookclerk_plugin_abi::PluginError::unsupported(
+                            "the database plugin offers no transaction handles (maxTransactionMillis is 0)",
+                        ),
+                    ));
+                }
+                let options = bookclerk_plugin_abi::TransactionOptions {
+                    lifetime_ms: PROXY_TRANSACTION_MILLIS,
+                    label: "seaorm_begin".into(),
+                };
+                let handle = self.session.db_begin_transaction(binding, options).await?;
+                Ok((handle.id, false))
             }
         }
     }
 
-    /// Roll back the guest transaction for this proxy's library or binding session.
-    async fn rollback_rpc(&self) -> crate::Result<()> {
-        self.pending.discarded();
-        match self.binding.as_deref() {
-            Some(binding) => self.session.db_rollback_binding(binding).await,
-            None => self.session.db_rollback().await,
+    /// Commits `txn` (a snapshot just closes); its commit signals go out
+    /// only once the adapter confirms the commit.
+    async fn commit_rpc(&self, txn: ProxyTxn) -> crate::Result<()> {
+        let Some(handle) = txn.handle else {
+            txn.pending.discarded();
+            return Err(crate::PluginError::message("database transaction not open"));
+        };
+        let binding = self.binding.as_deref();
+        if txn.snapshot {
+            txn.pending.discarded();
+            return self.session.db_close_handle(binding, &handle).await;
+        }
+        let committed = self.session.db_commit_transaction(binding, &handle).await;
+        match &committed {
+            Ok(()) => txn.pending.committed(),
+            Err(_) => txn.pending.discarded(),
+        }
+        committed
+    }
+
+    /// Rolls `txn` back (a snapshot just closes).
+    async fn rollback_rpc(&self, txn: ProxyTxn) -> crate::Result<()> {
+        txn.pending.discarded();
+        match txn.handle {
+            Some(handle) => {
+                self.session
+                    .db_close_handle(self.binding.as_deref(), &handle)
+                    .await
+            }
+            None => Ok(()),
         }
     }
 }
@@ -2785,21 +2903,20 @@ impl ProxyDatabaseTrait for RpcDatabaseProxy {
         if prev != 0 {
             return;
         }
-        let isolation = bookclerk_db_exec::pending_begin_isolation();
-        if let Err(err) = match self.binding.as_deref() {
-            Some(binding) => self.session.db_begin_binding(binding, isolation).await,
-            None => self.session.db_begin(isolation).await,
-        } {
-            self.pop_depth();
-            bookclerk_library::note_begin_failed(&err);
-            tracing::error!(error = %err, "database plugin begin failed");
+        match self.begin_rpc().await {
+            Ok((handle, snapshot)) => self.set_txn_handle(handle, snapshot),
+            Err(err) => {
+                self.pop_depth();
+                bookclerk_library::note_begin_failed(&err);
+                tracing::error!(error = %err, "database plugin begin failed");
+            }
         }
     }
 
     async fn commit(&self) {
         if bookclerk_library::consume_commit_injection() {
-            if self.pop_depth().is_some() && self.depth() == 0 {
-                if let Err(err) = self.rollback_rpc().await {
+            if let Some((0, Some(txn))) = self.pop_depth() {
+                if let Err(err) = self.rollback_rpc(txn).await {
                     tracing::error!(
                         error = %err,
                         "database plugin rollback after injected commit failure"
@@ -2809,60 +2926,245 @@ impl ProxyDatabaseTrait for RpcDatabaseProxy {
             bookclerk_library::note_commit_failed("injected commit failure");
             return;
         }
-        let Some(next) = self.pop_depth() else {
+        let Some((_, outermost)) = self.pop_depth() else {
             if bookclerk_library::is_txn_broken() {
                 return;
             }
             bookclerk_library::note_commit_failed("no open transaction to commit");
             return;
         };
-        if next != 0 {
+        let Some(txn) = outermost else {
             return;
-        }
-        if let Err(err) = self.commit_rpc().await {
+        };
+        // A failed commit already ended the adapter transaction: a
+        // confirmed rollback closed it, and after an unknown outcome there
+        // is nothing left to roll back.
+        if let Err(err) = self.commit_rpc(txn).await {
             bookclerk_library::note_commit_failed(&err);
             tracing::error!(error = %err, "database plugin commit failed");
-            if let Err(rb) = self.rollback_rpc().await {
-                tracing::error!(error = %rb, "database plugin rollback after commit failure");
-            }
         }
     }
 
     async fn rollback(&self) {
-        let Some(next) = self.pop_depth() else {
+        let Some((_, Some(txn))) = self.pop_depth() else {
             return;
         };
-        if next != 0 {
-            return;
-        }
-        if let Err(err) = self.rollback_rpc().await {
+        if let Err(err) = self.rollback_rpc(txn).await {
             tracing::error!(error = %err, "database plugin rollback failed");
         }
     }
 
     fn start_rollback(&self) {
-        let Some(next) = self.pop_depth() else {
+        let Some((_, Some(txn))) = self.pop_depth() else {
             return;
         };
-        if next != 0 {
+        txn.pending.discarded();
+        let Some(txn_handle) = txn.handle else {
             return;
-        }
-        self.pending.discarded();
+        };
         let session = self.session.clone();
         let binding = self.binding.clone();
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        if tokio::runtime::Handle::try_current().is_err() {
+            // The adapter still rolls the transaction back when its
+            // lifetime passes.
             tracing::error!("database plugin rollback skipped: no tokio runtime");
             return;
-        };
-        if let Err(err) = tokio::task::block_in_place(|| {
-            handle.block_on(async move {
-                match binding.as_deref() {
-                    Some(name) => session.db_rollback_binding(name).await.map(|_| ()),
-                    None => session.db_rollback().await.map(|_| ()),
+        }
+        // Each handle is independent on the adapter, so the close need not
+        // finish before the caller goes on: it runs as its own task, which
+        // works on a current-thread runtime too (unlike `block_in_place`).
+        drop(bookclerk_config::task::spawn(async move {
+            if let Err(err) = session
+                .db_close_handle(binding.as_deref(), &txn_handle)
+                .await
+            {
+                tracing::error!(error = %err, "database plugin rollback failed");
+            }
+        }));
+    }
+}
+
+/// Host [`bookclerk_library::store_txn::StoreTxnBackend`]: each attempt
+/// of a named store transaction is one adapter transaction handle on the
+/// library session, with a SeaORM proxy pinned to it.
+struct RpcStoreTxn {
+    /// The library's plugin session.
+    session: Arc<PluginSession>,
+    /// Negotiated guest capabilities.
+    caps: DbCapabilities,
+}
+
+/// One attempt opened by [`RpcStoreTxn`].
+struct RpcStoreAttempt {
+    /// The library's plugin session.
+    session: Arc<PluginSession>,
+    /// The adapter transaction handle.
+    handle: String,
+    /// The proxy connection pinned to `handle`.
+    txn: bookclerk_library::store_txn::StoreTransaction,
+    /// What the proxy recorded for this attempt.
+    state: Arc<StoreAttemptState>,
+    /// Set once `commit` or `rollback` ran; an attempt dropped before that
+    /// (its caller was cancelled mid-body) rolls back from `Drop`.
+    ended: bool,
+}
+
+impl Drop for RpcStoreAttempt {
+    fn drop(&mut self) {
+        if self.ended {
+            return;
+        }
+        // Free the writer and the session's handle slot now rather than
+        // when the adapter's lifetime timer ends the transaction.
+        self.state.pending.discarded();
+        let session = self.session.clone();
+        let handle = std::mem::take(&mut self.handle);
+        if tokio::runtime::Handle::try_current().is_ok() {
+            drop(bookclerk_config::task::spawn(async move {
+                if let Err(err) = session.db_rollback_transaction(None, &handle).await {
+                    tracing::warn!(error = %err, "abandoned store transaction rollback failed");
                 }
-            })
-        }) {
-            tracing::error!(error = %err, "database plugin rollback failed");
+            }));
+        }
+    }
+}
+
+#[async_trait]
+impl bookclerk_library::store_txn::StoreTxnBackend for RpcStoreTxn {
+    async fn begin(
+        &self,
+        label: &str,
+        lifetime_ms: u32,
+    ) -> bookclerk_library::Result<Box<dyn bookclerk_library::store_txn::StoreTxnAttempt>> {
+        if !self.caps.supports_transactions() {
+            return Err(bookclerk_library::LibraryError::Other(anyhow::anyhow!(
+                "store transactions need a database plugin that offers transaction \
+                 handles (maxTransactionMillis is 0)"
+            )));
+        }
+        let options = bookclerk_plugin_abi::TransactionOptions {
+            lifetime_ms,
+            label: label.to_string(),
+        };
+        let handle = self
+            .session
+            .db_begin_transaction(None, options)
+            .await
+            .map_err(map_plugin_err)?;
+        let state = Arc::new(StoreAttemptState::default());
+        let proxy: Arc<Box<dyn ProxyDatabaseTrait>> = Arc::new(Box::new(RpcDatabaseProxy {
+            session: self.session.clone(),
+            txns: Arc::default(),
+            caps: self.caps.clone(),
+            binding: None,
+            handle: Some(handle.id.clone()),
+            store_attempt: Some(Arc::clone(&state)),
+        }));
+        let conn = match Database::connect_proxy(canonical_seaorm_backend(), proxy).await {
+            Ok(conn) => conn,
+            Err(err) => {
+                let _ = self.session.db_rollback_transaction(None, &handle.id).await;
+                return Err(bookclerk_library::LibraryError::Orm(err));
+            }
+        };
+        Ok(Box::new(RpcStoreAttempt {
+            session: self.session.clone(),
+            handle: handle.id,
+            txn: bookclerk_library::store_txn::StoreTransaction::Adapter(conn),
+            state,
+            ended: false,
+        }))
+    }
+}
+
+#[async_trait]
+impl bookclerk_library::store_txn::StoreTxnAttempt for RpcStoreAttempt {
+    fn transaction(&self) -> &bookclerk_library::store_txn::StoreTransaction {
+        &self.txn
+    }
+
+    fn is_retryable_abort(&self, _err: &bookclerk_library::LibraryError) -> bool {
+        // The adapter types the abort on the statement that hit it and
+        // closes the handle, so every later failure of the attempt follows
+        // from it.
+        self.state.aborted()
+    }
+
+    async fn commit(mut self: Box<Self>) -> bookclerk_library::store_txn::StoreCommit {
+        use bookclerk_library::store_txn::StoreCommit;
+        // Once commit is sent the attempt is never rolled back from `Drop`.
+        self.ended = true;
+        // The commit runs in a task of its own: a caller that leaves while
+        // the commit still waits for a `HandleEnd` lane would otherwise drop
+        // it unsent, with `ended` already set, so nothing would roll the
+        // transaction back. The task queues and finishes it either way, and
+        // it owns the wake-up: it signals only once the adapter answered,
+        // so a reader woken early never misses the committed state.
+        let session = self.session.clone();
+        let handle = self.handle.clone();
+        let state = Arc::clone(&self.state);
+        let outcome = match bookclerk_config::task::spawn(async move {
+            let outcome = session.db_commit_transaction(None, &handle).await;
+            match &outcome {
+                // The commit may have landed when its outcome is unknown: a
+                // wake-up is only a hint, so sending one is safer than
+                // missing it.
+                Ok(()) => state.pending.committed(),
+                Err(crate::PluginError::Abi { code, .. })
+                    if code == AbiPluginErrorCode::OutcomeUnknown.as_str() =>
+                {
+                    state.pending.committed();
+                }
+                Err(_) => state.pending.discarded(),
+            }
+            outcome
+        })
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(err) => Err(crate::PluginError::Abi {
+                code: AbiPluginErrorCode::OutcomeUnknown.as_str().to_string(),
+                message: format!("the commit task stopped before answering: {err}"),
+                details: None,
+            }),
+        };
+        match outcome {
+            Ok(()) => StoreCommit::Committed,
+            Err(crate::PluginError::Abi { code, message, .. })
+                if code == AbiPluginErrorCode::OutcomeUnknown.as_str() =>
+            {
+                StoreCommit::Unknown(message)
+            }
+            Err(err) => {
+                let retryable = matches!(
+                    &err,
+                    crate::PluginError::Abi { code, .. }
+                        if code == AbiPluginErrorCode::TransactionAborted.as_str()
+                );
+                let error = match &err {
+                    crate::PluginError::Abi { code, .. }
+                        if code == AbiPluginErrorCode::Conflict.as_str() =>
+                    {
+                        bookclerk_library::LibraryError::Conflict(err.to_string())
+                    }
+                    _ => map_plugin_err(err),
+                };
+                StoreCommit::Aborted { retryable, error }
+            }
+        }
+    }
+
+    async fn rollback(mut self: Box<Self>) {
+        self.ended = true;
+        self.state.pending.discarded();
+        if let Err(err) = self
+            .session
+            .db_rollback_transaction(None, &self.handle)
+            .await
+        {
+            // The adapter still rolls the transaction back when its
+            // lifetime passes.
+            tracing::warn!(error = %err, "store transaction rollback failed");
         }
     }
 }

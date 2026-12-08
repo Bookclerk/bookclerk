@@ -58,6 +58,65 @@ pub fn is_schema_apply_retryable(err: &DbErr) -> bool {
     )
 }
 
+/// True when `err` is a confirmed abort the engine marks retryable: a
+/// serialization failure (`40001`), a deadlock victim (`40P01`), or SQLite
+/// busy or locked. Reads the driver's typed code only, never message text,
+/// so a store transaction wrapper may retry the whole transaction on it.
+#[must_use]
+pub fn is_retryable_abort(err: &DbErr) -> bool {
+    sqlx_engine_code(err).is_some_and(|code| is_retryable_abort_code(&code))
+}
+
+/// Whether the engine answered a failed `COMMIT` with `err` in a way that
+/// proves the transaction rolled back.
+///
+/// Only a driver `Database` error carrying a code that
+/// [`is_commit_rollback_code`] accepts qualifies. A transport, pool or
+/// protocol failure, or an engine code that does not settle the outcome
+/// (PostgreSQL's `08007` `transaction_resolution_unknown` or `40003`
+/// `statement_completion_unknown`, a connection-exception class `08` code),
+/// leaves the commit's outcome unknown.
+#[must_use]
+pub fn is_confirmed_commit_rollback(err: &DbErr) -> bool {
+    sqlx_engine_code(err).is_some_and(|code| is_commit_rollback_code(&code))
+}
+
+/// Whether one engine code answering a failed `COMMIT` proves the
+/// transaction did not take effect: a retryable abort
+/// ([`is_retryable_abort_code`]), an integrity constraint violation
+/// (SQLSTATE class `23`), or SQLite's `SQLITE_CONSTRAINT` family.
+#[must_use]
+pub fn is_commit_rollback_code(token: &str) -> bool {
+    let upper = token.to_ascii_uppercase();
+    is_retryable_abort_code(&upper)
+        || (upper.len() == 5 && upper.starts_with("23"))
+        || upper.starts_with("SQLITE_CONSTRAINT")
+}
+
+/// Whether one driver code marks a confirmed, retryable abort: a
+/// serialization failure (`40001`), a deadlock victim (`40P01`), or SQLite
+/// busy or locked (by name, extended names included, or by numeric result
+/// code).
+///
+/// SQLite's numeric codes are at most four digits, so a five-character
+/// SQLSTATE such as `42501` is never read as one.
+#[must_use]
+pub fn is_retryable_abort_code(token: &str) -> bool {
+    let upper = token.to_ascii_uppercase();
+    if matches!(upper.as_str(), "40001" | "40P01")
+        || upper.starts_with("SQLITE_BUSY")
+        || upper.starts_with("SQLITE_LOCKED")
+    {
+        return true;
+    }
+    // SQLite reports `SQLITE_BUSY` (5) and `SQLITE_LOCKED` (6), extended
+    // codes keeping the primary code in the low byte.
+    upper.len() <= 4
+        && upper
+            .parse::<u32>()
+            .is_ok_and(|code| matches!(code & 0xff, 5 | 6))
+}
+
 /// SQLSTATE / driver token from sqlx when `err` is a driver `Database` error.
 pub(crate) fn sqlx_engine_code(err: &DbErr) -> Option<String> {
     match err {
@@ -133,8 +192,75 @@ pub fn classify_db_err_message(message: &str) -> DbErrorClass {
 }
 
 #[cfg(test)]
+mod retryable_abort_tests {
+    use super::is_retryable_abort_code;
+
+    #[test]
+    fn retryable_tokens_are_serialization_deadlock_and_busy() {
+        for token in [
+            "40001",
+            "40P01",
+            "SQLITE_BUSY",
+            "sqlite_locked",
+            "5",
+            "6",
+            "261",
+            "517",
+        ] {
+            assert!(is_retryable_abort_code(token), "{token}");
+        }
+        for token in [
+            "23505",
+            "SQLITE_CONSTRAINT",
+            "19",
+            "2067",
+            "42P01",
+            "42501",
+            "",
+            "busy",
+        ] {
+            assert!(!is_retryable_abort_code(token), "{token}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transport_failures_do_not_confirm_a_commit_rollback() {
+        let io = DbErr::Query(RuntimeErr::SqlxError(std::sync::Arc::new(
+            sea_orm::sqlx::Error::Io(std::io::Error::other("connection reset")),
+        )));
+        assert!(!is_confirmed_commit_rollback(&io));
+        assert!(!is_confirmed_commit_rollback(&DbErr::Conn(
+            RuntimeErr::Internal("gone".into())
+        )));
+        assert!(!is_confirmed_commit_rollback(&DbErr::Custom(
+            "proxy".into()
+        )));
+    }
+
+    #[test]
+    fn only_codes_that_settle_the_commit_confirm_a_rollback() {
+        for token in [
+            "40001",
+            "40P01",
+            "23505",
+            "23503",
+            "SQLITE_BUSY",
+            "SQLITE_CONSTRAINT_UNIQUE",
+            "5",
+        ] {
+            assert!(is_commit_rollback_code(token), "{token}");
+        }
+        for token in [
+            "08007", "40003", "08006", "57P01", "53300", "42501", "23", "",
+        ] {
+            assert!(!is_commit_rollback_code(token), "{token}");
+        }
+    }
 
     #[test]
     fn classifies_adapter_code_tokens() {

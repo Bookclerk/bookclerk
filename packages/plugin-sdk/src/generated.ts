@@ -6148,6 +6148,30 @@ export interface DbCapabilities {
    * start, on `resynced` and on a slow safety sweep.
    */
   nativeSubscriptions: boolean;
+  /**
+   * Most snapshot and transaction handles one `AdapterDatabaseSession` may
+   * hold open at once (`openSnapshot`, `beginTransaction`). `0` means the
+   * adapter offers no handles; a BookclerkSQL v2 adapter offers at least 2.
+   */
+  maxSessionHandles: number;
+  /**
+   * Longest lifetime, in milliseconds, `beginTransaction` accepts. A request
+   * for more is clamped to it. `0` means the adapter offers no read-write
+   * transactions.
+   */
+  maxTransactionMillis: number;
+  /**
+   * Longest lifetime, in milliseconds, `openSnapshot` accepts. A request for
+   * more is clamped to it. `0` means the adapter offers no snapshots.
+   */
+  maxSnapshotMillis: number;
+  /**
+   * Most snapshot and transaction handles open at once across every session
+   * of this adapter process. A begin past it waits for one to close, within
+   * the begin's lifetime, then fails with `unavailable`. `0` means the
+   * adapter offers no handles.
+   */
+  maxAdapterHandles: number;
 }
 
 /** Result union of `AdapterDatabaseSession.bootstrap`. */
@@ -6203,21 +6227,30 @@ export type IdentityExportReply =
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /**
- * Handle to an adapter-held consistent read view or staged unit, from
- * `AdapterDatabaseSession.openReadView` / `openStagedUnit`.
+ * Handle to an adapter-held read view, snapshot, transaction or staged unit,
+ * from `AdapterDatabaseSession.openReadView` / `openSnapshot` /
+ * `beginTransaction` / `openStagedUnit`.
  */
 export interface DbUnitHandle {
-  /** Opaque adapter-chosen id, valid only on the session that opened it. */
+  /**
+   * Opaque, unguessable adapter-chosen id, valid only on the session that
+   * opened it and only while the handle is open. 1 to 128 bytes of ASCII
+   * letters, digits, `-`, `_`, `.` or `:`; the host refuses any other id.
+   */
   id: string;
   /**
    * Staged units only: true when `commitStagedUnit` replaces the live unit
    * under its existing identity; false when it answers a new `unitRef` the
-   * host must rebind to. Always false for read views.
+   * host must rebind to. Always false for read views, snapshots and
+   * transactions.
    */
   replacesInPlace: boolean;
 }
 
-/** Result union of `AdapterDatabaseSession.openReadView` / `openStagedUnit`. */
+/**
+ * Result union of `AdapterDatabaseSession.openReadView` / `openSnapshot` /
+ * `beginTransaction` / `openStagedUnit`.
+ */
 export type DbUnitHandleReply =
   | { kind: "ok"; value: DbUnitHandle } // Success: the opened handle.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
@@ -6337,7 +6370,8 @@ export interface AdapterDatabaseSession {
    */
   openStagedUnit(): Promise<DbUnitHandleReply>;
   /**
-   * Run one atomic batch on a read view (reads only) or a staged unit.
+   * Run one atomic batch on a read view or snapshot (reads only), inside an
+   * open transaction (no commit of its own), or on a staged unit.
    *
    * @param handle - `DbUnitHandle.id` from this session.
    * @param request - Proven statements plus isolation and receipt.
@@ -6375,8 +6409,9 @@ export interface AdapterDatabaseSession {
    */
   commitStagedUnit(handle: string): Promise<StagedUnitCommitReply>;
   /**
-   * Release a read view, or discard an uncommitted staged unit. Unknown or
-   * already-closed handles are success.
+   * Release a read view, a snapshot or a transaction (rolling it back), or
+   * discard an uncommitted staged unit. Unknown or already-closed handles
+   * are success.
    *
    * @param handle - `DbUnitHandle.id` from this session.
    * @returns {@link EmptyReply}
@@ -6410,6 +6445,56 @@ export interface AdapterDatabaseSession {
    * @returns {@link EmptyReply}
    */
   unsubscribe(subscription: string): Promise<EmptyReply>;
+  /**
+   * Open a read-only snapshot: every batch through `executeOnHandle` sees
+   * the one point in time fixed before this call returns, and anything but
+   * a `SELECT` is refused. The adapter ends the snapshot itself when its
+   * lifetime passes. `unsupported` when `maxSnapshotMillis` is `0`;
+   * `unavailable` when the session or adapter handle budget stays full.
+   *
+   * @param lifetimeMillis - Requested lifetime; `0` means 30 s; clamped to `maxSnapshotMillis`.
+   * @returns {@link DbUnitHandleReply}
+   */
+  openSnapshot(lifetimeMillis: number): Promise<DbUnitHandleReply>;
+  /**
+   * Begin a serializable read-write transaction pinned to one connection.
+   * Batches through `executeOnHandle` run in order inside it; nothing is
+   * visible to others until `commitTransaction`. When the lifetime passes
+   * before commit is sent, the adapter cancels running work, rolls back and
+   * refuses further calls (a commit already sent may still finish after the
+   * lifetime, so elapsed time alone does not prove a rollback).
+   * `unsupported` when `maxTransactionMillis` is `0`; `unavailable` or
+   * `deadline_exceeded` when no connection or writer frees up within the
+   * lifetime.
+   *
+   * @param lifetimeMillis - Requested lifetime; `0` means 2 s; clamped to `maxTransactionMillis`.
+   * @param label - Host operation name, for the adapter's logs only.
+   * @returns {@link DbUnitHandleReply}
+   */
+  beginTransaction(lifetimeMillis: number, label: string): Promise<DbUnitHandleReply>;
+  /**
+   * Commit a transaction and close its handle. `ok` means committed;
+   * `outcome_unknown` means commit was sent without confirmation (also an
+   * absent result or an error whose code is not an ABI error code);
+   * `transaction_aborted` means a retryable confirmed rollback; any other
+   * ABI error code means a confirmed rollback of this commit. A handle the adapter no longer holds answers
+   * `not_found`, which says nothing about an earlier commit of that handle
+   * (its reply may have been lost after the engine committed), so it never
+   * resolves an earlier `outcome_unknown`: the caller reconciles that from
+   * its own receipt.
+   *
+   * @param handle - Transaction `DbUnitHandle.id` from this session.
+   * @returns {@link EmptyReply}
+   */
+  commitTransaction(handle: string): Promise<EmptyReply>;
+  /**
+   * Roll a transaction back and close its handle. An unknown, expired or
+   * already-closed transaction is success.
+   *
+   * @param handle - Transaction `DbUnitHandle.id` from this session.
+   * @returns {@link EmptyReply}
+   */
+  rollbackTransaction(handle: string): Promise<EmptyReply>;
 }
 
 /**
