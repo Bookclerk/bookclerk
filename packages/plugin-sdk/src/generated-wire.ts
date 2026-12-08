@@ -3339,13 +3339,13 @@ export const ExtensibleConfigCodec: StructCodec<T.ExtensibleConfig> = {
 };
 
 /**
- * Wire codec for `Bindings` (0 data words, 17 pointers).
+ * Wire codec for `Bindings` (0 data words, 18 pointers).
  *
  * @internal
  */
 export const BindingsCodec: StructCodec<T.Bindings> = {
   dataWords: 0,
-  pointerCount: 17,
+  pointerCount: 18,
   write(s, v, caps) {
     if (v.config != null) {
       ExtensibleConfigCodec.write(s.initStruct(0, 1, 2), v.config, caps);
@@ -3418,6 +3418,13 @@ export const BindingsCodec: StructCodec<T.Bindings> = {
         HostValueCodec.write(items[i]!, list[i]!, caps);
       }
     }
+    {
+      const list = v.buckets ?? [];
+      const items = s.initStructList(17, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        NamedBucketCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
   },
   read(s, caps) {
     const out: T.Bindings = {
@@ -3430,6 +3437,7 @@ export const BindingsCodec: StructCodec<T.Bindings> = {
       network: NetworkGrantCodec.read(s.getStruct(11, 1, 3), caps),
       hostEnv: s.getStructList(15, 0, 2).map((item) => HostValueCodec.read(item, caps)),
       hostFiles: s.getStructList(16, 0, 2).map((item) => HostValueCodec.read(item, caps)),
+      buckets: s.getStructList(17, 0, 2).map((item) => NamedBucketCodec.read(item, caps)),
     };
     const eventsValue = caps.importCap(s.getCapIndex(3)) as T.EventPublisher;
     if (!(eventsValue == null)) {
@@ -5386,6 +5394,32 @@ export const NamedQueueCodec: StructCodec<T.NamedQueue> = {
     const producerValue = caps.importCap(s.getCapIndex(2)) as T.QueueProducer;
     if (!(producerValue == null)) {
       out.producer = producerValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `NamedBucket` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const NamedBucketCodec: StructCodec<T.NamedBucket> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    s.setText(0, v.name ?? "");
+    if (v.bucket != null) {
+      s.setCap(1, caps.exportCap(v.bucket));
+    }
+  },
+  read(s, caps) {
+    const out: T.NamedBucket = {
+      name: s.getText(0),
+    };
+    const bucketValue = caps.importCap(s.getCapIndex(1)) as T.Destination;
+    if (!(bucketValue == null)) {
+      out.bucket = bucketValue;
     }
     return out;
   },
@@ -19736,13 +19770,13 @@ export const PluginWorkerOpenParamsCodec: StructCodec<PluginWorkerOpenParams> = 
       InvocationCodec.write(s.initStruct(0, 2, 4), v.invocation, caps);
     }
     if (v.bindings != null) {
-      BindingsCodec.write(s.initStruct(1, 0, 17), v.bindings, caps);
+      BindingsCodec.write(s.initStruct(1, 0, 18), v.bindings, caps);
     }
   },
   read(s, caps) {
     return {
       invocation: InvocationCodec.read(s.getStruct(0, 2, 4), caps),
-      bindings: BindingsCodec.read(s.getStruct(1, 0, 17), caps),
+      bindings: BindingsCodec.read(s.getStruct(1, 0, 18), caps),
     };
   },
 };

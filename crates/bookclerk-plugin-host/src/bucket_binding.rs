@@ -1,0 +1,312 @@
+//! Host-served `[[buckets]]` bindings: the part of one storage destination
+//! under the prefix the operator chose, shaped after Workers' R2 binding.
+//!
+//! The guest never chooses the destination or the prefix: both come from
+//! the operator's approval ([`PluginGrant::bucket_targets`]), and a binding
+//! is handed out only when the grant also carries `bucket:<BINDING>`. Every
+//! key the guest sends is checked by [`bookclerk_plugin_abi::bucket`] and
+//! joined to the prefix before the destination's storage backend sees it,
+//! and every listed key is stripped of the prefix again, so the guest can
+//! neither name nor see an object outside its prefix.
+//!
+//! The backend is looked up on every call, so a binding whose destination
+//! is deployed after the guest (or redeployed) works without a respawn, and
+//! one whose destination is gone answers `unavailable`.
+
+use std::pin::Pin;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use bookclerk_plugin_abi::bucket::{list_prefix, BucketKey, BucketPrefix};
+use bookclerk_plugin_abi::{
+    ByteRange, CopyResult, Destination, ListOptions, ListPage, ObjectInfo, ObjectMetadata,
+    PluginError, PutResult, ReadResult, WriteOptions, MAX_LIST_PAGE,
+};
+use bookclerk_plugin_manifest::PluginManifest;
+use bookclerk_storage::{ObjectMeta, ObjectProbe, StorageBackend, StorageError};
+use tokio::io::AsyncRead;
+
+use crate::consent::{bucket_grant, PluginGrant};
+
+/// Plugin ABI result (the wire error the guest receives).
+type Result<T> = std::result::Result<T, PluginError>;
+
+/// Finds the storage backend of a destination deployed on this node.
+#[async_trait]
+pub trait BucketBackends: Send + Sync {
+    /// The backend of the storage destination `destination` (a plugin
+    /// instance id), or `None` when it is not deployed here as a
+    /// destination.
+    async fn backend(&self, destination: &str) -> Option<Arc<dyn StorageBackend>>;
+}
+
+#[async_trait]
+impl BucketBackends for Arc<tokio::sync::RwLock<crate::DestinationRegistry>> {
+    async fn backend(&self, destination: &str) -> Option<Arc<dyn StorageBackend>> {
+        self.read().await.destination_backend(destination)
+    }
+}
+
+/// One granted and mapped bucket binding.
+#[derive(Clone)]
+pub struct BucketDestination {
+    /// Where the backend is looked up.
+    backends: Arc<dyn BucketBackends>,
+    /// Plugin instance id of the storage destination.
+    destination: String,
+    /// The prefix the guest is confined to.
+    prefix: BucketPrefix,
+}
+
+impl BucketDestination {
+    /// A bucket over `destination`, confined to `prefix`.
+    #[must_use]
+    pub fn new(
+        backends: Arc<dyn BucketBackends>,
+        destination: String,
+        prefix: BucketPrefix,
+    ) -> Self {
+        Self {
+            backends,
+            destination,
+            prefix,
+        }
+    }
+
+    /// The destination's backend, or `unavailable` when it is not deployed.
+    async fn backend(&self) -> Result<Arc<dyn StorageBackend>> {
+        self.backends
+            .backend(&self.destination)
+            .await
+            .ok_or_else(|| {
+                PluginError::unavailable(
+                    "the storage destination behind this bucket is not deployed on this node",
+                )
+            })
+    }
+
+    /// Guest metadata for a probe of the checked guest key `key`.
+    fn metadata(key: &BucketKey, probe: ObjectProbe) -> ObjectMetadata {
+        ObjectMetadata {
+            key: key.as_str().to_string(),
+            size: probe.size,
+            content_type: probe.content_type.or(probe.meta.content_type),
+            etag: probe.etag,
+            sha256: None,
+            modified_at_ms: probe.modified_at_ms,
+            version_id: probe.version_id,
+            signature: probe.signature,
+        }
+    }
+}
+
+/// The guest-facing error for a storage failure.
+///
+/// The backend's own message can name the destination's root, bucket or the
+/// prefixed key, so only the kind reaches the guest; the detail is logged.
+fn guest_error(err: StorageError) -> PluginError {
+    match err {
+        StorageError::NotFound(_) => PluginError::not_found("bucket object not found"),
+        StorageError::InvalidKey(_) => {
+            PluginError::invalid_params("the storage destination refused the bucket key")
+        }
+        StorageError::PayloadTooLarge(_) => {
+            PluginError::payload_too_large("the storage destination refused the object size")
+        }
+        StorageError::Integrity(_) => {
+            PluginError::invalid_params("the object body did not match its declared length")
+        }
+        StorageError::Conflict(_) => PluginError::conflict("the bucket object changed"),
+        StorageError::InvalidCursor(_) => {
+            PluginError::invalid_cursor("list cursor is not valid; list again from the start")
+        }
+        other @ (StorageError::Io(_)
+        | StorageError::S3(_)
+        | StorageError::Remote(_)
+        | StorageError::Other(_)) => {
+            tracing::warn!(error = %other, "bucket binding storage call failed");
+            PluginError::unavailable("the storage destination failed")
+        }
+    }
+}
+
+#[async_trait(?Send)]
+impl Destination for BucketDestination {
+    async fn head(&self, key: &str) -> Result<Option<ObjectMetadata>> {
+        let key = BucketKey::parse(key)?;
+        let probe = self
+            .backend()
+            .await?
+            .head(&self.prefix.scope(&key))
+            .await
+            .map_err(guest_error)?;
+        Ok(probe.map(|probe| Self::metadata(&key, probe)))
+    }
+
+    async fn list(&self, options: ListOptions) -> Result<ListPage> {
+        let prefix = list_prefix(&options.prefix)?;
+        let limit = if options.limit == 0 {
+            MAX_LIST_PAGE
+        } else {
+            options.limit.min(MAX_LIST_PAGE)
+        };
+        let page = self
+            .backend()
+            .await?
+            .list_page(
+                &self.prefix.scope_list(&prefix),
+                options.cursor.as_deref(),
+                limit,
+            )
+            .await
+            .map_err(guest_error)?;
+        let objects = page
+            .objects
+            .into_iter()
+            .filter_map(|object| {
+                let key = self.prefix.strip(&object.key)?;
+                Some(ObjectInfo {
+                    key,
+                    size: object.size,
+                    etag: object.etag,
+                    modified_at_ms: object.modified_at_ms,
+                    version_id: object.version_id,
+                    signature: object.signature,
+                })
+            })
+            .collect();
+        Ok(ListPage {
+            objects,
+            next_cursor: page.next_cursor,
+            ..ListPage::default()
+        })
+    }
+
+    async fn get(&self, key: &str, range: Option<ByteRange>) -> Result<ReadResult> {
+        let key = BucketKey::parse(key)?;
+        let range = range.map(|range| bookclerk_storage::ByteRange {
+            offset: range.offset,
+            length: range.length,
+        });
+        let (probe, body) = self
+            .backend()
+            .await?
+            .get_stream(&self.prefix.scope(&key), range)
+            .await
+            .map_err(guest_error)?;
+        Ok(ReadResult {
+            meta: Self::metadata(&key, probe),
+            body,
+        })
+    }
+
+    async fn put(
+        &self,
+        key: &str,
+        body: Pin<Box<dyn AsyncRead + Send>>,
+        options: WriteOptions,
+    ) -> Result<PutResult> {
+        let key = BucketKey::parse(key)?;
+        if options.stage_only || options.commit_token.is_some() {
+            return Err(PluginError::unsupported("staged writes to a bucket"));
+        }
+        if options.sha256.is_some() {
+            return Err(PluginError::unsupported(
+                "a SHA-256 check on a bucket write",
+            ));
+        }
+        let meta = ObjectMeta {
+            content_type: options.content_type,
+            content_length: options.content_length,
+            ..ObjectMeta::default()
+        };
+        let put = self
+            .backend()
+            .await?
+            .put_stream(&self.prefix.scope(&key), body, meta)
+            .await
+            .map_err(guest_error)?;
+        Ok(PutResult {
+            key: key.as_str().to_string(),
+            bytes_written: put.bytes_written,
+            etag: put.etag,
+            ..PutResult::default()
+        })
+    }
+
+    async fn copy(&self, _from: &str, _to: &str) -> Result<CopyResult> {
+        Err(PluginError::unsupported("copy in a bucket"))
+    }
+
+    async fn delete(&self, key: &str) -> Result<()> {
+        let key = BucketKey::parse(key)?;
+        self.backend()
+            .await?
+            .delete(&self.prefix.scope(&key))
+            .await
+            .map_err(guest_error)
+    }
+}
+
+/// The bucket bindings one session hands its guest.
+#[derive(Clone)]
+pub struct HostBuckets {
+    /// Granted and mapped bindings in manifest order.
+    buckets: Vec<(String, BucketDestination)>,
+}
+
+impl HostBuckets {
+    /// The bindings `manifest` declares that `grant` approves and maps, or
+    /// `None` when there are none or the node offers no backends.
+    ///
+    /// A binding approved without a target is left out (and logged): the
+    /// host never picks a destination for the operator.
+    #[must_use]
+    pub fn granted(
+        backends: Option<Arc<dyn BucketBackends>>,
+        manifest: &PluginManifest,
+        grant: &PluginGrant,
+    ) -> Option<Self> {
+        let backends = backends?;
+        let mut buckets = Vec::new();
+        for row in &manifest.buckets {
+            if !grant.bindings.contains(&bucket_grant(&row.binding)) {
+                continue;
+            }
+            let Some(target) = grant.bucket_targets.get(&row.binding) else {
+                tracing::info!(
+                    binding = %row.binding,
+                    "bucket binding is approved but not mapped to a storage destination"
+                );
+                continue;
+            };
+            let Ok(prefix) = BucketPrefix::parse(&target.prefix) else {
+                tracing::warn!(binding = %row.binding, "bucket binding has an unusable prefix");
+                continue;
+            };
+            buckets.push((
+                row.binding.clone(),
+                BucketDestination::new(Arc::clone(&backends), target.destination.clone(), prefix),
+            ));
+        }
+        (!buckets.is_empty()).then_some(Self { buckets })
+    }
+
+    /// The bindings as `open` carries them.
+    #[must_use]
+    pub fn bindings(&self) -> Vec<(String, Arc<dyn Destination>)> {
+        self.buckets
+            .iter()
+            .map(|(name, bucket)| {
+                (
+                    name.clone(),
+                    Arc::new(bucket.clone()) as Arc<dyn Destination>,
+                )
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+#[path = "bucket_binding_tests.rs"]
+mod tests;

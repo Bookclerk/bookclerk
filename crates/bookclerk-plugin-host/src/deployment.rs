@@ -1463,6 +1463,7 @@ impl DeploymentRuntime for LiveDeploymentRuntime {
         let store = self.store.read().await.clone();
         let mut services = crate::SessionServices::with_event_outbox(store.clone());
         services.ai = Some(Arc::clone(&self.ai));
+        services.buckets = Some(Arc::new(Arc::clone(&self.destinations)));
         services.webhooks =
             bookclerk_library::control_plane::PluginInstanceId::parse(&request.plugin_instance_id)
                 .ok();

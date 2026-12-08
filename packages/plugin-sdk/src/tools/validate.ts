@@ -199,6 +199,11 @@ export type Manifest = {
     max_keys?: number;
   }>;
   /**
+   * `[[buckets]]` — bucket bindings (R2-shaped `put`/`get`/`head`/`list`/
+   * `delete`) over one prefix of a storage destination the operator picks.
+   */
+  buckets?: Array<{ binding?: string }>;
+  /**
    * `[queues]` — Workers Queues: producers are `env` send bindings,
    * consumers are `queue(batch)` triggers on the host outbox.
    */
@@ -1091,9 +1096,9 @@ function validateObservability(m: Manifest): void {
     (network?.tcp ?? []).length > 0 ||
     (network?.address_cidrs ?? []).length > 0 ||
     (m.settings ?? []).some((setting) => (setting as { network?: unknown }).network != null);
-  if ((m.databases ?? []).length > 0 && reachesNetwork) {
+  if (((m.databases ?? []).length > 0 || (m.buckets ?? []).length > 0) && reachesNetwork) {
     throw new Error(
-      "plugin.toml: an observability destination binds a database only with no network access",
+      "plugin.toml: an observability destination binds a database or bucket only with no network access",
     );
   }
 }
@@ -2489,6 +2494,8 @@ function validateSurface(m: Manifest): void {
 
 /** Most `[[databases]]` bindings one plugin may declare. */
 const MAX_DATABASE_BINDINGS = 8;
+/** Most `[[buckets]]` bindings one plugin may declare. */
+const MAX_BUCKET_BINDINGS = 8;
 
 /**
  * Validates `[[databases]]` and every named `env` binding: grammar, reserved
@@ -2502,6 +2509,12 @@ function validateBindings(m: Manifest): void {
   if (databases.length > MAX_DATABASE_BINDINGS) {
     throw new Error(
       `plugin.toml: [[databases]] lists ${databases.length} bindings; max is ${MAX_DATABASE_BINDINGS}`,
+    );
+  }
+  const buckets = m.buckets ?? [];
+  if (buckets.length > MAX_BUCKET_BINDINGS) {
+    throw new Error(
+      `plugin.toml: [[buckets]] lists ${buckets.length} bindings; max is ${MAX_BUCKET_BINDINGS}`,
     );
   }
   const bindings = new Set<string>();
@@ -2543,6 +2556,9 @@ function validateBindings(m: Manifest): void {
   for (const [index, kv] of (m.kv_namespaces ?? []).entries()) {
     named.push(["kv_namespaces", kv.binding || "KV", index]);
   }
+  for (const [index, bucket] of buckets.entries()) {
+    named.push(["buckets", String(bucket.binding ?? ""), index]);
+  }
   for (const [index, producer] of (m.events?.producers ?? []).entries()) {
     named.push(["events.producers", producer.binding || "EVENTS", index]);
   }
@@ -2553,7 +2569,10 @@ function validateBindings(m: Manifest): void {
     if (!/^[A-Z][A-Z0-9_]*$/.test(name) || name.length > 32) {
       throw new Error(`plugin.toml: [${table}][${index}] binding must be \`[A-Z][A-Z0-9_]*\``);
     }
-    if ((table === "kv_namespaces" || table === "queues.producers") && reserved.has(name)) {
+    if (
+      (table === "kv_namespaces" || table === "buckets" || table === "queues.producers") &&
+      reserved.has(name)
+    ) {
       throw new Error(`plugin.toml: [${table}][${index}] binding collides with another binding`);
     }
     if (

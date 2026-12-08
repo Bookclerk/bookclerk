@@ -276,6 +276,36 @@
       "error": "plugin.toml: [queues.producers][0] binding collides with another binding"
     },
     {
+      "name": "bucket binding",
+      "tables": "[[buckets]]\nbinding = \"FILES\"\n",
+      "error": null
+    },
+    {
+      "name": "bucket binding lower case",
+      "tables": "[[buckets]]\nbinding = \"files\"\n",
+      "error": "plugin.toml: [buckets][0] binding must be `[A-Z][A-Z0-9_]*`"
+    },
+    {
+      "name": "bucket binding takes a reserved name",
+      "tables": "[[buckets]]\nbinding = \"SECRETS\"\n",
+      "error": "plugin.toml: [buckets][0] binding collides with another binding"
+    },
+    {
+      "name": "bucket binding collides with database",
+      "tables": "[[databases]]\nbinding = \"FILES\"\n[[buckets]]\nbinding = \"FILES\"\n",
+      "error": "plugin.toml: [buckets][0] binding collides with another binding"
+    },
+    {
+      "name": "two buckets with one binding",
+      "tables": "[[buckets]]\nbinding = \"FILES\"\n[[buckets]]\nbinding = \"FILES\"\n",
+      "error": "plugin.toml: [buckets][1] binding collides with another binding"
+    },
+    {
+      "name": "too many buckets",
+      "tables": "[[buckets]]\nbinding = \"B0\"\n[[buckets]]\nbinding = \"B1\"\n[[buckets]]\nbinding = \"B2\"\n[[buckets]]\nbinding = \"B3\"\n[[buckets]]\nbinding = \"B4\"\n[[buckets]]\nbinding = \"B5\"\n[[buckets]]\nbinding = \"B6\"\n[[buckets]]\nbinding = \"B7\"\n[[buckets]]\nbinding = \"B8\"\n",
+      "error": "plugin.toml: [[buckets]] lists 9 bindings; max is 8"
+    },
+    {
       "name": "events consumer type blank",
       "tables": "[[events.consumers]]\ntype = \" \"\n",
       "error": "plugin.toml: events.consumers[0].type is required"
@@ -1490,12 +1520,25 @@
       "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
       "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"outbound\"\ndomains = [\"otlp.example.com\"]\n",
       "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\n[[databases]]\nbinding = \"DB\"\n",
-      "error": "plugin.toml: an observability destination binds a database only with no network access"
+      "error": "plugin.toml: an observability destination binds a database or bucket only with no network access"
     },
     {
       "name": "observability destination with a database and no network",
       "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
       "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\n[[databases]]\nbinding = \"DB\"\n",
+      "error": null
+    },
+    {
+      "name": "observability destination with a bucket and network",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"outbound\"\ndomains = [\"otlp.example.com\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\n[[buckets]]\nbinding = \"FILES\"\n",
+      "error": "plugin.toml: an observability destination binds a database or bucket only with no network access"
+    },
+    {
+      "name": "observability destination with a bucket and no network",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\n[[buckets]]\nbinding = \"FILES\"\n",
       "error": null
     }
   ]

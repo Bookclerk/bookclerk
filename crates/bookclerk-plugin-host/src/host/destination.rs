@@ -365,6 +365,17 @@ pub struct DestinationRegistry {
 }
 
 impl DestinationRegistry {
+    /// The storage backend of the destination deployed under plugin
+    /// instance id `id`, or `None` when no destination (a drop folder is
+    /// not one) is deployed under it.
+    #[must_use]
+    pub fn destination_backend(&self, id: &str) -> Option<Arc<dyn StorageBackend>> {
+        self.deployed
+            .get(id)
+            .filter(|slot| slot.role.get() == Some(StorageRole::Destination))
+            .map(|slot| Arc::clone(&slot.backend))
+    }
+
     /// Every deployed destination, one per plugin instance, by id. No kind
     /// of storage plugin comes first: each translates the host's keys
     /// itself.

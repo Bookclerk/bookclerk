@@ -666,6 +666,15 @@ export interface Bindings {
    * Sorted by `key`; empty when none is declared or approved.
    */
   hostFiles: HostValue[];
+  /**
+   * Named `[[buckets]]` bindings: each is the part of one storage destination
+   * under the prefix the operator chose for it. Keys are relative to that
+   * prefix; the host refuses keys that would leave it, and serves only
+   * `head`, `list`, `get`, `put` (not staged) and `delete` (every other
+   * `Destination` method answers `unsupported`). Empty when the manifest
+   * declares none or the operator has not mapped a binding.
+   */
+  buckets: NamedBucket[];
 }
 
 /**
@@ -1412,7 +1421,7 @@ export interface Destination {
   /**
    * Translate up to `maxBatchKeys` host keys into the keys the guest stores
    * them under (requires `storage.translateKeys`). A host key is `/`-joined
-   * segments, none empty, `.`, `..` or holding `\` or a control character.
+   * segments, none empty, `.`, `..` or holding a backslash or a control character.
    * The same host key must always translate to the same key. Without the
    * feature the host stores each host key as written.
    *
@@ -1630,6 +1639,17 @@ export interface KvNamespace {
    * @returns {@link KvListReply}
    */
   list(options: KvListOptions): Promise<KvListReply>;
+}
+
+/** One bucket binding delivered on `Bindings.buckets`. */
+export interface NamedBucket {
+  /** Binding name from `plugin.toml` `[[buckets]]`. */
+  name: string;
+  /**
+   * The destination's objects under the operator's prefix.
+   * Null when the guest does not export this capability.
+   */
+  bucket?: Destination | null;
 }
 
 /** One named durable namespace delivered on `Bindings.kv`. */

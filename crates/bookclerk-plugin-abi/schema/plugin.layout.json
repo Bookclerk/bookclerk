@@ -1916,7 +1916,7 @@
       "name": "Bindings",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 17,
+      "pointerCount": 18,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -2104,6 +2104,19 @@
             }
           },
           "offset": 16
+        },
+        {
+          "name": "buckets",
+          "codeOrder": 17,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "NamedBucket"
+            }
+          },
+          "offset": 17
         }
       ]
     },
@@ -12586,6 +12599,35 @@
           "discriminantValue": null,
           "type": {
             "kind": "bool"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "NamedBucket": {
+      "name": "NamedBucket",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "name",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "bucket",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "interface",
+            "name": "Destination"
           },
           "offset": 1
         }

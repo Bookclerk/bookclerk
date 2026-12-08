@@ -62701,6 +62701,47 @@
           }
         }
       },
+      "BucketDestinationOption": {
+        "type": "object",
+        "description": "A storage destination deployed on this node that a bucket binding can\nbe mapped to.",
+        "required": [
+          "id",
+          "label"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Plugin instance id of the destination.",
+            "example": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b"
+          },
+          "label": {
+            "type": "string",
+            "description": "The instance's display name, or its plugin when it has none.",
+            "example": "Local library folder"
+          }
+        }
+      },
+      "BucketTargetView": {
+        "type": "object",
+        "description": "Where one `[[buckets]]` binding points: a storage destination and a\nprefix inside it.",
+        "required": [
+          "destination",
+          "prefix"
+        ],
+        "properties": {
+          "destination": {
+            "type": "string",
+            "description": "Plugin instance id of the storage destination.",
+            "example": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b"
+          },
+          "prefix": {
+            "type": "string",
+            "description": "Prefix inside the destination; the plugin sees only the objects\nunder it. Never empty; stored with a trailing `/`.",
+            "example": "observability/"
+          }
+        },
+        "additionalProperties": false
+      },
       "CallbackBody": {
         "type": "object",
         "description": "`POST /api/config/join/callback` body.",
@@ -76020,6 +76061,13 @@
               "$ref": "#/components/schemas/PluginSettingDestinationView"
             },
             "description": "The destination each network setting (`network = \"fetch\"` or\n`\"tcp\"`) names on each instance, and whether it is approved. Empty\nwhen the plugin declares no network setting. A `pending` row is not\nreachable until it is approved; `covered` is false while one is."
+          },
+          "bucket_destinations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BucketDestinationOption"
+            },
+            "description": "The storage destinations deployed on this node, for mapping the\nrequest's `bucket:<BINDING>` bindings. Empty when the plugin declares\nno `[[buckets]]`."
           }
         }
       },
@@ -76226,6 +76274,25 @@
             },
             "example": {
               "~/.aws": "/mnt/secrets/aws"
+            }
+          },
+          "bucketTargets": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Map approved `bucket:<BINDING>` bindings when set: binding name to a\nstorage destination (plugin instance id) and a non-empty prefix\ninside it. A binding left out is approved but not handed to the\nplugin. Left out, the stored targets stay for the bindings still\napproved.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/BucketTargetView"
+            },
+            "propertyNames": {
+              "type": "string"
+            },
+            "example": {
+              "FILES": {
+                "destination": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b",
+                "prefix": "observability/"
+              }
             }
           },
           "compatibilityFlags": {
@@ -76533,6 +76600,22 @@
             },
             "example": {
               "~/.aws": "/mnt/secrets/aws"
+            }
+          },
+          "bucketTargets": {
+            "type": "object",
+            "description": "Where the operator mapped each approved `bucket:<BINDING>` binding:\nbinding name to a storage destination (plugin instance id) and the\nprefix inside it the plugin is confined to.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/BucketTargetView"
+            },
+            "propertyNames": {
+              "type": "string"
+            },
+            "example": {
+              "FILES": {
+                "destination": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b",
+                "prefix": "observability/"
+              }
             }
           },
           "grantRevision": {

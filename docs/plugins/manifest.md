@@ -568,6 +568,9 @@ The isolate runs at that applied date.
 - `[[kv_namespaces]]` is a durable KV binding on the host library (see
   [KV namespaces](abi.md#kv-namespaces)). `[[databases]]` doesn't replace
   it.
+- `[[buckets]]` is object storage in a folder of a storage destination
+  the operator chooses on the consent form (see
+  [Buckets](abi.md#buckets)). Each row names only its `binding`.
 - `[queues]` is typed. `[[queues.producers]]` rows are `env` send
   bindings, and `[[queues.consumers]]` rows are `queue(batch)` triggers,
   both on the host outbox (see [Queues](abi.md#queues)).

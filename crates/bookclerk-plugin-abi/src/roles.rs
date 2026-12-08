@@ -511,6 +511,19 @@ pub struct NamedKvBinding {
     pub kv: Box<dyn KvNamespace>,
 }
 
+/// One bucket binding delivered on [`Bindings::buckets`].
+///
+/// The objects of one storage destination under the prefix the operator
+/// chose. Keys are relative to that prefix. Only `head`, `list`, `get`,
+/// `put` (not staged) and `delete` are served; every other [`Destination`]
+/// method fails with `unsupported`.
+pub struct NamedBucketBinding {
+    /// Binding name on `env` (`[[buckets]] binding`).
+    pub name: String,
+    /// Host-served bucket.
+    pub bucket: Box<dyn Destination>,
+}
+
 /// Host-brokered outbound WebSockets granted on [`Bindings::sockets`].
 ///
 /// A broker the host runs for the plugin instance holds each socket, so a
@@ -1602,6 +1615,8 @@ pub struct Bindings {
     pub queues: Vec<NamedQueueBinding>,
     /// Named `[[kv_namespaces]]` bindings; empty when none is granted.
     pub kv: Vec<NamedKvBinding>,
+    /// Named `[[buckets]]` bindings; empty when none is granted or mapped.
+    pub buckets: Vec<NamedBucketBinding>,
     /// `SOCKETS`: host-brokered WebSockets; `None` unless `[sockets]` is
     /// granted.
     pub sockets: Option<Box<dyn Sockets>>,
@@ -1644,6 +1659,7 @@ impl Bindings {
             storage: None,
             queues: Vec::new(),
             kv: Vec::new(),
+            buckets: Vec::new(),
             sockets: None,
             webhooks: None,
             notify: None,
@@ -1664,6 +1680,13 @@ impl Bindings {
     pub fn take_named_kv(&mut self, name: &str) -> Option<NamedKvBinding> {
         let idx = self.kv.iter().position(|k| k.name == name)?;
         Some(self.kv.swap_remove(idx))
+    }
+
+    /// Takes the bucket binding `name`, if granted and mapped.
+    #[must_use]
+    pub fn take_named_bucket(&mut self, name: &str) -> Option<NamedBucketBinding> {
+        let idx = self.buckets.iter().position(|b| b.name == name)?;
+        Some(self.buckets.swap_remove(idx))
     }
 
     /// Plain-data view (`config` / `secrets` / `adapter`).

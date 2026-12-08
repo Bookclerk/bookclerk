@@ -1434,9 +1434,10 @@ def _validate_observability(m: dict[str, Any]) -> None:
             for setting in (m.get("settings") or [])
         )
     )
-    if m.get("databases") and reaches_network:
+    if (m.get("databases") or m.get("buckets")) and reaches_network:
         raise ValueError(
-            "plugin.toml: an observability destination binds a database only with no network access"
+            "plugin.toml: an observability destination binds a database or bucket only "
+            "with no network access"
         )
 
 
@@ -2025,6 +2026,9 @@ def _validate_surface(m: dict[str, Any]) -> None:
 _MAX_DATABASE_BINDINGS = 8
 """Most ``[[databases]]`` bindings one plugin may declare."""
 
+_MAX_BUCKET_BINDINGS = 8
+"""Most ``[[buckets]]`` bindings one plugin may declare."""
+
 
 def _validate_bindings(m: dict[str, Any]) -> None:
     """Validate ``[[databases]]`` and every named ``env`` binding as the host does.
@@ -2040,6 +2044,11 @@ def _validate_bindings(m: dict[str, Any]) -> None:
         raise ValueError(
             f"plugin.toml: [[databases]] lists {len(databases)} bindings; "
             f"max is {_MAX_DATABASE_BINDINGS}"
+        )
+    buckets = list(m.get("buckets") or [])
+    if len(buckets) > _MAX_BUCKET_BINDINGS:
+        raise ValueError(
+            f"plugin.toml: [[buckets]] lists {len(buckets)} bindings; max is {_MAX_BUCKET_BINDINGS}"
         )
     bindings: set[str] = set()
     for db in databases:
@@ -2086,6 +2095,8 @@ def _validate_bindings(m: dict[str, Any]) -> None:
         named.append(("webhooks", "WEBHOOKS", 0))
     for index, kv in enumerate(m.get("kv_namespaces") or []):
         named.append(("kv_namespaces", str(kv.get("binding") or "KV"), index))
+    for index, bucket in enumerate(buckets):
+        named.append(("buckets", str(bucket.get("binding") or ""), index))
     for index, producer in enumerate((m.get("events") or {}).get("producers") or []):
         named.append(("events.producers", str(producer.get("binding") or "EVENTS"), index))
     for index, producer in enumerate((m.get("queues") or {}).get("producers") or []):
@@ -2093,7 +2104,7 @@ def _validate_bindings(m: dict[str, Any]) -> None:
     for table, name, index in named:
         if not _DATABASE_BINDING_RE.match(name) or len(name) > 32:
             raise ValueError(f"plugin.toml: [{table}][{index}] binding must be `[A-Z][A-Z0-9_]*`")
-        if table in ("kv_namespaces", "queues.producers") and name in reserved:
+        if table in ("kv_namespaces", "buckets", "queues.producers") and name in reserved:
             raise ValueError(
                 f"plugin.toml: [{table}][{index}] binding collides with another binding"
             )
@@ -3447,6 +3458,15 @@ def env_properties_for(m: dict[str, Any]) -> list[tuple[str, str, str]]:
                 "(Workers `KVNamespace`-shaped).",
             )
         )
+    for bucket in m.get("buckets") or []:
+        props.append(
+            (
+                str(bucket.get("binding")),
+                "Bucket",
+                "`[[buckets]]` a folder of a storage destination the operator chose "
+                "(R2-bucket-shaped).",
+            )
+        )
     for producer in (m.get("queues") or {}).get("producers") or []:
         props.append(
             (
@@ -3523,7 +3543,7 @@ def render_env_types(m: dict[str, Any]) -> str:
         lines.append("")
         lines.append("from bookclerk_plugin_sdk.db_value import DatabaseBinding")
     workerd_types = sorted(
-        {t for _, t, _ in props if t in ("KvNamespace", "QueueBinding", "SocketsBinding")}
+        {t for _, t, _ in props if t in ("Bucket", "KvNamespace", "QueueBinding", "SocketsBinding")}
     )
     if workerd_types:
         lines.append(f"from bookclerk_plugin_sdk.workerd import {', '.join(workerd_types)}")

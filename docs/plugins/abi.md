@@ -431,6 +431,58 @@ The rules:
   `GRANTED` channel. Python guests get the same surface as `KvNamespace`
   (`get`, `get_with_metadata`, `put`, `delete`, `list`).
 
+## Buckets
+
+`[[buckets]]` gives a plugin R2-bucket-shaped object storage in a folder
+of one of the library's storage destinations. The plugin names the
+binding; the operator chooses the destination and the folder on the
+consent form, so a plugin never picks where its files go and never sees
+anything outside that folder.
+
+```toml
+[[buckets]]
+binding = "FILES"                # env.FILES; [A-Z][A-Z0-9_]*, at most 8 rows
+```
+
+```ts
+await env.FILES.put("logs/2026-12-08/part-0001.parquet", stream, {
+  contentType: "application/vnd.apache.parquet",
+});
+const meta = await env.FILES.head("logs/2026-12-08/part-0001.parquet"); // { key, size, ... } | null
+const { meta: m, body } = await env.FILES.get(key, { range: { offset: 0, length: 4096 } });
+const page = await env.FILES.list({ prefix: "logs/2026-12", limit: 100 }); // { objects, nextCursor? }
+await env.FILES.delete(key);
+```
+
+The rules:
+
+- **Consent.** Each row adds a `bucket:<BINDING>` token to the consent
+  request. Approving it needs a destination and a folder (see
+  [Buckets](capabilities.md#buckets)). A binding the operator did not map
+  is not handed out, so no `env.<BINDING>` appears.
+- **Keys.** A key is 1 to 1,024 UTF-8 bytes of segments joined by `/`,
+  none empty, `.` or `..`, and none holding a backslash or a control
+  character, so a leading or trailing `/` and `//` are refused too. A
+  `list` prefix follows the same rules but may end part way through a
+  segment. Anything else fails with `invalid_params` before the host
+  touches storage.
+- **Scope.** The host joins each key to the operator's folder and calls
+  the destination's storage backend itself, the one the library writes
+  books with. A listed key outside the folder is left out. A destination
+  that is not deployed on the node answers `unavailable`.
+- **Operations.** `head`, `list`, `get` (optionally a byte range), `put`
+  and `delete`. A `put` streams; it can't stage, carry a SHA-256 or be
+  conditional, and `copy` is `unsupported`. A page holds at most
+  `maxListPage` keys.
+- **Transports.** Native guests receive `Bindings.buckets`
+  (`NamedBucket`), each a Cap'n Proto `Destination` that serves the
+  operations above (Rust: `Bindings::take_named_bucket`). Under workerd,
+  the launcher mints one bucket-only grant token per binding: `head`,
+  `list` and `delete` are `POST /bucket/<op>` with JSON bodies, `get` is
+  `GET /bucket/get?key=…[&offset=…][&length=…]` streamed back, and `put`
+  is `PUT /bucket/put?key=…` streamed in. Python guests get the same
+  surface as `Bucket` (`head`, `list`, `get`, `put`, `delete`).
+
 ## Queues
 
 `[queues]` gives a plugin Workers-shaped queues on the host outbox.

@@ -2245,6 +2245,15 @@ fn read_bindings(b: bindings::Reader<'_>, window: u32) -> capnp::Result<Bindings
             });
         }
     }
+    let mut buckets: Vec<crate::NamedBucketBinding> = Vec::new();
+    if b.has_buckets() {
+        for entry in b.get_buckets()?.iter() {
+            buckets.push(crate::NamedBucketBinding {
+                name: entry.get_name()?.to_str()?.to_string(),
+                bucket: Box::new(DestinationClient::new(entry.get_bucket()?, window)),
+            });
+        }
+    }
     let sockets: Option<Box<dyn crate::Sockets>> = if b.has_sockets() {
         Some(Box::new(SocketsClient::new(b.get_sockets()?)))
     } else {
@@ -2301,6 +2310,7 @@ fn read_bindings(b: bindings::Reader<'_>, window: u32) -> capnp::Result<Bindings
         storage,
         queues,
         kv,
+        buckets,
         sockets,
         webhooks,
         notify,
@@ -4645,6 +4655,9 @@ pub struct HostBindings {
     pub queues: Vec<(String, String, Arc<dyn QueueProducer>)>,
     /// Named `[[kv_namespaces]]` namespaces as `(binding, namespace, kv)`.
     pub kv: Vec<(String, String, Arc<dyn KvNamespace>)>,
+    /// Named `[[buckets]]` bindings as `(binding, bucket)`; the host wraps
+    /// each destination so the guest sees only the operator's prefix.
+    pub buckets: Vec<(String, Arc<dyn Destination>)>,
     /// `SOCKETS` broker link; `None` unless `[sockets]` is granted.
     pub sockets: Option<Arc<dyn crate::Sockets>>,
     /// `WEBHOOKS` store; `None` unless the manifest declares `[[webhooks]]`.
@@ -4672,6 +4685,7 @@ impl HostBindings {
             storage: None,
             queues: Vec::new(),
             kv: Vec::new(),
+            buckets: Vec::new(),
             sockets: None,
             webhooks: None,
             notify: None,
@@ -4873,6 +4887,19 @@ impl PluginClient {
                     entry.set_name(&name);
                     entry.set_namespace(&namespace);
                     entry.set_kv(capnp_rpc::new_client(KvNamespaceServer { inner: kv }));
+                }
+            }
+            if !bindings.buckets.is_empty() {
+                let count = u32::try_from(bindings.buckets.len())
+                    .map_err(|_| PluginError::invalid_params("too many bucket bindings"))?;
+                let mut list = b.reborrow().init_buckets(count);
+                for (i, (name, bucket)) in bindings.buckets.into_iter().enumerate() {
+                    let mut entry = list.reborrow().get(u32::try_from(i).unwrap_or(u32::MAX));
+                    entry.set_name(&name);
+                    entry.set_bucket(capnp_rpc::new_client(DestinationServer::new(
+                        bucket,
+                        self.window,
+                    )));
                 }
             }
             if let Some(sockets) = bindings.sockets {
@@ -11505,6 +11532,83 @@ mod tests {
         }
     }
 
+    /// Guest that re-exports its `FILES` bucket binding as its own `storage`
+    /// entrypoint, so host calls round-trip through `Bindings.buckets`.
+    struct BucketEchoPlugin;
+
+    #[async_trait::async_trait(?Send)]
+    impl PluginWorker for BucketEchoPlugin {
+        async fn describe(&self) -> Result<PluginDescribe> {
+            StorageEchoPlugin.describe().await
+        }
+
+        async fn open(
+            &self,
+            _invocation: Invocation,
+            mut bindings: Bindings,
+        ) -> Result<Entrypoints> {
+            let bucket = bindings
+                .take_named_bucket("FILES")
+                .ok_or_else(|| PluginError::invalid_params("FILES binding missing"))?;
+            Ok(Entrypoints {
+                storage: Some(bucket.bucket),
+                ..Entrypoints::default()
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn open_forwards_bucket_bindings() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (client_end, server_end) = duplex(64 * 1024);
+                let (server_r, server_w) = tokio::io::split(server_end);
+                let (client_r, client_w) = tokio::io::split(client_end);
+                tokio::task::spawn_local(async move {
+                    let _ = serve_plugin(Arc::new(BucketEchoPlugin), server_r, server_w, 64 * 1024)
+                        .await;
+                });
+                let (client, rpc) = connect_plugin(client_r, client_w, 64 * 1024);
+                tokio::task::spawn_local(rpc);
+                let store = Arc::new(MemDest {
+                    store: Mutex::new(HashMap::new()),
+                });
+                let opened = client
+                    .open(
+                        &Invocation::default(),
+                        HostBindings {
+                            buckets: vec![(
+                                "FILES".to_string(),
+                                Arc::clone(&store) as Arc<dyn Destination>,
+                            )],
+                            ..HostBindings::default()
+                        },
+                    )
+                    .await
+                    .expect("open with FILES");
+                let bucket = opened.storage.expect("guest exports the bucket");
+                bucket
+                    .put(
+                        "logs/a.parquet",
+                        Box::pin(std::io::Cursor::new(b"rows".to_vec())),
+                        WriteOptions::default(),
+                    )
+                    .await
+                    .expect("put through the bucket");
+                assert_eq!(
+                    store
+                        .store
+                        .lock()
+                        .expect("lock")
+                        .get("logs/a.parquet")
+                        .map(Vec::as_slice),
+                    Some(&b"rows"[..]),
+                );
+            })
+            .await;
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn open_forwards_storage_binding() {
         let local = tokio::task::LocalSet::new();
@@ -11606,6 +11710,7 @@ mod tests {
                             storage: None,
                             queues: Vec::new(),
                             kv: Vec::new(),
+                            buckets: Vec::new(),
                             sockets: None,
                             webhooks: None,
                             notify: None,

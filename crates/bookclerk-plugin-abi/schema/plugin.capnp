@@ -798,6 +798,13 @@ struct Bindings {
   # `maxHostFileBytes`, `maxHostFilesTotalBytes` and `maxHostFileEntries`.
   # Sorted by `key`; empty when none is declared or approved.
   hostFiles @16 :List(HostValue);
+  # Named `[[buckets]]` bindings: each is the part of one storage destination
+  # under the prefix the operator chose for it. Keys are relative to that
+  # prefix; the host refuses keys that would leave it, and serves only
+  # `head`, `list`, `get`, `put` (not staged) and `delete` (every other
+  # `Destination` method answers `unsupported`). Empty when the manifest
+  # declares none or the operator has not mapped a binding.
+  buckets @17 :List(NamedBucket);
 }
 
 # One read-only value the host hands a guest: a `HOST_ENV` variable or a
@@ -1518,7 +1525,7 @@ interface Destination {
   ) -> (result :ChangesReply);
   # Translate up to `maxBatchKeys` host keys into the keys the guest stores
   # them under (requires `storage.translateKeys`). A host key is `/`-joined
-  # segments, none empty, `.`, `..` or holding `\` or a control character.
+  # segments, none empty, `.`, `..` or holding a backslash or a control character.
   # The same host key must always translate to the same key. Without the
   # feature the host stores each host key as written.
   translateKeys @13 (
@@ -1665,6 +1672,14 @@ interface KvNamespace {
   list @3 (
       options :KvListOptions  # Prefix, cursor, and page size.
   ) -> (result :KvListReply);
+}
+
+# One bucket binding delivered on `Bindings.buckets`.
+struct NamedBucket {
+  # Binding name from `plugin.toml` `[[buckets]]`.
+  name @0 :Text;
+  # The destination's objects under the operator's prefix.
+  bucket @1 :Destination;
 }
 
 # One named durable namespace delivered on `Bindings.kv`.
