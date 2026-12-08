@@ -5,13 +5,16 @@ use crate::trace_context::{otel_layer, trace_id_layer};
 use std::sync::Mutex;
 use tracing_subscriber::layer::SubscriberExt as _;
 
+/// A copied span's name and its string attributes.
+type KeptSpan = (String, Vec<(String, String)>);
+
 /// A sink that keeps what it is given.
 #[derive(Default)]
 struct Keep {
     /// Copied logs.
     logs: Mutex<Vec<TapLog>>,
     /// Copied span names and their attributes.
-    spans: Mutex<Vec<(String, Vec<(String, String)>)>>,
+    spans: Mutex<Vec<KeptSpan>>,
 }
 
 impl TelemetrySink for Keep {

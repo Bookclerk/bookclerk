@@ -42,7 +42,7 @@ pub async fn load_observability_settings(
 #[derive(Debug, Clone, PartialEq)]
 pub enum ObservabilityReplace {
     /// The new document is committed.
-    Applied(ConfigurationDocument<ObservabilitySettingsV1>),
+    Applied(Box<ConfigurationDocument<ObservabilitySettingsV1>>),
     /// `expected_revision` was not current. The stored document is unchanged.
     Conflict {
         /// Revision currently stored; 0 when there is no document.
@@ -102,7 +102,7 @@ pub async fn replace_observability_settings(
         // Another writer may have created the document first; its body
         // stands and this write is a conflict.
         return Ok(if stored.revision == 1 && &stored.body == body {
-            ObservabilityReplace::Applied(stored)
+            ObservabilityReplace::Applied(Box::new(stored))
         } else {
             ObservabilityReplace::Conflict {
                 current_revision: stored.revision,
@@ -120,9 +120,9 @@ pub async fn replace_observability_settings(
     )
     .await?
     {
-        ReplaceOutcome::Applied(stored) => {
-            Ok(ObservabilityReplace::Applied(parse_observability(stored)?))
-        }
+        ReplaceOutcome::Applied(stored) => Ok(ObservabilityReplace::Applied(Box::new(
+            parse_observability(stored)?,
+        ))),
         ReplaceOutcome::Conflict { current_revision } => {
             Ok(ObservabilityReplace::Conflict { current_revision })
         }

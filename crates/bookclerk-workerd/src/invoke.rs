@@ -212,6 +212,11 @@ const INTERFACES: &[InterfaceEntry] = &[
         methods: &["health", "models", "run"],
     },
     InterfaceEntry {
+        id: <plugin_capnp::observability_destination::Client as HasTypeId>::TYPE_ID,
+        name: "ObservabilityDestination",
+        methods: &["health", "logs", "traces", "metrics"],
+    },
+    InterfaceEntry {
         id: <plugin_capnp::event_consumer::Client as HasTypeId>::TYPE_ID,
         name: "EventConsumer",
         methods: &["event"],

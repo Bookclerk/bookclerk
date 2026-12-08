@@ -69,13 +69,11 @@ pub fn check(data: &[u8]) {
         return;
     };
 
-    let encoded = encode_observability_reply_bytes(&reply).expect("re-encode");
-    let again = decode_observability_reply_bytes(&encoded).expect("re-decode");
-    assert_eq!(
-        format!("{reply:?}"),
-        format!("{again:?}"),
-        "reply does not round-trip"
-    );
+    let encoded = encode_observability_reply_bytes(&reply)
+        .unwrap_or_else(|err| panic!("re-encode a decoded reply: {err}"));
+    let again = decode_observability_reply_bytes(&encoded)
+        .unwrap_or_else(|err| panic!("decode a re-encoded reply: {err}"));
+    assert_eq!(again, reply, "reply does not round-trip");
 
     let decision = outcome_after_reply(&reply, records);
     match (&reply, &decision) {

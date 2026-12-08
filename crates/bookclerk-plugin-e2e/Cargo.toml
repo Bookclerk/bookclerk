@@ -32,6 +32,13 @@ bookclerk-model-pack.workspace = true
 # Notifier tests check answers the way the daemon does.
 bookclerk-plugin-abi.workspace = true
 bookclerk-plugin-host.workspace = true
+# The otlp destination test: the daemon's pipeline, and the receiver's
+# decoding of what it posts.
+bookclerk-observability.workspace = true
+flate2.workspace = true
+opentelemetry-proto.workspace = true
+prost.workspace = true
+tracing.workspace = true
 bookclerk-sandbox.workspace = true
 bookclerk-sentencepiece.workspace = true
 bookclerk-workerd.workspace = true
