@@ -189,7 +189,9 @@ key has a default, so `{}` is valid: observability off.
 A destination's name is its instance's name, or the plugin id for an
 instance with no name. A document that names a destination no installed
 instance answers to, or sends a signal to a plugin that does not carry
-it, is refused.
+it, is refused. The `destinations` table holds at most 64 entries, and a
+document that writes a key twice or carries a key this page does not
+list is refused too.
 
 ### Redaction
 

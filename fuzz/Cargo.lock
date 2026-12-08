@@ -591,6 +591,7 @@ dependencies = [
  "bookclerk-model-pack",
  "bookclerk-mp4",
  "bookclerk-node-proto",
+ "bookclerk-observability",
  "bookclerk-player-api",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-catalog",

@@ -141,9 +141,7 @@ fn parse_observability(
             stored.schema_version,
         ));
     }
-    let body: ObservabilitySettingsV1 = serde_json::from_str(&stored.document_json)
+    let body = bookclerk_observability::settings::parse_settings(stored.document_json.as_bytes())
         .map_err(|err| LibraryError::Invalid(format!("invalid configuration: {err}")))?;
-    body.validate()
-        .map_err(|err| LibraryError::Invalid(err.to_string()))?;
     Ok(document(stored, body))
 }

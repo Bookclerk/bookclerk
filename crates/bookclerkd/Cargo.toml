@@ -56,7 +56,9 @@ bookclerk-plugin-catalog.workspace = true
 bookclerk-sandbox.workspace = true
 bookclerk-tray.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# raw_value: the observability settings body is parsed by its own strict
+# reader, not the request extractor.
+serde_json = { workspace = true, features = ["raw_value"] }
 toml.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

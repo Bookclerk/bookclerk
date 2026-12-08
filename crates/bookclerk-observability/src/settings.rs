@@ -29,6 +29,9 @@ pub const MAX_SIGNAL_DESTINATIONS: usize = 16;
 /// Most `logs.targets` directives.
 pub const MAX_TARGET_DIRECTIVES: usize = 64;
 
+/// Most entries in the `destinations` options table.
+pub const MAX_DESTINATION_OPTIONS: usize = 64;
+
 /// Longest destination name, service name or environment, in bytes.
 pub const MAX_NAME_BYTES: usize = 128;
 
@@ -60,7 +63,7 @@ pub struct ObservabilitySettingsV1 {
     pub metrics: MetricsSettings,
     /// Per-destination options, keyed by destination name. A destination
     /// with no entry uses [`DestinationOptions::default`].
-    #[serde(default)]
+    #[serde(default, deserialize_with = "unique_keys")]
     #[schema(example = json!({"otlp": {"redaction": "secrets"}}))]
     pub destinations: BTreeMap<String, DestinationOptions>,
 }
@@ -208,7 +211,7 @@ impl Default for MetricsSettings {
 
 /// One entry of `metrics.destinations`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum MetricsDestination {
     /// A destination name; its plugin's declared temporality applies.
     Name(String),
@@ -458,6 +461,11 @@ impl ObservabilitySettingsV1 {
                 .iter()
                 .map(MetricsDestination::name),
         )?;
+        if self.destinations.len() > MAX_DESTINATION_OPTIONS {
+            return Err(InvalidSettings(format!(
+                "destinations holds more than {MAX_DESTINATION_OPTIONS} entries"
+            )));
+        }
         for (name, options) in &self.destinations {
             check_name("destinations", name)?;
             if let Some(service) = &options.service_name {
@@ -758,6 +766,93 @@ fn list(value: &str) -> Vec<String> {
         .filter(|entry| !entry.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+/// Parses and validates a settings document as an operator or the
+/// database hands it over: JSON with only the documented keys, none
+/// repeated, inside the document's bounds.
+///
+/// # Errors
+///
+/// Returns an error when the body is not such a document.
+pub fn parse_settings(body: &[u8]) -> Result<ObservabilitySettingsV1, InvalidSettings> {
+    let shape: serde_json::Value =
+        serde_json::from_slice(body).map_err(|err| InvalidSettings(err.to_string()))?;
+    require_tables(&shape)?;
+    let settings: ObservabilitySettingsV1 =
+        serde_json::from_slice(body).map_err(|err| InvalidSettings(err.to_string()))?;
+    settings.validate()?;
+    Ok(settings)
+}
+
+/// Refuses the array spelling serde would otherwise take for a table: the
+/// document, its signal blocks, each destination's options and each
+/// detailed metrics destination are JSON objects.
+fn require_tables(document: &serde_json::Value) -> Result<(), InvalidSettings> {
+    use serde_json::Value;
+    let table = |what: &str, value: Option<&Value>| match value {
+        None | Some(Value::Object(_)) => Ok(()),
+        Some(_) => Err(InvalidSettings(format!("{what} must be a JSON object"))),
+    };
+    table("the document", Some(document))?;
+    for block in ["logs", "traces", "metrics"] {
+        table(block, document.get(block))?;
+    }
+    table("destinations", document.get("destinations"))?;
+    if let Some(Value::Object(options)) = document.get("destinations") {
+        for (name, value) in options {
+            table(&format!("destinations.{name}"), Some(value))?;
+        }
+    }
+    if let Some(Value::Array(entries)) = document
+        .get("metrics")
+        .and_then(|metrics| metrics.get("destinations"))
+    {
+        for entry in entries {
+            if !matches!(entry, Value::String(_) | Value::Object(_)) {
+                return Err(InvalidSettings(
+                    "metrics.destinations entries are names or objects".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reads the `destinations` table, refusing a name given twice (a plain
+/// map would keep the last silently).
+fn unique_keys<'de, D>(deserializer: D) -> Result<BTreeMap<String, DestinationOptions>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    /// Builds the map one entry at a time.
+    struct Unique;
+
+    impl<'de> serde::de::Visitor<'de> for Unique {
+        type Value = BTreeMap<String, DestinationOptions>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a table of destination options")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some((name, options)) = map.next_entry::<String, DestinationOptions>()? {
+                if out.contains_key(&name) {
+                    return Err(serde::de::Error::custom(format!(
+                        "destinations names `{name}` twice"
+                    )));
+                }
+                out.insert(name, options);
+            }
+            Ok(out)
+        }
+    }
+
+    deserializer.deserialize_map(Unique)
 }
 
 /// `true`, for serde defaults.
@@ -1106,5 +1201,38 @@ mod tests {
             .set_key("destinations.x.environment", "a\nb")
             .unwrap();
         assert!(settings.validate().unwrap_err().0.contains("environment"));
+    }
+
+    #[test]
+    fn documents_parse_strictly() {
+        let settings = parse_settings(
+            br#"{"enabled":true,"metrics":{"destinations":[{"name":"otlp","temporality":"delta"}]},"destinations":{"otlp":{"redaction":"reports"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(settings.options_for("otlp").redaction, Redaction::Reports);
+        for body in [
+            &br#"{"destinations":{"a":{},"a":{}}}"#[..],
+            br#"{"enabled":true,"enabled":false}"#,
+            br#"{"metrics":{"destinations":[{"name":"a","colour":"red"}]}}"#,
+            br#"{"metrics":{"interval":5}}"#,
+            br#"[]"#,
+            br#"{"logs":[]}"#,
+            br#"{"destinations":{"a":[]}}"#,
+            br#"{"metrics":{"destinations":[["a"]]}}"#,
+        ] {
+            assert!(
+                parse_settings(body).is_err(),
+                "{}",
+                String::from_utf8_lossy(body)
+            );
+        }
+        let many: BTreeMap<String, DestinationOptions> = (0..=MAX_DESTINATION_OPTIONS)
+            .map(|n| (format!("d{n}"), DestinationOptions::default()))
+            .collect();
+        let settings = ObservabilitySettingsV1 {
+            destinations: many,
+            ..ObservabilitySettingsV1::default()
+        };
+        assert!(settings.validate().unwrap_err().0.contains("more than"));
     }
 }

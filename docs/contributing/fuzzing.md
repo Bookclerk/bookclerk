@@ -62,6 +62,7 @@ boundary extends it.
 | `metadata_file_record` | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields | `bookclerk-plugin-abi::validate_metadata_file_record` |
 | `notifier_reply` | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries | `bookclerk-plugin-abi::notifications` |
 | `observability_reply` | An observability destination's `logs`, `traces` or `metrics` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message) | `bookclerk-plugin-abi::observability` |
+| `observability_settings` | The library's `observability` settings document an operator sends to `PUT /api/config/domains/core.observability`: its tables, options, rates, levels, destination names and routes | `bookclerk-observability::parse_settings` |
 | `notify_raise` | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert | `bookclerk-plugin-abi::notifications::check_raise_params` |
 | `ai_run_reply` | A model plugin's reply to a run (vector count, length, finite values, revision and fallback indexes, against the run it answers) and its model listing | `bookclerk-plugin-abi::ai::check_run_output`, `check_models` |
 | `ai_run` | A plugin's `AI.run`: the `/ai/run` JSON body and the Cap'n Proto run, their model name and the input for one task | `bookclerk-plugin-abi::ai::check_binding_run_params` |
@@ -626,6 +627,19 @@ only that. The others check:
   within 1,024 bytes. The reply round-trips through the codec. The shared
   oracle is `fuzz/oracles/observability_reply.rs`, replayed from
   `bookclerk-plugin-abi`.
+- **`observability_settings`**: the bytes of a settings document. It is
+  accepted exactly when an independent reading of the JSON value agrees:
+  the document, every signal block, the destinations table and each of its
+  entries are objects, no object writes a key twice, no unknown key
+  appears, rates lie in 0 to 1, levels and redaction modes are known
+  words, the metrics interval lies in 10 to 3600 seconds, each signal
+  routes to at most 16 names and the destinations table holds at most 64
+  entries. An accepted document reads the same values the oracle reads,
+  round-trips through serialisation, and passes the routing check against
+  a fixed set of installed destinations exactly when every route names one
+  instance that carries the signal. The shared oracle is
+  `fuzz/oracles/observability_settings.rs`, replayed from
+  `bookclerk-observability`.
 - **`notify_raise`**: byte 0 modulo 2 picks the bridge's JSON body (0) or a
   Cap'n Proto `NotifyRaiseParams` (1). The raise is accepted exactly when
   an independent restatement agrees: a local type id, at most 25 fields

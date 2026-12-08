@@ -22,7 +22,7 @@ use bookclerk_library::control_plane::{
     ObservabilityReplace,
 };
 use bookclerk_observability::settings::{
-    check_destinations, destination_name, ObservabilitySettingsV1,
+    check_destinations, destination_name, parse_settings, ObservabilitySettingsV1,
 };
 use bookclerk_observability::{
     DestinationKey, DestinationsByName, Pipeline, Plan, ResourceBase, RunningDestination, Sender,
@@ -329,7 +329,9 @@ pub(crate) struct PutObservabilityDomainRequest {
     #[schema(example = 3)]
     expected_revision: i64,
     /// The replacement document.
-    settings: ObservabilitySettingsV1,
+    // Read by the same strict parser as the stored document.
+    #[schema(value_type = ObservabilitySettingsV1)]
+    settings: Box<serde_json::value::RawValue>,
 }
 
 /// `GET /api/config/domains/core.observability`.
@@ -384,19 +386,18 @@ pub(crate) async fn put_observability_domain(
     let bad = |message: String| {
         (StatusCode::BAD_REQUEST, Json(ErrorMessage::new(message))).into_response()
     };
-    body.settings
-        .validate()
-        .map_err(|err| bad(err.to_string()))?;
+    let settings =
+        parse_settings(body.settings.get().as_bytes()).map_err(|err| bad(err.to_string()))?;
     let library = state.library_snapshot().await;
     let installed = installed_destinations(&state, &library).await?;
-    check_destinations(&body.settings, &installed).map_err(|err| bad(err.0))?;
+    check_destinations(&settings, &installed).map_err(|err| bad(err.0))?;
     let outcome = replace_observability_settings(
         &library,
         &ConfigActor::Operator {
             id: "operator".into(),
         },
         body.expected_revision,
-        &body.settings,
+        &settings,
         &uuid::Uuid::new_v4().to_string(),
     )
     .await
@@ -447,6 +448,14 @@ mod tests {
         }
     }
 
+    /// A PUT body at revision 0 carrying `settings` (JSON text).
+    fn put_body(settings: &str) -> PutObservabilityDomainRequest {
+        serde_json::from_str(&format!(
+            r#"{{"expected_revision":0,"settings":{settings}}}"#
+        ))
+        .unwrap()
+    }
+
     /// The JSON body of an error response.
     async fn body_of(response: Response) -> (StatusCode, serde_json::Value) {
         let status = response.status();
@@ -471,11 +480,7 @@ mod tests {
         assert!(current.get("updated_at").is_none());
         assert_eq!(current["settings"]["enabled"], false);
 
-        let invalid: PutObservabilityDomainRequest = serde_json::from_value(serde_json::json!({
-            "expected_revision": 0,
-            "settings": {"head_sampling_rate": 2.0}
-        }))
-        .unwrap();
+        let invalid = put_body(r#"{"head_sampling_rate":2.0}"#);
         let (status, body) = body_of(
             put_observability_domain(State(state.clone()), Json(invalid))
                 .await
@@ -488,11 +493,7 @@ mod tests {
             .unwrap()
             .contains("head_sampling_rate"));
 
-        let unknown: PutObservabilityDomainRequest = serde_json::from_value(serde_json::json!({
-            "expected_revision": 0,
-            "settings": {"enabled": true, "logs": {"destinations": ["nowhere"]}}
-        }))
-        .unwrap();
+        let unknown = put_body(r#"{"enabled":true,"logs":{"destinations":["nowhere"]}}"#);
         let (status, body) = body_of(
             put_observability_domain(State(state.clone()), Json(unknown))
                 .await
@@ -505,13 +506,7 @@ mod tests {
             "{body}"
         );
 
-        let request = || -> PutObservabilityDomainRequest {
-            serde_json::from_value(serde_json::json!({
-                "expected_revision": 0,
-                "settings": {"enabled": true, "head_sampling_rate": 0.5}
-            }))
-            .unwrap()
-        };
+        let request = || put_body(r#"{"enabled":true,"head_sampling_rate":0.5}"#);
         let Json(applied) = put_observability_domain(State(state.clone()), Json(request()))
             .await
             .unwrap();
