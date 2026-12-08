@@ -460,16 +460,6 @@ mod tests {
     /// Stamps a typed `SELECT` over constants, typed against the guest's own
     /// bookkeeping tables, so the guest accepts it as a proven request.
     fn stamped_select(operation_id: &str, sql: &str) -> AdapterExecuteRequest {
-        stamped_select_capped(operation_id, sql, 0)
-    }
-
-    /// [`stamped_select`] whose statement returns at most `max_rows` rows
-    /// (`0` = the adapter's own cap).
-    fn stamped_select_capped(
-        operation_id: &str,
-        sql: &str,
-        max_rows: u32,
-    ) -> AdapterExecuteRequest {
         let req = ExecuteRequest {
             operation_id: operation_id.into(),
             request_hash: String::new(),
