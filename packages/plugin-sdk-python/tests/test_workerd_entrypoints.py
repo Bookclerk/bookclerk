@@ -1129,6 +1129,140 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             await streamed("fake")
         self.assertEqual(ctx.exception.code, "internal")
 
+    async def test_streamed_reads_made_by_a_coroutine(self) -> None:
+        class Streaming(AdapterDatabaseSession):
+            async def executeStreamed(self, request: dict[str, object]) -> object:
+                async def make() -> bytes:
+                    return b"\x05\x06"
+
+                return make
+
+        class DatabaseAdapter(DatabaseAdapterEntrypoint):
+            async def openSession(self) -> Streaming:
+                return Streaming()
+
+        adapter = DatabaseAdapter()
+        session_id = await adapter.bookclerkInvoke({"invocation": {"id": "inv-c"}}, "openSession")
+        marker = await adapter.bookclerkInvoke(
+            {},
+            "session",
+            session_id,
+            "executeStreamed",
+            {"operationId": "c", "statements": [], "receipt": {"guestLen": 0}},
+        )
+        opened = await adapter.bookclerkInvoke(None, "openFetchStream", marker["fetchStream"])
+        self.assertEqual(opened["ok"], b"\x05\x06")
+
+    async def test_js_byte_stream_pulls_skips_empty_chunks_and_cancels(self) -> None:
+        import sys
+        import types
+
+        class Proxy:
+            def __init__(self, fn: object) -> None:
+                self.fn = fn
+                self.destroyed = False
+
+            def destroy(self) -> None:
+                self.destroyed = True
+
+        made: list[Proxy] = []
+
+        def create_proxy(fn: object) -> Proxy:
+            proxy = Proxy(fn)
+            made.append(proxy)
+            return proxy
+
+        js = types.ModuleType("js")
+        js.ReadableStream = types.SimpleNamespace(new=lambda source: source)  # type: ignore[attr-defined]
+        js.Uint8Array = types.SimpleNamespace(new=lambda data: data)  # type: ignore[attr-defined]
+        pyodide = types.ModuleType("pyodide")
+        ffi = types.ModuleType("pyodide.ffi")
+        ffi.create_proxy = create_proxy  # type: ignore[attr-defined]
+
+        class Request:
+            def __init__(self) -> None:
+                self.responded: int | None = None
+
+            def respond(self, n: int) -> None:
+                self.responded = n
+
+        class Controller:
+            def __init__(self) -> None:
+                self.chunks: list[bytes] = []
+                self.closed = False
+                self.byobRequest = Request()
+
+            def enqueue(self, chunk: bytes) -> None:
+                self.chunks.append(chunk)
+
+            def close(self) -> None:
+                self.closed = True
+
+        finished: list[str] = []
+
+        async def rows() -> object:
+            try:
+                yield b""
+                yield b"\x01"
+                yield b"\x02"
+            finally:
+                finished.append("rolled back")
+
+        async def broken() -> object:
+            raise PluginError.from_wire("internal", "engine failed")
+            yield b""  # pragma: no cover - makes this a generator
+
+        with (
+            mock.patch.dict(sys.modules, {"js": js, "pyodide": pyodide, "pyodide.ffi": ffi}),
+            mock.patch.object(workerd_module, "_to_js", lambda value, **_: value),
+            mock.patch.object(workerd_module, "Object", types.SimpleNamespace(fromEntries=dict)),
+        ):
+            source = workerd_module._js_byte_stream(rows().__aiter__())
+            controller = Controller()
+            await source["pull"].fn(controller)
+            self.assertEqual(controller.chunks, [b"\x01"], "an empty chunk is skipped")
+            await source["pull"].fn(controller)
+            await source["pull"].fn(controller)
+            self.assertTrue(controller.closed)
+            self.assertEqual(controller.byobRequest.responded, 0)
+            self.assertTrue(all(proxy.destroyed for proxy in made))
+            self.assertEqual(finished, ["rolled back"])
+
+            made.clear()
+            failing = workerd_module._js_byte_stream(broken().__aiter__())
+            with self.assertRaises(PluginError):
+                await failing["pull"].fn(Controller())
+            self.assertTrue(all(proxy.destroyed for proxy in made))
+
+            made.clear()
+            finished.clear()
+            cancelled = workerd_module._js_byte_stream(rows().__aiter__())
+            await cancelled["pull"].fn(Controller())
+            await cancelled["cancel"].fn("gone")
+            self.assertEqual(finished, ["rolled back"], "a cancel closes the read")
+            self.assertTrue(all(proxy.destroyed for proxy in made))
+
+            gate = asyncio.Event()
+
+            async def slow() -> object:
+                await gate.wait()
+                yield b"\x03"
+
+            waiting = workerd_module._js_byte_stream(slow().__aiter__())
+            pulled = Controller()
+            pulling = asyncio.ensure_future(waiting["pull"].fn(pulled))
+            await asyncio.sleep(0)
+            cancelling = asyncio.ensure_future(waiting["cancel"].fn("gone"))
+            await asyncio.sleep(0)
+            self.assertFalse(cancelling.done(), "a cancel waits for the pull in flight")
+            gate.set()
+            await pulling
+            await cancelling
+            self.assertEqual(pulled.chunks, [b"\x03"])
+
+        stream = object()
+        self.assertIs(workerd_module._frames_body(stream), stream, "a JS stream passes through")
+
     async def test_open_session_unsupported_by_default(self) -> None:
         with self.assertRaises(PluginError) as ctx:
             await DatabaseAdapterEntrypoint().bookclerkInvoke({}, "openSession")
