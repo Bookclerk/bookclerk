@@ -29,6 +29,7 @@ members = [
     "crates/bookclerk-naming",
     "crates/bookclerk-node-client",
     "crates/bookclerk-node-proto",
+    "crates/bookclerk-observability",
     "crates/bookclerk-player-api",
     "crates/bookclerk-plugin-abi",
     "crates/bookclerk-plugin-catalog",
@@ -136,6 +137,7 @@ bookclerk-storefront = { path = "crates/bookclerk-storefront" }
 bookclerk-resolve = { path = "crates/bookclerk-resolve" }
 bookclerk-acquire = { path = "crates/bookclerk-acquire" }
 bookclerk-naming = { path = "crates/bookclerk-naming" }
+bookclerk-observability = { path = "crates/bookclerk-observability" }
 bookclerk-node-client = { path = "crates/bookclerk-node-client" }
 bookclerk-node-proto = { path = "crates/bookclerk-node-proto" }
 bookclerk-window-policy = { path = "crates/bookclerk-window-policy" }
@@ -174,6 +176,10 @@ tracing-appender = "0.2"
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
 tracing-opentelemetry = { version = "0.34", default-features = false }
+# OTLP message types and their JSON mapping for observability batches; no
+# gRPC client (destination plugins send over HTTP).
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace", "logs", "metrics", "with-serde"] }
+prost = { version = "0.14", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # Sync HTTP for crash/error diagnostics upload (usable from panic hooks).
 # `rustls-no-provider`: ureq's `rustls` feature would compile ring as a second

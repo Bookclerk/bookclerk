@@ -1,0 +1,34 @@
+# Clippy lint configuration for bookclerk-observability.
+#
+# Clippy reads the first clippy.toml it finds walking up from the crate, so
+# this file repeats the workspace settings (root `clippy.toml`) and adds the
+# host spawn rule.
+
+# Public API only by default. Publish-crate CI sets CLIPPY_CONF_DIR to
+# `clippy-publish/` so `# Errors` / `# Panics` also cover private items there.
+# check-private-items = false
+
+# Tests may unwrap/expect; production code states its invariant or propagates.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+
+# Spawns (host crates only; see AGENTS.md, "Code standards"):
+# a task or thread started bare runs outside every `tracing` span, so its
+# log lines lose their trace and span ids. `bookclerk_config::task` keeps
+# the caller's span (`spawn`, `spawn_blocking`, `spawn_thread`, the
+# `JoinSetExt` methods) or starts long-lived work outside it on purpose
+# (`spawn_detached`), which then opens a root span per unit of work.
+disallowed-methods = [
+    { path = "tokio::spawn", reason = "a task or thread started bare runs outside every span, so its log lines lose their trace and span ids; use bookclerk_config::task (spawn keeps the caller's span, spawn_detached starts long-lived work that opens its own root spans)" },
+    { path = "tokio::task::spawn", reason = "a task or thread started bare runs outside every span, so its log lines lose their trace and span ids; use bookclerk_config::task (spawn keeps the caller's span, spawn_detached starts long-lived work that opens its own root spans)" },
+    { path = "tokio::task::spawn_blocking", reason = "a task or thread started bare runs outside every span, so its log lines lose their trace and span ids; use bookclerk_config::task (spawn keeps the caller's span, spawn_detached starts long-lived work that opens its own root spans)" },
+    { path = "tokio::task::spawn_local", reason = "a task or thread started bare runs outside every span, so its log lines lose their trace and span ids; use bookclerk_config::task (spawn keeps the caller's span, spawn_detached starts long-lived work that opens its own root spans)" },
+    { path = "tokio::task::JoinSet::spawn", reason = "a task or thread started bare runs outside every span, so its log lines lose their trace and span ids; use bookclerk_config::task (spawn keeps the caller's span, spawn_detached starts long-lived work that opens its own root spans)" },
+    { path = "tokio::task::JoinSet::spawn_blocking", reason = "a task or thread started bare runs outside every span, so its log lines lose their trace and span ids; use bookclerk_config::task (spawn keeps the caller's span, spawn_detached starts long-lived work that opens its own root spans)" },
+    { path = "tokio::runtime::Handle::spawn", reason = "a task or thread started bare runs outside every span, so its log lines lose their trace and span ids; use bookclerk_config::task (spawn keeps the caller's span, spawn_detached starts long-lived work that opens its own root spans)" },
+    { path = "tokio::runtime::Handle::spawn_blocking", reason = "a task or thread started bare runs outside every span, so its log lines lose their trace and span ids; use bookclerk_config::task (spawn keeps the caller's span, spawn_detached starts long-lived work that opens its own root spans)" },
+    { path = "tokio::runtime::Runtime::spawn", reason = "a task or thread started bare runs outside every span, so its log lines lose their trace and span ids; use bookclerk_config::task (spawn keeps the caller's span, spawn_detached starts long-lived work that opens its own root spans)" },
+    { path = "tokio::runtime::Runtime::spawn_blocking", reason = "a task or thread started bare runs outside every span, so its log lines lose their trace and span ids; use bookclerk_config::task (spawn keeps the caller's span, spawn_detached starts long-lived work that opens its own root spans)" },
+    { path = "std::thread::spawn", reason = "a task or thread started bare runs outside every span, so its log lines lose their trace and span ids; use bookclerk_config::task (spawn keeps the caller's span, spawn_detached starts long-lived work that opens its own root spans)" },
+    { path = "std::thread::Builder::spawn", reason = "a task or thread started bare runs outside every span, so its log lines lose their trace and span ids; use bookclerk_config::task (spawn keeps the caller's span, spawn_detached starts long-lived work that opens its own root spans)" },
+]

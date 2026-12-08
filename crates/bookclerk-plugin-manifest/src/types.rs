@@ -463,7 +463,7 @@ impl ObservabilityEncodingKind {
 
 /// Temporality a destination wants its metric sums and histograms in
 /// (`[observability].temporality`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TemporalityKind {
     /// Totals since the process started (the default, as most OTLP
