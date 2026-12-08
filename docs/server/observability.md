@@ -173,7 +173,7 @@ key has a default, so `{}` is valid: observability off.
 | `logs.level` | `info` | Least severe level sent: `trace`, `debug`, `info`, `warn`, `error` |
 | `logs.targets` | none | `target=level` overrides; the longest matching prefix wins (at most 64) |
 | `traces.enabled` | `false` | Record traces |
-| `traces.head_sampling_rate` | top-level rate | Decided once per trace, at its root span |
+| `traces.head_sampling_rate` | top-level rate | Decided once per trace, at its root span. A caller's `traceparent` sampled flag is not followed |
 | `metrics.enabled` | `true` | Record metrics |
 | `metrics.interval` | `60` | Seconds between collections, 10 to 3600 |
 | `metrics.built_in` | `true` | Record the built-in metrics |
