@@ -3136,8 +3136,8 @@ target's corpus or the coverage report:
   from its seeds, as before. Listing every artifact is disabled.
 
 If the image no longer has the methods the script replaces, the job fails
-instead of fuzzing with the stock lookup. Bump the image digest in both
-actions and `cflite-batch.yml` together, then re-test.
+instead of fuzzing with the stock lookup. Bump the image as described in
+[Run-fuzzers image](#run-fuzzers-image), then re-test.
 
 > [!IMPORTANT]
 > A crash found by the scheduled run is handled as a security report,
