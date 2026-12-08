@@ -10,7 +10,7 @@
 /// Windows AppContainer spawn (plan capabilities, ACL paths, CreateProcess).
 pub mod windows_spawn;
 
-/// Named-pipe SECURITY_ATTRIBUTES for AppContainer OAuth callback IPC.
+/// Named-pipe SECURITY_ATTRIBUTES for host-created AppContainer IPC pipes.
 pub mod windows_pipe;
 
 /// Bookclerk-owned AppContainer CreateProcess + Job Object launcher.

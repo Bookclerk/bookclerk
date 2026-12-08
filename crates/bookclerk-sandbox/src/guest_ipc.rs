@@ -1,9 +1,8 @@
 //! Short private directory for guest pathname sockets.
 //!
 //! macOS `sockaddr_un.sun_path` is 104 bytes, including the NUL. The guest
-//! Postgres mediator binds `{dir}/.s.PGSQL.<port>` there, and the host binds
-//! the OAuth callback socket in the same directory. `/tmp` itself is not
-//! granted.
+//! Postgres mediator binds `{dir}/.s.PGSQL.<port>` there. `/tmp` itself is
+//! not granted.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

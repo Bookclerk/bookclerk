@@ -478,8 +478,8 @@ search queries.
 Third-party (and newly installed) plugins need an explicit permission
 grant before **enable**, and again before **every external spawn**.
 Privileged delivery also checks individual bindings: spawn `config`,
-host-injected secrets, `work_fs` (jail `tmp` and streams), and OAuth
-callback proxy setup.
+host-injected secrets, `work_fs` (jail `tmp` and streams), and the
+browser sign-in route (`oauth`).
 
 ### Approving in Settings
 

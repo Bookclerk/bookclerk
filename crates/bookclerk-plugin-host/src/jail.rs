@@ -1159,15 +1159,10 @@ fn jail_net_policy(
     let denied = grant.is_some_and(|g| g.network_mode.eq_ignore_ascii_case("deny"));
     match plugin.manifest.jail_network_need() {
         // Only a workerd manifest reports `Listen`, and a workerd spawn is
-        // fronted (handled above); a native guest never gets a listener.
-        JailNetworkNeed::Listen => {
-            if denied {
-                NetPolicy::Deny
-            } else {
-                NetPolicy::OutboundListen
-            }
-        }
-        JailNetworkNeed::None => NetPolicy::Deny,
+        // always fronted (handled above; `SpawnPlan::resolve_with` refuses
+        // the direct transport for it). Fail closed rather than hand an
+        // unfronted guest a listener.
+        JailNetworkNeed::Listen | JailNetworkNeed::None => NetPolicy::Deny,
         JailNetworkNeed::Outbound => {
             if denied {
                 NetPolicy::Deny
