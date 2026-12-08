@@ -492,7 +492,8 @@ mod tests {
     #[test]
     fn times_before_the_epoch_are_zero() {
         assert_eq!(nanos(UNIX_EPOCH - Duration::from_secs(1)), 0);
-        assert_eq!(nanos(UNIX_EPOCH + Duration::from_nanos(9)), 9);
+        // Windows keeps `SystemTime` in 100 ns ticks, so a whole microsecond.
+        assert_eq!(nanos(UNIX_EPOCH + Duration::from_micros(9)), 9_000);
     }
 
     #[test]
