@@ -39,6 +39,8 @@ PluginErrorCode = Literal[
     "limit_exceeded",
     "rate_limited",
     "network_not_granted",
+    "transaction_aborted",
+    "outcome_unknown",
 ]
 """Stable `PluginError.code` strings. Unknown future codes are forwarded
 as-is; SDKs surface them as a local `unknown` while keeping the raw wire
@@ -9540,6 +9542,20 @@ class DbCapabilities(TypedDict):
             PostgreSQL `LISTEN`/`NOTIFY`). Hints never replace reading the database: a
             subscriber still re-reads on start, on `resynced` and on a slow safety
             sweep.
+        maxSessionHandles: Most snapshot and transaction handles one
+            `AdapterDatabaseSession` may hold open at once (`openSnapshot`,
+            `beginTransaction`). `0` means the adapter offers no handles; a BookclerkSQL
+            v2 adapter offers at least 2.
+        maxTransactionMillis: Longest lifetime, in milliseconds, `beginTransaction`
+            accepts. A request for more is clamped to it. `0` means the adapter offers
+            no read-write transactions.
+        maxSnapshotMillis: Longest lifetime, in milliseconds, `openSnapshot` accepts. A
+            request for more is clamped to it. `0` means the adapter offers no
+            snapshots.
+        maxAdapterHandles: Most snapshot and transaction handles open at once across
+            every session of this adapter process. A begin past it waits for one to
+            close, within the begin's lifetime, then fails with `unavailable`. `0` means
+            the adapter offers no handles.
     """
 
     sqlContractVersion: int
@@ -9567,6 +9583,10 @@ class DbCapabilities(TypedDict):
     maxStreamedResultBytes: int
     maxStreamedResultRows: int
     nativeSubscriptions: bool
+    maxSessionHandles: int
+    maxTransactionMillis: int
+    maxSnapshotMillis: int
+    maxAdapterHandles: int
 
 
 class DbBootstrapReplyOk(TypedDict):
@@ -9722,14 +9742,18 @@ IdentityExportReply = Union[
 
 
 class DbUnitHandle(TypedDict):
-    """Handle to an adapter-held consistent read view or staged unit, from
-    `AdapterDatabaseSession.openReadView` / `openStagedUnit`.
+    """Handle to an adapter-held read view, snapshot, transaction or staged unit,
+    from `AdapterDatabaseSession.openReadView` / `openSnapshot` /
+    `beginTransaction` / `openStagedUnit`.
 
     Attributes:
-        id: Opaque adapter-chosen id, valid only on the session that opened it.
+        id: Opaque, unguessable adapter-chosen id, valid only on the session that opened
+            it and only while the handle is open. 1 to 128 bytes of ASCII letters,
+            digits, `-`, `_`, `.` or `:`; the host refuses any other id.
         replacesInPlace: Staged units only: true when `commitStagedUnit` replaces the
             live unit under its existing identity; false when it answers a new `unitRef`
-            the host must rebind to. Always false for read views.
+            the host must rebind to. Always false for read views, snapshots and
+            transactions.
     """
 
     id: str
@@ -9768,7 +9792,9 @@ DbUnitHandleReply = Union[
     DbUnitHandleReplyOk,
     DbUnitHandleReplyErr,
 ]
-"""Result union of `AdapterDatabaseSession.openReadView` / `openStagedUnit`."""
+"""Result union of `AdapterDatabaseSession.openReadView` / `openSnapshot` /
+`beginTransaction` / `openStagedUnit`.
+"""
 
 
 class StagedUnitCommit(TypedDict):
@@ -9983,7 +10009,8 @@ class AdapterDatabaseSession(Protocol):
         ...
 
     async def execute_on_handle(self, handle: str, request: AdapterExecuteRequest) -> ExecuteResultReply:
-        """Run one atomic batch on a read view (reads only) or a staged unit.
+        """Run one atomic batch on a read view or snapshot (reads only), inside an
+        open transaction (no commit of its own), or on a staged unit.
 
         Args:
             handle: `DbUnitHandle.id` from this session.
@@ -10041,8 +10068,9 @@ class AdapterDatabaseSession(Protocol):
         ...
 
     async def close_handle(self, handle: str) -> EmptyReply:
-        """Release a read view, or discard an uncommitted staged unit. Unknown or
-        already-closed handles are success.
+        """Release a read view, a snapshot or a transaction (rolling it back), or
+        discard an uncommitted staged unit. Unknown or already-closed handles
+        are success.
 
         Args:
             handle: `DbUnitHandle.id` from this session.
@@ -10086,6 +10114,74 @@ class AdapterDatabaseSession(Protocol):
 
         Args:
             subscription: `DbSubscription.id` from this session.
+
+        Returns:
+            ``EmptyReply``
+        """
+        ...
+
+    async def open_snapshot(self, lifetime_millis: int) -> DbUnitHandleReply:
+        """Open a read-only snapshot: every batch through `executeOnHandle` sees
+        the one point in time fixed before this call returns, and anything but
+        a `SELECT` is refused. The adapter ends the snapshot itself when its
+        lifetime passes. `unsupported` when `maxSnapshotMillis` is `0`;
+        `unavailable` when the session or adapter handle budget stays full.
+
+        Args:
+            lifetime_millis: Requested lifetime; `0` means 30 s; clamped to
+                `maxSnapshotMillis`.
+
+        Returns:
+            ``DbUnitHandleReply``
+        """
+        ...
+
+    async def begin_transaction(self, lifetime_millis: int, label: str) -> DbUnitHandleReply:
+        """Begin a serializable read-write transaction pinned to one connection.
+        Batches through `executeOnHandle` run in order inside it; nothing is
+        visible to others until `commitTransaction`. When the lifetime passes
+        before commit is sent, the adapter cancels running work, rolls back and
+        refuses further calls (a commit already sent may still finish after the
+        lifetime, so elapsed time alone does not prove a rollback).
+        `unsupported` when `maxTransactionMillis` is `0`; `unavailable` or
+        `deadline_exceeded` when no connection or writer frees up within the
+        lifetime.
+
+        Args:
+            lifetime_millis: Requested lifetime; `0` means 2 s; clamped to
+                `maxTransactionMillis`.
+            label: Host operation name, for the adapter's logs only.
+
+        Returns:
+            ``DbUnitHandleReply``
+        """
+        ...
+
+    async def commit_transaction(self, handle: str) -> EmptyReply:
+        """Commit a transaction and close its handle. `ok` means committed;
+        `outcome_unknown` means commit was sent without confirmation (also an
+        absent result or an error whose code is not an ABI error code);
+        `transaction_aborted` means a retryable confirmed rollback; any other
+        ABI error code means a confirmed rollback of this commit. A handle the adapter no longer holds answers
+        `not_found`, which says nothing about an earlier commit of that handle
+        (its reply may have been lost after the engine committed), so it never
+        resolves an earlier `outcome_unknown`: the caller reconciles that from
+        its own receipt.
+
+        Args:
+            handle: Transaction `DbUnitHandle.id` from this session.
+
+        Returns:
+            ``EmptyReply``
+        """
+        ...
+
+    async def rollback_transaction(self, handle: str) -> EmptyReply:
+        """Roll a transaction back and close its handle. An unknown, expired or
+        already-closed transaction is success.
+
+        Args:
+            handle: Transaction `DbUnitHandle.id` from this session.
 
         Returns:
             ``EmptyReply``

@@ -511,7 +511,7 @@ export type SettingGrantState = (typeof SETTING_GRANT_STATES)[number];
  *
  * Wire strings of `PluginErrorCode` in ordinal order (snake_case `Text` codes).
  */
-export const PLUGIN_ERROR_CODES = ["invalid_params", "unauthorized", "forbidden", "not_found", "unavailable", "unsupported", "internal", "payload_too_large", "deadline_exceeded", "invalid_cursor", "cancelled", "conflict", "limit_exceeded", "rate_limited", "network_not_granted"] as const;
+export const PLUGIN_ERROR_CODES = ["invalid_params", "unauthorized", "forbidden", "not_found", "unavailable", "unsupported", "internal", "payload_too_large", "deadline_exceeded", "invalid_cursor", "cancelled", "conflict", "limit_exceeded", "rate_limited", "network_not_granted", "transaction_aborted", "outcome_unknown"] as const;
 
 /** Union of `PLUGIN_ERROR_CODES` wire names. */
 export type PluginErrorCode = (typeof PLUGIN_ERROR_CODES)[number];

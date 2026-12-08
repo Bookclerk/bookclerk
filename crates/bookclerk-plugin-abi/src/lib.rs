@@ -73,6 +73,7 @@ pub mod ai;
 pub mod backup_ops;
 pub mod db;
 pub mod db_execute;
+pub mod db_handles;
 pub mod db_notify;
 mod db_rpc;
 pub mod db_stream;
@@ -189,6 +190,12 @@ pub use db_execute::{
     POSTGRES_MAX_SCHEMA_COLUMNS, SQLITE_MAX_BINDS, SQLITE_MAX_FUNCTION_ARGS,
     SQLITE_MAX_PATTERN_BYTES, SQLITE_MAX_SCHEMA_COLUMNS, SQL_CONTRACT_VERSION,
 };
+pub use db_handles::{
+    granted_lifetime, validate_handle_id, SnapshotOptions, TransactionOptions,
+    DEFAULT_SNAPSHOT_MILLIS, DEFAULT_TRANSACTION_MILLIS, FIRST_PARTY_MAX_ADAPTER_HANDLES,
+    FIRST_PARTY_MAX_SESSION_HANDLES, HOST_MAX_SNAPSHOT_MILLIS, HOST_MAX_TRANSACTION_MILLIS,
+    MAX_HANDLE_ID_BYTES,
+};
 pub use db_notify::{DbCommitNotice, DbNotifications, DbSubscriptionId, SubscriptionChannel};
 pub use db_value::{db_type_from_declared, normalize_db_value_for_column, DbType, DbValue};
 pub use error::{LimitExceeded, PluginError, PluginErrorCode, Result, REFRESH_KEPT_ELSEWHERE};
@@ -260,7 +267,7 @@ pub use sql_types::{
 };
 
 #[cfg(feature = "host")]
-pub use host_roles::{AdapterTransaction, HostAdapterDatabaseSession};
+pub use host_roles::HostAdapterDatabaseSession;
 #[cfg(feature = "host")]
 pub use host_rpc::HostAdapterDatabaseSessionClient;
 
@@ -364,19 +371,19 @@ pub use roles::{
 #[cfg(feature = "host")]
 pub use rpc::AdapterSessionHandle;
 pub use rpc::{
-    byte_source_from_async_read, connect_plugin, connect_socket_broker, decode_empty_reply_bytes,
-    decode_plugin_error_bytes, pull_byte_source_to_writer, read_delete_if_match,
-    roundtrip_event_read_message, roundtrip_socket_message, roundtrip_webhook_message,
-    serve_plugin, serve_plugin_stdio, serve_socket_broker, AiModelsClient, AiRunnerClient,
-    ContentSourceClient, DatabaseClient, DestinationClient, DestinationServer, EventConsumerClient,
-    EventPublisherClient, EventReadCodec, EventReadMessage, HostBindings, IngressClient,
-    JobRunnerClient, KvNamespaceClient, MediaDownloaderClient, MetadataFilesClient,
-    MetadataProviderClient, NoOrigin, NotificationRaiserClient, NotifierClient,
-    ObservabilityDestinationClient, OidcClient, OpenedEntrypoints, OriginClient, PluginCliClient,
-    PluginClient, PluginServer, ProvisioningClient, QueueConsumerClient, QueueProducerClient,
-    RemoteLibraryClient, ScheduledHandlerClient, SocketCodec, SocketHandlerClient,
-    SocketWireMessage, SocketsClient, SourceClient, SourceServer, WebhookCodec,
-    WebhookHandlerClient, WebhookWireMessage, WebhooksClient,
+    byte_source_from_async_read, connect_plugin, connect_socket_broker, decode_commit_reply_bytes,
+    decode_empty_reply_bytes, decode_plugin_error_bytes, pull_byte_source_to_writer,
+    read_delete_if_match, roundtrip_event_read_message, roundtrip_socket_message,
+    roundtrip_webhook_message, serve_plugin, serve_plugin_stdio, serve_socket_broker,
+    AiModelsClient, AiRunnerClient, ContentSourceClient, DatabaseClient, DestinationClient,
+    DestinationServer, EventConsumerClient, EventPublisherClient, EventReadCodec, EventReadMessage,
+    HostBindings, IngressClient, JobRunnerClient, KvNamespaceClient, MediaDownloaderClient,
+    MetadataFilesClient, MetadataProviderClient, NoOrigin, NotificationRaiserClient,
+    NotifierClient, ObservabilityDestinationClient, OidcClient, OpenedEntrypoints, OriginClient,
+    PluginCliClient, PluginClient, PluginServer, ProvisioningClient, QueueConsumerClient,
+    QueueProducerClient, RemoteLibraryClient, ScheduledHandlerClient, SocketCodec,
+    SocketHandlerClient, SocketWireMessage, SocketsClient, SourceClient, SourceServer,
+    WebhookCodec, WebhookHandlerClient, WebhookWireMessage, WebhooksClient,
 };
 pub use rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, HealthOk, JobCheckpoint, JobInvocation,

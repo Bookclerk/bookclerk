@@ -257,22 +257,61 @@ row it lands in can then never be read back. Check what you store against
 
 ## Interactive transactions
 
-External database adapters refuse `begin()`: the adapter session answers
-`unsupported: interactive adapter transactions`, and the hosted demo runs
-on such an adapter. Host code writes the way a plugin does, as one atomic
-batch (`LibraryStore::execute_host_batch`) or a named atomic operation.
-`crates/bookclerk-library/clippy.toml` disallows
-`sea_orm::TransactionTrait::begin` in the library crate, so a new
-interactive transaction fails Clippy; the native-connection tools (backend
-migration, backup restore) and the in-process fallbacks a store without an
-atomic backend takes carry a narrow allow with the reason beside it.
+Host code writes as one atomic batch (`LibraryStore::execute_host_batch`),
+as a named atomic operation, or as a **named store transaction** through
+`LibraryStore::run_store_transaction`. Prefer the batch when one round trip
+does the job; reach for a store transaction when the guarded-SQL version
+would need control rows or statements nobody can review.
 
-> [!NOTE]
-> [BookclerkSQL v2](../adr/bookclerk-sql-v2.md) plans two adapter-held
-> handles for host code: snapshot reads, and read-write transactions
-> reached only through named, deadline-bound `LibraryStore` operations.
-> Raw `begin()` stays disallowed. Until those handles land, write as a
-> batch.
+A store transaction:
+
+- names the operation and its version, and carries a stable operation id
+  and a fingerprint of its inputs (`StoreOperation::new`);
+- runs on an adapter transaction handle, `SERIALIZABLE` on PostgreSQL and
+  `BEGIN IMMEDIATE` on SQLite, that lives 2 seconds by default and 10
+  seconds at most (`with_lifetime`); the adapter rolls it back when it
+  expires;
+- claims its receipt as its first write and records the result with it,
+  so a retry or a second caller with the same id gets the committed result
+  back (`StoreOutcome::replayed`) instead of running the body again. A
+  receipt answers for 24 hours from when the successful attempt claimed it
+  (`STORE_RECEIPT_HORIZON_HOURS`); after that the same id runs the body
+  again, so a caller that may retry later than that needs its own guard
+  against repeating the write;
+- retries only an abort the engine marks retryable (`transaction_aborted`:
+  a serialization failure, a deadlock victim, SQLite busy), at most 4
+  attempts inside one operation deadline, 10 seconds unless the operation
+  sets another with `with_deadline`. No attempt sends its commit once that
+  deadline has passed; a commit sent just before it may reach the adapter
+  and land just after it (the handle's lifetime, granted from the time left
+  when the attempt began, still bounds it), and its receipt settles it;
+- answers `LibraryError::OutcomeUnknown` with the operation id when commit
+  was sent and no answer came back and the receipt cannot settle it yet;
+  calling again with the same id resumes it.
+
+The body runs database statements only: no plugin call, HTTP request,
+media work or clock wait inside it, and side effects happen only once
+`run_store_transaction` confirms the commit (it answers `Ok`, not
+`OutcomeUnknown`) or through the outbox. Values a retry must
+see unchanged (ids, timestamps, random tokens) are computed before the
+call. `scripts/check-db-plugin-isolation.py` flags a store transaction
+opened outside `bookclerk-library`'s store modules, a body passed by name
+rather than inline as a closure (it could not be checked), and a body that
+reads the clock, draws a random id, sleeps, fetches or spawns.
+
+`crates/bookclerk-library/clippy.toml` still disallows
+`sea_orm::TransactionTrait::begin` in the library crate, so a raw
+interactive transaction fails Clippy; the store transaction's native path
+(a store with no database plugin), the native-connection tools (backend
+migration, backup restore) and the in-process fallbacks a store without an
+atomic backend takes carry a narrow allow with the reason beside it. On an
+adapter-backed connection a raw `begin()` opens a transaction handle with
+the 10-second cap rather than failing, so code outside the library crate
+that still uses one must start its commit within that time. A commit that
+starts before the cap may finish after it.
+
+See [transaction handles](sql-contract/v2.md#read-write-transaction-handles)
+for what the adapter guarantees.
 
 A store with no database plugin (a local tool, or a test outside the kit)
 runs named atomic operations on its own SQLite connection. It holds each

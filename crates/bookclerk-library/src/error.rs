@@ -289,6 +289,20 @@ pub enum LibraryError {
     #[error("{0}")]
     LimitExceeded(bookclerk_plugin_abi::LimitExceeded),
 
+    /// A store transaction's commit was sent and its outcome could not be
+    /// confirmed (see [`crate::LibraryStore::run_store_transaction`]).
+    ///
+    /// Nothing is known to have committed or rolled back. Resume with the
+    /// same operation: its receipt answers if the commit landed, and its
+    /// claim keeps the body from running twice if it did not.
+    #[error("outcome unknown for store operation {operation_id}: {message}")]
+    OutcomeUnknown {
+        /// The operation id to resume with.
+        operation_id: String,
+        /// What cut the commit off.
+        message: String,
+    },
+
     /// Catch-all for otherwise unclassified failures.
     #[error(transparent)]
     Other(#[from] anyhow::Error),
@@ -350,7 +364,8 @@ impl LibraryError {
             | Self::InvalidEmail
             | Self::Conflict(_)
             | Self::Forbidden(_)
-            | Self::Invalid(_) => None,
+            | Self::Invalid(_)
+            | Self::OutcomeUnknown { .. } => None,
         }
     }
 

@@ -327,26 +327,11 @@ enum Work {
         unit_ref: String,
         reply: oneshot::Sender<Result<()>>,
     },
-    DbBegin {
-        isolation: bookclerk_plugin_abi::IsolationReq,
-        reply: oneshot::Sender<Result<()>>,
-    },
-    DbCommit {
-        reply: oneshot::Sender<Result<()>>,
-    },
-    DbRollback {
-        reply: oneshot::Sender<Result<()>>,
-    },
     DbCapabilities {
         reply: oneshot::Sender<Result<bookclerk_plugin_sdk::DbCapabilities>>,
     },
     DbBootstrap {
         reply: oneshot::Sender<Result<bookclerk_plugin_sdk::DbBootstrap>>,
-    },
-    DbTxnExecuteRequest {
-        request: bookclerk_plugin_abi::AdapterExecuteRequest,
-        cancel: Arc<AtomicBool>,
-        reply: oneshot::Sender<Result<bookclerk_plugin_sdk::ExecuteReply>>,
     },
     /// Opens an isolated adapter session for one named plugin database binding.
     DbOpenBinding {
@@ -355,29 +340,6 @@ enum Work {
         /// Per-binding open values (host-private connect params).
         values: BindingValues,
         reply: oneshot::Sender<Result<bookclerk_plugin_sdk::DbCapabilities>>,
-    },
-    /// Begin a vat-held transaction on a named plugin database binding.
-    DbBeginBinding {
-        name: String,
-        isolation: bookclerk_plugin_abi::IsolationReq,
-        reply: oneshot::Sender<Result<()>>,
-    },
-    /// Commit the vat-held binding transaction.
-    DbCommitBinding {
-        name: String,
-        reply: oneshot::Sender<Result<()>>,
-    },
-    /// Roll back the vat-held binding transaction.
-    DbRollbackBinding {
-        name: String,
-        reply: oneshot::Sender<Result<()>>,
-    },
-    /// Typed execute on the vat-held binding transaction.
-    DbTxnExecuteBindingRequest {
-        name: String,
-        request: bookclerk_plugin_abi::AdapterExecuteRequest,
-        cancel: Arc<AtomicBool>,
-        reply: oneshot::Sender<Result<bookclerk_plugin_sdk::ExecuteReply>>,
     },
     DbBackup {
         binding: Option<String>,
@@ -424,6 +386,11 @@ enum DbWork {
         kind: BackupKind,
         /// Reply channel.
         reply: oneshot::Sender<Result<BackupOutcome>>,
+        /// For a snapshot or transaction open: resolves once the caller
+        /// has taken the handle out of `reply`. Dropped instead (the caller
+        /// left after the reply was sent but before it read it), the vat
+        /// closes the handle rather than leave it open for nobody.
+        adopted: Option<oneshot::Receiver<()>>,
     },
 }
 
@@ -464,17 +431,9 @@ impl Work {
             Work::DatabaseMigrations { .. } => "database_migrations",
             Work::DbOpen { .. } => "db_open",
             Work::DbDropUnit { .. } => "db_drop_unit",
-            Work::DbBegin { .. } => "db_begin",
-            Work::DbCommit { .. } => "db_commit",
-            Work::DbRollback { .. } => "db_rollback",
             Work::DbCapabilities { .. } => "db_capabilities",
             Work::DbBootstrap { .. } => "db_bootstrap",
-            Work::DbTxnExecuteRequest { .. } => "db_txn_execute_request",
             Work::DbOpenBinding { .. } => "db_open_binding",
-            Work::DbBeginBinding { .. } => "db_begin_binding",
-            Work::DbCommitBinding { .. } => "db_commit_binding",
-            Work::DbRollbackBinding { .. } => "db_rollback_binding",
-            Work::DbTxnExecuteBindingRequest { .. } => "db_txn_execute_binding_request",
             Work::DbBackup { .. } => "db_backup",
         }
     }
@@ -566,6 +525,14 @@ enum BackupKind {
     CommitStagedUnit(String),
     /// `AdapterDatabaseSession.closeHandle`.
     CloseHandle(String),
+    /// `AdapterDatabaseSession.openSnapshot`.
+    OpenSnapshot(bookclerk_plugin_abi::SnapshotOptions),
+    /// `AdapterDatabaseSession.beginTransaction`.
+    BeginTransaction(bookclerk_plugin_abi::TransactionOptions),
+    /// `AdapterDatabaseSession.commitTransaction`.
+    CommitTransaction(String),
+    /// `AdapterDatabaseSession.rollbackTransaction`.
+    RollbackTransaction(String),
     /// `AdapterDatabaseSession.subscribe`.
     Subscribe(Vec<bookclerk_plugin_abi::SubscriptionChannel>),
     /// `AdapterDatabaseSession.awaitNotifications`.
@@ -585,11 +552,19 @@ impl BackupKind {
     /// (on reserved control slots).
     fn beside_loop_ingress(&self) -> Option<Ingress<'static>> {
         match self {
-            Self::OpenReadView => Some(Ingress::ViewOpen),
+            // A snapshot or transaction open can wait in the adapter for a
+            // connection or the writer, exactly like a read view open.
+            Self::OpenReadView | Self::OpenSnapshot(_) | Self::BeginTransaction(_) => {
+                Some(Ingress::ViewOpen)
+            }
             Self::ExecuteOnHandle { request, .. } => Some(Ingress::Handle {
                 request_bytes: crate::vat_admission::request_bytes(request),
                 deadline_unix_ms: request.request.deadline_unix_ms,
             }),
+            // Ending a transaction runs beside the loop on lanes of its
+            // own, so neither a busy loop nor batches filling the handle
+            // lanes keep a commit or rollback from the adapter.
+            Self::CommitTransaction(_) | Self::RollbackTransaction(_) => Some(Ingress::HandleEnd),
             // A subscribe can wait for the listener to connect and a wait
             // holds its lane for seconds: never on the loop.
             Self::Subscribe(_) | Self::AwaitNotifications { .. } => Some(Ingress::Subscription),
@@ -614,7 +589,11 @@ impl BackupKind {
     fn deadline_unix_ms(&self) -> u64 {
         match self {
             Self::ExecuteOnHandle { request, .. } => request.request.deadline_unix_ms,
-            Self::OpenReadView
+            Self::OpenSnapshot(_)
+            | Self::BeginTransaction(_)
+            | Self::CommitTransaction(_)
+            | Self::RollbackTransaction(_)
+            | Self::OpenReadView
             | Self::OpenStagedUnit
             | Self::ExportHandleIdentity(_)
             | Self::ImportHandleIdentity(..)
@@ -630,28 +609,6 @@ impl BackupKind {
             | Self::PrepareUnitRestore
             | Self::DropUserRelations(_)
             | Self::AssertRestoreConstraints => 0,
-        }
-    }
-
-    fn is_handle_call(&self) -> bool {
-        match self {
-            Self::OpenReadView
-            | Self::OpenStagedUnit
-            | Self::ExecuteOnHandle { .. }
-            | Self::ExportHandleIdentity(_)
-            | Self::ImportHandleIdentity(..)
-            | Self::AssertHandleConstraints(_)
-            | Self::CommitStagedUnit(_)
-            | Self::CloseHandle(_)
-            | Self::Subscribe(_)
-            | Self::AwaitNotifications { .. }
-            | Self::Unsubscribe(_) => true,
-            Self::ExportIdentity
-            | Self::ImportIdentity(_)
-            | Self::ListUserRelations
-            | Self::PrepareUnitRestore
-            | Self::DropUserRelations(_)
-            | Self::AssertRestoreConstraints => false,
         }
     }
 }
@@ -2560,134 +2517,13 @@ impl PluginSession {
             .await
     }
 
-    /// Typed `AdapterTransaction.execute` on the vat-held open transaction.
+    /// Adapter backup or handle primitive on the library or binding session.
     ///
-    /// # Errors
-    ///
-    /// Returns a plugin error when no transaction is open, the guest rejects
-    /// the call, or `cancel` is set.
-    pub async fn db_txn_execute_request(
-        &self,
-        request: bookclerk_plugin_abi::AdapterExecuteRequest,
-        cancel: Arc<AtomicBool>,
-    ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
-        begin_batch(None, "transaction", &request.request, true)
-            .run(
-                self.call_as(Ingress::Control, |reply| Work::DbTxnExecuteRequest {
-                    request,
-                    cancel,
-                    reply,
-                }),
-            )
-            .await
-    }
-
-    /// Begin a vat-held transaction.
-    ///
-    /// # Errors
-    ///
-    /// Returns a plugin error when begin fails.
-    pub async fn db_begin(&self, isolation: bookclerk_plugin_abi::IsolationReq) -> Result<()> {
-        self.call(|reply| Work::DbBegin { isolation, reply }).await
-    }
-
-    /// Commit the vat-held transaction.
-    ///
-    /// # Errors
-    ///
-    /// Returns a plugin error when commit fails.
-    pub async fn db_commit(&self) -> Result<()> {
-        self.call_as(Ingress::Control, |reply| Work::DbCommit { reply })
-            .await
-    }
-
-    /// Roll back the vat-held transaction.
-    ///
-    /// # Errors
-    ///
-    /// Returns a plugin error when rollback fails.
-    pub async fn db_rollback(&self) -> Result<()> {
-        self.call_as(Ingress::Control, |reply| Work::DbRollback { reply })
-            .await
-    }
-
-    /// Begin a transaction on a named plugin database binding.
-    ///
-    /// # Errors
-    ///
-    /// Returns when the binding is not open or begin fails.
-    pub async fn db_begin_binding(
-        &self,
-        name: &str,
-        isolation: bookclerk_plugin_abi::IsolationReq,
-    ) -> Result<()> {
-        let name = name.to_string();
-        self.call(|reply| Work::DbBeginBinding {
-            name,
-            isolation,
-            reply,
-        })
-        .await
-    }
-
-    /// Commit a named plugin database binding transaction.
-    ///
-    /// # Errors
-    ///
-    /// Returns when no binding transaction is open or commit fails.
-    pub async fn db_commit_binding(&self, name: &str) -> Result<()> {
-        let name = name.to_string();
-        self.call_as(Ingress::Control, |reply| Work::DbCommitBinding {
-            name,
-            reply,
-        })
-        .await
-    }
-
-    /// Roll back a named plugin database binding transaction.
-    ///
-    /// # Errors
-    ///
-    /// Returns when no binding transaction is open or rollback fails.
-    pub async fn db_rollback_binding(&self, name: &str) -> Result<()> {
-        let name = name.to_string();
-        self.call_as(Ingress::Control, |reply| Work::DbRollbackBinding {
-            name,
-            reply,
-        })
-        .await
-    }
-
-    /// Typed execute on the vat-held binding transaction.
-    ///
-    /// # Errors
-    ///
-    /// Returns when no binding transaction is open or the guest rejects the call.
-    pub async fn db_txn_execute_binding_request(
-        &self,
-        name: &str,
-        request: bookclerk_plugin_abi::AdapterExecuteRequest,
-        cancel: Arc<AtomicBool>,
-    ) -> Result<bookclerk_plugin_sdk::ExecuteReply> {
-        let name = name.to_string();
-        begin_batch(Some(&name), "transaction", &request.request, true)
-            .run(
-                self.call_as(Ingress::Control, |reply| Work::DbTxnExecuteBindingRequest {
-                    name,
-                    request,
-                    cancel,
-                    reply,
-                }),
-            )
-            .await
-    }
-
-    /// Adapter backup primitive on the library or binding session (uses the open txn when present).
-    ///
-    /// Opening a read view and a batch on a handle run beside the vat's
-    /// loop on lanes of their own; the rest (handle maintenance and close,
-    /// backup steps on an open transaction) take reserved control slots, so
-    /// a saturated session can still close what it opened.
+    /// Opening a read view, snapshot or transaction, a batch on a handle,
+    /// and ending a transaction run beside the vat's loop on lanes of their
+    /// own; the rest (handle maintenance and close, backup steps) take
+    /// reserved control slots, so a saturated session can still close what
+    /// it opened.
     async fn db_backup(&self, binding: Option<&str>, kind: BackupKind) -> Result<BackupOutcome> {
         let binding = binding.map(str::to_string);
         if let Some(ingress) = kind.beside_loop_ingress() {
@@ -2696,6 +2532,7 @@ impl PluginSession {
                     binding,
                     kind,
                     reply,
+                    adopted: None,
                 })
                 .await;
         }
@@ -2705,6 +2542,42 @@ impl PluginSession {
             reply,
         })
         .await
+    }
+
+    /// Opens a snapshot or transaction handle beside the vat loop, and
+    /// tells the vat once the handle is in this caller's hands, so a caller
+    /// that leaves after the vat replied (but before it read the reply)
+    /// does not leave the handle open until its lifetime ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the session is closed or the adapter refuses the open.
+    async fn db_open_handle(
+        &self,
+        binding: Option<&str>,
+        kind: BackupKind,
+    ) -> Result<bookclerk_plugin_abi::DbUnitHandle> {
+        let binding = binding.map(str::to_string);
+        let (adopt, adopted) = oneshot::channel();
+        let ingress = kind
+            .beside_loop_ingress()
+            .ok_or_else(|| PluginError::message("not a handle open"))?;
+        let out = self
+            .call_db(ingress, |reply| DbWork::Handle {
+                binding,
+                kind,
+                reply,
+                adopted: Some(adopted),
+            })
+            .await?;
+        match out {
+            BackupOutcome::Handle(handle) => {
+                // The vat may already have gone; the handle went with it.
+                let _ = adopt.send(());
+                Ok(handle)
+            }
+            _ => Err(PluginError::message("unexpected backup reply")),
+        }
     }
 
     /// Identity high-water from the adapter (open txn if any).
@@ -3024,6 +2897,80 @@ impl PluginSession {
             _ => Err(PluginError::message("unexpected unsubscribe reply")),
         }
     }
+
+    /// Opens an adapter-held snapshot (`openSnapshot`): one point in time,
+    /// `SELECT` only, ended by the adapter when its lifetime passes.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the session is closed or the adapter refuses
+    /// (`unsupported` without `maxSnapshotMillis`, `unavailable` when its
+    /// handle budget stays full).
+    pub async fn db_open_snapshot(
+        &self,
+        binding: Option<&str>,
+        options: bookclerk_plugin_abi::SnapshotOptions,
+    ) -> Result<bookclerk_plugin_abi::DbUnitHandle> {
+        self.db_open_handle(binding, BackupKind::OpenSnapshot(options))
+            .await
+    }
+
+    /// Begins an adapter-held serializable transaction
+    /// (`beginTransaction`), rolled back by the adapter when its lifetime
+    /// passes before commit is sent.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the session is closed or the adapter refuses
+    /// (`unsupported` without `maxTransactionMillis`, `unavailable` or
+    /// `deadline_exceeded` when no connection or writer frees up in time).
+    pub async fn db_begin_transaction(
+        &self,
+        binding: Option<&str>,
+        options: bookclerk_plugin_abi::TransactionOptions,
+    ) -> Result<bookclerk_plugin_abi::DbUnitHandle> {
+        self.db_open_handle(binding, BackupKind::BeginTransaction(options))
+            .await
+    }
+
+    /// Commits a transaction handle (`commitTransaction`).
+    ///
+    /// `Ok` means committed. A failure the adapter did not answer with a
+    /// typed code (the guest exited, the call was cut off or refused) comes
+    /// back as `outcome_unknown`, because the commit may already have been
+    /// sent: only the caller's reconciliation can tell.
+    ///
+    /// # Errors
+    ///
+    /// `transaction_aborted` for a retryable confirmed rollback,
+    /// `outcome_unknown` when the outcome is unknown, and any other code
+    /// for a confirmed rollback.
+    pub async fn db_commit_transaction(&self, binding: Option<&str>, handle: &str) -> Result<()> {
+        match self
+            .db_backup(binding, BackupKind::CommitTransaction(handle.to_string()))
+            .await
+        {
+            Ok(BackupOutcome::Unit) => Ok(()),
+            Ok(_) => Err(PluginError::message("unexpected backup reply")),
+            Err(err) => Err(commit_failure(err)),
+        }
+    }
+
+    /// Rolls a transaction handle back (`rollbackTransaction`); unknown or
+    /// expired handles are success.
+    ///
+    /// # Errors
+    ///
+    /// Returns when the session is closed or the adapter cannot roll back.
+    pub async fn db_rollback_transaction(&self, binding: Option<&str>, handle: &str) -> Result<()> {
+        match self
+            .db_backup(binding, BackupKind::RollbackTransaction(handle.to_string()))
+            .await?
+        {
+            BackupOutcome::Unit => Ok(()),
+            _ => Err(PluginError::message("unexpected backup reply")),
+        }
+    }
 }
 
 impl Drop for PluginSession {
@@ -3031,6 +2978,30 @@ impl Drop for PluginSession {
         self.authority_fence.store(true, Ordering::SeqCst);
         crate::authority::unregister_session(&self.authority_fence);
         self.stop.request();
+    }
+}
+
+/// What a failed `commitTransaction` means to its caller: a typed answer
+/// from the adapter stands, and anything else (the guest exited, the call
+/// was cut off, refused or fenced) is `outcome_unknown`, because the
+/// commit may have reached the database first.
+///
+/// # Arguments
+///
+/// * `err` - The failure the commit call returned.
+///
+/// # Returns
+///
+/// `err` when the adapter answered it with a wire code, else an
+/// `outcome_unknown` error naming the cause.
+fn commit_failure(err: PluginError) -> PluginError {
+    match err {
+        PluginError::Abi { .. }
+        | PluginError::RateLimited { .. }
+        | PluginError::RefreshKeptElsewhere(_) => err,
+        other => PluginError::from_abi_error(bookclerk_plugin_abi::PluginError::outcome_unknown(
+            format!("transaction commit outcome unknown: {other}"),
+        )),
     }
 }
 
@@ -3161,49 +3132,23 @@ async fn backup_on_session(
             session.unsubscribe(&subscription).await.map_err(map_abi)?;
             Ok(BackupOutcome::Unit)
         }
-    }
-}
-
-async fn backup_on_txn(
-    txn: &mut dyn bookclerk_plugin_abi::AdapterTransaction,
-    kind: BackupKind,
-) -> Result<BackupOutcome> {
-    match kind {
-        BackupKind::ExportIdentity => Ok(BackupOutcome::Identity(
-            txn.export_identity().await.map_err(map_abi)?,
+        BackupKind::OpenSnapshot(options) => Ok(BackupOutcome::Handle(
+            session.open_snapshot(options).await.map_err(map_abi)?,
         )),
-        BackupKind::ImportIdentity(rows) => {
-            txn.import_identity(&rows).await.map_err(map_abi)?;
-            Ok(BackupOutcome::Unit)
-        }
-        BackupKind::ListUserRelations => Ok(BackupOutcome::Names(
-            txn.list_user_relations().await.map_err(map_abi)?,
+        BackupKind::BeginTransaction(options) => Ok(BackupOutcome::Handle(
+            session.begin_transaction(options).await.map_err(map_abi)?,
         )),
-        BackupKind::PrepareUnitRestore => {
-            txn.prepare_unit_restore().await.map_err(map_abi)?;
+        BackupKind::CommitTransaction(handle) => {
+            session.commit_transaction(&handle).await.map_err(map_abi)?;
             Ok(BackupOutcome::Unit)
         }
-        BackupKind::DropUserRelations(names) => {
-            txn.drop_user_relations(&names).await.map_err(map_abi)?;
+        BackupKind::RollbackTransaction(handle) => {
+            session
+                .rollback_transaction(&handle)
+                .await
+                .map_err(map_abi)?;
             Ok(BackupOutcome::Unit)
         }
-        BackupKind::AssertRestoreConstraints => {
-            txn.assert_restore_constraints().await.map_err(map_abi)?;
-            Ok(BackupOutcome::Unit)
-        }
-        BackupKind::OpenReadView
-        | BackupKind::OpenStagedUnit
-        | BackupKind::ExecuteOnHandle { .. }
-        | BackupKind::ExportHandleIdentity(_)
-        | BackupKind::ImportHandleIdentity(..)
-        | BackupKind::AssertHandleConstraints(_)
-        | BackupKind::CommitStagedUnit(_)
-        | BackupKind::CloseHandle(_)
-        | BackupKind::Subscribe(_)
-        | BackupKind::AwaitNotifications { .. }
-        | BackupKind::Unsubscribe(_) => Err(PluginError::message(
-            "database unit handles and subscriptions run on the adapter session, not a transaction",
-        )),
     }
 }
 
@@ -3334,7 +3279,73 @@ fn spawn_db_call<T, F>(
     T: 'static,
     F: std::future::Future<Output = Result<T>> + 'static,
 {
-    let Some(reply) = gate_queued_call(reply, &session_cancel, &cancel, deadline_unix_ms) else {
+    spawn_db_call_ending(
+        calls,
+        admission,
+        deadline_unix_ms,
+        session_cancel,
+        cancel,
+        reply,
+        call,
+        DbCallEnd::default(),
+    );
+}
+
+/// What a database call does when its caller has gone.
+struct DbCallEnd<T> {
+    /// Run the call even when the caller left while it was queued: a
+    /// transaction's commit or rollback, which must reach the adapter so
+    /// the handle, its connection and the writer free at once rather than
+    /// when the adapter's lifetime timer ends.
+    must_run: bool,
+    /// Given a result, answers what undoes it if no caller ever takes it:
+    /// for an opened snapshot or transaction, closing the handle, so it
+    /// never stays open for nobody.
+    orphan: Option<OrphanUndo<T>>,
+    /// Resolves once the caller took the result out of its reply channel;
+    /// dropped instead, the [`Self::orphan`] undo runs even though the
+    /// reply was sent.
+    adopted: Option<oneshot::Receiver<()>>,
+}
+
+/// Work that undoes a result nobody took (closing an opened handle).
+type Undo = Box<dyn FnOnce()>;
+
+/// Answers the [`Undo`] for a result, or `None` when it needs none.
+type OrphanUndo<T> = Box<dyn FnOnce(&T) -> Option<Undo>>;
+
+impl<T> Default for DbCallEnd<T> {
+    fn default() -> Self {
+        Self {
+            must_run: false,
+            orphan: None,
+            adopted: None,
+        }
+    }
+}
+
+/// [`spawn_db_call`] with what happens when its caller has gone.
+///
+/// # Arguments
+///
+/// As for [`spawn_db_call`], plus `end`.
+#[allow(clippy::too_many_arguments)]
+fn spawn_db_call_ending<T, F>(
+    calls: &DbCallsInFlight,
+    admission: Admission,
+    deadline_unix_ms: u64,
+    session_cancel: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+    reply: oneshot::Sender<Result<T>>,
+    call: F,
+    end: DbCallEnd<T>,
+) where
+    T: 'static,
+    F: std::future::Future<Output = Result<T>> + 'static,
+{
+    let must_run = end.must_run;
+    let Some(reply) = gate_queued_call(reply, &session_cancel, &cancel, deadline_unix_ms, must_run)
+    else {
         return;
     };
     let running = calls.start();
@@ -3344,7 +3355,8 @@ fn spawn_db_call<T, F>(
         // Checked again once the task runs: the caller may have left, or
         // the deadline passed, since it was spawned. `call` has not been
         // polled yet, so the guest has seen nothing.
-        let Some(reply) = gate_queued_call(reply, &session_cancel, &cancel, deadline_unix_ms)
+        let Some(reply) =
+            gate_queued_call(reply, &session_cancel, &cancel, deadline_unix_ms, must_run)
         else {
             return;
         };
@@ -3356,7 +3368,25 @@ fn spawn_db_call<T, F>(
         };
         // The task runs in the call's span (spawned while it was entered).
         record_outcome(&tracing::Span::current(), &out);
-        let _ = reply.send(out);
+        let undo = match (end.orphan, &out) {
+            (Some(orphan), Ok(value)) => orphan(value),
+            _ => None,
+        };
+        let sent = reply.send(out).is_ok();
+        let Some(undo) = undo else {
+            return;
+        };
+        if !sent {
+            undo();
+            return;
+        }
+        if let Some(adopted) = end.adopted {
+            // The reply is in the channel, but the caller can still leave
+            // before reading it: undo unless it says it took the result.
+            if adopted.await.is_err() {
+                undo();
+            }
+        }
     });
 }
 
@@ -3373,6 +3403,8 @@ fn spawn_db_call<T, F>(
 /// * `session_cancel` - The session's fence.
 /// * `cancel` - The caller's cancel flag.
 /// * `deadline_unix_ms` - The request's deadline (`0` = none).
+/// * `must_run` - Run it even when its caller has gone (a transaction's
+///   commit or rollback).
 ///
 /// # Returns
 ///
@@ -3383,8 +3415,9 @@ fn gate_queued_call<T>(
     session_cancel: &AtomicBool,
     cancel: &AtomicBool,
     deadline_unix_ms: u64,
+    must_run: bool,
 ) -> Option<oneshot::Sender<Result<T>>> {
-    if reply.is_closed() {
+    if reply.is_closed() && !must_run {
         // The caller gave up while the call was queued.
         return None;
     }
@@ -4663,6 +4696,7 @@ fn dispatch_db_call(
             binding,
             kind,
             reply,
+            adopted,
         } => {
             // Opening a read view and a batch on a view or staged unit run on
             // the adapter session, never on a vat-held transaction, so a
@@ -4675,6 +4709,7 @@ fn dispatch_db_call(
             };
             let session = sessions.borrow().session(&target);
             let deadline = kind.deadline_unix_ms();
+            let end = handle_call_end(&kind, session.clone(), adopted);
             let call = async move {
                 let _in_flight = in_flight;
                 match session {
@@ -4682,7 +4717,7 @@ fn dispatch_db_call(
                     None => Err(target.not_open()),
                 }
             };
-            spawn_db_call(
+            spawn_db_call_ending(
                 calls,
                 admission,
                 deadline,
@@ -4690,9 +4725,72 @@ fn dispatch_db_call(
                 Arc::new(AtomicBool::new(false)),
                 reply,
                 call,
+                end,
             );
         }
     }
+}
+
+/// What a handle call does once its caller has gone: a commit or rollback
+/// still runs, and a snapshot or transaction opened for nobody is closed.
+fn handle_call_end(
+    kind: &BackupKind,
+    session: Option<std::rc::Rc<dyn bookclerk_plugin_sdk::AdapterDatabaseSession>>,
+    adopted: Option<oneshot::Receiver<()>>,
+) -> DbCallEnd<BackupOutcome> {
+    match kind {
+        BackupKind::CommitTransaction(_) | BackupKind::RollbackTransaction(_) => DbCallEnd {
+            must_run: true,
+            orphan: None,
+            adopted: None,
+        },
+        BackupKind::OpenSnapshot(_) | BackupKind::BeginTransaction(_) => DbCallEnd {
+            must_run: false,
+            orphan: session.map(|session| {
+                Box::new(move |out: &BackupOutcome| {
+                    let BackupOutcome::Handle(handle) = out else {
+                        return None;
+                    };
+                    let id = handle.id.clone();
+                    Some(Box::new(move || close_unclaimed_handle(session, id)) as Undo)
+                }) as OrphanUndo<BackupOutcome>
+            }),
+            adopted,
+        },
+        BackupKind::OpenReadView
+        | BackupKind::OpenStagedUnit
+        | BackupKind::ExecuteOnHandle { .. }
+        | BackupKind::ExportHandleIdentity(_)
+        | BackupKind::ImportHandleIdentity(..)
+        | BackupKind::AssertHandleConstraints(_)
+        | BackupKind::CommitStagedUnit(_)
+        | BackupKind::CloseHandle(_)
+        | BackupKind::Subscribe(_)
+        | BackupKind::AwaitNotifications { .. }
+        | BackupKind::Unsubscribe(_)
+        | BackupKind::ExportIdentity
+        | BackupKind::ImportIdentity(_)
+        | BackupKind::ListUserRelations
+        | BackupKind::PrepareUnitRestore
+        | BackupKind::DropUserRelations(_)
+        | BackupKind::AssertRestoreConstraints => DbCallEnd::default(),
+    }
+}
+
+/// Closes a handle that was opened for a caller that left, in the
+/// background on the vat.
+fn close_unclaimed_handle(
+    session: std::rc::Rc<dyn bookclerk_plugin_sdk::AdapterDatabaseSession>,
+    id: String,
+) {
+    drop(bookclerk_config::task::spawn_local(async move {
+        if let Err(err) = session.close_handle(&id).await {
+            tracing::warn!(
+                error = %err,
+                "could not close a handle opened for a caller that left"
+            );
+        }
+    }));
 }
 
 fn vat_thread(
@@ -4894,11 +4992,6 @@ fn vat_thread(
                 // guest gone or its session fenced): accepted database calls
                 // then get to answer before the guest is asked to stop.
                 let mut stop_requested = false;
-                let mut db_txn: Option<Box<dyn bookclerk_plugin_abi::AdapterTransaction>> = None;
-                let mut db_binding_txns: std::collections::HashMap<
-                    String,
-                    Box<dyn bookclerk_plugin_abi::AdapterTransaction>,
-                > = std::collections::HashMap::new();
                 loop {
                     // Observe exit without reaping so the group kill still sees
                     // the leader start time. Tokio `Child::wait` is
@@ -5732,7 +5825,6 @@ fn vat_thread(
                                 open.library = Some(std::rc::Rc::from(handle.session));
                                 open.library_host = Some(std::rc::Rc::new(handle.host));
                                 drop(open);
-                                db_txn = None;
                                 Ok(())
                             })
                             .await;
@@ -5776,79 +5868,6 @@ fn vat_thread(
                             record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
-                        Work::DbBegin { isolation, reply } => {
-                            let host = db.borrow().library_host.clone();
-                            let out = with_session(&session_cancel, &mut child, &mut guest, async {
-                                let host = host.ok_or_else(|| {
-                                    PluginError::message("database session not open")
-                                })?;
-                                db_txn = Some(host.begin(isolation).await.map_err(map_abi)?);
-                                Ok(())
-                            })
-                            .await;
-                            record_outcome(&call_span, &out);
-                            let _ = reply.send(out);
-                        }
-                        Work::DbCommit { reply } => {
-                            let out = with_session(&session_cancel, &mut child, &mut guest, async {
-                                let txn = db_txn.take().ok_or_else(|| {
-                                    PluginError::message("database transaction not open")
-                                })?;
-                                txn.commit().await.map_err(map_abi)
-                            })
-                            .await;
-                            record_outcome(&call_span, &out);
-                            let _ = reply.send(out);
-                        }
-                        Work::DbRollback { reply } => {
-                            let out = with_session(&session_cancel, &mut child, &mut guest, async {
-                                let txn = db_txn.take().ok_or_else(|| {
-                                    PluginError::message("database transaction not open")
-                                })?;
-                                txn.rollback().await.map_err(map_abi)
-                            })
-                            .await;
-                            record_outcome(&call_span, &out);
-                            let _ = reply.send(out);
-                        }
-                        Work::DbTxnExecuteRequest {
-                            request,
-                            cancel,
-                            reply,
-                        } => {
-                            let Some(reply) = gate_queued_call(
-                                reply,
-                                &session_cancel,
-                                &cancel,
-                                request.request.deadline_unix_ms,
-                            ) else {
-                                continue;
-                            };
-                            let out = tokio::select! {
-                                biased;
-                                () = wait_flag(Arc::clone(&session_cancel)) => {
-                                    Err(crate::authority::fenced_error())
-                                }
-                                () = sibling_exit(&mut child, &mut guest) => {
-                                    Err(PluginError::unavailable("plugin process exited"))
-                                }
-                                () = wait_flag(Arc::clone(&cancel)) => {
-                                    Err(PluginError::from_abi(Some("cancelled"), "rpc cancelled"))
-                                }
-                                out = async {
-                                    match db_txn.as_mut() {
-                                        Some(txn) => {
-                                            txn.execute(request).await.map_err(map_abi)
-                                        }
-                                        None => Err(PluginError::message(
-                                            "database transaction not open",
-                                        )),
-                                    }
-                                } => out,
-                            };
-                            record_outcome(&call_span, &out);
-                            let _ = reply.send(out);
-                        }
                         Work::DbOpenBinding {
                             name,
                             values,
@@ -5876,22 +5895,6 @@ fn vat_thread(
                             record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
-                        Work::DbBeginBinding { name, isolation, reply } => {
-                            let host = db.borrow().bindings.get(&name).map(|open| std::rc::Rc::clone(&open.host));
-                            let out = with_session(&session_cancel, &mut child, &mut guest, async {
-                                let host = host.ok_or_else(|| {
-                                    PluginError::message(format!(
-                                        "database binding `{name}` session not open",
-                                    ))
-                                })?;
-                                let txn = host.begin(isolation).await.map_err(map_abi)?;
-                                db_binding_txns.insert(name, txn);
-                                Ok(())
-                            })
-                            .await;
-                            record_outcome(&call_span, &out);
-                            let _ = reply.send(out);
-                        }
                         Work::DbBackup {
                             binding,
                             kind,
@@ -5902,96 +5905,20 @@ fn vat_thread(
                                 .as_deref()
                                 .and_then(|name| db.borrow().bindings.get(name).map(|open| std::rc::Rc::clone(&open.session)));
                             let out = with_session(&session_cancel, &mut child, &mut guest, async {
-                                let handle_call = kind.is_handle_call();
                                 match binding.as_deref() {
-                                    None => {
-                                        if let (Some(txn), false) = (db_txn.as_mut(), handle_call) {
-                                            backup_on_txn(txn.as_mut(), kind).await
-                                        } else if let Some(session) = library.as_deref() {
-                                            backup_on_session(session, kind).await
-                                        } else {
-                                            Err(PluginError::message("database session not open"))
-                                        }
-                                    }
-                                    Some(name) => {
-                                        if let (Some(txn), false) =
-                                            (db_binding_txns.get_mut(name), handle_call)
-                                        {
-                                            backup_on_txn(txn.as_mut(), kind).await
-                                        } else if let Some(session) = bound.as_deref() {
-                                            backup_on_session(session, kind).await
-                                        } else {
-                                            Err(PluginError::message(format!(
-                                                "database binding `{name}` session not open",
-                                            )))
-                                        }
-                                    }
-                                }
-                            })
-                            .await;
-                            record_outcome(&call_span, &out);
-                            let _ = reply.send(out);
-                        }
-                        Work::DbCommitBinding { name, reply } => {
-                            let out = with_session(&session_cancel, &mut child, &mut guest, async {
-                                let txn = db_binding_txns.remove(&name).ok_or_else(|| {
-                                    PluginError::message(format!(
-                                        "database binding `{name}` transaction not open",
-                                    ))
-                                })?;
-                                txn.commit().await.map_err(map_abi)
-                            })
-                            .await;
-                            record_outcome(&call_span, &out);
-                            let _ = reply.send(out);
-                        }
-                        Work::DbRollbackBinding { name, reply } => {
-                            let out = with_session(&session_cancel, &mut child, &mut guest, async {
-                                let txn = db_binding_txns.remove(&name).ok_or_else(|| {
-                                    PluginError::message(format!(
-                                        "database binding `{name}` transaction not open",
-                                    ))
-                                })?;
-                                txn.rollback().await.map_err(map_abi)
-                            })
-                            .await;
-                            record_outcome(&call_span, &out);
-                            let _ = reply.send(out);
-                        }
-                        Work::DbTxnExecuteBindingRequest {
-                            name,
-                            request,
-                            cancel,
-                            reply,
-                        } => {
-                            let Some(reply) = gate_queued_call(
-                                reply,
-                                &session_cancel,
-                                &cancel,
-                                request.request.deadline_unix_ms,
-                            ) else {
-                                continue;
-                            };
-                            let out = tokio::select! {
-                                biased;
-                                () = wait_flag(Arc::clone(&session_cancel)) => {
-                                    Err(crate::authority::fenced_error())
-                                }
-                                () = sibling_exit(&mut child, &mut guest) => {
-                                    Err(PluginError::unavailable("plugin process exited"))
-                                }
-                                () = wait_flag(Arc::clone(&cancel)) => {
-                                    Err(PluginError::from_abi(Some("cancelled"), "rpc cancelled"))
-                                }
-                                out = async {
-                                    match db_binding_txns.get_mut(&name) {
-                                        Some(txn) => txn.execute(request).await.map_err(map_abi),
+                                    None => match library.as_deref() {
+                                        Some(session) => backup_on_session(session, kind).await,
+                                        None => Err(PluginError::message("database session not open")),
+                                    },
+                                    Some(name) => match bound.as_deref() {
+                                        Some(session) => backup_on_session(session, kind).await,
                                         None => Err(PluginError::message(format!(
-                                            "database binding `{name}` transaction not open",
+                                            "database binding `{name}` session not open",
                                         ))),
-                                    }
-                                } => out,
-                            };
+                                    },
+                                }
+                            })
+                            .await;
                             record_outcome(&call_span, &out);
                             let _ = reply.send(out);
                         }
@@ -6849,6 +6776,30 @@ fn meta_to_probe(meta: ObjectMetadata) -> bookclerk_storage::Result<ObjectProbe>
 
 #[cfg(test)]
 mod tests {
+    /// A commit the adapter answered keeps its code; a commit that lost its
+    /// guest or its reply is an unknown outcome, never a plain failure.
+    #[test]
+    fn a_commit_without_a_typed_answer_is_outcome_unknown() {
+        let aborted = super::commit_failure(super::PluginError::from_abi_error(
+            bookclerk_plugin_abi::PluginError::transaction_aborted("serialization failure"),
+        ));
+        assert!(
+            matches!(&aborted, super::PluginError::Abi { code, .. } if code == "transaction_aborted"),
+            "{aborted:?}"
+        );
+        for lost in [
+            super::PluginError::unavailable("guest exited"),
+            super::PluginError::Message("call cut off".into()),
+            super::PluginError::Io(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+        ] {
+            let unknown = super::commit_failure(lost);
+            assert!(
+                matches!(&unknown, super::PluginError::Abi { code, .. } if code == "outcome_unknown"),
+                "{unknown:?}"
+            );
+        }
+    }
+
     /// A call's outcome names how it ended, in the names the invocation
     /// log and the built-in metrics use.
     #[test]
@@ -7043,30 +6994,11 @@ mod tests {
                 unit_ref: name(),
                 reply: reply(),
             },
-            Work::DbBegin {
-                isolation: Default::default(),
-                reply: reply(),
-            },
-            Work::DbCommit { reply: reply() },
-            Work::DbRollback { reply: reply() },
             Work::DbCapabilities { reply: reply() },
             Work::DbBootstrap { reply: reply() },
             Work::DbOpenBinding {
                 name: name(),
                 values: Default::default(),
-                reply: reply(),
-            },
-            Work::DbBeginBinding {
-                name: name(),
-                isolation: Default::default(),
-                reply: reply(),
-            },
-            Work::DbCommitBinding {
-                name: name(),
-                reply: reply(),
-            },
-            Work::DbRollbackBinding {
-                name: name(),
                 reply: reply(),
             },
         ];
@@ -7075,6 +7007,7 @@ mod tests {
             binding: None,
             kind: BackupKind::ListUserRelations,
             reply: reply(),
+            adopted: None,
         };
         labels.push(handle.label());
         let distinct: std::collections::BTreeSet<&str> = labels.iter().copied().collect();
@@ -7173,6 +7106,80 @@ mod tests {
         let err = answer.await.expect("answered").expect_err("refused");
         tokio::task::yield_now().await;
         (super::host_err_to_abi(err).code.to_string(), ran.get())
+    }
+
+    /// Runs an open-like call whose result a caller handles as `take` says,
+    /// and answers whether the result was undone.
+    ///
+    /// * `take` - `None`: the caller leaves before the reply is sent;
+    ///   `Some(false)`: it leaves after the reply is sent, without reading
+    ///   it; `Some(true)`: it reads the reply and adopts it.
+    async fn undone_when(take: Option<bool>) -> bool {
+        let calls = super::DbCallsInFlight::default();
+        let undone = std::rc::Rc::new(std::cell::Cell::new(false));
+        let mark = std::rc::Rc::clone(&undone);
+        let (reply, answer) = tokio::sync::oneshot::channel::<super::Result<u32>>();
+        let (adopt, adopted) = tokio::sync::oneshot::channel();
+        let (release, gate) = tokio::sync::oneshot::channel::<()>();
+        let end = super::DbCallEnd {
+            must_run: false,
+            orphan: Some(Box::new(move |_: &u32| {
+                Some(Box::new(move || mark.set(true)) as super::Undo)
+            }) as super::OrphanUndo<u32>),
+            adopted: Some(adopted),
+        };
+        super::spawn_db_call_ending(
+            &calls,
+            crate::vat_admission::Admission::free(),
+            0,
+            unset(),
+            unset(),
+            reply,
+            async move {
+                let _ = gate.await;
+                Ok(7)
+            },
+            end,
+        );
+        tokio::task::yield_now().await;
+        match take {
+            None => {
+                drop(answer);
+                drop(adopt);
+                let _ = release.send(());
+            }
+            Some(read) => {
+                let _ = release.send(());
+                // Let the call finish and its reply land in the channel.
+                for _ in 0..4 {
+                    tokio::task::yield_now().await;
+                }
+                if read {
+                    assert_eq!(answer.await.expect("answered").expect("ok"), 7);
+                    adopt.send(()).expect("adopted");
+                } else {
+                    drop(answer);
+                    drop(adopt);
+                }
+            }
+        }
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        undone.get()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_open_nobody_takes_is_undone_even_after_its_reply_was_sent() {
+        on_vat(async {
+            assert!(undone_when(None).await, "the caller left before the reply");
+            assert!(
+                undone_when(Some(false)).await,
+                "the caller left after the reply was sent but before reading it"
+            );
+            assert!(!undone_when(Some(true)).await, "the caller adopted it");
+        })
+        .await;
     }
 
     #[tokio::test(flavor = "current_thread")]

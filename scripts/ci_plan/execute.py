@@ -184,7 +184,7 @@ POSTGRES_STEPS: dict[str, tuple[str, list[str]]] = {
         ],
     ),
     "db_guest": (
-        "Postgres guest page and lane tests",
+        "Postgres guest page, lane and handle tests",
         [
             "cargo",
             "test",
@@ -193,6 +193,8 @@ POSTGRES_STEPS: dict[str, tuple[str, list[str]]] = {
             "--lib",
             "--test",
             "postgres_lanes",
+            "--test",
+            "postgres_txn_handles",
             "postgres_",
             "--",
             "--ignored",

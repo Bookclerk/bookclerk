@@ -73,7 +73,15 @@ struct Session {
     lanes: Option<Arc<Semaphore>>,
     /// Every live txn id (root and nested) routes to its worker.
     routes: HashMap<String, mpsc::Sender<TxnOp>>,
+    /// Root txn ids whose worker ended because its lifetime passed, kept
+    /// for [`EXPIRED_TXN_TOMBSTONE`] after the route is retired, so a call
+    /// that raced the expiry is told why its transaction is gone (expired,
+    /// not lost).
+    expired: HashMap<String, tokio::time::Instant>,
 }
+
+/// How long [`Session::expired`] remembers an expired transaction.
+const EXPIRED_TXN_TOMBSTONE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Work item sent to a dedicated transaction worker task.
 enum TxnOp {
@@ -165,6 +173,18 @@ enum TxnOp {
         txn_id: String,
         reply: oneshot::Sender<Result<()>>,
     },
+    /// Commits a v2 transaction handle's root transaction, classifying the
+    /// outcome (committed, confirmed abort, unknown).
+    CommitHandle {
+        /// The root txn id.
+        txn_id: String,
+        /// Set just before the engine is asked to commit, so a worker that
+        /// ends without replying can be told apart from one that never
+        /// sent the commit.
+        sent: Arc<std::sync::atomic::AtomicBool>,
+        /// Oneshot carrying the typed outcome.
+        reply: oneshot::Sender<std::result::Result<(), PluginError>>,
+    },
 }
 
 /// Process-wide session; one connection and a map of live txn routes.
@@ -173,6 +193,7 @@ static SESSION: LazyLock<Mutex<Session>> = LazyLock::new(|| {
         conn: None,
         lanes: None,
         routes: HashMap::new(),
+        expired: HashMap::new(),
     })
 });
 
@@ -672,10 +693,67 @@ async fn spawn_txn_worker(
     isolation: IsolationReq,
     lifetime: Option<std::time::Duration>,
 ) -> Result<String> {
+    spawn_txn_worker_with(
+        conn,
+        WorkerHold {
+            permit,
+            budget: None,
+        },
+        TxnMode::Req(isolation),
+        lifetime.map(|lifetime| tokio::time::Instant::now() + lifetime),
+    )
+    .await
+}
+
+/// How a transaction worker begins its root transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TxnMode {
+    /// A v1 isolation requirement (atomic batch, consistent snapshot).
+    Req(IsolationReq),
+    /// A v2 read-write transaction handle: serializable (PostgreSQL
+    /// `SERIALIZABLE`; SQLite is serializable by its single writer).
+    Serializable,
+}
+
+/// A held share of the handle budgets (one session slot and one adapter
+/// slot), freed when the handle's transaction worker ends, however it ends.
+#[derive(Debug)]
+pub(crate) struct HandleBudget {
+    /// The session's slot.
+    pub(crate) _session: OwnedSemaphorePermit,
+    /// The adapter process's slot.
+    pub(crate) _adapter: OwnedSemaphorePermit,
+}
+
+/// What a transaction worker holds until its root transaction ends.
+pub(crate) struct WorkerHold {
+    /// The connection permit (library writer or lane, binding lane, none).
+    permit: TxnPermit,
+    /// The handle budget slots of a snapshot or transaction handle.
+    budget: Option<HandleBudget>,
+}
+
+/// Spawns a transaction worker holding `hold` that begins in `mode` and
+/// ends its root transaction at `expires`.
+///
+/// `expires` is an instant, not a duration, so a worker the scheduler
+/// starts late still ends at the deadline its caller was granted.
+async fn spawn_txn_worker_with(
+    conn: DatabaseConnection,
+    hold: WorkerHold,
+    mode: TxnMode,
+    expires: Option<tokio::time::Instant>,
+) -> Result<String> {
     let (op_tx, op_rx) = mpsc::channel(32);
     let (ready_tx, ready_rx) = oneshot::channel();
-    let on_reader = matches!(permit, TxnPermit::Library(LibraryPermit::ReadSnapshot));
-    let worker = txn_worker(conn, permit, op_rx, ready_tx, isolation, lifetime);
+    // A library read view holds the reader permit; a v2 snapshot handle
+    // reads on a reader whatever connection permit it holds (a binding's
+    // lane or none), so a write on the same file commits beside it rather
+    // than waiting for it. An engine without a read pool ignores the hint
+    // and a transaction handle always stays on the writer.
+    let on_reader = matches!(hold.permit, TxnPermit::Library(LibraryPermit::ReadSnapshot))
+        || (hold.budget.is_some() && mode == TxnMode::Req(IsolationReq::ConsistentSnapshot));
+    let worker = txn_worker(conn, hold, (op_tx, op_rx), ready_tx, mode, expires);
     if on_reader {
         // Every statement of the view, its `BEGIN` included, runs on one
         // pooled read connection for the view's whole life.
@@ -683,9 +761,10 @@ async fn spawn_txn_worker(
     } else {
         tokio::spawn(worker);
     }
-    let root_id = ready_rx.await.map_err(|_| WORKER_CLOSED.to_string())??;
-    SESSION.lock().await.routes.insert(root_id.clone(), op_tx);
-    Ok(root_id)
+    // The worker publishes its route before it answers, so the id is
+    // routable by the time anyone holds it and no expiry can retire a route
+    // that is only inserted afterwards.
+    ready_rx.await.map_err(|_| WORKER_CLOSED.to_string())?
 }
 
 /// Commits a transaction previously returned by [`guest_begin`].
@@ -1688,20 +1767,44 @@ async fn finish_txn(txn_id: String, commit: bool) -> Result<()> {
 ///
 /// The engine's error when a live view cannot roll back.
 pub(crate) async fn guest_release_view(txn_id: String) -> Result<()> {
-    // One lookup, inside the rollback: a view that expires at any point
-    // before it (route already retired) or during it (worker gone) is
-    // already released.
+    guest_rollback_txn(txn_id).await.map(|_| ())
+}
+
+/// Rolls a worker's transaction back and says whether this call's rollback
+/// is the one that ended it.
+///
+/// # Returns
+///
+/// `true` when the worker ran this rollback and the engine confirmed it;
+/// `false` when the worker was already gone (its lifetime ended it, or it
+/// was lost) before or while the rollback was queued, so whatever ended the
+/// transaction was not confirmed to this caller.
+///
+/// # Errors
+///
+/// The engine's error when a live transaction cannot roll back.
+pub(crate) async fn guest_rollback_txn(txn_id: String) -> Result<bool> {
+    // One lookup, inside the rollback: a worker that ends at any point
+    // before it (route already retired) or during it (worker gone) has
+    // already released the transaction.
     match finish_txn(txn_id.clone(), false).await {
+        Ok(()) => Ok(true),
         Err(err) if err == WORKER_CLOSED || err == unknown_txn(&txn_id) => {
             SESSION.lock().await.routes.remove(&txn_id);
-            Ok(())
+            Ok(false)
         }
-        other => other,
+        Err(err) => Err(err),
     }
 }
 
 /// The error a call gets when the transaction's worker has ended.
 const WORKER_CLOSED: &str = "transaction worker closed";
+
+/// Whether `err` says the transaction worker stopped while the call was
+/// queued or running (it expired, or was lost).
+pub(crate) fn is_worker_closed(err: &PluginError) -> bool {
+    err.message == WORKER_CLOSED
+}
 
 /// Looks up the worker channel for a live txn id.
 async fn route(txn_id: &str) -> Result<mpsc::Sender<TxnOp>> {
@@ -1742,17 +1845,24 @@ async fn connection() -> Result<DatabaseConnection> {
 /// Owns one SeaORM transaction and serializes nested ops until the root ends.
 async fn txn_worker(
     conn: DatabaseConnection,
-    _permit: TxnPermit,
-    mut ops: mpsc::Receiver<TxnOp>,
+    _hold: WorkerHold,
+    (route_tx, mut ops): (mpsc::Sender<TxnOp>, mpsc::Receiver<TxnOp>),
     mut ready: oneshot::Sender<Result<String>>,
-    isolation: IsolationReq,
-    lifetime: Option<std::time::Duration>,
+    mode: TxnMode,
+    expires: Option<tokio::time::Instant>,
 ) {
+    // The lifetime ends at an instant fixed by the caller, not after a
+    // duration counted from `BEGIN` or from when this worker first ran: a
+    // begin that waits (for SQLite's writer, say) or a worker started late
+    // spends the lifetime rather than extending it past the deadline the
+    // caller was granted.
+    let started = tokio::time::Instant::now();
+    let started_unix_ms = now_unix_ms();
     // A caller that stops waiting for the view (its open timed out) is
     // noticed during the begin too, so an abandoned open never holds a read
     // connection or starts a snapshot nobody will use.
     let begun = tokio::select! {
-        begun = begin_with_isolation(&conn, isolation) => begun,
+        begun = begin_with_isolation(&conn, mode) => begun,
         () = ready.closed() => return,
     };
     let txn = match begun {
@@ -1764,20 +1874,30 @@ async fn txn_worker(
     };
     let root_id = uuid::Uuid::new_v4().to_string();
     let mut stack = vec![(root_id.clone(), txn)];
+    // Publish the route before answering, then hold no sender of its own:
+    // the route is the only one, so retiring it still ends the worker.
+    SESSION
+        .lock()
+        .await
+        .routes
+        .insert(root_id.clone(), route_tx);
     if ready.send(Ok(root_id.clone())).is_err() {
+        // The opener stopped waiting: nobody holds the id, so retire the
+        // route and end the transaction now.
+        SESSION.lock().await.routes.remove(&root_id);
         let _ = rollback_stack(&mut stack).await;
         return;
     }
     // A snapshot view lives no longer than `VIEW_MAX_LIFETIME`: an open read
     // transaction pins a connection, and on SQLite it also keeps WAL
     // checkpoints from reaching past its snapshot.
-    let expires = lifetime.map(|lifetime| tokio::time::Instant::now() + lifetime);
     // The same end as a request deadline, so the engine stops a statement
     // still running at expiry (dropping the future alone does not stop
     // SQLite work on a blocking thread, nor a PostgreSQL statement on the
     // server).
-    let view_end_unix_ms = lifetime.map(|lifetime| {
-        now_unix_ms().saturating_add(u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX))
+    let view_end_unix_ms = expires.map(|at| {
+        let left = at.saturating_duration_since(started);
+        started_unix_ms.saturating_add(u64::try_from(left.as_millis()).unwrap_or(u64::MAX))
     });
     let expired = || expires.is_some_and(|at| tokio::time::Instant::now() >= at);
     // The lifetime bounds the operations as well as the waits between them:
@@ -1801,7 +1921,10 @@ async fn txn_worker(
         // back anyway, and dropping a rollback midway would pop the
         // transaction off the stack and free the lane before the connection
         // is idle.
-        let ends_txn = matches!(op, TxnOp::Commit { .. } | TxnOp::Rollback { .. });
+        let ends_txn = matches!(
+            op,
+            TxnOp::Commit { .. } | TxnOp::Rollback { .. } | TxnOp::CommitHandle { .. }
+        );
         let deadline = if ends_txn { None } else { expires };
         match until(deadline, run_txn_op(&mut stack, op, view_end_unix_ms)).await {
             Some(Flow::Continue) => {}
@@ -1810,8 +1933,17 @@ async fn txn_worker(
         }
     }
     // Expired: retire the route so later calls find no worker, then end the
-    // transaction within a bounded wait.
-    SESSION.lock().await.routes.remove(&root_id);
+    // transaction within a bounded wait. The id is remembered as expired in
+    // the same step, so no call can see it gone without seeing why.
+    {
+        let mut session = SESSION.lock().await;
+        session.routes.remove(&root_id);
+        let now = tokio::time::Instant::now();
+        session
+            .expired
+            .retain(|_, at| now.saturating_duration_since(*at) < EXPIRED_TXN_TOMBSTONE);
+        session.expired.insert(root_id, now);
+    }
     abandon_stack(&mut stack).await;
 }
 
@@ -1823,10 +1955,14 @@ async fn txn_worker(
 /// isolation.
 async fn begin_with_isolation(
     conn: &DatabaseConnection,
-    isolation: IsolationReq,
+    mode: TxnMode,
 ) -> Result<DatabaseTransaction> {
     let txn = conn.begin().await.map_err(|err| err.to_string())?;
-    if let Err(err) = bookclerk_db_exec::apply_begin_isolation(&txn, isolation).await {
+    let applied = match mode {
+        TxnMode::Req(isolation) => bookclerk_db_exec::apply_begin_isolation(&txn, isolation).await,
+        TxnMode::Serializable => bookclerk_db_exec::apply_serializable(&txn).await,
+    };
+    if let Err(err) = applied {
         let _ = txn.rollback().await;
         return Err(err.to_string());
     }
@@ -1926,7 +2062,13 @@ async fn run_txn_op(
     // batch, runs under a server-side timeout that ends at the view's end.
     // A failure here leaves the transaction broken, so the operation itself
     // reports it.
-    if let Some((_, top)) = stack.last() {
+    // A commit or rollback is never bounded: it ends the transaction
+    // anyway, and cutting it short would turn a sent commit into a guess.
+    let ends_txn = matches!(
+        op,
+        TxnOp::Commit { .. } | TxnOp::Rollback { .. } | TxnOp::CommitHandle { .. }
+    );
+    if let (Some((_, top)), false) = (stack.last(), ends_txn) {
         let _ = bound_view_statements(top, view_end_unix_ms).await;
     }
     match op {
@@ -2091,8 +2233,270 @@ async fn run_txn_op(
             };
             let _ = reply.send(result);
         }
+        TxnOp::CommitHandle {
+            txn_id,
+            sent,
+            reply,
+        } => {
+            let result = commit_handle_root(stack, &txn_id, &sent).await;
+            let empty = stack.is_empty();
+            let _ = reply.send(result);
+            if empty {
+                return Flow::Finished;
+            }
+        }
     }
     Flow::Continue
+}
+
+/// Commits the root transaction of a v2 transaction handle and classifies
+/// the outcome.
+///
+/// # Errors
+///
+/// - `transaction_aborted` for a confirmed, retryable rollback
+///   (serialization failure or deadlock reported at commit, a busy SQLite
+///   writer whose commit never took effect);
+/// - `conflict` for a constraint checked at commit (a confirmed rollback);
+/// - `internal` for a transaction already broken before commit (a confirmed
+///   rollback, the commit is never sent);
+/// - `outcome_unknown` for any other failure once the commit was sent.
+async fn commit_handle_root(
+    stack: &mut Vec<(String, DatabaseTransaction)>,
+    txn_id: &str,
+    sent: &std::sync::atomic::AtomicBool,
+) -> std::result::Result<(), PluginError> {
+    match stack.as_slice() {
+        [(id, _)] if id == txn_id => {}
+        _ => {
+            return Err(PluginError::invalid_params(format!(
+                "transaction {txn_id} is not this worker's only open transaction"
+            )))
+        }
+    }
+    let Some((_, txn)) = stack.pop() else {
+        return Err(PluginError::internal("transaction stack emptied"));
+    };
+    if bookclerk_db_exec::is_txn_broken() {
+        let fault = bookclerk_db_exec::take_txn_fault()
+            .unwrap_or_else(|| "database transaction is broken".into());
+        let _ = txn.rollback().await;
+        return Err(PluginError::internal(fault));
+    }
+    if take_commit_unknown_injection() {
+        // Test hook: the commit really happens, then its reply is "lost".
+        sent.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = txn.commit().await;
+        return Err(PluginError::outcome_unknown(
+            "injected lost commit reply (the transaction committed)",
+        ));
+    }
+    sent.store(true, std::sync::atomic::Ordering::SeqCst);
+    match txn.commit().await {
+        Ok(()) => match bookclerk_db_exec::take_txn_fault() {
+            None => Ok(()),
+            // A busy SQLite commit the proxy then rolled back: confirmed,
+            // and a fresh attempt can clear it.
+            Some(fault)
+                if bookclerk_db_exec::commit_rolled_back_code(&fault)
+                    .is_some_and(bookclerk_db_exec::is_retryable_abort_code) =>
+            {
+                Err(PluginError::transaction_aborted(format!(
+                    "the database rolled the transaction back at commit: {fault}"
+                )))
+            }
+            // Any other fault the SQLite proxy recorded during the commit
+            // itself: the engine's answer is unclear, so the outcome is too.
+            Some(fault) => Err(PluginError::outcome_unknown(format!(
+                "the commit reported a fault ({fault}); the transaction may or may not have \
+                 committed"
+            ))),
+        },
+        Err(err) => Err(classify_commit_error(&err)),
+    }
+}
+
+/// Maps a failed `COMMIT` onto the handle outcome (see
+/// [`commit_handle_root`]): only an engine answer that proves the commit did
+/// not take effect is an abort; everything else is unknown.
+fn classify_commit_error(err: &sea_orm::DbErr) -> PluginError {
+    let typed = plugin_error_from_db_err(err);
+    match crate::unit_handles::engine_code(&typed).as_deref() {
+        Some(code) if bookclerk_db_exec::is_retryable_abort_code(code) => {
+            PluginError::transaction_aborted(format!(
+                "the database rolled the transaction back at commit: {err}"
+            ))
+        }
+        Some(code) if code.starts_with("23") || code.starts_with("SQLITE_CONSTRAINT") => {
+            let mut out = PluginError::conflict(format!(
+                "a constraint failed at commit and the transaction rolled back: {err}"
+            ));
+            out.details = typed.details;
+            out
+        }
+        _ => PluginError::outcome_unknown(format!(
+            "commit was sent and failed without confirming a rollback ({err}); the \
+             transaction may or may not have committed"
+        )),
+    }
+}
+
+/// Lost-commit-reply injections armed by tests (see
+/// [`inject_commit_outcome_unknown`]).
+static COMMIT_UNKNOWN_INJECTIONS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+/// Arms the next `count` transaction-handle commits to commit for real and
+/// then answer `outcome_unknown`, as if the reply were lost. Test support
+/// for receipt reconciliation; never armed in production.
+pub fn inject_commit_outcome_unknown(count: u32) {
+    COMMIT_UNKNOWN_INJECTIONS.fetch_add(count, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Takes one armed lost-commit-reply injection.
+fn take_commit_unknown_injection() -> bool {
+    // `try_update` is 1.95+ and does not compile on the 1.94 MSRV;
+    // `fetch_update` is deprecated, so the allow keeps `-D warnings` green.
+    // Switch to `try_update` when MSRV reaches 1.95.
+    #[allow(deprecated)]
+    let taken = COMMIT_UNKNOWN_INJECTIONS.fetch_update(
+        std::sync::atomic::Ordering::SeqCst,
+        std::sync::atomic::Ordering::SeqCst,
+        |n| n.checked_sub(1),
+    );
+    taken.is_ok()
+}
+
+/// Begins a v2 snapshot or transaction handle's worker.
+///
+/// The `lifetime` starts now: the waits for a budget slot (done by the
+/// caller), a connection permit and the engine's `BEGIN` all count against
+/// it, and the worker ends the transaction itself when it passes.
+///
+/// # Arguments
+///
+/// * `conn` - The binding's connection, or `None` for the shared library.
+/// * `lanes` - The binding's lanes (`None` for the library or a binding
+///   without lanes).
+/// * `mode` - [`TxnMode::Serializable`] for a transaction,
+///   `Req(ConsistentSnapshot)` for a snapshot.
+/// * `deadline` - When the handle's lifetime ends.
+/// * `budget` - The budget slots the worker holds for the handle's life.
+///
+/// # Errors
+///
+/// `deadline_exceeded` when no permit or `BEGIN` completes before the
+/// lifetime ends, `unavailable` when a snapshot finds no read connection,
+/// and the engine's error when the begin fails.
+pub(crate) async fn guest_begin_handle(
+    conn: Option<DatabaseConnection>,
+    lanes: Option<&ConnectionLanes>,
+    mode: TxnMode,
+    deadline: tokio::time::Instant,
+    budget: HandleBudget,
+) -> std::result::Result<String, PluginError> {
+    if bookclerk_db_exec::consume_begin_injection() {
+        return Err(PluginError::internal(
+            "database begin failed: injected begin failure",
+        ));
+    }
+    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let end_unix_ms = now_unix_ms().saturating_add(u64::try_from(left.as_millis()).unwrap_or(0));
+    let snapshot = mode == TxnMode::Req(IsolationReq::ConsistentSnapshot);
+    let (conn, permit) = match conn {
+        None => {
+            let permit = if snapshot {
+                library_view_permit(left).await?
+            } else {
+                library_permit(Some(end_unix_ms)).await?
+            };
+            (
+                connection().await.map_err(PluginError::internal)?,
+                TxnPermit::Library(permit),
+            )
+        }
+        Some(conn) => {
+            let permit = match lanes {
+                Some(lanes) => TxnPermit::Lane(lanes.enter(end_unix_ms).await?),
+                None => TxnPermit::Own,
+            };
+            (conn, permit)
+        }
+    };
+    let begin = spawn_txn_worker_with(
+        conn,
+        WorkerHold {
+            permit,
+            budget: Some(budget),
+        },
+        mode,
+        Some(deadline),
+    );
+    match tokio::time::timeout_at(deadline, begin).await {
+        Ok(begun) => {
+            begun.map_err(bookclerk_plugin_sdk::database_adapter::plugin_error_from_engine)
+        }
+        Err(_) => Err(queued_past_deadline()),
+    }
+}
+
+/// Commits a v2 transaction handle's root transaction.
+///
+/// # Errors
+///
+/// What [`commit_handle_root`] answers, plus `deadline_exceeded` when the
+/// handle's lifetime passed before the commit reached the worker (the worker
+/// rolled back without sending it), and `outcome_unknown` when the worker
+/// ended after sending the commit without replying.
+pub(crate) async fn guest_commit_handle(txn_id: &str) -> std::result::Result<(), PluginError> {
+    let expired = || {
+        PluginError::deadline_exceeded(
+            "the transaction's lifetime passed before commit was sent; it did not commit and is \
+             being rolled back",
+        )
+    };
+    let Ok(tx) = route(txn_id).await else {
+        return Err(expired());
+    };
+    let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (reply, rx) = oneshot::channel();
+    let op = TxnOp::CommitHandle {
+        txn_id: txn_id.to_string(),
+        sent: Arc::clone(&sent),
+        reply,
+    };
+    if tx.send(op).await.is_err() {
+        return Err(expired());
+    }
+    let outcome = match rx.await {
+        Ok(outcome) => outcome,
+        Err(_) if sent.load(std::sync::atomic::Ordering::SeqCst) => {
+            Err(PluginError::outcome_unknown(
+                "the transaction worker ended after sending commit without a reply",
+            ))
+        }
+        Err(_) => Err(expired()),
+    };
+    SESSION.lock().await.routes.remove(txn_id);
+    outcome
+}
+
+/// Whether the transaction worker behind `txn_id` is still running.
+pub(crate) async fn txn_is_live(txn_id: &str) -> bool {
+    SESSION.lock().await.routes.contains_key(txn_id)
+}
+
+/// Whether `txn_id`'s worker ended because its lifetime passed (within the
+/// last [`EXPIRED_TXN_TOMBSTONE`]), as opposed to being lost.
+pub(crate) async fn txn_expired(txn_id: &str) -> bool {
+    SESSION.lock().await.expired.contains_key(txn_id)
+}
+
+/// Whether `err` says a call found no live worker for its transaction: the
+/// worker stopped while the call was queued or running, or its route was
+/// already retired when the call looked it up.
+pub(crate) fn is_txn_gone(err: &PluginError) -> bool {
+    is_worker_closed(err) || err.message.starts_with("unknown txn ")
 }
 
 /// Returns the savepoint matching `txn_id`, or errors if it is unknown.
@@ -2173,7 +2577,13 @@ async fn pop_finish(
     } else {
         #[cfg(test)]
         pause_rollback_for_test(txn_id).await;
-        txn.rollback().await.map_err(|e| e.to_string())
+        txn.rollback().await.map_err(|e| e.to_string())?;
+        // A proxy whose `ROLLBACK` failed cannot fail the call itself, so it
+        // records the failure for this task: the rollback did not happen.
+        match bookclerk_db_exec::take_rollback_failure() {
+            Some(fault) => Err(fault),
+            None => Ok(()),
+        }
     }
 }
 
@@ -3079,6 +3489,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_library_read_view_opens_and_closes_on_the_shared_connection() {
+        let scope = crate::SessionScope::new();
         let _lock = SESSION_LOCK.lock().await;
         set_connection(
             bookclerk_plugin_database_sqlite::open_memory()
@@ -3086,17 +3497,18 @@ mod tests {
                 .unwrap(),
         )
         .await;
-        let view = crate::guest_open_read_view(None)
+        let view = crate::guest_open_read_view(&scope, None)
             .await
             .expect("library read view");
         let reply = crate::guest_execute_on_handle(
+            &scope,
             &view.id,
             stamp_req(typed_select("library-view", "SELECT 1 AS n")).expect("stamp"),
         )
         .await
         .expect("read on the library view");
         assert_eq!(reply.statements.len(), 1);
-        crate::guest_close_handle(&view.id)
+        crate::guest_close_handle(&scope, &view.id)
             .await
             .expect("close view");
         execute_stamped(typed_exec(
@@ -3121,6 +3533,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_sqlite_view_reads_its_opening_snapshot_beside_the_writer() {
+        let scope = crate::SessionScope::new();
         let _lock = SESSION_LOCK.lock().await;
         let (dir, db) = wal_library().await;
         set_connection(db).await;
@@ -3130,7 +3543,7 @@ mod tests {
         ))
         .await
         .expect("write before the view");
-        let view = crate::guest_open_read_view(None)
+        let view = crate::guest_open_read_view(&scope, None)
             .await
             .expect("library read view");
         // The view holds a read connection, not the writer gate: a write
@@ -3147,6 +3560,7 @@ mod tests {
         .expect("a write must not wait for an open read view")
         .expect("write beside the view");
         let seen = crate::guest_execute_on_handle(
+            &scope,
             &view.id,
             stamp_req(typed_select(
                 "view-read",
@@ -3157,7 +3571,7 @@ mod tests {
         .await
         .expect("read on the view");
         assert_eq!(seen.statements[0].rows.len(), 1, "{seen:?}");
-        crate::guest_close_handle(&view.id)
+        crate::guest_close_handle(&scope, &view.id)
             .await
             .expect("close view");
         let after = execute_stamped(typed_select(
@@ -3207,6 +3621,93 @@ mod tests {
         guest_release_view("never-opened".into())
             .await
             .expect("a view with no route is already released");
+        assert!(
+            !guest_rollback_txn("never-opened".into())
+                .await
+                .expect("no route"),
+            "a rollback that found no worker is not a confirmed rollback"
+        );
+    }
+
+    /// A worker its lifetime ended is remembered as expired; one closed on
+    /// purpose is not, and a call that finds no worker is recognised either
+    /// way.
+    #[tokio::test]
+    async fn an_expired_worker_is_told_apart_from_a_lost_one() {
+        let conn = bookclerk_plugin_database_sqlite::open_memory()
+            .await
+            .expect("sqlite");
+        let expired = spawn_txn_worker(
+            conn.clone(),
+            TxnPermit::Own,
+            IsolationReq::ConsistentSnapshot,
+            Some(std::time::Duration::from_millis(30)),
+        )
+        .await
+        .expect("view");
+        let released = spawn_txn_worker(
+            conn,
+            TxnPermit::Own,
+            IsolationReq::ConsistentSnapshot,
+            Some(std::time::Duration::from_secs(30)),
+        )
+        .await
+        .expect("view");
+        guest_release_view(released.clone()).await.expect("release");
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while txn_is_live(&expired).await {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the view expires");
+        assert!(txn_expired(&expired).await, "its lifetime ended it");
+        assert!(!txn_expired(&released).await, "it was closed, not expired");
+        // A rollback sent after expiry retired the route is not the one that
+        // ended the transaction: it reports nothing confirmed, which the
+        // handle layer answers as the expiry rather than an abort.
+        assert!(
+            !guest_rollback_txn(expired.clone())
+                .await
+                .expect("an expired worker's rollback is not an error"),
+            "a rollback after expiry confirms nothing"
+        );
+        assert!(txn_expired(&expired).await, "still told apart as expired");
+        assert!(is_txn_gone(&PluginError::internal(unknown_txn("x"))));
+        assert!(is_txn_gone(&PluginError::internal(WORKER_CLOSED)));
+        assert!(!is_txn_gone(&PluginError::internal("syntax error")));
+    }
+
+    /// A worker the scheduler starts after its caller's deadline still ends
+    /// at that deadline: the commit that follows is refused, not sent.
+    #[tokio::test]
+    async fn a_late_started_worker_keeps_its_callers_deadline() {
+        let conn = bookclerk_plugin_database_sqlite::open_memory()
+            .await
+            .expect("sqlite");
+        // The deadline passed before the worker ever ran, as if scheduling
+        // had held it back that long.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(20);
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        let begun = spawn_txn_worker_with(
+            conn,
+            WorkerHold {
+                permit: TxnPermit::Own,
+                budget: None,
+            },
+            TxnMode::Serializable,
+            Some(deadline),
+        )
+        .await
+        .expect("BEGIN itself is not bounded by the lifetime");
+        let err = guest_commit_handle(&begun)
+            .await
+            .expect_err("a commit after the deadline is refused");
+        assert_eq!(
+            err.code,
+            bookclerk_plugin_abi::PluginErrorCode::DeadlineExceeded,
+            "{err:?}"
+        );
     }
 
     #[test]

@@ -650,6 +650,9 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             "importHandleIdentity": ("h", []),
             "assertHandleConstraints": ("h",),
             "commitStagedUnit": ("h",),
+            "openSnapshot": (0,),
+            "beginTransaction": (0, "op"),
+            "commitTransaction": ("h",),
             "subscribe": (["jobs"],),
             "awaitNotifications": ("s", 1000),
         }
@@ -663,6 +666,36 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(
             await adapter.bookclerkInvoke({}, "session", session_id, "unsubscribe", "s")
         )
+        self.assertIsNone(
+            await adapter.bookclerkInvoke({}, "session", session_id, "rollbackTransaction", "h")
+        )
+
+    async def test_untyped_commit_failures_are_unknown(self) -> None:
+        """A commit failure without an ABI code is ``outcome_unknown``; typed ones pass."""
+
+        class Session(AdapterDatabaseSession):
+            async def commitTransaction(self, handle: str) -> None:
+                if handle == "reset":
+                    raise ConnectionResetError("read ECONNRESET")
+                if handle == "driver":
+                    raise PluginError.from_wire("ECONNRESET", "read ECONNRESET")
+                raise PluginError.from_wire("transaction_aborted", "serialization failure")
+
+        class DatabaseAdapter(DatabaseAdapterEntrypoint):
+            async def openSession(self):
+                return Session()
+
+        adapter = DatabaseAdapter()
+        session_id = await adapter.bookclerkInvoke({}, "openSession")
+        with self.assertRaises(PluginError) as ctx:
+            await adapter.bookclerkInvoke({}, "session", session_id, "commitTransaction", "reset")
+        self.assertEqual(ctx.exception.code, "outcome_unknown")
+        with self.assertRaises(PluginError) as ctx:
+            await adapter.bookclerkInvoke({}, "session", session_id, "commitTransaction", "driver")
+        self.assertEqual(ctx.exception.code, "outcome_unknown")
+        with self.assertRaises(PluginError) as ctx:
+            await adapter.bookclerkInvoke({}, "session", session_id, "commitTransaction", "skew")
+        self.assertEqual(ctx.exception.code, "transaction_aborted")
 
     async def test_metadata_defaults(self) -> None:
         metadata = MetadataEntrypoint()

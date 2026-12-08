@@ -417,6 +417,42 @@ class Session extends AdapterDatabaseSession {
     calls.awaited = { subscription, waitMs };
     return { channels: ["jobs"], resynced: false };
   }
+  async beginTransaction(lifetimeMillis, label) {
+    calls.begun = { lifetimeMillis, label };
+    return { id: "txn-1", replacesInPlace: false };
+  }
+  async commitTransaction(handle) {
+    calls.committed = handle;
+    if (handle === "txn-untyped") {
+      // A failure with no code (the driver threw a bare Error).
+      throw new Error("socket closed");
+    }
+    if (handle === "txn-driver-code") {
+      // A driver's own code is not an ABI answer: the COMMIT may have landed.
+      const err = new Error("read ECONNRESET");
+      err.code = "ECONNRESET";
+      throw err;
+    }
+    if (handle === "txn-plugin-driver-code") {
+      // A PluginError still serializes a driver code it was built from.
+      throw PluginError.fromWire("ECONNRESET", "read ECONNRESET");
+    }
+    if (handle === "txn-empty-wire-code") {
+      // Serialization picks `wireCode` before `code`: an empty one is no answer.
+      throw Object.assign(new Error("reply lost"), { wireCode: "", code: "unavailable" });
+    }
+    if (handle === "txn-reply-lost") {
+      return;
+    }
+    if (handle === "txn-skew") {
+      const err = new Error("serialization failure");
+      err.code = "transaction_aborted";
+      throw err;
+    }
+    const err = new Error("commit sent; reply lost");
+    err.code = "outcome_unknown";
+    throw err;
+  }
 }
 
 class DatabaseAdapter extends DatabaseAdapterEntrypoint {
@@ -771,8 +807,17 @@ function acrossRpc(author) {
         return value;
       }
       if (prop === "bookclerkSettle") {
-        return (method, list) =>
-          hop(value, obj, [method, Array.isArray(list) ? list.map(crossing) : list]);
+        return async (method, list) => {
+          const reply = await hop(value, obj, [
+            method,
+            Array.isArray(list) ? list.map(crossing) : list,
+          ]);
+          // The commit ran, then the hop back to the adapter dropped.
+          if (Array.isArray(list) && list.includes("txn-reply-lost")) {
+            throw new Error("Network connection lost.");
+          }
+          return reply;
+        };
       }
       return (...args) => hop(value, obj, args.map(crossing));
     },
@@ -2130,6 +2175,84 @@ const jobParams = (commandType) => ({
     W.AdapterDatabaseSessionUnsubscribeResultsCodec,
   );
   assert.deepEqual(released, { kind: "ok" });
+  // Transaction handles: positional arguments reach the session, and a
+  // typed commit outcome travels back as its wire code.
+  const begun = decodeReply(
+    await invoke(
+      "AdapterDatabaseSession",
+      "beginTransaction",
+      W.AdapterDatabaseSessionBeginTransactionParamsCodec,
+      { lifetimeMillis: 2500, label: "claim_redeem" },
+      { target: id },
+    ),
+    W.AdapterDatabaseSessionBeginTransactionResultsCodec,
+  );
+  assert.deepEqual(begun, { kind: "ok", value: { id: "txn-1", replacesInPlace: false } });
+  assert.deepEqual(calls.begun, { lifetimeMillis: 2500, label: "claim_redeem" });
+  const unknown = decodeReply(
+    await invoke(
+      "AdapterDatabaseSession",
+      "commitTransaction",
+      W.AdapterDatabaseSessionCommitTransactionParamsCodec,
+      { handle: "txn-1" },
+      { target: id },
+    ),
+    W.AdapterDatabaseSessionCommitTransactionResultsCodec,
+  );
+  assert.equal(calls.committed, "txn-1");
+  assert.equal(unknown.kind, "err");
+  assert.equal(unknown.value.code, "outcome_unknown");
+  const commitAs = async (handle) =>
+    decodeReply(
+      await invoke(
+        "AdapterDatabaseSession",
+        "commitTransaction",
+        W.AdapterDatabaseSessionCommitTransactionParamsCodec,
+        { handle },
+        { target: id },
+      ),
+      W.AdapterDatabaseSessionCommitTransactionResultsCodec,
+    );
+  const untyped = await commitAs("txn-untyped");
+  assert.equal(untyped.value.code, "outcome_unknown", "an untyped commit failure is unknown");
+  const driver = await commitAs("txn-driver-code");
+  assert.equal(driver.value.code, "outcome_unknown", "a driver error code is not an answer");
+  const pluginDriver = await commitAs("txn-plugin-driver-code");
+  assert.equal(
+    pluginDriver.value.code,
+    "outcome_unknown",
+    "a PluginError with a driver code is not an answer",
+  );
+  const emptyWire = await commitAs("txn-empty-wire-code");
+  assert.equal(emptyWire.value.code, "outcome_unknown", "the serialized code is the one checked");
+  const lost = await commitAs("txn-reply-lost");
+  assert.equal(calls.committed, "txn-reply-lost");
+  assert.equal(lost.value.code, "outcome_unknown", "a commit whose reply was lost is unknown");
+  const skew = await commitAs("txn-skew");
+  assert.equal(skew.value.code, "transaction_aborted", "a typed commit failure keeps its code");
+  const noSnapshots = decodeReply(
+    await invoke(
+      "AdapterDatabaseSession",
+      "openSnapshot",
+      W.AdapterDatabaseSessionOpenSnapshotParamsCodec,
+      { lifetimeMillis: 0 },
+      { target: id },
+    ),
+    W.AdapterDatabaseSessionOpenSnapshotResultsCodec,
+  );
+  assert.equal(noSnapshots.kind, "err");
+  assert.equal(noSnapshots.value.code, "unsupported", "snapshots are optional");
+  const rolledBack = decodeReply(
+    await invoke(
+      "AdapterDatabaseSession",
+      "rollbackTransaction",
+      W.AdapterDatabaseSessionRollbackTransactionParamsCodec,
+      { handle: "gone" },
+      { target: id },
+    ),
+    W.AdapterDatabaseSessionRollbackTransactionResultsCodec,
+  );
+  assert.deepEqual(rolledBack, { kind: "ok" }, "rolling back an unknown handle succeeds");
   const unsupported = decodeReply(
     await invoke(
       "AdapterDatabaseSession",

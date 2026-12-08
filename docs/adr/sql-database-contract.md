@@ -4,8 +4,10 @@
   through adapter-held unit handles). Partly superseded by
   [BookclerkSQL v2](bookclerk-sql-v2.md): D1 retires, the host
   minimums stop following D1, and transactions move to adapter-held
-  handles. This record still describes the runtime until the v2 pull
-  requests land.
+  handles. The host-private `begin` and `AdapterTransaction` are gone
+  (2026-12-08): transactions are `plugin.capnp` handles reached through
+  named `LibraryStore` store transactions. The rest of this record still
+  describes the runtime until the other v2 pull requests land.
 - **Date:** 2026-09-04
 - **Supersedes:** thin-adapter wording in this ADR (2026-08-21). Domain
   ownership is unchanged; physical SQL realization belongs to adapters

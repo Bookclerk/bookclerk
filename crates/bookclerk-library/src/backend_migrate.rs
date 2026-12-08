@@ -462,10 +462,12 @@ async fn migrate_with_access(
         ..Default::default()
     };
 
-    // An operator tool, run once, that needs every row in one transaction:
-    // the first-party sqlite and Postgres adapters accept the host-private
-    // interactive transaction (see docs/plugins/database-limits.md). Open one and read inside it before
-    // writing anything, so a destination that refuses it is left untouched.
+    // An operator tool, run once, that needs every row in one transaction.
+    // On an adapter-backed destination a raw `begin()` opens a transaction
+    // handle capped at 10 seconds (see docs/plugins/database-limits.md), so
+    // this copy runs only against isolated test databases until it moves to
+    // a staged unit. Open one and read inside it before writing anything, so
+    // a destination that refuses it is left untouched.
     #[allow(clippy::disallowed_methods)]
     let probe = dest.db().begin().await.map_err(LibraryError::Orm)?;
     // An adapter that refuses answers the first statement inside it.

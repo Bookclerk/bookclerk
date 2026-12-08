@@ -21,7 +21,7 @@ import {
 } from "./fetch-stream.js";
 import type { CapTable } from "./db-capnp.js";
 import { adoptStreamedFrames } from "./db-stream-reply.js";
-import { MAX_BATCH_KEYS, MAX_SCALAR_BYTES } from "./abi.js";
+import { MAX_BATCH_KEYS, MAX_SCALAR_BYTES, PLUGIN_ERROR_CODES } from "./abi.js";
 import { PluginError } from "./errors.js";
 import type {
   NotifyDeliverabilityAdvice,
@@ -747,8 +747,34 @@ function sessionCall(method: string): AnySpec["call"] {
     }
     const params = p as Record<string, unknown>;
     const args = sessionArgs(method, params);
-    return named(s, cx.host.bindContext(cx.ctx), "session", [cx.target, method, ...args]);
+    const reply = named(s, cx.host.bindContext(cx.ctx), "session", [cx.target, method, ...args]);
+    return method === "commitTransaction" ? reply.catch(lostCommitReply) : reply;
   };
+}
+
+/** ABI error codes: the only codes a commit answer may settle with. */
+const ABI_ERROR_CODE_SET: ReadonlySet<string> = new Set<string>(PLUGIN_ERROR_CODES);
+
+/**
+ * A commit whose settled reply never came back is `outcome_unknown`.
+ *
+ * The adapter's session already settles its own failures into typed
+ * errors (an untyped one becomes `outcome_unknown` there), so a
+ * {@link PluginError} with an ABI code here is the adapter's answer and passes through. Any
+ * other rejection means the hop to the adapter failed, possibly after the
+ * engine committed: answering `internal` would read as a rollback, so the
+ * host must reconcile from its receipt instead.
+ *
+ * @param err - Why the settled commit call rejected.
+ * @returns Never.
+ * @throws {PluginError} `err` when it is typed, else `outcome_unknown`.
+ */
+function lostCommitReply(err: unknown): never {
+  if (err instanceof PluginError && ABI_ERROR_CODE_SET.has(err.wireCode)) throw err;
+  throw PluginError.fromWire(
+    "outcome_unknown",
+    `the commit reply was lost (${err instanceof Error ? err.message : String(err)}); the transaction may or may not have committed`,
+  );
 }
 
 /**
@@ -776,6 +802,8 @@ function sessionArgs(method: string, params: Record<string, unknown>): unknown[]
     case "assertHandleConstraints":
     case "commitStagedUnit":
     case "closeHandle":
+    case "commitTransaction":
+    case "rollbackTransaction":
       return [String(params.handle ?? "")];
     case "subscribe":
       return [params.channels as string[]];
@@ -783,6 +811,10 @@ function sessionArgs(method: string, params: Record<string, unknown>): unknown[]
       return [String(params.subscription ?? ""), Number(params.waitMs ?? 0)];
     case "unsubscribe":
       return [String(params.subscription ?? "")];
+    case "openSnapshot":
+      return [Number(params.lifetimeMillis ?? 0)];
+    case "beginTransaction":
+      return [Number(params.lifetimeMillis ?? 0), String(params.label ?? "")];
     default:
       return [];
   }
@@ -1677,6 +1709,30 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       "unsubscribe",
       W.AdapterDatabaseSessionUnsubscribeParamsCodec,
       W.AdapterDatabaseSessionUnsubscribeResultsCodec,
+      okEmpty,
+    ),
+    openSnapshot: session(
+      "openSnapshot",
+      W.AdapterDatabaseSessionOpenSnapshotParamsCodec,
+      W.AdapterDatabaseSessionOpenSnapshotResultsCodec,
+      (value) => okValue(value as DbUnitHandle),
+    ),
+    beginTransaction: session(
+      "beginTransaction",
+      W.AdapterDatabaseSessionBeginTransactionParamsCodec,
+      W.AdapterDatabaseSessionBeginTransactionResultsCodec,
+      (value) => okValue(value as DbUnitHandle),
+    ),
+    commitTransaction: session(
+      "commitTransaction",
+      W.AdapterDatabaseSessionCommitTransactionParamsCodec,
+      W.AdapterDatabaseSessionCommitTransactionResultsCodec,
+      okEmpty,
+    ),
+    rollbackTransaction: session(
+      "rollbackTransaction",
+      W.AdapterDatabaseSessionRollbackTransactionParamsCodec,
+      W.AdapterDatabaseSessionRollbackTransactionResultsCodec,
       okEmpty,
     ),
   },

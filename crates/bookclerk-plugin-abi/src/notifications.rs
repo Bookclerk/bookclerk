@@ -915,6 +915,9 @@ pub fn classify_send_reply(reply: &Result<NotifySent, PluginError>) -> SendOutco
                 // The destination waits on operator approval; retrying
                 // before then cannot succeed.
                 | PluginErrorCode::NetworkNotGranted
+                // Database transaction outcomes never reach a notifier.
+                | PluginErrorCode::TransactionAborted
+                | PluginErrorCode::OutcomeUnknown
                 | PluginErrorCode::Unknown => SendOutcome::Failed { reason },
             }
         }

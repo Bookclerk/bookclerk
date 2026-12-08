@@ -533,6 +533,10 @@ const caps = {
   consistentBackupRead: true,
   atomicUnitRestore: true,
   nativeSubscriptions: true,
+  maxSessionHandles: 8,
+  maxTransactionMillis: 10000,
+  maxSnapshotMillis: 900000,
+  maxAdapterHandles: 33,
 };
 assert.deepEqual(decodeDbCapabilitiesReply(encodeDbCapabilitiesReply({ ok: caps })), caps);
 try {

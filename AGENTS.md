@@ -229,13 +229,14 @@ description rather than widening the change silently.
   for native sockets, operator-added hosts or CIDRs).
 - Host SQL goes through the canonical SQL-v1 contract
   ([`docs/plugins/sql-contract/v1.md`](docs/plugins/sql-contract/v1.md)), never engine-specific
-  SQL. Host writes go to the database plugin as one atomic batch or a named
-  atomic operation, never an interactive `begin()` on the store connection
-  (external adapters refuse it; `crates/bookclerk-library/clippy.toml`
-  disallows it). The [BookclerkSQL v2 ADR](docs/adr/bookclerk-sql-v2.md)
-  replaces this with named, deadline-bound store transactions only once
-  that wrapper and its conformance tests land. Database code is tested
-  under every `bookclerk-db-testkit` profile (see
+  SQL. Host writes go to the database plugin as an atomic batch, a named
+  atomic operation, or a named store transaction through the
+  deadline-bound `LibraryStore::run_store_transaction` wrapper; never a raw
+  `begin()` on the store connection (`crates/bookclerk-library/clippy.toml`
+  disallows it), and never a transaction held across anything but database
+  statements (see the [BookclerkSQL v2 ADR](docs/adr/bookclerk-sql-v2.md)
+  and [interactive transactions](docs/plugins/database-limits.md#interactive-transactions)).
+  Database code is tested under every `bookclerk-db-testkit` profile (see
   [`docs/plugins/database-limits.md`](docs/plugins/database-limits.md#testing-against-the-limits)).
 - `plugin.capnp` changes ship with the TS SDK. From the v1 freeze it is
   append-only (new ordinals only); before it, a change that removes or

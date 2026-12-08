@@ -4,18 +4,24 @@
 
 use async_trait::async_trait;
 use bookclerk_db_guest::{
-    guest_assert_restore_constraints, guest_assert_restore_constraints_on, guest_bootstrap,
-    guest_capabilities, guest_drop_user_relations, guest_drop_user_relations_on,
-    guest_execute_request, guest_execute_request_on, guest_execute_streamed_request,
-    guest_execute_streamed_request_holding, guest_export_identity, guest_export_identity_on,
-    guest_import_identity, guest_import_identity_on, guest_list_user_relations,
-    guest_list_user_relations_on, guest_prepare_unit_restore, guest_prepare_unit_restore_on,
-    host_session, host_session_in_lanes, set_connection, StagedUnit,
+    guest_assert_restore_constraints, guest_assert_restore_constraints_on, guest_begin_transaction,
+    guest_bootstrap, guest_capabilities, guest_commit_transaction, guest_drop_user_relations,
+    guest_drop_user_relations_on, guest_execute_request, guest_execute_request_on,
+    guest_execute_streamed_request, guest_execute_streamed_request_holding, guest_export_identity,
+    guest_export_identity_on, guest_import_identity, guest_import_identity_on,
+    guest_list_user_relations, guest_list_user_relations_on, guest_open_snapshot,
+    guest_prepare_unit_restore, guest_prepare_unit_restore_on, guest_rollback_transaction,
+    host_session, host_session_in_lanes, set_connection, HandleConnection, SessionScope,
+    StagedUnit,
 };
 use bookclerk_plugin_abi::db::{
     connect_params_from_bindings, DbConnectParams, PostgresConnectionBudget,
 };
-use bookclerk_plugin_abi::{AdapterTransaction, HostAdapterDatabaseSession, IsolationReq};
+use bookclerk_plugin_abi::{
+    granted_lifetime, HostAdapterDatabaseSession, SnapshotOptions, TransactionOptions,
+    DEFAULT_SNAPSHOT_MILLIS, DEFAULT_TRANSACTION_MILLIS, HOST_MAX_SNAPSHOT_MILLIS,
+    HOST_MAX_TRANSACTION_MILLIS,
+};
 use bookclerk_plugin_database_postgres::{
     BindingLease, BindingPool, ConnectionBudget, MaintenanceConnection, Subscriptions,
     DEFAULT_APPLICATION_NAME,
@@ -241,6 +247,7 @@ impl Database for PostgresDatabase {
             dedicated: self.dedicated.clone(),
             budget: Arc::clone(&self.budget),
             unit_url: self.unit_url.clone(),
+            scope: SessionScope::new(),
             subscriptions: self.subscriptions.clone(),
         }))
     }
@@ -273,18 +280,6 @@ struct BindingHostSession {
 
 #[async_trait(?Send)]
 impl HostAdapterDatabaseSession for BindingHostSession {
-    async fn begin(
-        &self,
-        isolation: IsolationReq,
-    ) -> Result<Box<dyn AdapterTransaction>, PluginError> {
-        // The open transaction keeps a connection checked out, which keeps
-        // the pool open after this lease ends.
-        let lease = lease(&self.pool, &self.budget, 0).await?;
-        host_session_in_lanes(lease.connection().clone(), lease.lanes().clone())
-            .begin(isolation)
-            .await
-    }
-
     async fn execute(&self, request: AdapterExecuteRequest) -> Result<ExecuteReply, PluginError> {
         let lease = lease(&self.pool, &self.budget, request.request.deadline_unix_ms).await?;
         host_session_in_lanes(lease.connection().clone(), lease.lanes().clone())
@@ -317,6 +312,9 @@ struct PostgresSession {
     budget: Arc<ConnectionBudget>,
     /// URL that reaches this unit's database (library or binding).
     unit_url: String,
+    /// The handles this session opened; dropping it rolls back and closes
+    /// every one still open.
+    scope: SessionScope,
     /// Commit-hint subscriptions (`None` for a binding).
     subscriptions: Option<Arc<Subscriptions>>,
 }
@@ -334,11 +332,59 @@ impl PostgresSession {
     }
 
     /// A lease on the binding's pool, or `None` for the library.
+    ///
+    /// # Errors
+    ///
+    /// `invalid_params` once the session is closed, and the lease's error.
     async fn binding(&self, deadline_unix_ms: u64) -> Result<Option<BindingLease>, PluginError> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(pool) => Ok(Some(lease(pool, &self.budget, deadline_unix_ms).await?)),
             None => Ok(None),
         }
+    }
+
+    /// A lease on the binding's pool taken within a handle's granted
+    /// lifetime, and the lifetime still left once it is held.
+    ///
+    /// The lifetime starts when the begin is received, so a cold binding's
+    /// pool wait spends it rather than starting a fresh clock (the handle
+    /// helper's own clock starts from the remainder).
+    ///
+    /// # Arguments
+    ///
+    /// * `requested_ms`, `default_ms`, `max_ms` - As for
+    ///   [`granted_lifetime`].
+    ///
+    /// # Errors
+    ///
+    /// The lease's error, or `deadline_exceeded` when the wait used the
+    /// whole lifetime.
+    async fn binding_within(
+        &self,
+        requested_ms: u32,
+        default_ms: u32,
+        max_ms: u32,
+    ) -> Result<(Option<BindingLease>, u32), PluginError> {
+        self.scope.ensure_open()?;
+        let lifetime = granted_lifetime(requested_ms, default_ms, max_ms);
+        let deadline = tokio::time::Instant::now() + lifetime;
+        let now_unix_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0);
+        let lifetime_ms = u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX);
+        let lease = self
+            .binding(now_unix_ms.saturating_add(lifetime_ms).max(1))
+            .await?;
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return Err(PluginError::deadline_exceeded(
+                "no binding connection freed up within the handle's lifetime",
+            ));
+        }
+        let left_ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX).max(1);
+        Ok((lease, left_ms))
     }
 }
 
@@ -410,6 +456,7 @@ impl StagedUnit for PostgresStagedUnit {
 #[async_trait(?Send)]
 impl AdapterDatabaseSession for PostgresSession {
     async fn capabilities(&self) -> Result<DbCapabilities, PluginError> {
+        self.scope.ensure_open()?;
         // A binding's answer depends only on the engine, so it needs no
         // connection (and must not reopen an idle pool).
         match &self.dedicated {
@@ -426,6 +473,7 @@ impl AdapterDatabaseSession for PostgresSession {
     }
 
     async fn bootstrap(&self) -> Result<DbBootstrap, PluginError> {
+        self.scope.ensure_open()?;
         match &self.dedicated {
             Some(_) => Ok(DbBootstrap::postgres()),
             None => guest_bootstrap().await,
@@ -533,12 +581,13 @@ impl AdapterDatabaseSession for PostgresSession {
             // keeps the pool open after this lease ends.
             Some(lease) => {
                 bookclerk_db_guest::guest_open_read_view_in_lanes(
+                    &self.scope,
                     lease.connection().clone(),
                     lease.lanes(),
                 )
                 .await
             }
-            None => bookclerk_db_guest::guest_open_read_view(None).await,
+            None => bookclerk_db_guest::guest_open_read_view(&self.scope, None).await,
         }
     }
 
@@ -567,7 +616,7 @@ impl AdapterDatabaseSession for PostgresSession {
             conn,
             schema,
         };
-        Ok(bookclerk_db_guest::guest_register_staged_unit(Box::new(unit), true).await)
+        bookclerk_db_guest::guest_register_staged_unit(&self.scope, Box::new(unit), true).await
     }
 
     async fn execute_on_handle(
@@ -575,14 +624,14 @@ impl AdapterDatabaseSession for PostgresSession {
         handle: &str,
         request: AdapterExecuteRequest,
     ) -> Result<ExecuteReply, PluginError> {
-        bookclerk_db_guest::guest_execute_on_handle(handle, request).await
+        bookclerk_db_guest::guest_execute_on_handle(&self.scope, handle, request).await
     }
 
     async fn export_handle_identity(
         &self,
         handle: &str,
     ) -> Result<Vec<DbIdentityHighWater>, PluginError> {
-        bookclerk_db_guest::guest_export_handle_identity(handle).await
+        bookclerk_db_guest::guest_export_handle_identity(&self.scope, handle).await
     }
 
     async fn import_handle_identity(
@@ -590,19 +639,80 @@ impl AdapterDatabaseSession for PostgresSession {
         handle: &str,
         rows: &[DbIdentityHighWater],
     ) -> Result<(), PluginError> {
-        bookclerk_db_guest::guest_import_handle_identity(handle, rows).await
+        bookclerk_db_guest::guest_import_handle_identity(&self.scope, handle, rows).await
     }
 
     async fn assert_handle_constraints(&self, handle: &str) -> Result<(), PluginError> {
-        bookclerk_db_guest::guest_assert_handle_constraints(handle).await
+        bookclerk_db_guest::guest_assert_handle_constraints(&self.scope, handle).await
     }
 
     async fn commit_staged_unit(&self, handle: &str) -> Result<StagedUnitCommit, PluginError> {
-        bookclerk_db_guest::guest_commit_staged_unit(handle).await
+        bookclerk_db_guest::guest_commit_staged_unit(&self.scope, handle).await
     }
 
     async fn close_handle(&self, handle: &str) -> Result<(), PluginError> {
-        bookclerk_db_guest::guest_close_handle(handle).await
+        bookclerk_db_guest::guest_close_handle(&self.scope, handle).await
+    }
+
+    async fn open_snapshot(&self, options: SnapshotOptions) -> Result<DbUnitHandle, PluginError> {
+        // An open handle keeps a connection checked out, which keeps a
+        // binding's pool open after this lease ends.
+        let (lease, left_ms) = self
+            .binding_within(
+                options.lifetime_ms,
+                DEFAULT_SNAPSHOT_MILLIS,
+                HOST_MAX_SNAPSHOT_MILLIS,
+            )
+            .await?;
+        let options = SnapshotOptions {
+            lifetime_ms: left_ms,
+        };
+        match lease {
+            Some(lease) => {
+                let on = HandleConnection::Binding(lease.connection(), lease.lanes());
+                guest_open_snapshot(&self.scope, on, options).await
+            }
+            None => guest_open_snapshot(&self.scope, HandleConnection::Library, options).await,
+        }
+    }
+
+    async fn begin_transaction(
+        &self,
+        options: TransactionOptions,
+    ) -> Result<DbUnitHandle, PluginError> {
+        let (lease, left_ms) = self
+            .binding_within(
+                options.lifetime_ms,
+                DEFAULT_TRANSACTION_MILLIS,
+                HOST_MAX_TRANSACTION_MILLIS,
+            )
+            .await?;
+        let options = TransactionOptions {
+            lifetime_ms: left_ms,
+            ..options
+        };
+        match lease {
+            Some(lease) => {
+                let on = HandleConnection::Binding(lease.connection(), lease.lanes());
+                guest_begin_transaction(&self.scope, on, options).await
+            }
+            None => guest_begin_transaction(&self.scope, HandleConnection::Library, options).await,
+        }
+    }
+
+    async fn commit_transaction(&self, handle: &str) -> Result<(), PluginError> {
+        guest_commit_transaction(&self.scope, handle).await
+    }
+
+    async fn rollback_transaction(&self, handle: &str) -> Result<(), PluginError> {
+        guest_rollback_transaction(&self.scope, handle).await
+    }
+
+    async fn close(&self) -> Result<(), PluginError> {
+        // Ends every handle now; a caller that keeps the capability cannot
+        // commit a pending write or open another handle afterwards.
+        self.scope.close().await;
+        Ok(())
     }
 
     async fn subscribe(
@@ -781,10 +891,6 @@ mod tests {
                 err.message
             );
         };
-        let Err(err) = host.begin(IsolationReq::default()).await else {
-            panic!("a transaction needs the pool");
-        };
-        refused(err);
         refused(host.execute(request()).await.unwrap_err());
 
         let session = database.open_session().await.expect("session");

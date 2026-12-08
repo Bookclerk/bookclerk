@@ -55,7 +55,10 @@ const ABI_DECODE_HAND_WRITTEN: u8 = 6;
 
 /// Hand-written decoders `abi_decode` appends after the generated table;
 /// matches `TRAILING` in `fuzz/fuzz_targets/abi_decode.rs`.
-const ABI_DECODE_TRAILING: u8 = 4;
+const ABI_DECODE_TRAILING: u8 = 5;
+
+#[path = "../../../fuzz/oracles/commit_reply.rs"]
+mod commit_reply_oracle;
 
 /// Mirrors `fuzz/fuzz_targets/abi_decode.rs`: the first byte selects the
 /// decoder, the rest is the message.
@@ -122,7 +125,7 @@ fn fuzz_corpus_abi_decode_does_not_panic() {
                     );
                 }
             }
-            trailing if trailing > total + 2 => {
+            trailing if trailing == total + 3 => {
                 if let Ok(heard) = bookclerk_plugin_abi::decode_notifications_reply_bytes(bytes) {
                     let again =
                         bookclerk_plugin_abi::encoded_notifications_reply_bytes(Ok(heard.clone()))
@@ -136,6 +139,7 @@ fn fuzz_corpus_abi_decode_does_not_panic() {
                     check_admission(&heard, &path);
                 }
             }
+            trailing if trailing > total + 3 => commit_reply_oracle::check(bytes),
             generated => {
                 let _ = bookclerk_plugin_abi::read_any_message(generated - HAND_WRITTEN, bytes);
             }
@@ -1105,6 +1109,90 @@ fn limit_error_envelope_seeds_are_current() {
         Some(limit.clone())
     );
     assert!(bookclerk_plugin_abi::decode_empty_reply_bytes(&empty_ok).is_ok());
+    // `commitTransaction` answers: a typed abort and an unknown outcome.
+    let commit_reply = |err: &PluginError| {
+        message_bytes(|m| {
+            let reply =
+                m.init_root::<bookclerk_plugin_abi::plugin_capnp::empty_reply::Builder<'_>>();
+            write_error(reply.init_err(), err, "");
+        })
+    };
+    let commit_aborted = commit_reply(&PluginError::transaction_aborted("serialization failure"));
+    let commit_unknown = commit_reply(&PluginError::outcome_unknown("commit reply lost"));
+    for (bytes, code) in [
+        (&commit_aborted, PluginErrorCode::TransactionAborted),
+        (&commit_unknown, PluginErrorCode::OutcomeUnknown),
+    ] {
+        let err = bookclerk_plugin_abi::decode_empty_reply_bytes(bytes).expect_err("err member");
+        assert_eq!(err.code, code);
+    }
+    // The same answers as `commitTransaction` results, through the
+    // commit-specific decoder: an absent result and an error without a
+    // code are unknown outcomes, never aborts.
+    type CommitResults<'a> = bookclerk_plugin_abi::plugin_capnp::adapter_database_session::commit_transaction_results::Builder<'a>;
+    let commit_results = |err: Option<&PluginError>| {
+        message_bytes(|m| {
+            let mut results = m.init_root::<CommitResults<'_>>();
+            let mut reply = results.reborrow().init_result();
+            match err {
+                Some(err) => write_error(reply.init_err(), err, ""),
+                None => reply.set_ok(()),
+            }
+        })
+    };
+    let results_ok = commit_results(None);
+    let results_aborted = commit_results(Some(&PluginError::transaction_aborted(
+        "serialization failure",
+    )));
+    let results_no_code = commit_results(Some(&PluginError::from_wire("", "no code")));
+    let results_absent = message_bytes(|m| {
+        m.init_root::<CommitResults<'_>>();
+    });
+    // An `EmptyReply` union member this build does not know: the
+    // discriminant is the first data word of the reply struct, after the
+    // segment table, the root pointer and the results' `result` pointer.
+    let results_foreign_code = commit_results(Some(&PluginError::from_wire(
+        "ECONNRESET",
+        "read ECONNRESET",
+    )));
+    // The same answer framed as two segments (the second empty), which the
+    // decoder refuses before reading it.
+    let mut results_two_segments = vec![1, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    assert_eq!(
+        results_ok[..8],
+        [0, 0, 0, 0, 4, 0, 0, 0],
+        "one four-word segment"
+    );
+    results_two_segments.extend_from_slice(&results_ok[8..]);
+    // One segment declared one word long with no payload after the header:
+    // a framing failure, refused like the two-segment framing.
+    let results_short_payload = vec![0u8, 0, 0, 0, 1, 0, 0, 0];
+    let mut results_unknown_member = results_ok.clone();
+    assert_eq!(results_unknown_member[24..26], [0, 0], "ok discriminant");
+    results_unknown_member[24] = 7;
+    assert!(bookclerk_plugin_abi::decode_commit_reply_bytes(&results_ok).is_ok());
+    for (bytes, code) in [
+        (&results_aborted, PluginErrorCode::TransactionAborted),
+        (&results_no_code, PluginErrorCode::OutcomeUnknown),
+        (&results_absent, PluginErrorCode::OutcomeUnknown),
+        (&results_unknown_member, PluginErrorCode::OutcomeUnknown),
+        (&results_foreign_code, PluginErrorCode::OutcomeUnknown),
+        (&results_two_segments, PluginErrorCode::InvalidParams),
+        (&results_short_payload, PluginErrorCode::InvalidParams),
+    ] {
+        let err = bookclerk_plugin_abi::decode_commit_reply_bytes(bytes).expect_err("not done");
+        assert_eq!(err.code, code);
+        commit_reply_oracle::check(bytes);
+    }
+    // `total + 4`: the last trailing arm of `abi_decode` (`> total + 3`).
+    let commit_selector = ABI_DECODE_HAND_WRITTEN + bookclerk_plugin_abi::READ_ANY_COUNT + 4;
+    assert_eq!(
+        commit_selector
+            % (ABI_DECODE_HAND_WRITTEN
+                + bookclerk_plugin_abi::READ_ANY_COUNT
+                + ABI_DECODE_TRAILING),
+        commit_selector
+    );
     assert_eq!(
         bookclerk_plugin_abi::decode_plugin_error_bytes(&error_details)
             .expect("plugin error")
@@ -1125,6 +1213,44 @@ fn limit_error_envelope_seeds_are_current() {
         ("caps_reply_limit_error.bin", 3u8, &caps_err),
         ("empty_reply_ok.bin", 4u8, &empty_ok),
         ("empty_reply_limit_error.bin", 4u8, &empty_err),
+        ("commit_reply_transaction_aborted.bin", 4u8, &commit_aborted),
+        ("commit_reply_outcome_unknown.bin", 4u8, &commit_unknown),
+        ("commit_results_ok.bin", commit_selector, &results_ok),
+        (
+            "commit_results_aborted.bin",
+            commit_selector,
+            &results_aborted,
+        ),
+        (
+            "commit_results_no_code.bin",
+            commit_selector,
+            &results_no_code,
+        ),
+        (
+            "commit_results_absent.bin",
+            commit_selector,
+            &results_absent,
+        ),
+        (
+            "commit_results_unknown_member.bin",
+            commit_selector,
+            &results_unknown_member,
+        ),
+        (
+            "commit_results_foreign_code.bin",
+            commit_selector,
+            &results_foreign_code,
+        ),
+        (
+            "commit_results_two_segments.bin",
+            commit_selector,
+            &results_two_segments,
+        ),
+        (
+            "commit_results_short_payload.bin",
+            commit_selector,
+            &results_short_payload,
+        ),
         ("plugin_error_limit_details.bin", 5u8, &error_details),
         ("plugin_error_array_details.bin", 5u8, &error_bad_details),
     ] {

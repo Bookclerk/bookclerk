@@ -4440,6 +4440,7 @@ pub async fn set_password(
             | LibraryError::Conflict(_)
             | LibraryError::Forbidden(_)
             | LibraryError::Invalid(_)
+            | LibraryError::OutcomeUnknown { .. }
             | LibraryError::Other(_) => StatusCode::INTERNAL_SERVER_ERROR,
             LibraryError::LimitExceeded(_) => StatusCode::UNPROCESSABLE_ENTITY,
         })?;

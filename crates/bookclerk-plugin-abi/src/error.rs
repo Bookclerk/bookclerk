@@ -52,6 +52,15 @@ pub enum PluginErrorCode {
     /// it (`destination`) and the network setting that names it
     /// (`setting`), when one does.
     NetworkNotGranted,
+    /// The database rolled a read-write transaction back for a reason a
+    /// fresh attempt can clear (serialization failure, deadlock victim,
+    /// busy writer after a confirmed rollback); run the whole transaction
+    /// again.
+    TransactionAborted,
+    /// A commit was sent and no confirmation came back; whether it
+    /// committed is resolved through the operation's receipt, never by a
+    /// blind retry.
+    OutcomeUnknown,
     /// Unrecognized wire code. See [`PluginError::wire_str`].
     Unknown,
 }
@@ -76,6 +85,8 @@ impl PluginErrorCode {
             Self::LimitExceeded => "limit_exceeded",
             Self::RateLimited => "rate_limited",
             Self::NetworkNotGranted => "network_not_granted",
+            Self::TransactionAborted => "transaction_aborted",
+            Self::OutcomeUnknown => "outcome_unknown",
             Self::Unknown => "unknown",
         }
     }
@@ -99,6 +110,8 @@ impl PluginErrorCode {
             "limit_exceeded" | "limitExceeded" => Self::LimitExceeded,
             "rate_limited" | "rateLimited" | "too_many_requests" => Self::RateLimited,
             "network_not_granted" | "networkNotGranted" => Self::NetworkNotGranted,
+            "transaction_aborted" | "transactionAborted" => Self::TransactionAborted,
+            "outcome_unknown" | "outcomeUnknown" => Self::OutcomeUnknown,
             "timeout" | "timed_out" => Self::DeadlineExceeded,
             "retryable" => Self::Unavailable,
             _ => Self::Unknown,
@@ -223,6 +236,20 @@ impl PluginError {
     #[must_use]
     pub fn unavailable(message: impl Into<String>) -> Self {
         Self::new(PluginErrorCode::Unavailable, message)
+    }
+
+    /// Convenience for [`PluginErrorCode::TransactionAborted`]: a confirmed,
+    /// retryable rollback of a read-write transaction.
+    #[must_use]
+    pub fn transaction_aborted(message: impl Into<String>) -> Self {
+        Self::new(PluginErrorCode::TransactionAborted, message)
+    }
+
+    /// Convenience for [`PluginErrorCode::OutcomeUnknown`]: a commit that
+    /// was sent without a confirmation.
+    #[must_use]
+    pub fn outcome_unknown(message: impl Into<String>) -> Self {
+        Self::new(PluginErrorCode::OutcomeUnknown, message)
     }
 
     /// Convenience for [`PluginErrorCode::NetworkNotGranted`].

@@ -293,6 +293,10 @@ const INTERFACES: &[InterfaceEntry] = &[
             "subscribe",
             "awaitNotifications",
             "unsubscribe",
+            "openSnapshot",
+            "beginTransaction",
+            "commitTransaction",
+            "rollbackTransaction",
         ],
     },
 ];
