@@ -571,19 +571,62 @@ fn is_retryable_abort(err: &PluginError) -> bool {
     engine_code(err).is_some_and(|code| bookclerk_db_exec::is_retryable_abort_code(&code))
 }
 
+/// The answer to a batch that failed with the retryable `err` and closed its
+/// transaction handle, given what rolling the transaction back answered.
+///
+/// `transaction_aborted` invites a retry, so it is answered only when the
+/// rollback is confirmed. When the rollback failed the transaction still
+/// cannot commit (its handle is gone, so nothing sends `COMMIT`), but the
+/// connection may still hold it open: the answer is `internal`, which is not
+/// retried.
+///
+/// # Arguments
+///
+/// * `err` - the batch's retryable engine error.
+/// * `rollback` - what the rollback after it answered.
+///
+/// # Returns
+///
+/// The error the batch answers with.
+fn abort_answer(err: PluginError, rollback: Result<()>) -> PluginError {
+    match rollback {
+        Ok(()) => {
+            let mut aborted = PluginError::transaction_aborted(format!(
+                "the database rolled the transaction back: {}",
+                err.message
+            ));
+            aborted.details = err.details;
+            aborted
+        }
+        Err(rollback_err) => {
+            tracing::error!(
+                error = %rollback_err.message,
+                "rollback after a retryable abort failed"
+            );
+            PluginError::internal(format!(
+                "the transaction did not commit, but rolling it back after a retryable \
+                 failure ({}) failed: {}",
+                err.message, rollback_err.message
+            ))
+        }
+    }
+}
+
 /// Runs one atomic batch on a handle.
 ///
 /// On a transaction the batch runs inside it without a commit of its own;
 /// a batch that fails for a retryable reason (serialization failure,
 /// deadlock, busy writer) rolls the whole transaction back and closes the
-/// handle before `transaction_aborted` is answered.
+/// handle before `transaction_aborted` is answered; when that rollback
+/// fails the answer is `internal` instead.
 ///
 /// # Errors
 ///
 /// `not_found` for a handle this session cannot use, `invalid_params` for a
 /// statement that is not a `SELECT` on a view or snapshot,
 /// `deadline_exceeded` on a transaction whose lifetime passed,
-/// `transaction_aborted` as above, and the engine's error otherwise.
+/// `transaction_aborted` or `internal` as above, and the engine's error
+/// otherwise.
 pub async fn guest_execute_on_handle(
     scope: &SessionScope,
     id: &str,
@@ -634,18 +677,7 @@ pub async fn guest_execute_on_handle(
                     };
                     // With the handle removed nothing can commit this
                     // transaction any more, whatever the rollback answers.
-                    if let Err(release_err) = release(kind).await {
-                        tracing::warn!(
-                            error = %release_err.message,
-                            "rollback after a retryable abort failed"
-                        );
-                    }
-                    let mut aborted = PluginError::transaction_aborted(format!(
-                        "the database rolled the transaction back: {}",
-                        err.message
-                    ));
-                    aborted.details = err.details;
-                    Err(aborted)
+                    Err(abort_answer(err, release(kind).await))
                 }
                 // The worker went away while the batch was queued or ran,
                 // or between the liveness check and the dispatch: the
@@ -877,6 +909,34 @@ mod tests {
         DbResultSelection, ExecuteRequest, PluginErrorCode, TypedDbStatement,
     };
     use std::sync::{Arc, Mutex as StdMutex};
+
+    /// A retryable failure whose rollback is confirmed invites a retry and
+    /// keeps the engine's details.
+    #[test]
+    fn a_confirmed_rollback_answers_transaction_aborted() {
+        let mut err = PluginError::internal("could not serialize access");
+        let mut details = serde_json::Map::new();
+        details.insert("sqlstate".into(), "40001".into());
+        err.details = Some(details.clone());
+        let answer = abort_answer(err, Ok(()));
+        assert_eq!(
+            answer.code,
+            PluginErrorCode::TransactionAborted,
+            "{answer:?}"
+        );
+        assert_eq!(answer.details, Some(details));
+    }
+
+    /// A retryable failure whose rollback failed is not answered as an
+    /// abort: the rollback was never confirmed, so nothing invites a retry.
+    #[test]
+    fn a_failed_rollback_answers_internal_not_an_abort() {
+        let err = PluginError::internal("database is locked");
+        let answer = abort_answer(err, Err(PluginError::internal("disk I/O error")));
+        assert_eq!(answer.code, PluginErrorCode::Internal, "{answer:?}");
+        assert!(answer.message.contains("did not commit"), "{answer:?}");
+        assert!(answer.message.contains("disk I/O error"), "{answer:?}");
+    }
 
     /// Staged unit over an in-memory database that records the swap calls.
     struct MemoryUnit {
