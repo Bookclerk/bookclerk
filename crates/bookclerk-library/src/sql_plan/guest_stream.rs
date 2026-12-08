@@ -402,40 +402,99 @@ where
         let reply = unwrap_guest_typed_reply(reply, &guest_req, caps)?;
         return ExecuteStream::from_reply(&reply);
     }
+    let deadline = relay_deadline(guest_req.deadline_unix_ms);
     let relay = GuestReadRelay::new(wrapped, guest_req.request_hash, caps.clone());
     let (writer, stream) = bookclerk_plugin_abi::execute_stream_channel();
     drop(bookclerk_config::task::spawn(relay_read(
-        frames, relay, writer,
+        frames, relay, writer, deadline,
     )));
     Ok(stream)
 }
 
+/// When a relay must stop: the guest request's deadline, or
+/// [`bookclerk_plugin_abi::DB_STREAM_MAX_LIFE`] from now when it set none.
+///
+/// # Arguments
+///
+/// * `deadline_unix_ms` - The guest request's deadline (`0` = none).
+///
+/// # Returns
+///
+/// The instant the relay gives up and drops the adapter's stream.
+fn relay_deadline(deadline_unix_ms: u64) -> tokio::time::Instant {
+    let deadline = bookclerk_plugin_abi::stream_deadline_unix_ms(deadline_unix_ms);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    tokio::time::Instant::now() + std::time::Duration::from_millis(deadline.saturating_sub(now))
+}
+
+/// How a relay's frames ended, before the writer is finished.
+enum RelayOutcome {
+    /// The adapter's `end` frame was accepted: send it with this timing.
+    End(DbTiming),
+    /// The adapter's frames failed or were refused.
+    Failed(PluginError),
+    /// The guest dropped its reader.
+    ReaderGone,
+}
+
 /// Feeds the adapter's `frames` through `relay` into `writer` until the
-/// end, a failure, or the guest dropping its reader (which drops `frames`
-/// and so the adapter's stream).
+/// end, a failure, the guest dropping its reader, or `deadline`. Each of
+/// those drops `frames` and so the adapter's stream; a guest that holds its
+/// reader without reading is held to `deadline` too, since the relay's
+/// sends to it count against the same bound as its reads.
 async fn relay_read(
+    frames: ExecuteFrames,
+    relay: GuestReadRelay,
+    writer: ExecuteStreamWriter,
+    deadline: tokio::time::Instant,
+) {
+    let outcome = tokio::time::timeout_at(deadline, relay_frames(frames, relay, &writer)).await;
+    match outcome {
+        Ok(RelayOutcome::End(timing)) => {
+            // A reader that went away, or one that stopped reading until the
+            // deadline, is the only failure left.
+            drop(tokio::time::timeout_at(deadline, writer.end(&timing)).await);
+        }
+        Ok(RelayOutcome::Failed(err)) => writer.fail(&err),
+        Ok(RelayOutcome::ReaderGone) => {}
+        Err(_) => writer.fail(&PluginError::deadline_exceeded(
+            "the streamed read was not finished before its deadline",
+        )),
+    }
+}
+
+/// The relay loop of [`relay_read`]: every frame up to `end`, sent to
+/// `writer` as the relay accepts it.
+///
+/// # Returns
+///
+/// How the frames ended.
+async fn relay_frames(
     mut frames: ExecuteFrames,
     mut relay: GuestReadRelay,
-    writer: ExecuteStreamWriter,
-) {
+    writer: &ExecuteStreamWriter,
+) -> RelayOutcome {
     loop {
         let next = tokio::select! {
             biased;
-            () = writer.closed() => return,
+            () = writer.closed() => return RelayOutcome::ReaderGone,
             next = frames.next() => next,
         };
         let frame = match next {
             Some(Ok(frame)) => frame,
-            Some(Err(err)) => return writer.fail(&err),
+            Some(Err(err)) => return RelayOutcome::Failed(err),
             None => {
-                return writer.fail(&PluginError::unavailable(
+                return RelayOutcome::Failed(PluginError::unavailable(
                     "the streamed reply ended without an end frame",
                 ))
             }
         };
         let out = match relay.push(frame) {
             Ok(out) => out,
-            Err(err) => return writer.fail(&err),
+            Err(err) => return RelayOutcome::Failed(err),
         };
         for frame in out {
             let sent = match frame {
@@ -449,14 +508,10 @@ async fn relay_read(
                     rows_affected,
                 } => writer.statement(index, &columns, rows_affected).await,
                 RelayedFrame::Rows(rows) => writer.rows(&rows).await.map(drop),
-                RelayedFrame::End(timing) => {
-                    // A reader that went away is the only failure left.
-                    drop(writer.end(&timing).await);
-                    return;
-                }
+                RelayedFrame::End(timing) => return RelayOutcome::End(timing),
             };
             if sent.is_err() {
-                return;
+                return RelayOutcome::ReaderGone;
             }
         }
     }
@@ -767,6 +822,56 @@ mod tests {
 
     /// Seeded variations of statement counts, row counts, cell sizes, caps
     /// and receipts: both paths agree on every one.
+    #[tokio::test]
+    async fn a_reader_that_stops_reading_is_held_to_the_deadline() {
+        let guest = guest_request(1, 0);
+        let caps = caps();
+        let limits = ExecuteStreamLimits::from_capabilities(&caps);
+        let (adapter, upstream) = bookclerk_plugin_abi::execute_stream_channel();
+        let relay = GuestReadRelay::new(wrapped(&guest), guest.request_hash.clone(), caps.clone());
+        // The guest holds its reader and never reads it.
+        let (writer, _held) = bookclerk_plugin_abi::execute_stream_channel();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(200);
+        let task = bookclerk_config::task::spawn(relay_read(
+            upstream.frames(limits),
+            relay,
+            writer,
+            deadline,
+        ));
+        let prior: Vec<DbColumn> = [
+            "operation_id",
+            "request_hash",
+            "status",
+            "payload",
+            "created_at",
+        ]
+        .into_iter()
+        .map(column)
+        .collect();
+        let row = [DbRow {
+            values: vec![DbValue::Text("x".into())],
+        }];
+        let pumped = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            adapter.head("op-read", 2).await?;
+            adapter.statement(0, &prior, 0).await?;
+            adapter.statement(1, &[column("v")], 0).await?;
+            loop {
+                adapter.rows(&row).await?;
+            }
+            #[allow(unreachable_code)]
+            Ok::<(), PluginError>(())
+        })
+        .await;
+        assert!(
+            matches!(pumped, Ok(Err(_))),
+            "past the deadline the relay drops the adapter's stream, so its sends fail"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(10), task)
+            .await
+            .expect("the relay task ends at its deadline")
+            .expect("the relay task does not panic");
+    }
+
     #[test]
     fn the_relay_agrees_with_the_inline_path_on_generated_replies() {
         let mut seed: u64 = 0x5eed_1711;

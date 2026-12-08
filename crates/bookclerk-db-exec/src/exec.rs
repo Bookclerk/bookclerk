@@ -356,11 +356,14 @@ fn pg_row_payload_len(row: &QueryResult) -> usize {
 
 /// Lower bound of one engine row's encoded size, for paging a streamed
 /// read: a PostgreSQL row's cell bytes and framing ([`pg_row_payload_len`]),
-/// and for any other engine the row framing alone (its pages are bounded by
-/// row count instead).
+/// a SQLite proxy row's ([`proxy_row_payload_len`]), and for any other
+/// engine the row framing alone (its pages are bounded by row count
+/// instead).
 pub(crate) fn row_payload_len(row: &QueryResult) -> usize {
     if row.try_as_pg_row().is_some() {
         pg_row_payload_len(row)
+    } else if let Some(proxy) = row.try_as_proxy_row() {
+        proxy_row_payload_len(proxy.values.values())
     } else {
         ENCODED_ROW_OVERHEAD_BYTES
     }
@@ -715,6 +718,22 @@ mod tests {
         assert!(
             one_cell <= one_more_row,
             "charged {one_cell} must not exceed the {one_more_row} encoded bytes the row adds"
+        );
+    }
+
+    #[test]
+    fn a_streamed_proxy_row_pages_by_its_cell_bytes() {
+        use std::collections::BTreeMap;
+
+        let wide = "w".repeat(192 * 1024);
+        let row = sea_orm::QueryResult::from(sea_orm::ProxyRow::new(BTreeMap::from([(
+            "body".to_owned(),
+            Value::String(Some(wide.clone())),
+        )])));
+        assert_eq!(
+            super::row_payload_len(&row),
+            super::proxy_row_payload_len([Value::String(Some(wide))].iter()),
+            "a SQLite proxy row is charged its cells, so wide rows close a page early"
         );
     }
 
