@@ -2411,19 +2411,6 @@ struct RpcDatabaseProxy {
     store_attempt: Option<Arc<StoreAttemptState>>,
 }
 
-/// Sends a store commit's wake-up if the commit call is dropped before its
-/// answer: the commit may have landed, and a wake-up is only a hint, so
-/// sending one is safer than missing it.
-struct CommitWake(Option<Arc<StoreAttemptState>>);
-
-impl Drop for CommitWake {
-    fn drop(&mut self) {
-        if let Some(state) = self.0.take() {
-            state.pending.committed();
-        }
-    }
-}
-
 /// What a store transaction attempt's proxy records for the attempt.
 #[derive(Default)]
 struct StoreAttemptState {
@@ -3107,17 +3094,30 @@ impl bookclerk_library::store_txn::StoreTxnAttempt for RpcStoreAttempt {
         use bookclerk_library::store_txn::StoreCommit;
         // Once commit is sent the attempt is never rolled back from `Drop`.
         self.ended = true;
-        // A commit call dropped mid-flight may still land (a queued commit
-        // runs even after its caller leaves), so its wake-up is sent anyway.
-        let mut wake = CommitWake(Some(Arc::clone(&self.state)));
         // The commit runs in a task of its own: a caller that leaves while
         // the commit still waits for a `HandleEnd` lane would otherwise drop
         // it unsent, with `ended` already set, so nothing would roll the
-        // transaction back. The task queues and finishes it either way.
+        // transaction back. The task queues and finishes it either way, and
+        // it owns the wake-up: it signals only once the adapter answered,
+        // so a reader woken early never misses the committed state.
         let session = self.session.clone();
         let handle = self.handle.clone();
+        let state = Arc::clone(&self.state);
         let outcome = match bookclerk_config::task::spawn(async move {
-            session.db_commit_transaction(None, &handle).await
+            let outcome = session.db_commit_transaction(None, &handle).await;
+            match &outcome {
+                // The commit may have landed when its outcome is unknown: a
+                // wake-up is only a hint, so sending one is safer than
+                // missing it.
+                Ok(()) => state.pending.committed(),
+                Err(crate::PluginError::Abi { code, .. })
+                    if code == AbiPluginErrorCode::OutcomeUnknown.as_str() =>
+                {
+                    state.pending.committed();
+                }
+                Err(_) => state.pending.discarded(),
+            }
+            outcome
         })
         .await
         {
@@ -3128,22 +3128,14 @@ impl bookclerk_library::store_txn::StoreTxnAttempt for RpcStoreAttempt {
                 details: None,
             }),
         };
-        wake.0 = None;
         match outcome {
-            Ok(()) => {
-                self.state.pending.committed();
-                StoreCommit::Committed
-            }
+            Ok(()) => StoreCommit::Committed,
             Err(crate::PluginError::Abi { code, message, .. })
                 if code == AbiPluginErrorCode::OutcomeUnknown.as_str() =>
             {
-                // The commit may have landed: a wake-up for it is only a
-                // hint, so sending one is safer than missing it.
-                self.state.pending.committed();
                 StoreCommit::Unknown(message)
             }
             Err(err) => {
-                self.state.pending.discarded();
                 let retryable = matches!(
                     &err,
                     crate::PluginError::Abi { code, .. }
