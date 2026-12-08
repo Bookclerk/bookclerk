@@ -1283,6 +1283,9 @@ fn spawn_streamed_read(
         session.deadline_unix_ms.unwrap_or(0),
     ));
     session.deadline_unix_ms = deadline;
+    // PostgreSQL: each statement's server timeout is the time left, so a
+    // later statement cannot outlive the deadline (and the lane) either.
+    let session = session.bounding_each_statement();
     tokio::spawn(async move {
         let outcome = {
             let _permit = permit;
@@ -1310,12 +1313,19 @@ fn spawn_streamed_read(
                 };
                 reply.map_err(|err| plugin_error_from_db_err(&err))
             };
+            // The batch stops itself at the deadline (the engine's budget,
+            // the server statement timeout, and its sends to the reader) and
+            // rolls back while it still holds its connection, lane and lease.
+            // Dropping it is only the backstop for a rollback that hangs,
+            // the same grace an abandoned read view gets.
             match deadline.and_then(until_unix_ms) {
-                Some(left) => tokio::time::timeout(left, run).await.unwrap_or_else(|_| {
-                    Err(PluginError::deadline_exceeded(
-                        "the streamed read did not finish before its deadline",
-                    ))
-                }),
+                Some(left) => tokio::time::timeout(left + ABANDON_ROLLBACK_WAIT, run)
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(PluginError::deadline_exceeded(
+                            "the streamed read did not finish before its deadline",
+                        ))
+                    }),
                 None => run.await,
             }
         };

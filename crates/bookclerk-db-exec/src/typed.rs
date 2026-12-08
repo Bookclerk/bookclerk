@@ -2491,6 +2491,7 @@ async fn stream_query_statement<C>(
     row_cap: u32,
     index: u32,
     sink: &bookclerk_plugin_abi::ExecuteStreamWriter,
+    deadline_unix_ms: Option<u64>,
 ) -> Result<(StatementResult, usize), DbErr>
 where
     C: ConnectionTrait + StreamTrait,
@@ -2525,6 +2526,7 @@ where
             () = sink.closed() => return Err(to_db(bookclerk_plugin_abi::PluginError::cancelled(
                 "the streamed reply's reader went away",
             ))),
+            () = deadline_passes(deadline_unix_ms) => return Err(stream_deadline_err()),
         };
         let end = next.is_none();
         if end {
@@ -2579,9 +2581,13 @@ where
                         .map_err(DbErr::Custom)?;
                     reserved = reject_statement_result_bytes(&envelope, 0)?;
                     let encoded = checked(&rows, reserved.saturating_add(sent))?;
-                    sink.statement(index, &cols, 0).await.map_err(to_db)?;
-                    sent = sent
-                        .saturating_add(add_sent(sink.send_rows(encoded).await.map_err(to_db)?));
+                    within_deadline(deadline_unix_ms, sink.statement(index, &cols, 0))
+                        .await?
+                        .map_err(to_db)?;
+                    let rows_sent = within_deadline(deadline_unix_ms, sink.send_rows(encoded))
+                        .await?
+                        .map_err(to_db)?;
+                    sent = sent.saturating_add(add_sent(rows_sent));
                     page.clear();
                     page_bytes = 0;
                     columns = Some((raw, cols));
@@ -2593,7 +2599,10 @@ where
             };
             let rows = db_rows_from_query_results(&page, &raw, caps)?;
             let encoded = checked(&rows, reserved.saturating_add(sent))?;
-            sent = sent.saturating_add(add_sent(sink.send_rows(encoded).await.map_err(to_db)?));
+            let rows_sent = within_deadline(deadline_unix_ms, sink.send_rows(encoded))
+                .await?
+                .map_err(to_db)?;
+            sent = sent.saturating_add(add_sent(rows_sent));
             page.clear();
             page_bytes = 0;
             columns = Some((raw, cols));
@@ -2609,6 +2618,38 @@ where
     };
     let envelope = reject_statement_result_bytes(&result, 0)?;
     Ok((result, envelope.saturating_add(sent)))
+}
+
+/// Resolves once `deadline_unix_ms` has passed; never without one.
+async fn deadline_passes(deadline_unix_ms: Option<u64>) {
+    match crate::exec::remaining_deadline_ms(deadline_unix_ms) {
+        Some(ms) => tokio::time::sleep(std::time::Duration::from_millis(ms)).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The error a streamed read ends with at its deadline, so it rolls back
+/// itself (keeping its connection and lane until then) rather than being
+/// dropped mid-transaction.
+fn stream_deadline_err() -> DbErr {
+    DbErr::Custom("deadline_exceeded: the streamed read did not finish before its deadline".into())
+}
+
+/// Runs `fut` (a send to a reader that may have stopped reading) unless the
+/// deadline passes first.
+///
+/// # Errors
+///
+/// [`stream_deadline_err`] at the deadline; otherwise `fut`'s own result,
+/// nested.
+async fn within_deadline<T>(
+    deadline_unix_ms: Option<u64>,
+    fut: impl std::future::Future<Output = T>,
+) -> Result<T, DbErr> {
+    tokio::select! {
+        out = fut => Ok(out),
+        () = deadline_passes(deadline_unix_ms) => Err(stream_deadline_err()),
+    }
 }
 
 /// Rows of one streamed query as the engine produces them.
@@ -4258,6 +4299,13 @@ where
                     }
                 } else if let (Some(sink), DbPlanStatementKind::Select) = (sink, stmt.kind) {
                     streamed_here = true;
+                    // Each streamed statement is held to the time left, not
+                    // a timeout set when the batch began.
+                    if let Err(err) = bound_statement_by_deadline(&txn, backend, &session).await {
+                        let _ = txn.rollback().await;
+                        let _ = take_txn_fault();
+                        return Err(err);
+                    }
                     let index = u32::try_from(idx).unwrap_or(u32::MAX);
                     match stream_query_statement(
                         &txn,
@@ -4270,6 +4318,7 @@ where
                         row_cap,
                         index,
                         sink,
+                        session.deadline_unix_ms,
                     )
                     .await
                     {

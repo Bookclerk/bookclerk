@@ -861,10 +861,10 @@ mod tests {
         let ceiling = usize::try_from(limits.raw_ceiling()).expect("ceiling");
         // Head, Statement and one Rows frame with a text cell of `len`, no End.
         let prefix = |len: usize| {
-            let full = encode_execute_stream(&reply(1, len)).expect("encode");
-            let end =
-                encoded_execute_stream_frame_bytes(&ExecuteStreamFrame::End(DbTiming::default()))
-                    .expect("end");
+            let whole = reply(1, len);
+            let full = encode_execute_stream(&whole).expect("encode");
+            let end = encoded_execute_stream_frame_bytes(&ExecuteStreamFrame::End(whole.timing))
+                .expect("end");
             full[..full.len() - end.len()].to_vec()
         };
         let mut len = ceiling - prefix(0).len() - 512;
@@ -877,16 +877,12 @@ mod tests {
             "{}",
             near.len()
         );
+        let trailer = PluginError::unavailable("the relay's own trailer");
         let mut bytes = near.clone();
-        bytes.extend(
-            encode_execute_stream_error(&PluginError::unavailable(
-                "streamed reply ended before its final frame",
-            ))
-            .expect("err"),
-        );
+        bytes.extend(encode_execute_stream_error(&trailer).expect("err"));
         assert!(bytes.len() > ceiling);
         let err = decode_execute_stream(&bytes, limits).expect_err("truncated");
-        assert_eq!(err.code, PluginErrorCode::Unavailable, "{err}");
+        assert_eq!(err, trailer, "the trailer itself is decoded");
         let over = prefix(len + 64);
         let err = decode_execute_stream(&over, limits).expect_err("over the ceiling");
         assert_eq!(err.code, PluginErrorCode::LimitExceeded, "{err}");
