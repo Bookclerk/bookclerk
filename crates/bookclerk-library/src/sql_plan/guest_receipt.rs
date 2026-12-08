@@ -104,7 +104,15 @@ pub(crate) fn wrap_guest_typed_request(
             // CREATE/DROP cannot run.
             if is_write(stmt.kind) && !bookclerk_plugin_abi::statement_is_ddl(&stmt.sql) {
                 stmt.sql = apply_write_predicate(&stmt.sql, stmt.kind, GUEST_RECEIPT_WRITE_GATE);
-                stmt.parameters.push(DbValue::Text(operation_id.clone()));
+                // The gate's bind follows the statement's own: on every
+                // set of an execute-many statement, else on its parameters.
+                if stmt.is_execute_many() {
+                    for set in &mut stmt.parameter_sets {
+                        set.push(DbValue::Text(operation_id.clone()));
+                    }
+                } else {
+                    stmt.parameters.push(DbValue::Text(operation_id.clone()));
+                }
             }
             statements.push(stmt);
         }
