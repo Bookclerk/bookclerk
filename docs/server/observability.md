@@ -23,7 +23,10 @@ observability on and name a destination.
   job, an event delivery, a scheduled pass or a plugin call) with its
   outcome and duration. A plugin call's outcome is `exception` when the
   plugin answered with an error, `exceededDeadline` when its deadline
-  passed and `canceled` when it was called off.
+  passed and `canceled` when it was called off. An event delivery's
+  outcome is `exception` when the handler failed, rejected or
+  dead-lettered it, and `canceled` when it was called off or released
+  unrun.
 - **Traces**: the spans of the host's units of work, with the same trace
   ids that log lines and diagnostics reports carry.
 - **Metrics**: built-in metrics, collected every `interval` seconds.

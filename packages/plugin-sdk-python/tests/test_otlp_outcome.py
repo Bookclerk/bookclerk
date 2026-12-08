@@ -151,12 +151,13 @@ def test_random_bodies_never_raise() -> None:
 # the Rust SDK's outcome (``otlp_response_vectors_are_current`` in
 # bookclerk-plugin-sdk writes it). This reader gives the same outcome.
 
+# The repository root, found by a folder it holds rather than a fixed depth,
+# so the mutation run's copy under ``mutants/`` finds it too.
+_REPO_ROOT = next(
+    p for p in Path(__file__).resolve().parents if (p / "crates" / "bookclerk-plugin-abi").is_dir()
+)
 _VECTORS_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "plugin-sdk"
-    / "scripts"
-    / "fixtures"
-    / "otlp-response-vectors.json"
+    _REPO_ROOT / "packages" / "plugin-sdk" / "scripts" / "fixtures" / "otlp-response-vectors.json"
 )
 _RETRYABLE = {408, 429, 502, 503, 504}
 
