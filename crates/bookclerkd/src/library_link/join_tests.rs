@@ -574,6 +574,18 @@ async fn a_sign_in_joins_starts_the_client_and_leave_tells_the_owner() {
 #[tokio::test]
 async fn an_invite_joins_and_starts_at_once_and_a_closed_library_refuses() {
     let _dek = crate::auth::tests::process_dek_lock().await;
+    // Both daemons' log, shown if the library does not answer the leave: a
+    // rare CI run saw `owner_notified: false` that no local run reproduces,
+    // and the answer alone does not say which side dropped it.
+    let logs = super::super::tests::Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new(
+            "info,bookclerk_node_client=debug,bookclerkd::node_api=debug,bookclerkd::library_link=debug,tungstenite=debug",
+        ))
+        .with_ansi(false)
+        .with_writer(logs.clone())
+        .finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
     let owner_files = tempfile::tempdir().unwrap();
     let (owner_state, owner_store, origin, member) = owner(&owner_files).await;
     let host_files = tempfile::tempdir().unwrap();
@@ -627,7 +639,12 @@ async fn an_invite_joins_and_starts_at_once_and_a_closed_library_refuses() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{left}");
-    assert_eq!(left["owner_notified"], true);
+    assert_eq!(
+        left["owner_notified"],
+        true,
+        "{left}\n--- log ---\n{}",
+        String::from_utf8_lossy(&logs.0.lock().unwrap())
+    );
 
     // "Let new branches join" off: the wizard stops before any sign-in.
     let operator = routes(&owner_state, UserCaller::Operator, LOOPBACK);
