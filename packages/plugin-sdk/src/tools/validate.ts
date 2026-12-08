@@ -128,7 +128,7 @@ export type Manifest = {
     encoding?: string;
     /** Default metrics temporality: `cumulative` (default) or `delta`. */
     temporality?: string;
-    /** Largest batch body in bytes (65536 to 8388608; default 8388608). */
+    /** Largest batch body in bytes (65536 to 491520; default 491520). */
     max_batch_bytes?: number;
     /** Most records in one batch (1 to 100000; default 10000). */
     max_batch_records?: number;
@@ -957,7 +957,7 @@ const OBSERVABILITY_KEYS = new Set([
 const OBSERVABILITY_SIGNALS = new Set(["logs", "traces", "metrics"]);
 
 /** Largest observability batch body, in bytes (the ABI cap). */
-const MAX_OBSERVABILITY_BATCH_BYTES = 8388608;
+const MAX_OBSERVABILITY_BATCH_BYTES = 491520;
 
 /**
  * Reads an optional whole-number `[observability]` key.

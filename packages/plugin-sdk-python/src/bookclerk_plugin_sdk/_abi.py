@@ -148,9 +148,11 @@ DELIVERABILITY_CHECK_DEADLINE_MS: int = 120000
 that read a delivered message need time for it to arrive.
 """
 
-MAX_OBSERVABILITY_BATCH_BYTES: int = 8388608
-"""Largest `ObservabilityBatch.body` the host sends, in bytes; a destination
-may declare a smaller `[observability] max_batch_bytes`.
+MAX_OBSERVABILITY_BATCH_BYTES: int = 491520
+"""Largest `ObservabilityBatch.body` the host sends, in bytes (480 KiB); a
+destination may declare a smaller `[observability] max_batch_bytes`. The
+call that carries it, envelope included, stays under the 512 KiB a call to
+a workerd guest may hold.
 """
 
 OBSERVABILITY_CALL_DEADLINE_MS: int = 30000

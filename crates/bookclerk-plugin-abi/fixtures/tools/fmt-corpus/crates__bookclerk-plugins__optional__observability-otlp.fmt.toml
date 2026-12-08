@@ -193,7 +193,7 @@ signals = [
 ]
 encoding = "otlp-protobuf"
 temporality = "cumulative"
-max_batch_bytes = 1000000
+max_batch_bytes = 491520
 max_batch_records = 10000
 max_record_bytes = 262144
 flush_interval = 10

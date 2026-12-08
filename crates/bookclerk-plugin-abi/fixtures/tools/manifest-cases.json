@@ -1453,7 +1453,7 @@
       "name": "observability batch bytes too small",
       "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
       "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\nmax_batch_bytes = 1000\n",
-      "error": "plugin.toml: `[observability].max_batch_bytes` must be 65536..=8388608"
+      "error": "plugin.toml: `[observability].max_batch_bytes` must be 65536..=491520"
     },
     {
       "name": "observability batch records zero",

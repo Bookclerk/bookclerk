@@ -485,7 +485,7 @@ impl TemporalityKind {
     }
 }
 
-/// Default `[observability].max_batch_bytes`: the ABI's cap, 8 MiB.
+/// Default `[observability].max_batch_bytes`: the ABI's cap, 480 KiB.
 fn default_observability_batch_bytes() -> u32 {
     bookclerk_plugin_abi::MAX_OBSERVABILITY_BATCH_BYTES
 }
@@ -524,7 +524,7 @@ pub struct ObservabilityManifest {
     #[serde(default)]
     pub temporality: TemporalityKind,
     /// Largest batch body, in bytes: between
-    /// [`MIN_OBSERVABILITY_BATCH_BYTES`] and the ABI's 8 MiB cap.
+    /// [`MIN_OBSERVABILITY_BATCH_BYTES`] and the ABI's 480 KiB cap.
     #[serde(default = "default_observability_batch_bytes")]
     pub max_batch_bytes: u32,
     /// Most records in one batch: 1 to

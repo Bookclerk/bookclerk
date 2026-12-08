@@ -2419,8 +2419,8 @@ defaults answer `unsupported`.
 
 An `ObservabilityBatch` carries `signal`, `encoding` (`otlp-json` or
 `otlp-protobuf`, as declared), `body` (the redacted request, at most
-`MAX_OBSERVABILITY_BATCH_BYTES`, 8 MiB, or the declared
-`max_batch_bytes`), `recordCount`, `attempt` (1 for the first send,
+`MAX_OBSERVABILITY_BATCH_BYTES`, 480 KiB, so the call fits a workerd
+guest's 512 KiB call limit, or the declared `max_batch_bytes`), `recordCount`, `attempt` (1 for the first send,
 higher on a retry), `droppedRecords` (records of this signal the host
 lost for this destination since its previous batch, when any),
 `temporality` (of a metrics batch's sums and histograms) and

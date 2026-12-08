@@ -160,10 +160,12 @@ export const MAX_DELIVERABILITY_ADVICE = 32 as const;
 export const DELIVERABILITY_CHECK_DEADLINE_MS = 120000 as const;
 
 /**
- * Largest `ObservabilityBatch.body` the host sends, in bytes; a destination
- * may declare a smaller `[observability] max_batch_bytes`.
+ * Largest `ObservabilityBatch.body` the host sends, in bytes (480 KiB); a
+ * destination may declare a smaller `[observability] max_batch_bytes`. The
+ * call that carries it, envelope included, stays under the 512 KiB a call to
+ * a workerd guest may hold.
  */
-export const MAX_OBSERVABILITY_BATCH_BYTES = 8388608 as const;
+export const MAX_OBSERVABILITY_BATCH_BYTES = 491520 as const;
 
 /**
  * Longest one `ObservabilityDestination` handler call may run, in

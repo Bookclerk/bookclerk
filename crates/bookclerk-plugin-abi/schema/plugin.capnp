@@ -126,9 +126,11 @@ const maxDeliverabilityAdvice :UInt32 = 32;
 # Longest `Notifier.checkDeliverability` may run, in milliseconds: checkers
 # that read a delivered message need time for it to arrive.
 const deliverabilityCheckDeadlineMs :UInt32 = 120000;
-# Largest `ObservabilityBatch.body` the host sends, in bytes; a destination
-# may declare a smaller `[observability] max_batch_bytes`.
-const maxObservabilityBatchBytes :UInt32 = 8388608;
+# Largest `ObservabilityBatch.body` the host sends, in bytes (480 KiB); a
+# destination may declare a smaller `[observability] max_batch_bytes`. The
+# call that carries it, envelope included, stays under the 512 KiB a call to
+# a workerd guest may hold.
+const maxObservabilityBatchBytes :UInt32 = 491520;
 # Longest one `ObservabilityDestination` handler call may run, in
 # milliseconds; a call past it is cancelled and its batch retried.
 const observabilityCallDeadlineMs :UInt32 = 30000;

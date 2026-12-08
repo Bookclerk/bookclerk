@@ -39,13 +39,13 @@ path = "version.js"
 type = "js"
 
 # OTLP/HTTP receivers must all take binary protobuf; JSON is optional.
-# 1 MB batches fit the strictest platforms in the presets (New Relic,
-# Splunk Cloud); a receiver that takes more still gets full batches sooner.
+# The ABI's largest batch, 480 KiB, is under every preset platform's request
+# limit (the strictest, New Relic and Splunk Cloud, take 1 MB).
 [observability]
 signals = ["logs", "traces", "metrics"]
 encoding = "otlp-protobuf"
 temporality = "cumulative"
-max_batch_bytes = 1000000
+max_batch_bytes = 491520
 max_batch_records = 10000
 max_record_bytes = 262144
 flush_interval = 10

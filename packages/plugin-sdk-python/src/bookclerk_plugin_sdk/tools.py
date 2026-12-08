@@ -1305,7 +1305,7 @@ _OBSERVABILITY_KEYS = (
 _OBSERVABILITY_SIGNALS = ("logs", "traces", "metrics")
 """Signals an ``[observability]`` table may list."""
 
-_MAX_OBSERVABILITY_BATCH_BYTES = 8388608
+_MAX_OBSERVABILITY_BATCH_BYTES = 491520
 """Largest observability batch body, in bytes (the ABI cap)."""
 
 

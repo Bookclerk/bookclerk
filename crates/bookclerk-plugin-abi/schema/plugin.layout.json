@@ -22493,7 +22493,7 @@
     "maxObservabilityBatchBytes": {
       "name": "maxObservabilityBatchBytes",
       "file": "plugin.capnp",
-      "value": 8388608
+      "value": 491520
     },
     "maxObservabilityMessageBytes": {
       "name": "maxObservabilityMessageBytes",

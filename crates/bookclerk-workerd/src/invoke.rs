@@ -44,6 +44,17 @@ use crate::bridge_http::BridgeHttp;
 /// `db-capnp.ts`), so anything larger would be rejected there anyway.
 pub const MAX_INVOKE_BODY_BYTES: u32 = MAX_SCALAR_BYTES * 2;
 
+/// Room an `ObservabilityDestination` call needs beside its batch body: the
+/// message header, the params and `ObservabilityBatch` structs (a few fixed
+/// scalars) and the body's data pointer, with a wide margin.
+const OBSERVABILITY_CALL_ENVELOPE_BYTES: u32 = 16 * 1024;
+
+// The largest batch the host sends must reach a workerd destination.
+const _: () = assert!(
+    bookclerk_plugin_abi::MAX_OBSERVABILITY_BATCH_BYTES + OBSERVABILITY_CALL_ENVELOPE_BYTES
+        <= MAX_INVOKE_BODY_BYTES
+);
+
 /// Cap'n Proto nesting limit for `/invoke` replies (the ABI schema is shallow).
 const REPLY_NESTING_LIMIT: i32 = 32;
 
