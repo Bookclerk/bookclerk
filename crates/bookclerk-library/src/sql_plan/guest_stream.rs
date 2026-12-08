@@ -59,6 +59,11 @@ pub struct GuestReadRelay {
     caps: DbCapabilities,
     /// Where the relay stands.
     state: RelayState,
+    /// Encoded bytes the open statement's rows take at least
+    /// ([`row_encoded_lower_bound`]).
+    statement_bytes: u64,
+    /// Encoded bytes every row so far takes at least, all statements.
+    reply_bytes: u64,
 }
 
 /// Progress of a [`GuestReadRelay`].
@@ -95,6 +100,8 @@ impl GuestReadRelay {
             guest_hash,
             caps,
             state: RelayState::Head,
+            statement_bytes: 0,
+            reply_bytes: 0,
         }
     }
 
@@ -156,6 +163,7 @@ impl GuestReadRelay {
                     index: 0, columns, ..
                 },
             ) => {
+                self.statement_bytes = 0;
                 self.state = RelayState::Prior {
                     rows,
                     columns: Some(columns),
@@ -224,6 +232,7 @@ impl GuestReadRelay {
                 rows_affected,
             } if usize::try_from(got).ok() == Some(index) && index < total => {
                 self.check_columns(index, &columns)?;
+                self.statement_bytes = 0;
                 self.state = RelayState::Guest { index, rows: 0 };
                 Ok(vec![RelayedFrame::Statement {
                     index: u32::try_from(index - WRAP_PREFIX).unwrap_or(u32::MAX),
@@ -281,7 +290,7 @@ impl GuestReadRelay {
     ///
     /// `unavailable` for rows on a statement that returns none;
     /// `limit_exceeded` for `maxResultRows` or `maxCellBytes`.
-    fn check_rows(&self, index: usize, seen: usize, more: &[DbRow]) -> Result<(), PluginError> {
+    fn check_rows(&mut self, index: usize, seen: usize, more: &[DbRow]) -> Result<(), PluginError> {
         if !returns_rows(&self.wrapped, index) {
             return Err(unavailable(format!(
                 "streamed reply statement {index} returned rows for a selection without rows"
@@ -315,8 +324,50 @@ impl GuestReadRelay {
                 }
             }
         }
+        // The inline path measures the encoded statement and reply exactly,
+        // which takes the whole result; a relay holds rows only until it
+        // forwards them, so it counts a lower bound of their encoded size
+        // instead. It never refuses a reply the inline path accepts, and it
+        // refuses a result that passes the budget by more than its framing
+        // (the frame decoder alone allows framing slack past the budget).
+        let added = more
+            .iter()
+            .map(row_encoded_lower_bound)
+            .fold(0u64, u64::saturating_add);
+        self.statement_bytes = self.statement_bytes.saturating_add(added);
+        self.reply_bytes = self.reply_bytes.saturating_add(added);
+        for (cap, used) in [
+            (u64::from(self.caps.max_result_bytes), self.statement_bytes),
+            (
+                u64::from(self.caps.max_atomic_result_bytes),
+                self.reply_bytes,
+            ),
+        ] {
+            if cap > 0 && used > cap {
+                return Err(PluginError::limit_exceeded(LimitExceeded::new(
+                    "maxStreamedResultBytes",
+                    cap,
+                    used,
+                )));
+            }
+        }
         Ok(())
     }
+}
+
+/// Encoded bytes a result row takes at least: each text or blob cell's
+/// payload plus the row's and each cell's framing words (a pointer and a
+/// list tag per row, two data words per cell). The encoded result is never
+/// smaller.
+fn row_encoded_lower_bound(row: &DbRow) -> u64 {
+    /// Row framing: its pointer in the `rows` list and its `values` tag.
+    const ROW_FRAMING: u64 = 16;
+    /// Cell framing: a `DbValue`'s two data words.
+    const CELL_FRAMING: u64 = 16;
+    row.values.iter().fold(ROW_FRAMING, |sum, cell| {
+        let payload = u64::try_from(db_value_cell_len(cell)).unwrap_or(u64::MAX);
+        sum.saturating_add(CELL_FRAMING).saturating_add(payload)
+    })
 }
 
 /// True when wrapped statement `index` of `req` selects rows.
@@ -754,6 +805,28 @@ mod tests {
             assert_agree(&guest, &reply),
             Some(PluginErrorCode::LimitExceeded)
         );
+    }
+
+    #[test]
+    fn rows_past_the_streamed_byte_budget_are_refused() {
+        // Five 64-byte cells pass a 256-byte budget on their payload alone,
+        // inside the frame decoder's framing slack.
+        let guest = guest_request(1, 0);
+        let reply = adapter_reply(None, &[texts(5, 64)]);
+        let mut tight = caps();
+        tight.max_result_bytes = 256;
+        tight.max_atomic_result_bytes = 256;
+        let refused = relayed(&guest, &reply, &tight).expect_err("refused");
+        assert_eq!(refused.code, PluginErrorCode::LimitExceeded, "{refused:?}");
+        assert!(
+            refused.message.contains("maxStreamedResultBytes"),
+            "{refused:?}"
+        );
+        let inline = inline(&guest, &reply, &tight).expect_err("refused inline too");
+        assert_eq!(inline.code, PluginErrorCode::LimitExceeded);
+        // A result within the budget still relays.
+        let small = adapter_reply(None, &[texts(1, 8)]);
+        relayed(&guest, &small, &tight).expect("a small result relays");
     }
 
     #[test]
