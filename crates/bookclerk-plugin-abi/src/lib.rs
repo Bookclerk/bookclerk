@@ -273,7 +273,7 @@ pub use db_rpc::{
 pub use db_stream::{
     decode_execute_stream, encode_execute_stream, encode_execute_stream_error, encode_rows_frames,
     ExecuteStream, ExecuteStreamBody, ExecuteStreamDecoder, ExecuteStreamFrame,
-    ExecuteStreamLimits, STREAM_FRAME_TARGET_BYTES,
+    ExecuteStreamLimits, FINAL_ERR_ALLOWANCE_BYTES, STREAM_FRAME_TARGET_BYTES,
 };
 pub use db_stream_pipe::{
     execute_stream_channel, stream_deadline_unix_ms, EncodedRows, ExecuteFrames,

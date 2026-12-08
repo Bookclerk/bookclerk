@@ -1102,7 +1102,7 @@ pub async fn guest_execute_streamed_request(
             envelope,
             library_typed_session(deadline),
             caps,
-            permit,
+            (permit, Box::new(())),
             reads,
         ));
     }
@@ -1135,6 +1135,21 @@ pub async fn guest_execute_streamed_request_on(
     conn: &DatabaseConnection,
     envelope: AdapterExecuteRequest,
 ) -> std::result::Result<ExecuteStream, bookclerk_plugin_abi::PluginError> {
+    guest_execute_streamed_request_holding(conn, envelope, ()).await
+}
+
+/// [`guest_execute_streamed_request_on`] that keeps `hold` (such as the
+/// lease that keeps `conn`'s pool open, and its lane) until a streamed
+/// read's transaction has ended, rather than only until the stream opens.
+///
+/// # Errors
+///
+/// As [`guest_execute_streamed_request_on`].
+pub async fn guest_execute_streamed_request_holding<H: Send + 'static>(
+    conn: &DatabaseConnection,
+    envelope: AdapterExecuteRequest,
+    hold: H,
+) -> std::result::Result<ExecuteStream, bookclerk_plugin_abi::PluginError> {
     require_session_isolation(envelope.isolation)?;
     envelope.require_proofs()?;
     let caps = streamed_exec_caps(conn)?;
@@ -1147,7 +1162,7 @@ pub async fn guest_execute_streamed_request_on(
             envelope,
             bookclerk_db_exec::AtomicSession::from_deadline(deadline),
             caps,
-            None,
+            (None, Box::new(hold)),
             reads,
         ));
     }
@@ -1227,10 +1242,12 @@ fn spawn_buffered_reply(
     let (writer, stream) = bookclerk_plugin_abi::execute_stream_channel();
     tokio::spawn(async move {
         let _budget = budget;
-        // A reader that went away, or one too slow for the deadline, only
-        // loses the frames; nothing waits for it.
+        // A reader that went away only loses the frames; one too slow for
+        // the deadline gets `deadline_exceeded` after those it took.
         let left = until_unix_ms(deadline).unwrap_or_default();
-        drop(tokio::time::timeout(left, writer.reply(&reply)).await);
+        writer
+            .reply_by(&reply, tokio::time::Instant::now() + left)
+            .await;
     });
     stream
 }
@@ -1245,22 +1262,27 @@ fn spawn_buffered_reply(
 /// stopped and the stream ends with `deadline_exceeded`. A reader that goes
 /// away stops the batch at its next row or send. Either way the read
 /// transaction is rolled back and `permit` (a PostgreSQL lane, or the
-/// SQLite writer gate when the read cannot run beside the writer) is
-/// released before the task waits for anything else.
+/// SQLite writer gate when the read cannot run beside the writer, and
+/// whatever the caller holds for `conn`, such as a binding pool's lease)
+/// is released before the task waits for anything else.
 fn spawn_streamed_read(
     conn: DatabaseConnection,
     envelope: AdapterExecuteRequest,
-    session: bookclerk_db_exec::AtomicSession,
+    mut session: bookclerk_db_exec::AtomicSession,
     caps: bookclerk_db_exec::ExecCaps,
-    permit: Option<LibraryPermit>,
+    permit: (Option<LibraryPermit>, Box<dyn Send>),
     reads_beside_writer: bool,
 ) -> ExecuteStream {
     let (writer, stream) = bookclerk_plugin_abi::execute_stream_channel();
     // Bounded even when the request set no deadline, so a reader that holds
-    // the stream without reading cannot keep the transaction and lane.
+    // the stream without reading cannot keep the transaction and lane. The
+    // engine is held to the same deadline (SQLite's progress handler, the
+    // PostgreSQL statement timeout), so a query that never yields a page
+    // stops too rather than outliving the stream.
     let deadline = Some(bookclerk_plugin_abi::stream_deadline_unix_ms(
         session.deadline_unix_ms.unwrap_or(0),
     ));
+    session.deadline_unix_ms = deadline;
     tokio::spawn(async move {
         let outcome = {
             let _permit = permit;
@@ -1299,15 +1321,13 @@ fn spawn_streamed_read(
         };
         match outcome {
             Ok(reply) => {
-                let end = writer.end(&reply.timing);
                 // The transaction is over; only the last frame is left, still
-                // bounded by the deadline.
-                // A reader that went away, or a passed deadline, only drops
-                // the frame; nothing is left to clean up.
-                match deadline.and_then(until_unix_ms) {
-                    Some(left) => drop(tokio::time::timeout(left, end).await),
-                    None => drop(end.await),
-                }
+                // bounded by the deadline, past which the stream ends with
+                // `deadline_exceeded` instead.
+                let left = deadline.and_then(until_unix_ms).unwrap_or_default();
+                writer
+                    .end_by(&reply.timing, tokio::time::Instant::now() + left)
+                    .await;
             }
             Err(err) => writer.fail(&err),
         }

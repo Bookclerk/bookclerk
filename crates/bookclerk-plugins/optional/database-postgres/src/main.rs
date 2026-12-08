@@ -7,7 +7,7 @@ use bookclerk_db_guest::{
     guest_assert_restore_constraints, guest_assert_restore_constraints_on, guest_bootstrap,
     guest_capabilities, guest_drop_user_relations, guest_drop_user_relations_on,
     guest_execute_request, guest_execute_request_on, guest_execute_streamed_request,
-    guest_execute_streamed_request_on, guest_export_identity, guest_export_identity_on,
+    guest_execute_streamed_request_holding, guest_export_identity, guest_export_identity_on,
     guest_import_identity, guest_import_identity_on, guest_list_user_relations,
     guest_list_user_relations_on, guest_prepare_unit_restore, guest_prepare_unit_restore_on,
     host_session, host_session_in_lanes, set_connection, StagedUnit,
@@ -415,8 +415,12 @@ impl AdapterDatabaseSession for PostgresSession {
         let deadline = request.request.deadline_unix_ms;
         match self.binding(deadline).await? {
             Some(lease) => {
-                let _lane = lease.lanes().enter(deadline).await?;
-                guest_execute_streamed_request_on(lease.connection(), request).await
+                let lane = lease.lanes().enter(deadline).await?;
+                let conn = lease.connection().clone();
+                // A read streams after this returns: its task keeps the
+                // lease (so eviction cannot close the pool under it) and
+                // the lane until its transaction ends.
+                guest_execute_streamed_request_holding(&conn, request, (lease, lane)).await
             }
             None => guest_execute_streamed_request(request).await,
         }

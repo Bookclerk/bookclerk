@@ -87,6 +87,41 @@ fn push_rows_frames(out: &mut Vec<Vec<u8>>, rows: &[DbRow]) -> Result<()> {
     Ok(())
 }
 
+/// Splits `rows` of one statement into the groups that become `Rows`
+/// frames of about [`STREAM_FRAME_TARGET_BYTES`] each, in order; a group is
+/// larger only when one row alone is.
+pub(crate) fn rows_frame_groups(rows: &[DbRow]) -> Vec<std::ops::Range<usize>> {
+    let target = usize::try_from(STREAM_FRAME_TARGET_BYTES).unwrap_or(usize::MAX);
+    let mut groups = Vec::new();
+    let mut start = 0usize;
+    let mut size = 0usize;
+    for (i, row) in rows.iter().enumerate() {
+        let estimate = row_size_estimate(row);
+        if size > 0 && size + estimate > target {
+            groups.push(start..i);
+            start = i;
+            size = 0;
+        }
+        size += estimate;
+    }
+    if start < rows.len() {
+        groups.push(start..rows.len());
+    }
+    groups
+}
+
+/// Encodes one group of [`rows_frame_groups`] as its `Rows` frames (one, or
+/// more when the group's encoding exceeds the scalar ceiling).
+///
+/// # Errors
+///
+/// As [`encode_rows_frames`].
+pub(crate) fn encode_rows_group(rows: &[DbRow]) -> Result<Vec<Vec<u8>>> {
+    let mut frames = Vec::new();
+    push_rows_frames(&mut frames, rows)?;
+    Ok(frames)
+}
+
 /// Encodes `rows` of one statement as `Rows` frames of about
 /// [`STREAM_FRAME_TARGET_BYTES`] each, in order; a frame is larger only when
 /// one row alone is.
@@ -96,20 +131,10 @@ fn push_rows_frames(out: &mut Vec<Vec<u8>>, rows: &[DbRow]) -> Result<()> {
 /// Returns [`PluginError::invalid_params`] when a TEXT cell contains U+0000,
 /// or [`PluginError::internal`] when a frame cannot be serialized.
 pub fn encode_rows_frames(rows: &[DbRow]) -> Result<Vec<Vec<u8>>> {
-    let target = usize::try_from(STREAM_FRAME_TARGET_BYTES).unwrap_or(usize::MAX);
     let mut frames = Vec::new();
-    let mut start = 0usize;
-    let mut size = 0usize;
-    for (i, row) in rows.iter().enumerate() {
-        let estimate = row_size_estimate(row);
-        if size > 0 && size + estimate > target {
-            push_rows_frames(&mut frames, &rows[start..i])?;
-            start = i;
-            size = 0;
-        }
-        size += estimate;
+    for group in rows_frame_groups(rows) {
+        push_rows_frames(&mut frames, &rows[group])?;
     }
-    push_rows_frames(&mut frames, &rows[start..])?;
     Ok(frames)
 }
 
@@ -135,8 +160,12 @@ pub fn encode_execute_stream(reply: &ExecuteReply) -> Result<Vec<u8>> {
                 rows_affected: stmt.rows_affected,
             },
         )?);
-        for frame in encode_rows_frames(&stmt.rows)? {
-            out.extend_from_slice(&frame);
+        // One group at a time, so only the output and one group's frames
+        // are held together.
+        for group in rows_frame_groups(&stmt.rows) {
+            for frame in encode_rows_group(&stmt.rows[group])? {
+                out.extend_from_slice(&frame);
+            }
         }
     }
     out.extend_from_slice(&encoded_execute_stream_frame_bytes(
@@ -201,12 +230,24 @@ impl ExecuteStreamLimits {
             + u64::from(MAX_STREAM_WINDOW_BYTES)
     }
 
+    /// Raw bytes the decoder buffers before failing closed: the raw ceiling
+    /// plus [`FINAL_ERR_ALLOWANCE_BYTES`], which only a final `Err` frame
+    /// may use, so a relay's error trailer after a stream near the ceiling
+    /// still reports its own error rather than the budget.
+    fn buffered_ceiling(&self) -> u64 {
+        self.raw_ceiling().saturating_add(FINAL_ERR_ALLOWANCE_BYTES)
+    }
+
     /// Largest single frame the receiver decodes: the raw ceiling, clamped to
     /// `u32`.
     fn frame_ceiling(&self) -> u32 {
         u32::try_from(self.raw_ceiling()).unwrap_or(u32::MAX)
     }
 }
+
+/// Bytes past [`ExecuteStreamLimits::raw_ceiling`] a final `Err` frame may
+/// end at (an error frame is a code and a short message).
+pub const FINAL_ERR_ALLOWANCE_BYTES: u64 = 16 * 1024;
 
 /// Where the decoder is in the frame sequence.
 #[derive(Debug)]
@@ -351,7 +392,7 @@ impl ExecuteStreamDecoder {
         self.seen = self
             .seen
             .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
-        if self.seen > self.limits.raw_ceiling() {
+        if self.seen > self.limits.buffered_ceiling() {
             let err = self.bytes_exceeded(self.seen);
             return self.fail(err);
         }
@@ -378,6 +419,14 @@ impl ExecuteStreamDecoder {
                 &self.buf[..frame_len],
                 self.limits.frame_ceiling(),
             )?;
+            let frame_end = self
+                .consumed()
+                .saturating_add(u64::try_from(frame_len).unwrap_or(u64::MAX));
+            if frame_end > self.limits.raw_ceiling() && !matches!(frame, ExecuteStreamFrame::Err(_))
+            {
+                let err = self.bytes_exceeded(frame_end);
+                return self.fail(err);
+            }
             self.buf.drain(..frame_len);
             // Rows a retaining decoder keeps are copied out; a streaming
             // decoder hands its rows back from `apply` instead.
@@ -799,6 +848,50 @@ mod tests {
     use crate::db_value::{DbType, DbValue};
     use crate::PluginErrorCode;
 
+    /// A relay's `Err` trailer after frames that end just under the raw
+    /// ceiling keeps its own code; a `Rows` frame crossing it does not pass.
+    #[test]
+    fn a_final_err_frame_past_the_ceiling_keeps_its_code() {
+        let limits = ExecuteStreamLimits {
+            max_bytes: 0,
+            bytes_limit: "maxStreamedResultBytes",
+            max_rows: 10,
+            rows_limit: "maxStreamedResultRows",
+        };
+        let ceiling = usize::try_from(limits.raw_ceiling()).expect("ceiling");
+        // Head, Statement and one Rows frame with a text cell of `len`, no End.
+        let prefix = |len: usize| {
+            let full = encode_execute_stream(&reply(1, len)).expect("encode");
+            let end =
+                encoded_execute_stream_frame_bytes(&ExecuteStreamFrame::End(DbTiming::default()))
+                    .expect("end");
+            full[..full.len() - end.len()].to_vec()
+        };
+        let mut len = ceiling - prefix(0).len() - 512;
+        while prefix(len + 8).len() <= ceiling {
+            len += 8;
+        }
+        let near = prefix(len);
+        assert!(
+            near.len() <= ceiling && near.len() + 64 > ceiling,
+            "{}",
+            near.len()
+        );
+        let mut bytes = near.clone();
+        bytes.extend(
+            encode_execute_stream_error(&PluginError::unavailable(
+                "streamed reply ended before its final frame",
+            ))
+            .expect("err"),
+        );
+        assert!(bytes.len() > ceiling);
+        let err = decode_execute_stream(&bytes, limits).expect_err("truncated");
+        assert_eq!(err.code, PluginErrorCode::Unavailable, "{err}");
+        let over = prefix(len + 64);
+        let err = decode_execute_stream(&over, limits).expect_err("over the ceiling");
+        assert_eq!(err.code, PluginErrorCode::LimitExceeded, "{err}");
+    }
+
     fn reply(rows: usize, text_len: usize) -> ExecuteReply {
         let text = "x".repeat(text_len);
         ExecuteReply {
@@ -920,7 +1013,9 @@ mod tests {
         let caps = DbCapabilities::advertised_sqlite();
         let limits = ExecuteStreamLimits::from_capabilities(&caps);
         let mut decoder = ExecuteStreamDecoder::new(limits);
-        let over = usize::try_from(limits.raw_ceiling()).unwrap_or(usize::MAX) + 1;
+        let over = usize::try_from(limits.raw_ceiling() + FINAL_ERR_ALLOWANCE_BYTES)
+            .unwrap_or(usize::MAX)
+            + 1;
         let err = decoder.push(&vec![0u8; over]).expect_err("byte cap");
         assert_eq!(err.code, PluginErrorCode::LimitExceeded);
         assert_eq!(

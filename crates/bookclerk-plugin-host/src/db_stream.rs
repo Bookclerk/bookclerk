@@ -60,6 +60,7 @@ impl DbStream {
         cancel: Arc<AtomicBool>,
         fence: Arc<AtomicBool>,
     ) -> Self {
+        let deadline_unix_ms = bookclerk_plugin_abi::stream_deadline_unix_ms(deadline_unix_ms);
         let stream = match stream.into_body() {
             // Inline frames are already in memory and never reach the guest
             // again, so the slot is free at once.
@@ -69,13 +70,14 @@ impl DbStream {
                 _slots: slots,
                 cancel,
                 fence,
+                deadline_unix_ms,
                 recheck: None,
             })),
         };
         Self {
             stream,
             limits,
-            deadline_unix_ms: bookclerk_plugin_abi::stream_deadline_unix_ms(deadline_unix_ms),
+            deadline_unix_ms,
         }
     }
 
@@ -96,7 +98,8 @@ impl DbStream {
 
     /// The reply as validated frames to relay onward (to a plugin's
     /// `GuestDatabase.executeStreamed`): only whole frames the decoder
-    /// accepted, and an `Err` frame in place of whatever breaks.
+    /// accepted, and an `Err` frame in place of whatever breaks, a passed
+    /// deadline included (the source is dropped then, as by [`Self::frames`]).
     #[must_use]
     pub fn validated(self) -> ExecuteStream {
         self.stream.validated(self.limits)
@@ -120,7 +123,7 @@ fn map_abi_error(err: bookclerk_plugin_abi::PluginError) -> PluginError {
 }
 
 /// A stream reader that keeps its vat's stream slots and stops at the
-/// caller's cancel flag or the session's fence.
+/// caller's cancel flag, the session's fence or the stream's deadline.
 struct Bounded {
     /// The adapter's frames.
     inner: Pin<Box<dyn AsyncRead + Send>>,
@@ -130,12 +133,24 @@ struct Bounded {
     cancel: Arc<AtomicBool>,
     /// The session's authority fence.
     fence: Arc<AtomicBool>,
+    /// The stream's deadline in Unix milliseconds, after which a read fails
+    /// with `deadline_exceeded`.
+    deadline_unix_ms: u64,
     /// Wakes a pending read to look at the flags again, which nothing else
     /// signals.
     recheck: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
-/// How often a pending read looks at the cancel flag and the fence.
+/// Milliseconds since the Unix epoch.
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+/// How often a pending read looks at the cancel flag, the fence and the
+/// deadline.
 const FLAG_RECHECK: std::time::Duration = std::time::Duration::from_millis(20);
 
 impl AsyncRead for Bounded {
@@ -152,6 +167,13 @@ impl AsyncRead for Bounded {
         if self.cancel.load(Ordering::SeqCst) {
             return Poll::Ready(Err(std::io::Error::other(
                 bookclerk_plugin_abi::PluginError::cancelled("rpc cancelled"),
+            )));
+        }
+        if now_unix_ms() >= self.deadline_unix_ms {
+            return Poll::Ready(Err(std::io::Error::other(
+                bookclerk_plugin_abi::PluginError::deadline_exceeded(
+                    "the streamed reply was not read before its deadline",
+                ),
             )));
         }
         match self.inner.as_mut().poll_read(cx, buf) {

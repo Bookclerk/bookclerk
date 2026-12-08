@@ -286,12 +286,13 @@ only that. The others check:
   SDK's `iterate()` reads with, which keeps no rows) fed the same chunks
   accepts exactly what one push accepts, hands out every row of it once
   and in order, and finishes with the same reply minus its rows. A relay
-  (`ExecuteStreamRelay`, which the host and the launcher forward an
-  adapter's stream through) fed the same chunks forwards only a prefix of
-  its input, and what it forwards, ended with its `err` frame when it
-  failed, decodes to what one push decodes, or fails where it fails. The
-  host's check of a binding read's frames is the `guest_read_relay`
-  target. The shared oracle is
+  (`ExecuteStreamRelay`, behind `ExecuteStream::validated`, which the
+  launcher forwards an adapter's stream through) fed the same chunks
+  forwards only whole frames, a prefix of its input, and what it
+  forwards, ended with its `err` frame when it failed, decodes to what one
+  push decodes, or fails where it fails. The host's binding path reads
+  the stream with `DbStream::frames` and checks each frame with
+  `GuestReadRelay`, which is the `guest_read_relay` target. The shared oracle is
   `fuzz/oracles/db_stream.rs`, replayed from `bookclerk-plugin-abi`. The
   TypeScript and Python SDK decoders replay the same seeds and, on every
   run, a fixed set of mutants derived from them with a seeded generator

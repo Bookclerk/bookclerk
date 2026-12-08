@@ -506,8 +506,9 @@ async fn relay_read(
     match outcome {
         Ok(RelayOutcome::End(timing)) => {
             // A reader that went away, or one that stopped reading until the
-            // deadline, is the only failure left.
-            drop(tokio::time::timeout_at(deadline, writer.end(&timing)).await);
+            // deadline (which then gets `deadline_exceeded`), is the only
+            // failure left.
+            writer.end_by(&timing, deadline).await;
         }
         Ok(RelayOutcome::Failed(err)) => writer.fail(&err),
         Ok(RelayOutcome::ReaderGone) => {}
@@ -611,7 +612,7 @@ mod tests {
                     .into(),
                 parameters: vec![DbValue::Text(guest.operation_id.clone())],
                 kind: DbPlanStatementKind::Select,
-                max_rows: 0,
+                max_rows: 1,
                 result_selection: DbResultSelection::Rows,
             },
         );
@@ -754,10 +755,15 @@ mod tests {
             }
             (Err(a), Err(b)) => {
                 // The relay checks the prior receipt before the guest rows
-                // arrive, so a conflicting receipt is reported first; the
-                // inline path finds a cap overrun first. Both refuse.
+                // arrive, so a conflicting (or malformed: `internal`)
+                // receipt is reported first; the inline path finds a cap
+                // overrun first. Both refuse.
                 assert!(
-                    a.code == b.code || b.code == PluginErrorCode::Conflict,
+                    a.code == b.code
+                        || matches!(
+                            b.code,
+                            PluginErrorCode::Conflict | PluginErrorCode::Internal
+                        ),
                     "inline: {a}; relayed: {b}"
                 );
                 Some(b.code)
@@ -785,6 +791,15 @@ mod tests {
         let guest = guest_request(1, 0);
         let reply = adapter_reply(Some("hash-a"), &[texts(2, 4)]);
         assert_eq!(assert_agree(&guest, &reply), None);
+    }
+
+    #[test]
+    fn two_prior_receipt_rows_are_refused() {
+        let guest = guest_request(1, 0);
+        let mut reply = adapter_reply(Some("hash-a"), &[texts(1, 4)]);
+        let again = reply.statements[0].rows[0].clone();
+        reply.statements[0].rows.push(again);
+        assert!(assert_agree(&guest, &reply).is_some(), "both paths refuse");
     }
 
     #[test]

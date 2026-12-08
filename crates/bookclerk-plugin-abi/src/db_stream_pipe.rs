@@ -31,8 +31,9 @@ use tokio::sync::mpsc;
 use crate::db_execute::{DbColumn, DbRow, DbTiming, ExecuteReply};
 use crate::db_rpc::encoded_execute_stream_frame_bytes;
 use crate::db_stream::{
-    encode_execute_stream_error, encode_rows_frames, ExecuteStream, ExecuteStreamBody,
-    ExecuteStreamDecoder, ExecuteStreamFrame, ExecuteStreamLimits,
+    encode_execute_stream_error, encode_rows_frames, encode_rows_group, rows_frame_groups,
+    ExecuteStream, ExecuteStreamBody, ExecuteStreamDecoder, ExecuteStreamFrame,
+    ExecuteStreamLimits,
 };
 use crate::error::{PluginError, Result};
 use crate::limits::MAX_SCALAR_BYTES;
@@ -202,7 +203,16 @@ impl ExecuteStreamWriter {
     /// `cancelled` when the reader has gone away, or an encoding error (a
     /// TEXT cell carrying U+0000).
     pub async fn rows(&self, rows: &[DbRow]) -> Result<u64> {
-        self.send_rows(Self::encode_rows(rows)?).await
+        // One group at a time, so a stalled reader holds back one group's
+        // frames, not the statement's.
+        let mut sent = 0u64;
+        for group in rows_frame_groups(rows) {
+            for frame in encode_rows_group(&rows[group])? {
+                sent = sent.saturating_add(u64::try_from(frame.len()).unwrap_or(u64::MAX));
+                self.send(frame).await?;
+            }
+        }
+        Ok(sent)
     }
 
     /// Encodes `rows` as the `Rows` frames [`Self::send_rows`] sends, so a
@@ -243,10 +253,36 @@ impl ExecuteStreamWriter {
     /// `cancelled` when the reader has gone away, or the frame's encoding
     /// error.
     pub async fn end(self, timing: &DbTiming) -> Result<()> {
+        self.send_end(timing).await
+    }
+
+    /// Sends the `End` frame without giving up the writer.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::end`].
+    async fn send_end(&self, timing: &DbTiming) -> Result<()> {
         self.send(encoded_execute_stream_frame_bytes(
             &ExecuteStreamFrame::End(timing.clone()),
         )?)
         .await
+    }
+
+    /// [`Self::end`], unless the reader leaves no room for the frame before
+    /// `deadline`: the stream then ends with `deadline_exceeded` instead,
+    /// after the frames already sent.
+    ///
+    /// # Arguments
+    ///
+    /// * `timing` - The batch's timing.
+    /// * `deadline` - When the reader must have room for the frame.
+    pub async fn end_by(self, timing: &DbTiming, deadline: tokio::time::Instant) {
+        match tokio::time::timeout_at(deadline, self.send_end(timing)).await {
+            Ok(_) => {}
+            Err(_) => self.fail(&PluginError::deadline_exceeded(
+                "the reader did not take the streamed reply's last frame before the deadline",
+            )),
+        }
     }
 
     /// Frames a whole `reply` (head, statements, rows, end), as an adapter
@@ -257,6 +293,33 @@ impl ExecuteStreamWriter {
     ///
     /// As [`Self::rows`].
     pub async fn reply(self, reply: &ExecuteReply) -> Result<()> {
+        self.send_reply(reply).await
+    }
+
+    /// [`Self::reply`], unless the reader does not take every frame before
+    /// `deadline`: the stream then ends with `deadline_exceeded` after the
+    /// frames already sent.
+    ///
+    /// # Arguments
+    ///
+    /// * `reply` - The finished reply.
+    /// * `deadline` - When the reader must have taken the last frame.
+    pub async fn reply_by(self, reply: &ExecuteReply, deadline: tokio::time::Instant) {
+        match tokio::time::timeout_at(deadline, self.send_reply(reply)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => self.fail(&err),
+            Err(_) => self.fail(&PluginError::deadline_exceeded(
+                "the reader did not take the streamed reply before the deadline",
+            )),
+        }
+    }
+
+    /// Frames a whole `reply` without giving up the writer.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::reply`].
+    async fn send_reply(&self, reply: &ExecuteReply) -> Result<()> {
         let count = u32::try_from(reply.statements.len()).map_err(|_| {
             PluginError::internal("execute reply has more than u32::MAX statements")
         })?;
@@ -268,7 +331,7 @@ impl ExecuteStreamWriter {
                 .await?;
             self.rows(&stmt.rows).await?;
         }
-        self.end(&reply.timing).await
+        self.send_end(&reply.timing).await
     }
 
     /// Ends the stream with an `Err` frame carrying `err`, after every frame
@@ -452,6 +515,59 @@ impl ExecuteFrames {
         Some(Err(err))
     }
 
+    /// Checks nothing follows the final frame: an error the decoder queued
+    /// behind it, or bytes the source sends before it ends (read under the
+    /// deadline), fail the reply, whatever the chunk boundaries.
+    ///
+    /// # Errors
+    ///
+    /// The queued decoder error, a read failure, a passed deadline, or the
+    /// decoder's refusal of bytes after the final frame.
+    async fn confirm_eof(&mut self) -> Result<()> {
+        if let Some(err) = self.pending.drain(..).find_map(|frame| match frame {
+            ExecuteStreamFrame::Err(err) => Some(err),
+            _ => None,
+        }) {
+            return Err(err);
+        }
+        loop {
+            let Some(ExecuteStreamBody::Reader(reader)) = self.body.as_mut() else {
+                return Ok(());
+            };
+            if self.chunk.is_empty() {
+                self.chunk = vec![0u8; READ_CHUNK_BYTES];
+            }
+            let read = reader.read(&mut self.chunk);
+            let read = if self.deadline_unix_ms == 0 {
+                read.await
+            } else {
+                tokio::time::timeout(millis_until(self.deadline_unix_ms), read)
+                    .await
+                    .map_err(|_| {
+                        PluginError::deadline_exceeded(
+                            "the streamed reply did not end before its deadline",
+                        )
+                    })?
+            };
+            match read {
+                Err(err) => return Err(read_failure(&err)),
+                Ok(0) => {
+                    self.body = None;
+                    return Ok(());
+                }
+                Ok(n) => {
+                    let mut out = Vec::new();
+                    self.decoder.push_frames(&self.chunk[..n], &mut out)?;
+                    if !out.is_empty() {
+                        return Err(PluginError::invalid_params(
+                            "streamed reply carries a frame after its final frame",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     /// The next frame.
     ///
     /// An adapter's `Err` frame is returned as `Some(Err(..))`, like a
@@ -463,14 +579,22 @@ impl ExecuteFrames {
     /// `None` after the `End` frame or the first error.
     pub async fn next(&mut self) -> Option<Result<ExecuteStreamFrame>> {
         loop {
+            if !self.done && self.deadline_unix_ms != 0 && now_unix_ms() >= self.deadline_unix_ms {
+                return self.stop(PluginError::deadline_exceeded(
+                    "the streamed reply was not read before its deadline",
+                ));
+            }
             if let Some(frame) = self.pending.pop_front() {
                 return match frame {
                     ExecuteStreamFrame::Err(err) => self.stop(err),
-                    ExecuteStreamFrame::End(_) => {
-                        self.done = true;
-                        self.body = None;
-                        Some(Ok(frame))
-                    }
+                    ExecuteStreamFrame::End(_) => match self.confirm_eof().await {
+                        Ok(()) => {
+                            self.done = true;
+                            self.body = None;
+                            Some(Ok(frame))
+                        }
+                        Err(err) => self.stop(err),
+                    },
                     other => Some(Ok(other)),
                 };
             }
@@ -666,12 +790,16 @@ struct RelayReader {
     pos: usize,
     /// Read buffer for `inner`.
     chunk: Vec<u8>,
+    /// The final frame has arrived and is held in `out` until `inner` ends,
+    /// so bytes after it fail the reply whatever the chunk boundaries.
+    awaiting_eof: bool,
 }
 
 impl RelayReader {
     /// Replaces whatever is left with one `Err` frame and stops reading.
     fn end_with(&mut self, err: &PluginError) {
         self.inner = None;
+        self.awaiting_eof = false;
         self.out = encode_execute_stream_error(err).unwrap_or_default();
         self.pos = 0;
     }
@@ -685,7 +813,7 @@ impl AsyncRead for RelayReader {
     ) -> Poll<std::io::Result<()>> {
         let this = &mut *self;
         loop {
-            if this.pos < this.out.len() {
+            if this.pos < this.out.len() && !this.awaiting_eof {
                 let n = (this.out.len() - this.pos).min(buf.remaining());
                 buf.put_slice(&this.out[this.pos..this.pos + n]);
                 this.pos += n;
@@ -711,7 +839,10 @@ impl AsyncRead for RelayReader {
                 Poll::Ready(Ok(())) => {
                     let filled = read.filled().len();
                     if filled == 0 {
-                        if let Err(err) = this.relay.finish() {
+                        if this.awaiting_eof {
+                            this.awaiting_eof = false;
+                            this.inner = None;
+                        } else if let Err(err) = this.relay.finish() {
                             this.end_with(&err);
                         } else {
                             this.inner = None;
@@ -723,7 +854,7 @@ impl AsyncRead for RelayReader {
                     this.out = out;
                     match pushed {
                         Err(err) => this.end_with(&err),
-                        Ok(()) if this.relay.is_finished() => this.inner = None,
+                        Ok(()) if this.relay.is_finished() => this.awaiting_eof = true,
                         Ok(()) => {}
                     }
                 }
@@ -758,6 +889,7 @@ impl ExecuteStream {
                 out: Vec::new(),
                 pos: 0,
                 chunk: Vec::new(),
+                awaiting_eof: false,
             })),
         }
     }
@@ -923,6 +1055,67 @@ mod tests {
         let err = frames.next().await.unwrap().unwrap_err();
         assert_eq!(err.code, PluginErrorCode::DeadlineExceeded);
         writer.closed().await;
+    }
+
+    /// Bytes after the final frame fail the reply even when they arrive in
+    /// a later read than the `End` frame, read directly or relayed.
+    #[tokio::test]
+    async fn bytes_after_the_end_frame_in_a_later_read_fail_the_reply() {
+        let trailing = || {
+            let bytes = encode_execute_stream(&reply(3, 10)).unwrap();
+            let extra = encode_execute_stream_error(&PluginError::internal("late")).unwrap();
+            ExecuteStream::reader(Box::pin(
+                std::io::Cursor::new(bytes).chain(std::io::Cursor::new(extra)),
+            ))
+        };
+        let err = trailing().frames(limits()).collect().await.unwrap_err();
+        assert_eq!(err.code, PluginErrorCode::InvalidParams, "{err}");
+        let err = trailing()
+            .validated(limits())
+            .frames(limits())
+            .collect()
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, PluginErrorCode::InvalidParams, "{err}");
+        let clean = encode_execute_stream(&reply(3, 10)).unwrap();
+        let ok = ExecuteStream::reader(Box::pin(std::io::Cursor::new(clean)))
+            .validated(limits())
+            .frames(limits())
+            .collect()
+            .await
+            .unwrap();
+        assert_eq!(ok, reply(3, 10));
+    }
+
+    /// Frames already decoded are not handed out past the deadline.
+    #[tokio::test]
+    async fn queued_frames_stop_at_the_deadline() {
+        let stream = ExecuteStream::from_reply(&reply(3, 10)).unwrap();
+        let mut frames = stream.frames(limits()).with_deadline(now_unix_ms() + 30);
+        assert!(matches!(
+            frames.next().await,
+            Some(Ok(ExecuteStreamFrame::Head { .. }))
+        ));
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        let err = frames.next().await.unwrap().unwrap_err();
+        assert_eq!(err.code, PluginErrorCode::DeadlineExceeded);
+        assert!(frames.next().await.is_none());
+    }
+
+    /// A reader with no room for the last frame by the deadline gets
+    /// `deadline_exceeded` after the frames it had, not a missing end.
+    #[tokio::test]
+    async fn an_end_that_misses_the_deadline_ends_with_deadline_exceeded() {
+        let (writer, stream) = execute_stream_channel();
+        writer.head("op", 1).await.unwrap();
+        writer.statement(0, &columns(), 0).await.unwrap();
+        for i in 2..DB_STREAM_BUFFERED_FRAMES {
+            writer.rows(&rows(i, 1, 4)).await.unwrap();
+        }
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(30);
+        writer.end_by(&DbTiming::default(), deadline).await;
+        let err = stream.frames(limits()).collect().await.unwrap_err();
+        assert_eq!(err.code, PluginErrorCode::DeadlineExceeded, "{err}");
     }
 
     /// The relay forwards exactly the bytes of a valid stream, however the

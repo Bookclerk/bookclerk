@@ -2420,6 +2420,21 @@ fn db_rows_from_query_results(
 /// Gives each column still typed `Unspecified` the type of its first
 /// non-NULL cell in `db_rows`, else the type its first row's NULL carries.
 fn infer_unspecified_column_types(db_columns: &mut [DbColumn], db_rows: &[DbRow]) {
+    infer_unspecified_column_types_from_values(db_columns, db_rows);
+    for (i, col) in db_columns.iter_mut().enumerate() {
+        if col.db_type == DbType::Unspecified {
+            if let Some(DbValue::Null(ty)) = db_rows.first().and_then(|r| r.values.get(i)) {
+                col.db_type = *ty;
+            }
+        }
+    }
+}
+
+/// Fills in `Unspecified` column types from the first non-NULL cell of each
+/// column in `db_rows`, leaving a column with only NULL cells `Unspecified`
+/// (the first page of a streamed read: later pages may still carry a
+/// value, and a NULL's engine tag is only a fallback).
+fn infer_unspecified_column_types_from_values(db_columns: &mut [DbColumn], db_rows: &[DbRow]) {
     for (i, col) in db_columns.iter_mut().enumerate() {
         if col.db_type != DbType::Unspecified {
             continue;
@@ -2430,11 +2445,6 @@ fn infer_unspecified_column_types(db_columns: &mut [DbColumn], db_rows: &[DbRow]
                     col.db_type = db_type_of(cell);
                     break;
                 }
-            }
-        }
-        if col.db_type == DbType::Unspecified {
-            if let Some(DbValue::Null(ty)) = db_rows.first().and_then(|r| r.values.get(i)) {
-                col.db_type = *ty;
             }
         }
     }
@@ -2495,6 +2505,9 @@ where
     let mut columns: Option<(Vec<DbColumn>, Vec<DbColumn>)> = None;
     let mut seen = 0usize;
     let mut sent = 0usize;
+    // The statement's encoded envelope (its columns), charged ahead of the
+    // rows so each page is checked against what the final admission counts.
+    let mut reserved = 0usize;
     // Encodes `rows` and refuses them before they leave when they would take
     // the statement past `maxResultBytes`, so no row past the cap is sent.
     let checked = |rows: &[DbRow], sent: usize| {
@@ -2552,10 +2565,20 @@ where
                     let raw = result_columns_for(&page)?;
                     let rows = db_rows_from_query_results(&page, &raw, caps)?;
                     let mut cols = raw.clone();
-                    infer_unspecified_column_types(&mut cols, &rows);
+                    if end {
+                        // The whole result: typed as the collected path types it.
+                        infer_unspecified_column_types(&mut cols, &rows);
+                    } else {
+                        // More pages follow, so a column with only NULLs
+                        // so far stays `Unspecified` rather than taking the
+                        // engine's NULL tag.
+                        infer_unspecified_column_types_from_values(&mut cols, &rows);
+                    }
                     // Checked here, as `StatementResult::from_rows` would.
-                    StatementResult::from_rows(cols.clone(), Vec::new()).map_err(DbErr::Custom)?;
-                    let encoded = checked(&rows, sent)?;
+                    let envelope = StatementResult::from_rows(cols.clone(), Vec::new())
+                        .map_err(DbErr::Custom)?;
+                    reserved = reject_statement_result_bytes(&envelope, 0)?;
+                    let encoded = checked(&rows, reserved.saturating_add(sent))?;
                     sink.statement(index, &cols, 0).await.map_err(to_db)?;
                     sent = sent
                         .saturating_add(add_sent(sink.send_rows(encoded).await.map_err(to_db)?));
@@ -2569,7 +2592,7 @@ where
                 }
             };
             let rows = db_rows_from_query_results(&page, &raw, caps)?;
-            let encoded = checked(&rows, sent)?;
+            let encoded = checked(&rows, reserved.saturating_add(sent))?;
             sent = sent.saturating_add(add_sent(sink.send_rows(encoded).await.map_err(to_db)?));
             page.clear();
             page_bytes = 0;
@@ -4494,6 +4517,36 @@ mod schema_revision_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A first streamed page of only NULLs leaves an undeclared column
+    /// `Unspecified`; the whole result still takes the NULL's tag.
+    #[test]
+    fn a_null_only_first_page_does_not_fix_the_column_type() {
+        let column = || {
+            vec![DbColumn {
+                name: "n".into(),
+                db_type: DbType::Unspecified,
+            }]
+        };
+        let rows = vec![DbRow {
+            values: vec![DbValue::Null(DbType::Text)],
+        }];
+        let mut page = column();
+        infer_unspecified_column_types_from_values(&mut page, &rows);
+        assert_eq!(page[0].db_type, DbType::Unspecified);
+        let mut whole = column();
+        infer_unspecified_column_types(&mut whole, &rows);
+        assert_eq!(whole[0].db_type, DbType::Text);
+        let mut valued = column();
+        let with_value = vec![
+            rows[0].clone(),
+            DbRow {
+                values: vec![DbValue::Int64(1)],
+            },
+        ];
+        infer_unspecified_column_types_from_values(&mut valued, &with_value);
+        assert_eq!(valued[0].db_type, DbType::Int64);
+    }
 
     #[tokio::test]
     async fn an_empty_postgres_select_is_described_by_a_probe_on_its_own_connection() {

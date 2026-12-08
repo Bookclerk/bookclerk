@@ -849,7 +849,8 @@ fn fuzz_corpus_guest_read_relay_agrees_with_the_inline_path() {
 }
 
 /// Builds the `guest_read_relay` seeds from the encoder: accepted reads,
-/// a matching and a conflicting prior receipt, a row past the cap, a cell
+/// a matching, a conflicting, a malformed and a doubled prior receipt, a
+/// row past the cap, a cell
 /// past the cap, a wrong echo and a short reply. `UPDATE_FUZZ_SEEDS=1`
 /// rewrites them; otherwise they must be current.
 #[test]
@@ -905,9 +906,19 @@ fn guest_read_relay_seeds_are_current() {
         }
     };
     let long = "x".repeat(65);
+    // A malformed prior receipt (NULL hash) ahead of two guest rows: the
+    // relay refuses the receipt first, the inline path the row cap.
+    let mut prior_null = reply(Some("hash-a"), &[&["a", "b"]], "op-read");
+    prior_null.statements[0].rows[0].values[1] = DbValue::Null(DbType::Text);
+    // Two prior-receipt rows, past the receipt select's one-row cap.
+    let mut prior_two = reply(Some("hash-a"), &[&["a"]], "op-read");
+    let again = prior_two.statements[0].rows[0].clone();
+    prior_two.statements[0].rows.push(again);
     // (name, request selector, reply): selector 0 = one statement, no cap;
     // 1 = two statements; 3 = one statement capped at one row.
     let seeds: Vec<(&str, u8, ExecuteReply)> = vec![
+        ("regression_prior_null_hash", 3, prior_null),
+        ("prior_two_rows", 0, prior_two),
         ("read_one", 0, reply(None, &[&["a", "b"]], "op-read")),
         (
             "read_two",

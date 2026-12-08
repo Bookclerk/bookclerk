@@ -26,7 +26,8 @@
 use bookclerk_plugin_abi::{
     decode_execute_stream, encode_execute_stream, encode_execute_stream_error, DbCapabilities,
     DbRow, ExecuteReply, ExecuteStreamDecoder, ExecuteStreamFrame, ExecuteStreamLimits,
-    ExecuteStreamRelay, PluginError, PluginErrorCode, FIRST_PARTY_MAX_STREAMED_RESULT_BYTES,
+    ExecuteStreamRelay, PluginError, PluginErrorCode, FINAL_ERR_ALLOWANCE_BYTES,
+    FIRST_PARTY_MAX_STREAMED_RESULT_BYTES,
 };
 
 /// Largest input worth checking; a frame the wire would carry is far
@@ -83,7 +84,10 @@ pub fn limits_for(selector: u8) -> ExecuteStreamLimits {
 /// budget's typed byte limit.
 pub fn check_raw_ceiling(selector: u8) {
     let limits = limits_for(selector);
-    let ceiling = usize::try_from(limits.raw_ceiling()).unwrap_or(usize::MAX);
+    // A frame may end past the raw ceiling only if it is a final `Err`
+    // (a relay's trailer), so bytes are buffered up to that allowance more.
+    let ceiling =
+        usize::try_from(limits.raw_ceiling() + FINAL_ERR_ALLOWANCE_BYTES).unwrap_or(usize::MAX);
     let mut decoder = ExecuteStreamDecoder::new(limits);
     // Under the ceiling, plain zero bytes are an incomplete frame header,
     // which the decoder holds for more bytes rather than rejecting.
@@ -264,6 +268,18 @@ fn check_relay(
     assert!(
         stream.starts_with(&out),
         "a relay forwards only bytes it received, in order"
+    );
+    // What it forwarded is whole frames a fresh decoder accepts, so the
+    // `Err` frame appended below starts at a frame boundary.
+    let mut prefix = ExecuteStreamDecoder::streaming(limits);
+    let mut frames = Vec::new();
+    if let Err(err) = prefix.push_frames(&out, &mut frames) {
+        panic!("the forwarded frames decode: {err}");
+    }
+    assert_eq!(
+        prefix.consumed(),
+        u64::try_from(out.len()).unwrap_or(u64::MAX),
+        "a relay forwards whole frames only"
     );
     if let Some(err) = &failure {
         out.extend(

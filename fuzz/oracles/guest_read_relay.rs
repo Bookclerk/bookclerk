@@ -11,7 +11,7 @@
 //! relay accepts exactly what the inline path accepts (decoding the whole
 //! stream, then `bookclerk_library::check_guest_read_reply`), and hands out
 //! the same guest reply; where both refuse, the codes agree except that the
-//! relay may report a conflicting receipt first.
+//! relay may report a conflicting or malformed receipt first.
 
 use bookclerk_library::{check_guest_read_reply, GuestReadRelay, RelayedFrame};
 use bookclerk_plugin_abi::{
@@ -64,7 +64,7 @@ pub fn wrapped(guest: &ExecuteRequest) -> ExecuteRequest {
                 .into(),
             parameters: vec![DbValue::Text(guest.operation_id.clone())],
             kind: DbPlanStatementKind::Select,
-            max_rows: 0,
+            max_rows: 1,
             result_selection: DbResultSelection::Rows,
         },
     );
@@ -115,10 +115,17 @@ pub fn check(data: &[u8]) {
         (Err(inline), Err(relayed)) => {
             // Decoding failures surface at different points (one push
             // against chunks), so only the checks after a clean decode are
-            // held to the same code.
+            // held to the same code. The relay checks the prior receipt
+            // before the guest rows arrive, so it may report the receipt's
+            // refusal (a conflict, or `internal` for a malformed one) where
+            // the inline path finds a cap overrun first.
             if decode_execute_stream(stream, limits).is_ok() {
                 assert!(
-                    inline.code == relayed.code || relayed.code == PluginErrorCode::Conflict,
+                    inline.code == relayed.code
+                        || matches!(
+                            relayed.code,
+                            PluginErrorCode::Conflict | PluginErrorCode::Internal
+                        ),
                     "inline: {inline}; relayed: {relayed}"
                 );
             }
