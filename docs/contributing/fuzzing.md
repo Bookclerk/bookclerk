@@ -1928,22 +1928,30 @@ for a copy restored from the workflow's cache as for a download.
 ### Sealed CI reports (Python)
 
 - **Collector and token answers** (`parse_token_answer`,
-  `parse_upload_answer` and `unpack` in `scripts/sealed_report.py`). The
-  fuzzing and OSV advisory workflows send their private output to the
-  diagnostics collector ([ADR](../adr/sealed-ci-reports.md)). The client
-  reads GitHub's identity token answer, the collector's answer to an upload,
-  and the archive it reads back.
+  `parse_upload_answer`, `refusal_text` and `unpack` in
+  `scripts/sealed_report.py`). The fuzzing and OSV advisory workflows send
+  their private output to the diagnostics collector
+  ([ADR](../adr/sealed-ci-reports.md)). The client reads GitHub's identity
+  token answer, the collector's answer to an upload, a refusal from the
+  collector or Cloudflare's edge (summarized into the public job log), and
+  the archive it reads back.
   - Test and corpus: `scripts/tests/test_sealed_report.py`,
-    `scripts/tests/sealed_report_corpus/` (`token/`, `upload/`, `origin/`),
+    `scripts/tests/sealed_report_corpus/` (`token/`, `upload/`, `origin/`,
+    `refusal/`),
     replayed and mutated as bytes, plus an upload and read-back against a
     local stand-in.
   - Oracle: a token only when `value` splits into three non-empty
     base64url segments within 8 KiB; an upload answer only when its `id` is
     a lowercase version-4 UUID checked group by group, its `kind` is the
     one sent, `expires_at` is a positive integer (not a boolean) and `url`
-    is exactly `<origin>/sealed/<id>`. Archives are extracted with Python's
-    `data` filter, so a member that climbs out of the folder or is a link
-    or device is refused, and packing keeps regular files only.
+    is exactly `<origin>/sealed/<id>`. An edge body of `error code: NNNN`
+    with three to five ASCII digits is logged as
+    `edge refusal, error code NNNN`; a collector refusal is logged as its
+    `error` and `reason` when each is 1 to 80 characters of lowercase
+    letters, digits, spaces, dots and hyphens; anything else is logged as
+    `no readable reason`. Archives are extracted with Python's `data`
+    filter, so a member that climbs out of the folder or is a link or
+    device is refused, and packing keeps regular files only.
 
 ### Diagnostics collector Worker
 

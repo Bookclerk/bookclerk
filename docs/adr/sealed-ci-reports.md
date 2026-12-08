@@ -119,6 +119,10 @@ index row, so nothing is left that the index can't find.
 - Fuzz triage depends on the collector being up. If an upload fails, the
   step fails and the run shows it. Issues and drafts then say the report
   wasn't kept, and the next run reproduces the crash again.
+- The collector's hostname sits behind Cloudflare, whose browser integrity
+  check refuses Python's default `Python-urllib` agent with HTTP 403
+  (`error code: 1010`) before the Worker sees the request. The client sends
+  its own `User-Agent`, and reports an edge refusal by its error code.
 - Losing `SEALED_REPORTS_KEY` (deleting the Worker, say) makes stored
   reports unreadable. All of them expire within 90 days anyway, so the
   deploy creates a fresh key and new runs carry on.
