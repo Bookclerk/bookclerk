@@ -2858,17 +2858,41 @@ impl RpcAtomicBackend {
         params: bookclerk_library::DbAtomicParams,
     ) -> bookclerk_library::Result<bookclerk_library::DbAtomicResult> {
         let now = chrono::Utc::now().to_rfc3339();
+        let op = params.op_name();
         let compiled = bookclerk_library::compile_named_request(&operation_id, &params, &now)
             .map_err(bookclerk_library::LibraryError::Orm)?;
-        self.send_compiled(compiled, operation_id).await
+        self.send_compiled(op, compiled, operation_id).await
     }
 
     /// Sends an already-compiled generic plan and interprets the guest statement results.
+    ///
+    /// The whole operation (validation, the batch, reading its result) runs
+    /// in a `db.operation` span named by `op`, so the batch and anything it
+    /// logs sit under the operation in the caller's trace.
+    ///
+    /// # Arguments
+    ///
+    /// * `op` - The operation's name ([`DbAtomicParams::op_name`]); never its
+    ///   operation id, which can carry a person's ids.
+    /// * `compiled` - The compiled plan.
+    /// * `operation_id` - The idempotency key sent with the batch.
     ///
     /// # Errors
     ///
     /// Returns when validation, typed `execute`, or result interpretation fails.
     async fn send_compiled(
+        &self,
+        op: &'static str,
+        compiled: bookclerk_library::CompiledAtomic,
+        operation_id: String,
+    ) -> bookclerk_library::Result<bookclerk_library::DbAtomicResult> {
+        let span = tracing::info_span!("db.operation", op);
+        tracing::Instrument::instrument(self.send_compiled_in_span(compiled, operation_id), span)
+            .await
+    }
+
+    /// [`Self::send_compiled`] inside its span.
+    async fn send_compiled_in_span(
         &self,
         compiled: bookclerk_library::CompiledAtomic,
         operation_id: String,
@@ -3523,7 +3547,7 @@ impl bookclerk_library::AtomicTxnBackend for RpcAtomicBackend {
         )
         .map_err(bookclerk_library::LibraryError::Orm)?;
         let result = self
-            .send_compiled(compiled, operation_id.to_string())
+            .send_compiled("claimEventDelivery", compiled, operation_id.to_string())
             .await?;
         if result.status == atomic_status::EMPTY {
             return Ok(None);

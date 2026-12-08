@@ -43,7 +43,9 @@ pub const MAX_SAMPLE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Longest a worker may take to cut one sample, start to end.
 pub const SAMPLE_TIMEOUT: Duration = Duration::from_secs(120);
-use crate::pool::{forward_worker_stderr, worker_env_allowed, Confinement, WorkerLaunch};
+use crate::pool::{
+    forward_worker_stderr, worker_env_allowed, Confinement, StderrScope, WorkerLaunch,
+};
 use crate::{ByteSpan, RangeSource, WORKER_ENFORCEMENT_ENV};
 
 /// Label of PCM work in errors and logs.
@@ -399,7 +401,7 @@ fn spawn(launch: &WorkerLaunch, confinement: Confinement) -> Result<tokio::proce
         ))
     })?;
     if let Some(stderr) = child.stderr.take() {
-        forward_worker_stderr(LABEL, stderr);
+        forward_worker_stderr(LABEL, stderr, StderrScope::Job);
     }
     Ok(child)
 }
