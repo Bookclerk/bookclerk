@@ -24,7 +24,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{oneshot, Semaphore};
 
 use crate::error::{MediaError, Result};
-use crate::pool::{forward_worker_stderr, worker_env_allowed, Confinement, WorkerLaunch};
+use crate::pool::{
+    forward_worker_stderr, worker_env_allowed, Confinement, StderrScope, WorkerLaunch,
+};
 use crate::worker_pipe::{ClearOnDrop, ThreadPipe};
 use crate::WORKER_ENFORCEMENT_ENV;
 
@@ -302,7 +304,11 @@ fn spawn(launch: &WorkerLaunch, confinement: Confinement, threads: usize) -> Res
         ))
     })?;
     if let Some(stderr) = child.stderr.take() {
-        forward_worker_stderr(LABEL, stderr);
+        forward_worker_stderr(
+            LABEL,
+            stderr,
+            StderrScope::SharedWorker("media.cover_worker.stderr"),
+        );
     }
     let stdin = child
         .stdin
