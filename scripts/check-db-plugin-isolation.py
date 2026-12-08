@@ -202,11 +202,19 @@ def strip_cfg_test_regions(src: str) -> str:
 
 
 def strip_comments(src: str) -> str:
-    """Blank line/block comments while preserving newlines."""
+    """Blank line/block comments while preserving newlines.
+
+    String and char literals are copied whole (see `skip_literal`), so a
+    `//` or `/*` inside one (`"https://..."`) never starts a comment."""
     out: list[str] = []
     i = 0
     n = len(src)
     while i < n:
+        past = skip_literal(src, i)
+        if past != i:
+            out.append(src[i:past])
+            i = past
+            continue
         if src.startswith("//", i):
             while i < n and src[i] != "\n":
                 out.append(" ")

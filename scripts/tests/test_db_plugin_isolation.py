@@ -163,6 +163,25 @@ class DbPluginIsolationTests(unittest.TestCase):
         hits = mod.check_store_transactions(rel, real)
         self.assertEqual(len(hits), 1, hits)
         self.assertIn("random", hits[0])
+        # Through the full preprocessing: a `//` inside a literal starts no
+        # comment, so the clock read after it is still seen, while a real
+        # comment is still blanked.
+        url = (
+            'store.run_store_transaction(&op, |txn| Box::pin(async move {\n'
+            '    let url = "https://example.invalid"; // Utc::now() in a comment\n'
+            "    let now = Utc::now();\n"
+            "    Ok(())\n"
+            "}))"
+        )
+        stripped = mod.strip_comments(url)
+        self.assertIn('"https://example.invalid"', stripped)
+        hits = mod.check_store_transactions(rel, stripped)
+        self.assertEqual(len(hits), 1, hits)
+        self.assertIn("clock", hits[0])
+        self.assertIn(":3:", hits[0])
+        self.assertEqual(
+            mod.check_store_transactions(rel, mod.strip_comments(marker)), []
+        )
 
 
 if __name__ == "__main__":

@@ -1164,6 +1164,9 @@ fn limit_error_envelope_seeds_are_current() {
         "one four-word segment"
     );
     results_two_segments.extend_from_slice(&results_ok[8..]);
+    // One segment declared one word long with no payload after the header:
+    // a framing failure, refused like the two-segment framing.
+    let results_short_payload = vec![0u8, 0, 0, 0, 1, 0, 0, 0];
     let mut results_unknown_member = results_ok.clone();
     assert_eq!(results_unknown_member[24..26], [0, 0], "ok discriminant");
     results_unknown_member[24] = 7;
@@ -1175,6 +1178,7 @@ fn limit_error_envelope_seeds_are_current() {
         (&results_unknown_member, PluginErrorCode::OutcomeUnknown),
         (&results_foreign_code, PluginErrorCode::OutcomeUnknown),
         (&results_two_segments, PluginErrorCode::InvalidParams),
+        (&results_short_payload, PluginErrorCode::InvalidParams),
     ] {
         let err = bookclerk_plugin_abi::decode_commit_reply_bytes(bytes).expect_err("not done");
         assert_eq!(err.code, code);
@@ -1241,6 +1245,11 @@ fn limit_error_envelope_seeds_are_current() {
             "commit_results_two_segments.bin",
             commit_selector,
             &results_two_segments,
+        ),
+        (
+            "commit_results_short_payload.bin",
+            commit_selector,
+            &results_short_payload,
         ),
         ("plugin_error_limit_details.bin", 5u8, &error_details),
         ("plugin_error_array_details.bin", 5u8, &error_bad_details),

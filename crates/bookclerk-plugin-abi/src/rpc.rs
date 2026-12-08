@@ -6472,10 +6472,15 @@ pub fn decode_empty_reply_bytes(bytes: &[u8]) -> Result<()> {
 /// # Errors
 ///
 /// The adapter's typed error, `outcome_unknown` for an answer that says
-/// nothing legible about the engine (see `read_commit_reply`), or a framing
-/// failure when the buffer is not a valid unpacked single-segment message.
+/// nothing legible about the engine (see `read_commit_reply`), or
+/// `invalid_params` when the buffer is not a valid unpacked single-segment
+/// message (every framing failure, so none reads as an adapter's answer).
 pub fn decode_commit_reply_bytes(bytes: &[u8]) -> Result<()> {
-    let reader = crate::db_rpc::read_unpacked_message_within(bytes, crate::MAX_SCALAR_BYTES)?;
+    let reader = crate::db_rpc::read_unpacked_message_within(bytes, crate::MAX_SCALAR_BYTES)
+        .map_err(|err| match err.code {
+            crate::PluginErrorCode::InvalidParams => err,
+            _ => PluginError::invalid_params(format!("unreadable commit reply: {}", err.message)),
+        })?;
     read_commit_reply(reader.get_root().map_err(commit_read_error)?)
 }
 
