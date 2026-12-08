@@ -16446,6 +16446,7 @@ var NOTIFY_METHODS = ["raise"];
 var AI_METHODS = ["run"];
 var QUEUE_METHODS = ["send", "sendBatch"];
 var KV_METHODS = ["get", "getWithMetadata", "put", "delete", "list"];
+var BUCKET_METHODS = ["head", "list", "get", "put", "delete"];
 function unwrapGrantedReply(reply) {
   if (reply && typeof reply === "object") {
     if ("err" in reply && reply.err && typeof reply.err === "object") {
@@ -16551,6 +16552,13 @@ function invocationEnv(rawEnv, context) {
         if (!entry || typeof entry.name !== "string" || !entry.name || !entry.kv)
           continue;
         merged[entry.name] = settledBinding(entry.kv, KV_METHODS);
+      }
+    }
+    if (Array.isArray(context.buckets)) {
+      for (const entry of context.buckets) {
+        if (!entry || typeof entry.name !== "string" || !entry.name || !entry.bucket)
+          continue;
+        merged[entry.name] = settledBinding(entry.bucket, BUCKET_METHODS);
       }
     }
     const sockets = socketsTransportOf(context);
@@ -19050,6 +19058,91 @@ var GrantedKv = class {
     };
   }
 };
+var GrantedBucket = class {
+  #granted;
+  #auth;
+  /**
+   * @param granted - Granted reverse channel.
+   * @param auth - Bearer header for the bucket grant.
+   */
+  constructor(granted, auth) {
+    this.#granted = granted;
+    this.#auth = auth;
+  }
+  /**
+   * Turns a failed reply into its typed error.
+   *
+   * @param resp - The non-2xx reply.
+   * @param op - Operation, for the fallback message.
+   * @returns The error to throw.
+   */
+  async #failure(resp, op) {
+    const text2 = await resp.text().catch(() => "");
+    try {
+      const value = JSON.parse(text2);
+      if (value && value.error)
+        return grantedError(value.error);
+    } catch {
+    }
+    return PluginError.fromWire("internal", `bucket ${op} HTTP ${resp.status}${text2 ? `: ${text2}` : ""}`);
+  }
+  async #call(op, body) {
+    const resp = await this.#granted.fetch(`http://granted/bucket/${op}`, {
+      method: "POST",
+      headers: { ...this.#auth, "content-type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    if (!resp.ok)
+      throw await this.#failure(resp, op);
+    return await resp.json() ?? {};
+  }
+  async head(key) {
+    const reply = await this.#call("head", { key });
+    return reply.object ?? null;
+  }
+  async list(options = {}) {
+    const limit = Math.max(0, Math.floor(Number(options.limit ?? 0) || 0));
+    const reply = await this.#call("list", {
+      prefix: options.prefix ?? "",
+      ...options.cursor ? { cursor: options.cursor } : {},
+      limit
+    });
+    return {
+      objects: Array.isArray(reply.objects) ? reply.objects : [],
+      ...reply.nextCursor ? { nextCursor: reply.nextCursor } : {}
+    };
+  }
+  async get(key, options) {
+    const params = new URLSearchParams({ key });
+    if (options?.range) {
+      params.set("offset", String(Math.max(0, Math.floor(options.range.offset || 0))));
+      if (options.range.length != null) {
+        params.set("length", String(Math.max(0, Math.floor(options.range.length))));
+      }
+    }
+    const resp = await this.#granted.fetch(`http://granted/bucket/get?${params}`, {
+      headers: this.#auth
+    });
+    if (!resp.ok)
+      throw await this.#failure(resp, "get");
+    return streamedRead(resp, key);
+  }
+  async put(key, body, options) {
+    const headers = { ...this.#auth };
+    if (options?.contentType)
+      headers["content-type"] = options.contentType;
+    if (options?.contentLength != null) {
+      headers["content-length"] = String(options.contentLength);
+    }
+    const resp = await this.#granted.fetch(`http://granted/bucket/put?${new URLSearchParams({ key })}`, { method: "PUT", headers, body });
+    if (!resp.ok)
+      throw await this.#failure(resp, "put");
+    return await resp.json();
+  }
+  async delete(key) {
+    await this.#call("delete", { key });
+  }
+};
 var GrantedSockets = class extends RpcTarget {
   /** Granted reverse channel that serves `POST /sockets/<op>`. */
   #granted;
@@ -19538,7 +19631,7 @@ function createInvocationAdapter() {
      */
     #bindContext(ctx) {
       const source = ctx && typeof ctx === "object" ? ctx : {};
-      const { eventsToken, notifyToken, aiToken, databases, queues, kv, sockets, originToken, webhooksToken, ...rest } = source;
+      const { eventsToken, notifyToken, aiToken, databases, queues, kv, buckets, sockets, originToken, webhooksToken, ...rest } = source;
       const bound = rest;
       const granted = this.env.GRANTED;
       if (typeof eventsToken === "string" && eventsToken && granted) {
@@ -19588,6 +19681,19 @@ function createInvocationAdapter() {
         }
         if (named2.length > 0)
           bound.kv = named2;
+      }
+      if (buckets && typeof buckets === "object" && !Array.isArray(buckets) && granted) {
+        const named2 = [];
+        for (const [name, token] of Object.entries(buckets)) {
+          if (!name || typeof token !== "string" || !token)
+            continue;
+          named2.push({
+            name,
+            bucket: new SettledTarget(new GrantedBucket(granted, { Authorization: `Bearer ${token}` }), BUCKET_METHODS)
+          });
+        }
+        if (named2.length > 0)
+          bound.buckets = named2;
       }
       if (sockets && typeof sockets === "object" && !Array.isArray(sockets) && granted) {
         const named2 = [];
