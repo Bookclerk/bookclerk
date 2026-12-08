@@ -340,15 +340,20 @@ const ABI_ERROR_CODES: ReadonlySet<string> = new Set(PLUGIN_ERROR_CODES);
  *   `outcome_unknown` error.
  */
 function untypedCommitFailure(err: unknown): unknown {
-  if (err instanceof PluginError) return err;
-  const e = err as { wireCode?: unknown; code?: unknown } | null;
-  if (
-    e &&
-    typeof e === "object" &&
-    ((typeof e.wireCode === "string" && ABI_ERROR_CODES.has(e.wireCode)) ||
-      (typeof e.code === "string" && ABI_ERROR_CODES.has(e.code)))
-  ) {
-    return err;
+  // A `PluginError` serializes its `wireCode`, which may be a code this
+  // ABI does not define (`PluginError.fromWire("ECONNRESET", ...)`).
+  if (err instanceof PluginError) {
+    if (ABI_ERROR_CODES.has(err.wireCode)) return err;
+  } else {
+    const e = err as { wireCode?: unknown; code?: unknown } | null;
+    if (
+      e &&
+      typeof e === "object" &&
+      ((typeof e.wireCode === "string" && ABI_ERROR_CODES.has(e.wireCode)) ||
+        (typeof e.code === "string" && ABI_ERROR_CODES.has(e.code)))
+    ) {
+      return err;
+    }
   }
   return PluginError.fromWire(
     "outcome_unknown",

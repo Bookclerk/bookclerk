@@ -14141,8 +14141,9 @@ function sessionCall(method) {
     return method === "commitTransaction" ? reply.catch(lostCommitReply) : reply;
   };
 }
+var ABI_ERROR_CODE_SET = new Set(PLUGIN_ERROR_CODES);
 function lostCommitReply(err) {
-  if (err instanceof PluginError)
+  if (err instanceof PluginError && ABI_ERROR_CODE_SET.has(err.wireCode))
     throw err;
   throw PluginError.fromWire("outcome_unknown", `the commit reply was lost (${err instanceof Error ? err.message : String(err)}); the transaction may or may not have committed`);
 }
@@ -15330,11 +15331,14 @@ function unsupported(method) {
 }
 var ABI_ERROR_CODES = new Set(PLUGIN_ERROR_CODES);
 function untypedCommitFailure(err) {
-  if (err instanceof PluginError)
-    return err;
-  const e = err;
-  if (e && typeof e === "object" && (typeof e.wireCode === "string" && ABI_ERROR_CODES.has(e.wireCode) || typeof e.code === "string" && ABI_ERROR_CODES.has(e.code))) {
-    return err;
+  if (err instanceof PluginError) {
+    if (ABI_ERROR_CODES.has(err.wireCode))
+      return err;
+  } else {
+    const e = err;
+    if (e && typeof e === "object" && (typeof e.wireCode === "string" && ABI_ERROR_CODES.has(e.wireCode) || typeof e.code === "string" && ABI_ERROR_CODES.has(e.code))) {
+      return err;
+    }
   }
   return PluginError.fromWire("outcome_unknown", `commit failed without a typed answer (${errorMessage(err)}); the transaction may or may not have committed`);
 }

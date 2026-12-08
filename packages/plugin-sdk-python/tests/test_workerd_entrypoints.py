@@ -677,6 +677,8 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             async def commitTransaction(self, handle: str) -> None:
                 if handle == "reset":
                     raise ConnectionResetError("read ECONNRESET")
+                if handle == "driver":
+                    raise PluginError.from_wire("ECONNRESET", "read ECONNRESET")
                 raise PluginError.from_wire("transaction_aborted", "serialization failure")
 
         class DatabaseAdapter(DatabaseAdapterEntrypoint):
@@ -687,6 +689,9 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
         session_id = await adapter.bookclerkInvoke({}, "openSession")
         with self.assertRaises(PluginError) as ctx:
             await adapter.bookclerkInvoke({}, "session", session_id, "commitTransaction", "reset")
+        self.assertEqual(ctx.exception.code, "outcome_unknown")
+        with self.assertRaises(PluginError) as ctx:
+            await adapter.bookclerkInvoke({}, "session", session_id, "commitTransaction", "driver")
         self.assertEqual(ctx.exception.code, "outcome_unknown")
         with self.assertRaises(PluginError) as ctx:
             await adapter.bookclerkInvoke({}, "session", session_id, "commitTransaction", "skew")

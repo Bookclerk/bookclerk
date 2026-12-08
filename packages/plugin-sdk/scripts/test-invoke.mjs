@@ -422,6 +422,10 @@ class Session extends AdapterDatabaseSession {
       err.code = "ECONNRESET";
       throw err;
     }
+    if (handle === "txn-plugin-driver-code") {
+      // A PluginError still serializes a driver code it was built from.
+      throw PluginError.fromWire("ECONNRESET", "read ECONNRESET");
+    }
     if (handle === "txn-reply-lost") {
       return;
     }
@@ -2160,6 +2164,12 @@ const jobParams = (commandType) => ({
   assert.equal(untyped.value.code, "outcome_unknown", "an untyped commit failure is unknown");
   const driver = await commitAs("txn-driver-code");
   assert.equal(driver.value.code, "outcome_unknown", "a driver error code is not an answer");
+  const pluginDriver = await commitAs("txn-plugin-driver-code");
+  assert.equal(
+    pluginDriver.value.code,
+    "outcome_unknown",
+    "a PluginError with a driver code is not an answer",
+  );
   const lost = await commitAs("txn-reply-lost");
   assert.equal(calls.committed, "txn-reply-lost");
   assert.equal(lost.value.code, "outcome_unknown", "a commit whose reply was lost is unknown");
