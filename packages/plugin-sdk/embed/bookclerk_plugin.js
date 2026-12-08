@@ -14137,8 +14137,14 @@ function sessionCall(method) {
     }
     const params = p;
     const args = sessionArgs(method, params);
-    return named(s, cx.host.bindContext(cx.ctx), "session", [cx.target, method, ...args]);
+    const reply = named(s, cx.host.bindContext(cx.ctx), "session", [cx.target, method, ...args]);
+    return method === "commitTransaction" ? reply.catch(lostCommitReply) : reply;
   };
+}
+function lostCommitReply(err) {
+  if (err instanceof PluginError)
+    throw err;
+  throw PluginError.fromWire("outcome_unknown", `the commit reply was lost (${err instanceof Error ? err.message : String(err)}); the transaction may or may not have committed`);
 }
 function sessionArgs(method, params) {
   switch (method) {

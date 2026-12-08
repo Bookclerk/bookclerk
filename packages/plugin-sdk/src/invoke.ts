@@ -673,8 +673,31 @@ function sessionCall(method: string): AnySpec["call"] {
     }
     const params = p as Record<string, unknown>;
     const args = sessionArgs(method, params);
-    return named(s, cx.host.bindContext(cx.ctx), "session", [cx.target, method, ...args]);
+    const reply = named(s, cx.host.bindContext(cx.ctx), "session", [cx.target, method, ...args]);
+    return method === "commitTransaction" ? reply.catch(lostCommitReply) : reply;
   };
+}
+
+/**
+ * A commit whose settled reply never came back is `outcome_unknown`.
+ *
+ * The adapter's session already settles its own failures into typed
+ * errors (an untyped one becomes `outcome_unknown` there), so a
+ * {@link PluginError} here is the adapter's answer and passes through. Any
+ * other rejection means the hop to the adapter failed, possibly after the
+ * engine committed: answering `internal` would read as a rollback, so the
+ * host must reconcile from its receipt instead.
+ *
+ * @param err - Why the settled commit call rejected.
+ * @returns Never.
+ * @throws {PluginError} `err` when it is typed, else `outcome_unknown`.
+ */
+function lostCommitReply(err: unknown): never {
+  if (err instanceof PluginError) throw err;
+  throw PluginError.fromWire(
+    "outcome_unknown",
+    `the commit reply was lost (${err instanceof Error ? err.message : String(err)}); the transaction may or may not have committed`,
+  );
 }
 
 /**

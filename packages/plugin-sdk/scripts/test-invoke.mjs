@@ -422,6 +422,9 @@ class Session extends AdapterDatabaseSession {
       err.code = "ECONNRESET";
       throw err;
     }
+    if (handle === "txn-reply-lost") {
+      return;
+    }
     if (handle === "txn-skew") {
       const err = new Error("serialization failure");
       err.code = "transaction_aborted";
@@ -773,8 +776,17 @@ function acrossRpc(author) {
         return value;
       }
       if (prop === "bookclerkSettle") {
-        return (method, list) =>
-          hop(value, obj, [method, Array.isArray(list) ? list.map(crossing) : list]);
+        return async (method, list) => {
+          const reply = await hop(value, obj, [
+            method,
+            Array.isArray(list) ? list.map(crossing) : list,
+          ]);
+          // The commit ran, then the hop back to the adapter dropped.
+          if (Array.isArray(list) && list.includes("txn-reply-lost")) {
+            throw new Error("Network connection lost.");
+          }
+          return reply;
+        };
       }
       return (...args) => hop(value, obj, args.map(crossing));
     },
@@ -2148,6 +2160,9 @@ const jobParams = (commandType) => ({
   assert.equal(untyped.value.code, "outcome_unknown", "an untyped commit failure is unknown");
   const driver = await commitAs("txn-driver-code");
   assert.equal(driver.value.code, "outcome_unknown", "a driver error code is not an answer");
+  const lost = await commitAs("txn-reply-lost");
+  assert.equal(calls.committed, "txn-reply-lost");
+  assert.equal(lost.value.code, "outcome_unknown", "a commit whose reply was lost is unknown");
   const skew = await commitAs("txn-skew");
   assert.equal(skew.value.code, "transaction_aborted", "a typed commit failure keeps its code");
   const noSnapshots = decodeReply(
