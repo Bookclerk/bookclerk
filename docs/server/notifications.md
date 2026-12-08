@@ -40,7 +40,13 @@ Every notification has a type, a severity (`info`, `warning` or
 | `account` | One person's sign-in mail | Not routed yet |
 
 Host types have plain ids such as `test`. A plugin's types are named
-`<plugin id>:<type id>`, so two plugins never collide.
+`<plugin id>:<type id>`, so two plugins never collide. The host's own
+types are:
+
+| Type | Audience | Sent when |
+| --- | --- | --- |
+| `test` | `operational` | An administrator sends a channel the test notification |
+| `follow_new_title` | `patron` | A store lists a new title in a series or by a person the patron follows, with notifications on (see [Follows](../internals/discovery.md#follows)) |
 
 ## Channels and routes (administrators)
 

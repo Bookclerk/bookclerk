@@ -66,6 +66,10 @@ pub const IN_APP_DESTINATION: &str = "in-app";
 /// one destination to check that it works.
 pub const TEST_NOTIFICATION_TYPE: &str = "test";
 
+/// The host's `follow_new_title` type: a series, author or narrator a
+/// patron follows has a title the library did not know before.
+pub const FOLLOW_NEW_TITLE_NOTIFICATION_TYPE: &str = "follow_new_title";
+
 /// Whether a destination is a library channel or one patron's address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1217,12 +1221,20 @@ pub struct HostNotificationType {
 
 /// The host's own notification types. Producers of operational and patron
 /// events add theirs here as they land.
-pub const HOST_NOTIFICATION_TYPES: &[HostNotificationType] = &[HostNotificationType {
-    id: TEST_NOTIFICATION_TYPE,
-    audience: NotificationAudience::Operational,
-    severity: NotificationSeverity::Info,
-    title: "Test notification",
-}];
+pub const HOST_NOTIFICATION_TYPES: &[HostNotificationType] = &[
+    HostNotificationType {
+        id: TEST_NOTIFICATION_TYPE,
+        audience: NotificationAudience::Operational,
+        severity: NotificationSeverity::Info,
+        title: "Test notification",
+    },
+    HostNotificationType {
+        id: FOLLOW_NEW_TITLE_NOTIFICATION_TYPE,
+        audience: NotificationAudience::Patron,
+        severity: NotificationSeverity::Info,
+        title: "New title from something you follow",
+    },
+];
 
 /// The host type named `id`, if it is one.
 #[must_use]

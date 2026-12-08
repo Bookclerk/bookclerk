@@ -15,7 +15,8 @@ use std::time::Duration;
 
 use bookclerk_library::{
     DiscoverSubject, DomainEventRecord, EventCatalogSubscription, EventDeliveryRecord, JobKind,
-    JobPayload, JobState, JobTrigger, LibraryStore, LISTENING_SYNCED, WISHLIST_CHANGED,
+    JobPayload, JobState, JobTrigger, LibraryStore, FOLLOW_CHANGED, LISTENING_SYNCED,
+    WISHLIST_CHANGED,
 };
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -58,8 +59,12 @@ const MAX_RETRIES: u32 = 20;
 ///
 /// A holding added or removed changes which works the household holds,
 /// so it moves seeds and owned titles like an acquire does.
-pub const TASTE_EVENT_TYPES: [&str; 5] = [
+///
+/// A follow changes only the follower's seeds and their "From what you
+/// follow" row.
+pub const TASTE_EVENT_TYPES: [&str; 6] = [
     WISHLIST_CHANGED,
+    FOLLOW_CHANGED,
     LISTENING_SYNCED,
     "book_acquired",
     "holding_added",
@@ -115,10 +120,51 @@ enum Taste {
         /// (which seeds no one's storefront fetch).
         identity_id: Option<i64>,
     },
+    /// One person's follows (`follow_changed`): their seeds only.
+    Follow(Follower),
     /// Something the whole household reads (`listening_synced`,
     /// `book_acquired`, `holding_added`, `holding_removed`): seeds and
     /// owned books for anyone, including the household fallback.
     Household,
+}
+
+/// Whose follows changed: a Discover subject, by value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Follower {
+    /// The operator.
+    Operator,
+    /// A first-party user.
+    User(i64),
+    /// A portal identity without a user.
+    Portal(i64),
+}
+
+impl Follower {
+    /// Reads a stored subject key.
+    fn parse(key: &str) -> Option<Self> {
+        Some(match DiscoverSubject::parse(key)? {
+            DiscoverSubject::Operator => Self::Operator,
+            DiscoverSubject::User(id) => Self::User(id),
+            DiscoverSubject::Portal(id) => Self::Portal(id),
+        })
+    }
+
+    /// The subject whose Discover the follow changes.
+    fn subject(self) -> DiscoverSubject {
+        match self {
+            Self::Operator => DiscoverSubject::Operator,
+            Self::User(id) => DiscoverSubject::User(id),
+            Self::Portal(id) => DiscoverSubject::Portal(id),
+        }
+    }
+}
+
+/// The part of a `follow_changed` payload the consumer reads.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FollowPayload {
+    /// The follower's Discover subject key.
+    subject_key: String,
 }
 
 /// The part of a `wishlist_changed` payload the consumer reads.
@@ -146,6 +192,13 @@ fn parse_taste(event: &DomainEventRecord) -> Result<Taste, String> {
                 identity_id: p.identity_id,
             })
             .map_err(|err| format!("bad wishlist_changed payload: {err}")),
+        FOLLOW_CHANGED => serde_json::from_str::<FollowPayload>(&event.payload)
+            .map_err(|err| format!("bad follow_changed payload: {err}"))
+            .and_then(|p| {
+                Follower::parse(&p.subject_key)
+                    .map(Taste::Follow)
+                    .ok_or_else(|| format!("follow_changed names no subject: {}", p.subject_key))
+            }),
         LISTENING_SYNCED | "book_acquired" | "holding_added" | "holding_removed" => {
             Ok(Taste::Household)
         }
@@ -193,6 +246,10 @@ fn plan_refresh(
                 rank,
             }
         }
+        Taste::Follow(_) => RefreshPlan {
+            fetch: owner.into_iter().collect(),
+            rank: Vec::new(),
+        },
         Taste::Household => RefreshPlan {
             fetch: with_feeds,
             rank: Vec::new(),
@@ -245,6 +302,7 @@ async fn queue_for(
         Taste::Wishlist {
             identity_id: Some(id),
         } => identity_subject(library, id).await?,
+        Taste::Follow(follower) => Some(follower.subject()),
         Taste::Wishlist { identity_id: None } | Taste::Household => None,
     };
     let with_feeds = library.list_discover_feed_subjects().await?;
@@ -259,7 +317,9 @@ async fn queue_for(
             continue;
         }
         // The wish owner waits less: they just acted and are watching.
-        let delay = if matches!(taste, Taste::Wishlist { .. }) && Some(subject) == owner.as_ref() {
+        let delay = if matches!(taste, Taste::Wishlist { .. } | Taste::Follow(_))
+            && Some(subject) == owner.as_ref()
+        {
             OWNER_DEBOUNCE
         } else {
             EVENT_DEBOUNCE
@@ -280,10 +340,11 @@ async fn queue_for(
             outcome = Queued::Later;
         }
     }
-    // Every taste event can move the shared request queue: a wish adds or
-    // drops an entry, an acquire or a new holding hides one, listening
-    // shifts taste.
-    if !request_queue_ranked_since(library, since).await? {
+    // Every taste event but a follow can move the shared request queue: a
+    // wish adds or drops an entry, an acquire or a new holding hides one,
+    // listening shifts taste.
+    let moves_queue = !matches!(taste, Taste::Follow(_));
+    if moves_queue && !request_queue_ranked_since(library, since).await? {
         let admitted =
             enqueue_request_queue_rank(state, JobTrigger::Scheduler, EVENT_DEBOUNCE).await?;
         if needs_retry(library, &admitted).await? {
@@ -374,6 +435,7 @@ pub async fn run_discover_delivery(
                 Taste::Wishlist {
                     identity_id: Some(_),
                 } => OWNER_RETRY,
+                Taste::Follow(_) => OWNER_RETRY,
                 Taste::Wishlist { identity_id: None } | Taste::Household => EVENT_DEBOUNCE,
             };
             let run_after = chrono::Duration::from_std(wait)

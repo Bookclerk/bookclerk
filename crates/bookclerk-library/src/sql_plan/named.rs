@@ -1615,6 +1615,7 @@ fn plan_delete_user(user_id: i64) -> AtomicPlan {
         "discover_feeds",
         "discover_tastes",
         "discover_fetches",
+        "patron_follows",
     ] {
         let mut p = vec![j_str(&subject)];
         p.extend(allow_p.clone());
@@ -4022,7 +4023,7 @@ mod tests {
         use crate::models::JobKind;
         // Exhaustive on purpose: a new variant stops this from compiling
         // until it is added here, and the assertion fails until `ALL` has it.
-        fn every(kind: JobKind) -> [JobKind; 21] {
+        fn every(kind: JobKind) -> [JobKind; 22] {
             match kind {
                 JobKind::Scan
                 | JobKind::Acquire
@@ -4035,6 +4036,7 @@ mod tests {
                 | JobKind::DiscoverRequestQueue
                 | JobKind::IntakeDrain
                 | JobKind::CatalogFill
+                | JobKind::FollowCheck
                 | JobKind::DiscoverEmbed
                 | JobKind::CacheSweep
                 | JobKind::SearchIndexRebuild
@@ -4056,6 +4058,7 @@ mod tests {
                     JobKind::DiscoverRequestQueue,
                     JobKind::IntakeDrain,
                     JobKind::CatalogFill,
+                    JobKind::FollowCheck,
                     JobKind::DiscoverEmbed,
                     JobKind::CacheSweep,
                     JobKind::SearchIndexRebuild,

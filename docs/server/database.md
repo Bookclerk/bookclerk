@@ -1161,7 +1161,7 @@ Base statements use `CREATE TABLE/INDEX IF NOT EXISTS`. The tables are
 `embeddings`, `discover_candidates`, `discover_store_calls`,
 `discover_store_call_hits`, `discover_feeds`, `discover_feed_parts`, `discover_tastes`, `discover_taste_generations`, `discover_taste_parts`, `discover_input_revisions`,
 `discover_taste_axis_choices`, `discover_taste_exclusions`, `discover_taste_settings`, `discover_fetches`,
-`discover_request_queue`,
+`discover_request_queue`, `patron_follows`,
 `playback_progress`, `playback_sessions`, `bookmarks`,
 `player_passwords`, `player_cards`, `player_card_tokens`,
 `user_preferences`, `encrypted_secrets`, `jobs`,
@@ -1417,6 +1417,11 @@ library holds as works, expressions and editions:
   it, if it still carries the token the refresh read first, in the batch
   that writes the row, so a mark left behind means that refresh failed;
   the heartbeat refreshes those works. Derived data.
+- `patron_follows`: the series, authors and narrators a person follows,
+  keyed `(subject_key, entity_kind, entity_id)` with the Discover subject
+  key, with whether they are notified, the series track new entries are
+  wished in, and when the follow was last checked for new titles (see
+  [Follows](../internals/discovery.md#follows)). Removed with its user.
 - `user_title_state`: one user's finished flag, ratings and tags for a
   work, keyed `(user_id, work_id)`. Fields imported for an account reach
   every user linked to that account, and each user edits their own with

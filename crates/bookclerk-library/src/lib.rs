@@ -156,8 +156,8 @@ pub use models::{
     UserStatus, UserTitleState, WishlistPurchaseHint, WishlistStoreEdition, WorkRecord,
     CORE_EVENTS_QUEUE, EDITION_ACQUIRE_CHANGED, EVENT_DELIVERY_DEFAULT_RETENTION_SECS,
     EVENT_DELIVERY_MAX_ATTEMPTS, EVENT_RESOURCE_CLASS_NETWORK, EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS,
-    HOST_CONSUMER_PREFIX, INGEST_BATCH_FINISHED, JOB_PAYLOAD_VERSION, LISTENING_SYNCED,
-    MAX_QUEUE_NAME_LEN, MAX_QUEUE_WISHERS, NODE_QUEUE_PREFIX, OPERATOR_PREFS_KEY,
+    FOLLOW_CHANGED, HOST_CONSUMER_PREFIX, INGEST_BATCH_FINISHED, JOB_PAYLOAD_VERSION,
+    LISTENING_SYNCED, MAX_QUEUE_NAME_LEN, MAX_QUEUE_WISHERS, NODE_QUEUE_PREFIX, OPERATOR_PREFS_KEY,
     QUEUE_CONTENT_TYPE_BYTES, QUEUE_CONTENT_TYPE_JSON, QUEUE_CONTENT_TYPE_TEXT, WISHLIST_CHANGED,
 };
 pub use named_atomic::{NamedAtomicBackend, NamedAtomicRunner};
@@ -285,15 +285,16 @@ pub use store::{
     AudioStream, CandidateRef, CandidateStore, ChangedObject, CopyHolder, CopyState,
     DestinationFeed, DiscoverSubject, EditionAcquisition, EditionAsin, EditionCopy,
     EditionEnrichment, EditionFile, EnrichAttemptOutcome, EnrichCandidate, EnrichCandidatePage,
-    FeedGuard, FeedState, FileOwner, FileProbe, FileRole, HeldIdentifiers, HeldTracks,
-    HoldingSelection, LibraryStore, LostCopies, NewBook, NewListeningProgress, NewTitleRequest,
+    FeedGuard, FeedState, FileOwner, FileProbe, FileRole, Follow, FollowChoice, FollowKind,
+    FollowRow, FollowSet, FollowedWorks, HeldIdentifiers, HeldTracks, HoldingSelection,
+    LibraryStore, LostCopies, NewBook, NewListeningProgress, NewTitleRequest,
     NewTitleRequestSource, NodeHoldingSelection, ProbedAudioFile, QueueRank, RecordedFile,
     RecordingKind, RecordingTrack, SavedFilterRecord, ScannedTitle, SeedScope, SeenObject,
     StoreCallHit, StoredCandidate, StoredDiscoverTaste, StoredFeed, StoredQueueRank, TasteBase,
     TasteGeneration, TasteInputDigest, TasteInputFence, TastePublication, TastePublished,
     TasteRevision, TitleHolding, TrackGroup, TrackWork, UnlabelledAudio, UnprobedFile,
     UserBookFields, WishWork, WorkRecording, ACQUIRED_KEYS_MAX_PAGE, ACQUIRE_WRITER,
-    COPY_RETRY_BASE_DELAY, COPY_RETRY_MAX_DELAY, HOLDING_REMOVED, MAX_COPY_ATTEMPTS,
+    COPY_RETRY_BASE_DELAY, COPY_RETRY_MAX_DELAY, HOLDING_REMOVED, MAX_COPY_ATTEMPTS, MAX_FOLLOWS,
     MAX_QUEUE_REASONS, OBJECT_TOMBSTONE_DAYS,
 };
 pub use store::{

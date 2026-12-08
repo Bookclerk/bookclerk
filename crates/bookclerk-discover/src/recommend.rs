@@ -267,6 +267,15 @@ pub struct Recommendation {
 /// carry a multiplier below one.
 pub(crate) type TasteWeights = HashMap<String, f64>;
 
+/// True when a candidate's origin names a series or person the subject
+/// follows. A candidate found several ways joins its origins with `"; "`
+/// ([`crate::identity`]), so any part may name the follow.
+fn from_a_follow(origin: &str) -> bool {
+    origin
+        .split("; ")
+        .any(|part| part.starts_with(crate::precompute::FOLLOW_ORIGIN))
+}
+
 /// The multiplier `weights` gives `book` (one when unlisted).
 fn taste_multiplier(weights: &TasteWeights, book: &TasteTitle) -> f64 {
     weights.get(&book.work_id).copied().unwrap_or(1.0)
@@ -808,6 +817,12 @@ pub(crate) async fn rank_candidates(
         }
         if c.origin.contains("related") {
             push_shelf_category(&mut categories, "because");
+        }
+        // A book of a series or person the subject follows: they asked to
+        // see these.
+        if from_a_follow(&c.origin) {
+            score += 2.0;
+            push_shelf_category(&mut categories, "follows");
         }
         if c.starter_genre.is_some() {
             push_shelf_category(&mut categories, "starter_genre");
@@ -3914,5 +3929,15 @@ mod tests {
 
         let none = listening_engagement(&row(None, None, None, false));
         assert_eq!(none, 0.0);
+    }
+
+    #[test]
+    fn a_follow_is_found_in_any_part_of_a_merged_origin() {
+        assert!(from_a_follow("you follow The Expanse"));
+        assert!(from_a_follow(
+            "libro related to “Dune”; you follow The Expanse"
+        ));
+        assert!(!from_a_follow("libro popular in Fantasy"));
+        assert!(!from_a_follow("libro related to “you follow”"));
     }
 }

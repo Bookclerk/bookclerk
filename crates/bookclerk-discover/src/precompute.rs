@@ -1097,6 +1097,7 @@ pub async fn fetch_allocated_subject_candidates(
         library.mark_discover_fetch(subject, Utc::now()).await?;
         return Ok(report);
     }
+    let followed = std::sync::Arc::new(followed_listings(library, subject).await);
     let total = opts.storefront_max_remote_calls;
     let base = total / stores.len();
     let extra = total % stores.len();
@@ -1116,6 +1117,7 @@ pub async fn fetch_allocated_subject_candidates(
         let seeds = seeds.clone();
         let starter = starter.clone();
         let genres = genres.clone();
+        let followed = followed.clone();
         let library = library.clone();
         let region = opts.region.clone();
         let exclude_sets = opts.exclude_graphicaudio_series_sets;
@@ -1137,6 +1139,7 @@ pub async fn fetch_allocated_subject_candidates(
                     budget: per_store,
                     allowance,
                     exclude_series_sets: exclude_sets,
+                    followed: &followed,
                 },
             )
             .await;
@@ -1464,6 +1467,9 @@ struct FetchPlan<'a> {
     allowance: Option<CallAllowance<'a>>,
     /// Whether GraphicAudio series sets are dropped.
     exclude_series_sets: bool,
+    /// Pool listings of the series and people the subject follows; each
+    /// store adds its own as candidates, at no call.
+    followed: &'a [FollowedListing],
 }
 
 /// Asks one store for its deals, then about each seed and for each genre
@@ -1493,6 +1499,7 @@ async fn fetch_one_store(
         budget,
         allowance,
         exclude_series_sets,
+        followed,
     } = *plan;
     let id = source.id().to_string();
     // Answers are cached per instance: two instances of one storefront can
@@ -1571,6 +1578,33 @@ async fn fetch_one_store(
         answered += usize::from(!hits.is_empty());
         out.extend(hits.into_iter().filter(|p| keep(p)));
     }
+    // What the subject follows, from the pool: no store call, and the
+    // catalog fill keeps those listings current.
+    let now = Utc::now();
+    let mut follows_answered = false;
+    for f in followed
+        .iter()
+        .filter(|f| {
+            f.listing
+                .plugin_key
+                .eq_ignore_ascii_case(source.plugin_key())
+        })
+        .filter(|f| {
+            f.listing.marketplace.is_empty() || f.listing.marketplace.eq_ignore_ascii_case(region)
+        })
+    {
+        let mut candidate = crate::pool::candidate_from_listing(&id, &f.listing, now);
+        candidate.origin.clone_from(&f.origin);
+        let pooled = PooledCandidate {
+            listing_id: f.listing.id.clone(),
+            candidate,
+        };
+        if keep(&pooled) {
+            follows_answered = true;
+            out.push(pooled);
+        }
+    }
+    answered += usize::from(follows_answered);
     let started = std::time::Instant::now();
     for ask in asks {
         let key = match ask {
@@ -1628,6 +1662,75 @@ async fn fetch_one_store(
         candidates: out,
         answered: answered > 0,
         complete,
+    }
+}
+
+/// Origin of a candidate a follow brings, before the followed name; the
+/// ranking files such candidates on the "From what you follow" shelf.
+pub(crate) const FOLLOW_ORIGIN: &str = "you follow";
+
+/// Most works of followed series and people one fetch brings in.
+const MAX_FOLLOWED_WORKS: usize = 80;
+
+/// A pool listing of a work by a series or person the subject follows.
+#[derive(Debug, Clone)]
+pub(crate) struct FollowedListing {
+    /// The candidate's origin: [`FOLLOW_ORIGIN`] and the followed name.
+    origin: String,
+    /// The listing.
+    listing: bookclerk_library::CatalogListingRecord,
+}
+
+/// The pool listings of the works the subject's follows name that the
+/// library does not hold, at most [`MAX_FOLLOWED_WORKS`] works. Best
+/// effort: a failed read brings none, and the fetch goes on.
+async fn followed_listings(
+    library: &LibraryStore,
+    subject: &DiscoverSubject,
+) -> Vec<FollowedListing> {
+    let read = async {
+        let mut origin_of: HashMap<String, String> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        for follow in library.list_follows(subject).await? {
+            let Some(followed) = library.followed_works(follow.kind, &follow.id).await? else {
+                continue;
+            };
+            for work in followed.work_ids {
+                if !origin_of.contains_key(&work) {
+                    origin_of.insert(work.clone(), format!("{FOLLOW_ORIGIN} {}", follow.name));
+                    order.push(work);
+                }
+            }
+        }
+        let held = library.held_works(&order).await?;
+        let works: Vec<String> = order
+            .into_iter()
+            .filter(|w| !held.contains(w))
+            .take(MAX_FOLLOWED_WORKS)
+            .collect();
+        let by_work = library.pool_listings_of_works(&works).await?;
+        let ids: Vec<String> = by_work.values().flatten().cloned().collect();
+        let work_of: HashMap<String, String> = by_work
+            .iter()
+            .flat_map(|(work, ids)| ids.iter().map(move |id| (id.clone(), work.clone())))
+            .collect();
+        let listings = library.catalog_listings(&ids).await?;
+        Ok::<_, bookclerk_library::LibraryError>(
+            listings
+                .into_iter()
+                .filter_map(|listing| {
+                    let origin = origin_of.get(work_of.get(&listing.id)?)?.clone();
+                    Some(FollowedListing { origin, listing })
+                })
+                .collect(),
+        )
+    };
+    match read.await {
+        Ok(listings) => listings,
+        Err(err) => {
+            tracing::warn!(subject = %subject.key(), error = %err, "discover: follows could not be read");
+            Vec::new()
+        }
     }
 }
 
@@ -7039,6 +7142,7 @@ mod tests {
             budget: 5,
             allowance: None,
             exclude_series_sets: false,
+            followed: &[],
         };
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let store = FakeStore {
@@ -7076,6 +7180,125 @@ mod tests {
         };
         fetch_one_store(&library, &plain, &plan).await;
         assert_eq!(plain_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// A followed series' books the library lacks come into the store's
+    /// fetch from the pool, filed under the follow, at no store call.
+    #[tokio::test]
+    async fn a_followed_series_brings_its_books_into_the_fetch() {
+        use bookclerk_resolve as resolve;
+        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let draft = resolve::ListingDraft {
+            plugin_key: "rel".into(),
+            marketplace: Some("us".into()),
+            product_id: "S2".into(),
+            work_kind: Some(resolve::WorkKind::Book),
+            expression_kind: Some(resolve::ExpressionKind::Narration),
+            media_kind: Some(resolve::MediaKind::Audio),
+            language: Some("en".into()),
+            title: "Book Two".into(),
+            series: vec![("Saga".into(), Some("2".into()))],
+            store_ids: vec![resolve::DraftStoreId {
+                kind: Some(resolve::StoreEntityKind::Series),
+                name: "Saga".into(),
+                value: "SAGA".into(),
+            }],
+            ..resolve::ListingDraft::default()
+        };
+        library
+            .record_catalog_listing(&resolve::Listing::from_draft(&draft).unwrap())
+            .await
+            .unwrap();
+        let series = library
+            .library_entities_page(bookclerk_library::BrowseKind::Series, None, 10, None)
+            .await
+            .unwrap();
+        assert!(series.rows.is_empty(), "nothing is held");
+        let by_work = library.series_of_works(&[]).await.unwrap();
+        assert!(by_work.is_empty());
+        // The series' id, through the work's names.
+        let listing = library
+            .catalog_listings(
+                &library
+                    .pooled_products(&[bookclerk_library::ListedProduct::new("rel", "us", "S2")])
+                    .await
+                    .unwrap()
+                    .into_values()
+                    .map(|l| l.id)
+                    .collect::<Vec<_>>(),
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        let work = listing.work_id.clone().unwrap();
+        let series_id = library
+            .series_of_works(&[work])
+            .await
+            .unwrap()
+            .remove(0)
+            .entity
+            .id;
+        let subject = DiscoverSubject::Operator;
+        library
+            .set_follow(
+                &subject,
+                None,
+                &bookclerk_library::FollowChoice {
+                    kind: bookclerk_library::FollowKind::Series,
+                    id: &series_id,
+                    notify: true,
+                    wish_track: None,
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let followed = followed_listings(&library, &subject).await;
+        assert_eq!(followed.len(), 1);
+        let plan = FetchPlan {
+            seeds: &[],
+            taste_genres: &[],
+            starter_genres: &[],
+            region: "us",
+            budget: 5,
+            allowance: None,
+            exclude_series_sets: false,
+            followed: &followed,
+        };
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let store = FakeStore {
+            id: "rel",
+            instance: None,
+            deals: Some(Vec::new()),
+            calls: std::sync::Arc::clone(&calls),
+            price_calls: std::sync::Arc::default(),
+            related: false,
+        };
+        let fetched = fetch_one_store(&library, &store, &plan).await;
+        assert!(fetched.answered);
+        let found: Vec<(&str, &str)> = fetched
+            .candidates
+            .iter()
+            .map(|p| (p.candidate.product_id.as_str(), p.candidate.origin.as_str()))
+            .collect();
+        assert_eq!(found, [("S2", "you follow Saga")]);
+        // Only the deals call reached the store.
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // Another store's fetch brings none of them.
+        let other = FakeStore {
+            id: "other",
+            instance: None,
+            deals: Some(Vec::new()),
+            calls: std::sync::Arc::default(),
+            price_calls: std::sync::Arc::default(),
+            related: false,
+        };
+        assert!(fetch_one_store(&library, &other, &plan)
+            .await
+            .candidates
+            .is_empty());
     }
 
     /// Prices answered once are stored on the listings for every later

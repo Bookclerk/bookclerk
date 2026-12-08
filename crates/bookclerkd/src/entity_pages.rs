@@ -21,8 +21,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use bookclerk_discover::{MissingPrice, Recommendation};
 use bookclerk_library::{
-    BrowseKind, EntityBrowseCursor, EntityRef, EntityStoreText, LibraryStore, PersonRole,
-    RecordingTrack, TrackGroup, WorkFacet, WorkScope,
+    BrowseKind, EntityBrowseCursor, EntityRef, EntityStoreText, Follow, FollowKind, LibraryStore,
+    PersonRole, RecordingTrack, TrackGroup, WorkFacet, WorkScope,
 };
 use serde::{Deserialize, Serialize};
 
@@ -168,6 +168,10 @@ pub(crate) struct SeriesPageJson {
     /// may not see prices.
     #[serde(skip_serializing_if = "Option::is_none")]
     missing: Option<MissingPrice>,
+    /// The caller's follow of the series (and the track it keeps wishing
+    /// in); absent when they do not follow it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    follow: Option<Follow>,
 }
 
 /// A series on a person page.
@@ -235,6 +239,10 @@ pub(crate) struct PersonPageJson {
     collaborators: Vec<CollaboratorJson>,
     /// On a narrator page, the top genres of `others`.
     genres: Vec<GenreRowJson>,
+    /// The caller's follow of the person in this role; absent when they do
+    /// not follow them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    follow: Option<Follow>,
 }
 
 /// The role a person page lists.
@@ -324,6 +332,28 @@ pub(crate) struct WorkEntitiesJson {
     authors: Vec<EntityLinkJson>,
     /// Its narrators.
     narrators: Vec<EntityLinkJson>,
+}
+
+/// The caller's follow of a series or person; `None` when they do not
+/// follow it or cannot be resolved to a follower (a page still answers).
+async fn caller_follow(
+    state: &AppState,
+    library: &LibraryStore,
+    headers: &HeaderMap,
+    kind: FollowKind,
+    id: &str,
+) -> Option<Follow> {
+    let (key, _) = crate::auth::prefs_subject_for_caller(state, headers)
+        .await
+        .ok()?;
+    let subject = bookclerk_library::DiscoverSubject::parse(&key)?;
+    match library.follow_of(&subject, kind, id).await {
+        Ok(follow) => follow,
+        Err(err) => {
+            tracing::warn!(error = %err, "a page could not read the caller's follow");
+            None
+        }
+    }
 }
 
 /// A 404 that reads the same for a missing and a hidden page.
@@ -715,7 +745,16 @@ pub(crate) async fn get_series_page(
             recording: g.track,
         })
         .collect();
+    let follow = caller_follow(
+        &state,
+        &library,
+        &headers,
+        FollowKind::Series,
+        &page.series.id,
+    )
+    .await;
     Ok(Json(SeriesPageJson {
+        follow,
         id: page.series.id,
         name: page.series.name,
         authors,
@@ -847,7 +886,13 @@ pub(crate) async fn get_person_page(
         RoleParam::Author => Vec::new(),
     };
     let store = store_text(&state, &library, page.store, sees_prices).await;
+    let follow_kind = match role {
+        RoleParam::Author => FollowKind::Author,
+        RoleParam::Narrator => FollowKind::Narrator,
+    };
+    let follow = caller_follow(&state, &library, &headers, follow_kind, &page.person.id).await;
     Ok(Json(PersonPageJson {
+        follow,
         id: page.person.id,
         name: page.person.name,
         role,

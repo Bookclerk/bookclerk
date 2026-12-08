@@ -9,6 +9,8 @@ Discover shows rows of suggestions, each with its reason, for example:
 
 - **On the wishlist**: what people in your household want, first.
 - **Finish these series**: the next book in a series you started.
+- **From what you follow**: books you don't have yet from the series,
+  authors and narrators you follow.
 - **Pick up where you left off**: books you have started.
 - **Because you wishlisted** a title: books related to something on your
   wishlist.
@@ -75,6 +77,24 @@ When a series is sold as more than one kind of recording, such as a
 narration and a full-cast dramatisation, its page shows one tab for each,
 with how many of that kind you have. It opens on the kind you have most
 of.
+
+### Following a series or person
+
+Select **Follow** on a series, author or narrator page to hear about new
+books. When a store lists a new one you don't have, Bookclerk tells you in
+the bell and wherever you get notifications, and the books show in the
+**From what you follow** row. The bell button beside **Following** turns
+the notifications off or on; select **Following** to stop following.
+
+> [!NOTE]
+> Notifications go to a patron's own inbox. Signed in with the operator
+> token, or through a sign-in that has no patron account behind it, a
+> follow still fills the row and keeps wishing, but sends no notification.
+
+On a series page, **Wish for the series** adds every book you don't have,
+in the kind of recording the tab shows, to your wishlist, and follows the
+series so that new books in that kind are wished for when they come out.
+Taking a book off your wishlist keeps it off when later books arrive.
 
 Pages show what Bookclerk already knows. When it has not looked up a
 series or person at the stores in the last week, opening the page asks

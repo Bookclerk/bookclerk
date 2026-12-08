@@ -7813,6 +7813,7 @@ pub(crate) mod edition_enrichment;
 pub(crate) mod edition_files;
 pub(crate) mod entity_pages;
 pub(crate) mod event_outbox;
+pub(crate) mod follows;
 pub(crate) mod holdings;
 pub(crate) mod keyset;
 pub(crate) mod library_index;
@@ -7873,6 +7874,9 @@ pub use edition_files::{
     ACQUIRE_WRITER,
 };
 pub use event_outbox::{inject_dispatch_page_failures, set_dispatch_chunk_for_test};
+pub use follows::{
+    Follow, FollowChoice, FollowKind, FollowRow, FollowSet, FollowedWorks, MAX_FOLLOWS,
+};
 pub use holdings::{HoldingSelection, NodeHoldingSelection, HOLDING_REMOVED};
 pub use notifications::{NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
 pub use recording_tracks::{

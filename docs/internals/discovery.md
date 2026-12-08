@@ -523,7 +523,7 @@ and queues nothing, and the page shows the error.
 
 Shelves also refresh when someone's taste changes, without waiting for a
 read or the daily fetch. The daemon registers one host consumer,
-`host:discover`, on the [durable event outbox](jobs.md) for five host
+`host:discover`, on the [durable event outbox](jobs.md) for six host
 events:
 
 | Event | Published when | Discover queues |
@@ -533,8 +533,9 @@ events:
 | `book_acquired` | The household acquires a book. | A fetch for everyone with shelves. |
 | `holding_added` | An account or a branch comes to hold a listing. | A fetch for everyone with shelves. |
 | `holding_removed` | An account or a branch stops holding a listing. | A fetch for everyone with shelves. |
+| `follow_changed` | Someone follows a series or person, changes a follow, or stops following. | A fetch for that person alone (their [follows](#follows) are seeds), after 2 seconds. |
 
-Every one of the five events also queues one ranking of the shared
+Every event but `follow_changed` also queues one ranking of the shared
 [request queue](#request-queue).
 
 Each job it queues may only run 30 seconds later, so the changes of one
@@ -2091,6 +2092,10 @@ holds or wishes for, through each store that can list them (see
    held and wished book once a week, and every six hours for the books
    held since its last check (a scan writes store ids after the holding,
    so its event can arrive before them). A row that exists stays as it is.
+   A [follow](#follows) wants the followed series' or person's own store
+   ids when it is made, and the weekly pass marks them due again once
+   their listing is more than seven days old, so a followed series is
+   listed four times as often as the rest.
 2. **One lane per store.** Each store has one `catalog_fill` job at a
    time, whichever instance runs it: its dedup key is the store's plugin
    key, so the store's daily call count has one writer, and it is pinned
@@ -2275,6 +2280,60 @@ never parsed (`bookclerk_library::RecordingTrack`). A stored language of
 - **Discover.** Discover still never suggests another recording of a
   work the library holds; tracks change only what grants a wish. Catalog
   search shows every recording.
+
+### Follows
+
+A patron (or the operator) can follow a series, an author or a narrator
+from its page, to hear about new titles and, for a series, to keep
+wishing for its new entries. Follows live in `patron_follows`, one row
+per person and series or person, keyed by the Discover subject key
+(`operator`, `user:{id}` or `portal:{id}`); a person keeps at most 500.
+
+- **Routes.** `GET /api/follows` lists the caller's follows by kind and
+  name, with ids a merge retired read as the series or person they merged
+  into. `PUT /api/follows/{kind}/{id}` (`kind` is `series`, `author` or
+  `narrator`) follows or changes a follow: `notify` (on by default) and,
+  for a series, `wish_track`, a [track](#recording-tracks) key. It
+  answers 404 for an id the library doesn't know or the caller's scope
+  hides, as the page does. A follow made under an id that a merge has
+  since retired is changed or removed through the survivor's id, and two
+  follows a merge made one become one row, keeping the older time. A
+  change without a portal identity keeps the identity the follow wishes
+  as. `DELETE` stops following. The series and person pages carry the
+  caller's follow as `follow`.
+- **Wishing for a series.** `POST /api/series/{id}/wish` wishes for every
+  entry of the series the library lacks in one track (`track`, else the
+  track the page shows by default; 400 when the track is not one of the
+  series'), at most 100, and follows the series with that track, keeping
+  the follow's notification choice. An entry is wished for through its
+  first store listing of the track; an entry that already has an open
+  wish for that track is skipped. A `PUT` that starts a follow with a
+  `wish_track`, or changes its track, does the same; one that keeps the
+  track does not, so a wish the person dropped stays dropped.
+- **New titles.** The library-wide `follow_check` job runs a minute
+  after a follow changes and after a [catalog fill](#catalog-fill) pools
+  books. A follow or fill made while a check runs queues one more check
+  for when it ends, since the running one may have read the follows
+  first. For each follow it takes the followed works the library first
+  learned of (`works.created_at`) after the follow was last checked and
+  that it doesn't hold. A follower who is a user with notifications on
+  gets one `follow_new_title` notification naming them ("New from
+  {name}: {title}", or a count past one), linked to the page and grouped
+  per follow, routed as any patron notification is
+  ([Notifications](../server/notifications.md)). A series follow with a
+  track wishes for the new entries only, so an entry the person stopped
+  wishing for is not wished for again; the wishes come before the
+  notification. The follow is then marked checked (its time only moves
+  forward). A follow that fails is logged and keeps its time, so the next
+  check retries it, and the rest are still checked; two rows a merge made
+  one are checked once. The operator and a portal identity without a user
+  get no notification, as they have no patron inbox.
+- **Discover.** A follow is a seed: each fetch adds the pool listings of
+  the followed works the library doesn't hold (at most 80, from the
+  stored pool, with no store call) as candidates of the stores that list
+  them, and ranking lifts them (+2) under the `follows` category. They
+  fill the **From what you follow** shelf, after **Finish these series**.
+  A change of follow refetches only that person's shelves.
 
 ### Request queue
 
@@ -2546,6 +2605,7 @@ queue order; Discover personalizes the feed (including wishlist items).
 | --- | --- | --- |
 | On the wishlist | `requests` | Open shared wishlist items, first on the page and in the viewer's own taste order (tiny wisher avatars on each card) |
 | Finish these series | `finish_series` | Incomplete series + next index; series take turns |
+| From what you follow | `follows` | Unheld books of the series and people the person [follows](#follows); series take turns |
 | Pick up where you left off | `keep_listening` | Active / multi-book listening in a series; series take turns |
 | Because you wishlisted {Title} | `wish` (`wish:dune`, …) | Titles the stores found from one of the person's own open wishes (newest three wishes) |
 | More from {Author} | `author` | Liked-author overlap (top authors) |

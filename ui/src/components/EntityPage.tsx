@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ExternalLink } from "lucide-react";
+import { ArrowLeft, Bell, BellOff, Check, ExternalLink, Plus } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { CoverThumb } from "@/components/CoverThumb";
@@ -15,10 +15,15 @@ import {
   createWishlistItem,
   fetchPersonPage,
   fetchSeriesPage,
+  removeFollow,
+  setFollow,
   signOut,
+  wishForSeries,
   type AuthRole,
   type EntityKind,
   type EntityStoreText,
+  type Follow,
+  type FollowKind,
   type MissingPrice,
   type PersonPage,
   type Recommendation,
@@ -183,6 +188,71 @@ function trackTabId(index: number): string {
   return `series-track-tab-${index}`;
 }
 
+/** What a page kind is followed as. */
+const FOLLOW_KIND: Record<EntityKind, FollowKind> = {
+  series: "series",
+  authors: "author",
+  narrators: "narrator",
+};
+
+/**
+ * Follow, unfollow and the new-title notification switch for a page.
+ *
+ * @param props - The follow as the page read it, whether a change is under
+ *   way, and the handlers.
+ */
+function FollowControls({
+  follow,
+  busy,
+  onFollow,
+  onUnfollow,
+  onNotify,
+}: {
+  follow?: Follow;
+  busy: boolean;
+  onFollow: () => void;
+  onUnfollow: () => void;
+  onNotify: (notify: boolean) => void;
+}) {
+  if (!follow) {
+    return (
+      <Button variant="secondary" className="h-8 px-3" disabled={busy} onClick={onFollow}>
+        <Plus className="h-4 w-4" aria-hidden />
+        Follow
+      </Button>
+    );
+  }
+  return (
+    <>
+      <Button
+        variant="secondary"
+        className="h-8 px-3"
+        disabled={busy}
+        onClick={onUnfollow}
+        aria-label="Following; select to stop following"
+      >
+        <Check className="h-4 w-4" aria-hidden />
+        Following
+      </Button>
+      <Button
+        variant="secondary"
+        className="h-8 px-2"
+        disabled={busy}
+        aria-pressed={follow.notify}
+        onClick={() => onNotify(!follow.notify)}
+        title={follow.notify ? "Notifying you about new titles" : "Not notifying you"}
+      >
+        {follow.notify ? (
+          <Bell className="h-4 w-4" aria-hidden />
+        ) : (
+          <BellOff className="h-4 w-4" aria-hidden />
+        )}
+        <span className="sr-only">Notify me about new titles</span>
+      </Button>
+    </>
+  );
+}
+
 /** A link to another series or person page, kept inside the app. */
 function EntityLinkButton({ route, children }: { route: EntityRoute; children: ReactNode }) {
   const open = useOpenEntity();
@@ -230,6 +300,8 @@ export function EntityPage({
   const [cardWished, setCardWished] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  // A confirmation after a follow or series wish.
+  const [done, setDone] = useState<string | null>(null);
   // The series track the patron picked; undefined lets the server choose.
   const [track, setTrack] = useState<string | undefined>(undefined);
 
@@ -314,6 +386,57 @@ export function EntityPage({
       setBusy(false);
     }
   }
+
+  /**
+   * Runs a follow change, then reads the page again.
+   *
+   * @param change - The request to send.
+   * @param failed - What to say when it fails.
+   * @param confirm - What to say when it succeeds, if anything.
+   */
+  async function changeFollow<T>(
+    change: () => Promise<T>,
+    failed: string,
+    confirm?: (result: T) => string | null,
+  ) {
+    setBusy(true);
+    setNote(null);
+    setDone(null);
+    try {
+      const result = await change();
+      setDone(confirm?.(result) ?? null);
+      await load();
+    } catch {
+      setNote(failed);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const followKind = FOLLOW_KIND[route.kind];
+  const follow = loaded?.page.follow;
+  const followControls = (
+    <FollowControls
+      follow={follow}
+      busy={busy}
+      onFollow={() =>
+        void changeFollow(
+          () => setFollow(followKind, route.id),
+          "Couldn't follow this page.",
+          () => "Following. You'll hear about new titles.",
+        )
+      }
+      onUnfollow={() =>
+        void changeFollow(() => removeFollow(followKind, route.id), "Couldn't stop following.")
+      }
+      onNotify={(notify) =>
+        void changeFollow(
+          () => setFollow(followKind, route.id, { notify, wish_track: follow?.wish_track }),
+          "Couldn't change notifications.",
+        )
+      }
+    />
+  );
 
   async function onSignOut() {
     await signOut(role);
@@ -403,6 +526,30 @@ export function EntityPage({
             {page.held} of {total} in your library
           </p>
           {page.missing ? <p className="text-sm text-ink/80">{missingLine(page.missing)}</p> : null}
+          <div className="flex flex-wrap items-center gap-2">
+            {followControls}
+            {page.track ? (
+              <Button
+                variant="secondary"
+                className="h-8 px-3"
+                disabled={busy || page.follow?.wish_track === page.track}
+                onClick={() =>
+                  void changeFollow(
+                    () => wishForSeries(page.id, page.track),
+                    "Couldn't wish for this series.",
+                    ({ wished }) => {
+                      const books = wished === 1 ? "1 book" : `${wished} books`;
+                      return `Wished for ${books}. New ones will be wished for too.`;
+                    },
+                  )
+                }
+              >
+                {page.follow?.wish_track === page.track
+                  ? "Wishing for new entries"
+                  : "Wish for the series"}
+              </Button>
+            ) : null}
+          </div>
         </div>
         <StoreIntro store={page.store} />
         {page.tracks.length > 1 ? (
@@ -506,6 +653,7 @@ export function EntityPage({
             {page.held.length} in your library
             {page.others.length > 0 ? ` · ${page.others.length} more at the stores` : ""}
           </p>
+          <div className="flex flex-wrap items-center gap-2">{followControls}</div>
         </div>
         <StoreIntro store={page.store} />
         <Shelf heading="In your library">{page.held.map((w) => heldTile(w))}</Shelf>
@@ -576,6 +724,11 @@ export function EntityPage({
           {note ? (
             <p className="text-sm font-medium text-brick-text" role="alert">
               {note}
+            </p>
+          ) : null}
+          {done ? (
+            <p className="text-sm font-medium text-ink/80" role="status">
+              {done}
             </p>
           ) : null}
         </div>

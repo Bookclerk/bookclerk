@@ -5,7 +5,8 @@
 //! A held or wished book makes a `store_entities` row for each store id of
 //! its series and people ([`want_works`]): when a holding is added or a
 //! wish opens (through Discover's event consumer, [`on_event`]), and in a
-//! weekly pass over the whole library ([`spawn_fill_loop`]). Each storefront
+//! weekly pass over the whole library ([`spawn_fill_loop`]), which also
+//! lists every followed series and person again. Each storefront
 //! instance has one `catalog_fill` job at a time, its slow lane
 //! ([`enqueue_catalog_fill`]): the job lists the store's due ids one after
 //! another, pools every book, records what the store said, and keeps the
@@ -352,7 +353,7 @@ async fn event_works(
 /// Returns a library error or a cancellation; a store's failure on one id
 /// is logged and the next id is tried.
 pub(crate) async fn run_catalog_fill(
-    state: &AppState,
+    state: &Arc<AppState>,
     payload: &JobPayload,
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
@@ -465,6 +466,11 @@ pub(crate) async fn run_catalog_fill(
             tokio::time::sleep(FILL_PAUSE).await;
         }
     }
+    // New titles a follower may want to hear about, or a followed series
+    // to wish for.
+    if books > 0 {
+        crate::follows::queue_check(state, crate::follows::CHECK_DEBOUNCE).await;
+    }
     Ok(format!(
         "instance={instance} listed {listed} series, people or related lists, pooled {books} book(s)"
     ))
@@ -550,12 +556,60 @@ async fn full_pass(library: &LibraryStore) -> anyhow::Result<usize> {
             None => break,
         }
     }
+    total += want_followed(library).await?;
     let wished = library.wished_works(PASS_WISHES).await?;
     total += wished.len();
     for chunk in wished.chunks(usize::try_from(PASS_PAGE).unwrap_or(500)) {
         library
             .want_store_entities_for_works(chunk, Utc::now())
             .await?;
+    }
+    Ok(total)
+}
+
+/// Wants the store ids of every followed series and person listed again
+/// when their listing is older than [`PAGE_STALE`], so a follow hears of
+/// new titles within a week.
+///
+/// # Returns
+///
+/// How many follows were looked at.
+///
+/// # Errors
+///
+/// Returns the library error.
+async fn want_followed(library: &LibraryStore) -> anyhow::Result<usize> {
+    let mut total = 0usize;
+    let mut seen = BTreeSet::new();
+    let mut after: Option<(String, String, String)> = None;
+    loop {
+        let page = library.follows_page(after.as_ref(), PASS_PAGE).await?;
+        let Some(last) = page.last() else {
+            break;
+        };
+        after = Some((
+            last.subject_key.clone(),
+            last.kind.as_str().to_string(),
+            last.entity_id.clone(),
+        ));
+        total += page.len();
+        let mut keys = Vec::new();
+        for row in &page {
+            // Many people follow one series: it is listed once.
+            if !seen.insert((row.kind, row.entity_id.clone())) {
+                continue;
+            }
+            if let Some(followed) = library.followed_works(row.kind, &row.entity_id).await? {
+                keys.extend(followed.keys);
+            }
+        }
+        let now = Utc::now();
+        library
+            .refresh_store_entities(&keys, now, now - PAGE_STALE)
+            .await?;
+        if u64::try_from(page.len()).unwrap_or(u64::MAX) < PASS_PAGE {
+            break;
+        }
     }
     Ok(total)
 }
