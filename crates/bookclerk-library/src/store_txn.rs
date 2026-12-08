@@ -3,7 +3,7 @@
 //! A store operation that needs more than one atomic batch runs its
 //! statements inside one adapter transaction through
 //! [`LibraryStore::run_store_transaction`]. The wrapper owns the rules of
-//! the [v2 contract](../../../docs/plugins/sql-contract/v2.md#receipts-and-retries):
+//! the v2 contract (`docs/plugins/sql-contract/v2.md`, "Receipts and retries"):
 //!
 //! - every attempt is one serializable transaction with a deadline (2
 //!   seconds by default, 10 at most) that the adapter enforces;
