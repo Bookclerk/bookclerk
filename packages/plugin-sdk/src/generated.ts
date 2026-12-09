@@ -34,6 +34,7 @@ import type {
   PriceLookup,
   Abridgement,
   Explicitness,
+  FeedKind,
   OfferedCodec,
   OfferedAacProfile,
   InvocationPurpose,
@@ -79,6 +80,7 @@ export type {
   PriceLookup,
   Abridgement,
   Explicitness,
+  FeedKind,
   OfferedCodec,
   OfferedAacProfile,
   InvocationPurpose,
@@ -2052,6 +2054,24 @@ export interface ContentSource {
    * @returns {@link EntityListingReply}
    */
   listContributor(params: ListContributorParams): Promise<EntityListingReply>;
+  /**
+   * The feeds this install offers, given its settings: each one a ranked
+   * list of books the host shows as a Discover shelf. Asked only of a store
+   * that declares `CatalogCapabilities.feeds`; the SDK default answers
+   * `unsupported`.
+   *
+   * @returns {@link FeedListReply}
+   */
+  listFeeds(): Promise<FeedListReply>;
+  /**
+   * One page of one feed, in list order. Asked only of a store that
+   * declares `CatalogCapabilities.feeds`, for a `feedId` its `listFeeds`
+   * named; the SDK default answers `unsupported`.
+   *
+   * @param params - Feed id, region, cursor and page size.
+   * @returns {@link FeedPageReply}
+   */
+  readFeed(params: ReadFeedParams): Promise<FeedPageReply>;
 }
 
 /**
@@ -2472,6 +2492,12 @@ export interface CatalogCapabilities {
    * related lists of the books the library holds or wishes for.
    */
   relatedListing: boolean;
+  /**
+   * True when `listFeeds` and `readFeed` answer: the store offers ranked
+   * lists of books (bestsellers, deals, editors' picks) that the host shows
+   * as Discover shelves. The host asks only stores that declare it.
+   */
+  feeds: boolean;
 }
 
 /**
@@ -3634,6 +3660,129 @@ export interface EntityListing {
 /** Result union of `listSeries` / `listContributor`. */
 export type EntityListingReply =
   | { kind: "ok"; value: EntityListing } // Success: one page of the entity's books.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Who publishes a feed's list, as its shelf credits it. */
+export interface FeedAttribution {
+  /** The credit line shown under the shelf heading ("Data from ..."). */
+  label: string;
+  /**
+   * Absolute `https://` URL of the list's own page, linked from the credit.
+   * Omitted when absent (wire zero value).
+   */
+  url?: string;
+}
+
+/** One feed a storefront offers. */
+export interface FeedDescriptor {
+  /**
+   * The store's stable id for the feed, unique within the plugin (for
+   * example `hardcover-fiction`); the host keys the shelf by it. Never empty.
+   */
+  feedId: string;
+  /** Shelf heading, as readers know the list. */
+  title: string;
+  /**
+   * One-line description under the heading.
+   * Omitted when absent (wire zero value).
+   */
+  subtitle?: string;
+  /** What kind of list it is. */
+  kind: FeedKind;
+  /**
+   * Region / marketplace codes the feed is published for (`us`, `de`, ...);
+   * empty when it is not regional.
+   */
+  regions: string[];
+  /**
+   * Content language codes the list's books are mostly in; empty when mixed
+   * or unknown.
+   */
+  languages: string[];
+  /**
+   * How often the list changes, in hours; the host reads it no more often
+   * than this and never more than once a day. 0 means daily.
+   * Omitted when absent (wire zero value).
+   */
+  refreshEveryHours?: number;
+  /** The credit the shelf shows. */
+  attribution: FeedAttribution;
+  /**
+   * Carriers the list's entries are (print, ebook, audio). The host bridges
+   * print and ebook entries to audiobook editions by identifiers.
+   */
+  mediaKinds: MediaKind[];
+}
+
+/** Success payload of `listFeeds`. */
+export interface FeedList {
+  /** Feeds in the order the store suggests showing them. */
+  feeds: FeedDescriptor[];
+}
+
+/** Result union of `listFeeds`. */
+export type FeedListReply =
+  | { kind: "ok"; value: FeedList } // Success: the feeds this install offers.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `ContentSource.readFeed`. */
+export interface ReadFeedParams {
+  /** A `FeedDescriptor.feedId` from `listFeeds`; never empty. */
+  feedId: string;
+  /** Region / marketplace code to answer for; empty for the feed's default. */
+  region: string;
+  /** Opaque cursor from the previous page's `nextCursor`; empty for the first. */
+  cursor: string;
+  /** Maximum entries per page; 0 means the store default. */
+  limit: number;
+}
+
+/** One book on a feed. */
+export interface FeedEntry {
+  /**
+   * 1-based position on the list as published. Entries with the same rank
+   * are tied.
+   */
+  rank: number;
+  /**
+   * The book's rank on the previous edition of the list; 0 when it is new
+   * or the list does not say.
+   * Omitted when absent (wire zero value).
+   */
+  previousRank?: number;
+  /**
+   * Weeks (or editions) the book has been on the list; 0 when unknown.
+   * Omitted when absent (wire zero value).
+   */
+  weeksOnList?: number;
+  /**
+   * The book as the list describes it. Its identifiers (ISBN, ASIN, Open
+   * Library ids) and `mediaKind` are what the host resolves it by; titles
+   * are shown, never matched.
+   */
+  hit: CatalogHit;
+}
+
+/** Success payload of `readFeed`. */
+export interface FeedPage {
+  /**
+   * Publication date of this edition of the list (`YYYY-MM-DD`); empty when
+   * the list is not dated.
+   * Omitted when absent (wire zero value).
+   */
+  listDate?: string;
+  /** Entries in list order. */
+  entries: FeedEntry[];
+  /**
+   * Cursor for the next page; empty when this is the last.
+   * Omitted when absent (wire zero value).
+   */
+  nextCursor?: string;
+}
+
+/** Result union of `readFeed`. */
+export type FeedPageReply =
+  | { kind: "ok"; value: FeedPage } // Success: one page of the feed.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** Purchase hint for SPA / CLI purchase deep-links. */

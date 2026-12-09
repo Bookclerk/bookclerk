@@ -189,6 +189,9 @@ import type {
   ListSeriesParams,
   ListContributorParams,
   EntityListing,
+  FeedList,
+  FeedPage,
+  ReadFeedParams,
   QualityOffersResult,
   RefreshCredentialsParams,
   RefreshCredentialsResult,
@@ -2864,6 +2867,8 @@ const STOREFRONT_METHODS = Object.freeze([
   "refreshCredentials",
   "listSeries",
   "listContributor",
+  "listFeeds",
+  "readFeed",
   "diagnose",
   "health",
 ]);
@@ -3171,6 +3176,29 @@ export class StorefrontEntrypoint<
    */
   listContributor(_params: ListContributorParams): Promise<EntityListing> {
     return Promise.reject(unsupported("listContributor"));
+  }
+  /**
+   * The feeds this install offers, given its settings: ranked lists of books
+   * (bestsellers, deals, editors' picks) the host shows as Discover shelves.
+   * The host asks only a store that declares `catalog.feeds` in `describe()`;
+   * the default rejects as unsupported.
+   *
+   * @returns The feeds, in the order the store suggests showing them.
+   */
+  listFeeds(): Promise<FeedList> {
+    return Promise.reject(unsupported("listFeeds"));
+  }
+  /**
+   * One page of one feed `listFeeds` named, in list order. Each entry's
+   * identifiers and `mediaKind` are what the host resolves it by; titles are
+   * shown, never matched. The host asks only a store that declares
+   * `catalog.feeds` in `describe()`; the default rejects as unsupported.
+   *
+   * @param _params - Feed id, region, cursor and page size.
+   * @returns The list date, the page's entries and the next cursor.
+   */
+  readFeed(_params: ReadFeedParams): Promise<FeedPage> {
+    return Promise.reject(unsupported("readFeed"));
   }
   /**
    * Refresh one account's sign-in now when its access token expires within

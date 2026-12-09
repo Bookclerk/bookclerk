@@ -56,6 +56,7 @@ boundary extends it.
 | `scan_page` | One page of a storefront's library scan: its size caps, the cursor it hands back, the account it names, the media kinds of its titles and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_scan_page` |
 | `quality_offers` | A storefront's `qualityOffers` reply: how many titles it answers, the stream bounds of each offer and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_quality_offers` |
 | `entity_listing` | A storefront's `listSeries` / `listContributor` reply: how many books it carries against the page asked for, books for an unknown id, a next page that does not move on, and the profile's byte bounds and `https://` links | `bookclerk-plugin-abi::validate_entity_listing` |
+| `feed_reply` | A storefront's `listFeeds` / `readFeed` reply: how many feeds it names, their ids, text, codes, carriers and `https://` attribution links; how many entries a page carries against the page asked for, their rank order, the list date and a next cursor that does not repeat | `bookclerk-plugin-abi::validate_feed_list` / `validate_feed_page` |
 | `plain_fetch` | A storefront's `fetchTitle` reply: the carrier it fetched, the files it streams by role, how many there are, and each file's key and validator | `bookclerk-plugin-abi::validate_plain_fetch` |
 | `fetch_format` | A streamed fetched file's `contentType` and first bytes: when the host picks the extension, and so the format acquire reads, of a file a guest sent | `bookclerk-plugin-abi::fetch_format` |
 | `fetch_resume` | A streamed fetched file's start offset, validator, declared size and the bytes it sends: when the host appends guest bytes to a file it kept from an earlier attempt | `bookclerk-plugin-abi::fetch_resume` |
@@ -557,6 +558,20 @@ only that. The others check:
   round-trips through the codec and is accepted again. The shared oracle
   is `fuzz/oracles/entity_listing.rs`, replayed from
   `bookclerk-plugin-abi`.
+- **`feed_reply`**: byte 0 picks the reply, even for a `FeedList` and odd
+  for a `FeedPage`. For a page, byte 1 is the page size the host asked
+  for, byte 2 the length of the cursor it sent, then the cursor bytes, and
+  the rest is the message. The host accepts a list exactly when an
+  independent check agrees: at most `MAX_FEEDS` feeds with unique ids of
+  lowercase letters, digits, `-`, `_` and `.`, a title, subtitle and
+  attribution label within their byte bounds, short region and language
+  codes, an `https://` attribution link, and each carrier named once. It
+  accepts a page when no more entries than the page size asked for or
+  `MAX_FEED_PAGE`, ranks start at 1 and never go down, the list date is
+  `YYYY-MM-DD`, and the next cursor is within `MAX_FEED_CURSOR_BYTES` and
+  not the cursor asked for. An accepted reply round-trips through the
+  codec and is accepted again. The shared oracle is
+  `fuzz/oracles/feed_reply.rs`, replayed from `bookclerk-plugin-abi`.
 - **`plain_fetch`**: the input is a `PlainFetch` message. The host accepts
   it exactly when an independent check agrees, against a fixed declaration
   that fetches audio: the carrier is audio, there are at most 512 files,

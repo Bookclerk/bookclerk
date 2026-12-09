@@ -82494,7 +82494,7 @@
           },
           "auth": {
             "type": "string",
-            "description": "Portal auth mode (`password` or `oauth`).",
+            "description": "Portal auth mode (`password` or `oauth`; catalog-only `none` stores\nare not listed).",
             "example": "password"
           },
           "config_options": {
@@ -82522,7 +82522,7 @@
             "items": {
               "$ref": "#/components/schemas/SourceInfo"
             },
-            "description": "Enabled storefronts the SPA may offer for connect / login."
+            "description": "Enabled storefronts the SPA may offer for connect / login; a\ncatalog-only storefront (no sign-in) is left out."
           }
         }
       },

@@ -252,6 +252,42 @@ class Storefront extends StorefrontEntrypoint {
       validUntilUnixMs: 1_700_000_000_000,
     };
   }
+  async listFeeds() {
+    calls.storefront.push(["listFeeds"]);
+    return {
+      feeds: [
+        {
+          feedId: "fiction",
+          title: "Fiction",
+          kind: "bestseller",
+          regions: ["us"],
+          languages: ["en"],
+          refreshEveryHours: 168,
+          attribution: { label: "Data from Example Lists", url: "https://lists.example/f" },
+          mediaKinds: ["print"],
+        },
+      ],
+    };
+  }
+  async readFeed(params) {
+    calls.storefront.push(["readFeed", params.feedId, params.cursor]);
+    return {
+      listDate: "2026-12-06",
+      entries: [
+        {
+          rank: 1,
+          weeksOnList: 4,
+          hit: {
+            productId: "9780000000001",
+            title: "Book One",
+            mediaKind: "print",
+            identifiers: [{ scheme: "isbn", value: "9780000000001" }],
+          },
+        },
+      ],
+      nextCursor: "p2",
+    };
+  }
   async listSeries(params) {
     calls.storefront.push(["listSeries", params.storeSeriesId, params.page]);
     return {
@@ -1180,6 +1216,32 @@ function decodeReply(reply, resultsCodec, caps) {
   );
   assert.equal(unsupported.kind, "err");
   assert.equal(unsupported.value.code, "unsupported");
+}
+
+{
+  const feeds = decodeReply(
+    await invoke("ContentSource", "listFeeds", W.ContentSourceListFeedsParamsCodec, {}),
+    W.ContentSourceListFeedsResultsCodec,
+  );
+  assert.equal(feeds.kind, "ok");
+  assert.deepEqual(calls.storefront.at(-1), ["listFeeds"]);
+  assert.equal(feeds.value.feeds[0].feedId, "fiction");
+  assert.equal(feeds.value.feeds[0].kind, "bestseller");
+  assert.equal(feeds.value.feeds[0].refreshEveryHours, 168);
+  assert.deepEqual(feeds.value.feeds[0].mediaKinds, ["print"]);
+  const page = decodeReply(
+    await invoke("ContentSource", "readFeed", W.ContentSourceReadFeedParamsCodec, {
+      params: { feedId: "fiction", region: "us", cursor: "", limit: 15 },
+    }),
+    W.ContentSourceReadFeedResultsCodec,
+  );
+  assert.equal(page.kind, "ok");
+  assert.deepEqual(calls.storefront.at(-1), ["readFeed", "fiction", ""]);
+  assert.equal(page.value.listDate, "2026-12-06");
+  assert.equal(page.value.nextCursor, "p2");
+  assert.equal(page.value.entries[0].rank, 1);
+  assert.equal(page.value.entries[0].weeksOnList, 4);
+  assert.equal(page.value.entries[0].hit.identifiers[0].value, "9780000000001");
 }
 
 {

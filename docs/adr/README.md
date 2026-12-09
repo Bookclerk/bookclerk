@@ -114,6 +114,9 @@ a later change supersedes one, its **Status** says so.
 - [Series and contributor identity](entity-identity.md): a series or a
   person joins another record only through a store id or a work they
   share, never by name alone, and a store id merges what names made.
+- [Storefront feeds](storefront-feeds.md): storefronts publish ranked
+  lists as feeds, a catalog-only storefront has no sign-in, and each feed
+  is a Discover shelf in list order reached through identifiers only.
 
 ## Adding a record
 

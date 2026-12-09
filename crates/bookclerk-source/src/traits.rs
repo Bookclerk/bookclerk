@@ -11,10 +11,10 @@ use bookclerk_library::{secret_kind, LibraryStore, SourceScope};
 
 use crate::SourceBrand;
 use crate::{
-    CatalogHit, CatalogSearchOpts, EntityKind, EntityPage, EntityQuery, ExpandSeed, FetchOptions,
-    ImportCredentialsOptions, LoginOptions, OAuthProgress, PricedAnswer, PurchaseHintOpts,
-    ScanOptions, ScanSummary, SignInHttpRequest, SignInHttpResponse, SourceAccount,
-    SourceConfigOption, SourceFetch, SourcePurchaseHint,
+    CatalogHit, CatalogSearchOpts, EntityKind, EntityPage, EntityQuery, ExpandSeed, FeedHits,
+    FeedQuery, FetchOptions, ImportCredentialsOptions, LoginOptions, OAuthProgress, PricedAnswer,
+    PurchaseHintOpts, ScanOptions, ScanSummary, SignInHttpRequest, SignInHttpResponse,
+    SourceAccount, SourceConfigOption, SourceFetch, SourcePurchaseHint,
 };
 use crate::{Result, SourceError};
 
@@ -25,15 +25,28 @@ pub enum PortalAuthMode {
     Oauth,
     /// Username + password form.
     Password,
+    /// No sign-in at all: a catalog-only storefront (feeds, search) that
+    /// patrons never connect an account to.
+    None,
 }
 
 impl PortalAuthMode {
-    /// Wire / portal id (`oauth` or `password`).
+    /// Wire / portal id (`oauth`, `password` or `none`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Oauth => "oauth",
             Self::Password => "password",
+            Self::None => "none",
+        }
+    }
+
+    /// Whether patrons can connect an account to the storefront at all.
+    #[must_use]
+    pub fn connects_accounts(self) -> bool {
+        match self {
+            Self::Oauth | Self::Password => true,
+            Self::None => false,
         }
     }
 }
@@ -448,6 +461,42 @@ pub trait ContentSource: Send + Sync {
         within: std::time::Duration,
     ) -> Result<Option<crate::CredentialRefresh>> {
         let _ = (scope, account_id, within);
+        Ok(None)
+    }
+
+    /// Whether the storefront publishes ranked feeds (the guest's declared
+    /// `CatalogCapabilities.feeds`).
+    ///
+    /// Default: `false`, so the feed refresh never asks the store.
+    fn answers_feeds(&self) -> bool {
+        false
+    }
+
+    /// The feeds the storefront publishes (`listFeeds`), validated.
+    ///
+    /// Default: no feeds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SourceError::RateLimited`] when the store asked to slow
+    /// down, and another error when the call fails or its reply breaks the
+    /// feed limits.
+    async fn list_feeds(&self) -> Result<Vec<bookclerk_plugin_abi::FeedDescriptor>> {
+        Ok(Vec::new())
+    }
+
+    /// One page of a feed (`readFeed`), validated: ranks never go down,
+    /// the cursor moves, and every hit is inside the declared media.
+    ///
+    /// Default: `Ok(None)` (the store publishes no feeds).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SourceError::RateLimited`] when the store asked to slow
+    /// down, and another error when the call fails or its reply breaks the
+    /// feed limits.
+    async fn read_feed(&self, query: &FeedQuery) -> Result<Option<FeedHits>> {
+        let _ = query;
         Ok(None)
     }
 

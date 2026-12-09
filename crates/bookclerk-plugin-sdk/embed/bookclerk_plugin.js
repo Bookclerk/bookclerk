@@ -576,6 +576,7 @@ var CATALOG_FIELDS = ["any", "author", "narrator", "series", "genre"];
 var PRICE_LOOKUPS = ["unspecified", "product", "isbn", "asin", "title"];
 var ABRIDGEMENTS = ["unknown", "unabridged", "abridged"];
 var EXPLICITNESSS = ["unknown", "clean", "explicit"];
+var FEED_KINDS = ["unspecified", "bestseller", "deals", "editorial", "award"];
 var OFFERED_CODECS = ["unknown", "aac", "alac", "flac", "mp3", "opus", "vorbis", "eac3", "ac4"];
 var OFFERED_AAC_PROFILES = ["unknown", "lc", "he", "heV2", "xhe"];
 var REMOTE_MEDIAS = ["image", "audio"];
@@ -5188,6 +5189,237 @@ var EntityListingReplyCodec = {
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
         throw unknownUnion("EntityListingReply", disc);
+    }
+  }
+};
+var FeedAttributionCodec = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.label ?? "");
+    if (v.url !== void 0) {
+      s.setText(1, v.url ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      label: s.getText(0)
+    };
+    const urlValue = s.getText(1);
+    if (!(urlValue === "")) {
+      out.url = urlValue;
+    }
+    return out;
+  }
+};
+var FeedDescriptorCodec = {
+  dataWords: 1,
+  pointerCount: 7,
+  write(s, v, caps) {
+    s.setText(0, v.feedId ?? "");
+    s.setText(1, v.title ?? "");
+    if (v.subtitle !== void 0) {
+      s.setText(2, v.subtitle ?? "");
+    }
+    s.setUint16(0, ord(FEED_KINDS, v.kind ?? FEED_KINDS[0], "FeedKind"));
+    s.setTextList(3, v.regions ?? []);
+    s.setTextList(4, v.languages ?? []);
+    if (v.refreshEveryHours !== void 0) {
+      s.setUint32(1, v.refreshEveryHours ?? 0);
+    }
+    if (v.attribution != null) {
+      FeedAttributionCodec.write(s.initStruct(5, 0, 2), v.attribution, caps);
+    }
+    s.setUint16List(6, (v.mediaKinds ?? []).map((v2) => ord(MEDIA_KINDS, v2, "MediaKind")));
+  },
+  read(s, caps) {
+    const out = {
+      feedId: s.getText(0),
+      title: s.getText(1),
+      kind: fromOrd(FEED_KINDS, s.getUint16(0), "FeedKind"),
+      regions: s.getTextList(3),
+      languages: s.getTextList(4),
+      attribution: FeedAttributionCodec.read(s.getStruct(5, 0, 2), caps),
+      mediaKinds: s.getUint16List(6).map((v) => fromOrd(MEDIA_KINDS, v, "MediaKind"))
+    };
+    const subtitleValue = s.getText(2);
+    if (!(subtitleValue === "")) {
+      out.subtitle = subtitleValue;
+    }
+    const refreshEveryHoursValue = s.getUint32(1);
+    if (!(refreshEveryHoursValue === 0)) {
+      out.refreshEveryHours = refreshEveryHoursValue;
+    }
+    return out;
+  }
+};
+var FeedListCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    {
+      const list = v.feeds ?? [];
+      const items = s.initStructList(0, list.length, 1, 7);
+      for (let i = 0; i < items.length; i++) {
+        FeedDescriptorCodec.write(items[i], list[i], caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      feeds: s.getStructList(0, 1, 7).map((item) => FeedDescriptorCodec.read(item, caps))
+    };
+  }
+};
+var FeedListReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          FeedListCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("FeedListReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: FeedListCodec.read(s.getStruct(0, 0, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("FeedListReply", disc);
+    }
+  }
+};
+var ReadFeedParamsCodec = {
+  dataWords: 1,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.feedId ?? "");
+    s.setText(1, v.region ?? "");
+    s.setText(2, v.cursor ?? "");
+    s.setUint32(0, v.limit ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      feedId: s.getText(0),
+      region: s.getText(1),
+      cursor: s.getText(2),
+      limit: s.getUint32(0)
+    };
+  }
+};
+var FeedEntryCodec = {
+  dataWords: 2,
+  pointerCount: 1,
+  write(s, v, caps) {
+    s.setUint32(0, v.rank ?? 0);
+    if (v.previousRank !== void 0) {
+      s.setUint32(1, v.previousRank ?? 0);
+    }
+    if (v.weeksOnList !== void 0) {
+      s.setUint32(2, v.weeksOnList ?? 0);
+    }
+    if (v.hit != null) {
+      CatalogHitCodec.write(s.initStruct(0, 6, 18), v.hit, caps);
+    }
+  },
+  read(s, caps) {
+    const out = {
+      rank: s.getUint32(0),
+      hit: CatalogHitCodec.read(s.getStruct(0, 6, 18), caps)
+    };
+    const previousRankValue = s.getUint32(1);
+    if (!(previousRankValue === 0)) {
+      out.previousRank = previousRankValue;
+    }
+    const weeksOnListValue = s.getUint32(2);
+    if (!(weeksOnListValue === 0)) {
+      out.weeksOnList = weeksOnListValue;
+    }
+    return out;
+  }
+};
+var FeedPageCodec = {
+  dataWords: 0,
+  pointerCount: 3,
+  write(s, v, caps) {
+    if (v.listDate !== void 0) {
+      s.setText(0, v.listDate ?? "");
+    }
+    {
+      const list = v.entries ?? [];
+      const items = s.initStructList(1, list.length, 2, 1);
+      for (let i = 0; i < items.length; i++) {
+        FeedEntryCodec.write(items[i], list[i], caps);
+      }
+    }
+    if (v.nextCursor !== void 0) {
+      s.setText(2, v.nextCursor ?? "");
+    }
+  },
+  read(s, caps) {
+    const out = {
+      entries: s.getStructList(1, 2, 1).map((item) => FeedEntryCodec.read(item, caps))
+    };
+    const listDateValue = s.getText(0);
+    if (!(listDateValue === "")) {
+      out.listDate = listDateValue;
+    }
+    const nextCursorValue = s.getText(2);
+    if (!(nextCursorValue === "")) {
+      out.nextCursor = nextCursorValue;
+    }
+    return out;
+  }
+};
+var FeedPageReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          FeedPageCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("FeedPageReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: FeedPageCodec.read(s.getStruct(0, 0, 3), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("FeedPageReply", disc);
     }
   }
 };
@@ -10952,6 +11184,62 @@ var ContentSourceListContributorResultsCodec = {
     };
   }
 };
+var ContentSourceListFeedsParamsCodec = {
+  dataWords: 0,
+  pointerCount: 0,
+  write(s, v, caps) {
+    void s;
+    void v;
+    void caps;
+  },
+  read(s, caps) {
+    void caps;
+    void s;
+    return {};
+  }
+};
+var ContentSourceListFeedsResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      FeedListReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: FeedListReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ContentSourceReadFeedParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ReadFeedParamsCodec.write(s.initStruct(0, 1, 3), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ReadFeedParamsCodec.read(s.getStruct(0, 1, 3), caps)
+    };
+  }
+};
+var ContentSourceReadFeedResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      FeedPageReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: FeedPageReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
 var RemoteLibraryHealthParamsCodec = {
   dataWords: 0,
   pointerCount: 0,
@@ -15049,7 +15337,9 @@ var METHODS = {
     qualityOffers: withParams("storefront", "qualityOffers", ContentSourceQualityOffersParamsCodec, ContentSourceQualityOffersResultsCodec, okPass),
     refreshCredentials: withParams("storefront", "refreshCredentials", ContentSourceRefreshCredentialsParamsCodec, ContentSourceRefreshCredentialsResultsCodec, okPass),
     listSeries: withParams("storefront", "listSeries", ContentSourceListSeriesParamsCodec, ContentSourceListSeriesResultsCodec, okPass),
-    listContributor: withParams("storefront", "listContributor", ContentSourceListContributorParamsCodec, ContentSourceListContributorResultsCodec, okPass)
+    listContributor: withParams("storefront", "listContributor", ContentSourceListContributorParamsCodec, ContentSourceListContributorResultsCodec, okPass),
+    listFeeds: withoutParams("storefront", "listFeeds", ContentSourceListFeedsParamsCodec, ContentSourceListFeedsResultsCodec, okPass),
+    readFeed: withParams("storefront", "readFeed", ContentSourceReadFeedParamsCodec, ContentSourceReadFeedResultsCodec, okPass)
   },
   Destination: {
     head: spec({
@@ -17545,6 +17835,8 @@ var STOREFRONT_METHODS = Object.freeze([
   "refreshCredentials",
   "listSeries",
   "listContributor",
+  "listFeeds",
+  "readFeed",
   "diagnose",
   "health"
 ]);
@@ -17812,6 +18104,29 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
    */
   listContributor(_params) {
     return Promise.reject(unsupported("listContributor"));
+  }
+  /**
+   * The feeds this install offers, given its settings: ranked lists of books
+   * (bestsellers, deals, editors' picks) the host shows as Discover shelves.
+   * The host asks only a store that declares `catalog.feeds` in `describe()`;
+   * the default rejects as unsupported.
+   *
+   * @returns The feeds, in the order the store suggests showing them.
+   */
+  listFeeds() {
+    return Promise.reject(unsupported("listFeeds"));
+  }
+  /**
+   * One page of one feed `listFeeds` named, in list order. Each entry's
+   * identifiers and `mediaKind` are what the host resolves it by; titles are
+   * shown, never matched. The host asks only a store that declares
+   * `catalog.feeds` in `describe()`; the default rejects as unsupported.
+   *
+   * @param _params - Feed id, region, cursor and page size.
+   * @returns The list date, the page's entries and the next cursor.
+   */
+  readFeed(_params) {
+    return Promise.reject(unsupported("readFeed"));
   }
   /**
    * Refresh one account's sign-in now when its access token expires within

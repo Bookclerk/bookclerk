@@ -51,6 +51,8 @@ pub const METHOD_NAMES: &[&str] = &[
     list_deals::NAME,
     list_series::NAME,
     list_contributor::NAME,
+    list_feeds::NAME,
+    read_feed::NAME,
     list_accounts::NAME,
     catalog_detail::NAME,
     revoke_account::NAME,
@@ -480,6 +482,22 @@ pub mod list_contributor {
     pub const NAME: &str = "listContributor";
 }
 
+/// List the feeds (ranked book lists) a storefront offers.
+///
+/// Result: [`crate::FeedList`].
+pub mod list_feeds {
+    /// Wire method name `"listFeeds"`.
+    pub const NAME: &str = "listFeeds";
+}
+
+/// Read one page of one storefront feed, in list order.
+///
+/// Params: [`crate::ReadFeedParams`]. Result: [`crate::FeedPage`].
+pub mod read_feed {
+    /// Wire method name `"readFeed"`.
+    pub const NAME: &str = "readFeed";
+}
+
 /// Refresh one account's sign-in ahead of its expiry.
 ///
 /// Params: [`crate::RefreshCredentialsParams`]. Result:
@@ -612,6 +630,8 @@ pub mod names {
     pub use super::list_contributor::NAME as LIST_CONTRIBUTOR;
     /// Alias of [`super::list_deals::NAME`] (`"listDeals"`).
     pub use super::list_deals::NAME as LIST_DEALS;
+    /// Alias of [`super::list_feeds::NAME`] (`"listFeeds"`).
+    pub use super::list_feeds::NAME as LIST_FEEDS;
     /// Alias of [`super::list_series::NAME`] (`"listSeries"`).
     pub use super::list_series::NAME as LIST_SERIES;
     /// Alias of [`super::login::NAME`] (`"login"`).
@@ -634,6 +654,8 @@ pub mod names {
     pub use super::put::NAME as PUT;
     /// Alias of [`super::quality_offers::NAME`] (`"qualityOffers"`).
     pub use super::quality_offers::NAME as QUALITY_OFFERS;
+    /// Alias of [`super::read_feed::NAME`] (`"readFeed"`).
+    pub use super::read_feed::NAME as READ_FEED;
     /// Alias of [`super::refresh_credentials::NAME`] (`"refreshCredentials"`).
     pub use super::refresh_credentials::NAME as REFRESH_CREDENTIALS;
     /// Alias of [`super::revoke_account::NAME`] (`"revokeAccount"`).

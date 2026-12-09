@@ -1238,6 +1238,8 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `qualityOffers` | `{ accountId, credentials?, sourceConfig, titleIds, fetch, refreshKeptElsewhere }` → `{ offers, refreshedCredentials? }`: which stream the account would download for each title today, without downloading (see [Quality offers](#quality-offers)). The host calls it only on a store that declares `catalog.qualityOffers` |
 | `listSeries` | `{ storeSeriesId, name?, region, page, limit }` → `EntityListing`: one page of the books of a series, by the id your hits carry as `SeriesEntry.storeSeriesId` (see [Series and people listings](#series-and-people-listings)). The host calls it only on a store that declares `catalog.seriesListing` |
 | `listContributor` | `{ storeContributorId, name?, role, region, page, limit }` → `EntityListing`: one page of a person's books, by the id your hits carry as `Credit.storeContributorId`. The host calls it only on a store that declares `catalog.contributorListing` |
+| `listFeeds` | `()` → `FeedList`: the ranked lists the store publishes with its current settings, such as a bestseller list or its deals (see [Feeds](#feeds)). The host calls it only on a store that declares `catalog.feeds` |
+| `readFeed` | `{ feedId, region, cursor, limit }` → `FeedPage`: one page of a feed in rank order. The host calls it only on a store that declares `catalog.feeds` |
 | `refreshCredentials` | `{ accountId, credentials, sourceConfig, refreshWithinMs }` → `{ refreshedCredentials?, validUntilUnixMs? }`: renew the sign-in now when its access token expires within `refreshWithinMs` (`0` only an expired one; the largest value always), and say when the token now held expires. The install that keeps a single-keeper account calls it ahead of expiry (see [Refreshed credentials](#refreshed-credentials)). It must not license or download. The default in every SDK fails with `unsupported`; fail with `unauthorized` when the store refuses the sign-in |
 
 #### Browser sign-in
@@ -1553,6 +1555,10 @@ and enrichment by declaring it:
   [Catalog fill](../internals/discovery.md#catalog-fill)). A store whose
   expand answer mixes in searches by title or author leaves it off.
 
+- **Feeds.** Set `catalog.feeds` in `describe()` when `listFeeds` and
+  `readFeed` publish ranked lists (see [Feeds](#feeds)). A store that
+  leaves it off is never asked.
+
 - **Author ids from metadata providers.** A metadata provider may set
   `Credit.storeContributorId` on its records' credits to its own id for
   the person. The host attaches it to the person of that name the
@@ -1609,6 +1615,59 @@ catalog fill then pauses that store until its next run (see
 [Catalog fill](../internals/discovery.md#catalog-fill)). The SDK defaults
 fail with `unsupported`.
 
+#### Feeds
+
+A feed is a named, ranked list of books: a bestseller list, a store's
+deals, an editors' list. A storefront publishes feeds by declaring
+`catalog.feeds` and answering two methods:
+
+1. `listFeeds` returns `{ feeds }`, each a `FeedDescriptor`: `feedId` (1
+   to 64 bytes of lowercase letters, digits, `-`, `_` and `.`, unique in
+   the reply), `title`, optional `subtitle`, `kind` (`bestseller`,
+   `deals`, `editorial` or `award`), the `regions` and `languages` it
+   covers (empty means any), `refreshEveryHours` (how often the list
+   changes; absent means daily), `attribution` (`{ label, url? }`, shown
+   with the list, the URL `https://` only) and `mediaKinds` (the carriers
+   its entries name, such as `print` for a newspaper list). Answer only
+   the feeds the current settings turn on.
+2. `readFeed` takes `{ feedId, region, cursor, limit }` and returns a
+   `FeedPage`: `listDate` (`YYYY-MM-DD`, the list's own date, when it has
+   one), `entries` and `nextCursor` (absent on the last page). `cursor`
+   is empty for the first page and otherwise the `nextCursor` you handed
+   back; `limit` is a page size (`0` means your default). Fail with
+   `not_found` for a feed you do not publish.
+
+Each entry is `{ rank, previousRank?, weeksOnList?, hit }`. `rank` is
+1-based and ties share a rank; `hit` is a `CatalogHit` with whatever
+identifiers the list carries (ISBN, ASIN, Open Library ids) and its
+`mediaKind` (a print list's entries are `print`). Leave `rankHint` at 0:
+the feed's own rank is the order. The host never matches an entry by its
+title.
+
+The host refuses the whole reply when a list names more than
+`MAX_FEEDS` (32) feeds, repeats a `feedId`, or has a descriptor field
+over its bound (title 256 bytes, other text 512 bytes, URLs 2,048 bytes,
+at most 64 region or language codes of 16 bytes each), and a page when it
+carries more entries than it asked for or than `MAX_FEED_PAGE` (200),
+has a rank of 0 or a rank lower than the one before it, a `listDate`
+that is not a date, or a `nextCursor` over 512 bytes or equal to the
+cursor it was sent. Each hit is then checked like any catalog hit. Fail
+with `rate_limited` when the source throttles. The SDK defaults fail
+with `unsupported`.
+
+A storefront can publish feeds and nothing else: a **catalog-only**
+storefront. It answers `portalAuthMode = none` in `describe()`, so the
+Accounts page does not offer it and the sign-in routes refuse it (it never
+holds an account to scan or fetch from), and it implements `health`,
+`listFeeds` and `readFeed`;
+the SDK defaults answer `unsupported` for the rest. `listDeals` is
+superseded by a `deals` feed.
+
+> [!NOTE]
+> The host validates feed replies today but does not yet read feeds into
+> Discover. Feed shelves, in list rank order, follow in a later change
+> (see the [storefront feeds ADR](../adr/storefront-feeds.md)).
+
 #### Declaring media
 
 Storefronts and metadata providers must declare the media they work with,
@@ -1649,7 +1708,8 @@ plugins declare:
 #### Book records
 
 `scan` returns `ScanBook` records, and the catalog methods (`searchCatalog`,
-`catalogDetail`, `expandCandidates`, `listDeals`) return `CatalogHit`
+`catalogDetail`, `expandCandidates`, `listDeals`, and the entries of
+`readFeed`) return `CatalogHit`
 records. Both describe a title in structured fields, following the
 [library data model](../adr/library-data-model.md):
 

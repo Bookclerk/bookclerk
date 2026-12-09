@@ -1009,6 +1009,20 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.ContentSourceListContributorResultsCodec,
       okPass,
     ),
+    listFeeds: withoutParams(
+      "storefront",
+      "listFeeds",
+      W.ContentSourceListFeedsParamsCodec,
+      W.ContentSourceListFeedsResultsCodec,
+      okPass,
+    ),
+    readFeed: withParams(
+      "storefront",
+      "readFeed",
+      W.ContentSourceReadFeedParamsCodec,
+      W.ContentSourceReadFeedResultsCodec,
+      okPass,
+    ),
   },
   Destination: {
     head: spec<W.DestinationHeadParams, W.DestinationHeadResults["result"]>({

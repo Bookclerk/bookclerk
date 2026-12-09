@@ -61,6 +61,8 @@ impl PluginWorker for AudibleRoot {
                 contributor_listing: true,
                 // A bare ASIN seed asks only for the similar titles.
                 related_listing: true,
+                // No feeds yet; a store bestseller feed is a later change.
+                feeds: false,
             },
             ..PluginDescribe::default()
         })

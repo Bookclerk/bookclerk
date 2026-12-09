@@ -1935,7 +1935,17 @@ interface ContentSource {
   # `unsupported`.
   listContributor @19 (
       params :ListContributorParams  # Store contributor id, hints, page.
-  ) -> (result :EntityListingReply);
+  ) -> (result :EntityListingReply);  # The feeds this install offers, given its settings: each one a ranked
+  # list of books the host shows as a Discover shelf. Asked only of a store
+  # that declares `CatalogCapabilities.feeds`; the SDK default answers
+  # `unsupported`.
+  listFeeds @20 () -> (result :FeedListReply);
+  # One page of one feed, in list order. Asked only of a store that
+  # declares `CatalogCapabilities.feeds`, for a `feedId` its `listFeeds`
+  # named; the SDK default answers `unsupported`.
+  readFeed @21 (
+      params :ReadFeedParams  # Feed id, region, cursor and page size.
+  ) -> (result :FeedPageReply);
 }
 
 # `remoteLibrary` entrypoint: long-running remote-library lifecycle (start /
@@ -2313,7 +2323,10 @@ struct CatalogCapabilities {
   # shows it ("listeners also enjoyed", "you might also like") and nothing
   # else. The host's catalog fill asks only stores that declare it for the
   # related lists of the books the library holds or wishes for.
-  relatedListing @7 :Bool;
+  relatedListing @7 :Bool;  # True when `listFeeds` and `readFeed` answer: the store offers ranked
+  # lists of books (bestsellers, deals, editors' picks) that the host shows
+  # as Discover shelves. The host asks only stores that declare it.
+  feeds @8 :Bool;
 }
 
 # Portal Accounts connect mode for storefronts.
@@ -2324,7 +2337,10 @@ enum PortalAuthMode {
   password @1;
   # Browser sign-in through `loginStart`, `loginRequest` and
   # `loginComplete`, served on the library's own origin (`SignInOffer`).
-  oauth @2;
+  oauth @2;  # No sign-in at all: a catalog-only storefront, such as one that only
+  # serves feeds. The host shows it no Accounts card and never asks it to
+  # log in, scan, fetch or revoke an account.
+  none @3;
 }
 
 # Portal brand crossing the RPC boundary. Distinct from `plugin.toml`
@@ -3440,6 +3456,120 @@ struct EntityListingReply {
   union {
     # Success: one page of the entity's books.
     ok @0 :EntityListing;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# What kind of list a feed is, so the host can word and place its shelf.
+enum FeedKind {
+  # Not set; the host treats the feed as `editorial`.
+  unspecified @0;
+  # A sales chart: a bestseller list or a store's top sellers.
+  bestseller @1;
+  # Discounted or free books for a while.
+  deals @2;
+  # Books picked by editors, staff or critics.
+  editorial @3;
+  # Books that won or were shortlisted for an award.
+  award @4;
+}
+
+# Who publishes a feed's list, as its shelf credits it.
+struct FeedAttribution {
+  # The credit line shown under the shelf heading ("Data from ...").
+  label @0 :Text;
+  # Absolute `https://` URL of the list's own page, linked from the credit.
+  url @1 :Text $optional;
+}
+
+# One feed a storefront offers.
+struct FeedDescriptor {
+  # The store's stable id for the feed, unique within the plugin (for
+  # example `hardcover-fiction`); the host keys the shelf by it. Never empty.
+  feedId @0 :Text;
+  # Shelf heading, as readers know the list.
+  title @1 :Text;
+  # One-line description under the heading.
+  subtitle @2 :Text $optional;
+  # What kind of list it is.
+  kind @3 :FeedKind;
+  # Region / marketplace codes the feed is published for (`us`, `de`, ...);
+  # empty when it is not regional.
+  regions @4 :List(Text);
+  # Content language codes the list's books are mostly in; empty when mixed
+  # or unknown.
+  languages @5 :List(Text);
+  # How often the list changes, in hours; the host reads it no more often
+  # than this and never more than once a day. 0 means daily.
+  refreshEveryHours @6 :UInt32 $optional;
+  # The credit the shelf shows.
+  attribution @7 :FeedAttribution;
+  # Carriers the list's entries are (print, ebook, audio). The host bridges
+  # print and ebook entries to audiobook editions by identifiers.
+  mediaKinds @8 :List(MediaKind);
+}
+
+# Success payload of `listFeeds`.
+struct FeedList {
+  # Feeds in the order the store suggests showing them.
+  feeds @0 :List(FeedDescriptor);
+}
+
+# Result union of `listFeeds`.
+struct FeedListReply {
+  union {
+    # Success: the feeds this install offers.
+    ok @0 :FeedList;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `ContentSource.readFeed`.
+struct ReadFeedParams {
+  # A `FeedDescriptor.feedId` from `listFeeds`; never empty.
+  feedId @0 :Text;
+  # Region / marketplace code to answer for; empty for the feed's default.
+  region @1 :Text;
+  # Opaque cursor from the previous page's `nextCursor`; empty for the first.
+  cursor @2 :Text;
+  # Maximum entries per page; 0 means the store default.
+  limit @3 :UInt32;
+}
+
+# One book on a feed.
+struct FeedEntry {
+  # 1-based position on the list as published. Entries with the same rank
+  # are tied.
+  rank @0 :UInt32;
+  # The book's rank on the previous edition of the list; 0 when it is new
+  # or the list does not say.
+  previousRank @1 :UInt32 $optional;
+  # Weeks (or editions) the book has been on the list; 0 when unknown.
+  weeksOnList @2 :UInt32 $optional;
+  # The book as the list describes it. Its identifiers (ISBN, ASIN, Open
+  # Library ids) and `mediaKind` are what the host resolves it by; titles
+  # are shown, never matched.
+  hit @3 :CatalogHit;
+}
+
+# Success payload of `readFeed`.
+struct FeedPage {
+  # Publication date of this edition of the list (`YYYY-MM-DD`); empty when
+  # the list is not dated.
+  listDate @0 :Text $optional;
+  # Entries in list order.
+  entries @1 :List(FeedEntry);
+  # Cursor for the next page; empty when this is the last.
+  nextCursor @2 :Text $optional;
+}
+
+# Result union of `readFeed`.
+struct FeedPageReply {
+  union {
+    # Success: one page of the feed.
+    ok @0 :FeedPage;
     # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }

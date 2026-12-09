@@ -44,8 +44,9 @@ pub use text::{
 pub use types::{
     AccountMatch, CatalogHit, CatalogSearchField, CatalogSearchOpts, CatalogSearchSort,
     CatalogSortDir, ChapterKind, ConfigOptionValue, EntityKind, EntityPage, EntityQuery,
-    ExpandSeed, ImportCredentialsOptions, LoginOptions, OAuthProgress, PlainAudioPart, PlainFetch,
-    PriceLookup, PricedAnswer, PricedListing, PurchaseHintOpts, ScanOptions, ScanSummary,
-    SignInHttpRequest, SignInHttpResponse, SignInRoute, SourceAccount, SourceConfigOption,
-    SourceFetch, SourcePurchaseHint, StoreRecords, DEFAULT_CATALOG_SEARCH_LIMIT,
+    ExpandSeed, FeedHit, FeedHits, FeedQuery, ImportCredentialsOptions, LoginOptions,
+    OAuthProgress, PlainAudioPart, PlainFetch, PriceLookup, PricedAnswer, PricedListing,
+    PurchaseHintOpts, ScanOptions, ScanSummary, SignInHttpRequest, SignInHttpResponse, SignInRoute,
+    SourceAccount, SourceConfigOption, SourceFetch, SourcePurchaseHint, StoreRecords,
+    DEFAULT_CATALOG_SEARCH_LIMIT,
 };

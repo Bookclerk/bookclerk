@@ -2808,6 +2808,8 @@ STOREFRONT_METHODS: tuple[str, ...] = (
     "refreshCredentials",
     "listSeries",
     "listContributor",
+    "listFeeds",
+    "readFeed",
     "diagnose",
     "health",
 )
@@ -3016,6 +3018,26 @@ class StorefrontEntrypoint(NamedEntrypoint):
         raises unsupported (``ListContributorParams`` → ``EntityListing``).
         """
         raise _unsupported("listContributor")
+
+    async def listFeeds(self) -> abi.FeedList:
+        """The feeds this install offers, given its settings.
+
+        Each feed is a ranked list of books (bestsellers, deals, editors'
+        picks) the host shows as a Discover shelf. The host asks only a store
+        that declares ``catalog.feeds``; the default raises unsupported
+        (→ ``FeedList``).
+        """
+        raise _unsupported("listFeeds")
+
+    async def readFeed(self, _params: abi.ReadFeedParams) -> abi.FeedPage:
+        """One page of one feed ``listFeeds`` named, in list order.
+
+        Each entry's identifiers and ``mediaKind`` are what the host resolves
+        it by; titles are shown, never matched. The host asks only a store
+        that declares ``catalog.feeds``; the default raises unsupported
+        (``ReadFeedParams`` → ``FeedPage``).
+        """
+        raise _unsupported("readFeed")
 
     async def refreshCredentials(
         self, _params: abi.RefreshCredentialsParams

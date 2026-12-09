@@ -428,6 +428,10 @@ async fn sources(State(state): State<PortalState>) -> Json<SourcesResponse> {
     let sources = state.sources.read().await;
     let mut list = Vec::new();
     for s in sources.routed() {
+        // A catalog-only storefront (feeds, no sign-in) has nothing to connect.
+        if !s.portal_auth_mode().connects_accounts() {
+            continue;
+        }
         let brand = Brand::from(s.portal_brand());
         let config_options: Vec<SourceConfigOptionInfo> = s
             .config_options()
@@ -464,7 +468,8 @@ async fn sources(State(state): State<PortalState>) -> Json<SourcesResponse> {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 /// JSON body for `GET /sources`.
 struct SourcesResponse {
-    /// Enabled storefronts the SPA may offer for connect / login.
+    /// Enabled storefronts the SPA may offer for connect / login; a
+    /// catalog-only storefront (no sign-in) is left out.
     sources: Vec<SourceInfo>,
 }
 
@@ -477,7 +482,8 @@ struct SourceInfo {
     /// Operator-facing storefront name.
     #[schema(example = "Libro.fm")]
     name: String,
-    /// Portal auth mode (`password` or `oauth`).
+    /// Portal auth mode (`password` or `oauth`; catalog-only `none` stores
+    /// are not listed).
     #[schema(example = "password")]
     auth: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -578,10 +584,16 @@ async fn source_password_login(
         .await
         .ok_or_else(|| PortalError::bad("unknown source"))?;
     require_source_enabled(&state, source.id()).await?;
-    if source.portal_auth_mode() != PortalAuthMode::Password {
-        return Err(PortalError::bad(
-            "this source uses OAuth; call /oauth/start instead",
-        ));
+    match source.portal_auth_mode() {
+        PortalAuthMode::Password => {}
+        PortalAuthMode::Oauth => {
+            return Err(PortalError::bad(
+                "this source uses OAuth; call /oauth/start instead",
+            ));
+        }
+        PortalAuthMode::None => {
+            return Err(PortalError::bad("this source has no sign-in"));
+        }
     }
 
     let source_id = source.id();
@@ -669,10 +681,16 @@ async fn source_oauth_start(
         .await
         .ok_or_else(|| PortalError::bad("unknown source"))?;
     require_source_enabled(&state, source.id()).await?;
-    if source.portal_auth_mode() != PortalAuthMode::Oauth {
-        return Err(PortalError::bad(
-            "this source uses password login; call /login instead",
-        ));
+    match source.portal_auth_mode() {
+        PortalAuthMode::Oauth => {}
+        PortalAuthMode::Password => {
+            return Err(PortalError::bad(
+                "this source uses password login; call /login instead",
+            ));
+        }
+        PortalAuthMode::None => {
+            return Err(PortalError::bad("this source has no sign-in"));
+        }
     }
     let url = start_source_oauth_session(&state, source, identity.id).await?;
     Ok(Json(OAuthStartUrl { url }))
