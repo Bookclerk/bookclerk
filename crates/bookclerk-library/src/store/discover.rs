@@ -1812,6 +1812,26 @@ impl LibraryStore {
         Ok(())
     }
 
+    /// Moves the fetch time of the cached storefront answer `call_key` to
+    /// `at`, as if it had been fetched then. Test support only.
+    ///
+    /// # Panics
+    ///
+    /// When the write fails.
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(clippy::expect_used)] // Test support: a failed fixture write is a test failure.
+    pub async fn backdate_discover_store_call_for_test(&self, call_key: &str, at: DateTime<Utc>) {
+        self.execute_host_batch(batch::request(
+            &format!("store-call-backdate-{}", uuid::Uuid::new_v4()),
+            vec![batch::exec(
+                "UPDATE discover_store_calls SET fetched_at = ? WHERE call_key = ?",
+                vec![batch::text(&at.to_rfc3339()), batch::text(call_key)],
+            )],
+        ))
+        .await
+        .expect("backdate the cached store call");
+    }
+
     /// Deletes cached storefront answers fetched before `cutoff`, except a
     /// store feed's answer, kept until `feed_cutoff`.
     ///

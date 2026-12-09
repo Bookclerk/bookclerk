@@ -2950,6 +2950,9 @@ async fn rank_feed_once(
         .map(|stored| stored.feed.shelves.into_iter().map(|s| s.id).collect())
         .unwrap_or_default();
     let feeds = feed_shelves(library, &opts.region, &stored).await;
+    // And the feed shelves: another patron's fetch can refresh a feed's
+    // ranks without moving anything this subject's fetch wrote.
+    let scored = scored.listing(crate::stored_feed::feed_shelves_digest(&feeds));
     let mut feed = feed_from_recommendations(
         &recs,
         &shelf,
@@ -3130,6 +3133,13 @@ async fn ranked_from_current_inputs(
     // wrote before it stopped partway, can move the shelves.
     let read = crate::stored_feed::candidates_digest(&rows, stored.scope, Utc::now());
     if scored.candidates.as_deref() != Some(read.as_str()) {
+        return Ok(false);
+    }
+    // The store feed shelves it read: a feed refreshed by another
+    // patron's fetch can reorder a shelf.
+    let feeds = feed_shelves(library, &opts.region, &rows).await;
+    let listed = crate::stored_feed::feed_shelves_digest(&feeds);
+    if scored.feeds.as_deref() != Some(listed.as_str()) {
         return Ok(false);
     }
     // The wishlist queue it ranked: a wish's store price can move without
@@ -7412,6 +7422,18 @@ mod tests {
                 .await
                 .unwrap()
         );
+        let feeds_moved = {
+            let mut moved = stored.clone();
+            if let Some(scored) = moved.scored.as_mut() {
+                scored.feeds = Some("0000000000000000".into());
+            }
+            moved
+        };
+        assert!(
+            !ranked_from_current_inputs(&library, &subject, &other, &feeds_moved)
+                .await
+                .unwrap()
+        );
 
         // A store's rows were deleted and no fetch finished since: no row
         // is newer than the fetch, but the candidates read moved.
@@ -9380,5 +9402,51 @@ mod tests {
         let fetched = fetch_one_store(&library, &store, &plan(1)).await;
         assert!(fetched.answered);
         assert!(!fetched.complete);
+    }
+    #[tokio::test]
+    async fn a_weekly_feed_is_not_read_again_after_a_day_and_a_prune() {
+        let (library, _alice) = two_member_library().await;
+        let read = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let store = FeedStore {
+            listed: std::sync::Arc::default(),
+            read: read.clone(),
+            endless: false,
+            no_feeds: false,
+            emptied: std::sync::Arc::default(),
+            fail_later_pages: false,
+            refresh_hours: Some(168),
+            second_feed: false,
+        };
+        let plan = FetchPlan {
+            seeds: &[],
+            taste_genres: &[],
+            starter_genres: &[],
+            region: "us",
+            budget: 6,
+            allowance: None,
+            exclude_series_sets: false,
+            followed: None,
+        };
+        let first = fetch_one_store(&library, &store, &plan).await;
+        assert_eq!(first.candidates.len(), 9);
+        assert_eq!(read.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // The answer is a day and an hour old, and the discover job's prune
+        // runs.
+        let feeds = library.store_feeds("us").await.unwrap();
+        let now = Utc::now();
+        library
+            .backdate_discover_store_call_for_test(
+                &feeds[0].call_key,
+                now - chrono::Duration::hours(25),
+            )
+            .await;
+        library
+            .prune_discover_store_calls(now - STORE_CALL_MAX_AGE, now - FEED_CALL_MAX_AGE)
+            .await
+            .unwrap();
+        // The next fetch reuses the weekly answer: no `readFeed`.
+        let again = fetch_one_store(&library, &store, &plan).await;
+        assert_eq!(read.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(again.candidates.len(), 9);
     }
 }

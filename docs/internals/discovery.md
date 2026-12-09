@@ -277,7 +277,9 @@ operator, a household user, or a portal identity) has a **subject key**
    its seed scope as the ranking saw it, authors, series and current
    prices included, shown on a card or not, in the order it merged
    them) and the wishlist queue it read (`queue`, a digest of every
-   queue entry with its store editions and prices). A
+   queue entry with its store editions and prices) and the store feed
+   shelves it read (`feeds`, a digest of each feed's heading and the
+   ranks of the store editions it lists). A
    ranking first reads the stored feed: when
    its `inputs` equal the input revisions as they stand now (all five,
    the library's and the catalog's included), the active taste is still
@@ -289,7 +291,8 @@ operator, a household user, or a portal identity) has a **subject key**
    deleted, or any edition's offer aging out, moves it, so rows a fetch
    wrote before it stopped partway are ranked once and then count as
    read), the wishlist queue digests as `queue` says (a wish's store
-   price can move with no taste revision), and
+   price can move with no taste revision), the feed shelves digest as
+   `feeds` says (another patron's fetch can refresh a feed's ranks), and
    none of the feed's cards is a book the library
    holds now (a purchase moves none of those revisions, so the cards are
    checked by ASIN, ISBN and product id as a ranking checks them, and
