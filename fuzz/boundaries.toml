@@ -400,6 +400,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk", "rust-sdk"]
 
+[targets.execute_many_admission]
+crate = "bookclerk-plugin-abi"
+boundary = "Execute-many statements a guest sends (DbStatement.parameterSets): shape, bind-type template, set cap and the guest SQL gate"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk", "rust-sdk"]
+
 [targets.cache_headers]
 crate = "bookclerk-cover"
 boundary = "If-None-Match on image requests, which decides a 304 answer; an image host's caching headers, which decide how long a fetched image is kept"

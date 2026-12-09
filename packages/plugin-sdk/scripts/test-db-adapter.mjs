@@ -28,6 +28,7 @@ const {
   guestReceiptFinalizeStatements,
   guestReplayPayload,
   runAdapterBatch,
+  runStatement,
   shouldSkipRemainingGuestWork,
 } = await import(join(dist, "db-adapter.js"));
 const { decodeExecuteStream } = await import(join(dist, "db-stream.js"));
@@ -831,3 +832,65 @@ async function readFrames(answer) {
 }
 
 console.log("db-adapter ok");
+
+// Execute-many: without runMany the runner runs one statement per set in
+// order and folds the results; with runMany it hands the statement over.
+{
+  const seen = [];
+  const txn = {
+    run: async (s) => {
+      seen.push(s.parameters.map((v) => v.value));
+      assert.deepEqual(s.parameterSets, []);
+      return { rows: [[s.parameters[0]]], columns: ["a"], rowsAffected: 1 };
+    },
+  };
+  const stmt = {
+    sql: "INSERT INTO t (a) VALUES (?) RETURNING a",
+    parameters: [],
+    kind: "execute",
+    maxRows: 10,
+    resultSelection: "rows",
+    parameterSets: [
+      { values: [{ kind: "int64", value: 1n }] },
+      { values: [{ kind: "int64", value: 2n }] },
+    ],
+  };
+  const folded = await runStatement(txn, stmt);
+  assert.deepEqual(seen, [[1n], [2n]]);
+  assert.equal(folded.rowsAffected, 2);
+  assert.deepEqual(folded.columns, ["a"]);
+  assert.deepEqual(
+    folded.rows.map((r) => r[0].value),
+    [1n, 2n],
+  );
+  let many = 0;
+  const viaMany = await runStatement(
+    {
+      run: async () => assert.fail("runMany should take it"),
+      runMany: async (s) => {
+        many = s.parameterSets.length;
+        return { rows: [], columns: [], rowsAffected: 2 };
+      },
+    },
+    stmt,
+  );
+  assert.equal(many, 2);
+  assert.equal(viaMany.rowsAffected, 2);
+  // A statement with no sets runs once through run().
+  const single = await runStatement(txn, {
+    ...stmt,
+    parameterSets: [],
+    parameters: [{ kind: "int64", value: 7n }],
+  });
+  assert.equal(single.rowsAffected, 1);
+  // maxRows bounds the rows of every set together: two one-row sets fit
+  // maxRows=2 but not maxRows=1, which fails inside the transaction.
+  assert.equal((await runStatement(txn, { ...stmt, maxRows: 2 })).rows.length, 2);
+  await assert.rejects(runStatement(txn, { ...stmt, maxRows: 1 }), (err) => {
+    assert.ok(err instanceof PluginError);
+    assert.equal(err.code, "limit_exceeded");
+    assert.match(err.message, /maxResultRows/);
+    return true;
+  });
+  console.log("execute-many runner ok");
+}

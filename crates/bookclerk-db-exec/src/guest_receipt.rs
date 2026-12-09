@@ -470,6 +470,7 @@ fn typed_exec(sql: &str, parameters: Vec<DbValue>) -> TypedDbStatement {
         kind: DbPlanStatementKind::Execute,
         max_rows: 0,
         result_selection: DbResultSelection::AffectedRows,
+        parameter_sets: Vec::new(),
     }
 }
 
@@ -613,6 +614,7 @@ mod tests {
                 kind,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }
         }
         let wrapped = |guest: Vec<TypedDbStatement>| {

@@ -680,8 +680,12 @@ impl SqliteProxy {
                 return Err(rusqlite_db_err(closed_for_shutdown()));
             }
             let binds = statement_binds(&statement);
+            // The connection's statement cache keeps the prepared form, so
+            // an execute-many statement run once per set, or a full
+            // multi-row chunk sent again, is compiled once.
             conn.conn
-                .execute(&statement.sql, rusqlite::params_from_iter(binds.iter()))
+                .prepare_cached(&statement.sql)
+                .and_then(|mut prepared| prepared.execute(rusqlite::params_from_iter(binds.iter())))
                 .map_err(rusqlite_db_err)?;
             let elapsed_ms = started.elapsed().as_millis();
             let rows_affected = conn.conn.changes();

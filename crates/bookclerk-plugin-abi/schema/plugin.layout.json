@@ -1165,7 +1165,7 @@
       "name": "AdapterStatement",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 3,
+      "pointerCount": 4,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -1229,6 +1229,19 @@
             "name": "ResolvedStatement"
           },
           "offset": 2
+        },
+        {
+          "name": "parameterSets",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "DbParameterSet"
+            }
+          },
+          "offset": 3
         }
       ]
     },
@@ -4467,7 +4480,7 @@
     "DbCapabilities": {
       "name": "DbCapabilities",
       "file": "plugin.capnp",
-      "dataWords": 10,
+      "dataWords": 11,
       "pointerCount": 0,
       "discriminantCount": 0,
       "discriminantOffset": 0,
@@ -4732,6 +4745,24 @@
             "kind": "uint32"
           },
           "offset": 19
+        },
+        {
+          "name": "maxParameterSets",
+          "codeOrder": 29,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 20
+        },
+        {
+          "name": "bulkInsert",
+          "codeOrder": 30,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 42
         }
       ]
     },
@@ -4886,6 +4917,29 @@
         }
       ]
     },
+    "DbParameterSet": {
+      "name": "DbParameterSet",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "values",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "DbValue"
+            }
+          },
+          "offset": 0
+        }
+      ]
+    },
     "DbRow": {
       "name": "DbRow",
       "file": "plugin.capnp",
@@ -4913,7 +4967,7 @@
       "name": "DbStatement",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 2,
+      "pointerCount": 3,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -4967,6 +5021,19 @@
             "name": "DbResultSelection"
           },
           "offset": 1
+        },
+        {
+          "name": "parameterSets",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "DbParameterSet"
+            }
+          },
+          "offset": 2
         }
       ]
     },

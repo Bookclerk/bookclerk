@@ -20,6 +20,7 @@ fn select(sql: &str) -> ExecuteRequest {
             kind: DbPlanStatementKind::Select,
             max_rows: 10,
             result_selection: DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         }],
         ..Default::default()
     }

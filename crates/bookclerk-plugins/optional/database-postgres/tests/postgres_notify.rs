@@ -181,6 +181,7 @@ fn exec(sql: &str, parameters: Vec<DbValue>) -> TypedDbStatement {
         kind: DbPlanStatementKind::Execute,
         max_rows: 0,
         result_selection: DbResultSelection::AffectedRows,
+        parameter_sets: Vec::new(),
     }
 }
 

@@ -104,7 +104,15 @@ pub(crate) fn wrap_guest_typed_request(
             // CREATE/DROP cannot run.
             if is_write(stmt.kind) && !bookclerk_plugin_abi::statement_is_ddl(&stmt.sql) {
                 stmt.sql = apply_write_predicate(&stmt.sql, stmt.kind, GUEST_RECEIPT_WRITE_GATE);
-                stmt.parameters.push(DbValue::Text(operation_id.clone()));
+                // The gate's bind follows the statement's own: on every
+                // set of an execute-many statement, else on its parameters.
+                if stmt.is_execute_many() {
+                    for set in &mut stmt.parameter_sets {
+                        set.push(DbValue::Text(operation_id.clone()));
+                    }
+                } else {
+                    stmt.parameters.push(DbValue::Text(operation_id.clone()));
+                }
             }
             statements.push(stmt);
         }
@@ -172,6 +180,7 @@ pub fn expired_receipt_prune(now: DateTime<Utc>, limit: u32) -> TypedDbStatement
         kind: DbPlanStatementKind::Execute,
         max_rows: 0,
         result_selection: DbResultSelection::AffectedRows,
+        parameter_sets: Vec::new(),
     }
 }
 
@@ -403,6 +412,7 @@ fn typed_exec(sql: &str, parameters: Vec<DbValue>) -> TypedDbStatement {
         kind: DbPlanStatementKind::Execute,
         max_rows: 0,
         result_selection: DbResultSelection::AffectedRows,
+        parameter_sets: Vec::new(),
     }
 }
 
@@ -414,6 +424,7 @@ fn typed_query(sql: &str, parameters: Vec<DbValue>) -> TypedDbStatement {
         kind: DbPlanStatementKind::Select,
         max_rows: 1,
         result_selection: DbResultSelection::Rows,
+        parameter_sets: Vec::new(),
     }
 }
 
@@ -468,6 +479,7 @@ mod replay_finalize {
                     kind: DbPlanStatementKind::Select,
                     max_rows: 1,
                     result_selection: DbResultSelection::Rows,
+                    parameter_sets: Vec::new(),
                 },
                 TypedDbStatement {
                     sql: "SELECT bump FROM bookclerk_slots WHERE slot_key = 'guest-read'".into(),
@@ -475,6 +487,7 @@ mod replay_finalize {
                     kind: DbPlanStatementKind::Select,
                     max_rows: 1,
                     result_selection: DbResultSelection::Rows,
+                    parameter_sets: Vec::new(),
                 },
             ],
             deadline_unix_ms: 0,
@@ -614,6 +627,7 @@ mod replay_finalize {
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::AffectedRows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -627,6 +641,7 @@ mod replay_finalize {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 1,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -650,6 +665,7 @@ mod replay_finalize {
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::AffectedRows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -681,6 +697,7 @@ mod replay_finalize {
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::AffectedRows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -753,6 +770,7 @@ mod replay_finalize {
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::AffectedRows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -805,6 +823,7 @@ mod replay_finalize {
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::AffectedRows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -849,6 +868,7 @@ mod tests {
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::AffectedRows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         }
@@ -924,6 +944,7 @@ mod tests {
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::Discard,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -956,6 +977,7 @@ mod tests {
                     kind: DbPlanStatementKind::Execute,
                     max_rows: 0,
                     result_selection: DbResultSelection::Discard,
+                    parameter_sets: Vec::new(),
                 },
                 TypedDbStatement {
                     sql: "INSERT INTO counters (id, n) VALUES (?, ?)".into(),
@@ -963,6 +985,7 @@ mod tests {
                     kind: DbPlanStatementKind::Execute,
                     max_rows: 0,
                     result_selection: DbResultSelection::AffectedRows,
+                    parameter_sets: Vec::new(),
                 },
             ],
             deadline_unix_ms: 0,
@@ -1354,6 +1377,7 @@ mod isolate_adapter_fixture {
             kind,
             max_rows: 0,
             result_selection,
+            parameter_sets: Vec::new(),
         }
     }
 

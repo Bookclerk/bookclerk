@@ -465,6 +465,7 @@ pub(crate) fn prove_plan_sql_op(
             kind: DbPlanStatementKind::Execute,
             max_rows: 0,
             result_selection: DbResultSelection::Discard,
+            parameter_sets: Vec::new(),
         }],
     };
     typecheck_execute_request(&req, env).map_err(|err| {
@@ -806,6 +807,7 @@ mod tests {
                 kind: bookclerk_plugin_abi::DbPlanStatementKind::Select,
                 max_rows: 8,
                 result_selection: bookclerk_plugin_abi::DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
         };
         let proofs = bookclerk_plugin_abi::typecheck_execute_request_proofs(&req, &env)
@@ -835,6 +837,7 @@ mod tests {
                     kind: bookclerk_plugin_abi::DbPlanStatementKind::Execute,
                     max_rows: 0,
                     result_selection: bookclerk_plugin_abi::DbResultSelection::Discard,
+                    parameter_sets: Vec::new(),
                 }],
             };
             bookclerk_plugin_abi::typecheck_execute_request_proofs(&one, &working)

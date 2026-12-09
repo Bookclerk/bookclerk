@@ -1,0 +1,1 @@
+0UPDATE books SET author_id = ? WHERE id = ?

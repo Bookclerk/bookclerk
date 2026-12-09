@@ -619,6 +619,7 @@ fn request_with_sql(sql: &str) -> bookclerk_plugin_abi::AdapterExecuteRequest {
                 kind: bookclerk_plugin_abi::DbPlanStatementKind::Select,
                 max_rows: 0,
                 result_selection: bookclerk_plugin_abi::DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         },

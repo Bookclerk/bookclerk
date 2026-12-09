@@ -11,7 +11,8 @@
 use bookclerk_library::{apply_plugin_migrations, prove_plugin_migration_sequence};
 use bookclerk_plugin_abi::{
     DbCapabilities, DbPlanStatementKind, DbResultSelection, DbValue, ExecuteReply, ExecuteRequest,
-    GuestSqlPolicy, PluginError, PluginMigration, PluginMigrationOp, TypedDbStatement,
+    GuestSqlPolicy, PluginError, PluginErrorCode, PluginMigration, PluginMigrationOp,
+    TypedDbStatement,
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
 use std::sync::atomic::AtomicBool;
@@ -120,6 +121,7 @@ fn stmt(sql: &str, parameters: Vec<DbValue>) -> TypedDbStatement {
         kind,
         max_rows: 0,
         result_selection,
+        parameter_sets: Vec::new(),
     }
 }
 
@@ -1725,4 +1727,68 @@ async fn over_cap_batch_is_a_typed_limit_error_before_execute() {
             .and_then(bookclerk_plugin_abi::LimitExceeded::from_details),
         Some(limit)
     );
+}
+
+/// Execute-many through the guest authorization and receipt path: every set
+/// is applied once, a same-token retry replays without applying again, and
+/// sets the gate cannot admit (wrong width, over `maxParameterSets`, a
+/// `SELECT`) are refused before anything runs.
+#[tokio::test]
+async fn binding_execute_many_applies_once_and_refuses_bad_sets() {
+    let db = binding_db().await;
+    apply_plugin_tables(
+        &db,
+        &["CREATE TABLE IF NOT EXISTS seen (id INTEGER PRIMARY KEY, title TEXT)"],
+    )
+    .await;
+    let many = |op: &str, sets: Vec<Vec<DbValue>>| {
+        let mut write = stmt("INSERT INTO seen (id, title) VALUES (?, ?)", vec![]);
+        write.result_selection = DbResultSelection::AffectedRows;
+        write.parameter_sets = sets;
+        req(op, vec![write])
+    };
+    let rows: Vec<Vec<DbValue>> = (1..=1500)
+        .map(|id| vec![DbValue::Int64(id), DbValue::Text(format!("t{id}"))])
+        .collect();
+    let first = run_binding_owned(&db, many("op-many", rows.clone()))
+        .await
+        .expect("execute-many insert");
+    assert_eq!(first.statements.len(), 1);
+    assert_eq!(first.statements[0].rows_affected, 1500);
+    let replay = run_binding_owned(&db, many("op-many", rows))
+        .await
+        .expect("same-token retry");
+    assert_eq!(replay.statements[0].rows_affected, 1500);
+    let count = db
+        .query_all_raw(Statement::from_string(
+            db.get_database_backend(),
+            "SELECT COUNT(*) AS c FROM seen",
+        ))
+        .await
+        .expect("count");
+    let count: i64 = count[0].try_get("", "c").expect("count value");
+    assert_eq!(count, 1500, "a retried execute-many applies once");
+
+    let wrong_width = many("op-width", vec![vec![DbValue::Int64(9001)]]);
+    let err = run_binding_owned(&db, wrong_width)
+        .await
+        .expect_err("one bind for two placeholders");
+    assert_eq!(err.code, PluginErrorCode::InvalidParams, "{err:?}");
+
+    let cap = DbCapabilities::advertised_sqlite().max_parameter_sets;
+    let over: Vec<Vec<DbValue>> = (0..=i64::from(cap))
+        .map(|i| vec![DbValue::Int64(10_000 + i), DbValue::Text("x".into())])
+        .collect();
+    let err = run_binding_owned(&db, many("op-over", over))
+        .await
+        .expect_err("over maxParameterSets");
+    assert!(err.to_string().contains("maxParameterSets"), "{err}");
+
+    let mut select = stmt("SELECT title FROM seen WHERE id = ?", vec![]);
+    select.max_rows = 1;
+    select.parameter_sets = vec![vec![DbValue::Int64(1)], vec![DbValue::Int64(2)]];
+    let err = run_binding_owned(&db, req("op-select", vec![select]))
+        .await
+        .expect_err("a SELECT takes no sets");
+    assert_eq!(err.code, PluginErrorCode::InvalidParams, "{err:?}");
 }

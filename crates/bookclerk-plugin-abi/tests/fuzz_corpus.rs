@@ -3984,3 +3984,92 @@ fn feed_reply_seeds_are_current() {
         );
     }
 }
+
+/// Seeds for execute-many requests (`DbStatement.parameterSets`) through the
+/// `ExecuteRequest` decoder `abi_decode` selects with `0`: the decoded
+/// request keeps every set in order.
+#[test]
+// Test helper: a request that does not encode is a failed test.
+#[allow(clippy::expect_used)]
+fn execute_many_request_seeds_are_current() {
+    use bookclerk_plugin_abi::{
+        decode_execute_request_bytes, encoded_execute_request_bytes, DbPlanStatementKind,
+        DbResultSelection, DbType, DbValue, ExecuteRequest, TypedDbStatement,
+    };
+    let request = |selection: DbResultSelection, max_rows: u32, sql: &str| ExecuteRequest {
+        operation_id: "op-many".into(),
+        request_hash: String::new(),
+        statements: vec![TypedDbStatement {
+            sql: sql.into(),
+            parameters: Vec::new(),
+            kind: DbPlanStatementKind::Execute,
+            max_rows,
+            result_selection: selection,
+            parameter_sets: vec![
+                vec![DbValue::Int64(1), DbValue::Text("a".into())],
+                vec![DbValue::Int64(2), DbValue::Null(DbType::Text)],
+                vec![DbValue::Int64(3), DbValue::Text("c".into())],
+            ],
+        }],
+        deadline_unix_ms: 0,
+    };
+    let insert = request(
+        DbResultSelection::AffectedRows,
+        0,
+        "INSERT INTO t (a, b) VALUES (?, ?) ON CONFLICT DO NOTHING",
+    );
+    let returning = request(
+        DbResultSelection::Rows,
+        10,
+        "INSERT INTO t (a, b) VALUES (?, ?) RETURNING a",
+    );
+    let insert_bytes = encoded_execute_request_bytes(&insert).expect("encode");
+    let returning_bytes = encoded_execute_request_bytes(&returning).expect("encode");
+    for (bytes, want) in [(&insert_bytes, &insert), (&returning_bytes, &returning)] {
+        let back = decode_execute_request_bytes(bytes).expect("decode");
+        assert_eq!(
+            back.statements[0].parameter_sets,
+            want.statements[0].parameter_sets
+        );
+    }
+    check_abi_decode_seeds(&[
+        ("execute_many_request.bin", 0, &insert_bytes),
+        ("execute_many_request_returning.bin", 0, &returning_bytes),
+    ]);
+}
+
+#[path = "../../../fuzz/oracles/execute_many_admission.rs"]
+mod execute_many_admission_oracle;
+
+/// Replays the `execute_many_admission` corpus through its shared oracle.
+#[test]
+fn fuzz_corpus_execute_many_admission_holds_invariants() {
+    for path in corpus_files("execute_many_admission") {
+        let data = std::fs::read(&path).expect("read");
+        execute_many_admission_oracle::check(&data);
+    }
+    // The gate admits a well-formed statement, so the oracle's "never
+    // admits what the rules refuse" is not vacuous.
+    use bookclerk_plugin_abi::{
+        validate_guest_execute_request_for_policy, DbPlanStatementKind, DbResultSelection, DbValue,
+        ExecuteRequest, GuestSqlPolicy, TypedDbStatement,
+    };
+    let request = ExecuteRequest {
+        operation_id: "op".into(),
+        request_hash: String::new(),
+        statements: vec![TypedDbStatement {
+            sql: "INSERT INTO notes (id, body) VALUES (?, ?)".into(),
+            parameters: Vec::new(),
+            kind: DbPlanStatementKind::Execute,
+            max_rows: 0,
+            result_selection: DbResultSelection::AffectedRows,
+            parameter_sets: vec![
+                vec![DbValue::Int64(1), DbValue::Text("a".into())],
+                vec![DbValue::Int64(2), DbValue::Text("b".into())],
+            ],
+        }],
+        deadline_unix_ms: 0,
+    };
+    validate_guest_execute_request_for_policy(&request, &GuestSqlPolicy::allow_tables(["notes"]))
+        .expect("the guest gate admits a well-formed execute-many insert");
+}

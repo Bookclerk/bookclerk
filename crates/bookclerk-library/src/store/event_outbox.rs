@@ -4291,6 +4291,7 @@ mod placeholder_tests {
                 kind: bookclerk_plugin_abi::DbPlanStatementKind::Select,
                 max_rows: 200,
                 result_selection: bookclerk_plugin_abi::DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
         };
         bookclerk_plugin_abi::typecheck_execute_request_proofs(
