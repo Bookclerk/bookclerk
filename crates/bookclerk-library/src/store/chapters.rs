@@ -1245,7 +1245,8 @@ impl LibraryStore {
         if self.chapter_list_complete(digest).await? {
             return Ok(());
         }
-        let mut batches = WriteBatches::new(self.db_capabilities(), "chapter list entry");
+        let mut batches = WriteBatches::new(self.db_capabilities(), "chapter list entry")
+            .folding_repeats(self.db_capabilities());
         for (position, chapter) in list.chapters().iter().enumerate() {
             let statement = batch::exec(
                 "INSERT OR IGNORE INTO chapter_list_entries \

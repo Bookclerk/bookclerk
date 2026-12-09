@@ -228,6 +228,7 @@ fn append_live_bump(
                 kind: DbPlanStatementKind::Select,
                 max_rows: 1,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             },
         ),
         // The library topic has no stamped table of its own; an acquire
@@ -244,6 +245,7 @@ fn append_live_bump(
                 kind: DbPlanStatementKind::Select,
                 max_rows: 1,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             },
         ),
         LiveTopic::Jobs
@@ -610,6 +612,7 @@ pub(super) fn typed(stmt: SqlStmt) -> TypedDbStatement {
             DbPlanStatementKind::Execute => DbResultSelection::AffectedRows,
             _ => DbResultSelection::Rows,
         },
+        parameter_sets: Vec::new(),
     }
 }
 

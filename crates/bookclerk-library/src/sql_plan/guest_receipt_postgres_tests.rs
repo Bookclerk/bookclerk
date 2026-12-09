@@ -40,6 +40,7 @@ async fn postgres_a_receipt_claimed_meanwhile_rolls_the_batch_back() {
             kind: DbPlanStatementKind::Execute,
             max_rows: 0,
             result_selection: DbResultSelection::AffectedRows,
+            parameter_sets: Vec::new(),
         }],
         deadline_unix_ms: 0,
     };

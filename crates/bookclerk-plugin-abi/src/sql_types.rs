@@ -1613,7 +1613,10 @@ fn typecheck_statement(
     if looks_like_index_ddl(sql) {
         return typecheck_index_ddl(index, sql, env);
     }
-    let binds: Vec<SqlType> = stmt.parameters.iter().map(sql_type_of_value).collect();
+    // An execute-many statement is checked once, against one representative
+    // bind per position; its sets agree on every position's type.
+    let template = crate::db_execute_many::bind_type_template(index, stmt)?;
+    let binds: Vec<SqlType> = template.iter().map(sql_type_of_value).collect();
     let mut cx = TypeCx {
         index,
         env,
@@ -4481,6 +4484,7 @@ mod tests {
             kind: DbPlanStatementKind::Select,
             max_rows: 0,
             result_selection: DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         }
     }
 

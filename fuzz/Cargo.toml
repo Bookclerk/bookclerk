@@ -365,6 +365,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "execute_many_admission"
+path = "fuzz_targets/execute_many_admission.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "guest_read_relay"
 path = "fuzz_targets/guest_read_relay.rs"
 test = false

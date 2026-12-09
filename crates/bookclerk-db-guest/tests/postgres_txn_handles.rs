@@ -67,6 +67,7 @@ fn one(op: &str, sql: &str, kind: DbPlanStatementKind) -> AdapterExecuteRequest 
                 kind,
                 max_rows,
                 result_selection,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         },

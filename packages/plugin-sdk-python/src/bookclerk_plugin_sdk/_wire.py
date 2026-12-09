@@ -7366,6 +7366,9 @@ def _write_db_statement(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_u16(0, _ord(A.DB_STATEMENT_KINDS, v["kind"], "DbStatementKind"))
     s.set_u32(1, v["maxRows"])
     s.set_u16(1, _ord(A.DB_RESULT_SELECTIONS, v["resultSelection"], "DbResultSelection"))
+    items = s.init_struct_list(2, len(v["parameterSets"]), 0, 1)
+    for item, elem in zip(items, v["parameterSets"], strict=True):
+        _db_parameter_set_codec.write(item, elem, caps)
 
 
 def _read_db_statement(s: _StructReader, caps: _CapTable) -> Any:
@@ -7375,17 +7378,34 @@ def _read_db_statement(s: _StructReader, caps: _CapTable) -> Any:
         "kind": _from_ord(A.DB_STATEMENT_KINDS, s.get_u16(0), "DbStatementKind"),
         "maxRows": s.get_u32(1),
         "resultSelection": _from_ord(A.DB_RESULT_SELECTIONS, s.get_u16(1), "DbResultSelection"),
+        "parameterSets": [_db_parameter_set_codec.read(item, caps) for item in s.get_struct_list(2, 0, 1)],
     }
 
 
-_db_statement_codec = _Codec(1, 2, _write_db_statement, _read_db_statement)
-"""Wire codec for ``DbStatement`` (1 data words, 2 pointers)."""
+_db_statement_codec = _Codec(1, 3, _write_db_statement, _read_db_statement)
+"""Wire codec for ``DbStatement`` (1 data words, 3 pointers)."""
+
+
+def _write_db_parameter_set(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["values"]), 2, 1)
+    for item, elem in zip(items, v["values"], strict=True):
+        _db_value_codec.write(item, elem, caps)
+
+
+def _read_db_parameter_set(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "values": [_db_value_codec.read(item, caps) for item in s.get_struct_list(0, 2, 1)],
+    }
+
+
+_db_parameter_set_codec = _Codec(0, 1, _write_db_parameter_set, _read_db_parameter_set)
+"""Wire codec for ``DbParameterSet`` (0 data words, 1 pointers)."""
 
 
 def _write_execute_request(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["operationId"])
     s.set_text(1, v["requestHash"])
-    items = s.init_struct_list(2, len(v["statements"]), 1, 2)
+    items = s.init_struct_list(2, len(v["statements"]), 1, 3)
     for item, elem in zip(items, v["statements"], strict=True):
         _db_statement_codec.write(item, elem, caps)
     s.set_u64(0, v["deadlineUnixMs"])
@@ -7395,7 +7415,7 @@ def _read_execute_request(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "operationId": s.get_text(0),
         "requestHash": s.get_text(1),
-        "statements": [_db_statement_codec.read(item, caps) for item in s.get_struct_list(2, 1, 2)],
+        "statements": [_db_statement_codec.read(item, caps) for item in s.get_struct_list(2, 1, 3)],
         "deadlineUnixMs": s.get_u64(0),
     }
 
@@ -7754,6 +7774,9 @@ def _write_adapter_statement(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_u16(1, _ord(A.DB_RESULT_SELECTIONS, v["resultSelection"], "DbResultSelection"))
     if v.get("proof") is not None:
         _resolved_statement_codec.write(s.init_struct(2, 0, 8), v["proof"], caps)
+    items = s.init_struct_list(3, len(v["parameterSets"]), 0, 1)
+    for item, elem in zip(items, v["parameterSets"], strict=True):
+        _db_parameter_set_codec.write(item, elem, caps)
 
 
 def _read_adapter_statement(s: _StructReader, caps: _CapTable) -> Any:
@@ -7764,17 +7787,18 @@ def _read_adapter_statement(s: _StructReader, caps: _CapTable) -> Any:
         "maxRows": s.get_u32(1),
         "resultSelection": _from_ord(A.DB_RESULT_SELECTIONS, s.get_u16(1), "DbResultSelection"),
         "proof": _resolved_statement_codec.read(s.get_struct(2, 0, 8), caps),
+        "parameterSets": [_db_parameter_set_codec.read(item, caps) for item in s.get_struct_list(3, 0, 1)],
     }
 
 
-_adapter_statement_codec = _Codec(1, 3, _write_adapter_statement, _read_adapter_statement)
-"""Wire codec for ``AdapterStatement`` (1 data words, 3 pointers)."""
+_adapter_statement_codec = _Codec(1, 4, _write_adapter_statement, _read_adapter_statement)
+"""Wire codec for ``AdapterStatement`` (1 data words, 4 pointers)."""
 
 
 def _write_adapter_execute_request(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["operationId"])
     s.set_text(1, v["requestHash"])
-    items = s.init_struct_list(2, len(v["statements"]), 1, 3)
+    items = s.init_struct_list(2, len(v["statements"]), 1, 4)
     for item, elem in zip(items, v["statements"], strict=True):
         _adapter_statement_codec.write(item, elem, caps)
     s.set_u64(0, v["deadlineUnixMs"])
@@ -7790,7 +7814,7 @@ def _read_adapter_execute_request(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "operationId": s.get_text(0),
         "requestHash": s.get_text(1),
-        "statements": [_adapter_statement_codec.read(item, caps) for item in s.get_struct_list(2, 1, 3)],
+        "statements": [_adapter_statement_codec.read(item, caps) for item in s.get_struct_list(2, 1, 4)],
         "deadlineUnixMs": s.get_u64(0),
         "isolation": _from_ord(A.ISOLATION_REQS, s.get_u16(4), "IsolationReq"),
         "receipt": _adapter_receipt_codec.read(s.get_struct(3, 1, 1), caps),
@@ -8123,6 +8147,8 @@ def _write_db_capabilities(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_u32(17, v["maxTransactionMillis"])
     s.set_u32(18, v["maxSnapshotMillis"])
     s.set_u32(19, v["maxAdapterHandles"])
+    s.set_u32(20, v["maxParameterSets"])
+    s.set_bool(42, v["bulkInsert"])
 
 
 def _read_db_capabilities(s: _StructReader, caps: _CapTable) -> Any:
@@ -8156,11 +8182,13 @@ def _read_db_capabilities(s: _StructReader, caps: _CapTable) -> Any:
         "maxTransactionMillis": s.get_u32(17),
         "maxSnapshotMillis": s.get_u32(18),
         "maxAdapterHandles": s.get_u32(19),
+        "maxParameterSets": s.get_u32(20),
+        "bulkInsert": s.get_bool(42),
     }
 
 
-_db_capabilities_codec = _Codec(10, 0, _write_db_capabilities, _read_db_capabilities)
-"""Wire codec for ``DbCapabilities`` (10 data words, 0 pointers)."""
+_db_capabilities_codec = _Codec(11, 0, _write_db_capabilities, _read_db_capabilities)
+"""Wire codec for ``DbCapabilities`` (11 data words, 0 pointers)."""
 
 
 def _write_db_bootstrap_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -8206,7 +8234,7 @@ def _write_db_capabilities_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> No
     kind = v["kind"]
     if kind == "ok":
         s.set_u16(0, 0)
-        _db_capabilities_codec.write(s.init_struct(0, 10, 0), v["value"], caps)
+        _db_capabilities_codec.write(s.init_struct(0, 11, 0), v["value"], caps)
     elif kind == "err":
         s.set_u16(0, 1)
         _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
@@ -8217,7 +8245,7 @@ def _write_db_capabilities_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> No
 def _read_db_capabilities_reply(s: _StructReader, caps: _CapTable) -> Any:
     disc = s.get_u16(0)
     if disc == 0:
-        return {"kind": "ok", "value": _db_capabilities_codec.read(s.get_struct(0, 10, 0), caps)}
+        return {"kind": "ok", "value": _db_capabilities_codec.read(s.get_struct(0, 11, 0), caps)}
     elif disc == 1:
         return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
     raise ValueError(f"unknown DbCapabilitiesReply union member: {disc}")

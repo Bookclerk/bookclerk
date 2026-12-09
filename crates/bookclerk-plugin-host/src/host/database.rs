@@ -1239,6 +1239,7 @@ async fn load_binding_sql_type_env_via(
                 kind: DbPlanStatementKind::Select,
                 max_rows: page,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
         };
         let stamped = stamp_adapter_request(req, &SqlTypeEnv::new(), route.isolation())
@@ -1325,6 +1326,7 @@ async fn load_binding_sql_schema_env(
                 kind: DbPlanStatementKind::Select,
                 max_rows: page,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
         };
         let stamped = stamp_adapter_request(req, &SqlTypeEnv::new(), route.isolation())
@@ -1402,6 +1404,7 @@ fn binding_sql_request(operation_id: String, sqls: Vec<String>) -> ExecuteReques
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::Discard,
+                parameter_sets: Vec::new(),
             })
             .collect(),
     }
@@ -1827,6 +1830,7 @@ impl ExternalDatabase {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 64,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
         };
         let reply = self
@@ -2552,6 +2556,7 @@ impl RpcDatabaseProxy {
             kind,
             max_rows: 0,
             result_selection: selection,
+            parameter_sets: Vec::new(),
         })
     }
 
@@ -2878,6 +2883,7 @@ impl ProxyDatabaseTrait for RpcDatabaseProxy {
             kind: DbPlanStatementKind::Select,
             max_rows: 1,
             result_selection: DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         };
         let req =
             RpcDatabaseProxy::typed_request(typed, format!("proxy-ping-{}", uuid::Uuid::new_v4()));
@@ -3352,6 +3358,7 @@ async fn exec_host_ddl_batch(
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::AffectedRows,
+                parameter_sets: Vec::new(),
             })
             .collect(),
         deadline_unix_ms: 0,
@@ -4330,6 +4337,7 @@ mod tests {
                         kind,
                         max_rows: 0,
                         result_selection: DbResultSelection::Rows,
+                        parameter_sets: Vec::new(),
                     }],
                     deadline_unix_ms: 0,
                 },
@@ -4812,6 +4820,7 @@ mode = "deny"
                     kind: DbPlanStatementKind::Select,
                     max_rows: 8,
                     result_selection: DbResultSelection::Rows,
+                    parameter_sets: Vec::new(),
                 }],
                 deadline_unix_ms: 0,
             })
@@ -4827,6 +4836,7 @@ mode = "deny"
                     kind: DbPlanStatementKind::Select,
                     max_rows: 8,
                     result_selection: DbResultSelection::Rows,
+                    parameter_sets: Vec::new(),
                 }],
                 deadline_unix_ms: 0,
             })
@@ -5028,6 +5038,7 @@ mode = "deny"
                     kind: DbPlanStatementKind::Execute,
                     max_rows: 0,
                     result_selection: DbResultSelection::Rows,
+                    parameter_sets: Vec::new(),
                 }],
                 deadline_unix_ms: 0,
             },
@@ -5337,6 +5348,7 @@ mode = "deny"
                 kind: DbPlanStatementKind::Select,
                 max_rows: 8,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -5453,6 +5465,7 @@ mode = "deny"
                 kind: DbPlanStatementKind::Select,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -5624,6 +5637,7 @@ mode = "deny"
                 kind: DbPlanStatementKind::Select,
                 max_rows: 1,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };

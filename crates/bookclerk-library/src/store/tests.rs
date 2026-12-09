@@ -7876,6 +7876,7 @@ fn guest_select(sql: &str) -> bookclerk_plugin_abi::ExecuteRequest {
             kind: DbPlanStatementKind::Select,
             max_rows: 8,
             result_selection: DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         }],
         deadline_unix_ms: 0,
     }

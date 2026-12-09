@@ -733,6 +733,7 @@ mod tests {
                     kind: DbPlanStatementKind::Execute,
                     max_rows: 0,
                     result_selection: DbResultSelection::AffectedRows,
+                    parameter_sets: Vec::new(),
                 },
                 TypedDbStatement {
                     sql: "INSERT INTO bookclerk_schema_migrations (version) VALUES (1)".into(),
@@ -740,6 +741,7 @@ mod tests {
                     kind: DbPlanStatementKind::Execute,
                     max_rows: 0,
                     result_selection: DbResultSelection::AffectedRows,
+                    parameter_sets: Vec::new(),
                 },
             ],
             deadline_unix_ms: 0,
@@ -789,6 +791,7 @@ mod tests {
                     kind: DbPlanStatementKind::Execute,
                     max_rows: 0,
                     result_selection: DbResultSelection::AffectedRows,
+                    parameter_sets: Vec::new(),
                 },
                 TypedDbStatement {
                     sql: "INSERT INTO t (n) VALUES (?)".into(),
@@ -796,6 +799,7 @@ mod tests {
                     kind: DbPlanStatementKind::Execute,
                     max_rows: 0,
                     result_selection: DbResultSelection::AffectedRows,
+                    parameter_sets: Vec::new(),
                 },
             ],
             deadline_unix_ms: 0,
@@ -854,6 +858,7 @@ mod tests {
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::AffectedRows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };

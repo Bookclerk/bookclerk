@@ -159,6 +159,66 @@ less room.
 > needs more statements than one request holds restructures the work, for
 > example by inserting from a staging table in one statement.
 
+## Writing many rows
+
+When every statement has the same SQL and only the values change, bind
+the rows to one statement instead of preparing one statement per row.
+`bindEach(rows)` (`bind_each(rows)` in Python and Rust) makes an
+execute-many statement: it runs once per row, in order, as one statement
+of its batch, so a thousand inserts take one statement of one request.
+
+Each cell is a tagged `DbValue`, as for `bind()`:
+
+```ts
+const insert = env.DB.prepare("INSERT INTO seen (id, title) VALUES (?, ?)").bindEach(
+  rows.map((r) => [
+    { kind: "int64", value: BigInt(r.id) },
+    { kind: "text", value: r.title },
+  ]),
+);
+const [result] = await env.DB.batch([insert]);
+// result.meta.changes is the total across every row
+```
+
+```python
+insert = self.env.DB.prepare("INSERT INTO seen (id, title) VALUES (?, ?)").bind_each(
+    [
+        [{"kind": "int64", "value": r["id"]}, {"kind": "text", "value": r["title"]}]
+        for r in rows
+    ]
+)
+[result] = await self.env.DB.batch([insert])
+```
+
+```rust
+let insert = db
+    .prepare("INSERT INTO seen (id, title) VALUES (?, ?)")
+    .bind_each(
+        rows.iter()
+            .map(|r| vec![DbValue::Int64(r.id), DbValue::Text(r.title.clone())])
+            .collect(),
+    );
+let results = db.batch(vec![insert], None).await?;
+```
+
+- `run()` reports the summed `changes`; with `RETURNING`, `all()` returns
+  every row's returned rows in row order.
+- Each row binds the same type at each position (or `NULL`). Mixing an
+  integer and text at one position is refused with `invalid_params`.
+- One statement holds at most the session's `maxParameterSets` rows (at
+  least 1,000 under v2), and its encoded bytes must fit the request like
+  any other statement. Split a longer row list into several `bindEach`
+  statements first: `chunk()` splits a list of statements into requests,
+  never one statement's rows, so it cannot rescue a statement that is
+  over either cap.
+- Only writes take rows: a `SELECT` or DDL with `bindEach` is refused.
+  An empty row list is refused too, so a forgotten filter cannot turn
+  into a silent no-op.
+- The result is the same as one statement per row in the same batch.
+  Adapters that advertise `bulkInsert` lower a plain `INSERT … VALUES`
+  to multi-row inserts; see
+  [Execute-many](sql-contract/v2.md#execute-many).
+
 ## Resumable writes
 
 `writeChunks()` (`write_chunks()` in Python and Rust) runs the `chunk()`

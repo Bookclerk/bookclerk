@@ -2792,6 +2792,7 @@ mod tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 1,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -2867,6 +2868,7 @@ mod tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -2965,6 +2967,7 @@ mod tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -4177,6 +4180,7 @@ mod tests {
                 kind,
                 max_rows,
                 result_selection,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         })

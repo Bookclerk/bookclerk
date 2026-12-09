@@ -87,6 +87,7 @@ fn like_req() -> ExecuteRequest {
             kind: DbPlanStatementKind::Select,
             max_rows: 0,
             result_selection: DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         }],
         deadline_unix_ms: 0,
     }
@@ -203,6 +204,7 @@ fn proxy_statement_to_typed(
         kind,
         max_rows: 0,
         result_selection: DbResultSelection::Rows,
+        parameter_sets: Vec::new(),
     })
 }
 

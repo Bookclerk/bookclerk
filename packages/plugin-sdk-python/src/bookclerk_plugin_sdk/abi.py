@@ -8727,6 +8727,12 @@ class DbStatement(TypedDict):
         kind: Statement classification.
         maxRows: Row cap for queries; `0` means adapter default.
         resultSelection: Which outcome parts to return.
+        parameterSets: Execute-many: when non-empty the statement runs once per set, in
+            order, inside the batch's transaction, and `parameters` must be empty. Each
+            set binds the statement's placeholders the way `parameters` would. Only
+            `execute` and `returning` statements take sets. The result sums
+            `rowsAffected` and concatenates returned rows in set order. At most
+            `maxParameterSets` sets.
     """
 
     sql: str
@@ -8734,6 +8740,17 @@ class DbStatement(TypedDict):
     kind: DbStatementKind
     maxRows: int
     resultSelection: DbResultSelection
+    parameterSets: list[DbParameterSet]
+
+
+class DbParameterSet(TypedDict):
+    """One row of binds for an execute-many statement (`parameterSets`).
+
+    Attributes:
+        values: Positional bind values, one per placeholder.
+    """
+
+    values: list[DbValue]
 
 
 class ExecuteRequest(TypedDict):
@@ -9092,6 +9109,8 @@ class AdapterStatement(TypedDict):
         maxRows: Row cap for queries; `0` means adapter default.
         resultSelection: Which outcome parts to return.
         proof: Typed proof bound to `sql`.
+        parameterSets: Execute-many bind sets, as `DbStatement.parameterSets`. The proof
+            covers every set: each set binds the same type at each position, or NULL.
     """
 
     sql: str
@@ -9100,6 +9119,7 @@ class AdapterStatement(TypedDict):
     maxRows: int
     resultSelection: DbResultSelection
     proof: ResolvedStatement
+    parameterSets: list[DbParameterSet]
 
 
 class AdapterExecuteRequest(TypedDict):
@@ -9556,6 +9576,13 @@ class DbCapabilities(TypedDict):
             every session of this adapter process. A begin past it waits for one to
             close, within the begin's lifetime, then fails with `unavailable`. `0` means
             the adapter offers no handles.
+        maxParameterSets: Most parameter sets one execute-many statement may carry
+            (`DbStatement.parameterSets`). `0` means the adapter takes no execute-many
+            statements. Each set is still held to `maxBinds` and `maxPayloadBytes`, and
+            the whole request to `maxRequestBytes`.
+        bulkInsert: The adapter lowers a qualifying execute-many `INSERT` to fewer
+            physical statements (multi-row `INSERT`) instead of one per set. Results are
+            the same either way; this only advertises the acceleration.
     """
 
     sqlContractVersion: int
@@ -9587,6 +9614,8 @@ class DbCapabilities(TypedDict):
     maxTransactionMillis: int
     maxSnapshotMillis: int
     maxAdapterHandles: int
+    maxParameterSets: int
+    bulkInsert: bool
 
 
 class DbBootstrapReplyOk(TypedDict):
@@ -10929,6 +10958,7 @@ __all__ = [
     "DbColumn",
     "DbRow",
     "DbStatement",
+    "DbParameterSet",
     "ExecuteRequest",
     "SqlSpan",
     "TextCollateSite",
