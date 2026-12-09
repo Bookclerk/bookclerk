@@ -398,9 +398,9 @@ describe("Open Library import", () => {
     await runImport(params, runner(), store, memorySource(file), SMALL);
     await assert.rejects(
       runImport(params, runner(), store, memorySource(file), SMALL, "instance-2"),
-      /claimed by another/,
+      /ol-a is live/,
     );
-    // A live generation from before claims existed is refused too.
+    // Without a claim the live check still refuses it.
     await store.delete([claimPath("ol-a")]);
     await assert.rejects(checkGenerationStep(store, "ol-a", "instance-2"), /ol-a is live/);
     // Another import cannot take a claimed name, even before any file exists.
@@ -410,6 +410,8 @@ describe("Open Library import", () => {
     await store.put(claimPath("ol-bad"), new TextEncoder().encode("{"));
     await assert.rejects(checkGenerationStep(store, "ol-bad", "instance-1"), /claimed by another/);
     await store.put(indexPath("ol-b", 0), Uint8Array.of(1));
+    // The owner's retry is refused as well: owning the claim is not a pass.
+    await assert.rejects(checkGenerationStep(store, "ol-b", "import"), /already has index files/);
     await assert.rejects(
       runImport({ ...params, generation: "ol-b" }, runner(), store, memorySource(file), SMALL),
       /already has index files/,

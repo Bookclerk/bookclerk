@@ -456,11 +456,10 @@ export function claimPath(generation: string): string {
 }
 
 /**
- * Claims a generation for one import and refuses one whose files may
- * already be served. The claim is written only if absent, so of two
- * imports started with the same name only one gets it; the owner's own
- * retries pass. A new claim is also refused for the live generation or one
- * with index files from before claims existed.
+ * Refuses a generation whose files may already be served (the live one,
+ * or one with index files), then claims it for one import. The claim is
+ * written only if absent, so of two imports started with the same name
+ * only one gets it; the owner's own retries pass.
  *
  * @param store - The bucket.
  * @param generation - The generation to build.
@@ -473,18 +472,9 @@ export async function checkGenerationStep(
   generation: string,
   owner: string,
 ): Promise<void> {
-  const claim = new TextEncoder().encode(JSON.stringify({ owner }));
-  if (!(await store.putIfAbsent(claimPath(generation), claim))) {
-    const held = await store.get(claimPath(generation));
-    let holder: unknown;
-    try {
-      holder = (JSON.parse(new TextDecoder().decode(held)) as { owner?: unknown }).owner;
-    } catch {
-      holder = undefined;
-    }
-    if (holder === owner) return;
-    throw new Error(`generation ${generation} is claimed by another import; pick a new name`);
-  }
+  // Checked on every attempt, the owner's retries included: the step's
+  // result is kept once it succeeds, so it never runs after this import
+  // has written index files of its own.
   const manifest = await store.get(MANIFEST_KEY);
   if (manifest !== undefined) {
     let live: unknown;
@@ -498,6 +488,17 @@ export async function checkGenerationStep(
   }
   if ((await store.list(`index/${generation}/`)).keys.length > 0)
     throw new Error(`generation ${generation} already has index files; pick a new name`);
+  const claim = new TextEncoder().encode(JSON.stringify({ owner }));
+  if (await store.putIfAbsent(claimPath(generation), claim)) return;
+  const held = await store.get(claimPath(generation));
+  let holder: unknown;
+  try {
+    holder = (JSON.parse(new TextDecoder().decode(held)) as { owner?: unknown }).owner;
+  } catch {
+    holder = undefined;
+  }
+  if (holder !== owner)
+    throw new Error(`generation ${generation} is claimed by another import; pick a new name`);
 }
 
 /**
