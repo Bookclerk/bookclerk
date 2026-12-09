@@ -137,8 +137,9 @@ def fetch(work: str) -> list[dict[str, Any]]:
     path = os.path.join(work, WORKS_FILE)
     if os.path.exists(path):
         return json.load(open(path))
-    works = {}
-    for kind, subjects in SUBJECTS.items():
+    index = path + ".index"
+    works: dict[str, dict[str, Any]] = json.load(open(index)) if os.path.exists(index) else {}
+    for kind, subjects in ({} if works else SUBJECTS).items():
         for subject in subjects:
             for offset in range(0, PER_SUBJECT, 200):
                 d = get(f"https://openlibrary.org/subjects/{subject}.json?limit=200&offset={offset}")
@@ -151,6 +152,7 @@ def fetch(work: str) -> list[dict[str, Any]]:
                         entry["kinds"].append(kind)
                 time.sleep(0.5 if not SUB else 1.0)
             print(kind, subject, len(works), file=sys.stderr)
+    json.dump(works, open(index, "w"))
     single = [w for w in works.values() if len(w["kinds"]) == 1]
 
     def detail(w: dict[str, Any]) -> dict[str, Any]:
@@ -198,9 +200,17 @@ def fetch_sub_details(
         low = subject.lower()
         return any(name in low for name in names)
 
-    out = []
-    per = {}
+    # A run stopped part-way resumes after the last kind it finished.
+    out: list[dict[str, Any]] = []
+    if os.path.exists(path + ".partial"):
+        out = json.load(open(path + ".partial"))
+    per: dict[str, int] = {}
+    for w in out:
+        per[w["kinds"][0]] = per.get(w["kinds"][0], 0) + 1
+    finished = set(per)
     for kind, family, _ in SUB_KINDS:
+        if kind in finished:
+            continue
         works = sorted((w for w in single if w["kinds"] == [kind]), key=lambda w: w["key"])
         at = 0
         while per.get(kind, 0) < WANT_PER_KIND and at < len(works):
