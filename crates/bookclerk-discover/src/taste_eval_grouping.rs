@@ -405,15 +405,17 @@ fn choose(scored: Vec<(Vec<usize>, f64)>, works: usize, limits: Limits) -> Vec<u
     }
     let Some(best) = best else { return one };
     let wanted = (works / limits.per_group).clamp(2, limits.most);
+    // The slack only buys more groups: of the splits with more groups than
+    // the best and a score within it, the one with the most groups wins,
+    // the higher score breaking a tie; with none, the best stands.
     let kept = held
         .iter()
         .enumerate()
         .filter(|(_, (groups, score, _))| {
-            *groups <= wanted && *groups >= held[best].0 && *score >= SLACK * held[best].1
+            *groups <= wanted && *groups > held[best].0 && *score >= SLACK * held[best].1
         })
-        .map(|(at, _)| at)
-        .next_back()
-        .unwrap_or(best);
+        .max_by(|(_, (ga, sa, _)), (_, (gb, sb, _))| ga.cmp(gb).then(sa.total_cmp(sb)))
+        .map_or(best, |(at, _)| at);
     held.swap_remove(kept).2
 }
 
@@ -654,9 +656,9 @@ fn emerge(
     loop {
         let mut cost = vec![0.0_f64; new + 1];
         let mut size = vec![0_usize; new + 1];
+        // The weights already count old evidence at OLD_RECENCY (build).
         for (at, group) in assigned.iter().enumerate() {
-            let recency = if recent[at] { 1.0 } else { OLD_RECENCY };
-            cost[*group] += points.weights[at] * recency;
+            cost[*group] += points.weights[at];
             size[*group] += 1;
         }
         let live: Vec<usize> = (0..=new).filter(|group| size[*group] > 0).collect();
@@ -1181,6 +1183,9 @@ fn jitter_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping], 
 
 /// Grows tastes of 40 works by 10 works of the same kinds ten times, and
 /// counts the groups each rebuild continues.
+///
+/// A small kind can run out before the last round: a round that adds no
+/// work is not counted, and the table gives the works a taste ended with.
 fn growth_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping], scale: &Scale) {
     writeln!(
         report,
@@ -1189,10 +1194,10 @@ fn growth_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping], 
     .unwrap();
     writeln!(
         report,
-        "| Grouping | Tastes | Groups kept | Groups at 40 | Groups at 140 |"
+        "| Grouping | Tastes | Groups kept | Groups at 40 | Works at the end | Groups at the end |"
     )
     .unwrap();
-    writeln!(report, "| --- | --- | --- | --- | --- |").unwrap();
+    writeln!(report, "| --- | --- | --- | --- | --- | --- |").unwrap();
     let kinds = by_kind(fixture);
     if kinds.len() < 3 {
         return;
@@ -1202,6 +1207,7 @@ fn growth_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping], 
         let mut total = 0;
         let mut first_groups = 0.0;
         let mut last_groups = 0.0;
+        let mut last_works = 0.0;
         let mut tastes = 0;
         for at in 0..kinds.len().min(scale.kinds) {
             let three: Vec<&(&str, Vec<usize>)> =
@@ -1231,7 +1237,11 @@ fn growth_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping], 
             let mut built = build(fixture, &seeds, *grouping, None);
             first_groups += float(built.groups.len());
             for _ in 0..10 {
+                let before = seeds.len();
                 take(&mut dice, &mut pools, 10, &mut seeds);
+                if seeds.len() == before {
+                    break;
+                }
                 let next = build(fixture, &seeds, *grouping, Some(&built));
                 let (c, t) = kept(&built, &next);
                 continued += c;
@@ -1239,15 +1249,17 @@ fn growth_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping], 
                 built = next;
             }
             last_groups += float(built.groups.len());
+            last_works += float(seeds.len());
             tastes += 1;
         }
         let n = float(tastes);
         writeln!(
             report,
-            "| {} | {tastes} | {:.2} | {:.1} | {:.1} |",
+            "| {} | {tastes} | {:.2} | {:.1} | {:.0} | {:.1} |",
             grouping.name(),
             float(continued) / float(total.max(1)),
             first_groups / n,
+            last_works / n,
             last_groups / n,
         )
         .unwrap();
@@ -1312,12 +1324,15 @@ fn new_interest_table(
                     .copied()
                     .filter(|book| !taken.contains(book))
                     .collect();
-                let own: Vec<usize> = kinds[at % kinds.len()]
-                    .1
-                    .iter()
-                    .copied()
+                // The control's 3 come from what the three old kinds have
+                // left, so both trials add 3 recent works.
+                let own: Vec<usize> = (0..3)
+                    .flat_map(|i| kinds[(at + i) % kinds.len()].1.iter().copied())
                     .filter(|book| !taken.contains(book))
                     .collect();
+                if fourth.len() < 3 || own.len() < 3 {
+                    continue;
+                }
                 let before = build(fixture, &old, *grouping, None);
                 for (newcomers, is_new) in
                     [(dice.draw(&fourth, 3), true), (dice.draw(&own, 3), false)]
@@ -1349,9 +1364,9 @@ fn new_interest_table(
             report,
             "| {} | {tastes} | {:.2} | {:.2} | {:.2} |",
             grouping.name(),
-            float(detected) / float(tastes),
+            float(detected) / float(tastes.max(1)),
             float(continued) / float(total.max(1)),
-            float(false_alarms) / float(tastes),
+            float(false_alarms) / float(tastes.max(1)),
         )
         .unwrap();
     }
@@ -1639,7 +1654,7 @@ fn grouping_variants() {
     let open = folder("BOOKCLERK_TASTE_GROUPING_DIR");
     let sub = folder("BOOKCLERK_TASTE_GROUPING_SUB_DIR");
     let report = measure(
-        &super::fixture(),
+        &super::parse_fixture(super::FIXTURE.lines(), "run7"),
         open.as_ref().map(|read| read as Read<'_>),
         sub.as_ref().map(|read| read as Read<'_>),
         &FULL,

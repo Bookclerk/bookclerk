@@ -22,6 +22,7 @@ harness's genre-word kinds cannot tell sub-genres apart. `fetch-sub` runs
 the fetch step alone (no model needed), throttled for Open Library.
 """
 import concurrent.futures as cf
+import hashlib
 import json
 import math
 import os
@@ -71,7 +72,8 @@ THREADS = 2
 WORKS_FILE = "works.json"
 
 # The sub-genre set: close kinds in five families, each its own kind.
-SUB = os.environ.get("TASTE_FIXTURE_SET") == "sub"
+# `fetch-sub` always fetches the sub-genre set, whatever the environment says.
+SUB = os.environ.get("TASTE_FIXTURE_SET") == "sub" or sys.argv[1:2] == ["fetch-sub"]
 if SUB:
     SUB_KINDS = [
         # (kind label, family label, subjects)
@@ -115,6 +117,18 @@ def get(url: str) -> Any:
     return None
 
 
+def dump(value: Any, path: str) -> None:
+    """Writes JSON to `path` through a temporary file, so a stopped run never leaves half a cache."""
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(value, f)
+    os.replace(tmp, path)
+
+
+# The entities the daemon's `plain_description` decodes, in its order.
+ENTITIES = [("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&#39;", "'"), ("&apos;", "'"), ("&amp;", "&")]
+
+
 def kinds_of(line: str) -> list[str]:
     line = line.lower()
     return [k for k, words in KINDS if any(w in line for w in words)]
@@ -129,6 +143,8 @@ def clean(desc: Any) -> str:
     desc = re.split(r"\n-{3,}|\n\*{3,}|\(\[source\]|\nSource:", desc)[0]
     desc = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", desc)
     desc = re.sub(r"<[^>]+>", " ", desc)
+    for entity, char in ENTITIES:
+        desc = desc.replace(entity, char)
     desc = re.sub(r"\s+", " ", desc).strip()
     return desc
 
@@ -139,10 +155,13 @@ def fetch(work: str) -> list[dict[str, Any]]:
         return json.load(open(path))
     index = path + ".index"
     works: dict[str, dict[str, Any]] = json.load(open(index)) if os.path.exists(index) else {}
+    failed = 0
     for kind, subjects in ({} if works else SUBJECTS).items():
         for subject in subjects:
             for offset in range(0, PER_SUBJECT, 200):
                 d = get(f"https://openlibrary.org/subjects/{subject}.json?limit=200&offset={offset}")
+                if d is None:
+                    failed += 1
                 for w in (d or {}).get("works", []):
                     k = w["key"]
                     entry = works.setdefault(k, {"key": k, "title": w.get("title", ""),
@@ -152,7 +171,12 @@ def fetch(work: str) -> list[dict[str, Any]]:
                         entry["kinds"].append(kind)
                 time.sleep(0.5 if not SUB else 1.0)
             print(kind, subject, len(works), file=sys.stderr)
-    json.dump(works, open(index, "w"))
+    # A page that never answered would leave the index short for good, so
+    # only a complete index is kept for the next run.
+    if failed:
+        print("subject pages failed", failed, "- index not cached", file=sys.stderr)
+    else:
+        dump(works, index)
     single = [w for w in works.values() if len(w["kinds"]) == 1]
 
     def detail(w: dict[str, Any]) -> dict[str, Any]:
@@ -178,7 +202,7 @@ def fetch(work: str) -> list[dict[str, Any]]:
             continue
         per[kind] = per.get(kind, 0) + 1
         out.append(w)
-    json.dump(out, open(path, "w"))
+    dump(out, path)
     print("kept", len(out), per, file=sys.stderr)
     return out
 
@@ -227,8 +251,8 @@ def fetch_sub_details(
                 per[kind] = per.get(kind, 0) + 1
                 out.append(w)
         print("kind", kind, per.get(kind, 0), "of", len(works), file=sys.stderr)
-        json.dump(out, open(path + ".partial", "w"))
-    json.dump(out, open(path, "w"))
+        dump(out, path + ".partial")
+    dump(out, path)
     print("kept", len(out), per, file=sys.stderr)
     return out
 
@@ -310,16 +334,21 @@ def main() -> None:
             entry["t1"] = [want(head + "\n" + desc)]
         plan.append(entry)
     print("texts", len(texts), file=sys.stderr)
+    digest = hashlib.sha256(json.dumps(texts).encode()).hexdigest()
     for model in model_ids:
+        # The cache is keyed by the texts it embedded, so a changed fixture
+        # or chunking rule embeds again instead of reusing stale vectors.
         cache = os.path.join(work, f"vectors-{'sub-' if SUB else ''}{model}.json")
-        if not os.path.exists(cache):
+        cached = json.load(open(cache)) if os.path.exists(cache) else {}
+        if cached.get("digest") != digest:
             payload = json.dumps([{"text": t, "query": False} for t in texts])
             started = time.time()
             res = subprocess.run([binary, models, ort, model], input=payload.encode(),
                                  capture_output=True, check=True)
-            json.dump(json.loads(res.stdout), open(cache, "w"))
+            cached = {"digest": digest, "vectors": json.loads(res.stdout)["vectors"]}
+            dump(cached, cache)
             print(model, "embedded in", round(time.time() - started), "s", file=sys.stderr)
-        vectors = json.load(open(cache))["vectors"]
+        vectors = cached["vectors"]
         folder = os.path.join(out, model)
         os.makedirs(folder, exist_ok=True)
         if SUB:

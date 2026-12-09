@@ -4379,7 +4379,7 @@ export interface TasteRadarQuery {
   series?: string | null;
   /** Its genres or categories, as one line. */
   genres?: string | null;
-  /** Its synopsis, embedded whole in pieces; the text fields take at most 16,384 bytes together. */
+  /** Its synopsis, embedded in pieces of whole sentences of up to 1,600 characters, at most 16 pieces; the text fields take at most 16,384 bytes together. */
   description?: string | null;
 }
 
