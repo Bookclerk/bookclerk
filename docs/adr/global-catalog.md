@@ -127,9 +127,27 @@ Measured on a 40 MB slice of a real editions dump (184,569 editions):
 DuckDB writes the same files about twelve times faster, but needs a job
 outside Workers; the Workflow writes them itself.
 
+A full pass is about 2 CPU-hours, mostly hashing identifiers and parsing
+JSON: cents at Workers' CPU pricing. To keep it there and to keep the CDN
+cache warm:
+
+- The import starts only when Open Library has published a new dump.
+- Each dump line carries its record's `last_modified` time before the
+  JSON. A line older than the previous dump is unchanged and is not
+  parsed or hashed; its key is only read to find deleted records. Most
+  of the CPU goes only to the few percent of records that changed.
+- Changed records are published as delta files, the same format as the
+  hourly overlay deltas, so the base files and their cached copies stay
+  as they are. The base is rewritten (compacted) every four months, or
+  sooner if the deltas outgrow a tenth of it.
+- The previous generation of base files is deleted a week after a
+  compaction, so storage holds one copy.
+- Record files use ZSTD, about 12% smaller; the index files keep Snappy,
+  which decodes faster on the lookup path.
+
 ### Wikidata import
 
-A second monthly import reads Wikidata's weekly JSON dump (CC0, about 130
+A second import reads Wikidata's weekly JSON dump (CC0, about 130
 to 150 GB gzip) through the same resumable decoder and keeps only
 book-related items: those with an Open Library ID (P648) or an ISBN (P212,
 P957), and the people and series they link to. It adds what Open Library
@@ -146,12 +164,32 @@ To keep it cheap:
 - A plain text check for the identifier properties skips every entity
   that cannot be a book before its JSON is parsed; only a few million of
   more than 110 million items survive.
-- The full pass runs monthly. Between passes, a scheduled job polls
-  Wikidata's recent changes and refetches only the tracked items that
-  changed.
+- The full pass runs every four months. Between passes, a scheduled job
+  polls Wikidata's recent changes and refetches only the tracked items
+  that changed.
 
 A full pass is about 6 to 10 CPU-hours (estimated from the decoder's
-measured speed), a few dollars a month at Workers' CPU pricing.
+measured speed), about a dollar a month averaged over four months at
+Workers' CPU pricing.
+
+### Podcast Index import
+
+Podcast Index publishes its feeds as a weekly SQLite database (about
+1.8 GB as a tarball). A Worker cannot open a database that size, so a
+Container runs this import:
+
+- It starts only when the dump's `Last-Modified` header changes, and
+  runs monthly; new podcasts reach the catalog from nodes in between.
+- It unpacks the tarball straight to disk without keeping the archive,
+  filters in SQLite itself (dead feeds, feeds with no episodes, duplicate
+  podcast GUIDs), and writes only feeds whose last update is newer than
+  the previous run, as delta files.
+- DuckDB writes the Parquet files, about twelve times faster than
+  hyparquet-writer.
+
+A run fits a `standard-1` instance (4 GiB memory, 8 GB disk) and a few
+CPU-minutes, inside the Containers allowance that the Workers Paid plan
+includes (375 vCPU-minutes and 25 GiB-hours a month).
 
 ### Contributions, trust and access
 
@@ -198,7 +236,7 @@ in the plugin contract and all three SDKs together.
 
 - Running costs stay near R2's free tier at launch: storage beyond 10 GB
   is a few cents a month, and CDN cache hits are not bucket reads.
-- Updates to the base wait for the monthly import; node contributions
+- Updates to the base wait for the next import; node contributions
   appear within an hour through the overlay deltas.
 - Every untrusted boundary here (dump lines, gzip data, identifiers, and
   later contribution batches and the plugin's reads) ships with fuzz
