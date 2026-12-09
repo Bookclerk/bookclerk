@@ -879,7 +879,7 @@ fn at_least(part: f64, whole: f64, of: (usize, usize)) -> bool {
 
 /// `count` as a float; the counts here are of works, far below the
 /// integers f64 holds exactly.
-fn count(count: usize) -> f64 {
+pub(crate) fn count(count: usize) -> f64 {
     f64::from(u32::try_from(count).unwrap_or(u32::MAX))
 }
 

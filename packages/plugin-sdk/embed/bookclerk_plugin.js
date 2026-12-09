@@ -20381,336 +20381,335 @@ function mergeDescribe(base, guest) {
     ...configOptions === void 0 ? {} : { configOptions }
   };
 }
-function createInvocationAdapter() {
-  return class InvocationAdapter extends WorkerEntrypoint {
-    #manifest() {
-      return parseJsonBinding(this.env.PLUGIN_DESCRIBE) ?? {};
+var InvocationAdapter = class extends WorkerEntrypoint {
+  #manifest() {
+    return parseJsonBinding(this.env.PLUGIN_DESCRIBE) ?? {};
+  }
+  #author() {
+    if (this.env.PLUGIN)
+      return settledAuthor(this.env.PLUGIN);
+    throw PluginError.fromWire("unavailable", "PLUGIN binding missing");
+  }
+  #named(name) {
+    const binding = ENTRYPOINT_BINDINGS[name];
+    const stub = binding ? this.env[binding] : void 0;
+    if (!stub) {
+      throw PluginError.fromWire("unsupported", `${name} entrypoint not exported`);
     }
-    #author() {
-      if (this.env.PLUGIN)
-        return settledAuthor(this.env.PLUGIN);
-      throw PluginError.fromWire("unavailable", "PLUGIN binding missing");
+    return settledNamed(stub);
+  }
+  /**
+   * Turn the bridge context into the author-facing one: the host's events,
+   * database, and queue grant tokens become `EVENTS` / `env.<BINDING>`
+   * stubs and never reach the author.
+   *
+   * @param ctx - Bridge context from the launcher.
+   * @returns Author-facing granted context.
+   */
+  #bindContext(ctx) {
+    const source = ctx && typeof ctx === "object" ? ctx : {};
+    const { eventsToken, notifyToken, aiToken, databases, queues, kv, buckets, sockets, originToken, webhooksToken, ...rest } = source;
+    const bound = rest;
+    const granted = this.env.GRANTED;
+    if (typeof eventsToken === "string" && eventsToken && granted) {
+      bound.events = new SettledTarget(new GrantedEvents(granted, { Authorization: `Bearer ${eventsToken}` }), EVENTS_METHODS);
     }
-    #named(name) {
-      const binding = ENTRYPOINT_BINDINGS[name];
-      const stub = binding ? this.env[binding] : void 0;
-      if (!stub) {
-        throw PluginError.fromWire("unsupported", `${name} entrypoint not exported`);
-      }
-      return settledNamed(stub);
+    if (typeof notifyToken === "string" && notifyToken && granted) {
+      bound.notify = new SettledTarget(new GrantedNotify(granted, { Authorization: `Bearer ${notifyToken}` }), NOTIFY_METHODS);
     }
-    /**
-     * Turn the bridge context into the author-facing one: the host's events,
-     * database, and queue grant tokens become `EVENTS` / `env.<BINDING>`
-     * stubs and never reach the author.
-     *
-     * @param ctx - Bridge context from the launcher.
-     * @returns Author-facing granted context.
-     */
-    #bindContext(ctx) {
-      const source = ctx && typeof ctx === "object" ? ctx : {};
-      const { eventsToken, notifyToken, aiToken, databases, queues, kv, buckets, sockets, originToken, webhooksToken, ...rest } = source;
-      const bound = rest;
-      const granted = this.env.GRANTED;
-      if (typeof eventsToken === "string" && eventsToken && granted) {
-        bound.events = new SettledTarget(new GrantedEvents(granted, { Authorization: `Bearer ${eventsToken}` }), EVENTS_METHODS);
-      }
-      if (typeof notifyToken === "string" && notifyToken && granted) {
-        bound.notify = new SettledTarget(new GrantedNotify(granted, { Authorization: `Bearer ${notifyToken}` }), NOTIFY_METHODS);
-      }
-      if (typeof aiToken === "string" && aiToken && granted) {
-        bound.ai = new SettledTarget(new GrantedAi(granted, { Authorization: `Bearer ${aiToken}` }), AI_METHODS);
-      }
-      if (databases && typeof databases === "object" && !Array.isArray(databases) && granted) {
-        const named2 = [];
-        for (const [name, token] of Object.entries(databases)) {
-          if (!name || typeof token !== "string" || !token)
-            continue;
-          named2.push({
-            name,
-            transport: new GrantedDatabase(granted, { Authorization: `Bearer ${token}` })
-          });
-        }
-        if (named2.length > 0)
-          bound.databases = named2;
-      }
-      if (queues && typeof queues === "object" && !Array.isArray(queues) && granted) {
-        const named2 = [];
-        for (const [name, token] of Object.entries(queues)) {
-          if (!name || typeof token !== "string" || !token)
-            continue;
-          named2.push({
-            name,
-            queue: new SettledTarget(new GrantedQueue(granted, { Authorization: `Bearer ${token}` }), QUEUE_METHODS)
-          });
-        }
-        if (named2.length > 0)
-          bound.queues = named2;
-      }
-      if (kv && typeof kv === "object" && !Array.isArray(kv) && granted) {
-        const named2 = [];
-        for (const [name, token] of Object.entries(kv)) {
-          if (!name || typeof token !== "string" || !token)
-            continue;
-          named2.push({
-            name,
-            kv: new SettledTarget(new GrantedKv(granted, { Authorization: `Bearer ${token}` }), KV_METHODS)
-          });
-        }
-        if (named2.length > 0)
-          bound.kv = named2;
-      }
-      if (buckets && typeof buckets === "object" && !Array.isArray(buckets) && granted) {
-        const named2 = [];
-        for (const [name, token] of Object.entries(buckets)) {
-          if (!name || typeof token !== "string" || !token)
-            continue;
-          named2.push({
-            name,
-            bucket: new SettledTarget(new GrantedBucket(granted, { Authorization: `Bearer ${token}` }), BUCKET_METHODS)
-          });
-        }
-        if (named2.length > 0)
-          bound.buckets = named2;
-      }
-      if (sockets && typeof sockets === "object" && !Array.isArray(sockets) && granted) {
-        const named2 = [];
-        for (const [name, token] of Object.entries(sockets)) {
-          if (!name || typeof token !== "string" || !token)
-            continue;
-          named2.push({
-            name,
-            sockets: new GrantedSockets(granted, { Authorization: `Bearer ${token}` })
-          });
-        }
-        if (named2.length > 0)
-          bound.sockets = named2.slice(0, 1);
-      }
-      if (typeof originToken === "string" && originToken && granted) {
-        bound.origin = new GrantedOrigin(granted, { Authorization: `Bearer ${originToken}` });
-      }
-      if (typeof webhooksToken === "string" && webhooksToken && granted) {
-        bound.webhooks = new GrantedWebhooks(granted, {
-          Authorization: `Bearer ${webhooksToken}`
+    if (typeof aiToken === "string" && aiToken && granted) {
+      bound.ai = new SettledTarget(new GrantedAi(granted, { Authorization: `Bearer ${aiToken}` }), AI_METHODS);
+    }
+    if (databases && typeof databases === "object" && !Array.isArray(databases) && granted) {
+      const named2 = [];
+      for (const [name, token] of Object.entries(databases)) {
+        if (!name || typeof token !== "string" || !token)
+          continue;
+        named2.push({
+          name,
+          transport: new GrantedDatabase(granted, { Authorization: `Bearer ${token}` })
         });
       }
-      return bound;
+      if (named2.length > 0)
+        bound.databases = named2;
     }
-    async fetch(_request) {
-      return new Response(null, { status: 404 });
+    if (queues && typeof queues === "object" && !Array.isArray(queues) && granted) {
+      const named2 = [];
+      for (const [name, token] of Object.entries(queues)) {
+        if (!name || typeof token !== "string" || !token)
+          continue;
+        named2.push({
+          name,
+          queue: new SettledTarget(new GrantedQueue(granted, { Authorization: `Bearer ${token}` }), QUEUE_METHODS)
+        });
+      }
+      if (named2.length > 0)
+        bound.queues = named2;
     }
-    /**
-     * `PluginDescribe`: the manifest projection the launcher binds as
-     * `PLUGIN_DESCRIBE`, refined by the guest's describe. Author mode calls
-     * the author's optional `describe()`; native-behind-workerd passes the
-     * native guest's typed describe as `native`. Identity and capabilities
-     * always come from the manifest.
-     *
-     * @param native - Native guest describe (native-behind-workerd only).
-     * @returns Wire describe.
-     */
-    async describe(native) {
-      const base = this.#manifest();
-      if (native !== void 0) {
-        if (native === null || typeof native !== "object") {
-          throw PluginError.fromWire("invalid_params", "native describe must be an object");
+    if (kv && typeof kv === "object" && !Array.isArray(kv) && granted) {
+      const named2 = [];
+      for (const [name, token] of Object.entries(kv)) {
+        if (!name || typeof token !== "string" || !token)
+          continue;
+        named2.push({
+          name,
+          kv: new SettledTarget(new GrantedKv(granted, { Authorization: `Bearer ${token}` }), KV_METHODS)
+        });
+      }
+      if (named2.length > 0)
+        bound.kv = named2;
+    }
+    if (buckets && typeof buckets === "object" && !Array.isArray(buckets) && granted) {
+      const named2 = [];
+      for (const [name, token] of Object.entries(buckets)) {
+        if (!name || typeof token !== "string" || !token)
+          continue;
+        named2.push({
+          name,
+          bucket: new SettledTarget(new GrantedBucket(granted, { Authorization: `Bearer ${token}` }), BUCKET_METHODS)
+        });
+      }
+      if (named2.length > 0)
+        bound.buckets = named2;
+    }
+    if (sockets && typeof sockets === "object" && !Array.isArray(sockets) && granted) {
+      const named2 = [];
+      for (const [name, token] of Object.entries(sockets)) {
+        if (!name || typeof token !== "string" || !token)
+          continue;
+        named2.push({
+          name,
+          sockets: new GrantedSockets(granted, { Authorization: `Bearer ${token}` })
+        });
+      }
+      if (named2.length > 0)
+        bound.sockets = named2.slice(0, 1);
+    }
+    if (typeof originToken === "string" && originToken && granted) {
+      bound.origin = new GrantedOrigin(granted, { Authorization: `Bearer ${originToken}` });
+    }
+    if (typeof webhooksToken === "string" && webhooksToken && granted) {
+      bound.webhooks = new GrantedWebhooks(granted, {
+        Authorization: `Bearer ${webhooksToken}`
+      });
+    }
+    return bound;
+  }
+  async fetch(_request) {
+    return new Response(null, { status: 404 });
+  }
+  /**
+   * `PluginDescribe`: the manifest projection the launcher binds as
+   * `PLUGIN_DESCRIBE`, refined by the guest's describe. Author mode calls
+   * the author's optional `describe()`; native-behind-workerd passes the
+   * native guest's typed describe as `native`. Identity and capabilities
+   * always come from the manifest.
+   *
+   * @param native - Native guest describe (native-behind-workerd only).
+   * @returns Wire describe.
+   */
+  async describe(native) {
+    const base = this.#manifest();
+    if (native !== void 0) {
+      if (native === null || typeof native !== "object") {
+        throw PluginError.fromWire("invalid_params", "native describe must be an object");
+      }
+      return mergeDescribe(base, native);
+    }
+    const author = await this.#author().bookclerkDescribe() ?? {};
+    return mergeDescribe(base, author);
+  }
+  /**
+   * `/open` policy for native-behind-workerd: validates the invocation
+   * envelope and returns the requested entrypoint / trigger families the
+   * manifest (`PLUGIN_DESCRIBE`) lets this plugin export. The launcher
+   * nulls every family that is not returned.
+   *
+   * @param ctx - Open context (`invocation`, `config`, `secrets`).
+   * @param requested - Family names the launcher wants to export.
+   * @returns Authorized subset of `requested`.
+   */
+  async openInvocation(ctx, requested = []) {
+    const invocation = ctx && typeof ctx === "object" ? ctx.invocation : void 0;
+    if (!invocation || typeof invocation.id !== "string" || !invocation.id) {
+      throw PluginError.fromWire("invalid_params", "open requires a non-empty invocation id");
+    }
+    const list = Array.isArray(requested) ? requested : [];
+    return allowedEntrypointFamilies(this.#manifest().capabilities, list);
+  }
+  /**
+   * Call `method` on the named entrypoint `name` with the granted context.
+   *
+   * @param name - Entrypoint wire name.
+   * @param ctx - Granted context.
+   * @param method - Method name.
+   * @param args - Method arguments.
+   * @returns Method result.
+   */
+  async invokeEntrypoint(name, ctx, method, args = []) {
+    const list = Array.isArray(args) ? args : [];
+    return this.#named(name).bookclerkInvoke(this.#bindContext(ctx), method, ...list);
+  }
+  /**
+   * Stream routes (`GET /destination/get`, `PUT /destination/put`) →
+   * `storage` entrypoint. Every other `Destination` method travels on
+   * `POST /invoke` ({@link InvocationAdapter.invoke}).
+   *
+   * @param op - `get` or `put`.
+   * @param ctx - Granted context.
+   * @param args - Route arguments.
+   * @param body - Stream body for `put`.
+   * @returns Method result.
+   */
+  async invokeDestination(op, ctx, args = {}, body) {
+    switch (op) {
+      case "get":
+        return this.invokeEntrypoint("storage", ctx, "get", [String(args.key ?? ""), args.options]);
+      case "put": {
+        if (!body) {
+          throw PluginError.fromWire("invalid_params", "put missing body stream");
         }
-        return mergeDescribe(base, native);
+        const options = args.options;
+        const bounded = exactLengthBody(body, options?.contentLength);
+        return this.invokeEntrypoint("storage", ctx, "put", [
+          String(args.key ?? ""),
+          bounded,
+          options
+        ]);
       }
-      const author = await this.#author().bookclerkDescribe() ?? {};
-      return mergeDescribe(base, author);
+      default:
+        throw PluginError.fromWire("unsupported", `destination.${op} is not a stream route`);
     }
-    /**
-     * `/open` policy for native-behind-workerd: validates the invocation
-     * envelope and returns the requested entrypoint / trigger families the
-     * manifest (`PLUGIN_DESCRIBE`) lets this plugin export. The launcher
-     * nulls every family that is not returned.
-     *
-     * @param ctx - Open context (`invocation`, `config`, `secrets`).
-     * @param requested - Family names the launcher wants to export.
-     * @returns Authorized subset of `requested`.
-     */
-    async openInvocation(ctx, requested = []) {
-      const invocation = ctx && typeof ctx === "object" ? ctx.invocation : void 0;
-      if (!invocation || typeof invocation.id !== "string" || !invocation.id) {
-        throw PluginError.fromWire("invalid_params", "open requires a non-empty invocation id");
+  }
+  /**
+   * `GET /fetch/stream` route: opens one file body a `fetchTitle` reply
+   * handed back. Each id opens once.
+   *
+   * @param id - The `fetchStream` capability id from the reply.
+   * @returns The body stream, or the failure as data: a thrown error
+   *   loses its code and details on the RPC hop to the bridge.
+   */
+  async openFetchStream(id) {
+    return settleOpenFetchStream(String(id ?? ""));
+  }
+  /**
+   * `DELETE /fetch/stream` route: the host let go of one file body
+   * without opening it, so it is dropped here and in the storefront.
+   *
+   * @param id - The `fetchStream` capability id from the reply.
+   */
+  async releaseFetchStream(id) {
+    await releaseFetchStream(String(id ?? ""));
+  }
+  /**
+   * `GET /fetch/stream/failure` route: what one opened file body failed
+   * with after sending bytes, which the bridge cannot put in a reply it
+   * already answered `200`.
+   *
+   * @param id - The `fetchStream` capability id from the reply.
+   * @returns The failure as data, or `null` when none is recorded.
+   */
+  async fetchStreamFailure(id) {
+    return takeFetchStreamFailure(String(id ?? ""));
+  }
+  /**
+   * `/source/open` route → `storage.get`.
+   *
+   * @param ctx - Granted context.
+   * @param key - Object key.
+   * @returns Opened byte source result.
+   */
+  async invokeSourceOpen(ctx, key) {
+    return this.invokeEntrypoint("storage", ctx, "get", [String(key ?? "")]);
+  }
+  /**
+   * Resolve one request capability descriptor (`X-Bookclerk-Caps` entry)
+   * into the granted-channel stub handed to the author.
+   *
+   * @param descriptor - Capability descriptor.
+   * @param stop - Aborts when the call returns.
+   * @returns Granted stub, or `undefined` for an unknown kind.
+   */
+  #importCap(descriptor, stop) {
+    const granted = this.env.GRANTED;
+    if (!granted) {
+      throw new InvokeError(500, "unavailable", "GRANTED reverse channel missing");
+    }
+    const auth = { Authorization: `Bearer ${String(descriptor.token ?? "")}` };
+    switch (descriptor.kind) {
+      case "source":
+        return new GrantedSource(granted, auth, stop);
+      case "destination":
+        return new GrantedDestination(granted, auth, stop);
+      case "progress":
+        return new GrantedProgress(granted, auth, stop);
+      case "cancellation":
+        return new CancelWatch(granted, auth, stop);
+      default:
+        return void 0;
+    }
+  }
+  /**
+   * `POST /invoke`: one ABI method call as Cap'n Proto bytes. The bridge
+   * passes the request headers through verbatim; the reply carries the
+   * `$Results` bytes plus the descriptors of capabilities it exported.
+   * Transport failures (unknown method, malformed message, missing
+   * binding) come back as an {@link InvokeFailure} with the HTTP status the
+   * bridge should answer with — never as a thrown error, because Workers
+   * RPC drops own properties of thrown errors.
+   *
+   * @param iface - `X-Bookclerk-Interface` (Cap'n interface name).
+   * @param method - `X-Bookclerk-Method`.
+   * @param contextJson - `X-Bookclerk-Context` bridge JSON, or `null`.
+   * @param capsJson - `X-Bookclerk-Caps` JSON descriptor array, or `null`.
+   * @param target - `X-Bookclerk-Target` isolate object id, or `null`.
+   * @param body - `$Params` message bytes.
+   * @returns Reply bytes plus capability descriptors, or a transport failure.
+   */
+  async invoke(iface, method, contextJson, capsJson, target, body) {
+    const host = {
+      author: () => this.env.PLUGIN ? settledAuthor(this.env.PLUGIN) : void 0,
+      named: (name) => {
+        const binding = ENTRYPOINT_BINDINGS[name];
+        const stub = this.env[binding];
+        return stub ? settledNamed(stub) : void 0;
+      },
+      bindContext: (ctx) => this.#bindContext(ctx),
+      importCap: (descriptor, stop) => this.#importCap(descriptor, stop)
+    };
+    try {
+      const context = parseHeaderJson(contextJson, "context");
+      if (context !== void 0 && (context === null || typeof context !== "object" || Array.isArray(context))) {
+        throw new InvokeError(400, "invalid_params", "context header must be a JSON object");
       }
-      const list = Array.isArray(requested) ? requested : [];
-      return allowedEntrypointFamilies(this.#manifest().capabilities, list);
-    }
-    /**
-     * Call `method` on the named entrypoint `name` with the granted context.
-     *
-     * @param name - Entrypoint wire name.
-     * @param ctx - Granted context.
-     * @param method - Method name.
-     * @param args - Method arguments.
-     * @returns Method result.
-     */
-    async invokeEntrypoint(name, ctx, method, args = []) {
-      const list = Array.isArray(args) ? args : [];
-      return this.#named(name).bookclerkInvoke(this.#bindContext(ctx), method, ...list);
-    }
-    /**
-     * Stream routes (`GET /destination/get`, `PUT /destination/put`) →
-     * `storage` entrypoint. Every other `Destination` method travels on
-     * `POST /invoke` ({@link InvocationAdapter.invoke}).
-     *
-     * @param op - `get` or `put`.
-     * @param ctx - Granted context.
-     * @param args - Route arguments.
-     * @param body - Stream body for `put`.
-     * @returns Method result.
-     */
-    async invokeDestination(op, ctx, args = {}, body) {
-      switch (op) {
-        case "get":
-          return this.invokeEntrypoint("storage", ctx, "get", [
-            String(args.key ?? ""),
-            args.options
-          ]);
-        case "put": {
-          if (!body) {
-            throw PluginError.fromWire("invalid_params", "put missing body stream");
-          }
-          const options = args.options;
-          const bounded = exactLengthBody(body, options?.contentLength);
-          return this.invokeEntrypoint("storage", ctx, "put", [
-            String(args.key ?? ""),
-            bounded,
-            options
-          ]);
-        }
-        default:
-          throw PluginError.fromWire("unsupported", `destination.${op} is not a stream route`);
+      const caps = parseHeaderJson(capsJson, "caps") ?? [];
+      if (!Array.isArray(caps)) {
+        throw new InvokeError(400, "invalid_params", "caps header must be a JSON array");
       }
-    }
-    /**
-     * `GET /fetch/stream` route: opens one file body a `fetchTitle` reply
-     * handed back. Each id opens once.
-     *
-     * @param id - The `fetchStream` capability id from the reply.
-     * @returns The body stream, or the failure as data: a thrown error
-     *   loses its code and details on the RPC hop to the bridge.
-     */
-    async openFetchStream(id) {
-      return settleOpenFetchStream(String(id ?? ""));
-    }
-    /**
-     * `DELETE /fetch/stream` route: the host let go of one file body
-     * without opening it, so it is dropped here and in the storefront.
-     *
-     * @param id - The `fetchStream` capability id from the reply.
-     */
-    async releaseFetchStream(id) {
-      await releaseFetchStream(String(id ?? ""));
-    }
-    /**
-     * `GET /fetch/stream/failure` route: what one opened file body failed
-     * with after sending bytes, which the bridge cannot put in a reply it
-     * already answered `200`.
-     *
-     * @param id - The `fetchStream` capability id from the reply.
-     * @returns The failure as data, or `null` when none is recorded.
-     */
-    async fetchStreamFailure(id) {
-      return takeFetchStreamFailure(String(id ?? ""));
-    }
-    /**
-     * `/source/open` route → `storage.get`.
-     *
-     * @param ctx - Granted context.
-     * @param key - Object key.
-     * @returns Opened byte source result.
-     */
-    async invokeSourceOpen(ctx, key) {
-      return this.invokeEntrypoint("storage", ctx, "get", [String(key ?? "")]);
-    }
-    /**
-     * Resolve one request capability descriptor (`X-Bookclerk-Caps` entry)
-     * into the granted-channel stub handed to the author.
-     *
-     * @param descriptor - Capability descriptor.
-     * @param stop - Aborts when the call returns.
-     * @returns Granted stub, or `undefined` for an unknown kind.
-     */
-    #importCap(descriptor, stop) {
-      const granted = this.env.GRANTED;
-      if (!granted) {
-        throw new InvokeError(500, "unavailable", "GRANTED reverse channel missing");
+      const ctx = context === void 0 ? void 0 : fromBridgeJson(context);
+      return await dispatchInvoke(String(iface ?? ""), String(method ?? ""), ctx, caps, typeof target === "string" && target ? target : null, body instanceof Uint8Array ? body : new Uint8Array(body ?? []), host);
+    } catch (err) {
+      if (err instanceof InvokeError) {
+        return { status: err.status, error: { code: err.wireCode, message: err.message } };
       }
-      const auth = { Authorization: `Bearer ${String(descriptor.token ?? "")}` };
-      switch (descriptor.kind) {
-        case "source":
-          return new GrantedSource(granted, auth, stop);
-        case "destination":
-          return new GrantedDestination(granted, auth, stop);
-        case "progress":
-          return new GrantedProgress(granted, auth, stop);
-        case "cancellation":
-          return new CancelWatch(granted, auth, stop);
-        default:
-          return void 0;
-      }
+      return { status: 500, error: { code: "internal", message: errorMessage(err) } };
     }
-    /**
-     * `POST /invoke`: one ABI method call as Cap'n Proto bytes. The bridge
-     * passes the request headers through verbatim; the reply carries the
-     * `$Results` bytes plus the descriptors of capabilities it exported.
-     * Transport failures (unknown method, malformed message, missing
-     * binding) come back as an {@link InvokeFailure} with the HTTP status the
-     * bridge should answer with — never as a thrown error, because Workers
-     * RPC drops own properties of thrown errors.
-     *
-     * @param iface - `X-Bookclerk-Interface` (Cap'n interface name).
-     * @param method - `X-Bookclerk-Method`.
-     * @param contextJson - `X-Bookclerk-Context` bridge JSON, or `null`.
-     * @param capsJson - `X-Bookclerk-Caps` JSON descriptor array, or `null`.
-     * @param target - `X-Bookclerk-Target` isolate object id, or `null`.
-     * @param body - `$Params` message bytes.
-     * @returns Reply bytes plus capability descriptors, or a transport failure.
-     */
-    async invoke(iface, method, contextJson, capsJson, target, body) {
-      const host = {
-        author: () => this.env.PLUGIN ? settledAuthor(this.env.PLUGIN) : void 0,
-        named: (name) => {
-          const binding = ENTRYPOINT_BINDINGS[name];
-          const stub = this.env[binding];
-          return stub ? settledNamed(stub) : void 0;
-        },
-        bindContext: (ctx) => this.#bindContext(ctx),
-        importCap: (descriptor, stop) => this.#importCap(descriptor, stop)
-      };
-      try {
-        const context = parseHeaderJson(contextJson, "context");
-        if (context !== void 0 && (context === null || typeof context !== "object" || Array.isArray(context))) {
-          throw new InvokeError(400, "invalid_params", "context header must be a JSON object");
-        }
-        const caps = parseHeaderJson(capsJson, "caps") ?? [];
-        if (!Array.isArray(caps)) {
-          throw new InvokeError(400, "invalid_params", "caps header must be a JSON array");
-        }
-        const ctx = context === void 0 ? void 0 : fromBridgeJson(context);
-        return await dispatchInvoke(String(iface ?? ""), String(method ?? ""), ctx, caps, typeof target === "string" && target ? target : null, body instanceof Uint8Array ? body : new Uint8Array(body ?? []), host);
-      } catch (err) {
-        if (err instanceof InvokeError) {
-          return { status: err.status, error: { code: err.wireCode, message: err.message } };
-        }
-        return { status: 500, error: { code: "internal", message: errorMessage(err) } };
-      }
-    }
-    /**
-     * `/shutdown` route → default entrypoint `shutdown`. Without an author
-     * `PLUGIN` binding (native-behind-workerd) there is nothing to run here:
-     * the launcher shuts the native guest down over Cap'n Proto.
-     *
-     * @returns Resolves when the author hook has run.
-     */
-    async shutdown() {
-      if (!this.env.PLUGIN)
-        return;
-      await this.#author().bookclerkShutdown();
-    }
+  }
+  /**
+   * `/shutdown` route → default entrypoint `shutdown`. Without an author
+   * `PLUGIN` binding (native-behind-workerd) there is nothing to run here:
+   * the launcher shuts the native guest down over Cap'n Proto.
+   *
+   * @returns Resolves when the author hook has run.
+   */
+  async shutdown() {
+    if (!this.env.PLUGIN)
+      return;
+    await this.#author().bookclerkShutdown();
+  }
+};
+function createInvocationAdapter() {
+  return class extends InvocationAdapter {
   };
 }
 

@@ -21,6 +21,9 @@ function axis(
 ): TasteRadarAxis {
   return {
     id: `ax_${name}`,
+    interest: `ax_${name}`,
+    interest_name: name,
+    interests: 1,
     name,
     score,
     importance_factor: 1,

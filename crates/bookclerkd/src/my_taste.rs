@@ -42,8 +42,8 @@ use crate::http_error::ErrorMessage;
 use crate::library_meaning::{MeaningState, Standing};
 use crate::library_works::{caller_scope, read_failed};
 use crate::taste_radar::{
-    hidden_members, hidden_works, is_own_wish, provenance, shows_only_visible, AxisProvenance,
-    RadarState, UNNAMED_AXIS,
+    group_name, hidden_members, hidden_works, is_own_wish, provenance, shows_only_visible,
+    AxisProvenance, RadarState, UNNAMED_AXIS,
 };
 
 /// The route these errors are logged under.
@@ -123,6 +123,22 @@ pub(crate) struct MyTasteAxis {
     works: Vec<TasteWork>,
 }
 
+/// One broad group of the caller's interests: what the taste radar draws
+/// as one axis.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct MyTasteGroup {
+    /// What identifies the group: the radar's axis id for it.
+    #[schema(example = "gr_8a1f0c2d3e")]
+    id: String,
+    /// What the profile calls the group. A caller who may not see the
+    /// work it is named after gets a name that does not carry its title.
+    #[schema(example = "Fantasy")]
+    name: String,
+    /// The ids of its interests in [`MyTaste::axes`], heaviest first.
+    #[schema(example = json!(["ax_3f9c1d2e4a", "ax_7b2e9f0c1d"]))]
+    axes: Vec<String>,
+}
+
 /// Answer of the My Taste routes.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct MyTaste {
@@ -147,8 +163,13 @@ pub(crate) struct MyTaste {
     /// rather than the caller's own books and wishes.
     #[schema(example = false)]
     uses_library: bool,
-    /// The axes, the one that weighs most first.
+    /// The axes, the one that weighs most first: the caller's fine
+    /// interests, each of which a ranking reads.
     axes: Vec<MyTasteAxis>,
+    /// The broad groups the axes are joined into, the heaviest first, as
+    /// the taste radar draws them. A taste of no more axes than a radar
+    /// draws has each axis a group of its own.
+    groups: Vec<MyTasteGroup>,
     /// How many of the caller's works are on no axis yet: they show no
     /// leaning so far.
     #[schema(example = 2)]
@@ -300,6 +321,7 @@ async fn my_taste(
         library_prior: choices.library_prior,
         uses_library: false,
         axes: Vec::new(),
+        groups: Vec::new(),
         unplaced: 0,
         excluded: Vec::new(),
     };
@@ -337,6 +359,12 @@ async fn my_taste(
                 .axes
                 .iter()
                 .filter_map(|axis| axis.named_after.clone())
+                .chain(
+                    profile
+                        .groups
+                        .iter()
+                        .filter_map(|group| group.named_after.clone()),
+                )
         }))
         .chain(choices.excluded.iter().cloned())
         .collect();
@@ -373,6 +401,20 @@ async fn my_taste(
             .flat_map(|axis| axis.members.iter())
             .chain(profile.unplaced.iter())
             .any(|member| member.evidence.contains(&Evidence::Household));
+        taste.groups = profile
+            .broad_groups()
+            .iter()
+            .map(|group| MyTasteGroup {
+                id: group.id.clone(),
+                name: group_name(profile, group, &hidden),
+                axes: group
+                    .axes
+                    .iter()
+                    .filter_map(|at| profile.axes.get(*at))
+                    .map(|axis| axis.id.clone())
+                    .collect(),
+            })
+            .collect();
         // The profile as the caller's shelves read it.
         let weighed = profile.clone().weighing_choices(&choices);
         taste.axes = profile

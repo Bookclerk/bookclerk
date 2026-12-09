@@ -31,7 +31,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use bookclerk_discover::{
-    embed_text, BookFit, EmbedFields, Evidence, ProfileAxis, ProfileMember, SemanticProfile,
+    embed_text, BookFit, EmbedFields, Evidence, ProfileAxis, ProfileGroup, ProfileMember,
+    SemanticProfile,
 };
 use bookclerk_library::{
     LibraryStore, RadarBook, RadarRequest, TasteChoices, TasteImportance, VectorSpace,
@@ -119,13 +120,29 @@ pub(crate) enum AxisProvenance {
     Mixed,
 }
 
-/// One axis of a radar, with the book placed on it.
+/// One axis of a radar, with the book placed on it: a broad group of the
+/// caller's fine interests ([`bookclerk_discover::ProfileGroup`]), or one
+/// interest when the taste has no more than a radar draws. The numbers
+/// are those of the group's interest the book adds most to (`interest`).
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct RadarAxis {
     /// What identifies the axis in the caller's profile, and across
-    /// revisions of it while the work at its middle stays.
+    /// revisions of it while the interest it is made of (for a broad
+    /// group, its heaviest interest) keeps its id: `gr_` and ten hex
+    /// digits for a broad group (any taste of more than six interests,
+    /// even a group of one), an interest's `ax_` id otherwise.
     #[schema(example = "ax_3f9c1d2e4a")]
     id: String,
+    /// The id of the fine interest of the axis the book adds most to, as
+    /// My Taste lists it: the one whose numbers are given.
+    #[schema(example = "ax_3f9c1d2e4a")]
+    interest: String,
+    /// What that interest is called, as My Taste names it.
+    #[schema(example = "Cosy mysteries")]
+    interest_name: String,
+    /// How many fine interests the axis joins, 1 or more.
+    #[schema(example = 3)]
+    interests: usize,
     /// What the axis's works have in common and the caller's other works
     /// lack: a genre, a series, a phrase their descriptions share, or
     /// "Like" and the title of the work at its middle, or the name the
@@ -162,12 +179,13 @@ pub(crate) struct RadarAxis {
     /// the reader; it does not change the score.
     #[schema(example = 0.8)]
     confidence: f32,
-    /// How many books and wishes make the axis.
+    /// How many books and wishes make the axis, over all of its
+    /// interests.
     #[schema(example = 9)]
     books: usize,
     /// Whose works make the axis.
     provenance: AxisProvenance,
-    /// The works of the axis nearest the book asked about that the
+    /// The works of `interest` nearest the book asked about that the
     /// caller may see, nearest first, without that book itself.
     examples: Vec<RadarExample>,
 }
@@ -183,7 +201,8 @@ pub(crate) struct TasteRadar {
     #[schema(example = "9f2c4e6a8b0d1f35")]
     profile_revision: Option<String>,
     /// One to six axes, the one that weighs most in the caller's taste
-    /// first. Empty unless `state` is `ready`.
+    /// first: the broad groups of a taste of more than six interests.
+    /// Empty unless `state` is `ready`.
     pub(crate) axes: Vec<RadarAxis>,
     /// The id of the axis the book ranks by on the caller's shelves: the
     /// one of the largest `contribution`, which need not be the one of
@@ -574,8 +593,13 @@ async fn open_wish_for_unheld(
 
 /// Whose works make `axis`.
 pub(crate) fn provenance(axis: &ProfileAxis) -> AxisProvenance {
-    let own = axis.members.iter().filter(|member| is_own(member)).count();
-    if own == axis.members.len() {
+    provenance_of(&axis.members)
+}
+
+/// Whose works `members` are.
+fn provenance_of(members: &[ProfileMember]) -> AxisProvenance {
+    let own = members.iter().filter(|member| is_own(member)).count();
+    if own == members.len() {
         AxisProvenance::Own
     } else if own == 0 {
         AxisProvenance::Library
@@ -737,6 +761,113 @@ fn ranked_by(axes: &[RadarAxis]) -> Option<String> {
         .map(|(_, axis)| axis.id.clone())
 }
 
+/// What a profile calls `group` for a caller: its name, unless it is
+/// named after a work `may_see` refuses.
+///
+/// # Arguments
+///
+/// * `profile` - The profile the group is of.
+/// * `group` - One of its broad groups.
+/// * `hidden` - The works the caller may not see.
+pub(crate) fn group_name(
+    profile: &SemanticProfile,
+    group: &ProfileGroup,
+    hidden: &HashSet<String>,
+) -> String {
+    let hidden_after = group.named_after.as_ref().is_some_and(|work| {
+        group
+            .axes
+            .iter()
+            .filter_map(|at| profile.axes.get(*at))
+            .flat_map(|axis| axis.members.iter())
+            .find(|member| &member.work_id == work)
+            .map_or(hidden.contains(work), |member| {
+                !is_own_wish(member) && hidden.contains(work)
+            })
+    });
+    if hidden_after {
+        UNNAMED_AXIS.to_string()
+    } else {
+        group.name.clone()
+    }
+}
+
+/// The radar's axes: the profile's broad groups, each given the numbers
+/// of its interest the book adds most to.
+///
+/// # Arguments
+///
+/// * `profile` - The caller's profile.
+/// * `interests` - The book placed on each of its fine interests, in
+///   the order of [`SemanticProfile::axes`] ([`placed`]).
+/// * `hidden` - The works the caller may not see.
+/// * `names` - The caller's own names, by interest or group id.
+fn grouped(
+    profile: &SemanticProfile,
+    interests: Vec<RadarAxis>,
+    hidden: &HashSet<String>,
+    names: &HashMap<&str, &str>,
+) -> Vec<RadarAxis> {
+    let mut interests: Vec<Option<RadarAxis>> = interests.into_iter().map(Some).collect();
+    profile
+        .broad_groups()
+        .iter()
+        .filter_map(|group| {
+            // The interest the book adds most to; the heaviest of equals.
+            let lead = group.axes.iter().copied().max_by(|a, b| {
+                let of = |at: usize| {
+                    interests[at]
+                        .as_ref()
+                        .map_or(-1.0, |axis| axis.contribution)
+                };
+                of(*a).total_cmp(&of(*b)).then(b.cmp(a))
+            })?;
+            let members: Vec<ProfileMember> = group
+                .axes
+                .iter()
+                .filter_map(|at| profile.axes.get(*at))
+                .flat_map(|axis| axis.members.iter().cloned())
+                .collect();
+            let books = group
+                .axes
+                .iter()
+                .filter_map(|at| profile.axes.get(*at))
+                .map(ProfileAxis::support)
+                .sum();
+            let strength = group
+                .axes
+                .iter()
+                .filter_map(|at| profile.axes.get(*at))
+                .map(|axis| axis.strength)
+                .fold(0.0_f32, f32::max);
+            let confidence = group
+                .axes
+                .iter()
+                .filter_map(|at| profile.axes.get(*at))
+                .map(ProfileAxis::confidence)
+                .fold(0.0_f32, f32::max);
+            let mut axis = interests.get_mut(lead)?.take()?;
+            // A stored group keeps its own id and name, as My Taste lists
+            // it, even when it holds one interest.
+            if !profile.groups.is_empty() {
+                axis.interest = std::mem::take(&mut axis.id);
+                axis.interest_name = axis.name.clone();
+                axis.id.clone_from(&group.id);
+                axis.name = match names.get(group.id.as_str()) {
+                    Some(own) => (*own).to_string(),
+                    None => group_name(profile, group, hidden),
+                };
+                axis.interests = group.axes.len();
+                axis.books = books;
+                axis.strength = strength;
+                axis.confidence = confidence;
+                axis.provenance = provenance_of(&members);
+            }
+            Some(axis)
+        })
+        .collect()
+}
+
 /// The axes with a book placed on each.
 ///
 /// # Arguments
@@ -772,13 +903,17 @@ fn placed(
                     .find(|member| &member.work_id == work)
                     .map_or(hidden.contains(work), |member| !may_see(member))
             });
+            let name = match names.get(axis.id.as_str()) {
+                Some(own) => (*own).to_string(),
+                None if named_after_hidden => UNNAMED_AXIS.to_string(),
+                None => axis.name.clone(),
+            };
             RadarAxis {
                 id: axis.id.clone(),
-                name: match names.get(axis.id.as_str()) {
-                    Some(own) => (*own).to_string(),
-                    None if named_after_hidden => UNNAMED_AXIS.to_string(),
-                    None => axis.name.clone(),
-                },
+                interest: axis.id.clone(),
+                interest_name: name.clone(),
+                interests: 1,
+                name,
                 score: fit.fit,
                 importance_factor: weighed.importance,
                 contribution: fit.fit * weighed.pull(),
@@ -988,7 +1123,13 @@ pub(crate) async fn taste_radar(
                     kept.profile
                         .axes
                         .iter()
-                        .filter_map(|axis| axis.named_after.clone()),
+                        .filter_map(|axis| axis.named_after.clone())
+                        .chain(
+                            kept.profile
+                                .groups
+                                .iter()
+                                .filter_map(|group| group.named_after.clone()),
+                        ),
                 )
                 .collect();
             ids.sort();
@@ -1008,7 +1149,8 @@ pub(crate) async fn taste_radar(
     // The same profile as the caller's shelves read it, for what each
     // axis adds there; the scores stay the raw fit.
     let weighed = kept.profile.clone().weighing_choices(&choices);
-    let axes = placed(&kept, &fit, &candidates, &hidden, &names, &weighed);
+    let interests = placed(&kept, &fit, &candidates, &hidden, &names, &weighed);
+    let axes = grouped(&kept.profile, interests, &hidden, &names);
     Ok(Json(TasteRadar {
         state: RadarState::Ready,
         profile_revision: Some(kept.profile.revision.clone()),
@@ -1435,6 +1577,88 @@ pub(crate) mod tests {
                 with_vector: 2,
             },
         )
+    }
+
+    /// A radar axis for the interest `id` that the book adds
+    /// `contribution` to.
+    fn placed_on(id: &str, contribution: f32) -> RadarAxis {
+        RadarAxis {
+            id: id.into(),
+            interest: id.into(),
+            interest_name: format!("{id} books"),
+            interests: 1,
+            name: format!("{id} books"),
+            score: contribution,
+            importance_factor: 1.0,
+            contribution,
+            strength: 0.5,
+            confidence: 0.5,
+            books: 2,
+            provenance: AxisProvenance::Own,
+            examples: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_stored_group_of_one_interest_keeps_the_id_and_name_my_taste_lists() {
+        let space = VectorSpace {
+            model: "@embedder/test".into(),
+            revision: "r0".into(),
+            packs: String::new(),
+        };
+        let mut profile = dragon_profile(&space, "Dragons", ["a", "b"]);
+        let mut spies = dragon_profile(&space, "Spies", ["c", "d"]).axes;
+        let mut heists = dragon_profile(&space, "Heists", ["e", "f"]).axes;
+        spies[0].id = "ax_spies".into();
+        heists[0].id = "ax_heists".into();
+        profile.axes[0].id = "ax_dragons".into();
+        profile.axes.append(&mut spies);
+        profile.axes.append(&mut heists);
+        profile.groups = vec![
+            ProfileGroup {
+                id: "gr_crime".into(),
+                name: "Crime".into(),
+                named_after: None,
+                axes: vec![1, 2],
+            },
+            ProfileGroup {
+                id: "gr_dragons".into(),
+                name: "Fire and scales".into(),
+                named_after: None,
+                axes: vec![0],
+            },
+        ];
+        let interests = vec![
+            placed_on("ax_dragons", 0.2),
+            placed_on("ax_spies", 0.1),
+            placed_on("ax_heists", 0.3),
+        ];
+
+        let axes = grouped(&profile, interests, &HashSet::new(), &HashMap::new());
+
+        let shown: Vec<(&str, &str, &str, usize)> = axes
+            .iter()
+            .map(|axis| {
+                (
+                    axis.id.as_str(),
+                    axis.name.as_str(),
+                    axis.interest.as_str(),
+                    axis.interests,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("gr_crime", "Crime", "ax_heists", 2),
+                ("gr_dragons", "Fire and scales", "ax_dragons", 1),
+            ]
+        );
+        assert_eq!(axes[1].interest_name, "ax_dragons books");
+        assert_eq!(
+            axes[0].books,
+            profile.axes[1].support() + profile.axes[2].support()
+        );
     }
 
     #[tokio::test]

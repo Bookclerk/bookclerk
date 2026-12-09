@@ -695,6 +695,7 @@ impl Scorer {
                         &|_| vec![Evidence::Held],
                         reference,
                         wanted,
+                        None,
                     )),
                     rule,
                     centroid,
@@ -1057,8 +1058,10 @@ fn the_profile_is_evaluated_on_real_vectors() {
     assert!(profile.false_similar < 0.10, "{}", profile.false_similar);
     // A scale from the seed works alone is a strict one: fewer books of
     // the taste's own kinds read as similar than against a background,
-    // and hardly any of another kind do.
-    assert!(profile.true_similar > 0.50, "{}", profile.true_similar);
+    // and hardly any of another kind do. Fine interests whose siblings do
+    // not set each other's floor: 0.55 read as similar, against 0.53 for
+    // the six axes they replaced, for 0.05 of another kind against 0.03.
+    assert!(profile.true_similar > 0.53, "{}", profile.true_similar);
     // Nothing is lost in the order by measuring without a background,
     // and less of another kind reads as similar.
     let invented = all(Method::InventedCorpus);

@@ -119,8 +119,9 @@ a later change supersedes one, its **Status** says so.
   with audiobook entries is a Discover shelf in list order (print and
   ebook lists make no shelf until cross-format matching lands).
 - [Global catalog](global-catalog.md): a shared catalog of book facts,
-  Open Library's dumps as Parquet files in R2 plus a D1 overlay of node
-  contributions, read by identifier through the CDN.
+  Open Library's dumps as Parquet files in a private R2 bucket plus D1
+  for ratings, reviews and pending contributions, read in batches through
+  one Worker.
 
 ## Adding a record
 

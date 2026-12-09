@@ -1,7 +1,9 @@
 # ADR: Global catalog
 
 - **Status:** Accepted
-- **Date:** 2026-12-09
+- **Date:** 2026-12-09 (revised the same day: access through one
+  batching Worker, a private bucket, D1 only for fast-changing data, terms
+  of service instead of CC0, and vector files)
 - **Related:** [Library data model](library-data-model.md),
   [Library catalog network](library-catalog-network.md),
   [Metadata claims and file sync](metadata-claims-and-file-sync.md),
@@ -24,7 +26,8 @@ A shared catalog fixes that, but it has to:
 - start from Open Library's monthly dumps (about 9.2 GB of editions,
   2.9 GB of works and 0.5 GB of authors, gzip) and grow with facts that
   nodes have already resolved;
-- cost little to run, since it serves free installs;
+- cost little to run, since it serves free installs: at most about $40 a
+  month in all, and bounded however many installs use it;
 - reveal as little as possible about what any library holds;
 - resist poisoning by a node that sends false facts;
 - reach nodes only through a plugin, so the host gains no special case.
@@ -41,32 +44,65 @@ account is settled, and no import runs before then.
 
 ### Catalog ids
 
-A catalog id is 128 random bits written as a type letter (`W` work, `X`
+A catalog id is 128 bits written as a type letter (`W` work, `X`
 expression, `E` edition, `P` person, `S` series) and 26 Crockford base32
 characters. Its first 12 bits name one of 4,096 buckets. A work's
 expressions and editions are minted in the work's bucket, so the records
 of one work live in the same files. Ids are minted once and kept across
 imports.
 
-### Storage: Parquet bases in R2, a D1 overlay
+Records first seen from nodes get random ids. Records an import brings in
+get ids derived from their own source key alone: the first 16 bytes of
+SHA-256 over `bookclerk-catalog:ol:OL1M`. A rebuilt base therefore gives
+every record the id it had before without reading the old one, even when
+Open Library has moved an edition to another work. Such an edition keeps
+a bucket of its own rather than its work's, and its work's record lists
+it, so reading a work with its imported editions can touch more than one
+bucket's files.
 
-The read-only bases, Open Library and Podcast Index, are Apache Parquet
-files in R2, served through the CDN and read with HTTP range requests by
+### Storage: stable data in R2, fast-changing data in D1
+
+Data goes to R2 when it is read far more than written and can wait an
+hour to change, and to D1 when it must change or disappear at once.
+
+R2 holds Apache Parquet files in a bucket with no public access, as
+immutable generations plus hourly delta files:
+
+- the bases imported from Open Library, Wikidata and Podcast Index
+  (works, expressions, editions, people, series and their relations);
+- the identifier and name indexes, vectors and descriptions;
+- contributed facts once they vest (vesting takes days of corroboration);
+- taste-signal neighbours, recomputed in batch from an R2 inbox.
+
+The Worker reads them with range requests through
 [hyparquet](https://github.com/hyparam/hyparquet), a dependency-free
-JavaScript reader. A lookup never runs the Worker.
+JavaScript reader, and keeps what it reads in Cloudflare's cache, so a
+repeated read costs neither a bucket operation nor egress.
 
-D1 holds only the mutable overlay: node contributions, merges, reviews
-and the credit ledger. The Worker exports overlay changes to R2 every hour
-as small Parquet delta files, so nodes read the base plus recent deltas
-from the CDN as well.
+One D1 database holds what changes often and needs transactions:
+
+- ratings (one row per patron token and edition) with running totals per
+  edition, expression and work, updated in the same transaction;
+- reviews, their moderation state, reports and takedowns, which must
+  vanish at once;
+- contribution intake: pending claims, corroboration counts, account
+  weights and slashing. A vested claim moves to the R2 deltas and is
+  deleted from D1;
+- the credit ledger: tiers, token issuance and, later, paid accounts.
+
+A lookup answers from R2 and adds ratings totals with one D1 query per
+batch, cached for a few minutes; reviews have their own paged route. At
+10 million ratings the database is about 1 to 2 GB, far under D1's 10 GB
+limit, and its writes stay inside the included allowance.
 
 Alternatives considered:
 
-- **All of it in D1.** A full identifier index is about 80 to 100 million
-  rows (one or two databases), but every lookup then runs the Worker
-  (about $15 to $20 a month at 10,000 nodes instead of near zero), a full
-  load writes about 100 million rows (about $100), and the Worker would
-  see each exact identifier.
+- **All of it in D1.** A full identifier index is about 80 to 100
+  million rows across one or two databases near the 10 GB limit, and a
+  full load writes about 100 million rows (about $100).
+- **Nothing in D1.** Ratings, reviews and claims as R2 inbox files folded
+  in every hour. Cheap, but a takedown or a changed rating would wait for
+  the next fold, and counters need transactions.
 - **SQLite files read over HTTP** (sqlite-wasm-http). Standard indexes,
   but three to five sequential requests per lookup, SQLite WASM on every
   node, and a library with few users.
@@ -75,6 +111,38 @@ Alternatives considered:
   provides.
 - **A managed database** (Turso, Neon) or a VPS. About $40 to $60 a month
   at launch, or an operations burden, against a few dollars for R2.
+
+### Access: one batching Worker
+
+Every read goes through the Worker; nothing in the bucket is served
+directly. A request carries the catalog plugin's key and up to 50
+lookups, so one Worker request answers a node's whole batch:
+
+- The Worker checks the key and its tier, then counts the request
+  against that key with Workers' rate-limiting binding, which can count
+  by any key at no extra cost. Tiers set the allowance: a baseline for
+  every install, more for contributors, and paid tiers later if the
+  project sells access.
+- A per-IP rate-limit rule (available on the free plan) and Cloudflare's
+  DDoS protection stop floods before the Worker runs. Blocked requests
+  are not billed, and requests never reach the bucket unless the Worker
+  makes them.
+- At 10,000 nodes doing about 200 lookups a day, that is about 1.2
+  million Worker requests a month, inside what Workers Paid includes;
+  100,000 nodes add about $0.60. Workers have no hard spending cap, so a
+  usage alert watches the bill.
+
+Alternatives considered:
+
+- **Public files behind the CDN.** Free to serve, but there is no key,
+  no quota and nothing to sell, and requests for files that do not exist
+  reach the bucket and are billed.
+- **WAF token authentication with a Snippet** (signed tokens checked
+  before the cache). A flat $20 a month for the Pro plan, but Pro limits
+  rates only by IP and cannot revoke a single token.
+- **Vectorize** for embeddings. It counts every stored vector again each
+  month as query usage, about $40 a month for one model at 10 million
+  works, against cents for files.
 
 ### Identifier index
 
@@ -94,8 +162,21 @@ holds each row group's key range, so a reader:
 2. reads the one row group whose range covers the key (about 55 KB);
 3. reads the record from the record file of the id's bucket.
 
-Each request reveals a shard and a row group, a group of about 1,500
-identifiers, never the identifier itself.
+Nodes send the first 20 bits of each key, never the key or the
+identifier. The Worker answers with every row under that prefix (about
+100) and the node keeps the one that matches, so the Worker learns a set
+of about 100 identifiers, not which one a library holds.
+
+### Vectors
+
+Embeddings of works are computed outside Cloudflare (on a maintainer's
+GPU) and uploaded as files, one per model and catalog bucket, of
+fixed-width int8 vectors (384 bytes for bekko, 640 for harrier). A
+work's record holds its row in that file, so the Worker fetches one
+vector with a single range read. About 10 million works take about
+10 GB for both models. Re-embedded works go out as delta files. Search by
+meaning, when it comes, uses cluster files in the same bucket rather than
+a hosted vector database.
 
 ### Open Library import
 
@@ -127,6 +208,37 @@ Measured on a 40 MB slice of a real editions dump (184,569 editions):
 DuckDB writes the same files about twelve times faster, but needs a job
 outside Workers; the Workflow writes them itself.
 
+The Workflow (`import-workflow.ts`, steps in `ol-import.ts`) is started
+by hand with a generation name and the URL of one dated dump, never a
+`latest` link, so every range it reads comes from the same file. It runs
+in three phases:
+
+1. **Decode.** Each step fetches 8 MB of the gzip dump from the previous
+   step's checkpoint, decodes about 16 MB of text, parses the lines, and
+   writes the index rows as one sorted run (33-byte rows) and its state
+   (the checkpoint and the unfinished last line) under
+   `import/<generation>/`. A retried step reads the same state and writes
+   the same objects. The editions dump takes about 3,500 steps, within
+   the Workflow limit of 10,000. Data after the gzip trailer is refused,
+   so a dump with a second gzip member cannot be half imported.
+2. **Merge.** Each step merges up to 16 runs into one, and at most 20 MB
+   of them, so its sort stays well inside a Worker's 128 MB. The next
+   phase then reads about 220 objects per partition rather than 3,500.
+3. **Partition.** Each of 256 steps reads its slice (the keys' first 8
+   bits) of every merged run, sorts it, and writes its 16 index files
+   under `index/<generation>/`.
+4. **Publish.** The manifest is rewritten to name the new generation and
+   list the files' sizes, then the scratch objects are deleted.
+
+A first step claims the generation for its Workflow instance with a
+write that succeeds only if no claim exists (`claims/<generation>.json`,
+kept after the import), so two imports started with the same name cannot
+both build it. Before claiming, on every attempt, it refuses a generation
+that is live or already has index files, because the Worker caches a
+generation's files as immutable by path. The whole import makes about 80,000 bucket and fetch requests,
+within the Worker's raised subrequest limit, and stays near 4,000
+steps.
+
 A full pass is about 2 CPU-hours, mostly hashing identifiers and parsing
 JSON: cents at Workers' CPU pricing. To keep it there and to keep the CDN
 cache warm:
@@ -137,7 +249,7 @@ cache warm:
   parsed or hashed; its key is only read to find deleted records. Most
   of the CPU goes only to the few percent of records that changed.
 - Changed records are published as delta files, the same format as the
-  hourly overlay deltas, so the base files and their cached copies stay
+  hourly delta files, so the base files and their cached copies stay
   as they are. The base is rewritten (compacted) every four months, or
   sooner if the deltas outgrow a tenth of it.
 - The previous generation of base files is deleted a week after a
@@ -200,13 +312,15 @@ cut when its claims are contradicted. Access tiers follow vested facts
 over 90 days, with no penalty for taking more than giving: the Open
 Library base and a baseline allowance are free to every install, and
 credit raises limits. The catalog plugin has its own Ed25519 key, not the
-node's identity. No IP addresses are stored. A paid API, if offered,
-sells rate and support, not the data.
+node's identity. No IP addresses are stored.
 
 ### Data and licensing
 
-- Book facts are published under CC0, as Open Library's are.
-  Descriptions and reviews keep their own terms.
+- The catalog's own dataset (merged, corrected and contributed facts) is
+  offered under the project's terms of service, not CC0. Open Library's
+  and Wikidata's dumps stay CC0 at their source; the project may sell
+  access to its dataset to support itself. Descriptions and reviews keep
+  their own terms.
 - Patron reviews and ratings are opt-in per patron, under a pen name,
   CC BY 4.0. They land on the edition and roll up to the expression and
   work; aggregates show only with at least five raters.
@@ -221,9 +335,8 @@ sells rate and support, not the data.
 - Podcast Index's weekly feeds dump is imported. Episodes come from nodes.
 - v1 looks up identifiers only. Search by meaning over embeddings may come
   later; there is no text search on titles.
-- Catalog packs (bulk downloads) are not part of v1: R2 has no egress
-  fees and CDN hits never reach the bucket, so nodes look books up
-  instead.
+- Catalog packs (bulk downloads) are not part of v1: nodes look books
+  up in batches instead.
 
 ### Node side
 
@@ -234,17 +347,19 @@ in the plugin contract and all three SDKs together.
 
 ## Consequences
 
-- Running costs stay near R2's free tier at launch: storage beyond 10 GB
-  is a few cents a month, and CDN cache hits are not bucket reads.
+- Running costs stay near the Workers Paid plan's included usage: about
+  $5 to $10 a month with storage and imports, and every read is counted
+  against a key.
 - Updates to the base wait for the next import; node contributions
-  appear within an hour through the overlay deltas.
+  appear within an hour of vesting through the delta files; ratings and reviews at once through D1.
 - Every untrusted boundary here (dump lines, gzip data, identifiers, and
   later contribution batches and the plugin's reads) ships with fuzz
   tests in the Worker's own language, checked against an independent
   oracle: `inflate.ts` against `node:zlib`, `ol-dump.ts` and
   `identifiers.ts` against independent checks of their output.
-- Lookups take a cached footer and one or two range requests. A cold
-  footer adds one request per shard.
-- The licensing questions (the CC0 publication, descriptions, reviews and
+- A node's lookup is one Worker request per batch of up to 50; the Worker
+  takes a cached footer and one or two cached range reads per lookup.
+- The licensing questions (terms of service for the dataset, database
+  rights, the contributor terms, descriptions, reviews and
   the reuse of Open Library and Podcast Index data) go to legal review
   with the contributor agreement.

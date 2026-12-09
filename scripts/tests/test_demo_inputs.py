@@ -73,6 +73,7 @@ gh() {
   case "$*" in
     *"contents/packaging/demo/bake-seed.sh?ref=$LIVE_SHA"*) return 0 ;;
     *"/workflows/images-publish.yml/runs?"*) echo "$ANCESTOR" ;;
+    *"compare/$ANCESTOR...$LIVE_SHA "*) echo ahead ;;
     "attestation verify oci://ghcr.io/bookclerk/bookclerk-demo@$DIGEST --repo Bookclerk/bookclerk --signer-workflow Bookclerk/bookclerk/.github/workflows/images-publish.yml --source-digest $ANCESTOR --deny-self-hosted-runners") "$VERIFIED" ;;
     *) return 1 ;;
   esac
@@ -90,11 +91,19 @@ gh() {
                         "VERIFIED": verified, "OWNER": "Bookclerk", "GITHUB_REPOSITORY": "Bookclerk/bookclerk",
                         "RUNNER_TEMP": directory, "GITHUB_OUTPUT": str(output),
                     }
-                    subprocess.run(["bash", "-c", services + gate], cwd=repo, env=env, capture_output=True, check=True)
+                    run = subprocess.run(["bash", "-c", services + gate], cwd=repo, env=env, capture_output=True, text=True)
+                    if verified == "false":
+                        # A refresh asked for by hand that can't run fails
+                        # rather than pass green having baked nothing.
+                        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                        self.assertIn("::error::No compatible published runtime", run.stdout)
+                        self.assertEqual(output.read_text(), "")
+                        continue
+                    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                     values = dict(line.split("=", 1) for line in output.read_text().splitlines())
                     self.assertEqual(values, {
-                        "deploy": verified, "sha": live, "refresh": verified,
-                        "image": f"ghcr.io/bookclerk/bookclerk-demo@{digest}" if verified == "true" else "",
+                        "deploy": "true", "sha": live, "refresh": "true",
+                        "image": f"ghcr.io/bookclerk/bookclerk-demo@{digest}",
                     })
 
 

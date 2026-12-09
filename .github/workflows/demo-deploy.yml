@@ -130,11 +130,12 @@ jobs:
 
       # This workflow's own commit, for scripts/demo_image.py (the gate's
       # reader for the registry and health answers). After a publish the
-      # deployed commit is checked out over it below.
+      # deployed commit is checked out over it below. Only this commit: the
+      # gate asks GitHub whether an image's commit is an ancestor and
+      # fetches just the commits whose trees it compares.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.secrets.outputs.ready == 'true'
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       # Release and after-publish runs can name a commit the live demo already
@@ -154,7 +155,8 @@ jobs:
       # Otherwise the steps below build it (about 25 minutes). An
       # after-publish run without a demo image (a publish that only built
       # the Dev Container) has nothing to deploy, and a refresh only ever
-      # re-bakes a verified published image.
+      # re-bakes a verified published image. A manual refresh that can't
+      # run fails, so a green run always means the seed was re-baked.
       - name: Choose the commit and image to deploy
         id: gate
         working-directory: .
@@ -211,6 +213,17 @@ jobs:
             done
             return 1
           }
+          # Says why the seed refresh can't run and stops the deploy. A
+          # refresh someone asked for by hand fails instead, so its run does
+          # not pass green while baking nothing.
+          skip_refresh() {
+            if [ "$REFRESH" = true ]; then
+              echo "::error::$1; the requested seed refresh did not run"
+              exit 1
+            fi
+            echo "::notice::$1"
+            deploy=false
+          }
           # Turns this run into a seed refresh of the live commit, or says
           # why it can't be one.
           refresh=false
@@ -230,7 +243,7 @@ jobs:
             if start_refresh; then
               echo "Refreshing the seed of $live, the commit $url runs"
             else
-              deploy=false
+              skip_refresh "No seed to refresh"
             fi
           elif [ "$deploy" = true ] && { [ "$EVENT" = workflow_run ] || [ "$EVENT" = release ]; }; then
             # The Worker reports the new version as soon as it is uploaded,
@@ -305,8 +318,7 @@ jobs:
                 exit 1
               fi
               if [ "$strict" = true ]; then
-                echo "::warning::Could not read $repo:sha-${SHA:0:12} from the registry; no seed refresh today"
-                deploy=false
+                skip_refresh "Could not read $repo:sha-${SHA:0:12} from the registry; no seed refresh today"
               else
                 echo "::warning::Could not read $repo:sha-${SHA:0:12} from the registry; building the image here instead"
               fi
@@ -320,8 +332,7 @@ jobs:
                 image="$repo@$digest"
                 echo "::notice::Deploying the published demo image $image"
               elif [ "$refresh" = true ]; then
-                echo "::warning::$repo@$digest failed provenance verification; no seed refresh"
-                deploy=false
+                skip_refresh "$repo@$digest failed provenance verification; no seed refresh"
               else
                 echo "::warning::$repo@$digest failed provenance verification; building the image here instead"
               fi
@@ -336,9 +347,19 @@ jobs:
               # Only trust images from an ancestor with equivalent build inputs.
               candidates=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/images-publish.yml/runs?branch=main&status=success&per_page=20" \
                 --jq '.workflow_runs[] | select(.event != "pull_request") | .head_sha' || true)
+              # The checkout holds one commit, so ancestry comes from GitHub
+              # and only the two trees compared are fetched, without history.
+              have_commit() {
+                git cat-file -e "$1^{commit}" 2>/dev/null ||
+                  git fetch --quiet --depth 1 --no-tags origin "$1" 2>/dev/null
+              }
               for candidate in $candidates; do
                 [[ "$candidate" =~ ^[0-9a-f]{40}$ ]] || continue
-                git merge-base --is-ancestor "$candidate" "$SHA" || continue
+                case "$(gh api "repos/$GITHUB_REPOSITORY/compare/$candidate...$SHA" --jq '.status' 2>/dev/null || true)" in
+                  ahead | identical) ;;
+                  *) continue ;;
+                esac
+                have_commit "$candidate" && have_commit "$SHA" || continue
                 action=$(python3 scripts/demo_inputs.py "$candidate" "$SHA")
                 [ "$action" != build ] || continue
                 manifest=$(docker buildx imagetools inspect "$repo:sha-${candidate:0:12}" --format '{{json .Manifest}}' 2>/dev/null) || continue
@@ -353,8 +374,7 @@ jobs:
               done
               if [ -z "$image" ]; then
                 if [ "$refresh" = true ]; then
-                  echo "::notice::No compatible published runtime for $SHA; skipping the seed refresh"
-                  deploy=false
+                  skip_refresh "No compatible published runtime for $SHA (run Publish images on main to publish one); skipping the seed refresh"
                 else
                   echo "Building the demo image for $SHA"
                 fi

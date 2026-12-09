@@ -3684,12 +3684,13 @@ async fn publish_taste(
     let inputs = BuildInputs::read(library, subject, taste, opts).await?;
     let mut stored = inputs.stored;
     if let Some(profile) = inputs.profile {
-        let built = profile.build(&opts.vectors.space, &inputs.seeds);
-        // An axis that continues one of the stored profile keeps its id.
+        // The stored profile's interests are where the grouping starts,
+        // and an axis that continues one of them keeps its id.
         let earlier = row
             .as_ref()
             .and_then(StoredTaste::read)
             .and_then(|taste| taste.profile);
+        let built = profile.build(&opts.vectors.space, &inputs.seeds, earlier.as_ref());
         stored.profile = Some(match earlier {
             Some(earlier) => built.continuing(&earlier),
             None => built,
