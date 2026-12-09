@@ -1325,6 +1325,45 @@ pub fn clear_install_files(files_dir: &Path, cache_dir: &Path) -> anyhow::Result
     Ok(())
 }
 
+/// Stops every plugin guest this process started, then clears the
+/// per-install files ([`clear_install_files`]).
+///
+/// The database guest checkpoints its WAL and closes the library only when
+/// it is stopped, so the SQLite side files are checked after that.
+///
+/// # Arguments
+///
+/// * `files_dir` - The seeded `$BOOKCLERK_FILES_DIR`.
+/// * `cache_dir` - Its cache dir (`paths.cache_dir`).
+/// * `grace` - Longest to wait for the guests to stop.
+///
+/// # Errors
+///
+/// Returns an error when a guest is still running once `grace` has passed,
+/// or when [`clear_install_files`] fails.
+pub async fn finish_install_files(
+    files_dir: &Path,
+    cache_dir: &Path,
+    grace: std::time::Duration,
+) -> anyhow::Result<()> {
+    let left = bookclerk_plugin_host::stop_all_vats(grace).await;
+    ensure_guests_stopped(left)?;
+    clear_install_files(files_dir, cache_dir)
+}
+
+/// Fails when `left` guests were still running after the stop.
+///
+/// # Errors
+///
+/// Returns an error when `left` is not zero: the library may still have
+/// writes in its WAL.
+fn ensure_guests_stopped(left: usize) -> anyhow::Result<()> {
+    if left > 0 {
+        bail!("{left} plugin guest(s) did not stop; the library may still have writes in its WAL");
+    }
+    Ok(())
+}
+
 /// Removes a file, treating an absent one as removed.
 ///
 /// # Errors
@@ -1403,5 +1442,17 @@ pub async fn deploy_on_node(store: &LibraryStore, node_id: &str, key: &str) -> a
         DeploymentReplace::Conflict { current_revision } => {
             bail!("deployment of {key} changed concurrently (revision {current_revision})")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_guests_stopped;
+
+    #[test]
+    fn a_guest_left_running_fails_the_bake() {
+        assert!(ensure_guests_stopped(0).is_ok());
+        let err = ensure_guests_stopped(2).unwrap_err();
+        assert!(err.to_string().contains("2 plugin guest(s)"), "{err}");
     }
 }

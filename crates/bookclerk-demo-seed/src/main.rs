@@ -21,7 +21,7 @@ use std::time::Duration;
 use anyhow::{bail, Context};
 use bookclerk_config::Config;
 use bookclerk_demo_seed::{
-    best_match, clear_install_files, committed_records, covers, deploy_on_node, distinct_records,
+    best_match, committed_records, covers, deploy_on_node, distinct_records, finish_install_files,
     lookups, merge_records, parse_mode, records_json, search_query, seed, Lookup, Mode, Seeded,
     StoreRecords, EXTRA_PLUGINS, STOREFRONTS,
 };
@@ -347,13 +347,7 @@ async fn bake_finish(config: &Config) -> anyhow::Result<()> {
             stripped.identity_rows, stripped.leases, stripped.node_status
         );
     }
-    // The database guest checkpoints its WAL and closes the library only
-    // when it is stopped, so the side files are checked after that.
-    let left = bookclerk_plugin_host::stop_all_vats(GUEST_STOP_GRACE).await;
-    if left > 0 {
-        bail!("{left} plugin guest(s) did not stop; the library may still have writes in its WAL");
-    }
-    clear_install_files(&paths.files_dir, &paths.cache_dir)?;
+    finish_install_files(&paths.files_dir, &paths.cache_dir, GUEST_STOP_GRACE).await?;
     eprintln!("bookclerk-demo-seed: the files dir is ready to bake");
     Ok(())
 }
