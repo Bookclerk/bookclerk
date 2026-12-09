@@ -75140,7 +75140,7 @@
             },
             "description": "Replacement hidden-shelf list when set.",
             "example": [
-              "chirp_deals",
+              "feed",
               "from_store"
             ],
             "nullable": true
@@ -79863,7 +79863,7 @@
             },
             "description": "Lowercased Discover shelf ids the user has hidden.",
             "example": [
-              "chirp_deals",
+              "feed",
               "from_store"
             ]
           },
@@ -81608,7 +81608,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Stable shelf-kind tags for prefs (`finish_series`, `author`, `chirp_deals`, …).\nDynamic shelf titles stay in `build_discover_feed`; membership uses these.",
+            "description": "Stable shelf-kind tags for prefs (`finish_series`, `author`, `feed`, …).\nDynamic shelf titles stay in `build_discover_feed`; membership uses these.",
             "example": [
               "finish_series",
               "author"
@@ -83290,7 +83290,7 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "Stable shelf-kind tags for prefs (`finish_series`, `author`, `chirp_deals`, …).\nDynamic shelf titles stay in `build_discover_feed`; membership uses these.",
+                "description": "Stable shelf-kind tags for prefs (`finish_series`, `author`, `feed`, …).\nDynamic shelf titles stay in `build_discover_feed`; membership uses these.",
                 "example": [
                   "finish_series",
                   "author"

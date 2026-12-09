@@ -1520,9 +1520,9 @@ struct FetchPlan<'a> {
     followed: Option<&'a [FollowedListing]>,
 }
 
-/// Asks one store for its deals, then about each seed and for each genre
-/// in the order of [`planned_asks`], making at most `budget` calls to the
-/// store.
+/// Asks one store for its feeds (or, if it publishes none, its deals),
+/// then about each seed and for each genre in the order of
+/// [`planned_asks`], making at most `budget` calls to the store.
 ///
 /// An answer the store-call cache already holds costs no call, so it never
 /// uses up the budget: a person's new wishes are asked about on top of the
@@ -1596,7 +1596,16 @@ async fn fetch_one_store(
     // Cached answers cost no store call, so every key is read, not only
     // those the budget reaches.
     let asks = planned_asks(seeds, taste_genres, starter_genres);
+    // The ranked lists the store publishes, each one cached answer. Naming
+    // them may cost a call, made before the others.
+    let (feeds, listed) = if source.answers_feeds() {
+        store_feed_list(library, source, key, region).await
+    } else {
+        (Vec::new(), false)
+    };
+    calls += usize::from(listed);
     let planned: Vec<String> = std::iter::once(deal_key.clone())
+        .chain(feeds.iter().map(|feed| feed.call_key.clone()))
         .chain(asks.iter().map(|ask| match ask {
             Ask::Seed(seed) => seed_key(&seed.seed),
             Ask::Genre(genre) => starter_key(genre),
@@ -1615,16 +1624,37 @@ async fn fetch_one_store(
                 && id.eq_ignore_ascii_case("graphicaudio")
                 && crate::candidates::looks_like_series_set(&p.candidate.title))
     };
-    let (answer, asked) = cached_or_call(library, &store, &mut cache, &deal_key, || {
-        source.list_deals(32)
-    })
-    .await;
-    calls += usize::from(asked);
-    if let Some(answer) = answer {
-        complete &= answer.complete;
-        let hits = answer.candidates;
-        answered += usize::from(!hits.is_empty());
-        out.extend(hits.into_iter().filter(|p| keep(p)));
+    // A store that publishes feeds publishes its deals as one; `listDeals`
+    // is asked only of the others.
+    if !source.answers_feeds() {
+        let (answer, asked) = cached_or_call(library, &store, &mut cache, &deal_key, || {
+            source.list_deals(32)
+        })
+        .await;
+        calls += usize::from(asked);
+        if let Some(answer) = answer {
+            complete &= answer.complete;
+            let hits = answer.candidates;
+            answered += usize::from(!hits.is_empty());
+            out.extend(hits.into_iter().filter(|p| keep(p)));
+        }
+    }
+    // Each feed's entries, in rank order. A cached answer costs no call.
+    for feed in &feeds {
+        if calls >= budget && !cache.holds(&feed.call_key) {
+            continue;
+        }
+        let (answer, asked) = cached_or_call(library, &store, &mut cache, &feed.call_key, || {
+            read_feed_hits(source, feed)
+        })
+        .await;
+        calls += usize::from(asked);
+        if let Some(answer) = answer {
+            complete &= answer.complete;
+            let hits = answer.candidates;
+            answered += usize::from(!hits.is_empty());
+            out.extend(hits.into_iter().filter(|p| keep(p)));
+        }
     }
     // What the subject follows, from the pool: no store call, and the
     // catalog fill keeps those listings current.
@@ -1705,6 +1735,216 @@ async fn fetch_one_store(
         // keeps its earlier candidates beside them.
         complete: complete && remote_answered,
     }
+}
+
+/// Most entries of one feed the store fetch reads.
+pub const FEED_MAX_ENTRIES: usize = 100;
+
+/// Most `readFeed` pages the store fetch reads for one feed.
+const FEED_MAX_PAGES: usize = 5;
+
+/// The origin a feed entry's candidate carries: the list it is on.
+fn feed_origin(title: &str) -> String {
+    format!("on {title}")
+}
+
+/// The feeds `source` publishes in `region`: the stored list while it is
+/// younger than [`STORE_CALL_MAX_AGE`], otherwise the store's `listFeeds`
+/// answer, stored for the next fetch. A failed call keeps the stored list.
+///
+/// # Returns
+///
+/// The feeds, and whether the store was called.
+async fn store_feed_list(
+    library: &LibraryStore,
+    source: &dyn ContentSource,
+    key: &str,
+    region: &str,
+) -> (Vec<bookclerk_library::StoreFeed>, bool) {
+    let plugin_key = source.plugin_key();
+    let stored = match library.store_feeds_of(plugin_key, region).await {
+        Ok(stored) => stored,
+        Err(err) => {
+            tracing::debug!(store = %source.id(), error = %err, "store feeds read failed");
+            Vec::new()
+        }
+    };
+    let now = Utc::now();
+    if stored
+        .first()
+        .is_some_and(|feed| feed.listed_at + STORE_CALL_MAX_AGE > now)
+    {
+        return (stored, false);
+    }
+    let listed = match tokio::time::timeout(STORE_CALL_TIMEOUT, source.list_feeds()).await {
+        Ok(Ok(listed)) => listed,
+        Ok(Err(err)) => {
+            tracing::debug!(store = %source.id(), error = %err, "listFeeds failed");
+            return (stored, true);
+        }
+        Err(_) => {
+            tracing::debug!(store = %source.id(), "listFeeds timed out");
+            return (stored, true);
+        }
+    };
+    let feeds: Vec<bookclerk_library::StoreFeed> = listed
+        .into_iter()
+        .filter(|d| {
+            d.regions.is_empty() || d.regions.iter().any(|r| r.eq_ignore_ascii_case(region))
+        })
+        .map(|d| bookclerk_library::StoreFeed {
+            plugin_key: plugin_key.to_string(),
+            marketplace: region.to_string(),
+            call_key: call_key(key, "feed", &[&d.feed_id, region]),
+            title: d.title,
+            subtitle: d.subtitle,
+            kind: feed_kind_name(d.kind).to_string(),
+            attribution_label: d.attribution.label,
+            attribution_url: d.attribution.url,
+            feed_id: d.feed_id,
+            listed_at: now,
+        })
+        .collect();
+    if let Err(err) = library
+        .replace_store_feeds(plugin_key, region, &feeds)
+        .await
+    {
+        tracing::debug!(store = %source.id(), error = %err, "store feeds write failed");
+    }
+    (feeds, true)
+}
+
+/// How long a feed's stored entries still head its shelf. Longer than
+/// [`STORE_CALL_MAX_AGE`], when the store fetch reads the feed again, so a
+/// day the store could not answer keeps the last list on the page.
+const FEED_SHELF_MAX_AGE: chrono::Duration = chrono::Duration::hours(72);
+
+/// The stores' feeds in `region` as Discover shelves, each with the ranks
+/// of the store editions among `stored` that it lists. A feed whose
+/// entries are older than [`FEED_SHELF_MAX_AGE`] has no shelf. A failed
+/// read gives no feed shelves, which costs only those shelves.
+async fn feed_shelves(
+    library: &LibraryStore,
+    region: &str,
+    stored: &[bookclerk_library::StoredCandidate],
+) -> Vec<crate::shelves::FeedShelf> {
+    let feeds = match library.store_feeds(region).await {
+        Ok(feeds) => feeds,
+        Err(err) => {
+            tracing::debug!(error = %err, "store feeds read failed");
+            return Vec::new();
+        }
+    };
+    if feeds.is_empty() {
+        return Vec::new();
+    }
+    let keys: Vec<String> = feeds.iter().map(|f| f.call_key.clone()).collect();
+    let calls = match library
+        .get_discover_store_calls(&keys, FEED_SHELF_MAX_AGE)
+        .await
+    {
+        Ok(calls) => calls,
+        Err(err) => {
+            tracing::debug!(error = %err, "feed entries read failed");
+            return Vec::new();
+        }
+    };
+    // The store edition each stored listing is.
+    let editions: HashMap<&str, (&str, &str)> = stored
+        .iter()
+        .map(|row| {
+            (
+                row.listing.id.as_str(),
+                (row.source.as_str(), row.listing.product_id.as_str()),
+            )
+        })
+        .collect();
+    feeds
+        .into_iter()
+        .filter_map(|feed| {
+            let hits = calls.get(&feed.call_key)?;
+            let mut ranks = HashMap::new();
+            for hit in hits {
+                let (Some(rank), Some((source, product))) =
+                    (hit.rank_hint, editions.get(hit.listing_id.as_str()))
+                else {
+                    continue;
+                };
+                ranks
+                    .entry(((*source).to_string(), (*product).to_string()))
+                    .and_modify(|have: &mut u32| *have = (*have).min(rank))
+                    .or_insert(rank);
+            }
+            Some(crate::shelves::FeedShelf {
+                id: crate::shelves::FeedShelf::shelf_id(&feed.plugin_key, &feed.feed_id),
+                title: feed.title,
+                subtitle: Some(feed.attribution_label),
+                ranks,
+            })
+        })
+        .collect()
+}
+
+/// The stored spelling of a feed kind.
+fn feed_kind_name(kind: bookclerk_plugin_abi::FeedKind) -> &'static str {
+    match kind {
+        bookclerk_plugin_abi::FeedKind::Unspecified => "unspecified",
+        bookclerk_plugin_abi::FeedKind::Bestseller => "bestseller",
+        bookclerk_plugin_abi::FeedKind::Deals => "deals",
+        bookclerk_plugin_abi::FeedKind::Editorial => "editorial",
+        bookclerk_plugin_abi::FeedKind::Award => "award",
+    }
+}
+
+/// Reads up to [`FEED_MAX_ENTRIES`] entries of `feed`, page by page, as
+/// catalog hits in rank order: each carries the feed as its origin and its
+/// rank as `rank_hint`. Entries for print or ebook editions are left out:
+/// only audio editions become candidates.
+///
+/// # Errors
+///
+/// The first page's error; a later page's error ends the read with what
+/// was read so far.
+async fn read_feed_hits(
+    source: &dyn ContentSource,
+    feed: &bookclerk_library::StoreFeed,
+) -> bookclerk_source::Result<Vec<CatalogHit>> {
+    let mut hits = Vec::new();
+    let mut cursor = String::new();
+    for page in 0..FEED_MAX_PAGES {
+        let query = bookclerk_source::FeedQuery {
+            feed_id: feed.feed_id.clone(),
+            region: feed.marketplace.clone(),
+            cursor: std::mem::take(&mut cursor),
+            limit: 0,
+        };
+        let read = match source.read_feed(&query).await {
+            Ok(Some(read)) => read,
+            Ok(None) => break,
+            Err(err) if page == 0 => return Err(err),
+            Err(err) => {
+                tracing::debug!(store = %source.id(), error = %err, "readFeed page failed");
+                break;
+            }
+        };
+        for entry in read.entries {
+            if hits.len() >= FEED_MAX_ENTRIES {
+                break;
+            }
+            if entry.hit.media_kind != bookclerk_source::records::MediaKind::Audio {
+                continue;
+            }
+            let mut hit = entry.hit;
+            hit.origin = feed_origin(&feed.title);
+            hit.rank_hint = Some(entry.rank);
+            hits.push(hit);
+        }
+        match read.next_cursor {
+            Some(next) if hits.len() < FEED_MAX_ENTRIES => cursor = next,
+            _ => break,
+        }
+    }
+    Ok(hits)
 }
 
 /// True when a candidate's origin names a series or person the subject
@@ -2562,12 +2802,14 @@ async fn rank_feed_once(
     let previous: Vec<String> = before
         .map(|stored| stored.feed.shelves.into_iter().map(|s| s.id).collect())
         .unwrap_or_default();
+    let feeds = feed_shelves(library, &opts.region, &stored).await;
     let mut feed = feed_from_recommendations(
         &recs,
         &shelf,
         &rank_opts,
         crate::shelves::ShelfLayout::DISCOVER,
         &previous,
+        &feeds,
     );
     // Cards keep only what is personal to the subject; catalog metadata the
     // pool holds is joined back when the page reads the feed.
@@ -8427,5 +8669,175 @@ mod tests {
             .expect("the wish is a member of an axis");
         assert_eq!(wished.evidence, [crate::taste_profile::Evidence::Wished]);
         assert!(rebuilt.scores.seed_work_ids.contains(&wish.work_id));
+    }
+    /// A catalog-only storefront double that publishes one feed, `top`:
+    /// nine audiobooks ranked 1 to 9, the ninth listed first in its
+    /// answer to show the host keeps the ranks, plus a print edition.
+    struct FeedStore {
+        /// `listFeeds` calls made.
+        listed: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        /// `readFeed` calls made.
+        read: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl ContentSource for FeedStore {
+        fn id(&self) -> &str {
+            "lists"
+        }
+
+        fn plugin_key(&self) -> &str {
+            "test:lists"
+        }
+
+        fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
+            bookclerk_source::PortalAuthMode::None
+        }
+
+        fn portal_brand(&self) -> bookclerk_source::SourceBrand {
+            bookclerk_source::SourceBrand {
+                id: "lists",
+                name: "Lists",
+                bg: "#000000",
+                fg: "#ffffff",
+                accent: "#000000",
+                icon_url: "",
+            }
+        }
+
+        async fn login(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::LoginOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceAccount> {
+            Err(bookclerk_source::SourceError::api("no sign-in"))
+        }
+
+        async fn list_accounts(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+        ) -> bookclerk_source::Result<Vec<bookclerk_source::SourceAccount>> {
+            Ok(Vec::new())
+        }
+
+        async fn scan(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::ScanOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::ScanSummary> {
+            Ok(bookclerk_source::ScanSummary::default())
+        }
+
+        async fn fetch_title(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _account_id: &str,
+            _title_id: &str,
+            _opts: &bookclerk_source::FetchOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
+            Err(bookclerk_source::SourceError::api("unused"))
+        }
+
+        fn answers_feeds(&self) -> bool {
+            true
+        }
+
+        async fn list_feeds(
+            &self,
+        ) -> bookclerk_source::Result<Vec<bookclerk_plugin_abi::FeedDescriptor>> {
+            self.listed
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(vec![bookclerk_plugin_abi::FeedDescriptor {
+                feed_id: "top".into(),
+                title: "Top listens".into(),
+                kind: bookclerk_plugin_abi::FeedKind::Bestseller,
+                attribution: bookclerk_plugin_abi::FeedAttribution {
+                    label: "The Lists".into(),
+                    url: None,
+                },
+                ..Default::default()
+            }])
+        }
+
+        async fn read_feed(
+            &self,
+            query: &bookclerk_source::FeedQuery,
+        ) -> bookclerk_source::Result<Option<bookclerk_source::FeedHits>> {
+            self.read.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(query.feed_id, "top");
+            let hit = |n: u32, media_kind| bookclerk_source::FeedHit {
+                rank: n,
+                previous_rank: None,
+                weeks_on_list: None,
+                hit: CatalogHit {
+                    product_id: format!("t{n}"),
+                    title: format!("Listed {n}"),
+                    work_kind: bookclerk_source::records::WorkKind::Book,
+                    expression_kind: bookclerk_source::records::ExpressionKind::Narration,
+                    media_kind,
+                    ..CatalogHit::default()
+                },
+            };
+            let audio = bookclerk_source::records::MediaKind::Audio;
+            let mut entries: Vec<_> = (1..=9).map(|n| hit(n, audio)).collect();
+            entries.push(hit(10, bookclerk_source::records::MediaKind::Print));
+            Ok(Some(bookclerk_source::FeedHits {
+                list_date: Some("2026-12-06".into()),
+                entries,
+                next_cursor: None,
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_store_feed_becomes_a_shelf_in_list_rank_order() {
+        let (library, alice) = two_member_library().await;
+        let subject = DiscoverSubject::User(alice.user_id.unwrap());
+        let listed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let read = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut registry = SourceRegistry::new();
+        registry.register(std::sync::Arc::new(FeedStore {
+            listed: listed.clone(),
+            read: read.clone(),
+        }));
+        let opts = RecommendOptions::default();
+        fetch_subject_candidates(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        let feeds = library.store_feeds(&opts.region).await.unwrap();
+        assert_eq!(feeds.len(), 1);
+        assert_eq!(feeds[0].title, "Top listens");
+        assert_eq!(feeds[0].kind, "bestseller");
+        // The print edition is no candidate.
+        let stored = library.list_discover_candidates(&subject).await.unwrap();
+        assert_eq!(stored.len(), 9);
+        assert!(stored.iter().all(|c| c.origin == "on Top listens"));
+
+        rank_subject_feed(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        let shown =
+            stored_subject_feed(&library, &subject, &[], &FeedWindow::Rows(usize::MAX), None)
+                .await
+                .unwrap()
+                .unwrap();
+        let shelf = shown
+            .feed
+            .shelves
+            .iter()
+            .find(|s| s.id == "feed:test:lists:top")
+            .expect("the feed has a shelf");
+        assert_eq!(shelf.title, "Top listens");
+        assert_eq!(shelf.subtitle.as_deref(), Some("The Lists"));
+        let titles: Vec<&str> = shelf.items.iter().map(|c| c.title.as_str()).collect();
+        let want: Vec<String> = (1..=9).map(|n| format!("Listed {n}")).collect();
+        assert_eq!(titles, want);
+
+        // A second fetch the same day asks the store nothing.
+        fetch_subject_candidates(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        assert_eq!(listed.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(read.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

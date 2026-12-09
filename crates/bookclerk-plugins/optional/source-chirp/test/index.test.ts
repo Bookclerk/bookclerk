@@ -65,6 +65,7 @@ test("describe names the store, its sign-in and its catalog", async () => {
     seriesListing: true,
     contributorListing: false,
     relatedListing: true,
+    feeds: true,
   });
   assert.ok(plugin.databaseMigrations("SCAN_STATE").length > 0);
   assert.deepEqual(plugin.databaseMigrations("OTHER"), []);
@@ -90,7 +91,7 @@ test("catalog calls reach the configured endpoint", async () => {
   fake = installFake((seen) => {
     switch (seen.operation) {
       case "BookclerkTopDeals":
-        assert.equal(seen.variables["count"], 20);
+        assert.equal(seen.variables["count"], 40);
         return { data: { topDealsAudiobooks: [{ id: "1" }] } };
       case "BookclerkFreeDeals":
         return { data: { freeDeals: [] } };
@@ -118,7 +119,15 @@ test("catalog calls reach the configured endpoint", async () => {
     }
   });
   const s = storefront();
-  assert.equal((await s.listDeals({})).length, 1);
+  assert.deepEqual(
+    (await s.listFeeds()).feeds.map((f) => f.feedId),
+    ["top-deals", "free-deals"],
+  );
+  const top = await s.readFeed({ feedId: "top-deals", region: "us", cursor: "", limit: 0 });
+  assert.deepEqual(
+    top.entries.map((e) => [e.rank, e.hit.productId]),
+    [[1, "1"]],
+  );
   assert.equal((await s.catalogDetail({ productId: "5" }))?.title, "Five");
   const hits = await s.searchCatalog({ query: "nine", region: "us", limit: 5, page: 1 } as never);
   assert.deepEqual(

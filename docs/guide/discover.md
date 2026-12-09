@@ -21,7 +21,9 @@ Discover shows rows of suggestions, each with its reason, for example:
 - **Popular in** a genre your books and wishes lean to (or a few common
   genres while Discover is still learning your taste), ranked for you.
 - **Picked for you on** a store: the rest of your matches, each under the
-  store where it costs you least, and **Chirp deals**.
+  store where it costs you least.
+- **Store lists**: a list a store publishes, such as Chirp's deals, in the
+  store's own order (number 1 first) rather than ordered for you.
 
 Each row shows up to 20 books. When a row has more, **See all** at its
 end (and beside its heading) opens every book on it, up to 200, in pages

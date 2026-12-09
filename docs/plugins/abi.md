@@ -1575,7 +1575,8 @@ Audible ranks its hits, prices exact ASINs and lists series (by series
 ASIN) and authors (by author ASIN), Libro.fm answers ISBN and product
 detail lookups and prices exact ISBNs, GraphicAudio answers product detail
 lookups and lists series (by the path of the series page), and Chirp lists
-series (by slug). All four answer title searches
+series (by slug) and publishes its top and free deals as two `deals`
+feeds. All four answer title searches
 with records and declare related lists.
 
 #### Series and people listings
@@ -1663,10 +1664,15 @@ holds an account to scan or fetch from), and it implements `health`,
 the SDK defaults answer `unsupported` for the rest. `listDeals` is
 superseded by a `deals` feed.
 
-> [!NOTE]
-> The host validates feed replies today but does not yet read feeds into
-> Discover. Feed shelves, in list rank order, follow in a later change
-> (see the [storefront feeds ADR](../adr/storefront-feeds.md)).
+Discover reads feeds during its daily store fetch (see
+[store feed shelves](../internals/discovery.md#store-feed-shelves)): it
+asks `listFeeds` at most once a day per store and region, keeps the feeds
+whose `regions` are empty or name the library's region, and reads each
+one from its first page, up to 100 entries over at most five pages. A
+store that declares `catalog.feeds` is not asked `listDeals`. Each feed
+becomes its own shelf in rank order. For now only `audio` entries reach a
+shelf; print and ebook entries wait for the identifier bridge (see the
+[storefront feeds ADR](../adr/storefront-feeds.md)).
 
 #### Declaring media
 

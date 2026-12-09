@@ -183,7 +183,7 @@ pub struct Recommendation {
     /// Categories/subjects copied from the taste seed that produced this hit.
     #[schema(example = "Science Fiction & Fantasy > Science Fiction")]
     pub seed_categories: Option<String>,
-    /// Stable shelf-kind tags for prefs (`finish_series`, `author`, `chirp_deals`, …).
+    /// Stable shelf-kind tags for prefs (`finish_series`, `author`, `feed`, …).
     /// Dynamic shelf titles stay in `build_discover_feed`; membership uses these.
     #[serde(default)]
     #[schema(example = json!(["finish_series", "author"]))]
@@ -511,6 +511,7 @@ pub async fn recommend_feed(
         opts,
         crate::shelves::ShelfLayout::partitioned(opts.limit.clamp(12, 48)),
         &[],
+        &[],
     ))
 }
 
@@ -525,14 +526,23 @@ pub async fn recommend_feed(
 /// * `layout` - How deep shelves go and how much of each row is fresh.
 /// * `previous` - Shelf ids of the feed this one replaces, so its headings
 ///   hold still.
+/// * `feeds` - The stores' ranked lists, one shelf each.
 pub(crate) fn feed_from_recommendations(
     recs: &[Recommendation],
     taste: &crate::shelves::ShelfTaste,
     opts: &RecommendOptions,
     layout: crate::shelves::ShelfLayout,
     previous: &[String],
+    feeds: &[crate::shelves::FeedShelf],
 ) -> crate::shelves::DiscoverFeed {
-    crate::shelves::build_discover_feed_with(recs, taste, layout, previous, &opts.disabled_shelves)
+    crate::shelves::build_discover_feed_with(
+        recs,
+        taste,
+        layout,
+        previous,
+        &opts.disabled_shelves,
+        feeds,
+    )
 }
 
 /// Ranks every entry of the shared request queue against **household**
@@ -802,10 +812,6 @@ pub(crate) async fn rank_candidates(
             score += genres.score;
             reasons.extend(genres.reasons);
             push_shelf_category(&mut categories, "genre");
-        }
-        if c.origin.contains("chirp top deals") || c.origin.contains("chirp free deals") {
-            score += 1.5;
-            push_shelf_category(&mut categories, "chirp_deals");
         }
         if c.origin.contains("related") {
             push_shelf_category(&mut categories, "because");

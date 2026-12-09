@@ -8344,7 +8344,7 @@ struct PreferencesResponse {
     #[schema(example = "library")]
     default_view: String,
     /// Lowercased Discover shelf ids the user has hidden.
-    #[schema(example = json!(["chirp_deals", "from_store"]))]
+    #[schema(example = json!(["feed", "from_store"]))]
     disabled_shelves: Vec<String>,
     /// Discover sort key (`relevance`, `popularity`, …).
     #[schema(example = "relevance")]
@@ -8370,7 +8370,7 @@ struct PatchPreferencesBody {
     #[schema(example = "discover")]
     default_view: Option<String>,
     /// Replacement hidden-shelf list when set.
-    #[schema(example = json!(["chirp_deals", "from_store"]))]
+    #[schema(example = json!(["feed", "from_store"]))]
     disabled_shelves: Option<Vec<String>>,
     /// Replacement Discover sort key when set.
     #[schema(example = "popularity")]

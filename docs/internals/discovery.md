@@ -37,7 +37,8 @@ Chirp and GraphicAudio expansion prefer seeds already owned on those sources
 series page). Series / author signals from any seed can still query Chirp or
 Magento when the catalog has a match. GraphicAudio series-set SKUs are
 **included by default**; set `exclude_graphicaudio_series_sets = true` to drop
-them. Chirp top/free deals are pulled once per recommend run (unowned only).
+them. Lists a store publishes as [feeds](#store-feed-shelves), such as
+Chirp's top and free deals, are read once a day in the store fetch.
 
 Listening taste is **optional** and **provider-agnostic**. Integrations that
 support listening sync (Audiobookshelf today; third-party plugins via capability
@@ -1895,12 +1896,14 @@ as **Because you wishlisted**, while a sequel stays.
 
 Shelves are then built from the ranked list in page order: the wishlist
 first, then the series shelves, the person's own wishes, similar taste,
-authors, narrators, genres, starter genres, one **Picked for you on
-{Store}** shelf per store, then Chirp deals. Each stored shelf keeps up to
+authors, narrators, genres, starter genres, one shelf per store
+[feed](#store-feed-shelves) (in the feed's own list order), then one
+**Picked for you on {Store}** shelf per store. Each stored shelf keeps up to
 200 titles (`SHELF_DEPTH`) for See all, and the page shows the first 20 of
 each as a row. The **first six titles of each shelf** (`FIRST_SCREEN`)
-are ones no earlier shelf put in its first six, so the top of the page
-never repeats a title; past that a title may also sit on another shelf. A
+are ones no earlier shelf put in its first six (a store feed shelf, which
+keeps its list's order, is the exception), so the top of the page
+rarely repeats a title; past that a title may also sit on another shelf. A
 shelf with fewer than six titles no earlier shelf opened with holds only
 those. A shelf needs **eight titles** (`MIN_ROW_ITEMS`) to be stored,
 except the wishlist, finish-series and keep-listening shelves, which need
@@ -2417,7 +2420,7 @@ Listening sync fans out through `IntegrationRegistry` (every integration with
 
 Shelf visibility is **per-user** (SQLite `user_preferences`, not TOML). Use
 the Preferences dialog in the GUI header, or `GET` / `PATCH /api/preferences` with
-`{ "disabled_shelves": ["chirp_deals", "genre"] }`. Empty list = all shelves on.
+`{ "disabled_shelves": ["feed", "genre"] }`. Empty list = all shelves on.
 CLI `discover recommend` applies the operator prefs row.
 
 ## Catalog search vs shelves
@@ -2629,6 +2632,38 @@ identifiers, for display matching only. The global queue ranks with
 **overall / operator** taste plus `wish_count × 40`. Every viewer sees the same
 queue order; Discover personalizes the feed (including wishlist items).
 
+### Store feed shelves
+
+A storefront that declares `catalog.feeds` publishes ranked lists (see
+[Feeds](../plugins/abi.md#feeds)). The store fetch (`fetch_one_store` in
+`bookclerk-discover`) refreshes them:
+
+1. It asks `listFeeds` when the stored list for that store and region is
+   older than a day, keeps the feeds whose regions are empty or name the
+   region, and replaces the store's rows in `store_feeds` in one batch
+   (title, subtitle, kind, attribution and list position). A failed call
+   keeps the stored list.
+2. It reads each feed through the store-call cache like any other store
+   call (one call key per feed and region, reused for a day), up to 100
+   entries. Each audio entry becomes a candidate whose origin is
+   `on {feed title}` and whose `rank_hint` is its list rank. Print and
+   ebook entries are skipped until the identifier bridge lands.
+
+The rank job then builds one shelf per stored feed, `feed:<plugin key>:<feed id>`,
+titled with the feed's title and subtitled with its publisher. A
+recommendation sits on the shelf when its card's edition, or any of the
+store editions merged into the card, is an entry of the feed answered in
+the last three days; its place is the lowest rank among them. The shelf
+keeps the list's order: no series cap and no reordering for the first
+screen (the first six titles may repeat a title an earlier shelf opened
+with). Wished titles stay on their own shelves, an owned work never
+reaches a feed shelf, and a shelf still needs eight titles to be stored.
+Feed shelves come after the starter genres and before the **Picked for
+you on {Store}** shelves.
+
+Hide every feed shelf with the `feed` kind, or one with its id. The
+retired `chirp_deals` preference still hides Chirp's two deal feeds.
+
 ### Shelf taxonomy
 
 | Shelf | Kind id | Signal |
@@ -2644,7 +2679,7 @@ queue order; Discover personalizes the feed (including wishlist items).
 | Because you like {Genre} | `genre` | Category/subject overlap from finished titles |
 | Similar to your books and wishes | `similar_taste` | Titles that fit the taste by meaning, in order of that fit alone (a liked author or narrator does not move a title up this shelf), at most two by one author. One taste axis takes at most half of the row while titles of another axis fit at least 85% as well |
 | Popular in {Genre} | `starter_genre` (`starter_genre:fantasy`, …; a label in a non-Latin script also carries eight hex digits of its hash, so two such genres never share an id) | Genre browse: the genres the taste leans to, and the starter genres while it is thin |
-| Chirp deals right now | `chirp_deals` | Chirp top + free deals |
+| {Feed title}, subtitled with its publisher | `feed` (`feed:<plugin key>:<feed id>`, such as `feed:chirp:top-deals`) | A list a storefront publishes, in the list's own rank order; see [store feed shelves](#store-feed-shelves) |
 | Picked for you on {Store} | `from_store` (`from_audible`, …) | Titles no personal shelf took, under the store where they cost the person least, ordered by their fit to the taste by meaning (the fit the radar shows), equal fits in ranking order |
 | Top picks for you | `top_picks` | Fallback when every other shelf is empty |
 
@@ -2658,7 +2693,8 @@ recommendations endpoint applies the caller's prefs server-side; the API still
 returns `shelf_kinds` so the prefs UI knows what can be toggled.
 
 Kind matching: `author` hides every `author:…` row; `from_store` hides all
-`from_*` rows; exact ids like `finish_series` or `from_chirp` also work.
+`from_*` rows; `feed` hides every `feed:…` row; exact ids like
+`finish_series`, `from_chirp` or `feed:chirp:top-deals` also work.
 
 ## Store links and pricing
 

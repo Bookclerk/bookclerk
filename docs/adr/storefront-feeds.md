@@ -67,5 +67,12 @@ Constraints:
 - Lists of print books only reach the shelf as far as the identifier
   bridge reaches. With Open Library as the only free work grouping,
   coverage starts partial.
+- Feed entries travel through Discover's store-call cache (one call per
+  feed a day, the rank kept as the hit's rank hint); only the feed
+  descriptors get a table of their own (`store_feeds`). A shelf matches
+  recommendations to entries by store edition, so cards that merge several
+  editions keep their place.
+- A feed shelf reads as its list: no series cap and no first-screen
+  de-duplication against earlier shelves.
 - Sources with terms that forbid automated access stay out; each source
   in a first-party plugin is a setting the operator turns on.

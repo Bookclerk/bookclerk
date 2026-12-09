@@ -121,6 +121,10 @@ pub const LEFT_BEHIND_TABLES: &[(&str, &str)] = &[
     ),
     ("discover_store_calls", "derived: a storefront answer cache"),
     (
+        "store_feeds",
+        "derived: the next Discover store fetch lists the feeds again",
+    ),
+    (
         "discover_input_revisions",
         "counters of what tastes were built from, seeded by the schema; tastes are rebuilt",
     ),

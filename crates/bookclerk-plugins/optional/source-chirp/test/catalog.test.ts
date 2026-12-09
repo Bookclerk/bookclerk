@@ -17,15 +17,17 @@ import type {
 
 import type { CatalogAudiobook } from "../src/client.ts";
 import { GRAPHQL_URL, installFake, json, type FakeChirp } from "./fake-chirp.ts";
+import { PluginError } from "./sdk.ts";
 
 const {
   DEFAULT_SEARCH_LIMIT,
   catalogDetail,
   expandCandidates,
   languageFetchLimit,
-  listDeals,
+  listFeeds,
   listSeries,
   purchaseAnswers,
+  readFeed,
   searchCatalog,
 } = await import("../src/catalog.ts");
 const { ChirpClient, slugCandidates } = await import("../src/client.ts");
@@ -380,7 +382,7 @@ test("empty requests answer without calling the store", async () => {
   assert.deepEqual(await searchCatalog(client(), search({ query: "  " })), []);
   const seed = { source: "chirp", productId: "1", title: "Title", limit: 0 };
   assert.deepEqual(await expandCandidates(client(), seed as never), []);
-  assert.deepEqual(await listDeals(client(), 0), []);
+  assert.equal(listFeeds().feeds.length, 2);
   assert.equal(await catalogDetail(client(), "B08G9PRS1K"), null);
   assert.equal(await catalogDetail(client(), "1".repeat(21)), null);
   assert.equal(fake.seen.length, 0);
@@ -414,22 +416,42 @@ test("a title detail carries its sample and an unknown id is none", async () => 
   assert.equal(await catalogDetail(client(), "999999999"), null);
 });
 
-test("deals take top deals, then free titles, each product once", async () => {
+test("deal feeds rank each product once, in Chirp's order", async () => {
   fake = installFake((seen) => {
     if (seen.operation === "BookclerkTopDeals") {
-      assert.equal(seen.variables["count"], 3);
-      return { data: { topDealsAudiobooks: [{ id: "1" }, { id: "2" }] } };
+      assert.equal(seen.variables["count"], 40);
+      return { data: { topDealsAudiobooks: [{ id: "1" }, { id: "2" }, { id: "1" }] } };
     }
     assert.equal(seen.operation, "BookclerkFreeDeals");
     return { data: { freeDeals: [{ id: "2" }, { id: "3" }, { id: "4" }] } };
   });
-  const hits = await listDeals(client(), 3);
+  const top = await readFeed(client(), { feedId: "top-deals", region: "us", cursor: "", limit: 0 });
   assert.deepEqual(
-    hits.map((h) => [h.productId, h.origin]),
+    top.entries.map((e) => [e.rank, e.hit.productId, e.hit.origin]),
     [
-      ["1", "chirp top deals"],
-      ["2", "chirp top deals"],
-      ["3", "chirp free deals"],
+      [1, "1", "chirp top deals"],
+      [2, "2", "chirp top deals"],
+    ],
+  );
+  assert.equal(top.nextCursor, undefined);
+  const free = await readFeed(client(), { feedId: "free-deals", region: "", cursor: "", limit: 2 });
+  assert.deepEqual(
+    free.entries.map((e) => [e.rank, e.hit.productId]),
+    [
+      [1, "2"],
+      [2, "3"],
+    ],
+  );
+  await assert.rejects(
+    readFeed(client(), { feedId: "nope", region: "", cursor: "", limit: 0 }),
+    (err: unknown) => err instanceof PluginError && err.code === "not_found",
+  );
+  const feeds = listFeeds().feeds;
+  assert.deepEqual(
+    feeds.map((f) => [f.feedId, f.kind, f.attribution.label]),
+    [
+      ["top-deals", "deals", "Chirp"],
+      ["free-deals", "deals", "Chirp"],
     ],
   );
 });
