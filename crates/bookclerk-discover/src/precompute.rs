@@ -1900,6 +1900,26 @@ async fn store_feed_list(
                 .map(|feed| feed.listed_at)
         }
     };
+    // The rows are read in keyset pages, so a list published during the
+    // read can leave them a mix of two lists. Every row of one list
+    // carries its time, and the time read again after the rows must not
+    // have moved: otherwise the rows are no list at all, read as unread.
+    let stored = match stored {
+        Some(rows) => {
+            let after = library
+                .store_feeds_listed_at(key, region)
+                .await
+                .ok()
+                .flatten();
+            if feed_rows_are_one_list(listed_at, &rows, after) {
+                Some(rows)
+            } else {
+                tracing::debug!(store = %source.id(), "store feeds changed while read");
+                None
+            }
+        }
+        None => None,
+    };
     // The stored list is known only when the store published one: rows,
     // or the time of an answer that named no feeds. A store never listed
     // has no list to fall back on.
@@ -1967,6 +1987,18 @@ async fn store_feed_list(
         return (stored_or_none(stored), true, false);
     }
     (feeds, true, true)
+}
+
+/// Whether `rows`, read in pages between two reads of the list time
+/// (`before` and `after`), are all of one published list: the time did
+/// not move and every row carries it. An empty read with an unchanged
+/// time is the empty list that time names, or no list at all.
+fn feed_rows_are_one_list(
+    before: Option<DateTime<Utc>>,
+    rows: &[bookclerk_library::StoreFeed],
+    after: Option<DateTime<Utc>>,
+) -> bool {
+    before == after && rows.iter().all(|row| Some(row.listed_at) == before)
 }
 
 /// The longest refresh interval a feed may declare that the host honours:
@@ -9250,6 +9282,47 @@ mod tests {
         let feeds = gather(true, 100, read.clone()).await;
         assert_eq!(read.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert!(feeds.is_empty(), "a list read only in part is not shown");
+    }
+
+    #[test]
+    fn feed_rows_read_across_a_new_list_are_no_list() {
+        let at = |h: i64| Utc::now() - chrono::Duration::hours(h);
+        let (old, new) = (at(30), at(1));
+        let row = |listed_at| bookclerk_library::StoreFeed {
+            store_key: "s".into(),
+            source: "s".into(),
+            plugin_key: "s".into(),
+            marketplace: "us".into(),
+            feed_id: "f".into(),
+            title: "F".into(),
+            subtitle: None,
+            kind: "bestseller".into(),
+            attribution_label: "L".into(),
+            attribution_url: None,
+            refresh_hours: None,
+            call_key: "k".into(),
+            listed_at,
+        };
+        assert!(feed_rows_are_one_list(
+            Some(old),
+            &[row(old), row(old)],
+            Some(old)
+        ));
+        assert!(
+            feed_rows_are_one_list(Some(new), &[], Some(new)),
+            "an empty list"
+        );
+        assert!(feed_rows_are_one_list(None, &[], None), "never listed");
+        // A page of the old list, then one of the new.
+        assert!(!feed_rows_are_one_list(
+            Some(old),
+            &[row(old), row(new)],
+            Some(new)
+        ));
+        // Old rows only, but the list was replaced before the last page.
+        assert!(!feed_rows_are_one_list(Some(old), &[row(old)], Some(new)));
+        // Old rows under the new list's time.
+        assert!(!feed_rows_are_one_list(Some(new), &[row(old)], Some(new)));
     }
 
     #[test]

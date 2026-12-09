@@ -2656,9 +2656,10 @@ A storefront that declares `catalog.feeds` publishes ranked lists (see
    older than a day, or two days when the fetch has room for one call at
    most, so that call can go to a feed page instead of naming the feeds on
    every daily fetch (`store_feed_lists` keeps its time, so an answer that
-   named no feeds is not asked again either; the time is read before the
-   rows, so a list published between the two reads never makes old rows
-   look fresh), keeps the feeds whose
+   named no feeds is not asked again either; the time is read before and
+   after the rows, which come in keyset pages, and rows that do not all
+   carry an unchanged time are a list published during the read, taken as
+   unread rather than as fresh), keeps the feeds whose
    regions are empty or name the region, and replaces the store's rows in
    `store_feeds` in one batch (title, subtitle, kind, attribution, refresh
    interval and list position). Naming the feeds is a store call: it is
