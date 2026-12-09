@@ -14,8 +14,9 @@ use async_trait::async_trait;
 use bookclerk_db_testkit::adapter::{run_adapter_suite, Case, Outcome};
 use bookclerk_plugin_abi::{
     AdapterDatabaseSession, AdapterExecuteRequest, Database, DbCapabilities, DbColumn,
-    DbResultSelection, DbRow, DbTiming, DbType, DbValue, ExecuteReply, ExecuteStream,
-    GuestReceiptPersist, PluginError, PluginErrorCode, StatementResult,
+    DbResultSelection, DbRow, DbTiming, DbType, DbUnitHandle, DbValue, ExecuteReply, ExecuteStream,
+    GuestReceiptPersist, PluginError, PluginErrorCode, SnapshotOptions, StatementResult,
+    TransactionOptions,
 };
 
 /// One way to break the contract.
@@ -36,6 +37,10 @@ enum Fault {
     /// A read the adapter would refuse as over a cap is answered with an
     /// oversized result instead, leaving the refusal to the host.
     ReturnsOverCap,
+    /// `rollbackTransaction` commits instead.
+    CommitsOnRollback,
+    /// Typed `not_found` handle errors are flattened to `internal`.
+    UntypedHandleErrors,
 }
 
 /// A database whose sessions apply `fault` around the SQLite adapter.
@@ -114,7 +119,9 @@ impl AdapterDatabaseSession for FaultySession {
             Fault::None
             | Fault::UnstableCapabilities
             | Fault::DropsReceiptPayload
-            | Fault::RefusesStreaming => reply,
+            | Fault::RefusesStreaming
+            | Fault::CommitsOnRollback
+            | Fault::UntypedHandleErrors => reply,
         }
     }
 
@@ -128,8 +135,58 @@ impl AdapterDatabaseSession for FaultySession {
         self.inner.execute_streamed(request).await
     }
 
+    async fn execute_on_handle(
+        &self,
+        handle: &str,
+        request: AdapterExecuteRequest,
+    ) -> Result<ExecuteReply, PluginError> {
+        self.handle_error(self.inner.execute_on_handle(handle, request).await)
+    }
+
+    async fn open_snapshot(&self, options: SnapshotOptions) -> Result<DbUnitHandle, PluginError> {
+        self.inner.open_snapshot(options).await
+    }
+
+    async fn begin_transaction(
+        &self,
+        options: TransactionOptions,
+    ) -> Result<DbUnitHandle, PluginError> {
+        self.inner.begin_transaction(options).await
+    }
+
+    async fn commit_transaction(&self, handle: &str) -> Result<(), PluginError> {
+        self.handle_error(self.inner.commit_transaction(handle).await)
+    }
+
+    async fn rollback_transaction(&self, handle: &str) -> Result<(), PluginError> {
+        if self.fault == Fault::CommitsOnRollback {
+            return self.inner.commit_transaction(handle).await.or(Ok(()));
+        }
+        self.inner.rollback_transaction(handle).await
+    }
+
+    async fn close_handle(&self, handle: &str) -> Result<(), PluginError> {
+        self.inner.close_handle(handle).await
+    }
+
     async fn close(&self) -> Result<(), PluginError> {
         self.inner.close().await
+    }
+}
+
+impl FaultySession {
+    /// `result`, with a `not_found` turned into `internal` under
+    /// [`Fault::UntypedHandleErrors`].
+    fn handle_error<T>(&self, result: Result<T, PluginError>) -> Result<T, PluginError> {
+        match result {
+            Err(err)
+                if self.fault == Fault::UntypedHandleErrors
+                    && err.code == PluginErrorCode::NotFound =>
+            {
+                Err(PluginError::internal(err.message))
+            }
+            result => result,
+        }
     }
 }
 
@@ -194,6 +251,16 @@ async fn a_conforming_adapter_passes_every_case() {
     let outcomes = outcomes_under(Fault::None).await;
     assert_eq!(outcomes.len(), Case::ALL.len());
     for (case, outcome) in outcomes {
+        if case == Case::Snapshot {
+            // One in-memory connection serializes the outside write behind
+            // the open snapshot, so the point-in-time check is skipped
+            // here; the guest suites over a file-backed unit run it.
+            assert!(
+                matches!(&outcome, Outcome::Passed | Outcome::Skipped(_)),
+                "{case}: {outcome:?}"
+            );
+            continue;
+        }
         assert_eq!(outcome, Outcome::Passed, "{case}");
     }
 }
@@ -254,4 +321,16 @@ async fn an_adapter_that_leaves_refusal_to_the_host_fails_every_limit_case() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn a_rollback_that_commits_fails_the_transaction_case() {
+    let outcomes = outcomes_under(Fault::CommitsOnRollback).await;
+    assert_eq!(failed_cases(&outcomes), vec![Case::Transaction]);
+}
+
+#[tokio::test]
+async fn untyped_handle_errors_fail_handle_security() {
+    let outcomes = outcomes_under(Fault::UntypedHandleErrors).await;
+    assert_eq!(failed_cases(&outcomes), vec![Case::HandleSecurity]);
 }

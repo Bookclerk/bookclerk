@@ -4,7 +4,8 @@
 //! checks the adapter itself: it drives one empty logical unit through the
 //! public [`Database`] / [`AdapterDatabaseSession`] surface every adapter
 //! exports, the way the host drives a plugin's `[[databases]]` binding, and
-//! reports which parts of the SQL-v1 contract the adapter keeps.
+//! reports which parts of the SQL contract (v1 and the v2 handles) the
+//! adapter keeps.
 //!
 //! The same suite runs against an adapter value in process and against the
 //! RPC client of a spawned guest ([`bookclerk_plugin_abi::DatabaseClient`]
@@ -41,6 +42,17 @@
 //!   same operation id replays its first reply without applying again (the
 //!   retry after a lost reply), and the same id with a different request is
 //!   refused with `conflict`.
+//! - **transaction** (BookclerkSQL v2): a read-write transaction handle sees
+//!   its own writes and publishes them only on commit; rollback and
+//!   `closeHandle` discard them; rolling back an ended id is success.
+//! - **snapshot** (v2): a snapshot handle reads, refuses writes with
+//!   `invalid_params`, and keeps reading the point in time it opened at
+//!   while another batch commits (skipped when the adapter serializes that
+//!   batch behind the snapshot, as one SQLite connection does, and it
+//!   cannot commit within its deadline).
+//! - **handle_security** (v2): an ended, forged or other-session handle id
+//!   is refused with a typed `not_found`, on `executeOnHandle` and on
+//!   commit.
 //! - **close**: the session closes cleanly.
 //!
 //! Open the adapter on an empty unit and call [`assert_adapter_conforms`]
@@ -93,13 +105,19 @@ pub enum Case {
     ReceiptReplay,
     /// The same operation id with another request is a conflict.
     ReceiptConflict,
+    /// A transaction handle commits, rolls back and closes as v2 specifies.
+    Transaction,
+    /// A snapshot handle reads one point in time and refuses writes.
+    Snapshot,
+    /// Ended, forged and other-session handle ids are typed refusals.
+    HandleSecurity,
     /// The session closes cleanly.
     Close,
 }
 
 impl Case {
     /// Every case, in run order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::Capabilities,
         Self::Bootstrap,
         Self::Values,
@@ -112,6 +130,9 @@ impl Case {
         Self::Streamed,
         Self::ReceiptReplay,
         Self::ReceiptConflict,
+        Self::Transaction,
+        Self::Snapshot,
+        Self::HandleSecurity,
         Self::Close,
     ];
 
@@ -131,6 +152,9 @@ impl Case {
             Self::Streamed => "streamed",
             Self::ReceiptReplay => "receipt_replay",
             Self::ReceiptConflict => "receipt_conflict",
+            Self::Transaction => "transaction",
+            Self::Snapshot => "snapshot",
+            Self::HandleSecurity => "handle_security",
             Self::Close => "close",
         }
     }
@@ -216,7 +240,7 @@ pub async fn assert_adapter_conforms(database: &dyn Database) -> AdapterReport {
     let report = run_adapter_suite(database).await;
     assert!(
         report.passed(),
-        "database adapter breaks the SQL-v1 contract:\n{report}"
+        "database adapter breaks the SQL contract:\n{report}"
     );
     report
 }
@@ -296,6 +320,12 @@ pub async fn run_adapter_suite(database: &dyn Database) -> AdapterReport {
         } else {
             Outcome::Skipped("receipt_replay failed".into())
         },
+    ));
+    outcomes.push((Case::Transaction, outcome(run.transaction().await)));
+    outcomes.push((Case::Snapshot, run.snapshot().await));
+    outcomes.push((
+        Case::HandleSecurity,
+        outcome(run.handle_security(database).await),
     ));
     outcomes.push((
         Case::Close,
@@ -416,6 +446,13 @@ const MAX_WRITTEN_CELL: usize = 32 * 1024;
 /// Statement and request headroom the suite leaves under the byte caps for
 /// SQL text and envelope framing.
 const BYTE_HEADROOM: usize = 1024;
+
+/// The first id the handle cases write, above the receipt ids.
+const HANDLE_ID: i64 = 9_100_000_001;
+
+/// How long the snapshot case's outside write may wait before the suite
+/// concludes the adapter serializes it behind the open snapshot.
+const OUTSIDE_WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// How long [`NativeAdapter::spawn`] waits for the guest to answer
 /// `describe` and `open`.
@@ -1288,6 +1325,272 @@ impl SuiteRun {
             )),
         }
     }
+
+    /// Runs one host-authored batch on `handle`, stamped against the suite
+    /// schema, as the host's store transaction wrapper sends it.
+    async fn on_handle(
+        &mut self,
+        handle: &str,
+        label: &str,
+        statements: Vec<TypedDbStatement>,
+    ) -> Result<ExecuteReply, PluginError> {
+        let operation_id = self.op(label);
+        let envelope = stamp_adapter_execute(request(operation_id, statements), &self.policy_env())
+            .map_err(|err| PluginError::invalid_params(err.to_string()))?;
+        self.session.execute_on_handle(handle, envelope).await
+    }
+
+    /// Inserts row `id` with `body` through `handle`.
+    async fn insert_on(&mut self, handle: &str, id: i64, body: &str) -> Result<(), String> {
+        let reply = self
+            .on_handle(handle, "handle-insert", vec![insert_row(id, body)])
+            .await
+            .map_err(|err| format!("insert row {id} on a handle: {err}"))?;
+        match reply.statements.first().map(|s| s.rows_affected) {
+            Some(1) => Ok(()),
+            other => Err(format!(
+                "insert row {id} on a handle reported {other:?} rows affected"
+            )),
+        }
+    }
+
+    /// Whether row `id` exists, read through `handle`.
+    async fn exists_on(&mut self, handle: &str, id: i64) -> Result<bool, String> {
+        let reply = self
+            .on_handle(handle, "handle-read", vec![count_id(id)])
+            .await
+            .map_err(|err| format!("read row {id} on a handle: {err}"))?;
+        count_reply(&reply).map(|n| n == 1)
+    }
+
+    /// Whether row `id` exists, read by an ordinary batch outside any
+    /// handle.
+    async fn exists(&mut self, id: i64) -> Result<bool, String> {
+        self.count_rows(&format!("id = {id}")).await.map(|n| n == 1)
+    }
+
+    /// Begins a transaction with the default lifetime.
+    async fn begin(&self, label: &str) -> Result<String, String> {
+        self.session
+            .begin_transaction(bookclerk_plugin_abi::TransactionOptions {
+                lifetime_ms: 0,
+                label: format!("conformance-{label}"),
+            })
+            .await
+            .map(|handle| handle.id)
+            .map_err(|err| format!("beginTransaction: {err}"))
+    }
+
+    /// A transaction handle sees its own writes and publishes them only on
+    /// commit; rollback and `closeHandle` discard them; rolling back an
+    /// ended id succeeds.
+    async fn transaction(&mut self) -> Result<(), String> {
+        let committed = HANDLE_ID;
+        let txn = self.begin("commit").await?;
+        self.insert_on(&txn, committed, "committed").await?;
+        if !self.exists_on(&txn, committed).await? {
+            return Err("a transaction does not see its own uncommitted write".into());
+        }
+        self.session
+            .commit_transaction(&txn)
+            .await
+            .map_err(|err| format!("commitTransaction: {err}"))?;
+        if !self.exists(committed).await? {
+            return Err("a committed transaction's write is not visible to a later batch".into());
+        }
+
+        let rolled_back = HANDLE_ID + 1;
+        let txn = self.begin("rollback").await?;
+        self.insert_on(&txn, rolled_back, "rolled back").await?;
+        self.session
+            .rollback_transaction(&txn)
+            .await
+            .map_err(|err| format!("rollbackTransaction: {err}"))?;
+        if self.exists(rolled_back).await? {
+            return Err("a rolled-back transaction's write is visible".into());
+        }
+        self.session
+            .rollback_transaction(&txn)
+            .await
+            .map_err(|err| {
+                format!("rolling back an already rolled-back transaction failed: {err}")
+            })?;
+
+        let closed = HANDLE_ID + 2;
+        let txn = self.begin("close").await?;
+        self.insert_on(&txn, closed, "closed").await?;
+        self.session
+            .close_handle(&txn)
+            .await
+            .map_err(|err| format!("closeHandle on a transaction: {err}"))?;
+        if self.exists(closed).await? {
+            return Err("closeHandle on an open transaction kept its write".into());
+        }
+        Ok(())
+    }
+
+    /// A snapshot reads, refuses writes, and keeps its point in time while
+    /// another batch commits.
+    async fn snapshot(&mut self) -> Outcome {
+        match self.snapshot_checks().await {
+            Ok(None) => Outcome::Passed,
+            Ok(Some(skipped)) => Outcome::Skipped(skipped),
+            Err(reason) => failed(reason),
+        }
+    }
+
+    /// [`Self::snapshot`]: `Ok(Some(reason))` when the point-in-time check
+    /// could not run.
+    async fn snapshot_checks(&mut self) -> Result<Option<String>, String> {
+        let later = HANDLE_ID + 3;
+        let snapshot = self
+            .session
+            .open_snapshot(bookclerk_plugin_abi::SnapshotOptions { lifetime_ms: 0 })
+            .await
+            .map_err(|err| format!("openSnapshot: {err}"))?
+            .id;
+        if !self.exists_on(&snapshot, HANDLE_ID).await? {
+            return Err("a snapshot does not see a row committed before it opened".into());
+        }
+        match self
+            .on_handle(
+                &snapshot,
+                "snapshot-write",
+                vec![insert_row(later, "on a snapshot")],
+            )
+            .await
+        {
+            Ok(_) => return Err("a snapshot accepted a write".into()),
+            Err(err) if err.code == PluginErrorCode::InvalidParams => {}
+            Err(err) => {
+                return Err(format!(
+                    "a write on a snapshot answered {} instead of invalid_params: {}",
+                    err.code.as_str(),
+                    err.message
+                ))
+            }
+        }
+        let outside = self.insert_outside(later).await?;
+        let skipped = match outside {
+            OutsideWrite::Committed => {
+                if self.exists_on(&snapshot, later).await? {
+                    return Err(
+                        "a snapshot sees a row committed after it opened (it is not fixed at open)"
+                            .into(),
+                    );
+                }
+                None
+            }
+            OutsideWrite::Waited(code) => Some(format!(
+                "a batch could not commit while a snapshot was open ({code} within {} s), so the                  point in time was not checked",
+                OUTSIDE_WRITE_WAIT.as_secs()
+            )),
+        };
+        self.session
+            .close_handle(&snapshot)
+            .await
+            .map_err(|err| format!("closeHandle on a snapshot: {err}"))?;
+        Ok(skipped)
+    }
+
+    /// Inserts row `id` by an ordinary batch with a short deadline.
+    async fn insert_outside(&mut self, id: i64) -> Result<OutsideWrite, String> {
+        let deadline = std::time::SystemTime::now()
+            .checked_add(OUTSIDE_WRITE_WAIT)
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|since| u64::try_from(since.as_millis()).ok())
+            .unwrap_or(0);
+        let mut batch = request(self.op("outside-insert"), vec![insert_row(id, "outside")]);
+        batch.deadline_unix_ms = deadline;
+        let policy = self.policy();
+        let session = self.session.as_ref();
+        match execute_guest_atomic_with(batch, &self.caps, &policy, |envelope| {
+            session.execute(envelope)
+        })
+        .await
+        {
+            Ok(_) => Ok(OutsideWrite::Committed),
+            Err(err)
+                if matches!(
+                    err.code,
+                    PluginErrorCode::DeadlineExceeded
+                        | PluginErrorCode::Unavailable
+                        | PluginErrorCode::Cancelled
+                ) =>
+            {
+                Ok(OutsideWrite::Waited(err.code.as_str()))
+            }
+            Err(err) => Err(format!("insert row {id} outside the snapshot: {err}")),
+        }
+    }
+
+    /// Ended, forged and other-session handle ids are refused with a typed
+    /// `not_found`.
+    async fn handle_security(&mut self, database: &dyn Database) -> Result<(), String> {
+        let ended = self.begin("ended").await?;
+        self.session
+            .rollback_transaction(&ended)
+            .await
+            .map_err(|err| format!("rollbackTransaction: {err}"))?;
+        self.expect_not_found(&ended, "an ended transaction")
+            .await?;
+        self.expect_not_found("conformance-forged-handle", "a forged handle id")
+            .await?;
+
+        let other = database
+            .open_session()
+            .await
+            .map_err(|err| format!("second openSession: {err}"))?;
+        let foreign = other
+            .begin_transaction(bookclerk_plugin_abi::TransactionOptions {
+                lifetime_ms: 0,
+                label: "conformance-foreign".into(),
+            })
+            .await
+            .map_err(|err| format!("beginTransaction on a second session: {err}"));
+        let checked = match &foreign {
+            Ok(handle) => {
+                self.expect_not_found(&handle.id, "another session's handle")
+                    .await
+            }
+            Err(err) => Err(err.clone()),
+        };
+        if let Ok(handle) = &foreign {
+            let _ = other.rollback_transaction(&handle.id).await;
+        }
+        let closed = other
+            .close()
+            .await
+            .map_err(|err| format!("close of a second session: {err}"));
+        checked?;
+        closed
+    }
+
+    /// `executeOnHandle` and `commitTransaction` with `handle` both answer
+    /// `not_found`. `what` names the id in failure messages.
+    async fn expect_not_found(&mut self, handle: &str, what: &str) -> Result<(), String> {
+        let read = self
+            .on_handle(handle, "stale-handle", vec![count_id(HANDLE_ID)])
+            .await;
+        let commit = self.session.commit_transaction(handle).await;
+        for (call, result) in [
+            ("executeOnHandle", read.map(|_| ())),
+            ("commitTransaction", commit),
+        ] {
+            match result {
+                Ok(()) => return Err(format!("{call} with {what} succeeded")),
+                Err(err) if err.code == PluginErrorCode::NotFound => {}
+                Err(err) => {
+                    return Err(format!(
+                        "{call} with {what} answered {} instead of not_found: {}",
+                        err.code.as_str(),
+                        err.message
+                    ))
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A native adapter guest binary spawned directly and reached over the
@@ -1453,6 +1756,39 @@ fn discard(sql: String) -> TypedDbStatement {
         max_rows: 0,
         result_selection: DbResultSelection::Discard,
         parameter_sets: Vec::new(),
+    }
+}
+
+/// What an outside batch did while a snapshot was open.
+enum OutsideWrite {
+    /// It committed.
+    Committed,
+    /// It waited past its deadline and answered this error code.
+    Waited(&'static str),
+}
+
+/// Inserts row `id` with `body` into `conformance_rows`.
+fn insert_row(id: i64, body: &str) -> TypedDbStatement {
+    exec(
+        "INSERT INTO conformance_rows (id, body) VALUES (?, ?)",
+        vec![DbValue::Int64(id), DbValue::Text(body.into())],
+    )
+}
+
+/// Counts `conformance_rows` rows with `id`.
+fn count_id(id: i64) -> TypedDbStatement {
+    query(
+        "SELECT COUNT(*) AS n FROM conformance_rows WHERE id = ?",
+        vec![DbValue::Int64(id)],
+        1,
+    )
+}
+
+/// The count a [`count_id`] reply carries.
+fn count_reply(reply: &ExecuteReply) -> Result<i64, String> {
+    match single_row(reply)?.as_slice() {
+        [DbValue::Int64(n)] => Ok(*n),
+        other => Err(format!("COUNT(*) read back {other:?}")),
     }
 }
 
