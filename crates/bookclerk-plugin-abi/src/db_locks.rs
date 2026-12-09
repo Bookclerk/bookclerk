@@ -7,8 +7,10 @@
 //! `pg_advisory_xact_lock` on [`TxnLockName::engine_key`], and a
 //! single-writer engine (SQLite) already holds its writer lock for the whole
 //! transaction. Locks are always taken in ascending engine-key order
-//! ([`ordered_lock_keys`]), so two requests that name the same locks never
-//! wait on each other in a cycle.
+//! ([`ordered_lock_keys`]), so the locks of one request never wait on each
+//! other in a cycle. A transaction handle keeps the locks its earlier
+//! requests took, so handles that take locks over several requests can still
+//! deadlock; the engine then aborts one of them.
 //!
 //! A request may also mark statements as **skip-locked claims**: an
 //! `UPDATE` whose `WHERE` starts with `<column> IN (SELECT <column> FROM

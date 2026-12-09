@@ -9119,17 +9119,18 @@ class AdapterExecuteRequest(TypedDict):
         locks: Named, transaction-scoped locks the adapter takes before the request's
             first statement and holds until its transaction ends (the request's own
             transaction, or the open transaction an `executeOnHandle` runs in). The
-            adapter takes them in one fixed order, ascending by engine lock key, so two
-            requests naming the same locks never wait on each other in a cycle. A wait
-            is bounded by the request's deadline; a deadlock is a confirmed abort
-            (`transactionAborted`). A lock gives exclusion only: it never refreshes a
-            snapshot the transaction already took. Every adapter honours them: one with
-            `nativeTransactionLocks` maps each name to an engine lock, and a single-
-            writer engine meets them with its writer lock. Refused with `invalidParams`
-            on a read view or snapshot. Each name is 1 to `maxTxnLockNameBytes` bytes of
-            `a`-`z`, `0`-`9`, `_`, `-`, `.` and `:`, starting with a letter; at most
-            `maxTxnLocksPerRequest` names, no repeats. Host requests only: guest batches
-            carry none.
+            adapter takes them in one fixed order, ascending by engine lock key, so the
+            locks of one request never wait on each other in a cycle. A handle keeps the
+            locks its earlier requests took, so handles that take locks over several
+            requests can still deadlock. A wait is bounded by the request's deadline; a
+            deadlock is a confirmed abort (`transactionAborted`). A lock gives exclusion
+            only: it never refreshes a snapshot the transaction already took. Every
+            adapter honours them: one with `nativeTransactionLocks` maps each name to an
+            engine lock, and a single-writer engine meets them with its writer lock.
+            Refused with `invalidParams` on a read view or snapshot. Each name is 1 to
+            `maxTxnLockNameBytes` bytes of `a`-`z`, `0`-`9`, `_`, `-`, `.` and `:`,
+            starting with a letter; at most `maxTxnLocksPerRequest` names, no repeats.
+            Host requests only: guest batches carry none.
         skipLockedStatements: Zero-based indexes of `statements` that are skip-locked
             claims. Each is an `UPDATE` of one table whose `WHERE` starts with `<column>
             IN (SELECT <column> FROM <same table> ...)`: the subquery chooses candidates

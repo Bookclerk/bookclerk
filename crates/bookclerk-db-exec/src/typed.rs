@@ -4284,6 +4284,16 @@ where
         return Err(DbErr::Custom(fault));
     }
     if backend == sea_orm::DatabaseBackend::Postgres {
+        // A batch that names locks relies on each statement taking a fresh
+        // snapshot after the lock (protocol 4), so it runs `READ COMMITTED`
+        // even where the role or database defaults to a stricter level.
+        if !hints.locks.is_empty() {
+            let sql = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
+            if let Err(err) = txn.execute_raw(Statement::from_string(backend, sql)).await {
+                let _ = txn.rollback().await;
+                return Err(err);
+            }
+        }
         if let Some(ms) = remaining_deadline_ms(session.deadline_unix_ms) {
             let sql = format!("SET LOCAL statement_timeout = '{ms}ms'");
             if let Err(err) = txn.execute_raw(Statement::from_string(backend, sql)).await {

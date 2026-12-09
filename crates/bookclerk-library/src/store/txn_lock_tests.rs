@@ -14,7 +14,12 @@ use sea_orm::TransactionTrait as _;
 /// A PostgreSQL store whose named operations run as compiled plans on its
 /// own connection, as a host runs them through the database plugin.
 async fn planned_store() -> Arc<LibraryStore> {
-    let store = postgres_test_store().await;
+    planned_store_with_default_isolation(None).await
+}
+
+/// [`planned_store`] on a database whose sessions default to `isolation`.
+async fn planned_store_with_default_isolation(isolation: Option<&str>) -> Arc<LibraryStore> {
+    let store = postgres_test_store_with_default_isolation(isolation).await;
     let db = store.db().clone();
     Arc::new(store.with_atomic_txn(Arc::new(InProcessSqliteAtomic::on(db))))
 }
@@ -72,7 +77,60 @@ async fn postgres_planned_admits_never_exceed_max_pending() {
 #[tokio::test]
 #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
 async fn postgres_planned_reserves_respect_quota() {
-    let store = planned_store().await;
+    reserves_respect_quota(planned_store().await).await;
+}
+
+/// A batch that names locks runs `READ COMMITTED` even where the database
+/// defaults to `REPEATABLE READ`: a reservation that waited for the lock
+/// still counts the bytes the holder committed while it waited.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_a_reservation_that_waited_counts_the_holders_bytes_under_repeatable_read() {
+    let store = planned_store_with_default_isolation(Some("repeatable read")).await;
+    let EnqueueOutcome::Created { id } = store
+        .enqueue_job(acquire_spec(None, None, 8))
+        .await
+        .unwrap()
+    else {
+        panic!("expected a created job");
+    };
+    #[allow(clippy::disallowed_methods)]
+    let holder = store.db().begin().await.unwrap();
+    bookclerk_db_exec::acquire_txn_locks(&holder, &[crate::sql_plan::job_queue_lock()])
+        .await
+        .unwrap();
+    let waiter = {
+        let store = store.clone();
+        let id = id.clone();
+        bookclerk_config::task::spawn(async move {
+            store.reserve_job_temp_path(&id, "/tmp/b", 80, 100).await
+        })
+    };
+    wait_for_a_lock_waiter(&holder).await;
+    crate::sql_plan::execute_sql_on(
+        true,
+        &holder,
+        "INSERT INTO job_temp_paths (job_id, path, created_at, reserved_bytes) \
+         VALUES (?, '/tmp/a', '2026-12-09T00:00:00Z', 80)",
+        [id.clone().into()],
+        crate::migrations::host_sql_type_env(),
+    )
+    .await
+    .unwrap();
+    holder.commit().await.unwrap();
+    // Without `READ COMMITTED` the waiter's snapshot predates the holder's
+    // commit, and it fails with a serialization error (or, with no shared
+    // row between them, passes the quota) instead of counting the bytes.
+    let err = waiter.await.unwrap().unwrap_err();
+    assert!(
+        err.to_string().contains("scratch quota exceeded"),
+        "the waiting reservation must count the holder's 80 bytes: {err}"
+    );
+}
+
+/// Races two scratch reservations that together pass the quota on `store`
+/// and asserts that one succeeds.
+async fn reserves_respect_quota(store: Arc<LibraryStore>) {
     let EnqueueOutcome::Created { id } = store
         .enqueue_job(acquire_spec(None, None, 8))
         .await

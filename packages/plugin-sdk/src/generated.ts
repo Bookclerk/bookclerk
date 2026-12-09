@@ -5923,7 +5923,9 @@ export interface AdapterExecuteRequest {
    * first statement and holds until its transaction ends (the request's own
    * transaction, or the open transaction an `executeOnHandle` runs in). The
    * adapter takes them in one fixed order, ascending by engine lock key, so
-   * two requests naming the same locks never wait on each other in a cycle.
+   * the locks of one request never wait on each other in a cycle. A handle
+   * keeps the locks its earlier requests took, so handles that take locks
+   * over several requests can still deadlock.
    * A wait is bounded by the request's deadline; a deadlock is a confirmed
    * abort (`transactionAborted`). A lock gives exclusion only: it never
    * refreshes a snapshot the transaction already took. Every adapter honours
