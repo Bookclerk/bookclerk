@@ -1414,7 +1414,7 @@ only that. The others check:
   `fuzz/oracles/taste_request.rs`, replayed from `bookclerk-library`.
 - **`preferences_request`**: reads the body as an untyped JSON object,
   entry by entry. It is accepted exactly when it is one object that writes
-  none of its keys twice and gives each a value of its type: `null` or a
+  none of the keys it reads twice and gives each a value of its type: `null` or a
   string for `default_view`, `discover_sort`, `discover_sort_dir`,
   `theme` and `discover_language` (present at all, a change), `null` or a
   list of strings for `disabled_shelves` and `discover_excluded_sources`,

@@ -1,16 +1,15 @@
-import { useContext, useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useState } from "react";
 import { Check, CircleMinus, Pencil, RotateCcw, Undo2, X } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { PreferencesContext } from "@/components/preferencesContext";
 import { TasteChart } from "@/components/TasteChart";
+import { useTasteChartState } from "@/components/tasteChartState";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   fetchMyTaste,
-  fetchPreferences,
-  patchPreferences,
   resetTasteChoices,
   setTasteExclusion,
   setTasteLibraryPrior,
@@ -142,56 +141,25 @@ export function TastePage({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
-  const [chart, setChart] = useState<TasteChartKind>("treemap");
-  const [savingChart, setSavingChart] = useState(false);
-
-  // The chart is read on arrival and again whenever Preferences closes,
-  // where it can also be changed. A choice made here while a read is
-  // pending wins over that read.
-  const preferences = useContext(PreferencesContext);
-  const preferencesOpen = preferences?.preferencesOpen ?? false;
-  const savedTasteChart = preferences?.savedTasteChart ?? null;
-  const choseChart = useRef(false);
+  // The chart is shared with Preferences, where it can also be changed;
+  // outside the app's provider (a story) the page keeps its own.
+  const sharedChart = useContext(PreferencesContext)?.tasteChart;
+  const ownChart = useTasteChartState();
+  const charts = sharedChart ?? ownChart;
+  const chart = charts.chart;
+  const savingChart = charts.saving;
+  const loadChart = charts.load;
   useEffect(() => {
-    if (preferencesOpen) return;
-    let current = true;
-    choseChart.current = false;
-    fetchPreferences()
-      .then((prefs) => {
-        if (current && !choseChart.current) setChart(prefs.taste_chart);
-      })
-      .catch(() => {
-        // The chart shown stands; the taste itself still loads.
-      });
-    return () => {
-      current = false;
-    };
-  }, [preferencesOpen]);
-  // A save in Preferences that finishes after the dialog closed, and so
-  // after the read above, still shows here. A save from before this page
-  // opened is the read's to judge.
-  const seenSave = useRef(savedTasteChart);
-  useEffect(() => {
-    if (!savedTasteChart || savedTasteChart === seenSave.current) return;
-    seenSave.current = savedTasteChart;
-    choseChart.current = true;
-    setChart(savedTasteChart.chart);
-  }, [savedTasteChart]);
+    loadChart();
+  }, [loadChart]);
 
   /** Shows `next` at once and saves it as the viewer's chart. */
   async function chooseChart(next: TasteChartKind) {
-    const prev = chart;
-    choseChart.current = true;
-    setChart(next);
     setError(null);
-    setSavingChart(true);
     try {
-      setChart((await patchPreferences({ taste_chart: next })).taste_chart);
+      await charts.choose(next);
     } catch (err) {
-      setChart(prev);
       setError(err instanceof Error ? err.message : "Could not save the chart");
-    } finally {
-      setSavingChart(false);
     }
   }
 

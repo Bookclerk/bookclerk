@@ -1,18 +1,14 @@
 import { createContext } from "react";
 
-import type { TasteChart } from "@/lib/api";
+import type { TasteChartState } from "@/components/tasteChartState";
 
 export type ShelvesListener = () => void;
 
 export type PreferencesContextValue = {
   openPreferences: () => void;
   preferencesOpen: boolean;
-  /**
-   * The chart Preferences last saved, a new object on each save (null
-   * before any), so My Taste follows a save that finishes after the
-   * dialog has closed.
-   */
-  savedTasteChart: { chart: TasteChart } | null;
+  /** The viewer's My Taste chart, shared with the Taste page. */
+  tasteChart: TasteChartState;
 };
 
 export const PreferencesContext = createContext<PreferencesContextValue | null>(null);

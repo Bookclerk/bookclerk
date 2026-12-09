@@ -72,8 +72,25 @@ struct PreferencesFields {
     #[serde(default)]
     theme: Option<String>,
     /// See [`PatchPreferencesBody::taste_chart`].
-    #[serde(default)]
+    #[serde(default, deserialize_with = "chart_name")]
     taste_chart: Option<TasteChart>,
+}
+
+/// Reads the chart as a name only (or `null`): the enum's own reader
+/// would also take the object form `{"bubbles":null}`.
+fn chart_name<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<TasteChart>, D::Error> {
+    match Option::<String>::deserialize(d)?.as_deref() {
+        None => Ok(None),
+        Some("treemap") => Ok(Some(TasteChart::Treemap)),
+        Some("sunburst") => Ok(Some(TasteChart::Sunburst)),
+        Some("bubbles") => Ok(Some(TasteChart::Bubbles)),
+        Some(other) => Err(serde::de::Error::unknown_variant(
+            other,
+            &["treemap", "sunburst", "bubbles"],
+        )),
+    }
 }
 
 /// Reads a key that is present, `null` included, as `Some`.
@@ -133,6 +150,27 @@ pub fn parse_preferences_patch(body: &[u8]) -> Result<PatchPreferencesBody> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chart_is_a_name_never_an_object() {
+        for body in [
+            &br#"{"taste_chart":{"bubbles":null}}"#[..],
+            br#"{"taste_chart":"pie"}"#,
+            br#"{"taste_chart":3}"#,
+        ] {
+            assert!(
+                matches!(parse_preferences_patch(body), Err(LibraryError::Invalid(_))),
+                "{}",
+                String::from_utf8_lossy(body)
+            );
+        }
+        assert_eq!(
+            parse_preferences_patch(br#"{"taste_chart":null}"#)
+                .unwrap()
+                .taste_chart,
+            None
+        );
+    }
 
     #[test]
     fn a_patch_reads_each_key_and_keeps_what_is_left_out() {
