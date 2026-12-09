@@ -63,6 +63,9 @@ describe("derived ids", () => {
     assert.deepEqual(await derivedId("edition", "ol:OL1M"), a);
     assert.notDeepEqual((await derivedId("edition", "ol:OL2M")).bytes, a.bytes);
     assert.deepEqual(parseId(formatId(a)), a);
+    // Pinned: a change to the domain or the digest would re-number every
+    // imported record on the next rebuild.
+    assert.equal(formatId(a), "E432C7EEK9HRQ826M9TT6PC7G2B");
   });
 
   it("take a bucket from another key only when asked", async () => {

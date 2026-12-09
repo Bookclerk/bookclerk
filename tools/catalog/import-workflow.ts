@@ -101,9 +101,39 @@ export function httpSource(url: string, fetcher: typeof fetch = fetch): Source {
       await response.body?.cancel();
       throw new Error("dump range response starts at the wrong byte");
     }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    return bytes.length > length ? bytes.slice(0, length) : bytes;
+    return readAtMost(response.body, length);
   };
+}
+
+/**
+ * Reads at most `limit` bytes of a body and cancels the rest, so a server
+ * that sends more than the range asked for cannot make the step buffer it.
+ *
+ * @param body - The response body; null reads as empty.
+ * @param limit - Most bytes to keep.
+ * @returns The first `limit` bytes, or the whole body when shorter.
+ */
+export async function readAtMost(
+  body: ReadableStream<Uint8Array> | null,
+  limit: number,
+): Promise<Uint8Array> {
+  if (body === null) return new Uint8Array(0);
+  const out = new Uint8Array(limit);
+  let filled = 0;
+  const reader = body.getReader();
+  try {
+    while (filled < limit) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const take = Math.min(value.length, limit - filled);
+      out.set(value.subarray(0, take), filled);
+      filled += take;
+    }
+    if (filled >= limit) await reader.cancel();
+  } finally {
+    reader.releaseLock();
+  }
+  return filled === limit ? out : out.slice(0, filled);
 }
 
 /** Retries and timeout for every step: network reads can fail and are retried. */

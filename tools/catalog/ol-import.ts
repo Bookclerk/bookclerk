@@ -10,8 +10,9 @@
 //    run plus its state (checkpoint and the unfinished last line), both
 //    under `import/<generation>/`. A retried step reads the same state and
 //    overwrites the same objects.
-// 2. Merge: each step merges MERGE_GROUP runs into one, so the next phase
-//    reads a few hundred objects per partition rather than thousands.
+// 2. Merge: each step merges up to MERGE_GROUP runs, and at most
+//    MERGE_BYTES of them, into one, so the next phase reads a few hundred
+//    objects per partition rather than thousands.
 // 3. Partition: each of 256 steps reads its slice of every merged run,
 //    sorts it, and writes its 16 index shards under `index/<generation>/`.
 // 4. Publish: the manifest is rewritten to name the new generation, and
@@ -81,8 +82,58 @@ export const DEFAULT_LIMITS: DecodeLimits = {
 /** Most decoding steps one import takes, well under the Workflow step limit. */
 export const MAX_DECODE_STEPS = 9000;
 
-/** Runs merged into one by a merge step. */
+/** Most runs merged into one by a merge step. */
 export const MERGE_GROUP = 16;
+
+/**
+ * Most bytes of runs one merge step reads (unless a single run is larger).
+ *
+ * A merge holds its inputs, their concatenation, the sort's order arrays
+ * and its output at once, about four times this, which keeps it well under
+ * a Worker isolate's 128 MB.
+ */
+export const MERGE_BYTES = 20 * 1024 * 1024;
+
+/** A merge step's share of the decoding runs. */
+export interface MergeGroup {
+  /** The first decoding step it merges. */
+  readonly first: number;
+  /** Partition offsets of its runs, one per decoding step from `first`. */
+  readonly runs: readonly number[][];
+}
+
+/**
+ * Splits the decoding runs into merge groups, in order.
+ *
+ * A group closes once it holds MERGE_GROUP runs or the next run would take
+ * it past `budget` bytes; a run larger than the budget gets a group of its
+ * own.
+ *
+ * @param runs - Each decoding step's partition offsets, by step.
+ * @param budget - Most bytes in one group; MERGE_BYTES unless a test needs less.
+ * @returns The groups.
+ * @throws Error when a run's offsets are malformed.
+ */
+export function mergeGroups(runs: readonly number[][], budget: number = MERGE_BYTES): MergeGroup[] {
+  const groups: MergeGroup[] = [];
+  let first = 0;
+  let current: number[][] = [];
+  let bytes = 0;
+  runs.forEach((offsets, step) => {
+    if (!validOffsets(offsets)) throw new Error(`offsets of step ${step} are malformed`);
+    const size = (offsets[PARTITIONS] ?? 0) * ROW_BYTES;
+    if (current.length > 0 && (current.length >= MERGE_GROUP || bytes + size > budget)) {
+      groups.push({ first, runs: current });
+      first = step;
+      current = [];
+      bytes = 0;
+    }
+    current.push(offsets);
+    bytes += size;
+  });
+  if (current.length > 0) groups.push({ first, runs: current });
+  return groups;
+}
 
 /** Run slices a partition step fetches at once. */
 const FETCH_CONCURRENCY = 16;
@@ -502,12 +553,13 @@ export async function checkGenerationStep(
 }
 
 /**
- * One merge step: merges up to MERGE_GROUP decoding runs into one.
+ * One merge step: merges one group of decoding runs (mergeGroups) into one.
  *
  * @param store - The bucket.
  * @param generation - The generation being built.
- * @param group - The merge step's number; it merges runs
- *   [group * MERGE_GROUP, group * MERGE_GROUP + runs.length).
+ * @param group - The merge step's number, which names its output.
+ * @param first - The first decoding step it merges; it merges runs
+ *   [first, first + runs.length).
  * @param runs - Those runs' partition offsets.
  * @returns The merged run's partition offsets.
  * @throws Error when a run's offsets are malformed or a run is missing or
@@ -517,11 +569,12 @@ export async function mergeStep(
   store: Store,
   generation: string,
   group: number,
+  first: number,
   runs: readonly number[][],
 ): Promise<number[]> {
   const parts = await Promise.all(
     runs.map(async (offsets, i) => {
-      const step = group * MERGE_GROUP + i;
+      const step = first + i;
       if (!validOffsets(offsets)) throw new Error(`offsets of step ${step} are malformed`);
       const bytes = await store.get(scratchPath(generation, "run", step));
       if (bytes === undefined || bytes.length !== (offsets[PARTITIONS] ?? 0) * ROW_BYTES)
@@ -529,7 +582,10 @@ export async function mergeStep(
       return bytes;
     }),
   );
-  const run = runFromPacked(concatAll(parts));
+  const all = concatAll(parts);
+  // Drop the inputs before sorting, so only the concatenation is held.
+  parts.length = 0;
+  const run = runFromPacked(all);
   await store.put(scratchPath(generation, "merged", group), run.bytes);
   return run.offsets;
 }
@@ -698,9 +754,8 @@ export async function runImport(
     if (result.done) break;
   }
   const merged: number[][] = [];
-  for (let g = 0; g * MERGE_GROUP < runs.length; g++) {
-    const group = runs.slice(g * MERGE_GROUP, (g + 1) * MERGE_GROUP);
-    merged.push(await step.do(`merge ${g}`, () => mergeStep(store, generation, g, group)));
+  for (const [g, { first, runs: group }] of mergeGroups(runs).entries()) {
+    merged.push(await step.do(`merge ${g}`, () => mergeStep(store, generation, g, first, group)));
   }
   const sizes: number[][] = [];
   for (let p = 0; p < PARTITIONS; p++) {

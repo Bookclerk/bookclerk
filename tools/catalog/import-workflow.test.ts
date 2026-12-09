@@ -6,7 +6,13 @@ import assert from "node:assert/strict";
 import type { WorkflowStep } from "cloudflare:workers";
 import { describe, it } from "vitest";
 
-import { contentRangeStart, httpSource, r2Store, startImport } from "./import-workflow.ts";
+import {
+  contentRangeStart,
+  httpSource,
+  r2Store,
+  readAtMost,
+  startImport,
+} from "./import-workflow.ts";
 
 /** A bucket double with the four calls the store makes. */
 function fakeBucket(): { bucket: R2Bucket; objects: Map<string, Uint8Array> } {
@@ -118,6 +124,30 @@ describe("httpSource", () => {
       "bytes -5-9/100",
     ])
       assert.equal(contentRangeStart(bad), undefined);
+  });
+});
+
+describe("readAtMost", () => {
+  it("keeps the first bytes and cancels an endless body", async () => {
+    let cancelled = false;
+    let pulls = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls++;
+        controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    assert.deepEqual(await readAtMost(endless, 6), new Uint8Array([1, 2, 3, 4, 1, 2]));
+    assert.ok(cancelled);
+    assert.ok(pulls < 10);
+  });
+
+  it("returns a short body whole, and nothing for no body", async () => {
+    assert.deepEqual(await readAtMost(new Response("ab").body, 5), new TextEncoder().encode("ab"));
+    assert.deepEqual(await readAtMost(null, 5), new Uint8Array(0));
   });
 });
 

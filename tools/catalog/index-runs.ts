@@ -88,7 +88,7 @@ export function sortPacked(packed: Uint8Array): Uint8Array {
     written++;
     previous = i;
   }
-  return out.slice(0, written * ROW_BYTES);
+  return written === count ? out : out.slice(0, written * ROW_BYTES);
 }
 
 /**

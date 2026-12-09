@@ -17,6 +17,8 @@ import {
   decodeState,
   decodeStep,
   encodeState,
+  MERGE_GROUP,
+  mergeGroups,
   mergeStep,
   parseImportParams,
   partitionStep,
@@ -437,14 +439,41 @@ describe("Open Library import", () => {
     );
   });
 
+  it("groups merges by run count and by bytes", () => {
+    const run = (rows: number): number[] => {
+      const offsets = new Array<number>(257).fill(rows);
+      offsets[0] = 0;
+      return offsets;
+    };
+    const shape = (groups: ReturnType<typeof mergeGroups>): number[][] =>
+      groups.map((g) => [g.first, g.runs.length]);
+    // Small runs: closed by the count.
+    const small = Array.from({ length: MERGE_GROUP + 3 }, () => run(1));
+    assert.deepEqual(shape(mergeGroups(small)), [
+      [0, MERGE_GROUP],
+      [MERGE_GROUP, 3],
+    ]);
+    // A budget of three rows: closed by the bytes, and an oversized run
+    // gets a group of its own.
+    const budget = 3 * 33;
+    assert.deepEqual(shape(mergeGroups([run(1), run(2), run(1), run(5), run(1)], budget)), [
+      [0, 2],
+      [2, 1],
+      [3, 1],
+      [4, 1],
+    ]);
+    assert.deepEqual(mergeGroups([]), []);
+    assert.throws(() => mergeGroups([[1]]), /malformed/);
+  });
+
   it("refuses merges of missing or wrong-length runs", async () => {
     const store = new MemoryStore();
     const offsets = new Array<number>(257).fill(1);
     offsets[0] = 0;
-    await assert.rejects(mergeStep(store, "g", 0, [offsets]), /missing or the wrong length/);
+    await assert.rejects(mergeStep(store, "g", 0, 0, [offsets]), /missing or the wrong length/);
     await store.put(scratchPath("g", "run", 0), new Uint8Array(66));
-    await assert.rejects(mergeStep(store, "g", 0, [offsets]), /missing or the wrong length/);
-    await assert.rejects(mergeStep(store, "g", 0, [[1]]), /malformed/);
+    await assert.rejects(mergeStep(store, "g", 0, 0, [offsets]), /missing or the wrong length/);
+    await assert.rejects(mergeStep(store, "g", 0, 0, [[1]]), /malformed/);
     await assert.rejects(partitionStep(store, "g", 0, [[1]]), /malformed/);
     await assert.rejects(partitionStep(store, "g", 0, [offsets]), /missing or short/);
   });

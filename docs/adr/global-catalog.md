@@ -221,8 +221,9 @@ in three phases:
    the same objects. The editions dump takes about 3,500 steps, within
    the Workflow limit of 10,000. Data after the gzip trailer is refused,
    so a dump with a second gzip member cannot be half imported.
-2. **Merge.** Each step merges 16 runs into one, so the next phase reads
-   about 220 objects per partition rather than 3,500.
+2. **Merge.** Each step merges up to 16 runs into one, and at most 20 MB
+   of them, so its sort stays well inside a Worker's 128 MB. The next
+   phase then reads about 220 objects per partition rather than 3,500.
 3. **Partition.** Each of 256 steps reads its slice (the keys' first 8
    bits) of every merged run, sorts it, and writes its 16 index files
    under `index/<generation>/`.
