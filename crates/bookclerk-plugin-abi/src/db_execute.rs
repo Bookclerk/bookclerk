@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::db_value::{DbType, DbValue};
 use crate::sql_proof::ResolvedStatement;
 use crate::sql_text::{
-    require_function_args_within, require_like_patterns_within, require_portable_text,
+    require_function_args_within, require_like_patterns_within_sets, require_portable_text,
     require_portable_text_binds,
 };
 use crate::MAX_SCALAR_BYTES;
@@ -896,9 +896,29 @@ impl DbCapabilities {
         parameters: &[crate::DbValue],
         proof: Option<&ResolvedStatement>,
     ) -> crate::Result<()> {
+        self.admit_statement_sets(sql, &[parameters], proof)
+    }
+
+    /// [`Self::admit_statement_proven`] for a statement that runs once per
+    /// bind set (execute-many). Everything that depends only on the SQL (its
+    /// text, LIKE literals, function arguments, schema width and the proof)
+    /// is checked once; each set's binds are checked against it, so the cost
+    /// grows with the bind bytes, not with sets times SQL work.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::admit_statement_proven`], for the first set that fails.
+    pub fn admit_statement_sets(
+        &self,
+        sql: &str,
+        sets: &[&[crate::DbValue]],
+        proof: Option<&ResolvedStatement>,
+    ) -> crate::Result<()> {
         require_portable_text(sql)?;
-        require_portable_text_binds(parameters)?;
-        require_like_patterns_within(sql, parameters, self.max_pattern_bytes)?;
+        for parameters in sets {
+            require_portable_text_binds(parameters)?;
+        }
+        require_like_patterns_within_sets(sql, sets, self.max_pattern_bytes)?;
         require_function_args_within(sql, self.max_function_args)?;
         if let Some(schema) = crate::sql_types::parse_create_table_schema(sql) {
             let n = u32::try_from(schema.columns.len()).unwrap_or(u32::MAX);
@@ -941,11 +961,8 @@ impl DbCapabilities {
             )));
         }
         for (stmt, proof) in req.statements.iter().zip(proofs.iter()) {
-            proof.validate_for(&stmt.sql)?;
             self.admit_parameter_sets(stmt)?;
-            for set in stmt.bind_sets() {
-                self.admit_statement_proven(&stmt.sql, set, Some(proof))?;
-            }
+            self.admit_statement_sets(&stmt.sql, &stmt.bind_sets(), Some(proof))?;
         }
         Ok(())
     }

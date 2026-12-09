@@ -180,7 +180,10 @@ pub fn validate_execute_request(
             .map_err(crate::LibraryError::from_abi_err)?;
         caps.admit_parameter_sets(stmt)
             .map_err(crate::LibraryError::from_abi_err)?;
-        for set in stmt.bind_sets() {
+        let sets = stmt.bind_sets();
+        caps.admit_statement_sets(&stmt.sql, &sets, None)
+            .map_err(crate::LibraryError::from_abi_err)?;
+        for set in sets {
             validate_statement_binds(&stmt.sql, set, caps)?;
         }
     }
@@ -202,7 +205,7 @@ pub fn validate_execute_request(
 }
 
 /// Holds one statement's bind row (its `parameters`, or one execute-many
-/// set) to the statement caps: portable text and patterns, `maxBinds` and
+/// set) to the per-row statement caps, `maxBinds` and
 /// `maxPayloadBytes`.
 ///
 /// # Errors
@@ -213,8 +216,6 @@ fn validate_statement_binds(
     parameters: &[bookclerk_plugin_abi::DbValue],
     caps: &DbCapabilities,
 ) -> crate::error::Result<()> {
-    caps.admit_statement(sql, parameters)
-        .map_err(crate::LibraryError::from_abi_err)?;
     let n_binds = u32::try_from(parameters.len()).unwrap_or(u32::MAX);
     if caps.max_binds > 0 && n_binds > caps.max_binds {
         return Err(crate::LibraryError::LimitExceeded(LimitExceeded::new(
@@ -335,16 +336,21 @@ fn authorize_typed_request_as(
     // A nonzero `maxRows` on a RETURNING statement is a boundedness claim
     // adapters may rely on (to size a reply before it runs). The
     // claim must be host-proven from the authorized SQL shape — a caller's
-    // number is never trusted.
+    // number is never trusted. The shape proves one row per run, and an
+    // execute-many statement runs once per parameter set, so the proven
+    // bound is the set count (one for a plain statement).
     for (i, stmt) in req.statements.iter().enumerate() {
+        let runs = stmt.parameter_sets.len().max(1);
         if matches!(stmt.kind, DbPlanStatementKind::Returning)
             && stmt.max_rows != 0
-            && (stmt.max_rows != 1 || !bookclerk_plugin_abi::returning_single_row_proven(&stmt.sql))
+            && (usize::try_from(stmt.max_rows).ok() != Some(runs)
+                || !bookclerk_plugin_abi::returning_single_row_proven(&stmt.sql))
         {
             return Err(crate::LibraryError::Other(anyhow::anyhow!(
                 "statement {i} RETURNING maxRows={} is not provable from the SQL shape \
                  (only a single-row INSERT … VALUES or table-free INSERT … SELECT \
-                 … RETURNING proves maxRows=1)",
+                 … RETURNING proves one row per run, so maxRows must equal its {runs} \
+                 run(s))",
                 stmt.max_rows
             )));
         }
@@ -1189,6 +1195,21 @@ mod limits_tests {
         rows_on_insert.statements[0].result_selection = DbResultSelection::Rows;
         rows_on_insert.statements[0].max_rows = 1;
         super::authorize_guest_typed_request(&mut rows_on_insert, &caps, &books).unwrap();
+
+        // Execute-many runs the single-row shape once per set: a one-row
+        // claim over two sets is false, and the proven bound is the set
+        // count.
+        let mut many_returning = ddl.clone();
+        many_returning.statements[0].sql = "INSERT INTO books (id) VALUES (?) RETURNING id".into();
+        many_returning.statements[0].parameter_sets =
+            vec![vec![DbValue::Int64(1)], vec![DbValue::Int64(2)]];
+        many_returning.statements[0].result_selection = DbResultSelection::Rows;
+        many_returning.statements[0].max_rows = 1;
+        let err = super::authorize_guest_typed_request(&mut many_returning.clone(), &caps, &books)
+            .unwrap_err();
+        assert!(err.to_string().contains("maxRows=1"), "{err}");
+        many_returning.statements[0].max_rows = 2;
+        super::authorize_guest_typed_request(&mut many_returning, &caps, &books).unwrap();
 
         let mut select = ddl.clone();
         select.statements[0].sql = "SELECT id FROM books".into();

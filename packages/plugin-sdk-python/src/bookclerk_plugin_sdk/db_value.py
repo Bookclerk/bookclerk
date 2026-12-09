@@ -2320,6 +2320,9 @@ async def run_statement(txn: AdapterTransaction, statement: TypedDbStatement) ->
     Uses the transaction's optional ``run_many`` when it offers one; otherwise
     runs the statement once per set and folds the results the way the
     contract defines (summed ``rowsAffected``, rows concatenated in order).
+    A statement's ``maxRows`` bounds the rows of all its sets together, so an
+    execute-many result past it fails inside the transaction, which the batch
+    runner then rolls back.
 
     Args:
         txn: The open transaction.
@@ -2327,13 +2330,24 @@ async def run_statement(txn: AdapterTransaction, statement: TypedDbStatement) ->
 
     Returns:
         The statement's result.
+
+    Raises:
+        PluginError: ``limit_exceeded`` (``maxResultRows``) when an
+            execute-many statement returns more rows than its ``maxRows``.
     """
     sets = _statement_sets(statement)
     if not sets:
         return await txn.run(statement)
+    max_rows = statement["maxRows"]
+
+    def check_rows(rows: int) -> None:
+        if max_rows > 0 and rows > max_rows:
+            raise _plugin_error().limit_exceeded(LimitExceeded("maxResultRows", max_rows, rows))
+
     run_many = getattr(txn, "run_many", None)
     if run_many is not None:
         result: StatementResult = await run_many(statement)
+        check_rows(len(result["rows"]))
         return result
     folded: StatementResult = {"rows": [], "columns": [], "rowsAffected": 0}
     for row in sets:
@@ -2349,6 +2363,7 @@ async def run_statement(txn: AdapterTransaction, statement: TypedDbStatement) ->
         if not folded["columns"]:
             folded["columns"] = result["columns"]
         folded["rows"].extend(result["rows"])
+        check_rows(len(folded["rows"]))
     return folded
 
 

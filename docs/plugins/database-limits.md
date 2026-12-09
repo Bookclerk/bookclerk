@@ -167,16 +167,25 @@ the rows to one statement instead of preparing one statement per row.
 execute-many statement: it runs once per row, in order, as one statement
 of its batch, so a thousand inserts take one statement of one request.
 
+Each cell is a tagged `DbValue`, as for `bind()`:
+
 ```ts
-const insert = env.DB.prepare("INSERT INTO seen (id, title) VALUES (?, ?)")
-  .bindEach(rows.map((r) => [r.id, r.title]));
+const insert = env.DB.prepare("INSERT INTO seen (id, title) VALUES (?, ?)").bindEach(
+  rows.map((r) => [
+    { kind: "int64", value: BigInt(r.id) },
+    { kind: "text", value: r.title },
+  ]),
+);
 const [result] = await env.DB.batch([insert]);
 // result.meta.changes is the total across every row
 ```
 
 ```python
 insert = self.env.DB.prepare("INSERT INTO seen (id, title) VALUES (?, ?)").bind_each(
-    [[r["id"], r["title"]] for r in rows]
+    [
+        [{"kind": "int64", "value": r["id"]}, {"kind": "text", "value": r["title"]}]
+        for r in rows
+    ]
 )
 [result] = await self.env.DB.batch([insert])
 ```
@@ -197,8 +206,11 @@ let results = db.batch(vec![insert], None).await?;
 - Each row binds the same type at each position (or `NULL`). Mixing an
   integer and text at one position is refused with `invalid_params`.
 - One statement holds at most the session's `maxParameterSets` rows (at
-  least 1,000 under v2); larger lists still go through `chunk()`, which
-  sizes an execute-many statement by its encoded bytes like any other.
+  least 1,000 under v2), and its encoded bytes must fit the request like
+  any other statement. Split a longer row list into several `bindEach`
+  statements first: `chunk()` splits a list of statements into requests,
+  never one statement's rows, so it cannot rescue a statement that is
+  over either cap.
 - Only writes take rows: a `SELECT` or DDL with `bindEach` is refused.
   An empty row list is refused too, so a forgotten filter cannot turn
   into a silent no-op.

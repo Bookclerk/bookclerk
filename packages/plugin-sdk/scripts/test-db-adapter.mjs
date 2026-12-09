@@ -883,5 +883,14 @@ console.log("db-adapter ok");
     parameters: [{ kind: "int64", value: 7n }],
   });
   assert.equal(single.rowsAffected, 1);
+  // maxRows bounds the rows of every set together: two one-row sets fit
+  // maxRows=2 but not maxRows=1, which fails inside the transaction.
+  assert.equal((await runStatement(txn, { ...stmt, maxRows: 2 })).rows.length, 2);
+  await assert.rejects(runStatement(txn, { ...stmt, maxRows: 1 }), (err) => {
+    assert.ok(err instanceof PluginError);
+    assert.equal(err.code, "limit_exceeded");
+    assert.match(err.message, /maxResultRows/);
+    return true;
+  });
   console.log("execute-many runner ok");
 }

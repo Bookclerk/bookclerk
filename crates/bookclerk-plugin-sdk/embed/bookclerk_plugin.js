@@ -14423,8 +14423,19 @@ async function runStatement(txn, statement) {
   if (sets.length === 0) {
     return txn.run(statement);
   }
+  const checkRows = (rows) => {
+    if (statement.maxRows > 0 && rows > statement.maxRows) {
+      throw PluginError.limitExceeded({
+        limit: "maxResultRows",
+        cap: statement.maxRows,
+        used: rows
+      });
+    }
+  };
   if (txn.runMany !== void 0) {
-    return txn.runMany(statement);
+    const result = await txn.runMany(statement);
+    checkRows(result.rows.length);
+    return result;
   }
   const folded = { rows: [], columns: [], rowsAffected: 0 };
   for (const set of sets) {
@@ -14434,6 +14445,7 @@ async function runStatement(txn, statement) {
       folded.columns = result.columns;
     }
     folded.rows.push(...result.rows);
+    checkRows(folded.rows.length);
   }
   return folded;
 }

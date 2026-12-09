@@ -628,11 +628,16 @@ export async function runAdapterBatch(
  * Runs one statement, an execute-many one included: through
  * {@link AdapterTransaction.runMany} when the transaction offers it,
  * otherwise once per set with the results folded the way the contract
- * defines (summed `rowsAffected`, rows concatenated in set order).
+ * defines (summed `rowsAffected`, rows concatenated in set order). A
+ * statement's `maxRows` bounds the rows of all its sets together, so an
+ * execute-many result past it fails inside the transaction, which the
+ * batch runner then rolls back.
  *
  * @param txn - The open transaction.
  * @param statement - The statement to run.
  * @returns The statement's result.
+ * @throws `PluginError` `limit_exceeded` (`maxResultRows`) when an
+ *   execute-many statement returns more rows than its `maxRows`.
  */
 export async function runStatement(
   txn: Pick<AdapterTransaction, "run" | "runMany">,
@@ -642,8 +647,19 @@ export async function runStatement(
   if (sets.length === 0) {
     return txn.run(statement);
   }
+  const checkRows = (rows: number): void => {
+    if (statement.maxRows > 0 && rows > statement.maxRows) {
+      throw PluginError.limitExceeded({
+        limit: "maxResultRows",
+        cap: statement.maxRows,
+        used: rows,
+      });
+    }
+  };
   if (txn.runMany !== undefined) {
-    return txn.runMany(statement);
+    const result = await txn.runMany(statement);
+    checkRows(result.rows.length);
+    return result;
   }
   const folded: StatementResult = { rows: [], columns: [], rowsAffected: 0 };
   for (const set of sets) {
@@ -653,6 +669,7 @@ export async function runStatement(
       folded.columns = result.columns;
     }
     folded.rows.push(...result.rows);
+    checkRows(folded.rows.length);
   }
   return folded;
 }

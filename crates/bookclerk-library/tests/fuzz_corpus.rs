@@ -71,8 +71,14 @@ fn host_verdict(data: &[u8]) -> String {
 #[test]
 fn fuzz_corpus_guest_sql_authz_stays_inside_policy() {
     let mut admitted = 0;
+    let mut admitted_many = 0;
     for path in corpus_files("guest_sql_authz") {
         let data = std::fs::read(&path).expect("read");
+        if let Some((variant, sql, text_binds)) = oracle::decode(&data) {
+            if let Some(Ok(())) = oracle::host_admits_execute_many(variant, sql, text_binds) {
+                admitted_many += 1;
+            }
+        }
         let was_admitted = oracle::check(&data);
         if was_admitted {
             admitted += 1;
@@ -91,6 +97,10 @@ fn fuzz_corpus_guest_sql_authz_stays_inside_policy() {
         );
     }
     assert!(admitted > 0, "no guest_sql_authz seed was admitted");
+    assert!(
+        admitted_many > 0,
+        "no guest_sql_authz seed was admitted as execute-many"
+    );
 }
 
 #[test]

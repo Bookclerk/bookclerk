@@ -759,6 +759,16 @@ class ExecuteMany(unittest.TestCase):
             self.assertEqual(calls, [])
             self.assertEqual(via_many["rowsAffected"], 2)
 
+            # maxRows bounds the rows of every set together: two sets of one
+            # row each fit maxRows=2 but not maxRows=1.
+            capped = {**stmt, "maxRows": 2}
+            self.assertEqual(len((await run_statement(Txn(), capped))["rows"]), 2)
+            calls.clear()
+            with self.assertRaises(Exception) as caught:
+                await run_statement(Txn(), {**stmt, "maxRows": 1})
+            self.assertEqual(getattr(caught.exception, "code", None), "limit_exceeded")
+            self.assertIn("maxResultRows", str(caught.exception))
+
         asyncio.run(run())
 
 
