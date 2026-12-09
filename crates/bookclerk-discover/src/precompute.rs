@@ -455,7 +455,7 @@ pub struct SubjectTaste {
     pub wish_work_ids: Vec<String>,
     /// When each work of `wish_work_ids` was last wished for: the newest
     /// open wish naming it. How new a seed's signal is weighs it
-    /// ([`profile_seeds`]).
+    /// (`profile_seeds`).
     pub wished_at: HashMap<String, DateTime<Utc>>,
     /// Lowercase storefront ids the subject has an account with.
     pub linked_sources: HashSet<String>,

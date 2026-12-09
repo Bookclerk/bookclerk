@@ -174,7 +174,7 @@ pub struct ProfileSeed {
     /// How many seed works have a newer signal: 0 for the work bought,
     /// listened to or wished for last. Works with no date share the
     /// oldest place. The profile weighs a work by
-    /// [`recency`] of this beside `weight`.
+    /// `taste_interests::recency` of this beside `weight`.
     pub age: usize,
 }
 
@@ -333,7 +333,7 @@ pub struct ProfileAxis {
     #[serde(skip, default = "usual_importance")]
     pub importance: f32,
     /// Whether the axis is a new interest: every one of its works is
-    /// among the taste's newest [`NEW_SIGNALS`] signals, in a taste of at
+    /// among the taste's newest `NEW_SIGNALS` (20) signals, in a taste of at
     /// least twice as many works. My Taste marks it "new" until enough newer
     /// signals arrive. Left out of the stored text when false, so a
     /// profile without new interests reads and digests as before.
