@@ -2671,17 +2671,17 @@ A storefront that declares `catalog.feeds` publishes ranked lists (see
    each later page). A page that fails fails the whole read, so a failed
    read never stores part of a list: the last answer stays, and the fetch
    counts as incomplete, so the feed's saved candidates are kept beside
-   the other answers. A read the page budget, the allowance or the
-   deadline stops with pages left is different: the entries read so far
-   (the top of the list) are stored as the answer, and the fetch counts
-   as incomplete, so the saved candidates stay too. The daily
+   the other answers. A read the fetch's call budget, the allowance or
+   the deadline stops with pages left is treated the same way: nothing is
+   stored, so the last answer stays and is read again on a later fetch.
+   The five-page cap is not such a stop; a read that reaches it, or the
+   100-entry cap, has read all of the list Discover uses. The daily
    prune of `discover_store_calls` keeps an answer whose call key a
    `store_feeds` row names for 32 days, the longest interval honoured
    plus the shelf grace. A feed the budget or the deadline leaves unread
    also leaves the fetch incomplete. A feed the store answers to its last
    page with no audio entries is stored as an empty answer, so its old
-   entries leave the shelf at once; an empty read stopped before the last
-   page stores nothing and keeps the old answer. Each audio entry becomes a candidate whose origin is
+   entries leave the shelf at once. Each audio entry becomes a candidate whose origin is
    `on {feed title}` and whose `rank_hint` is its list rank. Print and
    ebook entries are skipped until feed entries are matched as works.
 

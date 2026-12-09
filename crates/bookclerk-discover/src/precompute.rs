@@ -1681,11 +1681,19 @@ async fn fetch_one_store(
                     &pages,
                 )
                 .await;
-                read.map(|read| {
-                    finished.store(read.finished, std::sync::atomic::Ordering::Relaxed);
-                    emptied.store(read.hits.is_empty(), std::sync::atomic::Ordering::Relaxed);
-                    read.hits
-                })
+                let read = read?;
+                finished.store(read.finished, std::sync::atomic::Ordering::Relaxed);
+                emptied.store(read.hits.is_empty(), std::sync::atomic::Ordering::Relaxed);
+                // A read stopped before its end is no answer: storing its
+                // prefix would replace the whole list for the feed's
+                // refresh interval. It is asked again on a later fetch.
+                if read.finished {
+                    Ok(read.hits)
+                } else {
+                    Err(bookclerk_source::SourceError::api(
+                        "feed read stopped before its end",
+                    ))
+                }
             })
             .await;
         calls += if asked {
@@ -1694,13 +1702,6 @@ async fn fetch_one_store(
             0
         };
         let finished = finished.load(std::sync::atomic::Ordering::Relaxed);
-        // A read the budget, the allowance or the deadline stopped before
-        // the feed's end is not the whole list: the fetch stays incomplete
-        // so the saved candidates stay, and an empty prefix never clears
-        // the stored answer.
-        if asked && !finished {
-            complete = false;
-        }
         // A feed the store answered to its end with no entries is empty
         // now: its stored entries give way to an empty answer, so the shelf
         // goes instead of showing the old list until it ages out.
@@ -1719,8 +1720,9 @@ async fn fetch_one_store(
                 answered += usize::from(!hits.is_empty());
                 out.extend(hits.into_iter().filter(|p| keep(p)));
             }
-            // A feed the store failed to read (any page) leaves this fetch
-            // incomplete, so the feed's saved candidates stay until a read
+            // A feed the store failed to read (any page), or whose read the
+            // budget, the allowance or the deadline stopped before its end,
+            // leaves this fetch incomplete, so the feed's saved candidates stay until a read
             // succeeds instead of giving way to the other answers.
             None if asked => complete = false,
             None => {}
@@ -2047,9 +2049,10 @@ fn feed_kind_name(kind: bookclerk_plugin_abi::FeedKind) -> &'static str {
 struct FeedRead {
     /// The audio entries read, as catalog hits in rank order.
     hits: Vec<CatalogHit>,
-    /// True when the read reached the feed's last page or the entry cap;
-    /// false when the page budget, the allowance or the fetch deadline
-    /// stopped it with pages left.
+    /// True when the read reached the feed's last page, the entry cap or
+    /// the page cap ([`FEED_MAX_PAGES`], the most of any list Discover
+    /// reads); false when the caller's page budget, the allowance or the
+    /// fetch deadline stopped it with pages left.
     finished: bool,
 }
 
@@ -2145,10 +2148,11 @@ async fn read_feed_hits(
             }
         }
     }
-    // The page budget ran out with a cursor left.
+    // Pages ran out with a cursor left: the caller's budget stopped the
+    // read, unless it was the page cap every read stops at.
     Ok(FeedRead {
         hits,
-        finished: false,
+        finished: max_pages >= FEED_MAX_PAGES,
     })
 }
 
@@ -9264,7 +9268,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(!feed_read.finished, "the page cap stopped an endless feed");
+        assert!(
+            feed_read.finished,
+            "the page cap ends every read, as the entry cap does"
+        );
         let pages = std::sync::atomic::AtomicUsize::new(0);
         let feed_read = read_feed_hits(
             &library,
@@ -9452,55 +9459,64 @@ mod tests {
         assert_eq!(cached.map(|hits| hits.len()), Some(0));
     }
     #[tokio::test]
-    async fn an_empty_feed_read_stopped_before_its_end_keeps_the_old_entries() {
-        let (library, alice) = two_member_library().await;
-        let subject = DiscoverSubject::User(alice.user_id.unwrap());
-        let emptied = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let store = |endless| FeedStore {
-            listed: std::sync::Arc::default(),
-            read: std::sync::Arc::default(),
-            endless,
-            no_feeds: false,
-            emptied: emptied.clone(),
-            fail_later_pages: false,
-            refresh_hours: None,
-            second_feed: false,
-        };
-        let mut registry = SourceRegistry::new();
-        registry.register(std::sync::Arc::new(store(false)));
-        let opts = RecommendOptions::default();
-        fetch_subject_candidates(&library, &registry, &subject, &opts)
-            .await
-            .unwrap();
-        let feeds = library.store_feeds(&opts.region).await.unwrap();
-        let key = feeds[0].call_key.clone();
-        let day = chrono::Duration::hours(24);
+    async fn a_feed_read_stopped_before_its_end_keeps_the_old_answer() {
+        // An empty prefix must not clear the list, and a non-empty one must
+        // not replace it as the whole list for the refresh interval.
+        for empty_prefix in [true, false] {
+            let (library, alice) = two_member_library().await;
+            let subject = DiscoverSubject::User(alice.user_id.unwrap());
+            let emptied = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let store = |endless| FeedStore {
+                listed: std::sync::Arc::default(),
+                read: std::sync::Arc::default(),
+                endless,
+                no_feeds: false,
+                emptied: emptied.clone(),
+                fail_later_pages: false,
+                refresh_hours: None,
+                second_feed: false,
+            };
+            let mut registry = SourceRegistry::new();
+            registry.register(std::sync::Arc::new(store(false)));
+            let opts = RecommendOptions::default();
+            fetch_subject_candidates(&library, &registry, &subject, &opts)
+                .await
+                .unwrap();
+            let feeds = library.store_feeds(&opts.region).await.unwrap();
+            let key = feeds[0].call_key.clone();
 
-        // The first pages now carry no audio entries but always name a
-        // next one: the read stops at the page cap, not at the end.
-        emptied.store(true, std::sync::atomic::Ordering::SeqCst);
-        library
-            .backdate_discover_store_call_for_test(&key, Utc::now() - chrono::Duration::hours(25))
-            .await;
-        let mut registry = SourceRegistry::new();
-        registry.register(std::sync::Arc::new(store(true)));
-        fetch_subject_candidates(&library, &registry, &subject, &opts)
-            .await
-            .unwrap();
-        let kept = library
-            .get_discover_store_call(&key, chrono::Duration::hours(48))
-            .await
-            .unwrap();
-        assert_eq!(
-            kept.map(|hits| hits.len()),
-            Some(9),
-            "an unfinished empty read never clears the stored answer"
-        );
-        assert!(library
-            .get_discover_store_call(&key, day)
-            .await
-            .unwrap()
-            .is_none());
+            // Every page now names a next one, and the fetch has room for
+            // one page only: the read stops before the end.
+            emptied.store(empty_prefix, std::sync::atomic::Ordering::SeqCst);
+            library
+                .backdate_discover_store_call_for_test(
+                    &key,
+                    Utc::now() - chrono::Duration::hours(25),
+                )
+                .await;
+            let mut registry = SourceRegistry::new();
+            registry.register(std::sync::Arc::new(store(true)));
+            let one_page = RecommendOptions {
+                storefront_max_remote_calls: 1,
+                ..RecommendOptions::default()
+            };
+            fetch_subject_candidates(&library, &registry, &subject, &one_page)
+                .await
+                .unwrap();
+            let kept = library
+                .get_discover_store_call(&key, chrono::Duration::hours(48))
+                .await
+                .unwrap();
+            assert_eq!(kept.map(|hits| hits.len()), Some(9), "{empty_prefix}");
+            assert!(
+                library
+                    .get_discover_store_call(&key, chrono::Duration::hours(24))
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "an unfinished read stores no fresh answer ({empty_prefix})"
+            );
+        }
     }
 
     #[tokio::test]
