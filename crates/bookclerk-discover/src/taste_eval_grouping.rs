@@ -794,7 +794,7 @@ fn group(
 /// * `previous` - The previous build of this taste, which warm groupings
 ///   start from.
 fn build(fixture: &Fixture, seeds: &[Seed], grouping: Grouping, previous: Option<&Built>) -> Built {
-    build_floored(fixture, seeds, grouping, previous, ScaleFloor::Others)
+    build_floored(fixture, seeds, grouping, previous, ScaleFloor::NotSiblings)
 }
 
 /// [`build`] with each axis's scale ending at `floor`.

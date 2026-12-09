@@ -110,19 +110,21 @@ All 71 tastes, reduced vectors (what the test prints):
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | One centroid | 0.917 | 0.933 | 0.89 | 0.58 | 0.76 | 0.000 | n/a | n/a |
 | Previous axes | 0.942 | 0.954 | 0.81 | 0.54 | 0.80 | 0.192 | 0.70 | 0.04 |
-| Profile | 0.951 | 0.962 | 0.90 | 0.88 | 0.77 | 0.000 | 0.50 | 0.03 |
-| Profile, fits added | 0.954 | 0.964 | 0.89 | 0.88 | 0.75 | 0.000 | 0.50 | 0.03 |
-| Profile, best + 0.15 of second | 0.952 | 0.963 | 0.90 | 0.88 | 0.77 | 0.000 | 0.50 | 0.03 |
-| Profile, row varied by interest | 0.954 | 0.964 | 0.96 | 0.92 | 0.78 | 0.000 | 0.50 | 0.03 |
+| Profile | 0.954 | 0.965 | 0.91 | 0.92 | 0.75 | 0.000 | 0.55 | 0.05 |
+| Profile, fits added | 0.958 | 0.968 | 0.89 | 0.83 | 0.75 | 0.000 | 0.55 | 0.05 |
+| Profile, best + 0.15 of second | 0.956 | 0.967 | 0.89 | 0.88 | 0.75 | 0.000 | 0.55 | 0.05 |
+| Profile, row varied by interest | 0.955 | 0.966 | 0.96 | 0.96 | 0.77 | 0.000 | 0.55 | 0.05 |
 | Profile, plain cosine to the nearest axis | 0.942 | 0.955 | 0.82 | 0.75 | 0.82 | 0.000 | n/a | n/a |
 | Background of the invented corpus | 0.958 | 0.967 | 0.86 | 0.75 | 0.78 | 0.000 | 0.77 | 0.07 |
 | Background of real books, every kind | 0.958 | 0.967 | 0.81 | 0.54 | 0.79 | 0.000 | 0.45 | 0.10 |
 | Background of real books, the taste's kinds | 0.914 | 0.932 | 0.77 | 0.42 | 0.79 | 0.000 | 0.29 | 0.15 |
 
-The profile rows are of fine interests ([Other groupings](#other-groupings)).
-The six axes they replaced measured NDCG@10 0.965, 0.53 of the taste's
-own kinds read as similar, and a small interest seen 0.83 of the time
-with the fits added.
+The profile rows are of fine interests ([Other groupings](#other-groupings))
+on scales whose sibling interests do not set each other's lower end
+([Where a scale ends](#where-a-scale-ends)). The six axes they replaced
+measured NDCG@10 0.965, with 0.53 of the taste's own kinds and 0.03 of
+other kinds reading as similar and a small interest seen 0.88 of the
+time.
 
 With the model's full vectors the profile reaches NDCG 0.971 against
 0.966 for the previous axes and 0.948 for one centroid, with the small
@@ -623,6 +625,31 @@ The ranking tables also give how many books read as similar (an
 aggregate fit above 0.25): of the taste's own kinds and of other kinds,
 and with any fit above 0.
 
+## Where a scale ends
+
+An axis's scale, built from the taste's own works, ends at the bottom
+where the works of the taste's other interests sit. Fine interests split
+one kind of book into several, and each then ended where its siblings'
+works sit: books of its own kind read as unrelated. The harness's
+`floors_table` compares three ends, on the sub-genre fixture (bekko-a8m /
+harrier-270m-q4, all cases):
+
+| Grouping | Scale ends | NDCG@10 | Small interest | Similar: own kinds | Similar: other kinds |
+| --- | --- | --- | --- | --- | --- |
+| Six axes (before) | Other interests | 1.000 / 1.000 | 0.59 / 0.65 | 0.70 / 0.74 | 0.02 / 0.12 |
+| Fine interests | Other interests | 1.000 / 1.000 | 0.83 / 0.87 | 0.60 / 0.64 | 0.01 / 0.10 |
+| Fine interests | Other interests, not siblings | 1.000 / 1.000 | 0.70 / 0.72 | 0.77 / 0.92 | 0.01 / 0.19 |
+| Fine interests | Own band | 1.000 / 1.000 | 0.62 / 0.65 | 0.82 / 1.00 | 0.02 / 0.32 |
+
+A sibling is an interest whose centre sits at least as close to the axis
+as a further book of the axis's kind is expected to. Leaving siblings out
+is what an install does (calibration 4): the taste's own kinds read as
+similar more often than before on both models, at the cost of the
+neighbouring sub-genres harrier-270m-q4 reads as close (0.19 of other
+kinds against 0.12). A taste of eight books of one kind gains most: 0.79
+/ 0.96 of its kind read as similar, against 0.28 / 0.29. The scale's own
+band alone reads too much of other kinds as similar on harrier-270m-q4.
+
 ## Cost
 
 On one core of a cloud machine, in a test build:
@@ -642,15 +669,15 @@ The test fails when, over all 71 tastes on the committed fixture:
 - the profile's NDCG@10 falls to that of one centroid, to 0.94, or more
   than 0.01 under the previous axes;
 - more than 0.10 of books of other kinds read as similar, or no more
-  than 0.48 of the taste's own kinds do;
+  than 0.53 of the taste's own kinds do;
 - the profile's NDCG@10 is more than 0.01 under the same profile
   measured against the invented corpus, more of other kinds read as
   similar, or the small interest is seen less often;
 - a background of real books of the taste's kinds stops dropping axes
   or comes within 0.02 of the profile's NDCG@10 (the reason a library's
   own books are no background);
-- the small interest is seen less often than with the fits added, or no
-  more often than with the previous axes;
+- the small interest is seen no more often than with the fits added or
+  with the previous axes;
 - the varied row shows fewer of a taste's interests than the plain
   order, or costs more than 0.02 of NDCG;
 - the same taste gives two different profile revisions.

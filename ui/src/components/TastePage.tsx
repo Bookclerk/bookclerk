@@ -223,9 +223,7 @@ export function TastePage({
                 {shownGroups(taste).map((group) => (
                   <li key={group.id} className="space-y-2">
                     {group.title ? (
-                      <h2 className="font-display text-lg font-semibold text-ink">
-                        {group.title}
-                      </h2>
+                      <h2 className="font-display text-lg font-semibold text-ink">{group.title}</h2>
                     ) : null}
                     <ul className="space-y-3">
                       {group.axes.map((axis) => (

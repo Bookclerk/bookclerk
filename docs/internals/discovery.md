@@ -1108,7 +1108,7 @@ a book's fit is where it lands on it.
 | End | Value |
 | --- | --- |
 | A fit of 1 | The weighted mean cosine of the axis's own works to the axis, each counted in where the axis points |
-| A fit of 0 | The cosine that 90% of the works on the taste's other axes stay under, and at most 0.20 below halfway between a fit of 1 and where a further book of the kind is expected (`own_expected`). For a taste's only axis, that bound |
+| A fit of 0 | The cosine that 90% of the works on the taste's other axes stay under, and at most 0.20 below halfway between a fit of 1 and where a further book of the kind is expected (`own_expected`). The works of a sibling axis, one whose centre sits at least as close as `own_expected`, are left out. For a taste's only axis, or one whose other axes are all siblings, that bound |
 | Narrowest scale | 0.02 |
 
 A work is part of where its axis points, so the upper end is a high bar
@@ -1127,7 +1127,11 @@ would dislike the book.
 
 **A scale comes from the taste's own works.** The lower end is set by
 books the person is known to like for another reason: the works on
-their other axes. Nothing else is read, so a scale does not move with
+their other axes, but not their sibling axes: fine interests split one
+kind of book into several, and an axis that ended where its siblings'
+works sit read books of its own kind as unrelated
+([Where a scale ends](taste-evaluation.md#where-a-scale-ends)). Nothing
+else is read, so a scale does not move with
 the stores a person has, the candidates fetched for them or the order
 they came in, and building a profile calls no model. The 0.20 limit
 keeps interests that are far apart from making every book between them

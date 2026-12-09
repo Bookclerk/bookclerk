@@ -62,8 +62,10 @@ pub const SEMANTIC_PROFILE_FORMAT: u32 = 1;
 /// against a corpus of invented books. 3: the lower end at least
 /// `SEED_AXIS_BAND` below halfway between the axis's own works and where a
 /// further book of their kind is expected, where 2 measured it from the
-/// works alone.
-pub const CALIBRATION_VERSION: u32 = 3;
+/// works alone. 4: the works of sibling interests (whose centre reads as
+/// a further book of the axis's kind) no longer set the lower end
+/// ([`ScaleFloor::NotSiblings`]).
+pub const CALIBRATION_VERSION: u32 = 4;
 
 /// The share of a background (numerator, denominator) that sits
 /// no closer to an axis than the cosine at which a book does not fit it
@@ -536,14 +538,16 @@ fn group_id(axis: &str) -> String {
 /// Where an axis's scale, measured from the taste's own works, ends at
 /// the bottom: what fits it not at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Only the taste harness, a test, builds the floors an install does not.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum ScaleFloor {
     /// Where the works of each of the taste's other interests sit, at
     /// their upper end, or `SEED_AXIS_BAND` below the axis's own band if
-    /// that is higher.
+    /// that is higher: calibration 3.
     Others,
     /// As [`Self::Others`], without the works of sibling interests: one
     /// whose centre sits at least as close to the axis as a further book
-    /// of the axis's kind is expected to.
+    /// of the axis's kind is expected to. What an install uses.
     NotSiblings,
     /// The axis's own band alone: `SEED_AXIS_BAND` below halfway between
     /// its works and where a further book of their kind is expected.
@@ -803,7 +807,11 @@ impl SemanticProfile {
     /// higher of two points: the upper end of where the works of the
     /// taste's other interests sit, and `SEED_AXIS_BAND` (0.20) below
     /// halfway between its own works and where a further book of its kind
-    /// is expected. With one, an axis
+    /// is expected. A sibling interest, one whose centre sits as close to
+    /// the axis as a further book of its kind is expected to, does not
+    /// count among the other interests ([`ScaleFloor::NotSiblings`]): two
+    /// interests split out of one kind of book must not make each other's
+    /// books read as unrelated. With one, an axis
     /// whose own works, held out, sit no closer to it than the books of
     /// the background that do not fit is no axis, and its works go to the
     /// unplaced works.
@@ -829,7 +837,7 @@ impl SemanticProfile {
             unplaced,
             reference,
             seeds,
-            ScaleFloor::Others,
+            ScaleFloor::NotSiblings,
         )
     }
 
@@ -1914,7 +1922,7 @@ pub(crate) fn profile_of_groups(
         reference,
         wanted,
         group,
-        ScaleFloor::Others,
+        ScaleFloor::NotSiblings,
     )
 }
 
