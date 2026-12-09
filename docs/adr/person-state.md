@@ -114,10 +114,14 @@ as their store connections already do.
 
 ### Deviations from the approved design
 
-- Each received record is one guarded atomic batch, not one store
-  transaction per frame: the adapters do not accept interactive
-  transactions yet. A frame sent again after a lost answer is not
-  answered from a receipt; every record in it is simply not newer.
+- Each received record is one atomic batch guarded by its version, not
+  one store transaction per frame. The records of a frame are
+  independent, and the guard gives the same last-writer-wins result
+  under concurrent writers. A 500-record frame in one transaction would
+  make about 2,000 statement round trips inside the 2-second transaction
+  deadline, and a batch also runs under every test database profile. A
+  frame sent again after a lost answer is not answered from a receipt;
+  every record in it is simply not newer.
 - Acknowledgement is the pull cursor, not skip-locked outbox claims. Only
   the dial-lease holder of an install's shared branches runs the link
   client, so one sender per link is already guaranteed.
