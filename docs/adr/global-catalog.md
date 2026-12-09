@@ -139,6 +139,20 @@ authority ids for people (VIAF P214, ISNI P213), awards (P166), genres
 few hundred MB of Parquet, joined to the catalog's records by Open Library
 id and ISBN, and each value becomes a claim whose source is Wikidata.
 
+To keep it cheap:
+
+- The dump is copied into R2 once per run and deleted afterwards, so
+  Workflow steps read it from R2, not from Wikimedia's servers.
+- A plain text check for the identifier properties skips every entity
+  that cannot be a book before its JSON is parsed; only a few million of
+  more than 110 million items survive.
+- The full pass runs monthly. Between passes, a scheduled job polls
+  Wikidata's recent changes and refetches only the tracked items that
+  changed.
+
+A full pass is about 6 to 10 CPU-hours (estimated from the decoder's
+measured speed), a few dollars a month at Workers' CPU pricing.
+
 ### Contributions, trust and access
 
 Nodes send signed batches of typed claims (allowlisted fields, first-party
