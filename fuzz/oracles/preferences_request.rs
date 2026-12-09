@@ -16,7 +16,9 @@
 //! - `taste_chart`: `null`, `"treemap"`, `"sunburst"` or `"bubbles"`.
 //!
 //! Any other key, with any value and written any number of times, is
-//! ignored. The body is checked against this file's own reading of the
+//! ignored: its value is skipped as JSON without being read, so bytes in
+//! its strings that are not UTF-8 refuse nothing, as the route's JSON
+//! reader skips them too. The body is checked against this file's own reading of the
 //! bytes, key by key, rather than the typed body. A refused body is
 //! `Invalid`, never another error.
 
@@ -135,8 +137,9 @@ fn expected(data: &[u8]) -> Option<PatchPreferencesBody> {
     Some(body)
 }
 
-/// The entries of a body that is one JSON object, in the order written,
-/// repeats kept; `None` for any other bytes.
+/// The entries of a body that is one JSON object that the body reads, in
+/// the order written, repeats kept (other keys skipped); `None` for any
+/// other bytes.
 fn object(data: &[u8]) -> Option<Vec<(String, Value)>> {
     /// Collects an object's entries in the order written.
     struct Entries;
@@ -153,8 +156,13 @@ fn object(data: &[u8]) -> Option<Vec<(String, Value)>> {
             mut map: A,
         ) -> Result<Self::Value, A::Error> {
             let mut out = Vec::new();
-            while let Some((key, value)) = map.next_entry::<String, Value>()? {
-                out.push((key, value));
+            while let Some(key) = map.next_key::<String>()? {
+                if KEYS.contains(&key.as_str()) {
+                    let value = map.next_value::<Value>()?;
+                    out.push((key, value));
+                } else {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
             }
             Ok(out)
         }

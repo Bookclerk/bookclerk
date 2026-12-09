@@ -1419,7 +1419,10 @@ only that. The others check:
   `theme` and `discover_language` (present at all, a change), `null` or a
   list of strings for `disabled_shelves` and `discover_excluded_sources`,
   and `null`, `treemap`, `sunburst` or `bubbles` for `taste_chart`. Other
-  keys are ignored, however often written. A refused body is `Invalid`.
+  keys are ignored, however often written: their values are skipped as
+  JSON without being read, so bytes in their strings that are not UTF-8
+  refuse nothing, as in the route's JSON reader. A refused body is
+  `Invalid`.
   The shared oracle is `fuzz/oracles/preferences_request.rs`, replayed
   from `bookclerk-library`.
 - **`follow_request`**: the first byte picks a follow body, a series wish
