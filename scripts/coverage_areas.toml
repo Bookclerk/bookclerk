@@ -74,7 +74,7 @@ test_results = "catalog/junit.xml"
 root = "tools/catalog"
 paths = ["tools/catalog/"]
 suffixes = [".ts"]
-floor = 95
+floor = 97
 
 [areas.collector]
 report = "collector/lcov.info"
