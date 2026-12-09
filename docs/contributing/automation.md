@@ -1066,6 +1066,10 @@ often fire before the nightly deploy and bake a seed that deploy replaces.
 A manual run with the **refresh** input checked re-bakes the live commit's
 seed at once, without the 12-hour check. Its run is named
 `Refresh demo seed`, so it never counts as a deploy of a commit.
+It fails, rather than pass having baked nothing, when the refresh can't
+run: the live demo reports no commit, or no verified published image fits
+that commit. A commit whose image a push deployment built itself has no
+published image until the next `Publish images` run, so run that first.
 
 ### API token permissions
 
