@@ -12,6 +12,7 @@ import { packRows, sortPacked } from "./index-runs.ts";
 import { parseDumpLine } from "./ol-dump.ts";
 import {
   checkGenerationStep,
+  claimPath,
   cleanupStep,
   decodeState,
   decodeStep,
@@ -53,6 +54,13 @@ class MemoryStore implements Store {
   /** Writes an object. */
   async put(key: string, bytes: Uint8Array): Promise<void> {
     this.objects.set(key, bytes.slice());
+  }
+
+  /** Writes an object only if absent. */
+  async putIfAbsent(key: string, bytes: Uint8Array): Promise<boolean> {
+    if (this.objects.has(key)) return false;
+    this.objects.set(key, bytes.slice());
+    return true;
   }
 
   /** Lists up to two keys at a time, to exercise paging. */
@@ -382,23 +390,32 @@ describe("Open Library import", () => {
       assert.equal(parseImportParams(bad), undefined);
   });
 
-  it("refuses a generation that is live or has index files", async () => {
+  it("refuses a generation that is claimed, live or has index files", async () => {
     const text = dumpText(200, 15);
     const file = storedGzip(new TextEncoder().encode(text), 4_000);
     const store = new MemoryStore();
     const params = { generation: "ol-a", url: "https://archive.org/x.gz" };
     await runImport(params, runner(), store, memorySource(file), SMALL);
     await assert.rejects(
-      runImport(params, runner(), store, memorySource(file), SMALL),
-      /ol-a is live/,
+      runImport(params, runner(), store, memorySource(file), SMALL, "instance-2"),
+      /claimed by another/,
     );
+    // A live generation from before claims existed is refused too.
+    await store.delete([claimPath("ol-a")]);
+    await assert.rejects(checkGenerationStep(store, "ol-a", "instance-2"), /ol-a is live/);
+    // Another import cannot take a claimed name, even before any file exists.
+    await checkGenerationStep(store, "ol-new", "instance-1");
+    await checkGenerationStep(store, "ol-new", "instance-1");
+    await assert.rejects(checkGenerationStep(store, "ol-new", "instance-2"), /claimed by another/);
+    await store.put(claimPath("ol-bad"), new TextEncoder().encode("{"));
+    await assert.rejects(checkGenerationStep(store, "ol-bad", "instance-1"), /claimed by another/);
     await store.put(indexPath("ol-b", 0), Uint8Array.of(1));
     await assert.rejects(
       runImport({ ...params, generation: "ol-b" }, runner(), store, memorySource(file), SMALL),
       /already has index files/,
     );
     await store.put(MANIFEST_KEY, new TextEncoder().encode("not json"));
-    await checkGenerationStep(store, "ol-c");
+    await checkGenerationStep(store, "ol-c", "instance-1");
   });
 
   it("refuses data after the gzip trailer", async () => {

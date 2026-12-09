@@ -23,8 +23,10 @@ function fakeBucket(): { bucket: R2Bucket; objects: Map<string, Uint8Array> } {
         range === undefined ? bytes : bytes.slice(range.offset, range.offset + range.length),
       );
     },
-    async put(key: string, bytes: Uint8Array) {
+    async put(key: string, bytes: Uint8Array, options?: { onlyIf?: Headers }) {
+      if (options?.onlyIf?.get("if-none-match") === "*" && objects.has(key)) return null;
       objects.set(key, bytes.slice());
+      return {};
     },
     async list(options: { prefix: string; limit: number; cursor?: string }) {
       const keys = [...objects.keys()].filter((k) => k.startsWith(options.prefix)).sort();
@@ -51,6 +53,10 @@ describe("r2Store", () => {
     assert.equal(await store.get("a"), undefined);
     for (const key of ["p/a", "p/b", "p/c", "q/a"]) await store.put(key, Uint8Array.of(1, 2, 3));
     assert.deepEqual(await store.get("p/a"), Uint8Array.of(1, 2, 3));
+    assert.equal(await store.putIfAbsent("p/a", Uint8Array.of(9)), false);
+    assert.deepEqual(await store.get("p/a"), Uint8Array.of(1, 2, 3));
+    assert.equal(await store.putIfAbsent("r/a", Uint8Array.of(9)), true);
+    await store.delete(["r/a"]);
     assert.deepEqual(await store.get("p/a", { offset: 1, length: 1 }), Uint8Array.of(2));
     const first = await store.list("p/");
     assert.deepEqual(first, { keys: ["p/a", "p/b"], cursor: "2" });
@@ -120,7 +126,10 @@ describe("startImport", () => {
     const { bucket } = fakeBucket();
     let steps = 0;
     const step = { do: async () => steps++ } as unknown as WorkflowStep;
-    await assert.rejects(startImport({ generation: "x" }, step, { CATALOG: bucket }), /malformed/);
+    await assert.rejects(
+      startImport({ generation: "x" }, "i", step, { CATALOG: bucket }),
+      /malformed/,
+    );
     assert.equal(steps, 0);
   });
 
@@ -142,6 +151,7 @@ describe("startImport", () => {
     await assert.rejects(
       startImport(
         { generation: "g", url: "https://archive.org/x.gz" },
+        "i",
         step,
         { CATALOG: bucket },
         fetcher,

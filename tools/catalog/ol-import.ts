@@ -17,9 +17,10 @@
 // 4. Publish: the manifest is rewritten to name the new generation, and
 //    the scratch objects are deleted.
 //
-// A first step refuses a generation that is live or already has index
-// files: those files are cached as immutable by path, so a generation's
-// files are written once.
+// A first step claims the generation for this import, and refuses one that
+// another import claimed, that is live, or that already has index files:
+// those files are cached as immutable by path, so a generation's files are
+// written once.
 //
 // Steps are plain functions over a Store and a Source, so tests drive them
 // in memory; import-workflow.ts runs them as a Workflow.
@@ -96,6 +97,12 @@ export interface Store {
   get(key: string, range?: { offset: number; length: number }): Promise<Uint8Array | undefined>;
   /** Writes an object. */
   put(key: string, bytes: Uint8Array): Promise<void>;
+  /**
+   * Writes an object only if none exists under its key, atomically.
+   *
+   * @returns True when this call wrote it.
+   */
+  putIfAbsent(key: string, bytes: Uint8Array): Promise<boolean>;
   /** Lists up to 1,000 keys under a prefix, from a cursor. */
   list(prefix: string, cursor?: string): Promise<{ keys: string[]; cursor?: string }>;
   /** Deletes up to 1,000 objects. */
@@ -439,14 +446,45 @@ export async function decodeStep(
 }
 
 /**
- * Refuses to build a generation whose files may already be served: the
- * live one, or one with index files from an earlier attempt.
+ * Key of the object that claims a generation for one import.
+ *
+ * @param generation - The generation.
+ * @returns The key; outside `import/`, so cleanup keeps it.
+ */
+export function claimPath(generation: string): string {
+  return `claims/${generation}.json`;
+}
+
+/**
+ * Claims a generation for one import and refuses one whose files may
+ * already be served. The claim is written only if absent, so of two
+ * imports started with the same name only one gets it; the owner's own
+ * retries pass. A new claim is also refused for the live generation or one
+ * with index files from before claims existed.
  *
  * @param store - The bucket.
  * @param generation - The generation to build.
- * @throws Error when the generation is live or has index files.
+ * @param owner - Who is importing: the Workflow instance id.
+ * @throws Error when another import holds the claim, or the generation is
+ *   live or has index files.
  */
-export async function checkGenerationStep(store: Store, generation: string): Promise<void> {
+export async function checkGenerationStep(
+  store: Store,
+  generation: string,
+  owner: string,
+): Promise<void> {
+  const claim = new TextEncoder().encode(JSON.stringify({ owner }));
+  if (!(await store.putIfAbsent(claimPath(generation), claim))) {
+    const held = await store.get(claimPath(generation));
+    let holder: unknown;
+    try {
+      holder = (JSON.parse(new TextDecoder().decode(held)) as { owner?: unknown }).owner;
+    } catch {
+      holder = undefined;
+    }
+    if (holder === owner) return;
+    throw new Error(`generation ${generation} is claimed by another import; pick a new name`);
+  }
   const manifest = await store.get(MANIFEST_KEY);
   if (manifest !== undefined) {
     let live: unknown;
@@ -627,6 +665,8 @@ export interface ImportSummary {
  * @param store - The bucket.
  * @param source - The dump.
  * @param limits - Decoding step sizes; DEFAULT_LIMITS unless a test needs others.
+ * @param owner - Who is importing (the Workflow instance id); only that
+ *   owner may build the generation.
  * @returns A summary.
  * @throws Error when the dump needs more than MAX_DECODE_STEPS steps.
  */
@@ -636,9 +676,10 @@ export async function runImport(
   store: Store,
   source: Source,
   limits: DecodeLimits = DEFAULT_LIMITS,
+  owner = "import",
 ): Promise<ImportSummary> {
   const { generation } = params;
-  await step.do("check generation", () => checkGenerationStep(store, generation));
+  await step.do("check generation", () => checkGenerationStep(store, generation, owner));
   const runs: number[][] = [];
   let editions = 0;
   let rows = 0;

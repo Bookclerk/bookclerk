@@ -9,6 +9,7 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 
 import {
+  DEFAULT_LIMITS,
   parseImportParams,
   runImport,
   type ImportSummary,
@@ -36,6 +37,13 @@ export function r2Store(bucket: R2Bucket): Store {
     },
     async put(key, bytes) {
       await bucket.put(key, bytes);
+    },
+    async putIfAbsent(key, bytes) {
+      // R2 answers null when the condition fails: the object exists.
+      const written = await bucket.put(key, bytes, {
+        onlyIf: new Headers({ "if-none-match": "*" }),
+      });
+      return written !== null;
     },
     async list(prefix, cursor) {
       const listed = await bucket.list({
@@ -108,6 +116,7 @@ const STEP_CONFIG = {
  * Runs an import from a Workflow event's payload.
  *
  * @param payload - The event's payload, checked here.
+ * @param instanceId - The Workflow instance, which claims the generation.
  * @param step - The Workflow's step runner.
  * @param env - The bindings.
  * @param fetcher - fetch for the dump; tests replace it.
@@ -116,6 +125,7 @@ const STEP_CONFIG = {
  */
 export function startImport(
   payload: unknown,
+  instanceId: string,
   step: WorkflowStep,
   env: ImportEnv,
   fetcher: typeof fetch = fetch,
@@ -126,7 +136,14 @@ export function startImport(
     do: <T>(name: string, callback: () => Promise<T>): Promise<T> =>
       step.do(name, STEP_CONFIG, callback as () => Promise<never>) as Promise<T>,
   };
-  return runImport(params, runner, r2Store(env.CATALOG), httpSource(params.url, fetcher));
+  return runImport(
+    params,
+    runner,
+    r2Store(env.CATALOG),
+    httpSource(params.url, fetcher),
+    DEFAULT_LIMITS,
+    instanceId,
+  );
 }
 
 /** Builds one generation of index files from an Open Library editions dump. */
@@ -142,6 +159,6 @@ export class OpenLibraryImport extends WorkflowEntrypoint<ImportEnv, unknown> {
     event: Readonly<WorkflowEvent<unknown>>,
     step: WorkflowStep,
   ): Promise<ImportSummary> {
-    return startImport(event.payload, step, this.env);
+    return startImport(event.payload, event.instanceId, step, this.env);
   }
 }

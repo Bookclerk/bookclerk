@@ -229,9 +229,12 @@ in three phases:
 4. **Publish.** The manifest is rewritten to name the new generation and
    list the files' sizes, then the scratch objects are deleted.
 
-A first step refuses a generation that is live or already has index
-files, because the Worker caches a generation's files as immutable by
-path. The whole import makes about 80,000 bucket and fetch requests,
+A first step claims the generation for its Workflow instance with a
+write that succeeds only if no claim exists (`claims/<generation>.json`,
+kept after the import), so two imports started with the same name cannot
+both build it. It also refuses a generation that is live or already has
+index files, because the Worker caches a generation's files as immutable
+by path. The whole import makes about 80,000 bucket and fetch requests,
 within the Worker's raised subrequest limit, and stays near 4,000
 steps.
 
