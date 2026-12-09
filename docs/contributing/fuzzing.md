@@ -2215,6 +2215,14 @@ The tests and corpora live in `tools/catalog/` (see the
   - Oracle: an accepted value is a fixed point of normalization and passes
     an independent check of its scheme (ISBN-13s recompute their check
     digit by the weighted sum; the rest match their published patterns).
+- **Name normalization** (`normalizeName` in `names.ts`). It turns a
+  title, person or series name from the dump or a node's search into the
+  spelling the name index hashes.
+  - Test and corpus: `names.fuzz.test.ts`, `corpus/names/`.
+  - Oracle: independent properties of the result. Only letters, digits
+    and single spaces, no combining marks, lowercase, within its cap, and
+    a fixed point of normalization; the phonetic form keeps the word count
+    and codes ASCII words in a small alphabet.
 - **Access tokens** (`verifyToken` in `access.ts`). It reads a catalog
   plugin's `Authorization` header.
   - Test and corpus: `access.fuzz.test.ts`, `corpus/access_token/` (seeds

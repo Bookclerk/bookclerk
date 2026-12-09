@@ -6,9 +6,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { indexKey, SCHEMES, INDEX_SHARDS } from "./identifiers.ts";
-import { openLibraryEditionId } from "./ids.ts";
+import { openLibraryEditionId, openLibraryWorkId } from "./ids.ts";
 import { crc32, InflateError } from "./inflate.ts";
-import { packRows, sortPacked } from "./index-runs.ts";
+import { capNameRows, packRows, sortPacked } from "./index-runs.ts";
+import { nameKeys } from "./names.ts";
 import { parseDumpLine } from "./ol-dump.ts";
 import {
   checkGenerationStep,
@@ -162,7 +163,10 @@ function dumpText(count: number, seed: number): string {
       lines.push(`/type/work\t/works/OL${n}W\t1\t2020-01-01\t{"title":"${word()}"}`);
     } else {
       const isbn = rand() < 0.5 ? `,"isbn_13":["978030640615${7}"]` : "";
-      const body = `{"title":"${word()} ${word()} é","works":[{"key":"/works/OL${1 + Math.floor(rand() * 50)}W"}],"lccn":["${n}"]${isbn}}`;
+      // A shared title folds into one row per work.
+      const title = rand() < 0.2 ? "The Common Title" : `${word()} ${word()} é`;
+      const subtitle = rand() < 0.2 ? `,"subtitle":"${word()}"` : "";
+      const body = `{"title":"${title}"${subtitle},"works":[{"key":"/works/OL${1 + Math.floor(rand() * 50)}W"}],"lccn":["${n}"]${isbn}}`;
       lines.push(`/type/edition\t/books/OL${n}M\t2\t2020-01-01\t${body}`);
     }
   }
@@ -180,11 +184,20 @@ async function expectedRows(text: string): Promise<Uint8Array> {
   for (const line of text.split("\n")) {
     const parsed = parseDumpLine(line);
     if (!parsed.ok || parsed.record.type !== "edition") continue;
-    const cid = (await openLibraryEditionId(parsed.record.olid)).bytes;
-    for (const id of parsed.record.identifiers)
+    const record = parsed.record;
+    const cid = (await openLibraryEditionId(record.olid)).bytes;
+    for (const id of record.identifiers)
       rows.push({ key: await indexKey(id), scheme: SCHEMES[id.scheme], cid });
+    const work = record.works[0];
+    const titleCid = work === undefined ? cid : (await openLibraryWorkId(work)).bytes;
+    for (const title of new Set([
+      record.title,
+      ...(record.subtitle === undefined ? [] : [`${record.title} ${record.subtitle}`]),
+    ]))
+      for (const { key, scheme } of await nameKeys("title", title))
+        rows.push({ key, scheme, cid: titleCid });
   }
-  return sortPacked(packRows(rows));
+  return capNameRows(sortPacked(packRows(rows)));
 }
 
 /**

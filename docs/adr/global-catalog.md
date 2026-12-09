@@ -167,6 +167,38 @@ identifier. The Worker answers with every row under that prefix (about
 100) and the node keeps the one that matches, so the Worker learns a set
 of about 100 identifiers, not which one a library holds.
 
+### Name index
+
+Titles, people and series are found by name through the same index and
+the same lookup, so a name search needs no new route and the Worker never
+sees the name:
+
+- A name is normalized to one spelling: accents and case folded away,
+  letters such as ß spelled out, `&` read as "and", every run of other
+  characters made one space, and leading articles dropped ("The Hobbit"
+  and "hobbit" are one name). Letters of every script are kept.
+- Each name gets two keys: an exact key, SHA-256 over
+  `name:<kind>:<normalized>`, and a phonetic key over
+  `name:<kind>~:<phonetic>`. The phonetic form merges common spellings of
+  one sound in each ASCII word (ph and f, c and k or s, silent initial
+  letters), then drops later vowels and doubled letters, so "Sorceror"
+  and "Sorcerer" share a key. Words with digits or other scripts keep
+  their spelling.
+- Kinds are `title`, `person` and `series`, stored as scheme codes 16, 18
+  and 20 (one more for the phonetic key), above the identifier schemes.
+- A node hashes the name itself and sends the 20-bit prefixes of both
+  keys. It ranks what comes back exact before phonetic, then checks the
+  candidates against their records.
+- Title keys point at the work when the edition names one, so the import
+  keeps one row per title and work however many editions share it. A name
+  key keeps at most 256 rows, so a title as common as "Poems" cannot put
+  thousands of rows behind one lookup.
+
+The first step indexes edition titles, with and without their subtitles,
+from the editions dump. People and series join when the authors and works
+dumps are imported, and prefix search for autocomplete needs names sorted
+in plain text, a separate file layout. Both come in later pull requests.
+
 ### Vectors
 
 Embeddings of works are computed outside Cloudflare (on a maintainer's
@@ -200,7 +232,8 @@ Measured on a 40 MB slice of a real editions dump (184,569 editions):
 | --- | --- |
 | Decoding | about 70 MB of text a second |
 | Identifiers | 2.26 per edition |
-| Index size | 36.9 bytes a row (about 4.8 GB for the full dump) |
+| Index size | 36.9 bytes a row (about 4.8 GB for the full dump's identifiers) |
+| Title keys | 2.8 rows an edition on the sample, against 2.3 identifier rows; the index roughly doubles before titles fold into works |
 | Records | about 115 bytes an edition (about 6.3 GB) |
 | Index write | 2 s per 416,000 rows with hyparquet-writer |
 | Lookup | 55 KB read after the footer, about 5 ms to decode |
@@ -221,12 +254,14 @@ in three phases:
    the same objects. The editions dump takes about 3,500 steps, within
    the Workflow limit of 10,000. Data after the gzip trailer is refused,
    so a dump with a second gzip member cannot be half imported.
-2. **Merge.** Each step merges up to 16 runs into one, and at most 20 MB
-   of them, so its sort stays well inside a Worker's 128 MB. The next
-   phase then reads about 220 objects per partition rather than 3,500.
+2. **Merge.** Each step merges up to 16 runs into one, and at most 32 MB
+   of them. The runs are already sorted, so a k-way merge holds only its
+   inputs and its output, well inside a Worker's 128 MB. The next phase
+   then reads a few hundred objects per partition rather than 3,500.
 3. **Partition.** Each of 256 steps reads its slice (the keys' first 8
-   bits) of every merged run, sorts it, and writes its 16 index files
-   under `index/<generation>/`.
+   bits) of every merged run, merges the sorted slices the same way, caps
+   very common name keys, and writes its 16 index files under
+   `index/<generation>/`.
 4. **Publish.** The manifest is rewritten to name the new generation and
    list the files' sizes, then the scratch objects are deleted.
 
@@ -235,9 +270,9 @@ write that succeeds only if no claim exists (`claims/<generation>.json`,
 kept after the import), so two imports started with the same name cannot
 both build it. Before claiming, on every attempt, it refuses a generation
 that is live or already has index files, because the Worker caches a
-generation's files as immutable by path. The whole import makes about 80,000 bucket and fetch requests,
-within the Worker's raised subrequest limit, and stays near 4,000
-steps.
+generation's files as immutable by path. With title keys the whole
+import makes about 100,000 bucket and fetch requests, within the Worker's
+raised subrequest limit of 200,000, and stays near 4,000 steps.
 
 A full pass is about 2 CPU-hours, mostly hashing identifiers and parsing
 JSON: cents at Workers' CPU pricing. To keep it there and to keep the CDN
@@ -355,8 +390,9 @@ in the plugin contract and all three SDKs together.
 - Every untrusted boundary here (dump lines, gzip data, identifiers, and
   later contribution batches and the plugin's reads) ships with fuzz
   tests in the Worker's own language, checked against an independent
-  oracle: `inflate.ts` against `node:zlib`, `ol-dump.ts` and
-  `identifiers.ts` against independent checks of their output.
+  oracle: `inflate.ts` against `node:zlib`, `ol-dump.ts`,
+  `identifiers.ts` and `names.ts` against independent checks of their
+  output.
 - A node's lookup is one Worker request per batch of up to 50; the Worker
   takes a cached footer and one or two cached range reads per lookup.
 - The licensing questions (terms of service for the dataset, database

@@ -34,17 +34,19 @@ import {
   type Checkpoint,
 } from "./inflate.ts";
 import { indexKey, SCHEMES, INDEX_SHARDS } from "./identifiers.ts";
-import { openLibraryEditionId } from "./ids.ts";
+import { openLibraryEditionId, openLibraryWorkId } from "./ids.ts";
 import {
   buildRun,
   PARTITIONS,
+  capNameRows,
   partitionShards,
   ROW_BYTES,
-  runFromPacked,
-  sortPacked,
+  mergeSorted,
+  runFromSorted,
   unpackRows,
   validOffsets,
 } from "./index-runs.ts";
+import { nameKeys } from "./names.ts";
 import { parseDumpLine, type SkipReason } from "./ol-dump.ts";
 import { writeIndexFile, type IndexRow } from "./parquet-index.ts";
 import { indexPath, MANIFEST_KEY } from "./storage.ts";
@@ -88,11 +90,10 @@ export const MERGE_GROUP = 16;
 /**
  * Most bytes of runs one merge step reads (unless a single run is larger).
  *
- * A merge holds its inputs, their concatenation, the sort's order arrays
- * and its output at once, about four times this, which keeps it well under
- * a Worker isolate's 128 MB.
+ * A merge holds its inputs and its output at once (mergeSorted), about
+ * twice this, which keeps it well under a Worker isolate's 128 MB.
  */
-export const MERGE_BYTES = 20 * 1024 * 1024;
+export const MERGE_BYTES = 32 * 1024 * 1024;
 
 /** A merge step's share of the decoding runs. */
 export interface MergeGroup {
@@ -333,7 +334,10 @@ export function decodeState(bytes: Uint8Array): DecodeState {
 }
 
 /**
- * Index rows of one dump line: one per identifier of an edition.
+ * Index rows of one dump line: one per identifier of an edition, plus the
+ * exact and phonetic keys of its title (and of its title with its
+ * subtitle). Title keys point at the edition's work when it names one, so
+ * the partition sort folds the editions of a work into one row per title.
  *
  * @param line - The line.
  * @param skipped - Skip counts to add to.
@@ -348,13 +352,21 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<IndexRow[] |
   const record = parsed.record;
   if (record.type !== "edition") return undefined;
   const cid = (await openLibraryEditionId(record.olid)).bytes;
-  return Promise.all(
+  const rows: IndexRow[] = await Promise.all(
     record.identifiers.map(async (id) => ({
       key: await indexKey(id),
       scheme: SCHEMES[id.scheme],
       cid,
     })),
   );
+  const work = record.works[0];
+  const titleCid = work === undefined ? cid : (await openLibraryWorkId(work)).bytes;
+  const titles = new Set([record.title]);
+  if (record.subtitle !== undefined) titles.add(`${record.title} ${record.subtitle}`);
+  for (const title of titles)
+    for (const { key, scheme } of await nameKeys("title", title))
+      rows.push({ key, scheme, cid: titleCid });
+  return rows;
 }
 
 /**
@@ -582,28 +594,11 @@ export async function mergeStep(
       return bytes;
     }),
   );
-  const all = concatAll(parts);
-  // Drop the inputs before sorting, so only the concatenation is held.
+  // Each run is sorted, so a k-way merge holds only the inputs and the output.
+  const run = runFromSorted(mergeSorted(parts));
   parts.length = 0;
-  const run = runFromPacked(all);
   await store.put(scratchPath(generation, "merged", group), run.bytes);
   return run.offsets;
-}
-
-/**
- * Concatenates byte strings.
- *
- * @param parts - The parts.
- * @returns One buffer.
- */
-function concatAll(parts: readonly Uint8Array[]): Uint8Array {
-  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const part of parts) {
-    all.set(part, at);
-    at += part.length;
-  }
-  return all;
 }
 
 /**
@@ -645,10 +640,10 @@ export async function partitionStep(
     );
     parts.push(...fetched);
   }
-  const all = concatAll(parts);
+  const merged = mergeSorted(parts);
   parts.length = 0;
   const sizes: number[] = [];
-  const sorted = sortPacked(all);
+  const sorted = capNameRows(merged);
   for (const { shard, start, end } of partitionShards(sorted, partition)) {
     if (end === start) {
       sizes.push(0);
