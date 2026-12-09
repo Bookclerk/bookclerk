@@ -3919,6 +3919,37 @@ where
     }
 }
 
+/// True when `table` has a foreign key referencing itself, which rules
+/// out widening an execute-many `INSERT` (see
+/// [`crate::execute_many::self_reference_sql`]); an engine the bulk path
+/// does not serve answers true.
+///
+/// # Errors
+///
+/// Returns [`DbErr`] when the deadline passes or the catalog query fails.
+async fn refers_to_itself<C>(
+    txn: &C,
+    backend: sea_orm::DatabaseBackend,
+    table: &str,
+    session: &AtomicSession,
+) -> Result<bool, DbErr>
+where
+    C: ConnectionTrait,
+{
+    let Some(sql) = crate::execute_many::self_reference_sql(backend) else {
+        return Ok(true);
+    };
+    bound_statement_by_deadline(txn, backend, session).await?;
+    let row = txn
+        .query_one_raw(Statement::from_sql_and_values(
+            backend,
+            sql,
+            [SeaValue::from(table.to_string())],
+        ))
+        .await?;
+    Ok(row.is_some())
+}
+
 /// Runs one execute-many statement ([`bookclerk_plugin_abi::db_execute_many`])
 /// whose single-row SQL is already lowered.
 ///
@@ -3952,9 +3983,14 @@ where
             .await;
     }
     let width = stmt.parameter_sets.first().map_or(0, Vec::len);
-    let bulk = matches!(stmt.kind, DbPlanStatementKind::Execute)
+    let mut bulk = matches!(stmt.kind, DbPlanStatementKind::Execute)
         .then(|| crate::execute_many::bulk_insert_shape(backend, sql, width))
         .flatten();
+    if let Some(shape) = &bulk {
+        if refers_to_itself(txn, backend, shape.target(), session).await? {
+            bulk = None;
+        }
+    }
     let mut affected = 0u64;
     match bulk {
         Some(shape) => {

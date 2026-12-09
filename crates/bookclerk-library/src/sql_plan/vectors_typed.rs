@@ -1164,6 +1164,59 @@ where
     .expect_err("three large RETURNING rows exceed maxResultBytes");
     assert!(err.contains("maxResultBytes"), "{err}");
 
+    // A foreign key referencing its own table is checked after every set,
+    // as one statement per set would check it: a set naming a parent that
+    // only a later set inserts fails, even inside one multi-row chunk.
+    run(
+        typed_request(
+            "vec-many-tree-setup",
+            exec_plan(&[
+                "CREATE TABLE IF NOT EXISTS vec_many_tree (id BIGINT PRIMARY KEY, \
+                 parent BIGINT REFERENCES vec_many_tree (id))",
+                "DELETE FROM vec_many_tree",
+            ]),
+        ),
+        0,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("execute-many tree setup: {e}"));
+    let tree = "INSERT INTO vec_many_tree (id, parent) VALUES (?, ?)";
+    let parent_later = vec![
+        vec![DbValue::Int64(1), DbValue::Int64(2)],
+        vec![
+            DbValue::Int64(2),
+            DbValue::Null(bookclerk_plugin_abi::DbType::Int64),
+        ],
+    ];
+    run(
+        typed_request(
+            "vec-many-tree-forward",
+            vec![many_stmt(tree, Execute, parent_later)],
+        ),
+        0,
+    )
+    .await
+    .expect_err("a child inserted before its parent fails as row-by-row does");
+    // The failed statement left no row, or reinserting ids 1 and 2 below
+    // would conflict.
+    let parent_first = vec![
+        vec![
+            DbValue::Int64(2),
+            DbValue::Null(bookclerk_plugin_abi::DbType::Int64),
+        ],
+        vec![DbValue::Int64(1), DbValue::Int64(2)],
+    ];
+    let ok = run(
+        typed_request(
+            "vec-many-tree-ordered",
+            vec![many_stmt(tree, Execute, parent_first)],
+        ),
+        0,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("parent before child: {e}"));
+    assert_eq!(ok.statements[0].rows_affected, 2);
+
     // Different types at one position are refused before anything runs.
     let err = run(
         typed_request(

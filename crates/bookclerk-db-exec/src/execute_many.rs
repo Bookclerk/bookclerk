@@ -18,6 +18,11 @@
 //! that updates one row twice), and so is `RETURNING` (multi-row row order
 //! is not promised).
 //!
+//! A multi-row `INSERT` checks an immediate foreign key at the end of the
+//! statement rather than after each row, so a table with a foreign key that
+//! references itself always runs once per set (the executor asks the
+//! engine's catalog first, [`self_reference_sql`]).
+//!
 //! The shape check reads the adapter's own lowered SQL, never guest text,
 //! and anything it does not recognise falls back to one statement per set,
 //! so it can only make a write faster, never change it.
@@ -50,12 +55,22 @@ pub(crate) struct BulkInsert {
     rows_per_chunk: usize,
     /// Which placeholder spelling the chunk uses.
     backend: DatabaseBackend,
+    /// The target table's name as the engine's catalog spells it: a quoted
+    /// name unquoted, a bare name folded to lower case on PostgreSQL.
+    target: String,
 }
 
 impl BulkInsert {
     /// Rows one chunk carries, at least 1.
     pub(crate) fn rows_per_chunk(&self) -> usize {
         self.rows_per_chunk
+    }
+
+    /// The target table, unquoted. The executor asks the engine whether
+    /// it has a foreign key referencing itself before widening (see
+    /// [`self_reference_sql`]).
+    pub(crate) fn target(&self) -> &str {
+        &self.target
     }
 
     /// The multi-row SQL for a chunk of `rows` sets.
@@ -148,6 +163,18 @@ pub(crate) fn bulk_insert_shape(
     {
         return None;
     }
+    let into_at = tokens
+        .iter()
+        .find(|(w, _)| w == "INTO")
+        .map(|(_, at)| *at)?;
+    let (target, quoted) = insert_target(&sql[into_at + "INTO".len()..])?;
+    // PostgreSQL folds a bare name to lower case; SQLite compares names
+    // without regard to case.
+    let target = if quoted || backend != DatabaseBackend::Postgres {
+        target
+    } else {
+        target.to_ascii_lowercase()
+    };
     let values_at = values[0];
     let prefix = &sql[..values_at + "VALUES".len()];
     let rest = sql[values_at + "VALUES".len()..].trim_start();
@@ -174,7 +201,69 @@ pub(crate) fn bulk_insert_shape(
         width,
         rows_per_chunk: (max_binds / width).clamp(1, MAX_BULK_ROWS),
         backend,
+        target,
     })
+}
+
+/// Reads the table name at the start of `s` (after `INTO`): a bare
+/// identifier or a double-quoted one with `""` escapes, and whether it was
+/// quoted. A schema-qualified or otherwise unrecognised target gives
+/// `None`, so the statement runs once per set.
+fn insert_target(s: &str) -> Option<(String, bool)> {
+    let s = s.trim_start();
+    let quoted_name = s.starts_with('"');
+    let (name, rest) = if let Some(quoted) = s.strip_prefix('"') {
+        let mut name = String::new();
+        let mut chars = quoted.char_indices();
+        let end = loop {
+            let (at, c) = chars.next()?;
+            if c == '"' {
+                if quoted[at + 1..].starts_with('"') {
+                    name.push('"');
+                    chars.next();
+                    continue;
+                }
+                break at + 1;
+            }
+            name.push(c);
+        };
+        (name, &quoted[end..])
+    } else {
+        let end = s
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(s.len());
+        (s[..end].to_string(), &s[end..])
+    };
+    let rest = rest.trim_start();
+    (!name.is_empty() && !rest.starts_with('.')).then_some((name, quoted_name))
+}
+
+/// Engine catalog query that answers whether a table has a foreign key
+/// referencing the table itself, with the table name as its one bind.
+///
+/// A multi-row `INSERT` checks such a key at the end of the statement, so
+/// rows that refer to a later row of the same chunk would pass, while one
+/// statement per set fails on the first of them. The executor widens only
+/// when this query finds no such key, so widening never changes whether a
+/// request succeeds.
+///
+/// # Returns
+///
+/// The SQL, or `None` for an engine the bulk path does not serve.
+pub(crate) fn self_reference_sql(backend: DatabaseBackend) -> Option<&'static str> {
+    match backend {
+        DatabaseBackend::Sqlite => Some(
+            "SELECT 1 FROM pragma_foreign_key_list(?1) WHERE \"table\" = ?1 COLLATE NOCASE LIMIT 1",
+        ),
+        // `quote_ident` keeps the catalog spelling, which `to_regclass`
+        // then resolves; an unknown name gives NULL, never an error that
+        // would abort the transaction.
+        DatabaseBackend::Postgres => Some(
+            "SELECT 1 FROM pg_constraint WHERE contype = 'f' \
+             AND conrelid = to_regclass(quote_ident($1)) AND confrelid = conrelid LIMIT 1",
+        ),
+        _ => None,
+    }
 }
 
 /// Parses `( p, p, … )` at the start of `s`, where each `p` is a
@@ -254,6 +343,27 @@ fn top_level_words(sql: &str) -> Option<Vec<(String, usize)>> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_target_table_is_read_unquoted() {
+        let target = |sql: &str| {
+            bulk_insert_shape(DatabaseBackend::Sqlite, sql, 1).map(|s| s.target().to_string())
+        };
+        assert_eq!(target("INSERT INTO t (a) VALUES (?)").as_deref(), Some("t"));
+        assert_eq!(
+            target("INSERT OR IGNORE INTO \"My \"\"T\"\"\" (a) VALUES (?)").as_deref(),
+            Some("My \"T\"")
+        );
+        assert_eq!(target("INSERT INTO main.t (a) VALUES (?)"), None);
+        let pg = bulk_insert_shape(
+            DatabaseBackend::Postgres,
+            "INSERT INTO Books (a) VALUES ($1)",
+            1,
+        )
+        .map(|s| s.target().to_string());
+        assert_eq!(pg.as_deref(), Some("books"));
+        assert_eq!(target("INSERT INTO \"s\".\"t\" (a) VALUES (?)"), None);
+    }
 
     #[test]
     fn plain_inserts_widen_to_numbered_rows() {
