@@ -580,6 +580,12 @@ BOOKCLERK_TASTE_GROUPING_REPORT=$PWD/target/taste-grouping/bekko-a8m.md \
   cargo test --release -p bookclerk-discover --lib grouping_variants -- --ignored --nocapture
 ```
 
+With `BOOKCLERK_TASTE_GROUPING_SUB_DIR` it also measures a sub-genre
+fixture (`sub.tsv` and `sub-kinds.tsv`, built with
+`TASTE_FIXTURE_SET=sub`): twenty close kinds, such as vampires beside
+werewolves and time travel beside dystopias, each work listed with its
+kind, and tastes of up to 5,000 seed works.
+
 On the Open Library works (bekko-a8m / harrier-270m-q4):
 
 | Grouping | NDCG@10 | Small interest seen | Same groups under 0.01 jitter | New kind found |

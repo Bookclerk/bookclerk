@@ -12,6 +12,14 @@ Steps (each cached in the work folder, so a rerun skips what is done):
                harness's six-field format, int8 hex vectors.
 
 usage: build_fixture.py <work dir> <out dir> <embed binary> <models dir> <onnxruntime lib> <model id>...
+       build_fixture.py fetch-sub <work dir>
+
+With TASTE_FIXTURE_SET=sub the script builds the sub-genre fixture instead:
+twenty close kinds (time travel beside dystopias, vampires beside
+werewolves, ...), each work in exactly one, format 4 chunked only. It
+writes <out>/<model>/sub.tsv and sub-kinds.tsv (work key, kind), since the
+harness's genre-word kinds cannot tell sub-genres apart. `fetch-sub` runs
+the fetch step alone (no model needed), throttled for Open Library.
 """
 import concurrent.futures as cf
 import json
@@ -55,6 +63,45 @@ SUBJECTS = {
 PER_SUBJECT = 600
 WANT_PER_KIND = 420
 CHUNK_CHARS = 1600
+# Seconds each detail thread waits between requests (Open Library asks
+# identified clients to stay near three requests a second).
+DETAIL_PAUSE = 0.0
+THREADS = 4
+WORKS_FILE = "works.json"
+
+# The sub-genre set: close kinds in five families, each its own kind.
+SUB = os.environ.get("TASTE_FIXTURE_SET") == "sub"
+if SUB:
+    SUB_KINDS = [
+        # (kind label, family label, subjects)
+        ("Time Travel", "Science Fiction", ["time_travel"]),
+        ("Dystopia", "Science Fiction", ["dystopias"]),
+        ("Robots & AI", "Science Fiction", ["robots"]),
+        ("Alien Contact", "Science Fiction", ["extraterrestrial_beings"]),
+        ("Space Opera", "Science Fiction", ["space_opera"]),
+        ("Vampires", "Paranormal", ["vampires"]),
+        ("Werewolves", "Paranormal", ["werewolves"]),
+        ("Witches", "Paranormal", ["witches"]),
+        ("Ghost Stories", "Paranormal", ["ghost_stories"]),
+        ("Zombies", "Paranormal", ["zombies"]),
+        ("Dragons", "Fantasy", ["dragons"]),
+        ("Espionage", "Mystery & Thriller", ["spy_stories"]),
+        ("Legal Thriller", "Mystery & Thriller", ["legal_stories"]),
+        ("Serial Killers", "Mystery & Thriller", ["serial_murderers"]),
+        ("Cozy Mystery", "Mystery & Thriller", ["cozy_mystery"]),
+        ("Paranormal Romance", "Romance", ["paranormal_romance"]),
+        ("Historical Romance", "Romance", ["historical_romance"]),
+        ("Westerns", "Adventure", ["western_stories"]),
+        ("Pirates", "Adventure", ["pirates"]),
+        ("Sea Stories", "Adventure", ["sea_stories"]),
+    ]
+    SUBJECTS = {kind: subjects for kind, _, subjects in SUB_KINDS}
+    FAMILY = {kind: family for kind, family, _ in SUB_KINDS}
+    PER_SUBJECT = 1000
+    WANT_PER_KIND = 400
+    DETAIL_PAUSE = 0.6
+    THREADS = 2
+    WORKS_FILE = "works-sub.json"
 
 
 def get(url):
@@ -86,7 +133,7 @@ def clean(desc):
 
 
 def fetch(work):
-    path = os.path.join(work, "works.json")
+    path = os.path.join(work, WORKS_FILE)
     if os.path.exists(path):
         return json.load(open(path))
     works = {}
@@ -101,17 +148,20 @@ def fetch(work):
                                                  "kinds": []})
                     if kind not in entry["kinds"]:
                         entry["kinds"].append(kind)
-                time.sleep(0.5)
+                time.sleep(0.5 if not SUB else 1.0)
             print(kind, subject, len(works), file=sys.stderr)
     single = [w for w in works.values() if len(w["kinds"]) == 1]
 
     def detail(w):
         d = get(f"https://openlibrary.org{w['key']}.json") or {}
+        time.sleep(DETAIL_PAUSE)
         w["description"] = clean(d.get("description"))
         w["subjects"] = d.get("subjects", [])[:20]
         return w
 
-    with cf.ThreadPoolExecutor(4) as ex:
+    if SUB:
+        return fetch_sub_details(path, single, detail)
+    with cf.ThreadPoolExecutor(THREADS) as ex:
         done = list(ex.map(detail, single))
     out = []
     per = {}
@@ -125,6 +175,44 @@ def fetch(work):
             continue
         per[kind] = per.get(kind, 0) + 1
         out.append(w)
+    json.dump(out, open(path, "w"))
+    print("kept", len(out), per, file=sys.stderr)
+    return out
+
+
+def fetch_sub_details(path, single, detail):
+    """Details for the sub-genre set, a kind at a time until it has enough.
+
+    Asks only for as many works as a kind still needs (with room for the
+    ones dropped for a short description), so Open Library sees a few
+    thousand requests rather than every work of every subject.
+    """
+    names = {w.lower() for kind, _, subjects in SUB_KINDS for w in [kind] + [x.replace("_", " ") for x in subjects]}
+
+    def foreign(subject):
+        low = subject.lower()
+        return any(name in low for name in names)
+
+    out = []
+    per = {}
+    for kind, family, _ in SUB_KINDS:
+        works = sorted((w for w in single if w["kinds"] == [kind]), key=lambda w: w["key"])
+        at = 0
+        while per.get(kind, 0) < WANT_PER_KIND and at < len(works):
+            need = WANT_PER_KIND - per.get(kind, 0)
+            batch = works[at:at + need * 2]
+            at += len(batch)
+            with cf.ThreadPoolExecutor(THREADS) as ex:
+                done = list(ex.map(detail, batch))
+            for w in done:
+                if len(w["description"]) < 150 or per.get(kind, 0) >= WANT_PER_KIND:
+                    continue
+                others = [x for x in w["subjects"] if not foreign(x) and len(x) < 40 and "\t" not in x]
+                w["genre"] = "; ".join([family, kind] + others[:2])
+                per[kind] = per.get(kind, 0) + 1
+                out.append(w)
+        print("kind", kind, per.get(kind, 0), "of", len(works), file=sys.stderr)
+        json.dump(out, open(path + ".partial", "w"))
     json.dump(out, open(path, "w"))
     print("kept", len(out), per, file=sys.stderr)
     return out
@@ -165,6 +253,10 @@ def hexed(v):
 
 
 def main():
+    if sys.argv[1:2] == ["fetch-sub"]:
+        os.makedirs(sys.argv[2], exist_ok=True)
+        fetch(sys.argv[2])
+        return
     work, out, binary, models, ort, *model_ids = sys.argv[1:]
     os.makedirs(work, exist_ok=True)
     books = fetch(work)
@@ -181,15 +273,14 @@ def main():
     for b in books:
         head = b["title"].strip() + "\n" + b["genre"]
         desc = b["description"]
-        plan.append({
-            "v3": [want(head + "\n" + desc[:1200])],
-            "t1": [want(head + "\n" + desc)],
-            "t2": [want(head + "\n" + c) for c in chunks(desc)],
-            "kind": want(b["genre"]),
-        })
+        entry = {"t2": [want(head + "\n" + c) for c in chunks(desc)], "kind": want(b["genre"])}
+        if not SUB:
+            entry["v3"] = [want(head + "\n" + desc[:1200])]
+            entry["t1"] = [want(head + "\n" + desc)]
+        plan.append(entry)
     print("texts", len(texts), file=sys.stderr)
     for model in model_ids:
-        cache = os.path.join(work, f"vectors-{model}.json")
+        cache = os.path.join(work, f"vectors-{'sub-' if SUB else ''}{model}.json")
         if not os.path.exists(cache):
             payload = json.dumps([{"text": t, "query": False} for t in texts])
             started = time.time()
@@ -200,8 +291,13 @@ def main():
         vectors = json.load(open(cache))["vectors"]
         folder = os.path.join(out, model)
         os.makedirs(folder, exist_ok=True)
-        for fmt in ("v3", "t1", "t2"):
-            with open(os.path.join(folder, f"{fmt}.tsv"), "w") as f:
+        if SUB:
+            with open(os.path.join(folder, "sub-kinds.tsv"), "w") as f:
+                for b in books:
+                    f.write(f"{b['key']}\t{b['kinds'][0]}\n")
+        for fmt in ("t2",) if SUB else ("v3", "t1", "t2"):
+            name = "sub" if SUB else fmt
+            with open(os.path.join(folder, f"{name}.tsv"), "w") as f:
                 for b, p in zip(books, plan):
                     text = unit([sum(xs) / len(p[fmt]) for xs in zip(*(unit(vectors[i]) for i in p[fmt]))])
                     v = unit(add(text, unit(vectors[p["kind"]])))

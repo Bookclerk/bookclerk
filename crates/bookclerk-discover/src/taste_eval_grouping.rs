@@ -11,7 +11,10 @@
 //! measures the run 7 fixture's cases, and with
 //! `BOOKCLERK_TASTE_GROUPING_DIR` set, the Open Library export in that
 //! folder (`v3.tsv`, `t1.tsv`, `t2.tsv`, `long.txt`; see
-//! `docs/internals/taste-evaluation.md`):
+//! `docs/internals/taste-evaluation.md`). With
+//! `BOOKCLERK_TASTE_GROUPING_SUB_DIR` set it also measures the sub-genre
+//! export in that folder (`sub.tsv`, `sub-kinds.tsv`), whose kinds are
+//! close (vampires beside werewolves) and listed per work:
 //!
 //! ```text
 //! BOOKCLERK_TASTE_GROUPING_DIR=<folder> cargo test --release \
@@ -998,18 +1001,43 @@ fn jittered(fixture: &Fixture, dice: &mut Dice, by: f64) -> Fixture {
     }
 }
 
+/// `fixture` with each book's kinds read from `kinds` (work id, tab,
+/// kind, a line each) instead of from its genre line. A book `kinds`
+/// does not name is of no kind. The labels are leaked to live as long as
+/// the run, as the harness's kinds do.
+fn relabeled(mut fixture: Fixture, kinds: &str) -> Fixture {
+    let mut labels: BTreeMap<String, &'static str> = BTreeMap::new();
+    let mut of: BTreeMap<&str, &'static str> = BTreeMap::new();
+    for line in kinds.lines() {
+        let Some((id, kind)) = line.split_once('\t') else {
+            continue;
+        };
+        let label = *labels
+            .entry(kind.to_string())
+            .or_insert_with(|| Box::leak(kind.to_string().into_boxed_str()));
+        of.insert(id, label);
+    }
+    for item in &mut fixture.items {
+        item.kinds = of
+            .get(item.id.as_str())
+            .map(|kind| vec![*kind])
+            .unwrap_or_default();
+    }
+    fixture
+}
+
 /// The books of each kind that name only that kind.
 fn by_kind(fixture: &Fixture) -> Vec<(&'static str, Vec<usize>)> {
-    super::KINDS
-        .iter()
-        .map(|(kind, _)| {
+    super::kinds_in(fixture)
+        .into_iter()
+        .map(|kind| {
             (
-                *kind,
+                kind,
                 fixture
                     .items
                     .iter()
                     .enumerate()
-                    .filter(|(_, item)| item.kinds == [*kind])
+                    .filter(|(_, item)| item.kinds == [kind])
                     .map(|(at, _)| at)
                     .collect::<Vec<usize>>(),
             )
@@ -1508,6 +1536,27 @@ fn grouping_variants() {
                 &[Grouping::Today, Grouping::TwoLevel],
             );
         }
+    }
+    if let Ok(dir) = std::env::var("BOOKCLERK_TASTE_GROUPING_SUB_DIR") {
+        // Sub-genres: close kinds, each its own, from `sub.tsv` and
+        // `sub-kinds.tsv` (format 4).
+        let dir = std::path::PathBuf::from(dir);
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).expect("the export");
+        let sub = relabeled(
+            parse_fixture(read("sub.tsv").lines(), "none"),
+            &read("sub-kinds.tsv"),
+        );
+        writeln!(report, "\n## Sub-genres ({} works)\n", sub.items.len()).unwrap();
+        ranking_table(
+            &mut report,
+            "Sub-genres, today's cases",
+            &sub,
+            &Grouping::ALL,
+        );
+        jitter_table(&mut report, &sub, &Grouping::ALL, 10);
+        growth_table(&mut report, &sub, &Grouping::ALL);
+        new_interest_table(&mut report, &sub, &Grouping::ALL);
+        large_table(&mut report, &sub, &Grouping::ALL, &[500, 1000, 2000, 5000]);
     }
     println!("{report}");
     if let Ok(path) = std::env::var("BOOKCLERK_TASTE_GROUPING_REPORT") {
