@@ -595,14 +595,14 @@ On the Open Library works (bekko-a8m / harrier-270m-q4):
 | G2 | 0.991 / 0.995 | 0.79 / 0.90 | 0.56 / 0.58 | 0.05 / 0.14 |
 | G3 | 0.994 / 0.999 | 0.81 / 0.86 | 1.00 | 0 |
 | G4 | 0.993 / 0.999 | 0.81 / 0.86 | 1.00 | 0.10 / 0.00 |
-| G4E | 0.993 / 0.999 | 0.81 / 0.86 | 1.00 | 0.19 / 0.24 |
+| G4E | 0.993 / 0.999 | 0.81 / 0.86 | 1.00 | 0.19 / 0.29 |
 
 Warm starts (G3, G4) keep the same groups when vectors move, and see a
 small interest more often than today, at a cost of under 0.002 of
 NDCG. At 2,000 seed works G4 keeps NDCG@10 at 1.000 / 0.974, where
 today's grouping gives 1.000 / 0.914 and G1 and G3 give 1.000 / 0.816;
 G4 builds such a profile in 380 / 680 ms on an 8-core desktop. G4E
-raised no false new interests but found only 19% / 24% of real ones.
+raised no false new interests but found only 19% / 29% of real ones.
 Seven broad kinds sit near the NDCG ceiling, so none of these is
 adopted yet: a fixture of sub-genres decides it.
 
