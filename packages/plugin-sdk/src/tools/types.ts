@@ -250,6 +250,13 @@ export function envPropertiesFor(m: Manifest): EnvProperty[] {
       doc: `\`[[kv_namespaces]]\` durable KV namespace \`${namespace}\` (Workers \`KVNamespace\`-shaped).`,
     });
   }
+  for (const bucket of m.buckets ?? []) {
+    props.push({
+      name: String(bucket.binding),
+      type: "StorageBinding",
+      doc: "`[[buckets]]` a folder of a storage destination the operator chose (R2-bucket-shaped).",
+    });
+  }
   if (m.sockets) {
     props.push({
       name: m.sockets.binding || "SOCKETS",

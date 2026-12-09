@@ -160,6 +160,21 @@ class Plugin extends BookclerkEntrypoint {
     await kv.delete("cursor");
     calls.kvAfterDelete = await kv.get("cursor");
     calls.kvTooBig = await kv.put("big", new Uint8Array(1_048_577)).catch((err) => err.code);
+    // `env.FILES` round-trips through the adapter's bucket grant.
+    const files = this.env.FILES;
+    calls.bucketPut = await files.put("logs/a.json", new Blob(["hello bucket"]).stream(), {
+      contentType: "application/json",
+    });
+    calls.bucketHead = await files.head("logs/a.json");
+    calls.bucketMissing = await files.head("nope");
+    const got = await files.get("logs/a.json", { range: { offset: 6 } });
+    calls.bucketGet = { meta: got.meta, text: await new Response(got.body).text() };
+    calls.bucketList = await files.list({ prefix: "logs/" });
+    calls.bucketEscape = await files.head("../x").catch((err) => err.code);
+    calls.bucketConditional = await files
+      .put("logs/a.json", new Blob(["x"]).stream(), { ifNoneMatch: true })
+      .catch((err) => err.code);
+    await files.delete("logs/a.json");
     for (const msg of batch.messages) {
       if (msg.id === "msg-2") msg.retry({ delaySeconds: 7, reason: "again" });
       else msg.ack();
@@ -929,6 +944,52 @@ const granted = {
           return Response.json({});
       }
     }
+    if (u.pathname.startsWith("/bucket/")) {
+      const store = (this.bucket ??= new Map());
+      const key = u.searchParams.get("key");
+      switch (u.pathname) {
+        case "/bucket/put": {
+          const text = await new Response(init.body).text();
+          store.set(key, { text, contentType: init.headers["content-type"] });
+          return Response.json({ key, bytesWritten: text.length, etag: '"e1"' });
+        }
+        case "/bucket/get": {
+          const row = store.get(key);
+          const offset = Number(u.searchParams.get("offset") ?? 0);
+          return new Response(row.text.slice(offset), {
+            headers: {
+              "x-bookclerk-size": String(row.text.length),
+              "x-bookclerk-content-type": row.contentType,
+              "x-bookclerk-etag": '"e1"',
+            },
+          });
+        }
+      }
+      const body = JSON.parse(init.body);
+      if (body.key?.startsWith("..")) {
+        return Response.json(
+          { error: { code: "invalid_params", message: "bucket key segment `..`" } },
+          { status: 400 },
+        );
+      }
+      switch (u.pathname) {
+        case "/bucket/head": {
+          const row = store.get(body.key);
+          return Response.json({ object: row ? { key: body.key, size: row.text.length } : null });
+        }
+        case "/bucket/list":
+          return Response.json({
+            objects: [...store.keys()]
+              .filter((k) => k.startsWith(body.prefix))
+              .map((k) => ({ key: k, size: store.get(k).text.length })),
+          });
+        case "/bucket/delete":
+          store.delete(body.key);
+          return Response.json({});
+        default:
+          return Response.json({});
+      }
+    }
     if (u.pathname.startsWith("/kv/")) {
       const body = JSON.parse(init.body);
       const store = (this.kv ??= new Map());
@@ -1047,6 +1108,7 @@ const contextJson = JSON.stringify(
     secrets: jsonPayload({ token: "s3cr3t" }),
     queues: { NOTIFY: "qtok" },
     kv: { KV: "ktok" },
+    buckets: { FILES: "btok" },
     databases: { DB: "dtok" },
     sockets: { SOCKETS: "socktok" },
   }),
@@ -1956,6 +2018,24 @@ function decodeReply(reply, resultsCodec, caps) {
     metadata: '{"page":7}',
   });
   assert.ok(!kvCalls.some((r) => r.path === "/kv/put" && JSON.parse(r.body).key === "big"));
+
+  // env.FILES: R2-shaped bucket over `/bucket/*` with the bucket-only token.
+  assert.deepEqual(calls.bucketPut, { key: "logs/a.json", bytesWritten: 12, etag: '"e1"' });
+  assert.equal(calls.bucketConditional, "unsupported");
+  assert.deepEqual(calls.bucketHead, { key: "logs/a.json", size: 12 });
+  assert.equal(calls.bucketMissing, null);
+  assert.equal(calls.bucketGet.text, "bucket");
+  assert.equal(calls.bucketGet.meta.size, 12);
+  assert.equal(calls.bucketGet.meta.contentType, "application/json");
+  assert.deepEqual(calls.bucketList, { objects: [{ key: "logs/a.json", size: 12 }] });
+  assert.equal(calls.bucketEscape, "invalid_params", "the typed error crosses the RPC hop");
+  const bucketCalls = granted.requests.slice(before).filter((r) => r.path.startsWith("/bucket/"));
+  assert.ok(bucketCalls.length >= 6, "every bucket op went through the granted channel");
+  assert.ok(
+    bucketCalls.every((r) => r.headers.Authorization === "Bearer btok"),
+    "the bucket grant token never reaches the author",
+  );
+  assert.ok(granted.bucket.size === 0, "delete reached the host");
 }
 
 // --- JobRunner: four capability descriptors -------------------------------

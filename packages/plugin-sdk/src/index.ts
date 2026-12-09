@@ -336,6 +336,7 @@ export type {
   ReadResult,
   RetryOptions,
   ScalarLimits,
+  NamedBucket,
   NamedKv,
   NamedQueue,
   QueueOutcome,

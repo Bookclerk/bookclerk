@@ -4,11 +4,18 @@ import { CpuCoresSlider } from "@/components/CpuCoresSlider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type {
+  BucketDestinationOption,
+  BucketTarget,
   PluginConsentResponse,
   PluginSettingDestination,
   PluginSettingDestinationApproval,
 } from "@/lib/api";
-import { HOST_FILE_TOKEN_PREFIX, bindingLabel, hostValueReasons } from "@/lib/hostGrants";
+import {
+  BUCKET_TOKEN_PREFIX,
+  HOST_FILE_TOKEN_PREFIX,
+  bindingLabel,
+  hostValueReasons,
+} from "@/lib/hostGrants";
 import { hostPathPicker, pickHostPath, type HostPathKind } from "@/lib/hostPathPicker";
 import { domainLabel, fetchHostsSummary } from "@/lib/networkGrant";
 import { cn } from "@/lib/utils";
@@ -23,6 +30,8 @@ export type PluginConsentGrantDraft = {
   bindings: string[];
   /** Where the operator points requested host files instead, by manifest path. */
   hostFileTargets?: Record<string, string>;
+  /** The storage destination and prefix each approved bucket binding maps to. */
+  bucketTargets?: Record<string, BucketTarget>;
   compatibilityFlags: string[];
   cpuMs?: number;
   subrequests?: number;
@@ -414,6 +423,85 @@ function HostFileTarget({
 }
 
 /**
+ * Where one bucket binding points: a storage destination deployed on this
+ * node and the folder (prefix) inside it the plugin is confined to.
+ *
+ * @param props.binding - The binding name from the manifest.
+ * @param props.value - The current target; empty fields until chosen.
+ * @param props.options - Storage destinations deployed on this node.
+ * @param props.disabled - Whether the form is busy.
+ * @param props.onChange - Takes the new target.
+ */
+function BucketTargetFields({
+  binding,
+  value,
+  options,
+  disabled,
+  onChange,
+}: {
+  binding: string;
+  value: BucketTarget;
+  options: BucketDestinationOption[];
+  disabled: boolean;
+  onChange: (target: BucketTarget) => void;
+}) {
+  // A stored mapping whose destination is not deployed here stays visible
+  // (and is kept unless the operator clears it), so a folder edit never
+  // silently targets a destination the form does not show.
+  const unavailable =
+    value.destination !== "" && !options.some((option) => option.id === value.destination);
+  return (
+    <div className="ml-6 mt-1.5 space-y-1.5">
+      {options.length === 0 && !unavailable ? (
+        <p className="text-xs text-ink/70">
+          No storage destination is deployed on this computer yet. Deploy one, then come back to
+          choose where {binding} keeps its files.
+        </p>
+      ) : (
+        <label className="block text-xs text-ink/70">
+          Storage destination
+          <select
+            className="mt-1 block w-full rounded border border-ink/20 bg-transparent px-2 py-1 text-xs"
+            value={value.destination}
+            disabled={disabled}
+            onChange={(e) => onChange({ ...value, destination: e.target.value })}
+          >
+            <option value="">{unavailable ? "Clear this mapping" : "Choose a destination…"}</option>
+            {unavailable ? (
+              <option value={value.destination}>
+                Not deployed on this computer ({value.destination.slice(0, 8)}…)
+              </option>
+            ) : null}
+            {options.map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+          {unavailable ? (
+            <span className="mt-1 block">
+              The chosen destination is not deployed here, so {binding} answers “unavailable” until
+              it is. Keep it to wait, or pick another.
+            </span>
+          ) : null}
+        </label>
+      )}
+      <label className="block text-xs text-ink/70">
+        Folder inside it (the plugin sees only this folder)
+        <Input
+          className="mt-1 font-mono text-xs"
+          value={value.prefix}
+          placeholder={`plugins/${binding.toLowerCase()}/`}
+          disabled={disabled}
+          spellCheck={false}
+          onChange={(e) => onChange({ ...value, prefix: e.target.value })}
+        />
+      </label>
+    </div>
+  );
+}
+
+/**
  * Branded plugin consent dialog in an OAuth-style grant review layout.
  *
  * Default view lists clear permission summaries. Each section expands for
@@ -460,6 +548,8 @@ export function PluginConsentDialog({
   const [ownUserAgentHosts, setOwnUserAgentHosts] = useState<string[]>([]);
   const [bindings, setBindings] = useState<string[]>([]);
   const [hostFileTargets, setHostFileTargets] = useState<Record<string, string>>({});
+  const [bucketTargets, setBucketTargets] = useState<Record<string, BucketTarget>>({});
+  const bucketOptions = useMemo(() => consent.bucket_destinations ?? [], [consent]);
   const picker = useMemo(() => hostPathPicker(), []);
   const [compatibilityFlags, setCompatibilityFlags] = useState<string[]>([]);
   const [flagDraft, setFlagDraft] = useState("");
@@ -507,6 +597,7 @@ export function PluginConsentDialog({
     );
     setBindings(initialList(request.bindings, existing?.bindings));
     setHostFileTargets({ ...(existing?.hostFileTargets ?? {}) });
+    setBucketTargets({ ...(existing?.bucketTargets ?? {}) });
     setCompatibilityFlags(initialList(request.compatibilityFlags, existing?.compatibilityFlags));
     setCpuMs(String(existing?.cpuMs ?? request.cpuMs ?? limits.cpu_ms ?? ""));
     setSubrequests(
@@ -1101,6 +1192,25 @@ export function PluginConsentDialog({
                         }
                       />
                     ) : null}
+                    {checked && binding.startsWith(BUCKET_TOKEN_PREFIX) ? (
+                      <BucketTargetFields
+                        binding={binding.slice(BUCKET_TOKEN_PREFIX.length)}
+                        value={
+                          bucketTargets[binding.slice(BUCKET_TOKEN_PREFIX.length)] ?? {
+                            destination: "",
+                            prefix: "",
+                          }
+                        }
+                        options={bucketOptions}
+                        disabled={busy}
+                        onChange={(target) =>
+                          setBucketTargets((current) => ({
+                            ...current,
+                            [binding.slice(BUCKET_TOKEN_PREFIX.length)]: target,
+                          }))
+                        }
+                      />
+                    ) : null}
                   </li>
                 );
               })}
@@ -1328,6 +1438,21 @@ export function PluginConsentDialog({
                   Object.entries(hostFileTargets).filter(([path]) =>
                     bindings.includes(`${HOST_FILE_TOKEN_PREFIX}${path}`),
                   ),
+                ),
+                // A binding without both a destination and a folder is
+                // approved but not handed to the plugin until it has them.
+                bucketTargets: Object.fromEntries(
+                  Object.entries(bucketTargets)
+                    .filter(
+                      ([name, target]) =>
+                        bindings.includes(`${BUCKET_TOKEN_PREFIX}${name}`) &&
+                        target.destination !== "" &&
+                        target.prefix.trim() !== "",
+                    )
+                    .map(([name, target]) => [
+                      name,
+                      { destination: target.destination, prefix: target.prefix.trim() },
+                    ]),
                 ),
                 compatibilityFlags: isWorkerd ? compatibilityFlags : [],
                 cpuMs: isWorkerd ? parsePositiveInt(cpuMs, limits.max_cpu_ms) : undefined,

@@ -724,6 +724,9 @@ def _write_bindings(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     items = s.init_struct_list(16, len(v["hostFiles"]), 0, 2)
     for item, elem in zip(items, v["hostFiles"], strict=True):
         _host_value_codec.write(item, elem, caps)
+    items = s.init_struct_list(17, len(v["buckets"]), 0, 2)
+    for item, elem in zip(items, v["buckets"], strict=True):
+        _named_bucket_codec.write(item, elem, caps)
 
 
 def _read_bindings(s: _StructReader, caps: _CapTable) -> Any:
@@ -737,6 +740,7 @@ def _read_bindings(s: _StructReader, caps: _CapTable) -> Any:
         "network": _network_grant_codec.read(s.get_struct(11, 1, 3), caps),
         "hostEnv": [_host_value_codec.read(item, caps) for item in s.get_struct_list(15, 0, 2)],
         "hostFiles": [_host_value_codec.read(item, caps) for item in s.get_struct_list(16, 0, 2)],
+        "buckets": [_named_bucket_codec.read(item, caps) for item in s.get_struct_list(17, 0, 2)],
     }
     events = caps.import_cap(s.get_cap_index(3))
     if not (events is None):
@@ -765,8 +769,8 @@ def _read_bindings(s: _StructReader, caps: _CapTable) -> Any:
     return out
 
 
-_bindings_codec = _Codec(0, 17, _write_bindings, _read_bindings)
-"""Wire codec for ``Bindings`` (0 data words, 17 pointers)."""
+_bindings_codec = _Codec(0, 18, _write_bindings, _read_bindings)
+"""Wire codec for ``Bindings`` (0 data words, 18 pointers)."""
 
 
 def _write_host_value(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -2125,6 +2129,27 @@ def _read_named_queue(s: _StructReader, caps: _CapTable) -> Any:
 
 _named_queue_codec = _Codec(0, 3, _write_named_queue, _read_named_queue)
 """Wire codec for ``NamedQueue`` (0 data words, 3 pointers)."""
+
+
+def _write_named_bucket(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["name"])
+    if v.get("bucket") is not None:
+        if v["bucket"] is not None:
+            s.set_cap(1, caps.export_cap(v["bucket"]))
+
+
+def _read_named_bucket(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "name": s.get_text(0),
+    }
+    bucket = caps.import_cap(s.get_cap_index(1))
+    if not (bucket is None):
+        out["bucket"] = bucket
+    return out
+
+
+_named_bucket_codec = _Codec(0, 2, _write_named_bucket, _read_named_bucket)
+"""Wire codec for ``NamedBucket`` (0 data words, 2 pointers)."""
 
 
 def _write_named_kv(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -12766,13 +12791,13 @@ def _write_plugin_worker_open_params(s: _CapnpStruct, v: Any, caps: _CapTable) -
     if v.get("invocation") is not None:
         _invocation_codec.write(s.init_struct(0, 2, 4), v["invocation"], caps)
     if v.get("bindings") is not None:
-        _bindings_codec.write(s.init_struct(1, 0, 17), v["bindings"], caps)
+        _bindings_codec.write(s.init_struct(1, 0, 18), v["bindings"], caps)
 
 
 def _read_plugin_worker_open_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "invocation": _invocation_codec.read(s.get_struct(0, 2, 4), caps),
-        "bindings": _bindings_codec.read(s.get_struct(1, 0, 17), caps),
+        "bindings": _bindings_codec.read(s.get_struct(1, 0, 18), caps),
     }
 
 

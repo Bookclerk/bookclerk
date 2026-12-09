@@ -2593,6 +2593,11 @@ export interface PluginGrant {
    * manifest path to an absolute path on the computer that runs the plugin.
    */
   hostFileTargets?: Record<string, string>;
+  /**
+   * Where the operator mapped each approved `bucket:<BINDING>` binding: a
+   * storage destination and the prefix inside it the plugin is confined to.
+   */
+  bucketTargets?: Record<string, BucketTarget>;
   authorityRevision?: string;
   bindings: string[];
   compatibilityFlags: string[];
@@ -2674,6 +2679,27 @@ export interface PluginConsentResponse {
    * false while one is.
    */
   setting_destinations?: PluginSettingDestination[];
+  /**
+   * Storage destinations deployed on this node, for mapping the request's
+   * `bucket:<BINDING>` bindings; absent when the plugin declares no buckets.
+   */
+  bucket_destinations?: BucketDestinationOption[];
+}
+
+/** Where one bucket binding points: a storage destination and a prefix in it. */
+export interface BucketTarget {
+  /** Plugin instance id of the storage destination. */
+  destination: string;
+  /** Prefix inside the destination; never empty, stored with a trailing `/`. */
+  prefix: string;
+}
+
+/** A storage destination a bucket binding can be mapped to. */
+export interface BucketDestinationOption {
+  /** Plugin instance id. */
+  id: string;
+  /** Display name, or the plugin when the instance has none. */
+  label: string;
 }
 
 /** Where a setting's destination points, which decides how the grant reaches it. */
@@ -2779,6 +2805,8 @@ export async function approvePluginConsent(
     bindings: string[];
     /** Manifest path to the operator's target; an empty value reads the manifest path. */
     hostFileTargets?: Record<string, string>;
+    /** Bucket binding to the destination and prefix it maps to. */
+    bucketTargets?: Record<string, BucketTarget>;
     compatibilityFlags: string[];
     cpuMs?: number;
     subrequests?: number;

@@ -233,6 +233,12 @@
       "description": "Durable KV bindings (default name KV) served from the library database: Workers KVNamespace-shaped get/put/delete/list with expiration and metadata, scoped to the plugin and the row's namespace. Distinct from [[databases]].",
       "items": { "$ref": "#/$defs/KvNamespace" }
     },
+    "buckets": {
+      "type": "array",
+      "description": "Bucket bindings, shaped after Workers' R2 binding: env.<BINDING> put/get/head/list/delete over the objects under one prefix of a storage destination the operator chooses when approving bucket:<BINDING>.",
+      "maxItems": 8,
+      "items": { "$ref": "#/$defs/BucketBinding" }
+    },
     "queues": { "$ref": "#/$defs/Queues" },
     "work_fs": { "$ref": "#/$defs/NamedBinding" },
     "oauth": { "$ref": "#/$defs/NamedBinding" },
@@ -689,6 +695,18 @@
       }
     },
     "DatabaseBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["binding"],
+      "properties": {
+        "binding": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]*$",
+          "maxLength": 32
+        }
+      }
+    },
+    "BucketBinding": {
       "type": "object",
       "additionalProperties": false,
       "required": ["binding"],

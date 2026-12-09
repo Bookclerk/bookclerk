@@ -543,6 +543,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
         ]),
       ),
     ],
+    ["buckets", nonEmptyTables(m, "buckets", (b) => table([["binding", str(b, "binding")]]))],
     ["queues", nonEmpty(queuesTable)],
     ["work_fs", tableAt(m, "work_fs") ? namedBinding(tableAt(m, "work_fs") ?? {}) : undefined],
     ["oauth", tableAt(m, "oauth") ? namedBinding(tableAt(m, "oauth") ?? {}) : undefined],

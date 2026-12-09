@@ -1532,6 +1532,33 @@ def test_validate_manifest_matches_shared_cases(case: dict[str, Any]) -> None:
         assert str(err.value) == case["error"]
 
 
+@pytest.mark.parametrize(
+    ("row", "message"),
+    [
+        ('binding = "FILES"\nprefix = "private/"', "takes only a `binding` string"),
+        ('binding = "FILES\\n"', "binding must be `[A-Z][A-Z0-9_]*`"),
+    ],
+    ids=["extra-key", "trailing-newline"],
+)
+def test_validate_manifest_refuses_bucket_rows_rust_refuses(row: str, message: str) -> None:
+    """A row Rust refuses is refused here too, so ``fmt`` never rewrites it."""
+    import tomllib
+
+    from bookclerk_plugin_sdk.tools import validate_manifest
+
+    text = (
+        MANIFEST_CASES["prelude"]
+        + MANIFEST_CASES["top"]
+        + "\n"
+        + MANIFEST_CASES["base_tables"]
+        + "\n[[buckets]]\n"
+        + row
+        + "\n"
+    )
+    with pytest.raises(ValueError, match=message.replace("[", r"\[").replace("*", r"\*")):
+        validate_manifest(tomllib.loads(text))
+
+
 MAIN_MODULE_CASES = json.loads((FIXTURES / "main-module-cases.json").read_text(encoding="utf-8"))
 
 

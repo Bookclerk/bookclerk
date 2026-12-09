@@ -897,6 +897,12 @@ struct PluginGrantView {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     #[schema(example = json!({"~/.aws": "/mnt/secrets/aws"}))]
     host_file_targets: BTreeMap<String, String>,
+    /// Where the operator mapped each approved `bucket:<BINDING>` binding:
+    /// binding name to a storage destination (plugin instance id) and the
+    /// prefix inside it the plugin is confined to.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[schema(example = json!({"FILES": {"destination": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b", "prefix": "observability/"}}))]
+    bucket_targets: BTreeMap<String, BucketTargetView>,
     /// SHA-256 of persisted operator consent (no host overlays).
     #[schema(example = "9b74c9897bac770ffc029102a200c5de3a9c4a1d6c2f1e0b5a7d8c9e0f1a2b3c")]
     grant_revision: String,
@@ -997,6 +1003,11 @@ impl PluginGrantView {
             host_env_reason: grant.host_env_reason.clone(),
             host_files_reason: grant.host_files_reason.clone(),
             host_file_targets: grant.host_file_targets.clone(),
+            bucket_targets: grant
+                .bucket_targets
+                .iter()
+                .map(|(binding, target)| (binding.clone(), BucketTargetView::from(target)))
+                .collect(),
             grant_revision: bookclerk_plugin_host::grant_revision(grant),
             authority_revision: bookclerk_plugin_host::authority_revision(grant),
             bindings: grant.bindings.iter().cloned().collect(),
@@ -1057,6 +1068,47 @@ struct PluginConsentResponse {
     /// when the plugin declares no network setting. A `pending` row is not
     /// reachable until it is approved; `covered` is false while one is.
     setting_destinations: Vec<PluginSettingDestinationView>,
+    /// The storage destinations deployed on this node, for mapping the
+    /// request's `bucket:<BINDING>` bindings. Empty when the plugin declares
+    /// no `[[buckets]]`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    bucket_destinations: Vec<BucketDestinationOption>,
+}
+
+/// Where one `[[buckets]]` binding points: a storage destination and a
+/// prefix inside it.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BucketTargetView {
+    /// Plugin instance id of the storage destination.
+    #[schema(example = "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b")]
+    destination: String,
+    /// Prefix inside the destination; the plugin sees only the objects
+    /// under it. Never empty; stored with a trailing `/`.
+    #[schema(example = "observability/", min_length = 1, max_length = 512)]
+    prefix: String,
+}
+
+impl From<&bookclerk_plugin_host::BucketTarget> for BucketTargetView {
+    fn from(target: &bookclerk_plugin_host::BucketTarget) -> Self {
+        Self {
+            destination: target.destination.clone(),
+            prefix: target.prefix.clone(),
+        }
+    }
+}
+
+/// A storage destination deployed on this node that a bucket binding can
+/// be mapped to.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct BucketDestinationOption {
+    /// Plugin instance id of the destination.
+    #[schema(example = "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b")]
+    id: String,
+    /// The instance's display name, or its plugin when it has none.
+    #[schema(example = "Local library folder")]
+    label: String,
 }
 
 /// One network setting's destination on one plugin instance.
@@ -1206,6 +1258,13 @@ struct PluginGrantOverride {
     /// Left out, the stored targets stay.
     #[schema(example = json!({"~/.aws": "/mnt/secrets/aws"}))]
     host_file_targets: Option<BTreeMap<String, String>>,
+    /// Map approved `bucket:<BINDING>` bindings when set: binding name to a
+    /// storage destination (plugin instance id) and a non-empty prefix
+    /// inside it. A binding left out is approved but not handed to the
+    /// plugin. Left out, the stored targets stay for the bindings still
+    /// approved.
+    #[schema(example = json!({"FILES": {"destination": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b", "prefix": "observability/"}}))]
+    bucket_targets: Option<BTreeMap<String, BucketTargetView>>,
     /// Override compatibility flags when set.
     #[schema(example = json!(["nodejs_compat"]))]
     compatibility_flags: Option<Vec<String>>,
@@ -4493,6 +4552,20 @@ fn build_approved_grant(
     if let Some(targets) = grant_override.host_file_targets {
         approved.host_file_targets = targets;
     }
+    if let Some(targets) = grant_override.bucket_targets {
+        approved.bucket_targets = targets
+            .into_iter()
+            .map(|(binding, target)| {
+                (
+                    binding,
+                    bookclerk_plugin_host::BucketTarget {
+                        destination: target.destination,
+                        prefix: target.prefix,
+                    },
+                )
+            })
+            .collect();
+    }
     if let Some(compatibility_flags) = grant_override.compatibility_flags {
         approved.compatibility_flags = vec_to_set(compatibility_flags);
     }
@@ -4616,7 +4689,43 @@ async fn get_plugin_consent(
         limits,
         host_user_agent: bookclerk_plugin_manifest::host_user_agent(),
         setting_destinations,
+        bucket_destinations: bucket_destination_options(&state, plugin).await,
     }))
+}
+
+/// The storage destinations deployed on this node that `plugin`'s bucket
+/// bindings can be mapped to; empty when it declares no `[[buckets]]`.
+async fn bucket_destination_options(
+    state: &AppState,
+    plugin: &bookclerk_plugin_host::DiscoveredPlugin,
+) -> Vec<BucketDestinationOption> {
+    if plugin.manifest.buckets.is_empty() {
+        return Vec::new();
+    }
+    let deployed = state.destinations.read().await.destinations();
+    let library = state.library.read().await.clone();
+    let mut options = Vec::with_capacity(deployed.len());
+    for destination in deployed {
+        let id = destination.id.as_str().to_string();
+        let instance = match bookclerk_library::control_plane::PluginInstanceId::parse(&id) {
+            Ok(parsed) => bookclerk_library::control_plane::load_plugin_instance(&library, &parsed)
+                .await
+                .ok()
+                .flatten(),
+            Err(_) => None,
+        };
+        let label = instance
+            .map(|instance| {
+                if instance.display_name.is_empty() {
+                    instance.plugin_key
+                } else {
+                    instance.display_name
+                }
+            })
+            .unwrap_or_else(|| id.clone());
+        options.push(BucketDestinationOption { id, label });
+    }
+    options
 }
 
 /// The consent rows for `plugin`'s network settings, plus the destinations
@@ -4779,6 +4888,10 @@ async fn post_plugin_consent(
         .grant
         .as_ref()
         .is_some_and(|grant| grant.host_file_targets.is_some());
+    let buckets_given = body
+        .grant
+        .as_ref()
+        .is_some_and(|grant| grant.bucket_targets.is_some());
     let mut approved = build_approved_grant(&request, body.grant)?;
     let mut store = PluginGrantStore::load(&cfg.paths().files_dir).map_err(|err| {
         tracing::error!(error = %err, "failed to load plugin grants");
@@ -4792,6 +4905,28 @@ async fn post_plugin_consent(
         // invalid) leaves the others' targets in place.
         approved.host_file_targets = existing
             .map(|grant| kept_host_file_targets(&grant.host_file_targets, &approved.bindings))
+            .unwrap_or_default();
+    }
+    if !buckets_given {
+        // Likewise a body without bucket targets keeps the stored ones for
+        // the bindings it still approves.
+        approved.bucket_targets = existing
+            .and_then(|grant| {
+                bookclerk_plugin_host::validated_bucket_targets(
+                    &grant
+                        .bucket_targets
+                        .iter()
+                        .filter(|(binding, _)| {
+                            approved
+                                .bindings
+                                .contains(&bookclerk_plugin_host::bucket_grant(binding))
+                        })
+                        .map(|(binding, target)| (binding.clone(), target.clone()))
+                        .collect(),
+                    &approved.bindings,
+                )
+                .ok()
+            })
             .unwrap_or_default();
     }
     refuse_protected_targets(&approved, cfg.paths())?;
@@ -4851,6 +4986,7 @@ async fn post_plugin_consent(
         limits,
         host_user_agent: bookclerk_plugin_manifest::host_user_agent(),
         setting_destinations,
+        bucket_destinations: bucket_destination_options(&state, plugin).await,
     }))
 }
 
@@ -9683,6 +9819,110 @@ tcp = {tcp}
         let body = serde_json::to_value(&after).unwrap();
         assert_eq!(body["covered"], true, "{body}");
         assert_eq!(body["pending"]["lines"], serde_json::json!([]));
+    }
+
+    /// A bucket binding's destination and folder are approved with the
+    /// grant, normalized, and kept by a later approval that sends none.
+    #[tokio::test]
+    async fn plugin_consent_maps_bucket_bindings_to_a_folder() {
+        use axum::extract::{Path, Query, State};
+        use axum::Json;
+
+        const DEST: &str = "6f1c2c43-6e43-4a43-9a43-4b1c2c436e43";
+        let files = tempfile::tempdir().unwrap();
+        let root = files.path().join("plugins").join("bucket_echo");
+        std::fs::create_dir_all(&root).unwrap();
+        let bin = root.join("guest");
+        std::fs::write(&bin, b"#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(
+            root.join("plugin.toml"),
+            r#"
+api_version = 3
+id = "bucket_echo"
+version = "0.1.0"
+runtime = "native"
+command = "./guest"
+entrypoints = ["cli"]
+
+[[buckets]]
+binding = "FILES"
+
+[capabilities.network]
+mode = "deny"
+"#,
+        )
+        .unwrap();
+        let cfg = Config::load(Some(files.path().to_path_buf()), None).unwrap();
+        let state = consent_test_state(cfg).await;
+        let Json(view) = super::get_plugin_consent(
+            State(state.clone()),
+            Path("bucket_echo".to_string()),
+            Query(super::PluginConsentQuery::default()),
+        )
+        .await
+        .expect("consent");
+        let body = serde_json::to_value(&view).unwrap();
+        assert!(body["request"]["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b == "bucket:FILES"));
+        // No storage destination is deployed in this state.
+        assert!(body.get("bucket_destinations").is_none(), "{body}");
+
+        let approve = |grant: Option<super::PluginGrantOverride>| {
+            super::post_plugin_consent(
+                State(state.clone()),
+                Path("bucket_echo".to_string()),
+                Query(super::PluginConsentQuery::default()),
+                Json(super::PluginConsentApproveRequest {
+                    approve: true,
+                    grant,
+                    setting_destinations: Vec::new(),
+                }),
+            )
+        };
+        let target = |prefix: &str| super::BucketTargetView {
+            destination: DEST.into(),
+            prefix: prefix.into(),
+        };
+        let refused = approve(Some(super::PluginGrantOverride {
+            bucket_targets: Some(std::collections::BTreeMap::from([(
+                "FILES".to_string(),
+                target("../escape"),
+            )])),
+            ..super::PluginGrantOverride::default()
+        }))
+        .await;
+        assert!(
+            refused.is_err(),
+            "a folder outside the destination is refused"
+        );
+
+        let Json(after) = approve(Some(super::PluginGrantOverride {
+            bucket_targets: Some(std::collections::BTreeMap::from([(
+                "FILES".to_string(),
+                target("obs/logs"),
+            )])),
+            ..super::PluginGrantOverride::default()
+        }))
+        .await
+        .expect("approve");
+        let body = serde_json::to_value(&after).unwrap();
+        assert_eq!(body["covered"], true, "{body}");
+        let expected =
+            serde_json::json!({ "FILES": { "destination": DEST, "prefix": "obs/logs/" } });
+        assert_eq!(body["existing"]["bucketTargets"], expected, "{body}");
+
+        // An approval without targets (the CLI) keeps the stored mapping.
+        let Json(again) = approve(None).await.expect("re-approve");
+        let body = serde_json::to_value(&again).unwrap();
+        assert_eq!(body["existing"]["bucketTargets"], expected, "{body}");
     }
 
     /// Stages a native plugin whose `server_url` setting names a fetch

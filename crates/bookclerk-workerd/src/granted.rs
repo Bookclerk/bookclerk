@@ -129,6 +129,9 @@ pub struct GrantedSlot {
     pub queue: Option<Rc<dyn QueueProducer>>,
     /// Host KV namespace, when this grant is one `[[kv_namespaces]]` binding.
     pub kv: Option<Rc<dyn KvNamespace>>,
+    /// Host bucket, when this grant is one `[[buckets]]` binding. The host
+    /// already confines it to the operator's prefix.
+    pub bucket: Option<Rc<dyn Destination>>,
     /// Host socket broker, when this grant is the `SOCKETS` binding.
     pub sockets: Option<Rc<dyn Sockets>>,
     /// Host webhook store, when this grant is the `WEBHOOKS` binding.
@@ -172,6 +175,7 @@ impl GrantedSlot {
             events: None,
             queue: None,
             kv: None,
+            bucket: None,
             sockets: None,
             webhooks: None,
             notify: None,
@@ -200,6 +204,7 @@ impl GrantedSlot {
             events: None,
             queue: None,
             kv: None,
+            bucket: None,
             sockets: Some(sockets),
             webhooks: None,
             notify: None,
@@ -228,6 +233,7 @@ impl GrantedSlot {
             events: None,
             queue: None,
             kv: None,
+            bucket: None,
             sockets: None,
             webhooks: Some(webhooks),
             notify: None,
@@ -256,6 +262,36 @@ impl GrantedSlot {
             events: None,
             queue: None,
             kv: Some(kv),
+            bucket: None,
+            sockets: None,
+            webhooks: None,
+            notify: None,
+            origin: None,
+            ai: None,
+        }
+    }
+
+    /// A grant that only reaches one bucket over `/bucket/*` (no source,
+    /// progress, database, events or KV).
+    #[must_use]
+    pub fn bucket_only(bucket: Rc<dyn Destination>, expires: std::time::Instant) -> Self {
+        Self {
+            input: None,
+            output: None,
+            progress: None,
+            cancel: None,
+            expires,
+            allow_open: false,
+            allow_put: false,
+            allow_progress: false,
+            database: None,
+            allow_database: false,
+            sql_policy: GuestSqlPolicy::host_authoritative(),
+            max_request_bytes: 0,
+            events: None,
+            queue: None,
+            kv: None,
+            bucket: Some(bucket),
             sockets: None,
             webhooks: None,
             notify: None,
@@ -284,6 +320,7 @@ impl GrantedSlot {
             events: None,
             queue: None,
             kv: None,
+            bucket: None,
             sockets: None,
             webhooks: None,
             notify: None,
@@ -312,6 +349,7 @@ impl GrantedSlot {
             events: None,
             queue: None,
             kv: None,
+            bucket: None,
             sockets: None,
             webhooks: None,
             notify: None,
@@ -339,6 +377,7 @@ impl GrantedSlot {
             events: None,
             queue: Some(producer),
             kv: None,
+            bucket: None,
             sockets: None,
             origin: None,
             webhooks: None,
@@ -367,6 +406,7 @@ impl GrantedSlot {
             events: None,
             queue: None,
             kv: None,
+            bucket: None,
             sockets: None,
             webhooks: None,
             notify: Some(notify),
@@ -395,6 +435,7 @@ impl GrantedSlot {
             events: None,
             queue: None,
             kv: None,
+            bucket: None,
             sockets: None,
             webhooks: None,
             notify: None,
@@ -437,6 +478,7 @@ impl GrantedSlot {
             events: self.events.clone(),
             queue: self.queue.clone(),
             kv: self.kv.clone(),
+            bucket: self.bucket.clone(),
             sockets: self.sockets.clone(),
             webhooks: self.webhooks.clone(),
             notify: self.notify.clone(),
@@ -464,6 +506,7 @@ impl GrantedSlot {
             events: Some(events),
             queue: None,
             kv: None,
+            bucket: None,
             sockets: None,
             webhooks: None,
             notify: None,
@@ -493,6 +536,7 @@ impl GrantedSlot {
             events: None,
             queue: None,
             kv: None,
+            bucket: None,
             sockets: None,
             webhooks: None,
             notify: None,
@@ -591,6 +635,39 @@ enum GrantedCmd {
         invocation: String,
         call: WebhookCall,
         resp: oneshot::Sender<Result<WebhookReply, PluginError>>,
+    },
+    /// `POST /bucket/{head,list,delete}` through a bucket grant.
+    BucketCall {
+        /// Grant the isolate presented.
+        invocation: String,
+        /// The checked call.
+        call: crate::granted_bucket::BucketCall,
+        /// The reply as JSON, or the typed error.
+        resp: oneshot::Sender<Result<serde_json::Value, PluginError>>,
+    },
+    /// `GET /bucket/get` through a bucket grant.
+    BucketGet {
+        /// Grant the isolate presented.
+        invocation: String,
+        /// Checked key inside the bucket.
+        key: bookclerk_plugin_abi::bucket::BucketKey,
+        /// Byte range, when the guest asked for one.
+        range: Option<bookclerk_plugin_abi::ByteRange>,
+        /// The metadata and streamed body, or the typed error.
+        resp: oneshot::Sender<Result<OpenOk, PluginError>>,
+    },
+    /// `PUT /bucket/put` through a bucket grant.
+    BucketPut {
+        /// Grant the isolate presented.
+        invocation: String,
+        /// Checked key inside the bucket.
+        key: bookclerk_plugin_abi::bucket::BucketKey,
+        /// Content type and declared length.
+        options: WriteOptions,
+        /// Body chunks; an `Err` means the guest's body broke mid-stream.
+        body_rx: mpsc::Receiver<Result<Vec<u8>, String>>,
+        /// The written object, or the typed error.
+        resp: oneshot::Sender<Result<PutOk, PluginError>>,
     },
     /// `env.<KV>.get` / `put` / `delete` / `list` through the grant.
     Kv {
@@ -808,6 +885,31 @@ async fn dispatch_granted(mut rx: mpsc::Receiver<GrantedCmd>, table: GrantedTabl
                 } => {
                     let _ = resp.send(dispatch_kv(&table, invocation, call).await);
                 }
+                GrantedCmd::BucketCall {
+                    invocation,
+                    call,
+                    resp,
+                } => {
+                    let _ = resp.send(dispatch_bucket_call(&table, invocation, call).await);
+                }
+                GrantedCmd::BucketGet {
+                    invocation,
+                    key,
+                    range,
+                    resp,
+                } => {
+                    let _ = resp.send(dispatch_bucket_get(&table, invocation, key, range).await);
+                }
+                GrantedCmd::BucketPut {
+                    invocation,
+                    key,
+                    options,
+                    body_rx,
+                    resp,
+                } => {
+                    let _ = resp
+                        .send(dispatch_bucket_put(&table, invocation, key, options, body_rx).await);
+                }
                 GrantedCmd::Sockets {
                     invocation,
                     call,
@@ -931,6 +1033,109 @@ async fn dispatch_kv(
         } => KvReply::Put(kv.put(key, value, options).await?),
         KvCall::Delete { key } => KvReply::Delete(kv.delete(key).await?),
         KvCall::List { options } => KvReply::List(kv.list(options).await?),
+    })
+}
+
+/// The bucket a grant carries, after the same revocation and expiry checks
+/// every granted route makes.
+fn granted_bucket(
+    table: &GrantedTable,
+    invocation: &str,
+) -> Result<Rc<dyn Destination>, PluginError> {
+    let mut table = table.borrow_mut();
+    let slot = table
+        .get_mut(invocation)
+        .ok_or_else(|| PluginError::forbidden("unknown or revoked grant"))?;
+    if slot.expires <= std::time::Instant::now() {
+        table.remove(invocation);
+        return Err(PluginError::forbidden("grant expired"));
+    }
+    slot.bucket
+        .clone()
+        .ok_or_else(|| PluginError::forbidden("bucket not granted"))
+}
+
+/// `env.<BUCKET>.head` / `list` / `delete` through the grant. The key was
+/// checked when it was parsed; the host checks it again before it joins
+/// the operator's prefix.
+async fn dispatch_bucket_call(
+    table: &GrantedTable,
+    invocation: String,
+    call: crate::granted_bucket::BucketCall,
+) -> Result<serde_json::Value, PluginError> {
+    use crate::granted_bucket::BucketCall;
+    let bucket = granted_bucket(table, &invocation)?;
+    let encode = |value: Result<serde_json::Value, serde_json::Error>| {
+        value.map_err(|err| PluginError::internal(format!("bucket reply: {err}")))
+    };
+    match call {
+        BucketCall::Head(key) => {
+            let object = bucket.head(key.as_str()).await?;
+            encode(serde_json::to_value(object))
+                .map(|object| serde_json::json!({ "object": object }))
+        }
+        BucketCall::List(options) => encode(serde_json::to_value(bucket.list(options).await?)),
+        BucketCall::Delete(key) => {
+            bucket.delete(key.as_str()).await?;
+            Ok(serde_json::json!({}))
+        }
+    }
+}
+
+/// `env.<BUCKET>.get` through the grant: the object's metadata and its
+/// body streamed in 64 KiB chunks.
+async fn dispatch_bucket_get(
+    table: &GrantedTable,
+    invocation: String,
+    key: bookclerk_plugin_abi::bucket::BucketKey,
+    range: Option<bookclerk_plugin_abi::ByteRange>,
+) -> Result<OpenOk, PluginError> {
+    let bucket = granted_bucket(table, &invocation)?;
+    let read = bucket.get(key.as_str(), range).await?;
+    let (tx, rx) = mpsc::channel(4);
+    let mut body = read.body;
+    tokio::task::spawn_local(async move {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match body.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(Ok(buf[..n].to_vec())).await.is_err() {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    let _ = tx.send(Err(err.to_string())).await;
+                    break;
+                }
+            }
+        }
+    });
+    Ok(OpenOk {
+        meta: read.meta,
+        body_rx: rx,
+    })
+}
+
+/// `env.<BUCKET>.put` through the grant: the body streams to the host as
+/// it arrives; nothing is spooled here.
+async fn dispatch_bucket_put(
+    table: &GrantedTable,
+    invocation: String,
+    key: bookclerk_plugin_abi::bucket::BucketKey,
+    options: WriteOptions,
+    body_rx: mpsc::Receiver<Result<Vec<u8>, String>>,
+) -> Result<PutOk, PluginError> {
+    let bucket = granted_bucket(table, &invocation)?;
+    let body: Pin<Box<dyn AsyncRead + Send>> = Box::pin(ChannelReader {
+        rx: body_rx,
+        buf: Vec::new(),
+    });
+    let put = bucket.put(key.as_str(), body, options).await?;
+    Ok(PutOk {
+        key: put.key,
+        bytes_written: put.bytes_written,
+        etag: put.etag,
     })
 }
 
@@ -2234,6 +2439,19 @@ where
         return Ok(());
     }
 
+    if let Some(op) = path_only.strip_prefix("/bucket/") {
+        return bucket_route(
+            &mut reader,
+            &mut writer,
+            (&method, op, query),
+            &headers,
+            prefix,
+            invocation,
+            &cmds,
+        )
+        .await;
+    }
+
     if method == "POST" && path_only.starts_with("/kv/") {
         let op = &path_only["/kv/".len()..];
         if !matches!(op, "get" | "put" | "delete" | "list") {
@@ -2421,6 +2639,243 @@ where
     }
 
     write_status(&mut writer, 404, "not found").await?;
+    Ok(())
+}
+
+/// A header value the channel may echo: visible ASCII and spaces only, so a
+/// stored content type or etag can never split the response head.
+fn echoable_header(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b == b' ' || b.is_ascii_graphic())
+}
+
+/// Writes a `200` with a JSON body.
+async fn write_json<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    value: &serde_json::Value,
+) -> Result<()> {
+    let payload = serde_json::to_vec(value)?;
+    let resp = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        payload.len()
+    );
+    stream.write_all(resp.as_bytes()).await?;
+    stream.write_all(&payload).await?;
+    stream.flush().await?;
+    Ok(())
+}
+
+/// Serves `/bucket/<op>` for a bucket grant: `POST` head, list and delete
+/// with JSON bodies, `GET get` streaming the object out and `PUT put`
+/// streaming the body in. Parsing lives in [`crate::granted_bucket`].
+///
+/// # Arguments
+///
+/// * `reader` / `writer` - The connection's halves.
+/// * `(method, op, query)` - The request method, the path after
+///   `/bucket/`, and the query text.
+/// * `headers` / `prefix` - The parsed head and any body bytes read with it.
+/// * `invocation` - The grant token the isolate presented.
+/// * `cmds` - The vat-thread dispatcher.
+///
+/// # Errors
+///
+/// Socket failures and a closed dispatcher; guest mistakes are answered on
+/// the connection instead.
+async fn bucket_route<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    (method, op, query): (&str, &str, &str),
+    headers: &[(String, String)],
+    prefix: Vec<u8>,
+    invocation: String,
+    cmds: &mpsc::Sender<GrantedCmd>,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    use crate::granted_bucket::{
+        parse_bucket_call, parse_bucket_query, BUCKET_JSON_OPS, MAX_BUCKET_ROUTE_BODY_BYTES,
+    };
+    if method == "POST" && BUCKET_JSON_OPS.contains(&op) {
+        if declared_content_length_over_cap(headers, MAX_BUCKET_ROUTE_BODY_BYTES) {
+            write_status(writer, 413, "payload too large").await?;
+            return Ok(());
+        }
+        let body = match read_content(reader, headers, prefix, MAX_BUCKET_ROUTE_BODY_BYTES).await {
+            Ok(body) => body,
+            Err(err) => {
+                let Some((status, reason)) = body_error_response(&err) else {
+                    return Err(err);
+                };
+                write_status(writer, status, &reason).await?;
+                return Ok(());
+            }
+        };
+        let call = match parse_bucket_call(op, &body) {
+            Ok(call) => call,
+            Err(err) => return write_plugin_error(writer, &err).await,
+        };
+        let (resp_tx, resp_rx) = oneshot::channel();
+        cmds.send(GrantedCmd::BucketCall {
+            invocation,
+            call,
+            resp: resp_tx,
+        })
+        .await
+        .context("granted dispatch closed")?;
+        return match resp_rx.await.context("granted bucket call dropped")? {
+            Ok(value) => write_json(writer, &value).await,
+            Err(err) => write_plugin_error(writer, &err).await,
+        };
+    }
+    if method == "GET" && op == "get" {
+        let (key, range) = match parse_bucket_query(query, true) {
+            Ok(parsed) => parsed,
+            Err(err) => return write_plugin_error(writer, &err).await,
+        };
+        let (resp_tx, resp_rx) = oneshot::channel();
+        cmds.send(GrantedCmd::BucketGet {
+            invocation,
+            key,
+            range,
+            resp: resp_tx,
+        })
+        .await
+        .context("granted dispatch closed")?;
+        let opened = match resp_rx.await.context("granted bucket get dropped")? {
+            Ok(opened) => opened,
+            Err(err) => return write_plugin_error(writer, &err).await,
+        };
+        let mut head = format!(
+            "HTTP/1.1 200 OK\r\nconnection: close\r\nx-bookclerk-size: {}\r\ntransfer-encoding: chunked\r\n",
+            opened.meta.size
+        );
+        if let Some(ct) = opened
+            .meta
+            .content_type
+            .as_deref()
+            .filter(|v| echoable_header(v))
+        {
+            head.push_str(&format!("x-bookclerk-content-type: {ct}\r\n"));
+        }
+        if let Some(etag) = opened.meta.etag.as_deref().filter(|v| echoable_header(v)) {
+            head.push_str(&format!("x-bookclerk-etag: {etag}\r\n"));
+        }
+        if let Some(ms) = opened.meta.modified_at_ms {
+            head.push_str(&format!("x-bookclerk-modified-at-ms: {ms}\r\n"));
+        }
+        head.push_str("\r\n");
+        writer.write_all(head.as_bytes()).await?;
+        let mut body_rx = opened.body_rx;
+        while let Some(chunk) = body_rx.recv().await {
+            let chunk = match chunk {
+                Ok(c) => c,
+                Err(err) => {
+                    tracing::warn!(error = %err, "granted bucket body failed; aborting HTTP body");
+                    return Err(anyhow::anyhow!("granted bucket body failed: {err}"));
+                }
+            };
+            if chunk.is_empty() {
+                continue;
+            }
+            writer
+                .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                .await?;
+            writer.write_all(&chunk).await?;
+            writer.write_all(b"\r\n").await?;
+        }
+        writer.write_all(b"0\r\n\r\n").await?;
+        writer.flush().await?;
+        return Ok(());
+    }
+    if method == "PUT" && op == "put" {
+        let key = match parse_bucket_query(query, false) {
+            Ok((key, _)) => key,
+            Err(err) => return write_plugin_error(writer, &err).await,
+        };
+        if let Err(err) = body_framing(headers) {
+            write_status(writer, 400, &format!("malformed body: {err}")).await?;
+            return Ok(());
+        }
+        let content_type = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            .map(|(_, v)| v.clone());
+        let content_length = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+            .and_then(|(_, v)| v.parse().ok());
+        let (body_tx, body_rx) = mpsc::channel::<Result<Vec<u8>, String>>(4);
+        let (resp_tx, resp_rx) = oneshot::channel();
+        cmds.send(GrantedCmd::BucketPut {
+            invocation,
+            key,
+            options: WriteOptions {
+                content_type,
+                content_length,
+                ..Default::default()
+            },
+            body_rx,
+            resp: resp_tx,
+        })
+        .await
+        .context("granted dispatch closed")?;
+        let mut resp_rx = resp_rx;
+        // Watch the destination's reply while the body streams: one that
+        // refuses early (not deployed, too large) is the answer at once,
+        // without waiting for upload bytes that may be slow to come.
+        let (pumped, early) = {
+            let pump = pump_http_body(reader, headers, prefix, &body_tx);
+            tokio::pin!(pump);
+            tokio::select! {
+                pumped = &mut pump => (pumped, None),
+                reply = &mut resp_rx => match reply {
+                    Ok(Err(refusal)) => return write_plugin_error(writer, &refusal).await,
+                    // A write that finished before its body did: let the
+                    // body run out, then answer with that result.
+                    other => (pump.await, Some(other)),
+                },
+            }
+        };
+        if let Err(err) = &pumped {
+            let _ = body_tx.send(Err(err.to_string())).await;
+        }
+        drop(body_tx);
+        let put = match early {
+            Some(reply) => reply,
+            None => resp_rx.await,
+        }
+        .context("granted bucket put dropped")?;
+        if let Err(err) = pumped {
+            if let Some((status, reason)) = body_error_response(&err) {
+                write_status(writer, status, &reason).await?;
+                return Ok(());
+            }
+            // The destination refused before reading the whole body and
+            // dropped its receiver: its typed refusal is the answer, not
+            // the closed channel.
+            return match put {
+                Err(refusal) => write_plugin_error(writer, &refusal).await,
+                Ok(_) => Err(err),
+            };
+        }
+        return match put {
+            Ok(put) => {
+                write_json(
+                    writer,
+                    &serde_json::json!({
+                        "key": put.key,
+                        "bytesWritten": put.bytes_written,
+                        "etag": put.etag,
+                    }),
+                )
+                .await
+            }
+            Err(err) => write_plugin_error(writer, &err).await,
+        };
+    }
+    write_status(writer, 404, "not found").await?;
     Ok(())
 }
 
@@ -2658,6 +3113,10 @@ async fn write_status<S: AsyncWrite + Unpin>(
 }
 
 #[cfg(test)]
+#[path = "granted_bucket_tests.rs"]
+mod bucket_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
@@ -2683,6 +3142,7 @@ mod tests {
                 events: None,
                 queue: None,
                 kv: None,
+                bucket: None,
                 sockets: None,
                 webhooks: None,
                 notify: None,
@@ -2736,6 +3196,7 @@ mod tests {
                 events: None,
                 queue: None,
                 kv: None,
+                bucket: None,
                 sockets: None,
                 webhooks: None,
                 notify: None,
@@ -2776,6 +3237,7 @@ mod tests {
                 events: None,
                 queue: None,
                 kv: None,
+                bucket: None,
                 sockets: None,
                 webhooks: None,
                 notify: None,
@@ -2852,6 +3314,7 @@ mod tests {
                 events: None,
                 queue: None,
                 kv: None,
+                bucket: None,
                 sockets: None,
                 webhooks: None,
                 notify: None,
@@ -2951,6 +3414,7 @@ mod tests {
                 events: None,
                 queue: None,
                 kv: None,
+                bucket: None,
                 sockets: None,
                 webhooks: None,
                 notify: None,
@@ -3015,6 +3479,7 @@ mod tests {
                 events: None,
                 queue: None,
                 kv: None,
+                bucket: None,
                 sockets: None,
                 webhooks: None,
                 notify: None,
@@ -3639,6 +4104,7 @@ mod tests {
                 events: None,
                 queue: None,
                 kv: None,
+                bucket: None,
                 sockets: None,
                 webhooks: None,
                 notify: None,
@@ -3845,6 +4311,7 @@ mod tests {
             events: None,
             queue: None,
             kv: None,
+            bucket: None,
             sockets: None,
             webhooks: None,
             notify: None,
@@ -4214,6 +4681,7 @@ mod tests {
                 events: None,
                 queue: None,
                 kv: None,
+                bucket: None,
                 sockets: None,
                 webhooks: None,
                 notify: None,

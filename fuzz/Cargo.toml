@@ -295,6 +295,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "bucket_request"
+path = "fuzz_targets/bucket_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "event_read"
 path = "fuzz_targets/event_read.rs"
 test = false

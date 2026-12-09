@@ -890,6 +890,12 @@ class Bindings(TypedDict):
             oversized files are left out; see `maxHostFileBytes`,
             `maxHostFilesTotalBytes` and `maxHostFileEntries`. Sorted by `key`; empty
             when none is declared or approved.
+        buckets: Named `[[buckets]]` bindings: each is the part of one storage
+            destination under the prefix the operator chose for it. Keys are relative to
+            that prefix; the host refuses keys that would leave it, and serves only
+            `head`, `list`, `get`, `put` (not staged) and `delete` (every other
+            `Destination` method answers `unsupported`). Empty when the manifest
+            declares none or the operator has not mapped a binding.
     """
 
     config: ExtensibleConfig
@@ -909,6 +915,7 @@ class Bindings(TypedDict):
     webhooks: NotRequired[Webhooks | None]
     hostEnv: list[HostValue]
     hostFiles: list[HostValue]
+    buckets: list[NamedBucket]
 
 
 class HostValue(TypedDict):
@@ -2551,7 +2558,7 @@ class Destination(Protocol):
     async def translate_keys(self, keys: list[str]) -> TranslateKeysReply:
         """Translate up to `maxBatchKeys` host keys into the keys the guest stores
         them under (requires `storage.translateKeys`). A host key is `/`-joined
-        segments, none empty, `.`, `..` or holding `\` or a control character.
+        segments, none empty, `.`, `..` or holding a backslash or a control character.
         The same host key must always translate to the same key. Without the
         feature the host stores each host key as written.
 
@@ -2832,6 +2839,19 @@ class KvNamespace(Protocol):
             ``KvListReply``
         """
         ...
+
+
+class NamedBucket(TypedDict):
+    """One bucket binding delivered on `Bindings.buckets`.
+
+    Attributes:
+        name: Binding name from `plugin.toml` `[[buckets]]`.
+        bucket: The destination's objects under the operator's prefix. Null when the
+            guest does not export this capability.
+    """
+
+    name: str
+    bucket: NotRequired[Destination | None]
 
 
 class NamedKv(TypedDict):
@@ -10830,6 +10850,7 @@ __all__ = [
     "QueueProducer",
     "NamedQueue",
     "KvNamespace",
+    "NamedBucket",
     "NamedKv",
     "Sockets",
     "SocketHandler",

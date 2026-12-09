@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from bookclerk_plugin_sdk.workerd import (
+    Bucket,
     EventMessage,
     EventsBinding,
     JobController,
@@ -255,6 +257,7 @@ def test_invocation_env_grants_every_binding() -> None:
             "databases": [{"name": "DB", "database": database}],
             "queues": [{"name": "JOBS", "queue": queue}],
             "kv": [{"name": "CACHE", "kv": kv}],
+            "buckets": [{"name": "FILES", "bucket": storage}, {"name": "", "bucket": storage}],
         },
     )
     assert env.CONFIG == {"k": "v"}
@@ -267,6 +270,8 @@ def test_invocation_env_grants_every_binding() -> None:
     assert env.JOBS._stub is queue
     assert isinstance(env.CACHE, KvNamespace)
     assert env.CACHE._stub is kv
+    assert isinstance(env.FILES, Bucket)
+    assert env.FILES._stub is storage
     assert env.STATIC == "static"
     assert env["STATIC"] == "static"
     assert env.get("STATIC") == "static"
@@ -343,3 +348,88 @@ def test_invocation_env_layers_over_an_earlier_view() -> None:
 )
 def test_decode_extensible_config(config: Any, expected: Any) -> None:
     assert decode_extensible_config(config) == expected
+
+
+class _ByteReader:
+    """A web stream reader over fixed chunks, as the adapter hands one over."""
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = list(chunks)
+
+    async def read(self) -> SimpleNamespace:
+        if not self._chunks:
+            return SimpleNamespace(done=True, value=None)
+        return SimpleNamespace(done=False, value=self._chunks.pop(0))
+
+    def releaseLock(self) -> None:  # noqa: N802 - web stream spelling
+        return None
+
+
+class _BucketStub:
+    """Adapter-side settled bucket transport over a dict."""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+        self.calls: list[tuple[str, list[Any]]] = []
+
+    async def settle(self, method: str, args: list[Any]) -> dict[str, Any]:
+        self.calls.append((method, args))
+        if method == "put":
+            key, body, _options = args
+            if not isinstance(body, bytes):
+                body = b"".join([chunk async for chunk in body])
+            self.objects[key] = body
+            return {"ok": {"key": key, "bytesWritten": len(body)}}
+        if method == "head":
+            body = self.objects.get(args[0])
+            return {"ok": None if body is None else {"key": args[0], "size": len(body)}}
+        if method == "get":
+            body = self.objects.get(args[0])
+            if body is None:
+                return {"err": {"code": "not_found", "message": args[0]}}
+            stream = SimpleNamespace(getReader=lambda: _ByteReader([body[:2], body[2:]]))
+            return {"ok": {"meta": {"key": args[0], "size": len(body)}, "body": stream}}
+        if method == "list":
+            prefix = args[0]["prefix"]
+            keys = sorted(k for k in self.objects if k.startswith(prefix))
+            return {"ok": {"objects": [{"key": k, "size": len(self.objects[k])} for k in keys]}}
+        if method == "delete":
+            self.objects.pop(args[0], None)
+            return {"ok": None}
+        return {"err": {"code": "unsupported", "message": method}}
+
+
+def test_bucket_round_trips_through_the_settled_transport() -> None:
+    from bookclerk_plugin_sdk.workerd import PluginError
+
+    stub = _BucketStub()
+    bucket = Bucket(stub)
+
+    async def chunks():
+        yield b"ab"
+        yield b"cd"
+
+    async def run() -> None:
+        assert await bucket.put("logs/a", b"hello", content_type="text/plain") == {
+            "key": "logs/a",
+            "bytesWritten": 5,
+        }
+        assert stub.calls[-1][1][2] == {"contentType": "text/plain", "contentLength": 5}
+        await bucket.put("logs/b", chunks())
+        assert stub.objects["logs/b"] == b"abcd"
+        assert await bucket.head("logs/a") == {"key": "logs/a", "size": 5}
+        assert await bucket.head("missing") is None
+        page = await bucket.list(prefix="logs/", limit=10)
+        assert [o["key"] for o in page["objects"]] == ["logs/a", "logs/b"]
+        assert stub.calls[-1][1][0] == {"prefix": "logs/", "limit": 10}
+        got = await bucket.get("logs/a", offset=1, length=3)
+        assert stub.calls[-1][1][1] == {"range": {"offset": 1, "length": 3}}
+        assert got["meta"]["size"] == 5
+        assert b"".join([c async for c in got["body"]]) == b"hello"
+        with pytest.raises(PluginError) as err:
+            await bucket.get("missing")
+        assert err.value.wire_code == "not_found"
+        await bucket.delete("logs/a")
+        assert "logs/a" not in stub.objects
+
+    asyncio.run(run())

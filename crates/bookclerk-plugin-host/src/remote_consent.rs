@@ -411,6 +411,7 @@ pub fn narrow_remote_grant(requested: &PluginGrant, consent: &PluginGrant) -> Pl
         // Targets name folders on the owner's computer, not this one: here
         // each path is read where the manifest says.
         host_file_targets: BTreeMap::new(),
+        bucket_targets: BTreeMap::new(),
         own_user_agent_refused_hosts: consent.own_user_agent_refused_hosts.clone(),
         declared_own_user_agent_hosts: requested.own_user_agent_hosts.clone(),
         bindings: both(&requested.bindings, &consent.bindings),
