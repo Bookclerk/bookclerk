@@ -326,7 +326,8 @@ impl LibraryStore {
     /// Returns the database error.
     async fn swap_work_texts(&self, row: &works::Model, texts: &WorkTexts) -> Result<bool> {
         let placed = self.place_work_texts(row, texts);
-        let mut batches = WriteBatches::new(self.db_capabilities(), "work text piece");
+        let mut batches = WriteBatches::new(self.db_capabilities(), "work text piece")
+            .folding_repeats(self.db_capabilities());
         let mut staged = Vec::new();
         let pieces = placed.inserts.len();
         for insert in placed.inserts {

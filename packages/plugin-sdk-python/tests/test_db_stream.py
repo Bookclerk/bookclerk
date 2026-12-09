@@ -77,6 +77,8 @@ SQLITE_CAPS: dict[str, Any] = {
     "maxTransactionMillis": 10_000,
     "maxSnapshotMillis": 900_000,
     "maxAdapterHandles": 32,
+    "maxParameterSets": 10000,
+    "bulkInsert": True,
     "nativeTransactionLocks": False,
     "skipLockedClaims": False,
 }

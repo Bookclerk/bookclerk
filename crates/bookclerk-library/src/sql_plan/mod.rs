@@ -179,35 +179,16 @@ pub fn validate_execute_request(
             u64::from(n_stmt),
         )));
     }
-    for stmt in &req.statements {
-        caps.admit_statement(&stmt.sql, &stmt.parameters)
+    for (index, stmt) in req.statements.iter().enumerate() {
+        bookclerk_plugin_abi::validate_execute_many_shape(index, stmt)
             .map_err(crate::LibraryError::from_abi_err)?;
-        let n_binds = u32::try_from(stmt.parameters.len()).unwrap_or(u32::MAX);
-        if caps.max_binds > 0 && n_binds > caps.max_binds {
-            return Err(crate::LibraryError::LimitExceeded(LimitExceeded::new(
-                "maxBinds",
-                u64::from(caps.max_binds),
-                u64::from(n_binds),
-            )));
-        }
-        if caps.max_payload_bytes > 0 {
-            let mut binds_len = 0usize;
-            for param in &stmt.parameters {
-                binds_len = binds_len.saturating_add(
-                    bookclerk_plugin_abi::encoded_db_value_len(param).map_err(|err| {
-                        crate::LibraryError::Other(anyhow::anyhow!(err.to_string()))
-                    })?,
-                );
-            }
-            let payload = stmt.sql.len().saturating_add(binds_len);
-            let cap = usize::try_from(caps.max_payload_bytes).unwrap_or(usize::MAX);
-            if payload > cap {
-                return Err(crate::LibraryError::LimitExceeded(LimitExceeded::new(
-                    "maxPayloadBytes",
-                    u64::from(caps.max_payload_bytes),
-                    u64::try_from(payload).unwrap_or(u64::MAX),
-                )));
-            }
+        caps.admit_parameter_sets(stmt)
+            .map_err(crate::LibraryError::from_abi_err)?;
+        let sets = stmt.bind_sets();
+        caps.admit_statement_sets(&stmt.sql, &sets, None)
+            .map_err(crate::LibraryError::from_abi_err)?;
+        for set in sets {
+            validate_statement_binds(&stmt.sql, set, caps)?;
         }
     }
     let cap = atomic_request_cap_bytes(caps);
@@ -223,6 +204,47 @@ pub fn validate_execute_request(
             u64::try_from(cap).unwrap_or(u64::MAX),
             u64::try_from(bytes).unwrap_or(u64::MAX),
         )));
+    }
+    Ok(())
+}
+
+/// Holds one statement's bind row (its `parameters`, or one execute-many
+/// set) to the per-row statement caps, `maxBinds` and
+/// `maxPayloadBytes`.
+///
+/// # Errors
+///
+/// Returns [`crate::LibraryError::LimitExceeded`] when a cap is exceeded.
+fn validate_statement_binds(
+    sql: &str,
+    parameters: &[bookclerk_plugin_abi::DbValue],
+    caps: &DbCapabilities,
+) -> crate::error::Result<()> {
+    let n_binds = u32::try_from(parameters.len()).unwrap_or(u32::MAX);
+    if caps.max_binds > 0 && n_binds > caps.max_binds {
+        return Err(crate::LibraryError::LimitExceeded(LimitExceeded::new(
+            "maxBinds",
+            u64::from(caps.max_binds),
+            u64::from(n_binds),
+        )));
+    }
+    if caps.max_payload_bytes > 0 {
+        let mut binds_len = 0usize;
+        for param in parameters {
+            binds_len = binds_len.saturating_add(
+                bookclerk_plugin_abi::encoded_db_value_len(param)
+                    .map_err(|err| crate::LibraryError::Other(anyhow::anyhow!(err.to_string())))?,
+            );
+        }
+        let payload = sql.len().saturating_add(binds_len);
+        let cap = usize::try_from(caps.max_payload_bytes).unwrap_or(usize::MAX);
+        if payload > cap {
+            return Err(crate::LibraryError::LimitExceeded(LimitExceeded::new(
+                "maxPayloadBytes",
+                u64::from(caps.max_payload_bytes),
+                u64::try_from(payload).unwrap_or(u64::MAX),
+            )));
+        }
     }
     Ok(())
 }
@@ -318,16 +340,21 @@ fn authorize_typed_request_as(
     // A nonzero `maxRows` on a RETURNING statement is a boundedness claim
     // adapters may rely on (to size a reply before it runs). The
     // claim must be host-proven from the authorized SQL shape — a caller's
-    // number is never trusted.
+    // number is never trusted. The shape proves one row per run, and an
+    // execute-many statement runs once per parameter set, so the proven
+    // bound is the set count (one for a plain statement).
     for (i, stmt) in req.statements.iter().enumerate() {
+        let runs = stmt.parameter_sets.len().max(1);
         if matches!(stmt.kind, DbPlanStatementKind::Returning)
             && stmt.max_rows != 0
-            && (stmt.max_rows != 1 || !bookclerk_plugin_abi::returning_single_row_proven(&stmt.sql))
+            && (usize::try_from(stmt.max_rows).ok() != Some(runs)
+                || !bookclerk_plugin_abi::returning_single_row_proven(&stmt.sql))
         {
             return Err(crate::LibraryError::Other(anyhow::anyhow!(
                 "statement {i} RETURNING maxRows={} is not provable from the SQL shape \
                  (only a single-row INSERT … VALUES or table-free INSERT … SELECT \
-                 … RETURNING proves maxRows=1)",
+                 … RETURNING proves one row per run, so maxRows must equal its {runs} \
+                 run(s))",
                 stmt.max_rows
             )));
         }
@@ -670,6 +697,7 @@ mod limits_tests {
             kind: DbPlanStatementKind::Select,
             max_rows: 0,
             result_selection: DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         }
     }
 
@@ -965,6 +993,7 @@ mod limits_tests {
             kind: DbPlanStatementKind::Execute, // overwritten by authorize
             max_rows,
             result_selection: DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         };
         let req_of = |sql: &str, max_rows: u32| ExecuteRequest {
             operation_id: "op".into(),
@@ -1007,6 +1036,7 @@ mod limits_tests {
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -1040,6 +1070,7 @@ mod limits_tests {
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -1071,6 +1102,7 @@ mod limits_tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 1,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -1105,6 +1137,7 @@ mod limits_tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 1,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -1141,6 +1174,7 @@ mod limits_tests {
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::AffectedRows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -1166,6 +1200,21 @@ mod limits_tests {
         rows_on_insert.statements[0].result_selection = DbResultSelection::Rows;
         rows_on_insert.statements[0].max_rows = 1;
         super::authorize_guest_typed_request(&mut rows_on_insert, &caps, &books).unwrap();
+
+        // Execute-many runs the single-row shape once per set: a one-row
+        // claim over two sets is false, and the proven bound is the set
+        // count.
+        let mut many_returning = ddl.clone();
+        many_returning.statements[0].sql = "INSERT INTO books (id) VALUES (?) RETURNING id".into();
+        many_returning.statements[0].parameter_sets =
+            vec![vec![DbValue::Int64(1)], vec![DbValue::Int64(2)]];
+        many_returning.statements[0].result_selection = DbResultSelection::Rows;
+        many_returning.statements[0].max_rows = 1;
+        let err = super::authorize_guest_typed_request(&mut many_returning.clone(), &caps, &books)
+            .unwrap_err();
+        assert!(err.to_string().contains("maxRows=1"), "{err}");
+        many_returning.statements[0].max_rows = 2;
+        super::authorize_guest_typed_request(&mut many_returning, &caps, &books).unwrap();
 
         let mut select = ddl.clone();
         select.statements[0].sql = "SELECT id FROM books".into();
@@ -1195,6 +1244,7 @@ mod limits_tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 1,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };

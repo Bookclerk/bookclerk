@@ -12867,13 +12867,13 @@ export const DbRowCodec: StructCodec<T.DbRow> = {
 };
 
 /**
- * Wire codec for `DbStatement` (1 data words, 2 pointers).
+ * Wire codec for `DbStatement` (1 data words, 3 pointers).
  *
  * @internal
  */
 export const DbStatementCodec: StructCodec<T.DbStatement> = {
   dataWords: 1,
-  pointerCount: 2,
+  pointerCount: 3,
   write(s, v, caps) {
     s.setText(0, v.sql ?? "");
     {
@@ -12886,6 +12886,13 @@ export const DbStatementCodec: StructCodec<T.DbStatement> = {
     s.setUint16(0, ord(A.DB_STATEMENT_KINDS, v.kind ?? A.DB_STATEMENT_KINDS[0]!, "DbStatementKind"));
     s.setUint32(1, v.maxRows ?? 0);
     s.setUint16(1, ord(A.DB_RESULT_SELECTIONS, v.resultSelection ?? A.DB_RESULT_SELECTIONS[0]!, "DbResultSelection"));
+    {
+      const list = v.parameterSets ?? [];
+      const items = s.initStructList(2, list.length, 0, 1);
+      for (let i = 0; i < items.length; i++) {
+        DbParameterSetCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
   },
   read(s, caps) {
     return {
@@ -12894,6 +12901,31 @@ export const DbStatementCodec: StructCodec<T.DbStatement> = {
       kind: fromOrd(A.DB_STATEMENT_KINDS, s.getUint16(0), "DbStatementKind"),
       maxRows: s.getUint32(1),
       resultSelection: fromOrd(A.DB_RESULT_SELECTIONS, s.getUint16(1), "DbResultSelection"),
+      parameterSets: s.getStructList(2, 0, 1).map((item) => DbParameterSetCodec.read(item, caps)),
+    };
+  },
+};
+
+/**
+ * Wire codec for `DbParameterSet` (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const DbParameterSetCodec: StructCodec<T.DbParameterSet> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    {
+      const list = v.values ?? [];
+      const items = s.initStructList(0, list.length, 2, 1);
+      for (let i = 0; i < items.length; i++) {
+        DbValueCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      values: s.getStructList(0, 2, 1).map((item) => DbValueCodec.read(item, caps)),
     };
   },
 };
@@ -12911,7 +12943,7 @@ export const ExecuteRequestCodec: StructCodec<T.ExecuteRequest> = {
     s.setText(1, v.requestHash ?? "");
     {
       const list = v.statements ?? [];
-      const items = s.initStructList(2, list.length, 1, 2);
+      const items = s.initStructList(2, list.length, 1, 3);
       for (let i = 0; i < items.length; i++) {
         DbStatementCodec.write(items[i]!, list[i]!, caps);
       }
@@ -12922,7 +12954,7 @@ export const ExecuteRequestCodec: StructCodec<T.ExecuteRequest> = {
     return {
       operationId: s.getText(0),
       requestHash: s.getText(1),
-      statements: s.getStructList(2, 1, 2).map((item) => DbStatementCodec.read(item, caps)),
+      statements: s.getStructList(2, 1, 3).map((item) => DbStatementCodec.read(item, caps)),
       deadlineUnixMs: Number(s.getUint64(0)),
     };
   },
@@ -13408,13 +13440,13 @@ export const AdapterReceiptCodec: StructCodec<T.AdapterReceipt> = {
 };
 
 /**
- * Wire codec for `AdapterStatement` (1 data words, 3 pointers).
+ * Wire codec for `AdapterStatement` (1 data words, 4 pointers).
  *
  * @internal
  */
 export const AdapterStatementCodec: StructCodec<T.AdapterStatement> = {
   dataWords: 1,
-  pointerCount: 3,
+  pointerCount: 4,
   write(s, v, caps) {
     s.setText(0, v.sql ?? "");
     {
@@ -13430,6 +13462,13 @@ export const AdapterStatementCodec: StructCodec<T.AdapterStatement> = {
     if (v.proof != null) {
       ResolvedStatementCodec.write(s.initStruct(2, 0, 8), v.proof, caps);
     }
+    {
+      const list = v.parameterSets ?? [];
+      const items = s.initStructList(3, list.length, 0, 1);
+      for (let i = 0; i < items.length; i++) {
+        DbParameterSetCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
   },
   read(s, caps) {
     return {
@@ -13439,6 +13478,7 @@ export const AdapterStatementCodec: StructCodec<T.AdapterStatement> = {
       maxRows: s.getUint32(1),
       resultSelection: fromOrd(A.DB_RESULT_SELECTIONS, s.getUint16(1), "DbResultSelection"),
       proof: ResolvedStatementCodec.read(s.getStruct(2, 0, 8), caps),
+      parameterSets: s.getStructList(3, 0, 1).map((item) => DbParameterSetCodec.read(item, caps)),
     };
   },
 };
@@ -13456,7 +13496,7 @@ export const AdapterExecuteRequestCodec: StructCodec<T.AdapterExecuteRequest> = 
     s.setText(1, v.requestHash ?? "");
     {
       const list = v.statements ?? [];
-      const items = s.initStructList(2, list.length, 1, 3);
+      const items = s.initStructList(2, list.length, 1, 4);
       for (let i = 0; i < items.length; i++) {
         AdapterStatementCodec.write(items[i]!, list[i]!, caps);
       }
@@ -13480,7 +13520,7 @@ export const AdapterExecuteRequestCodec: StructCodec<T.AdapterExecuteRequest> = 
     return {
       operationId: s.getText(0),
       requestHash: s.getText(1),
-      statements: s.getStructList(2, 1, 3).map((item) => AdapterStatementCodec.read(item, caps)),
+      statements: s.getStructList(2, 1, 4).map((item) => AdapterStatementCodec.read(item, caps)),
       deadlineUnixMs: Number(s.getUint64(0)),
       isolation: fromOrd(A.ISOLATION_REQS, s.getUint16(4), "IsolationReq"),
       receipt: AdapterReceiptCodec.read(s.getStruct(3, 1, 1), caps),
@@ -13923,12 +13963,12 @@ export const ExecuteStreamReplyCodec: StructCodec<T.ExecuteStreamReply> = {
 };
 
 /**
- * Wire codec for `DbCapabilities` (10 data words, 0 pointers).
+ * Wire codec for `DbCapabilities` (11 data words, 0 pointers).
  *
  * @internal
  */
 export const DbCapabilitiesCodec: StructCodec<T.DbCapabilities> = {
-  dataWords: 10,
+  dataWords: 11,
   pointerCount: 0,
   write(s, v, caps) {
     void caps;
@@ -13961,8 +14001,10 @@ export const DbCapabilitiesCodec: StructCodec<T.DbCapabilities> = {
     s.setUint32(17, v.maxTransactionMillis ?? 0);
     s.setUint32(18, v.maxSnapshotMillis ?? 0);
     s.setUint32(19, v.maxAdapterHandles ?? 0);
-    s.setBool(42, v.nativeTransactionLocks ?? false);
-    s.setBool(43, v.skipLockedClaims ?? false);
+    s.setUint32(20, v.maxParameterSets ?? 0);
+    s.setBool(42, v.bulkInsert ?? false);
+    s.setBool(43, v.nativeTransactionLocks ?? false);
+    s.setBool(44, v.skipLockedClaims ?? false);
   },
   read(s, caps) {
     void caps;
@@ -13996,8 +14038,10 @@ export const DbCapabilitiesCodec: StructCodec<T.DbCapabilities> = {
       maxTransactionMillis: s.getUint32(17),
       maxSnapshotMillis: s.getUint32(18),
       maxAdapterHandles: s.getUint32(19),
-      nativeTransactionLocks: s.getBool(42),
-      skipLockedClaims: s.getBool(43),
+      maxParameterSets: s.getUint32(20),
+      bulkInsert: s.getBool(42),
+      nativeTransactionLocks: s.getBool(43),
+      skipLockedClaims: s.getBool(44),
     };
   },
 };
@@ -14074,7 +14118,7 @@ export const DbCapabilitiesReplyCodec: StructCodec<T.DbCapabilitiesReply> = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          DbCapabilitiesCodec.write(s.initStruct(0, 10, 0), v.value, caps);
+          DbCapabilitiesCodec.write(s.initStruct(0, 11, 0), v.value, caps);
         }
         break;
       case "err":
@@ -14091,7 +14135,7 @@ export const DbCapabilitiesReplyCodec: StructCodec<T.DbCapabilitiesReply> = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: DbCapabilitiesCodec.read(s.getStruct(0, 10, 0), caps) };
+        return { kind: "ok", value: DbCapabilitiesCodec.read(s.getStruct(0, 11, 0), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:

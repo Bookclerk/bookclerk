@@ -11,7 +11,9 @@
 //! one canonical SQL statement. A statement the policy admits is lowered the
 //! way the SQLite adapter lowers it, prepared on an in-memory database holding
 //! the schema below, and every access SQLite reports while compiling it must
-//! be inside the policy.
+//! be inside the policy. Every statement with placeholders is also offered as
+//! execute-many (its binds as two parameter sets), which the host must admit
+//! exactly when it admits the single write, and never for a read.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -236,9 +238,34 @@ pub fn request_for(sql: &str, text_binds: bool) -> ExecuteRequest {
                 }
                 DbPlanStatementKind::Execute => DbResultSelection::AffectedRows,
             },
+            parameter_sets: Vec::new(),
         }],
         deadline_unix_ms: 0,
     }
+}
+
+/// Builds the execute-many form of [`request_for`]: the same statement with
+/// its binds moved into two parameter sets of the same types (the second set
+/// carries different values). `None` for a statement with no placeholders,
+/// which has nothing to repeat.
+#[must_use]
+pub fn execute_many_request_for(sql: &str, text_binds: bool) -> Option<ExecuteRequest> {
+    let mut req = request_for(sql, text_binds);
+    let stmt = req.statements.first_mut()?;
+    if stmt.parameters.is_empty() {
+        return None;
+    }
+    let first = std::mem::take(&mut stmt.parameters);
+    let second = first
+        .iter()
+        .map(|value| match value {
+            DbValue::Text(text) => DbValue::Text(format!("{text}-2")),
+            DbValue::Int64(n) => DbValue::Int64(n.saturating_add(100)),
+            other => other.clone(),
+        })
+        .collect();
+    stmt.parameter_sets = vec![first, second];
+    Some(req)
 }
 
 /// Counts `?` placeholders outside quotes and comments.
@@ -290,6 +317,26 @@ pub fn host_admits(
     let req = request_for(sql, text_binds);
     validate_guest_execute_request_for_policy(&req, policy)?;
     authorize_guest_sql_policy(&req, policy)
+}
+
+/// Runs the host pipeline on the execute-many form of `sql` (see
+/// [`execute_many_request_for`]); `None` when the statement has no
+/// placeholders.
+///
+/// # Errors
+///
+/// The host's own rejection, verbatim.
+pub fn host_admits_execute_many(
+    variant: Variant,
+    sql: &str,
+    text_binds: bool,
+) -> Option<Result<(), bookclerk_plugin_abi::PluginError>> {
+    let policy = variant.policy();
+    let req = execute_many_request_for(sql, text_binds)?;
+    Some(
+        validate_guest_execute_request_for_policy(&req, policy)
+            .and_then(|()| authorize_guest_sql_policy(&req, policy)),
+    )
 }
 
 /// Opens the in-memory oracle database and creates [`SCHEMA`] on it.
@@ -719,7 +766,30 @@ pub fn check(data: &[u8]) -> bool {
     let Some((variant, sql, text_binds)) = decode(data) else {
         return false;
     };
-    if host_admits(variant, sql, text_binds).is_err() {
+    let single = host_admits(variant, sql, text_binds);
+    // Execute-many carries the same SQL once per set, so it is never wider
+    // than the single statement: a sets form the host admits must be one
+    // whose single form it admits too, and SQLite then sees the same
+    // accesses (checked below). A write the host admits singly is admitted
+    // as execute-many as well; a read never is.
+    if let Some(many) = host_admits_execute_many(variant, sql, text_binds) {
+        let kind = guest_statement_kind(sql);
+        match (&single, &many) {
+            (Err(_), Ok(())) => {
+                panic!("{variant:?} admitted {sql:?} as execute-many but not as one statement")
+            }
+            (Ok(()), Ok(())) => assert!(
+                kind != DbPlanStatementKind::Select,
+                "{variant:?} admitted the read {sql:?} as execute-many"
+            ),
+            (Ok(()), Err(err)) => assert!(
+                kind == DbPlanStatementKind::Select,
+                "{variant:?} admitted the write {sql:?} singly but refused it as execute-many: {err}"
+            ),
+            (Err(_), Err(_)) => {}
+        }
+    }
+    if single.is_err() {
         return false;
     }
     let accesses = sqlite_accesses_for(variant, sql, text_binds);

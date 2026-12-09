@@ -347,7 +347,11 @@ mod tests {
     use std::net::TcpListener;
 
     /// Answers one request on `127.0.0.1` with `status` and `body`; the
-    /// handle yields the request head it received.
+    /// handle yields the request (head and body) it received.
+    ///
+    /// The whole request is read before the reply goes out: closing a
+    /// socket with unread bytes makes Windows reset the connection, and the
+    /// client then fails with os error 10053 instead of reading the reply.
     fn serve_once(
         status: &'static str,
         body: &'static str,
@@ -357,18 +361,47 @@ mod tests {
         let handle = std::thread::Builder::new()
             .spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap();
+                let request = read_request(&mut stream);
                 let reply = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
                      Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 stream.write_all(reply.as_bytes()).unwrap();
-                String::from_utf8_lossy(&buf[..n]).to_string()
+                request
             })
             .unwrap();
         (base, handle)
+    }
+
+    /// Reads one HTTP/1.1 request: the head up to the blank line, then as
+    /// many body bytes as its `Content-Length` header names.
+    fn read_request(stream: &mut impl Read) -> String {
+        let mut data = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let head_end = loop {
+            if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+            let n = stream.read(&mut chunk).unwrap();
+            assert!(n > 0, "connection closed before the request head ended");
+            data.extend_from_slice(&chunk[..n]);
+        };
+        let head = String::from_utf8_lossy(&data[..head_end]).to_string();
+        let body_len = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().unwrap())
+            })
+            .unwrap_or(0);
+        while data.len() < head_end + body_len {
+            let n = stream.read(&mut chunk).unwrap();
+            assert!(n > 0, "connection closed before the request body ended");
+            data.extend_from_slice(&chunk[..n]);
+        }
+        String::from_utf8_lossy(&data).to_string()
     }
 
     #[test]

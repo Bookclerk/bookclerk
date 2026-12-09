@@ -1,0 +1,1 @@
+2INSERT INTO books (id, author_id) VALUES (?, ?)

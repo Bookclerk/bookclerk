@@ -3185,6 +3185,7 @@ mod tests {
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::Discard,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         })
@@ -3205,6 +3206,7 @@ mod tests {
                     kind: DbPlanStatementKind::Execute,
                     max_rows: 0,
                     result_selection: DbResultSelection::AffectedRows,
+                    parameter_sets: Vec::new(),
                 })
                 .collect(),
             deadline_unix_ms: 0,
@@ -3897,6 +3899,7 @@ mod tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 10,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         }
@@ -4462,6 +4465,7 @@ mod tests {
                         kind: DbPlanStatementKind::Execute,
                         max_rows: 0,
                         result_selection: DbResultSelection::AffectedRows,
+                        parameter_sets: Vec::new(),
                     }],
                     deadline_unix_ms: 0,
                 },
@@ -4511,6 +4515,7 @@ mod tests {
                     kind: DbPlanStatementKind::Execute,
                     max_rows: 0,
                     result_selection: DbResultSelection::AffectedRows,
+                    parameter_sets: Vec::new(),
                 }],
                 deadline_unix_ms: 0,
             },
@@ -4577,6 +4582,7 @@ mod tests {
                             kind: DbPlanStatementKind::Execute,
                             max_rows: 0,
                             result_selection: DbResultSelection::AffectedRows,
+                            parameter_sets: Vec::new(),
                         },
                         TypedDbStatement {
                             sql: "INSERT INTO nested_savepoint (id, v) VALUES (?, ?)".into(),
@@ -4584,6 +4590,7 @@ mod tests {
                             kind: DbPlanStatementKind::Execute,
                             max_rows: 0,
                             result_selection: DbResultSelection::AffectedRows,
+                            parameter_sets: Vec::new(),
                         },
                     ],
                     deadline_unix_ms: 0,
@@ -4639,6 +4646,7 @@ mod tests {
                         kind: DbPlanStatementKind::Execute,
                         max_rows: 0,
                         result_selection: DbResultSelection::AffectedRows,
+                        parameter_sets: Vec::new(),
                     }],
                     deadline_unix_ms: 0,
                 },
@@ -4696,6 +4704,7 @@ mod tests {
                             kind: DbPlanStatementKind::Execute,
                             max_rows: 0,
                             result_selection: DbResultSelection::AffectedRows,
+                            parameter_sets: Vec::new(),
                         },
                         TypedDbStatement {
                             sql: "INSERT INTO nested_rollback (id, v) VALUES (?, ?)".into(),
@@ -4703,6 +4712,7 @@ mod tests {
                             kind: DbPlanStatementKind::Execute,
                             max_rows: 0,
                             result_selection: DbResultSelection::AffectedRows,
+                            parameter_sets: Vec::new(),
                         },
                     ],
                     deadline_unix_ms: 0,
@@ -4742,6 +4752,7 @@ mod tests {
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::AffectedRows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         }

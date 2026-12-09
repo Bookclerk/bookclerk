@@ -3140,8 +3140,11 @@ fn validate_guest_statement_for(
     validate_sql_v1_grammar_at(index, &stmt.sql, policy.is_binding_owned())?;
     crate::sql_text::require_portable_text(&stmt.sql)
         .map_err(|err| PluginError::invalid_params(format!("statement {index}: {err}")))?;
-    crate::sql_text::require_portable_text_binds(&stmt.parameters)
-        .map_err(|err| PluginError::invalid_params(format!("statement {index}: {err}")))?;
+    crate::db_execute_many::validate_execute_many_shape(index, stmt)?;
+    for set in stmt.bind_sets() {
+        crate::sql_text::require_portable_text_binds(set)
+            .map_err(|err| PluginError::invalid_params(format!("statement {index}: {err}")))?;
+    }
     let binding_ddl = policy.is_binding_owned()
         && policy.migration_context
         && ["CREATE", "ALTER", "DROP"].contains(&verb.to_ascii_uppercase().as_str());
@@ -3164,10 +3167,17 @@ fn validate_guest_statement_for(
         }
     }
     let expected = count_placeholders(&stmt.sql);
-    if expected != stmt.parameters.len() {
+    for set in stmt.bind_sets() {
+        if expected != set.len() {
+            return Err(PluginError::invalid_params(format!(
+                "statement {index} has {} bind(s) but SQL has {expected} placeholder(s)",
+                set.len()
+            )));
+        }
+    }
+    if stmt.is_execute_many() && binding_ddl {
         return Err(PluginError::invalid_params(format!(
-            "statement {index} has {} bind(s) but SQL has {expected} placeholder(s)",
-            stmt.parameters.len()
+            "statement {index} is DDL; parameterSets is for INSERT, UPDATE and DELETE"
         )));
     }
     let kind = guest_statement_kind(&stmt.sql);
@@ -4217,6 +4227,7 @@ mod tests {
                 kind: guest_statement_kind(sql),
                 max_rows,
                 result_selection: selection,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         }

@@ -204,6 +204,7 @@ fn prove_plugin_migration_op(
             kind: DbPlanStatementKind::Execute,
             max_rows: 0,
             result_selection: DbResultSelection::Discard,
+            parameter_sets: Vec::new(),
         }],
     };
     let policy = GuestSqlPolicy::binding_migration().with_sql_types(env.clone());
@@ -358,6 +359,7 @@ pub fn plugin_journal_select_request(
             kind: DbPlanStatementKind::Select,
             max_rows: MAX_LIST_PAGE,
             result_selection: DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         }],
     }
 }
@@ -705,6 +707,7 @@ async fn run_plugin_atomic(
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::AffectedRows,
+                parameter_sets: Vec::new(),
             })
             .collect(),
     };
@@ -1324,6 +1327,7 @@ mod tests {
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::AffectedRows,
+                parameter_sets: Vec::new(),
             }],
         };
         let err = crate::execute_guest_atomic_with(ddl, &caps, &policy, |_| async {
@@ -1350,6 +1354,7 @@ mod tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 8,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
         };
         let err = crate::execute_guest_atomic_with(journal, &caps, &policy, |_| async {

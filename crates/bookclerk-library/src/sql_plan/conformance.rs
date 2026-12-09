@@ -66,6 +66,7 @@ fn typed_stmt(
         } else {
             DbResultSelection::Rows
         },
+        parameter_sets: Vec::new(),
     }
 }
 
@@ -1162,6 +1163,7 @@ fn typed_query(id: &str, sql: &str) -> bookclerk_plugin_abi::ExecuteRequest {
             kind: DbPlanStatementKind::Select,
             max_rows: 0,
             result_selection: DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         }],
         deadline_unix_ms: 0,
     }
@@ -1334,6 +1336,7 @@ async fn typed_sqlite_statement_max_rows_is_a_proven_bound() {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 1,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         }
@@ -1392,6 +1395,7 @@ async fn typed_sqlite_per_statement_max_result_bytes() {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             },
             TypedDbStatement {
                 sql: "SELECT y FROM typed_probe".into(),
@@ -1399,6 +1403,7 @@ async fn typed_sqlite_per_statement_max_result_bytes() {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             },
         ],
         deadline_unix_ms: 0,
@@ -1643,6 +1648,7 @@ fn binding_stmt(
         kind,
         max_rows: 0,
         result_selection,
+        parameter_sets: Vec::new(),
     }
 }
 

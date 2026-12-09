@@ -20,6 +20,7 @@ pub mod begin_gate;
 mod canonical;
 mod classify;
 mod exec;
+mod execute_many;
 pub mod guest_receipt;
 pub mod locks;
 mod lower;

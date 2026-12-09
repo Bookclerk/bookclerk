@@ -8318,6 +8318,24 @@ var DbRowCodec = {
     };
   }
 };
+var DbParameterSetCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    {
+      const list = v.values ?? [];
+      const items = s.initStructList(0, list.length, 2, 1);
+      for (let i = 0; i < items.length; i++) {
+        DbValueCodec.write(items[i], list[i], caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      values: s.getStructList(0, 2, 1).map((item) => DbValueCodec.read(item, caps))
+    };
+  }
+};
 var SqlSpanCodec = {
   dataWords: 1,
   pointerCount: 0,
@@ -8709,7 +8727,7 @@ var AdapterReceiptCodec = {
 };
 var AdapterStatementCodec = {
   dataWords: 1,
-  pointerCount: 3,
+  pointerCount: 4,
   write(s, v, caps) {
     s.setText(0, v.sql ?? "");
     {
@@ -8725,6 +8743,13 @@ var AdapterStatementCodec = {
     if (v.proof != null) {
       ResolvedStatementCodec.write(s.initStruct(2, 0, 8), v.proof, caps);
     }
+    {
+      const list = v.parameterSets ?? [];
+      const items = s.initStructList(3, list.length, 0, 1);
+      for (let i = 0; i < items.length; i++) {
+        DbParameterSetCodec.write(items[i], list[i], caps);
+      }
+    }
   },
   read(s, caps) {
     return {
@@ -8733,7 +8758,8 @@ var AdapterStatementCodec = {
       kind: fromOrd(DB_STATEMENT_KINDS, s.getUint16(0), "DbStatementKind"),
       maxRows: s.getUint32(1),
       resultSelection: fromOrd(DB_RESULT_SELECTIONS, s.getUint16(1), "DbResultSelection"),
-      proof: ResolvedStatementCodec.read(s.getStruct(2, 0, 8), caps)
+      proof: ResolvedStatementCodec.read(s.getStruct(2, 0, 8), caps),
+      parameterSets: s.getStructList(3, 0, 1).map((item) => DbParameterSetCodec.read(item, caps))
     };
   }
 };
@@ -8745,7 +8771,7 @@ var AdapterExecuteRequestCodec = {
     s.setText(1, v.requestHash ?? "");
     {
       const list = v.statements ?? [];
-      const items = s.initStructList(2, list.length, 1, 3);
+      const items = s.initStructList(2, list.length, 1, 4);
       for (let i = 0; i < items.length; i++) {
         AdapterStatementCodec.write(items[i], list[i], caps);
       }
@@ -8769,7 +8795,7 @@ var AdapterExecuteRequestCodec = {
     return {
       operationId: s.getText(0),
       requestHash: s.getText(1),
-      statements: s.getStructList(2, 1, 3).map((item) => AdapterStatementCodec.read(item, caps)),
+      statements: s.getStructList(2, 1, 4).map((item) => AdapterStatementCodec.read(item, caps)),
       deadlineUnixMs: Number(s.getUint64(0)),
       isolation: fromOrd(ISOLATION_REQS, s.getUint16(4), "IsolationReq"),
       receipt: AdapterReceiptCodec.read(s.getStruct(3, 1, 1), caps),
@@ -9133,7 +9159,7 @@ var ExecuteStreamReplyCodec = {
   }
 };
 var DbCapabilitiesCodec = {
-  dataWords: 10,
+  dataWords: 11,
   pointerCount: 0,
   write(s, v, caps) {
     void caps;
@@ -9166,8 +9192,10 @@ var DbCapabilitiesCodec = {
     s.setUint32(17, v.maxTransactionMillis ?? 0);
     s.setUint32(18, v.maxSnapshotMillis ?? 0);
     s.setUint32(19, v.maxAdapterHandles ?? 0);
-    s.setBool(42, v.nativeTransactionLocks ?? false);
-    s.setBool(43, v.skipLockedClaims ?? false);
+    s.setUint32(20, v.maxParameterSets ?? 0);
+    s.setBool(42, v.bulkInsert ?? false);
+    s.setBool(43, v.nativeTransactionLocks ?? false);
+    s.setBool(44, v.skipLockedClaims ?? false);
   },
   read(s, caps) {
     void caps;
@@ -9201,8 +9229,10 @@ var DbCapabilitiesCodec = {
       maxTransactionMillis: s.getUint32(17),
       maxSnapshotMillis: s.getUint32(18),
       maxAdapterHandles: s.getUint32(19),
-      nativeTransactionLocks: s.getBool(42),
-      skipLockedClaims: s.getBool(43)
+      maxParameterSets: s.getUint32(20),
+      bulkInsert: s.getBool(42),
+      nativeTransactionLocks: s.getBool(43),
+      skipLockedClaims: s.getBool(44)
     };
   }
 };
@@ -9261,7 +9291,7 @@ var DbCapabilitiesReplyCodec = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          DbCapabilitiesCodec.write(s.initStruct(0, 10, 0), v.value, caps);
+          DbCapabilitiesCodec.write(s.initStruct(0, 11, 0), v.value, caps);
         }
         break;
       case "err":
@@ -9278,7 +9308,7 @@ var DbCapabilitiesReplyCodec = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: DbCapabilitiesCodec.read(s.getStruct(0, 10, 0), caps) };
+        return { kind: "ok", value: DbCapabilitiesCodec.read(s.getStruct(0, 11, 0), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
@@ -13485,9 +13515,10 @@ function encodeExecuteRequest(request) {
   root.setText(0, request.operationId);
   root.setText(1, request.requestHash);
   root.setUint64(3, BigInt(request.deadlineUnixMs));
-  const stmts = root.initStructList(2, request.statements.length, 1, 2);
+  const stmtPtrs = request.statements.some(isExecuteMany) ? 3 : 2;
+  const stmts = root.initStructList(2, request.statements.length, 1, stmtPtrs);
   for (let i = 0; i < request.statements.length; i++) {
-    writeStatement(stmts[i], request.statements[i]);
+    writeStatement(stmts[i], request.statements[i], stmtPtrs);
   }
   return msg.finish();
 }
@@ -13993,29 +14024,26 @@ function defaultIntent(options) {
     maxRows: options.maxResultRows ?? 0
   };
 }
-function makePrepared(binding, sql, parameters, defaultAllRows, intent) {
+function makePrepared(binding, sql, parameters, defaultAllRows, intent, sets) {
   const stmt = {
     _intent: intent,
     bind(...values) {
       return makePrepared(binding, sql, values, defaultAllRows, intent);
     },
+    bindEach(rows) {
+      if (rows.length === 0) {
+        throw PluginError.fromWire("invalid_params", "bindEach needs at least one row");
+      }
+      return makePrepared(binding, sql, [], defaultAllRows, intent, rows.map((row) => [...row]));
+    },
     asRun() {
-      return makePrepared(binding, sql, parameters, defaultAllRows, {
-        resultSelection: "affectedRows",
-        maxRows: 0
-      });
+      return makePrepared(binding, sql, parameters, defaultAllRows, { resultSelection: "affectedRows", maxRows: 0 }, sets);
     },
     asFirst() {
-      return makePrepared(binding, sql, parameters, defaultAllRows, {
-        resultSelection: "rows",
-        maxRows: 1
-      });
+      return makePrepared(binding, sql, parameters, defaultAllRows, { resultSelection: "rows", maxRows: 1 }, sets);
     },
     asAll() {
-      return makePrepared(binding, sql, parameters, defaultAllRows, {
-        resultSelection: "rows",
-        maxRows: defaultAllRows
-      });
+      return makePrepared(binding, sql, parameters, defaultAllRows, { resultSelection: "rows", maxRows: defaultAllRows }, sets);
     },
     run(options) {
       return binding.execute([this.asAll()._asTyped()], options).then((reply) => statementResultToD1Result(reply.statements[0], reply.timing));
@@ -14066,13 +14094,17 @@ function makePrepared(binding, sql, parameters, defaultAllRows, intent) {
     },
     _asTyped() {
       const used = intent ?? defaultIntent({ maxResultRows: defaultAllRows });
-      return {
+      const typed = {
         sql,
         parameters,
         kind: used.resultSelection === "affectedRows" || used.resultSelection === "discard" ? "execute" : guestStatementKind(sql),
         maxRows: used.maxRows,
         resultSelection: used.resultSelection
       };
+      if (sets !== void 0) {
+        typed.parameterSets = sets;
+      }
+      return typed;
     }
   };
   return stmt;
@@ -14110,7 +14142,10 @@ function newOperationId() {
   }
   return `op-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
-function writeStatement(s, stmt) {
+function isExecuteMany(stmt) {
+  return (stmt.parameterSets?.length ?? 0) > 0;
+}
+function writeStatement(s, stmt, pointerWords) {
   s.setText(0, stmt.sql);
   s.setUint16(0, KIND_ORD[stmt.kind]);
   s.setUint16(1, SELECT_ORD[stmt.resultSelection]);
@@ -14118,6 +14153,17 @@ function writeStatement(s, stmt) {
   const params = s.initStructList(1, stmt.parameters.length, 2, 1);
   for (let i = 0; i < stmt.parameters.length; i++) {
     writeDbValue(params[i], stmt.parameters[i]);
+  }
+  const sets = stmt.parameterSets ?? [];
+  if (pointerWords > 2 && sets.length > 0) {
+    const setStructs = s.initStructList(2, sets.length, 0, 1);
+    for (let i = 0; i < sets.length; i++) {
+      const set = sets[i];
+      const values = setStructs[i].initStructList(0, set.length, 2, 1);
+      for (let j = 0; j < set.length; j++) {
+        writeDbValue(values[j], set[j]);
+      }
+    }
   }
 }
 function readStatement(s) {
@@ -14127,13 +14173,18 @@ function readStatement(s) {
   if (kind === void 0) {
     throw new Error("unknown DbStatementKind");
   }
-  return {
+  const stmt = {
     sql: s.getText(0),
     parameters: s.getStructList(1, 2, 1).map(readDbValue),
     kind,
     maxRows: s.getUint32(1),
     resultSelection: selection
   };
+  const sets = s.getStructList(2, 0, 1).map((set) => set.getStructList(0, 2, 1).map(readDbValue));
+  if (sets.length > 0) {
+    stmt.parameterSets = sets;
+  }
+  return stmt;
 }
 
 // dist/db-adapter.js
@@ -14345,7 +14396,7 @@ async function runAdapterBatch(request, txn, options) {
   const skipLocked = new Set(request.skipLockedStatements ?? []);
   for (const [index, statement] of request.statements.entries()) {
     const runClaim = skipLocked.has(index) ? txn.runSkipLocked : void 0;
-    statements.push(await (runClaim !== void 0 ? runClaim.call(txn, statement) : txn.run(statement)));
+    statements.push(await (runClaim !== void 0 ? runClaim.call(txn, statement) : runStatement(txn, statement)));
     if (guestLen > 0 && shouldSkipRemainingGuestWork(statements, total, guestHash)) {
       while (statements.length < total) {
         statements.push(affected(0));
@@ -14383,6 +14434,37 @@ async function runAdapterBatch(request, txn, options) {
     }
   }
   return { operationId: request.operationId, statements, timing: timing() };
+}
+async function runStatement(txn, statement) {
+  const sets = statement.parameterSets ?? [];
+  if (sets.length === 0) {
+    return txn.run(statement);
+  }
+  const checkRows = (rows) => {
+    if (statement.maxRows > 0 && rows > statement.maxRows) {
+      throw PluginError.limitExceeded({
+        limit: "maxResultRows",
+        cap: statement.maxRows,
+        used: rows
+      });
+    }
+  };
+  if (txn.runMany !== void 0) {
+    const result = await txn.runMany(statement);
+    checkRows(result.rows.length);
+    return result;
+  }
+  const folded = { rows: [], columns: [], rowsAffected: 0 };
+  for (const set of sets) {
+    const result = await txn.run({ ...statement, parameters: set.values, parameterSets: [] });
+    folded.rowsAffected += result.rowsAffected;
+    if (folded.columns.length === 0) {
+      folded.columns = result.columns;
+    }
+    folded.rows.push(...result.rows);
+    checkRows(folded.rows.length);
+  }
+  return folded;
 }
 function guestBatchIsReadOnly(statements, guestLen) {
   const end = GUEST_RECEIPT_WRAP_PREFIX + guestLen;

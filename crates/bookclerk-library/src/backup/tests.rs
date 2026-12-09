@@ -1487,6 +1487,7 @@ fn capture_text_order_by_desugars_and_proves_collate_sites() {
             kind: bookclerk_plugin_abi::DbPlanStatementKind::Select,
             max_rows: 10,
             result_selection: bookclerk_plugin_abi::DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         }],
         deadline_unix_ms: 0,
     };

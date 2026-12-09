@@ -103,6 +103,7 @@ where
             kind: DbPlanStatementKind::Execute,
             max_rows: 0,
             result_selection: DbResultSelection::Discard,
+            parameter_sets: Vec::new(),
         }],
         deadline_unix_ms: 0,
     };

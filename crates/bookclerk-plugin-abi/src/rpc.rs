@@ -7893,6 +7893,7 @@ mod tests {
                 kind: crate::DbPlanStatementKind::Select,
                 max_rows: 0,
                 result_selection: crate::DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         }

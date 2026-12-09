@@ -80,6 +80,7 @@ where
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::AffectedRows,
+                parameter_sets: Vec::new(),
             }],
         };
         let reply = execute_typed_on_open(conn, &req, type_env, 0).await?;
@@ -130,6 +131,7 @@ where
             kind: DbPlanStatementKind::Select,
             max_rows,
             result_selection: DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         }],
     };
     let reply = execute_typed_on_open(conn, &req, type_env.clone(), max_rows).await?;
