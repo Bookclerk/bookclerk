@@ -1024,7 +1024,7 @@
       "name": "AdapterExecuteRequest",
       "file": "plugin.capnp",
       "dataWords": 2,
-      "pointerCount": 5,
+      "pointerCount": 7,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -1100,6 +1100,30 @@
             }
           },
           "offset": 4
+        },
+        {
+          "name": "locks",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 5
+        },
+        {
+          "name": "skipLockedStatements",
+          "codeOrder": 8,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "uint32"
+            }
+          },
+          "offset": 6
         }
       ]
     },
@@ -4776,6 +4800,24 @@
             "kind": "bool"
           },
           "offset": 42
+        },
+        {
+          "name": "nativeTransactionLocks",
+          "codeOrder": 31,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 43
+        },
+        {
+          "name": "skipLockedClaims",
+          "codeOrder": 32,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 44
         }
       ]
     },
@@ -23062,6 +23104,16 @@
     },
     "maxSubscriptionChannels": {
       "name": "maxSubscriptionChannels",
+      "file": "plugin.capnp",
+      "value": 16
+    },
+    "maxTxnLockNameBytes": {
+      "name": "maxTxnLockNameBytes",
+      "file": "plugin.capnp",
+      "value": 64
+    },
+    "maxTxnLocksPerRequest": {
+      "name": "maxTxnLocksPerRequest",
       "file": "plugin.capnp",
       "value": 16
     },

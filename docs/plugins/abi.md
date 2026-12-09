@@ -1258,8 +1258,8 @@ command with one handler, and is *claimed* (see
 - `[events.concurrency]` (default 1) is the number of local delivery
   workers **and** the library-wide maximum of `running` deliveries per
   `(plugin_id, resource_class)` (`network` today). It is enforced at
-  lease time with a portable `bookclerk_slots` row, so two VPSes can't
-  over-admit under `READ COMMITTED`.
+  lease time with a named transaction lock per plugin and class, so two
+  VPSes can't over-admit under `READ COMMITTED`.
 - FIFO per ordering key stays. Unrelated keys are only blocked by that
   cap.
 
@@ -2948,7 +2948,14 @@ in first-party guests built with the abi `host` feature.
 
 - `AdapterDatabaseSession.execute` and `HostAdapterDatabaseSession.execute`
   carry the same `AdapterExecuteRequest` (canonical SQL, structured
-  proofs, an optional receipt-persist hint).
+  proofs, an optional receipt-persist hint, and on host requests the
+  named transaction `locks` and `skipLockedStatements` described in
+  [Locks and claims](sql-contract/v2.md#locks-and-claims)). The batch
+  runners take the locks through the transaction's optional `lock`
+  method and run claims through its optional `runSkipLocked`
+  (`run_skip_locked` in Python). Without `lock` a request that names locks
+  is refused with `unsupported`; an adapter whose engine has one writer
+  implements it as a no-op.
 The built-in ids are `sqlite` and `postgres` (matching
 `[database].plugin`).
 

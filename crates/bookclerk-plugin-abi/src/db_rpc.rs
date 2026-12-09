@@ -495,6 +495,8 @@ pub(super) fn write_db_capabilities(mut b: db_caps_capnp::Builder<'_>, caps: &Db
     b.set_max_streamed_result_bytes(caps.max_streamed_result_bytes);
     b.set_max_streamed_result_rows(caps.max_streamed_result_rows);
     b.set_native_subscriptions(caps.native_subscriptions);
+    b.set_native_transaction_locks(caps.native_transaction_locks);
+    b.set_skip_locked_claims(caps.skip_locked_claims);
     b.set_max_session_handles(caps.max_session_handles);
     b.set_max_transaction_millis(caps.max_transaction_millis);
     b.set_max_snapshot_millis(caps.max_snapshot_millis);
@@ -535,6 +537,8 @@ pub(super) fn read_db_capabilities(r: db_caps_capnp::Reader<'_>) -> Result<DbCap
         max_streamed_result_bytes: r.get_max_streamed_result_bytes(),
         max_streamed_result_rows: r.get_max_streamed_result_rows(),
         native_subscriptions: r.get_native_subscriptions(),
+        native_transaction_locks: r.get_native_transaction_locks(),
+        skip_locked_claims: r.get_skip_locked_claims(),
         max_session_handles: r.get_max_session_handles(),
         max_transaction_millis: r.get_max_transaction_millis(),
         max_snapshot_millis: r.get_max_snapshot_millis(),
@@ -995,7 +999,74 @@ pub(super) fn write_adapter_execute_request(
             }
         }
     }
+    write_concurrency(b.reborrow(), req)?;
     write_commit_notices(b, &req.commit_notices)
+}
+
+/// Writes `AdapterExecuteRequest.locks` and `skipLockedStatements`.
+///
+/// # Errors
+///
+/// `invalid_params` when a list length does not fit the wire.
+fn write_concurrency(
+    mut b: adapter_execute_request_capnp::Builder<'_>,
+    req: &AdapterExecuteRequest,
+) -> Result<()> {
+    if !req.locks.is_empty() {
+        let count = u32::try_from(req.locks.len())
+            .map_err(|_| PluginError::invalid_params("too many transaction locks"))?;
+        let mut list = b.reborrow().init_locks(count);
+        for (i, lock) in (0..count).zip(&req.locks) {
+            list.set(i, lock.as_str());
+        }
+    }
+    if !req.skip_locked_statements.is_empty() {
+        let count = u32::try_from(req.skip_locked_statements.len())
+            .map_err(|_| PluginError::invalid_params("too many skip-locked statements"))?;
+        let mut list = b.init_skip_locked_statements(count);
+        for (i, index) in (0..count).zip(&req.skip_locked_statements) {
+            list.set(i, *index);
+        }
+    }
+    Ok(())
+}
+
+/// Reads and checks `AdapterExecuteRequest.locks` and
+/// `skipLockedStatements` against the request's statements
+/// ([`AdapterExecuteRequest::validate_concurrency`]).
+///
+/// # Errors
+///
+/// `invalid_params` when a name is malformed or a list is past its bound.
+fn read_concurrency(
+    r: adapter_execute_request_capnp::Reader<'_>,
+) -> Result<(Vec<crate::db_locks::TxnLockName>, Vec<u32>)> {
+    let max = crate::db_locks::MAX_TXN_LOCKS_PER_REQUEST;
+    let mut locks = Vec::new();
+    if r.has_locks() {
+        let list = r.get_locks().map_err(from_capnp)?;
+        if list.len() > max {
+            return Err(PluginError::invalid_params(format!(
+                "at most {max} transaction locks per request"
+            )));
+        }
+        for item in list.iter() {
+            locks.push(crate::db_locks::TxnLockName::parse(&text_of(
+                item.map_err(from_capnp)?,
+            ))?);
+        }
+    }
+    let mut skip_locked = Vec::new();
+    if r.has_skip_locked_statements() {
+        let list = r.get_skip_locked_statements().map_err(from_capnp)?;
+        if list.len() > max {
+            return Err(PluginError::invalid_params(format!(
+                "at most {max} skip-locked statements per request"
+            )));
+        }
+        skip_locked = list.iter().collect();
+    }
+    Ok((locks, skip_locked))
 }
 
 /// Writes `AdapterExecuteRequest.commitNotices`.
@@ -1091,7 +1162,8 @@ pub(super) fn read_adapter_execute_request(
     )?;
     let guest_receipt = read_adapter_receipt(r.get_receipt().map_err(from_capnp)?)?;
     let commit_notices = read_commit_notices(r, statements.len())?;
-    Ok(AdapterExecuteRequest {
+    let (locks, skip_locked_statements) = read_concurrency(r)?;
+    let req = AdapterExecuteRequest {
         request: ExecuteRequest {
             operation_id: text_of(r.get_operation_id().map_err(from_capnp)?),
             request_hash: text_of(r.get_request_hash().map_err(from_capnp)?),
@@ -1102,7 +1174,11 @@ pub(super) fn read_adapter_execute_request(
         proofs,
         isolation,
         commit_notices,
-    })
+        locks,
+        skip_locked_statements,
+    };
+    req.validate_concurrency()?;
+    Ok(req)
 }
 
 pub(crate) fn write_isolation(iso: IsolationReq) -> CapnpIsolationReq {

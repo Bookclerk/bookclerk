@@ -548,6 +548,8 @@ class DbValueGoldens(unittest.TestCase):
             "maxAdapterHandles": 32,
             "maxParameterSets": 10000,
             "bulkInsert": True,
+            "nativeTransactionLocks": True,
+            "skipLockedClaims": True,
         }
         self.assertEqual(decode_db_capabilities_reply(encode_db_capabilities_reply(caps)), caps)
         with self.assertRaises(PluginError) as ctx:

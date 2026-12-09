@@ -7783,22 +7783,56 @@ impl LibraryStore {
         req: bookclerk_plugin_abi::ExecuteRequest,
         max_result_rows: u32,
     ) -> Result<bookclerk_plugin_abi::ExecuteReply> {
+        self.execute_host_batch_with(
+            req,
+            crate::sql_plan::TxnConcurrency::default(),
+            max_result_rows,
+        )
+        .await
+    }
+
+    /// [`Self::execute_host_batch_limited`] with named transaction locks
+    /// and skip-locked claim statements
+    /// ([`crate::sql_plan::TxnConcurrency`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when typecheck, transport, or the engine rejects
+    /// the batch, or when `concurrency` is malformed.
+    pub(crate) async fn execute_host_batch_with(
+        &self,
+        req: bookclerk_plugin_abi::ExecuteRequest,
+        concurrency: crate::sql_plan::TxnConcurrency,
+        max_result_rows: u32,
+    ) -> Result<bookclerk_plugin_abi::ExecuteReply> {
+        let Some(exec) = &self.typed_exec else {
+            return crate::sql_plan::execute_typed_on_session_with(
+                &self.db,
+                &req,
+                concurrency,
+                max_result_rows,
+                crate::sql_plan::AtomicSession::default(),
+            )
+            .await;
+        };
         let envelope = bookclerk_db_exec::stamp_adapter_execute_with(
-            req.clone(),
+            req,
             crate::migrations::host_stamp_catalog(),
         )
-        .map_err(LibraryError::from_db_err)?;
-        if let Some(exec) = &self.typed_exec {
-            return exec.execute_typed(envelope).await.map_err(|err| {
-                let message = err.to_string();
-                if message.contains("unavailable") || message.contains("ambiguous") {
-                    LibraryError::Unavailable(message)
-                } else {
-                    LibraryError::Other(anyhow::anyhow!(message))
-                }
-            });
-        }
-        crate::sql_plan::execute_typed_on(&self.db, &req, max_result_rows).await
+        .map_err(LibraryError::from_db_err)?
+        .with_locks(concurrency.locks)
+        .with_skip_locked_statements(concurrency.skip_locked_statements);
+        envelope
+            .validate_concurrency()
+            .map_err(|err| LibraryError::from_db_err(sea_orm::DbErr::Custom(err.to_string())))?;
+        exec.execute_typed(envelope).await.map_err(|err| {
+            let message = err.to_string();
+            if message.contains("unavailable") || message.contains("ambiguous") {
+                LibraryError::Unavailable(message)
+            } else {
+                LibraryError::Other(anyhow::anyhow!(message))
+            }
+        })
     }
 }
 
