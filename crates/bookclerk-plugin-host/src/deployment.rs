@@ -2316,12 +2316,16 @@ async fn spawn_storage(
         )
         .await
     } else {
+        // Only the buckets carry over; the rest of the deployment's
+        // services go before the storage-only guest starts, as they did.
+        let buckets = services.buckets.clone();
+        drop(services);
         crate::host::spawn_deployed_storage(
             plugin,
             config,
             Some(store),
             instance_id.as_ref(),
-            services.buckets,
+            buckets,
             prepared,
         )
         .await
