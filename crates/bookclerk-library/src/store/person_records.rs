@@ -26,8 +26,8 @@
 //!   things by it first and by strong identifiers otherwise.
 //!
 //! A received record is taken only when it is newer than the one held for
-//! the same person, kind and key (last writer wins on the version), in one
-//! store transaction per frame whose receipt is the frame id. It is then
+//! the same person, kind and key (last writer wins on the version), each in
+//! one atomic batch whose statements are guarded by that version. It is then
 //! written into the person's own table through the same store writes the
 //! web app uses ([`LibraryStore::apply_pending_person_records`]), so that
 //! library's own events and taste counters move. That write adds a change

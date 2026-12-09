@@ -811,6 +811,216 @@ mod tests {
         assert_eq!(person_records_problem(&[rating], 1), Some("bad_rating"));
     }
 
+    /// One record of `state` at version 1.
+    fn one(record: PersonState) -> Vec<PersonRecord> {
+        vec![PersonRecord { hlc: at(1), record }]
+    }
+
+    /// An ASIN identifier with `value`.
+    fn asin_id(value: &str) -> LookupIdentifier {
+        LookupIdentifier {
+            scheme: LookupScheme::Asin,
+            value: value.into(),
+            marketplace: "us".into(),
+        }
+    }
+
+    #[test]
+    fn identifiers_key_by_the_strongest_scheme() {
+        let item = ItemRef {
+            catalog: None,
+            ids: vec![
+                LookupIdentifier {
+                    scheme: LookupScheme::Isbn,
+                    value: "9780000000002".into(),
+                    marketplace: String::new(),
+                },
+                LookupIdentifier {
+                    scheme: LookupScheme::OpenlibraryWork,
+                    value: "OL1W".into(),
+                    marketplace: String::new(),
+                },
+                LookupIdentifier {
+                    scheme: LookupScheme::OpenlibraryEdition,
+                    value: "OL1M".into(),
+                    marketplace: String::new(),
+                },
+            ],
+        };
+        assert_eq!(item.key().as_deref(), Some("openlibrary_edition::OL1M"));
+        for kind in [EntityKind::Series, EntityKind::Author, EntityKind::Narrator] {
+            assert_eq!(EntityKind::parse(kind.as_str()), Some(kind));
+        }
+        assert_eq!(EntityKind::parse("editor"), None);
+    }
+
+    #[test]
+    fn item_references_refuse_bad_catalog_ids_and_identifiers() {
+        let exclusion = |work: ItemRef| {
+            one(PersonState::Exclusion {
+                work,
+                state: Some(Present {}),
+            })
+        };
+        let bad_catalog = ItemRef {
+            catalog: Some("E0123456789ABCDEFGHJKMNPQRS".into()),
+            ids: Vec::new(),
+        };
+        assert_eq!(
+            person_records_problem(&exclusion(bad_catalog), 1),
+            Some("bad_catalog_id")
+        );
+        let many = ItemRef {
+            catalog: None,
+            ids: (0..=MAX_REF_IDENTIFIERS)
+                .map(|n| asin_id(&format!("B000{n}")))
+                .collect(),
+        };
+        assert_eq!(
+            person_records_problem(&exclusion(many), 1),
+            Some("too_many_identifiers")
+        );
+        let bad = ItemRef {
+            catalog: None,
+            ids: vec![asin_id("not an asin!")],
+        };
+        assert_eq!(
+            person_records_problem(&exclusion(bad), 1),
+            Some("bad_identifier")
+        );
+        let twice = ItemRef {
+            catalog: None,
+            ids: vec![asin_id("B0001"), asin_id("B0001")],
+        };
+        assert_eq!(
+            person_records_problem(&exclusion(twice), 1),
+            Some("duplicate_identifier")
+        );
+    }
+
+    #[test]
+    fn entity_references_refuse_bad_catalog_ids_and_identifiers() {
+        let follow = |catalog: Option<&str>, ids: Vec<EntityIdentifier>| {
+            one(PersonState::Follow {
+                entity: EntityRef {
+                    kind: EntityKind::Author,
+                    catalog: catalog.map(str::to_string),
+                    ids,
+                },
+                state: None,
+            })
+        };
+        let id = |value: &str| EntityIdentifier {
+            scheme: "audible".into(),
+            value: value.into(),
+            marketplace: "us".into(),
+        };
+        assert_eq!(
+            person_records_problem(&follow(Some("P0123456789ABCDEFGHJKMNPQRS"), Vec::new()), 1),
+            None
+        );
+        assert_eq!(
+            person_records_problem(&follow(Some("S0123456789ABCDEFGHJKMNPQRS"), Vec::new()), 1),
+            Some("bad_catalog_id")
+        );
+        assert_eq!(
+            person_records_problem(&follow(None, Vec::new()), 1),
+            Some("empty_reference")
+        );
+        let many = (0..=MAX_REF_IDENTIFIERS)
+            .map(|n| id(&format!("AU{n}")))
+            .collect();
+        assert_eq!(
+            person_records_problem(&follow(None, many), 1),
+            Some("too_many_identifiers")
+        );
+        assert_eq!(
+            person_records_problem(&follow(None, vec![id("bad value")]), 1),
+            Some("bad_identifier")
+        );
+        assert_eq!(
+            person_records_problem(&follow(None, vec![id("AU1"), id("AU1")]), 1),
+            Some("duplicate_identifier")
+        );
+        assert!(follow(None, vec![id("AU1")])[0].record.is_tombstone());
+    }
+
+    #[test]
+    fn bookmarks_tags_and_batch_sizes_have_limits() {
+        let bookmark = |bookmark: &str, position_ms: u64, title: &str| {
+            one(PersonState::Bookmark {
+                edition: asin("B0001"),
+                bookmark: bookmark.into(),
+                state: Some(BookmarkState {
+                    position_ms,
+                    title: title.into(),
+                }),
+            })
+        };
+        assert_eq!(
+            person_records_problem(&bookmark("bm-1", 5, "Ch 1"), 1),
+            None
+        );
+        assert_eq!(
+            person_records_problem(&bookmark("", 5, "Ch 1"), 1),
+            Some("bad_bookmark_id")
+        );
+        assert_eq!(
+            person_records_problem(&bookmark("bm-1", MAX_PERSON_MS + 1, "Ch 1"), 1),
+            Some("bad_position")
+        );
+        let long = "x".repeat(MAX_BOOKMARK_TITLE_BYTES + 1);
+        assert_eq!(
+            person_records_problem(&bookmark("bm-1", 5, &long), 1),
+            Some("bad_title")
+        );
+        let tags = |tags: Vec<String>| {
+            one(PersonState::TitleState {
+                work: asin("B0001"),
+                state: Some(TitleState {
+                    finished: false,
+                    rating_overall: None,
+                    rating_performance: None,
+                    rating_story: None,
+                    tags,
+                }),
+            })
+        };
+        assert_eq!(
+            person_records_problem(
+                &tags((0..=MAX_PERSON_TAGS).map(|n| format!("t{n}")).collect()),
+                1
+            ),
+            Some("too_many_tags")
+        );
+        assert_eq!(
+            person_records_problem(&tags(vec![String::new()]), 1),
+            Some("bad_tag")
+        );
+        assert_eq!(
+            person_records_problem(&tags(vec!["a".into(), "a".into()]), 1),
+            Some("duplicate_tag")
+        );
+        let records: Vec<PersonRecord> = (0..=MAX_PERSON_RECORDS)
+            .map(|n| PersonRecord {
+                hlc: at(1),
+                record: PersonState::Exclusion {
+                    work: asin(&format!("B{n:04}")),
+                    state: Some(Present {}),
+                },
+            })
+            .collect();
+        assert_eq!(
+            person_records_problem(&records, 1),
+            Some("too_many_records")
+        );
+        let huge = vec![b' '; MAX_PERSON_BATCH_BYTES + 1];
+        assert_eq!(
+            parse_person_records(&huge, 1),
+            Err(PersonBatchError::TooLarge)
+        );
+    }
+
     #[test]
     fn parsing_round_trips_an_accepted_batch() {
         let records = vec![PersonRecord {

@@ -161,6 +161,27 @@ async fn listening_crosses_a_branch_link_both_ways_without_echo() {
     // Applying it at B does not send it back.
     assert_eq!(sync.sync_once().await.unwrap(), (0, 0));
 
+    // A batch past the limits is refused before anything is stored.
+    let ahead = bookclerk_node_proto::PersonRecord {
+        hlc: bookclerk_node_proto::Hlc {
+            ms: now_ms() + bookclerk_node_proto::MAX_HLC_LEAD_MS + 60_000,
+            counter: 0,
+            origin: "lib-b".into(),
+        },
+        record: bookclerk_node_proto::PersonState::Exclusion {
+            work: bookclerk_node_proto::ItemRef {
+                catalog: None,
+                ids: vec![bookclerk_node_proto::LookupIdentifier {
+                    scheme: bookclerk_node_proto::LookupScheme::Asin,
+                    value: ASIN.into(),
+                    marketplace: "us".into(),
+                }],
+            },
+            state: Some(bookclerk_node_proto::Present {}),
+        },
+    };
+    assert!(sync.handle.person_push(vec![ahead]).await.is_err());
+
     // Leaving the library drops the link's exchange and what only it
     // brought to B.
     assert!(
