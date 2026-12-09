@@ -759,7 +759,7 @@ only that. The others check:
   direct loopback caller can send (the route's JSON extractor reads it
   before the token check). It is accepted exactly when it is one JSON
   object whose only key, written once, is `topics`, an array of strings each
-  naming a topic (`jobs`, `events`, `deliveries`, `control`, `links`), as
+  naming a topic (`jobs`, `events`, `deliveries`, `control`, `links`, `person`), as
   an untyped reading of the JSON and the oracle's own name table agree;
   an accepted body yields exactly the named topics. The shared oracle is
   `fuzz/oracles/local_wake_request.rs`, replayed from `bookclerk-library`.
