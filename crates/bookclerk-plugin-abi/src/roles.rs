@@ -9,15 +9,16 @@ use crate::generated::{
     AiModelList, AiRunOk, AiRunParams, AuthenticateUserParams, CatalogDetailParams, CatalogHit,
     CliInvokeParams, CliInvokeResult, CliSchema, DatabaseAdapterConfig, DeprovisionRequest,
     DownloadResult, EntityListing, EventAckParams, EventPollParams, ExpandCandidatesParams,
-    ExternalUser, FetchTitleParams, IngressHealth, Invocation, ListContributorParams,
-    ListDealsParams, ListSeriesParams, ListeningProgress, LoginCompleteParams, LoginParams,
-    LoginResult, LoginStartResult, MediaDownloadParams, MetadataChapters, MetadataChaptersParams,
-    MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered,
-    MetadataLookupParams, MetadataRecord, MetadataSearchParams, NotifyRaiseParams, NotifyRaised,
-    NotifySendParams, NotifySent, NotifyValidateParams, NotifyValidated, ObservabilityBatch,
-    ObservabilityOutcome, OriginHeader, PluginEvent, ProvisionRequest, Provisioned, PublishOk,
-    PurchaseHint, PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
-    QualityOffersResult, RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams,
+    ExternalUser, FeedList, FeedPage, FetchTitleParams, IngressHealth, Invocation,
+    ListContributorParams, ListDealsParams, ListSeriesParams, ListeningProgress,
+    LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, MediaDownloadParams,
+    MetadataChapters, MetadataChaptersParams, MetadataFileParseParams, MetadataFileParsed,
+    MetadataFileRenderParams, MetadataFileRendered, MetadataLookupParams, MetadataRecord,
+    MetadataSearchParams, NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent,
+    NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityOutcome, OriginHeader,
+    PluginEvent, ProvisionRequest, Provisioned, PublishOk, PurchaseHint, PurchaseHintParams,
+    PurchaseHintResult, PurchaseHintsParams, QualityOffersParams, QualityOffersResult,
+    ReadFeedParams, RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams,
     ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse,
     SocketClosed, SocketConnectRequest, SocketFrame, SocketInfo, SocketMessage, SocketMessageOk,
     SourceAccount, WebhookAckRequest, WebhookDelivered, WebhookPullPage, WebhookPullRequest,
@@ -903,6 +904,28 @@ pub trait ContentSource {
     /// The default answers `unsupported`.
     async fn list_contributor(&self, _params: ListContributorParams) -> Result<EntityListing> {
         Err(PluginError::unsupported("listContributor"))
+    }
+
+    /// The feeds this install offers, given its settings: ranked lists of
+    /// books the host shows as Discover shelves. The host asks only when the
+    /// guest declares `CatalogCapabilities.feeds`.
+    ///
+    /// # Errors
+    ///
+    /// The default answers `unsupported`.
+    async fn list_feeds(&self) -> Result<FeedList> {
+        Err(PluginError::unsupported("listFeeds"))
+    }
+
+    /// One page of one feed named by [`Self::list_feeds`], in list order.
+    /// The host asks only when the guest declares `CatalogCapabilities.feeds`.
+    ///
+    /// # Errors
+    ///
+    /// The default answers `unsupported`; an unknown `feed_id` answers
+    /// `not_found`.
+    async fn read_feed(&self, _params: ReadFeedParams) -> Result<FeedPage> {
+        Err(PluginError::unsupported("readFeed"))
     }
 
     /// The audio quality `params.account_id` would download for each title

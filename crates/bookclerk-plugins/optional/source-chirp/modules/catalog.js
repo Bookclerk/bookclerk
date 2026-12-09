@@ -1,9 +1,9 @@
 /**
  * Chirp's public catalog: search, title detail, related titles for
- * Discover, purchase lookups with prices, and deals. None of these need the
- * account's token.
+ * Discover, purchase lookups with prices, and its deal feeds. None of these
+ * need the account's token.
  */
-import { entityPageWindow, normalizeLanguage, } from "@bookclerk/plugin-sdk/workerd";
+import { PluginError, entityPageWindow, normalizeLanguage, } from "@bookclerk/plugin-sdk/workerd";
 import { RateLimited, asciiEqualIgnoreCase, readCatalogAudiobook, } from "./client.js";
 import { pointer, shapeError, trim } from "./parse.js";
 import { WEB_ORIGIN, applyPricing, catalogHit, languageMatches, listingHint, primaryAuthor, purchaseTitleMatches, } from "./records.js";
@@ -11,8 +11,8 @@ import { WEB_ORIGIN, applyPricing, catalogHit, languageMatches, listingHint, pri
 export const ID = "chirp";
 /** Titles a search returns when the host asks for `0`. */
 export const DEFAULT_SEARCH_LIMIT = 20;
-/** Deals returned when the host names no limit. */
-export const DEFAULT_LIST_DEALS_LIMIT = 20;
+/** Most top deals Chirp answers in one call. */
+const TOP_DEALS_MAX = 40;
 /** Most product ids priced in one aliased query. */
 export const PRICE_BATCH_IDS = 50;
 /** Most search matches a title lookup returns as priced records. */
@@ -355,32 +355,89 @@ export async function purchaseAnswers(client, queries, budgetMs = RESOLVE_BUDGET
     }
     return priceFound(client, found, queries);
 }
+/** Chirp's feeds: its top deals and its free titles. */
+export const FEEDS = [
+    {
+        feedId: "top-deals",
+        title: "Chirp deals right now",
+        subtitle: "Limited-time audiobook deals",
+        kind: "deals",
+        regions: [],
+        languages: [],
+        attribution: { label: "Chirp" },
+        mediaKinds: ["audio"],
+    },
+    {
+        feedId: "free-deals",
+        title: "Free on Chirp",
+        subtitle: "Audiobooks Chirp gives away",
+        kind: "deals",
+        regions: [],
+        languages: [],
+        attribution: { label: "Chirp" },
+        mediaKinds: ["audio"],
+    },
+];
 /**
- * Chirp's deals: top deals, topped up with free titles.
+ * The feeds Chirp publishes.
+ *
+ * @returns Its two deal feeds.
+ */
+export function listFeeds() {
+    return { feeds: FEEDS.map((feed) => ({ ...feed })) };
+}
+/** Most entries one feed page holds: the host's `MAX_FEED_PAGE`. */
+export const FEED_PAGE_MAX = 200;
+/**
+ * One page of a feed, in Chirp's order: each product once, ranked from 1
+ * across pages. Chirp answers the whole list in one call; a page that
+ * stops before its end names the next one by a cursor holding how many
+ * products came before it.
  *
  * @param client - The API client.
- * @param limit - Most hits to return.
- * @returns The hits, each product once.
+ * @param params - Which feed, the cursor from the last page (`""` for the
+ *   first), and how many entries at most (`0` for the default,
+ *   {@link FEED_PAGE_MAX}; a larger limit is cut to it).
+ * @returns The page, with `nextCursor` while products remain.
+ * @throws PluginError `not_found` for a feed Chirp does not publish, and
+ *   `invalid_cursor` for a cursor this function did not give.
  */
-export async function listDeals(client, limit) {
-    if (limit === 0)
-        return [];
-    const hits = [];
-    const seen = new Set();
-    const take = (books, origin) => {
-        for (const book of books) {
-            if (hits.length >= limit)
-                break;
-            // Free titles often repeat a top deal; skip the repeat, keep going.
-            if (seen.has(book.id))
-                continue;
-            seen.add(book.id);
-            hits.push(catalogHit(book, origin));
-        }
-    };
-    take((await client.topDeals(Math.min(limit, 40)).catch(() => undefined)) ?? [], "chirp top deals");
-    if (hits.length < limit) {
-        take((await client.freeDeals().catch(() => undefined)) ?? [], "chirp free deals");
+export async function readFeed(client, params) {
+    let books;
+    let origin;
+    switch (params.feedId) {
+        case "top-deals":
+            books = await client.topDeals(TOP_DEALS_MAX);
+            origin = "chirp top deals";
+            break;
+        case "free-deals":
+            books = await client.freeDeals();
+            origin = "chirp free deals";
+            break;
+        default:
+            throw PluginError.fromWire("not_found", `no feed ${params.feedId}`);
     }
-    return hits;
+    let skip = 0;
+    if (params.cursor !== "") {
+        if (!/^[1-9][0-9]{0,8}$/.test(params.cursor)) {
+            throw PluginError.fromWire("invalid_cursor", "not a Chirp feed cursor");
+        }
+        skip = Number(params.cursor);
+    }
+    const limit = params.limit > 0 ? Math.min(params.limit, FEED_PAGE_MAX) : FEED_PAGE_MAX;
+    const seen = new Set();
+    const entries = [];
+    for (const book of books) {
+        if (seen.has(book.id))
+            continue;
+        seen.add(book.id);
+        // `seen.size` is this product's rank in the whole list.
+        if (seen.size <= skip)
+            continue;
+        if (entries.length >= limit) {
+            return { entries, nextCursor: String(skip + entries.length) };
+        }
+        entries.push({ rank: seen.size, hit: catalogHit(book, origin) });
+    }
+    return { entries };
 }

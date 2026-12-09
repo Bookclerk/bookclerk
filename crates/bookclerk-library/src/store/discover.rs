@@ -1812,7 +1812,40 @@ impl LibraryStore {
         Ok(())
     }
 
-    /// Deletes cached storefront answers fetched before `cutoff`.
+    /// Moves the fetch time of the cached storefront answer `call_key` to
+    /// `at`, as if it had been fetched then. Test support only.
+    ///
+    /// # Panics
+    ///
+    /// When the write fails.
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(clippy::expect_used)] // Test support: a failed fixture write is a test failure.
+    pub async fn backdate_discover_store_call_for_test(&self, call_key: &str, at: DateTime<Utc>) {
+        self.execute_host_batch(batch::request(
+            &format!("store-call-backdate-{}", uuid::Uuid::new_v4()),
+            vec![batch::exec(
+                "UPDATE discover_store_calls SET fetched_at = ? WHERE call_key = ?",
+                vec![batch::text(&at.to_rfc3339()), batch::text(call_key)],
+            )],
+        ))
+        .await
+        .expect("backdate the cached store call");
+    }
+
+    /// Deletes cached storefront answers fetched before `cutoff`, except a
+    /// store feed's answer, kept until `feed_cutoff`.
+    ///
+    /// A feed may declare a refresh interval longer than the daily
+    /// `cutoff` (up to a month), and Discover reuses its answer for that
+    /// long; an answer whose call key a stored feed descriptor
+    /// (`store_feeds`) names therefore goes only once it is older than
+    /// `feed_cutoff`, the longest interval honoured. The answer of a feed
+    /// the store no longer lists goes at `cutoff` like any other.
+    ///
+    /// # Arguments
+    ///
+    /// * `cutoff` - Answers fetched before this go.
+    /// * `feed_cutoff` - A store feed's answers fetched before this go.
     ///
     /// # Returns
     ///
@@ -1821,26 +1854,41 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn prune_discover_store_calls(&self, cutoff: DateTime<Utc>) -> Result<u64> {
-        // The hits first, so a backend that does not enforce the cascade
-        // keeps no orphans either.
+    pub async fn prune_discover_store_calls(
+        &self,
+        cutoff: DateTime<Utc>,
+        feed_cutoff: DateTime<Utc>,
+    ) -> Result<u64> {
+        // The call rows first, by one reading of `store_feeds`; then every
+        // hit whose call row is gone, so a backend that does not enforce
+        // the cascade keeps no orphans either. The second statement reads
+        // only the call rows, never `store_feeds` again, so a feed listing
+        // that changes between the two statements cannot take the hits of
+        // a call row the first kept. A store answer's hits are written only
+        // while its call row stands, so a hit with no call row is always an
+        // orphan.
         let cutoff_text = cutoff.to_rfc3339();
+        let feed_cutoff_text = feed_cutoff.to_rfc3339();
         let operation_id = format!("discover-store-call-prune-{}", uuid::Uuid::new_v4());
-        self.execute_host_batch(batch::request(
-            &operation_id,
-            vec![batch::exec(
-                "DELETE FROM discover_store_call_hits WHERE call_key IN \
-                 (SELECT call_key FROM discover_store_calls WHERE fetched_at < ?)",
-                vec![batch::text(&cutoff_text)],
-            )],
-        ))
-        .await?;
-        let res = discover_store_calls::Entity::delete_many()
-            .filter(discover_store_calls::Column::FetchedAt.lt(cutoff.to_rfc3339()))
-            .exec(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(res.rows_affected)
+        let reply = self
+            .execute_host_batch(batch::request(
+                &operation_id,
+                vec![
+                    batch::exec(
+                        "DELETE FROM discover_store_calls WHERE \
+                         (fetched_at < ? AND call_key NOT IN (SELECT call_key FROM store_feeds)) \
+                         OR fetched_at < ?",
+                        vec![batch::text(&cutoff_text), batch::text(&feed_cutoff_text)],
+                    ),
+                    batch::exec(
+                        "DELETE FROM discover_store_call_hits WHERE call_key NOT IN \
+                         (SELECT call_key FROM discover_store_calls)",
+                        vec![],
+                    ),
+                ],
+            ))
+            .await?;
+        Ok(batch::rows_affected(&reply, 0))
     }
 
     /// Stores (or replaces) one subject's ranked feed.
@@ -2899,14 +2947,14 @@ mod tests {
             .is_none());
         assert_eq!(
             store
-                .prune_discover_store_calls(Utc::now() - day)
+                .prune_discover_store_calls(Utc::now() - day, Utc::now() - day)
                 .await
                 .unwrap(),
             0
         );
         assert_eq!(
             store
-                .prune_discover_store_calls(Utc::now() + day)
+                .prune_discover_store_calls(Utc::now() + day, Utc::now() + day)
                 .await
                 .unwrap(),
             1

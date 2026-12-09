@@ -4,7 +4,7 @@
  * Exports the `storefront` entrypoint `plugin.toml` declares: sign-in with
  * email and password, paged library scans (hash deltas in the `SCAN_STATE`
  * database), streamed title downloads, and the public catalog (search,
- * detail, Discover candidates, batched purchase lookups and deals). This
+ * detail, Discover candidates, batched purchase lookups and deal feeds). This
  * module only reads the instance's settings and hands each call to its
  * module.
  */
@@ -21,8 +21,9 @@ import {
   type EntityListing,
   type ExpandCandidatesParams,
   type FetchTitleParams,
+  type FeedList,
+  type FeedPage,
   type HealthOk,
-  type ListDealsParams,
   type ListSeriesParams,
   type LoginParams,
   type LoginResult,
@@ -32,6 +33,7 @@ import {
   type PurchaseHintAnswer,
   type PurchaseHintParams,
   type PurchaseHintsParams,
+  type ReadFeedParams,
   type ScanPage,
   type ScanParams,
   type SearchCatalogParams,
@@ -40,13 +42,13 @@ import {
 import type { Env } from "../bookclerk-configuration.js";
 
 import {
-  DEFAULT_LIST_DEALS_LIMIT,
   ID,
   catalogDetail,
   expandCandidates,
-  listDeals,
+  listFeeds,
   listSeries,
   purchaseAnswers,
+  readFeed,
   searchCatalog,
 } from "./catalog.ts";
 import { ChirpClient, graphqlUrl } from "./client.ts";
@@ -135,9 +137,22 @@ export class Storefront extends StorefrontEntrypoint<Env> {
   override listSeries(params: ListSeriesParams): Promise<EntityListing> {
     return listSeries(this.#catalog(), params);
   }
-  /** @inheritDoc */
-  override listDeals(params: ListDealsParams): Promise<CatalogHit[]> {
-    return listDeals(this.#catalog(), params.limit ?? DEFAULT_LIST_DEALS_LIMIT);
+  /**
+   * Chirp's deal feeds.
+   *
+   * @returns Its top deals and its free titles.
+   */
+  override listFeeds(): Promise<FeedList> {
+    return Promise.resolve(listFeeds());
+  }
+  /**
+   * One deal feed, whole, in Chirp's order.
+   *
+   * @param params - Which feed.
+   * @returns The page.
+   */
+  override readFeed(params: ReadFeedParams): Promise<FeedPage> {
+    return readFeed(this.#catalog(), params);
   }
 }
 
@@ -175,6 +190,8 @@ export default class ChirpPlugin extends BookclerkEntrypoint<Env> {
         seriesListing: true,
         contributorListing: false,
         relatedListing: true,
+        // Its top deals and free titles, each a Discover shelf.
+        feeds: true,
       },
     });
   }

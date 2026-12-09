@@ -183,8 +183,10 @@ pub struct Recommendation {
     /// Categories/subjects copied from the taste seed that produced this hit.
     #[schema(example = "Science Fiction & Fantasy > Science Fiction")]
     pub seed_categories: Option<String>,
-    /// Stable shelf-kind tags for prefs (`finish_series`, `author`, `chirp_deals`, …).
+    /// Stable shelf-kind tags for prefs (`finish_series`, `author`, …).
     /// Dynamic shelf titles stay in `build_discover_feed`; membership uses these.
+    /// Store feed shelves are the exception: a card sits on one by the
+    /// feed's ranks of its store editions, and carries no `feed` tag.
     #[serde(default)]
     #[schema(example = json!(["finish_series", "author"]))]
     pub categories: Vec<String>,
@@ -475,7 +477,7 @@ pub async fn recommend(
     opts: &RecommendOptions,
 ) -> Result<Vec<Recommendation>> {
     let books = household_taste(library).await?;
-    let mut recs = recommend_all(library, registry, &books, opts).await?;
+    let (mut recs, _) = recommend_all(library, registry, &books, opts).await?;
     recs.truncate(opts.limit);
     Ok(recs)
 }
@@ -502,7 +504,7 @@ pub async fn recommend_feed(
 ) -> Result<crate::shelves::DiscoverFeed> {
     // One library read serves both the candidates and the shelf taste.
     let books = household_taste(library).await?;
-    let recs = recommend_all(library, registry, &books, opts).await?;
+    let (recs, feeds) = recommend_all(library, registry, &books, opts).await?;
     let listening = load_listening(library, opts).await?;
     let taste = shelf_taste(&books, &TasteWeights::new(), &listening);
     Ok(feed_from_recommendations(
@@ -511,6 +513,7 @@ pub async fn recommend_feed(
         opts,
         crate::shelves::ShelfLayout::partitioned(opts.limit.clamp(12, 48)),
         &[],
+        &feeds,
     ))
 }
 
@@ -525,14 +528,23 @@ pub async fn recommend_feed(
 /// * `layout` - How deep shelves go and how much of each row is fresh.
 /// * `previous` - Shelf ids of the feed this one replaces, so its headings
 ///   hold still.
+/// * `feeds` - The stores' ranked lists, one shelf each.
 pub(crate) fn feed_from_recommendations(
     recs: &[Recommendation],
     taste: &crate::shelves::ShelfTaste,
     opts: &RecommendOptions,
     layout: crate::shelves::ShelfLayout,
     previous: &[String],
+    feeds: &[crate::shelves::FeedShelf],
 ) -> crate::shelves::DiscoverFeed {
-    crate::shelves::build_discover_feed_with(recs, taste, layout, previous, &opts.disabled_shelves)
+    crate::shelves::build_discover_feed_with(
+        recs,
+        taste,
+        layout,
+        previous,
+        &opts.disabled_shelves,
+        feeds,
+    )
 }
 
 /// Ranks every entry of the shared request queue against **household**
@@ -628,7 +640,8 @@ async fn load_listening(
     ListeningSignal::load(library, rows).await
 }
 
-/// Full scored candidate pool (not truncated) used by flat list + shelves.
+/// Full scored candidate pool (not truncated) used by flat list + shelves,
+/// and one shelf per feed the stores publish.
 ///
 /// `books` is the library as the caller read it, so one call reads it once.
 async fn recommend_all(
@@ -636,13 +649,16 @@ async fn recommend_all(
     registry: &SourceRegistry,
     books: &[TasteTitle],
     opts: &RecommendOptions,
-) -> Result<Vec<Recommendation>> {
+) -> Result<(Vec<Recommendation>, Vec<crate::shelves::FeedShelf>)> {
     let (owned_asins, owned_isbns, owned_product_keys) = owned_identity_sets(books);
 
     let listening = load_listening(library, opts).await?;
     let seeds = select_taste_seeds(books, &engagement_by_book(&listening));
     let mut candidates = Vec::new();
-    if opts.fetch_storefront_candidates && !seeds.is_empty() {
+    let mut feeds = Vec::new();
+    // A library with no taste seeds yet still asks the storefronts: their
+    // feeds and deals need no seed.
+    if opts.fetch_storefront_candidates {
         let fetch_opts = CandidateFetchOptions {
             region: opts.region.clone(),
             seed_limit: opts.storefront_seed_limit,
@@ -651,17 +667,17 @@ async fn recommend_all(
             ..CandidateFetchOptions::default()
         };
         candidates = gather_storefront_candidates(
-            library,
             registry,
             &seeds,
             &owned_asins,
             &owned_isbns,
             &owned_product_keys,
             &fetch_opts,
+            &mut feeds,
         )
         .await?;
     }
-    rank_candidates(
+    let recs = rank_candidates(
         library,
         registry,
         &reader_languages(books),
@@ -670,7 +686,8 @@ async fn recommend_all(
         candidates,
         opts,
     )
-    .await
+    .await?;
+    Ok((recs, feeds))
 }
 
 /// Strongest listening engagement per book uuid (rows without a book are skipped).
@@ -802,10 +819,6 @@ pub(crate) async fn rank_candidates(
             score += genres.score;
             reasons.extend(genres.reasons);
             push_shelf_category(&mut categories, "genre");
-        }
-        if c.origin.contains("chirp top deals") || c.origin.contains("chirp free deals") {
-            score += 1.5;
-            push_shelf_category(&mut categories, "chirp_deals");
         }
         if c.origin.contains("related") {
             push_shelf_category(&mut categories, "because");

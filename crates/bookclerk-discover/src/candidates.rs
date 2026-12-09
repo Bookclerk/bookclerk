@@ -1,13 +1,14 @@
 //! Storefront candidate discovery (titles not yet owned).
 //!
 //! Seeds from local taste (finished / rated / listening), then expands via
-//! registered [`ContentSource`] plugins only (`expand_candidates` / `list_deals`).
+//! registered [`ContentSource`] plugins only (`expand_candidates`, and
+//! `listFeeds` / `readFeed` or `list_deals`).
 //!
 //! Local embeddings and ownership filters evaluate those remote hits.
 
 use std::collections::{HashMap, HashSet};
 
-use bookclerk_library::{LibraryStore, TasteTitle};
+use bookclerk_library::TasteTitle;
 use bookclerk_source::{CatalogHit, ExpandSeed, SourceRegistry};
 
 use crate::error::Result;
@@ -164,13 +165,14 @@ impl Default for CandidateFetchOptions {
 ///
 /// # Arguments
 ///
-/// * `library` - Open library store used for reads/writes.
 /// * `registry` - Configured content-source or integration registry.
 /// * `seeds` - `seeds` input for this call.
 /// * `owned_asins` - String `owned_asins` for this call.
 /// * `owned_isbns` - String `owned_isbns` for this call.
 /// * `owned_product_keys` - String `owned_product_keys` for this call.
 /// * `opts` - Options struct for this operation.
+/// * `feeds` - Receives one shelf per feed a store publishes; such a store
+///   gives its feeds' audio entries as candidates instead of `list_deals`.
 ///
 /// # Returns
 ///
@@ -180,13 +182,13 @@ impl Default for CandidateFetchOptions {
 ///
 /// Returns an error when the underlying I/O, parse, network, or store operation fails.
 pub async fn gather_storefront_candidates(
-    _library: &LibraryStore,
     registry: &SourceRegistry,
     seeds: &[TasteTitle],
     owned_asins: &HashSet<String>,
     owned_isbns: &HashSet<String>,
     owned_product_keys: &HashSet<String>,
     opts: &CandidateFetchOptions,
+    feeds: &mut Vec<crate::shelves::FeedShelf>,
 ) -> Result<Vec<StorefrontCandidate>> {
     let mut by_key: HashMap<String, StorefrontCandidate> = HashMap::new();
     let mut remote_calls = 0usize;
@@ -255,6 +257,30 @@ pub async fn gather_storefront_candidates(
                 break;
             }
             let id = source.id();
+            // A store that publishes feeds publishes its deals as one:
+            // each feed's first page gives candidates and a shelf.
+            if source.answers_feeds() {
+                for (hits, shelf) in read_store_feeds(
+                    source.as_ref(),
+                    &opts.region,
+                    opts.max_remote_calls,
+                    &mut remote_calls,
+                )
+                .await
+                {
+                    for hit in hits {
+                        insert_candidate(
+                            &mut by_key,
+                            hit_to_candidate(id, hit),
+                            owned_asins,
+                            owned_isbns,
+                            owned_product_keys,
+                        );
+                    }
+                    merge_feed_shelf(feeds, shelf);
+                }
+                continue;
+            }
             let deal_limit = opts.max_remote_calls.saturating_sub(remote_calls).min(32);
             match source.list_deals(deal_limit).await {
                 Ok(hits) => {
@@ -287,6 +313,118 @@ pub async fn gather_storefront_candidates(
         "gathered storefront recommendation candidates"
     );
     Ok(by_key.into_values().collect())
+}
+
+/// Reads the feeds `source` publishes for `region`, page by page (at most
+/// the daemon's page and entry caps), while `remote_calls` stays under
+/// `max_calls`: each feed's audio entries
+/// as catalog hits (origin `on {title}`, rank as `rank_hint`) and its
+/// shelf. Failed calls are logged and skipped, and a feed read only in
+/// part (a failed page, or a budget that ran out with a cursor left) is
+/// dropped.
+async fn read_store_feeds(
+    source: &dyn bookclerk_source::ContentSource,
+    region: &str,
+    max_calls: usize,
+    remote_calls: &mut usize,
+) -> Vec<(Vec<CatalogHit>, crate::shelves::FeedShelf)> {
+    let id = source.id();
+    *remote_calls += 1;
+    let listed = match source.list_feeds().await {
+        Ok(listed) => listed,
+        Err(err) => {
+            tracing::debug!(source = %id, error = %err, "source listFeeds failed");
+            return Vec::new();
+        }
+    };
+    let mut out = Vec::new();
+    for feed in listed.into_iter().filter(|f| {
+        f.regions.is_empty() || f.regions.iter().any(|r| r.eq_ignore_ascii_case(region))
+    }) {
+        if *remote_calls >= max_calls {
+            break;
+        }
+        let mut ranks = HashMap::new();
+        let mut hits = Vec::new();
+        let mut cursor = String::new();
+        // Audio entries read, compilations included: the entry cap counts
+        // them as the daemon does, before compilations are left out.
+        let mut audio = 0usize;
+        // Whether the read reached the feed's end, its entry cap or the
+        // page cap; a page that failed or a budget that ran out with a
+        // cursor left does not.
+        let mut finished = false;
+        // Pages in order while the budget lasts, within the same page and
+        // entry caps as the daemon: a feed whose first pages hold no audio
+        // can still fill a shelf from later ones.
+        for page in 0..crate::precompute::FEED_MAX_PAGES {
+            if page > 0 && *remote_calls >= max_calls {
+                break;
+            }
+            *remote_calls += 1;
+            let query = bookclerk_source::FeedQuery {
+                feed_id: feed.feed_id.clone(),
+                region: region.to_string(),
+                cursor: std::mem::take(&mut cursor),
+                limit: 0,
+            };
+            let read = match source.read_feed(&query).await {
+                Ok(Some(read)) => read,
+                Ok(None) => {
+                    finished = true;
+                    break;
+                }
+                Err(err) => {
+                    tracing::debug!(source = %id, error = %err, "source readFeed failed");
+                    break;
+                }
+            };
+            for entry in read.entries {
+                if audio >= crate::precompute::FEED_MAX_ENTRIES {
+                    break;
+                }
+                if entry.hit.media_kind != bookclerk_source::records::MediaKind::Audio {
+                    continue;
+                }
+                audio += 1;
+                if looks_like_compilation(&entry.hit.title) {
+                    continue;
+                }
+                let mut hit = entry.hit;
+                hit.origin = format!("on {}", feed.title);
+                hit.rank_hint = Some(entry.rank);
+                ranks
+                    .entry((id.to_string(), hit.product_id.clone()))
+                    .and_modify(|r: &mut u32| *r = (*r).min(entry.rank))
+                    .or_insert(entry.rank);
+                hits.push(hit);
+            }
+            match read.next_cursor {
+                Some(next) if audio < crate::precompute::FEED_MAX_ENTRIES => {
+                    cursor = next;
+                    // The page cap ends every read, the daemon's too.
+                    finished = page + 1 == crate::precompute::FEED_MAX_PAGES;
+                }
+                _ => {
+                    finished = true;
+                    break;
+                }
+            }
+        }
+        // A list read only in part (a failed page, or a budget that left a
+        // cursor unread) is not shown, as on the daemon.
+        if !finished {
+            continue;
+        }
+        let shelf = crate::shelves::FeedShelf {
+            id: crate::shelves::FeedShelf::shelf_id(source.id(), &feed.feed_id),
+            title: feed.title,
+            subtitle: Some(feed.attribution.label),
+            ranks,
+        };
+        out.push((hits, shelf));
+    }
+    out
 }
 
 /// Whether this storefront id is included in the current candidate fetch options.
@@ -878,6 +1016,28 @@ pub fn select_taste_seeds(
     scored.into_iter().map(|(_, b)| b.clone()).collect()
 }
 
+/// Adds `shelf` to `feeds`, merged into a shelf of the same id when one
+/// is there: two instances of one storefront that publish the same feed
+/// share its shelf, each store edition at its best rank, as the daemon's
+/// stored feed shelves do.
+///
+/// # Arguments
+///
+/// * `feeds` - The shelves gathered so far.
+/// * `shelf` - The shelf of one more feed read.
+fn merge_feed_shelf(feeds: &mut Vec<crate::shelves::FeedShelf>, shelf: crate::shelves::FeedShelf) {
+    let Some(have) = feeds.iter_mut().find(|f| f.id == shelf.id) else {
+        feeds.push(shelf);
+        return;
+    };
+    for (edition, rank) in shelf.ranks {
+        have.ranks
+            .entry(edition)
+            .and_modify(|r| *r = (*r).min(rank))
+            .or_insert(rank);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1220,5 +1380,23 @@ mod tests {
         let languages: HashSet<Option<String>> = map.values().map(|c| c.language.clone()).collect();
         assert!(languages.contains(&Some("English".into())));
         assert!(languages.contains(&Some("Spanish".into())));
+    }
+    #[test]
+    fn feed_shelves_of_one_id_merge_at_each_editions_best_rank() {
+        let shelf = |ranks: &[(&str, u32)]| crate::shelves::FeedShelf {
+            id: "feed:chirp:top".into(),
+            title: "Top".into(),
+            subtitle: None,
+            ranks: ranks
+                .iter()
+                .map(|(p, r)| (("chirp".to_string(), (*p).to_string()), *r))
+                .collect(),
+        };
+        let mut feeds = Vec::new();
+        merge_feed_shelf(&mut feeds, shelf(&[("a", 1), ("b", 2)]));
+        merge_feed_shelf(&mut feeds, shelf(&[("b", 1), ("c", 3)]));
+        assert_eq!(feeds.len(), 1);
+        let rank = |p: &str| feeds[0].ranks[&("chirp".to_string(), p.to_string())];
+        assert_eq!((rank("a"), rank("b"), rank("c")), (1, 1, 3));
     }
 }

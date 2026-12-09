@@ -1421,6 +1421,41 @@ export interface ContentSourceListContributorResults {
 }
 
 /**
+ * Params envelope of `ContentSource.listFeeds`.
+ *
+ * @internal
+ */
+export interface ContentSourceListFeedsParams {
+}
+
+/**
+ * Results envelope of `ContentSource.listFeeds`.
+ *
+ * @internal
+ */
+export interface ContentSourceListFeedsResults {
+  result: T.FeedListReply;
+}
+
+/**
+ * Params envelope of `ContentSource.readFeed`.
+ *
+ * @internal
+ */
+export interface ContentSourceReadFeedParams {
+  params: T.ReadFeedParams;
+}
+
+/**
+ * Results envelope of `ContentSource.readFeed`.
+ *
+ * @internal
+ */
+export interface ContentSourceReadFeedResults {
+  result: T.FeedPageReply;
+}
+
+/**
  * Params envelope of `RemoteLibrary.health`.
  *
  * @internal
@@ -5612,6 +5647,7 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
     s.setBool(5, v.seriesListing ?? false);
     s.setBool(6, v.contributorListing ?? false);
     s.setBool(7, v.relatedListing ?? false);
+    s.setBool(8, v.feeds ?? false);
   },
   read(s, caps) {
     void caps;
@@ -5624,6 +5660,7 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
       seriesListing: s.getBool(5),
       contributorListing: s.getBool(6),
       relatedListing: s.getBool(7),
+      feeds: s.getBool(8),
     };
   },
 };
@@ -7877,6 +7914,285 @@ export const EntityListingReplyCodec: StructCodec<T.EntityListingReply> = {
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
         throw unknownUnion("EntityListingReply", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `FeedAttribution` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const FeedAttributionCodec: StructCodec<T.FeedAttribution> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.label ?? "");
+    if (v.url !== undefined) {
+      s.setText(1, v.url ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.FeedAttribution = {
+      label: s.getText(0),
+    };
+    const urlValue = s.getText(1);
+    if (!(urlValue === "")) {
+      out.url = urlValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `FeedDescriptor` (1 data words, 7 pointers).
+ *
+ * @internal
+ */
+export const FeedDescriptorCodec: StructCodec<T.FeedDescriptor> = {
+  dataWords: 1,
+  pointerCount: 7,
+  write(s, v, caps) {
+    s.setText(0, v.feedId ?? "");
+    s.setText(1, v.title ?? "");
+    if (v.subtitle !== undefined) {
+      s.setText(2, v.subtitle ?? "");
+    }
+    s.setUint16(0, ord(A.FEED_KINDS, v.kind ?? A.FEED_KINDS[0]!, "FeedKind"));
+    s.setTextList(3, v.regions ?? []);
+    s.setTextList(4, v.languages ?? []);
+    if (v.refreshEveryHours !== undefined) {
+      s.setUint32(1, v.refreshEveryHours ?? 0);
+    }
+    if (v.attribution != null) {
+      FeedAttributionCodec.write(s.initStruct(5, 0, 2), v.attribution, caps);
+    }
+    s.setUint16List(6, (v.mediaKinds ?? []).map((v) => ord(A.MEDIA_KINDS, v, "MediaKind")));
+  },
+  read(s, caps) {
+    const out: T.FeedDescriptor = {
+      feedId: s.getText(0),
+      title: s.getText(1),
+      kind: fromOrd(A.FEED_KINDS, s.getUint16(0), "FeedKind"),
+      regions: s.getTextList(3),
+      languages: s.getTextList(4),
+      attribution: FeedAttributionCodec.read(s.getStruct(5, 0, 2), caps),
+      mediaKinds: s.getUint16List(6).map((v) => fromOrd(A.MEDIA_KINDS, v, "MediaKind")),
+    };
+    const subtitleValue = s.getText(2);
+    if (!(subtitleValue === "")) {
+      out.subtitle = subtitleValue;
+    }
+    const refreshEveryHoursValue = s.getUint32(1);
+    if (!(refreshEveryHoursValue === 0)) {
+      out.refreshEveryHours = refreshEveryHoursValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `FeedList` (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const FeedListCodec: StructCodec<T.FeedList> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    {
+      const list = v.feeds ?? [];
+      const items = s.initStructList(0, list.length, 1, 7);
+      for (let i = 0; i < items.length; i++) {
+        FeedDescriptorCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      feeds: s.getStructList(0, 1, 7).map((item) => FeedDescriptorCodec.read(item, caps)),
+    };
+  },
+};
+
+/**
+ * Wire codec for `FeedListReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const FeedListReplyCodec: StructCodec<T.FeedListReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          FeedListCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("FeedListReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: FeedListCodec.read(s.getStruct(0, 0, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("FeedListReply", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `ReadFeedParams` (1 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const ReadFeedParamsCodec: StructCodec<T.ReadFeedParams> = {
+  dataWords: 1,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.feedId ?? "");
+    s.setText(1, v.region ?? "");
+    s.setText(2, v.cursor ?? "");
+    s.setUint32(0, v.limit ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      feedId: s.getText(0),
+      region: s.getText(1),
+      cursor: s.getText(2),
+      limit: s.getUint32(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for `FeedEntry` (2 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const FeedEntryCodec: StructCodec<T.FeedEntry> = {
+  dataWords: 2,
+  pointerCount: 1,
+  write(s, v, caps) {
+    s.setUint32(0, v.rank ?? 0);
+    if (v.previousRank !== undefined) {
+      s.setUint32(1, v.previousRank ?? 0);
+    }
+    if (v.weeksOnList !== undefined) {
+      s.setUint32(2, v.weeksOnList ?? 0);
+    }
+    if (v.hit != null) {
+      CatalogHitCodec.write(s.initStruct(0, 6, 18), v.hit, caps);
+    }
+  },
+  read(s, caps) {
+    const out: T.FeedEntry = {
+      rank: s.getUint32(0),
+      hit: CatalogHitCodec.read(s.getStruct(0, 6, 18), caps),
+    };
+    const previousRankValue = s.getUint32(1);
+    if (!(previousRankValue === 0)) {
+      out.previousRank = previousRankValue;
+    }
+    const weeksOnListValue = s.getUint32(2);
+    if (!(weeksOnListValue === 0)) {
+      out.weeksOnList = weeksOnListValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `FeedPage` (0 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const FeedPageCodec: StructCodec<T.FeedPage> = {
+  dataWords: 0,
+  pointerCount: 3,
+  write(s, v, caps) {
+    if (v.listDate !== undefined) {
+      s.setText(0, v.listDate ?? "");
+    }
+    {
+      const list = v.entries ?? [];
+      const items = s.initStructList(1, list.length, 2, 1);
+      for (let i = 0; i < items.length; i++) {
+        FeedEntryCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    if (v.nextCursor !== undefined) {
+      s.setText(2, v.nextCursor ?? "");
+    }
+  },
+  read(s, caps) {
+    const out: T.FeedPage = {
+      entries: s.getStructList(1, 2, 1).map((item) => FeedEntryCodec.read(item, caps)),
+    };
+    const listDateValue = s.getText(0);
+    if (!(listDateValue === "")) {
+      out.listDate = listDateValue;
+    }
+    const nextCursorValue = s.getText(2);
+    if (!(nextCursorValue === "")) {
+      out.nextCursor = nextCursorValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `FeedPageReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const FeedPageReplyCodec: StructCodec<T.FeedPageReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          FeedPageCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("FeedPageReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: FeedPageCodec.read(s.getStruct(0, 0, 3), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("FeedPageReply", disc);
     }
   },
 };
@@ -17504,6 +17820,86 @@ export const ContentSourceListContributorResultsCodec: StructCodec<ContentSource
   read(s, caps) {
     return {
       result: EntityListingReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.listFeeds` params envelope (0 data words, 0 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceListFeedsParamsCodec: StructCodec<ContentSourceListFeedsParams> = {
+  dataWords: 0,
+  pointerCount: 0,
+  write(s, v, caps) {
+    void s;
+    void v;
+    void caps;
+  },
+  read(s, caps) {
+    void caps;
+    void s;
+    return {};
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.listFeeds` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceListFeedsResultsCodec: StructCodec<ContentSourceListFeedsResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      FeedListReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: FeedListReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.readFeed` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceReadFeedParamsCodec: StructCodec<ContentSourceReadFeedParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ReadFeedParamsCodec.write(s.initStruct(0, 1, 3), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ReadFeedParamsCodec.read(s.getStruct(0, 1, 3), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.readFeed` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceReadFeedResultsCodec: StructCodec<ContentSourceReadFeedResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      FeedPageReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: FeedPageReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

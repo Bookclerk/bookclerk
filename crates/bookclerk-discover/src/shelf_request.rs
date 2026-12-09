@@ -25,7 +25,8 @@ pub const SHELF_OFFSET_MAX: usize = 10_000;
 const NUMBER_MAX_DIGITS: usize = 6;
 
 /// A Discover shelf id as the feed gives it: 1 to [`SHELF_ID_MAX_BYTES`]
-/// bytes of ASCII lowercase letters, digits, `:`, `_` and `-`.
+/// bytes of ASCII lowercase letters, digits, `:`, `_`, `-` and `.` (a feed
+/// id may hold a `.`, as in `feed:chirp:top.deals`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShelfId(String);
 
@@ -40,7 +41,9 @@ impl ShelfId {
         let ok = !raw.is_empty()
             && raw.len() <= SHELF_ID_MAX_BYTES
             && raw.bytes().all(|b| {
-                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b':' | b'_' | b'-')
+                b.is_ascii_lowercase()
+                    || b.is_ascii_digit()
+                    || matches!(b, b':' | b'_' | b'-' | b'.')
             });
         if ok {
             Ok(Self(raw.to_string()))
@@ -173,6 +176,8 @@ mod tests {
     fn a_plain_request_reads_with_defaults() {
         let req = parse_shelf_page_request("author:ada-author", "").unwrap();
         assert_eq!(req.id.as_str(), "author:ada-author");
+        let feed = parse_shelf_page_request("feed:chirp:top.deals", "").unwrap();
+        assert_eq!(feed.id.as_str(), "feed:chirp:top.deals");
         assert_eq!(
             (req.offset, req.limit, req.sort),
             (0, SHELF_PAGE_DEFAULT, ShelfSort::Best)

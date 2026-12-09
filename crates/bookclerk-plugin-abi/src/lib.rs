@@ -86,6 +86,7 @@ pub mod entity_listing;
 pub mod error;
 pub mod event_read;
 mod features;
+pub mod feed;
 pub mod fetch_format;
 pub mod fetch_resume;
 pub mod fetch_stream;
@@ -314,6 +315,12 @@ pub use features::{
     FEATURE_STORAGE_DELETE_MANY, FEATURE_STORAGE_HEAD_MANY, FEATURE_STORAGE_MOVE,
     FEATURE_STORAGE_MOVE_MANY, FEATURE_STORAGE_TRANSLATE_KEYS, FEATURE_STREAMS,
     STORAGE_OPERATION_FEATURES,
+};
+pub use feed::{
+    decode_feed_list_bytes, decode_feed_page_bytes, encode_feed_list_bytes, encode_feed_page_bytes,
+    is_valid_feed_id, validate_feed_list, validate_feed_page, FeedField, FeedReplyError, MAX_FEEDS,
+    MAX_FEED_CODES, MAX_FEED_CODE_BYTES, MAX_FEED_CURSOR_BYTES, MAX_FEED_ID_BYTES, MAX_FEED_PAGE,
+    MAX_FEED_TEXT_BYTES, MAX_FEED_TITLE_BYTES, MAX_FEED_URL_BYTES,
 };
 pub use host_values::{
     bound_host_env, bound_host_files, HostValues, MAX_HOST_ENV_ENTRIES, MAX_HOST_ENV_VALUE_BYTES,

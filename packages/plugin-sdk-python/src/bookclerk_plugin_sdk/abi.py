@@ -68,7 +68,7 @@ analogue). Each value is a capability the host calls over RPC; triggers on
 the default entrypoint (`event`, `job`) are declared separately.
 """
 
-PortalAuthMode = Literal["unspecified", "password", "oauth"]
+PortalAuthMode = Literal["unspecified", "password", "oauth", "none"]
 """Portal Accounts connect mode for storefronts."""
 
 CliArgKind = Literal["string", "bool", "int", "path"]
@@ -155,6 +155,9 @@ Explicitness = Literal["unknown", "clean", "explicit"]
 """Whether an edition is marked as explicit (adult) content. A patron scope
 can hide explicit editions; `unknown` and `clean` editions stay visible.
 """
+
+FeedKind = Literal["unspecified", "bestseller", "deals", "editorial", "award"]
+"""What kind of list a feed is, so the host can word and place its shelf."""
 
 OfferedCodec = Literal[
     "unknown",
@@ -3418,6 +3421,30 @@ class ContentSource(Protocol):
         """
         ...
 
+    async def list_feeds(self) -> FeedListReply:
+        """The feeds this install offers, given its settings: each one a ranked
+        list of books the host shows as a Discover shelf. Asked only of a store
+        that declares `CatalogCapabilities.feeds`; the SDK default answers
+        `unsupported`.
+
+        Returns:
+            ``FeedListReply``
+        """
+        ...
+
+    async def read_feed(self, params: ReadFeedParams) -> FeedPageReply:
+        """One page of one feed, in list order. Asked only of a store that
+        declares `CatalogCapabilities.feeds`, for a `feedId` its `listFeeds`
+        named; the SDK default answers `unsupported`.
+
+        Args:
+            params: Feed id, region, cursor and page size.
+
+        Returns:
+            ``FeedPageReply``
+        """
+        ...
+
 
 class RemoteLibrary(Protocol):
     """`remoteLibrary` entrypoint: long-running remote-library lifecycle (start /
@@ -3897,6 +3924,9 @@ class CatalogCapabilities(TypedDict):
             ("listeners also enjoyed", "you might also like") and nothing else. The
             host's catalog fill asks only stores that declare it for the related lists
             of the books the library holds or wishes for.
+        feeds: True when `listFeeds` and `readFeed` answer: the store offers ranked
+            lists of books (bestsellers, deals, editors' picks) that the host shows as
+            Discover shelves. The host asks only stores that declare it.
     """
 
     detailByIsbn: bool
@@ -3907,6 +3937,7 @@ class CatalogCapabilities(TypedDict):
     seriesListing: bool
     contributorListing: bool
     relatedListing: bool
+    feeds: bool
 
 
 class Brand(TypedDict):
@@ -5330,6 +5361,195 @@ EntityListingReply = Union[
     EntityListingReplyErr,
 ]
 """Result union of `listSeries` / `listContributor`."""
+
+
+class FeedAttribution(TypedDict):
+    """Who publishes a feed's list, as its shelf credits it.
+
+    Attributes:
+        label: The credit line shown under the shelf heading ("Data from ...") as its
+            subtitle.
+        url: Absolute `https://` URL of the list's own page: a host name (no IP address,
+            so the last label is not a number), an optional port up to 65535, no user
+            info. The host stores it with the feed; Discover does not link it yet.
+            Omitted when absent (wire zero value).
+    """
+
+    label: str
+    url: NotRequired[str]
+
+
+class FeedDescriptor(TypedDict):
+    """One feed a storefront offers.
+
+    Attributes:
+        feedId: The store's stable id for the feed, unique within the plugin (for
+            example `hardcover-fiction`); the host keys the shelf by it. Never empty.
+        title: Shelf heading, as readers know the list.
+        subtitle: One-line description of the list. The host stores it; a feed shelf's
+            subtitle is the attribution label for now. Omitted when absent (wire zero
+            value).
+        kind: What kind of list it is.
+        regions: Region / marketplace codes the feed is published for (`us`, `de`, ...);
+            empty when it is not regional.
+        languages: Content language codes the list's books are mostly in; empty when
+            mixed or unknown.
+        refreshEveryHours: How often the list changes, in hours: the host reuses its
+            last answer for this long before reading the list again. The host honours 24
+            to 720 hours: shorter is read as 24 (never more often than daily), longer as
+            720 (30 days). Absent or 0 means 24. Omitted when absent (wire zero value).
+        attribution: The credit the shelf shows.
+        mediaKinds: Carriers the list's entries are (print, ebook, audio). For now the
+            host shows only audio entries and skips print and ebook ones; matching them
+            to works across formats comes later.
+    """
+
+    feedId: str
+    title: str
+    subtitle: NotRequired[str]
+    kind: FeedKind
+    regions: list[str]
+    languages: list[str]
+    refreshEveryHours: NotRequired[int]
+    attribution: FeedAttribution
+    mediaKinds: list[MediaKind]
+
+
+class FeedList(TypedDict):
+    """Success payload of `listFeeds`.
+
+    Attributes:
+        feeds: Feeds in the order the store suggests showing them.
+    """
+
+    feeds: list[FeedDescriptor]
+
+
+class FeedListReplyOk(TypedDict):
+    """``FeedListReply`` member ``ok``.
+
+    Success: the feeds this install offers.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: the feeds this install offers.
+    """
+
+    kind: Literal["ok"]
+    value: FeedList
+
+
+class FeedListReplyErr(TypedDict):
+    """``FeedListReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+FeedListReply = Union[
+    FeedListReplyOk,
+    FeedListReplyErr,
+]
+"""Result union of `listFeeds`."""
+
+
+class ReadFeedParams(TypedDict):
+    """Params of `ContentSource.readFeed`.
+
+    Attributes:
+        feedId: A `FeedDescriptor.feedId` from `listFeeds`; never empty.
+        region: Region / marketplace code to answer for; empty for the feed's default.
+        cursor: Opaque cursor from the previous page's `nextCursor`; empty for the
+            first.
+        limit: Maximum entries per page; 0 means the store default.
+    """
+
+    feedId: str
+    region: str
+    cursor: str
+    limit: int
+
+
+class FeedEntry(TypedDict):
+    """One book on a feed.
+
+    Attributes:
+        rank: 1-based position on the list as published. Entries with the same rank are
+            tied.
+        previousRank: The book's rank on the previous edition of the list; 0 when it is
+            new or the list does not say. Omitted when absent (wire zero value).
+        weeksOnList: Weeks (or editions) the book has been on the list; 0 when unknown.
+            Omitted when absent (wire zero value).
+        hit: The book as the list describes it. The shelf places it by its store edition
+            (this storefront and `productId`). An audio entry is recorded as a catalog
+            listing like any search hit, so the catalog resolver joins it to a work by
+            its identifiers (ISBN, ASIN, Open Library ids) or, with none that match, by
+            a unique title and author match. Matching print or ebook entries to audio
+            editions goes by identifiers only and is not done yet.
+    """
+
+    rank: int
+    previousRank: NotRequired[int]
+    weeksOnList: NotRequired[int]
+    hit: CatalogHit
+
+
+class FeedPage(TypedDict):
+    """Success payload of `readFeed`.
+
+    Attributes:
+        listDate: Publication date of this edition of the list (`YYYY-MM-DD`); empty
+            when the list is not dated. Omitted when absent (wire zero value).
+        entries: Entries in list order.
+        nextCursor: Cursor for the next page; empty when this is the last. Omitted when
+            absent (wire zero value).
+    """
+
+    listDate: NotRequired[str]
+    entries: list[FeedEntry]
+    nextCursor: NotRequired[str]
+
+
+class FeedPageReplyOk(TypedDict):
+    """``FeedPageReply`` member ``ok``.
+
+    Success: one page of the feed.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: one page of the feed.
+    """
+
+    kind: Literal["ok"]
+    value: FeedPage
+
+
+class FeedPageReplyErr(TypedDict):
+    """``FeedPageReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+FeedPageReply = Union[
+    FeedPageReplyOk,
+    FeedPageReplyErr,
+]
+"""Result union of `readFeed`."""
 
 
 class PurchaseHint(TypedDict):
@@ -10502,6 +10722,7 @@ __all__ = [
     "PriceLookup",
     "Abridgement",
     "Explicitness",
+    "FeedKind",
     "OfferedCodec",
     "OfferedAacProfile",
     "InvocationPurpose",
@@ -10783,6 +11004,18 @@ __all__ = [
     "EntityListingReplyOk",
     "EntityListingReplyErr",
     "EntityListingReply",
+    "FeedAttribution",
+    "FeedDescriptor",
+    "FeedList",
+    "FeedListReplyOk",
+    "FeedListReplyErr",
+    "FeedListReply",
+    "ReadFeedParams",
+    "FeedEntry",
+    "FeedPage",
+    "FeedPageReplyOk",
+    "FeedPageReplyErr",
+    "FeedPageReply",
     "PurchaseHint",
     "PurchaseHintResult",
     "PricedRecord",
