@@ -590,6 +590,40 @@ fn sprout(points: &[Vec<f32>], assigned: &[usize], fresh: &[f64]) -> Vec<usize> 
             }
             next += 1;
         }
+        // A group the new interests took nearly all of: its last works
+        // join the group they are most like rather than fall out of the
+        // taste.
+        let mut sizes = vec![0_usize; next];
+        for group in &assigned {
+            sizes[*group] += 1;
+        }
+        let remnants: Vec<usize> = (0..groups)
+            .filter(|group| sizes[*group] > 0 && sizes[*group] < AXIS_MIN_WORKS)
+            .collect();
+        if !remnants.is_empty() && sizes.iter().any(|size| *size >= AXIS_MIN_WORKS) {
+            let mut centres = centres_of(points, &assigned);
+            for (group, centre) in centres.iter_mut().enumerate() {
+                if sizes.get(group).is_none_or(|size| *size < AXIS_MIN_WORKS) {
+                    *centre = None;
+                }
+            }
+            for at in 0..points.len() {
+                if !remnants.contains(&assigned[at]) {
+                    continue;
+                }
+                let mut closest: Option<(usize, f32)> = None;
+                for (group, centre) in centres.iter().enumerate() {
+                    let Some(centre) = centre else { continue };
+                    let alike = dot(centre, &points[at]);
+                    if closest.is_none_or(|(_, most)| alike > most) {
+                        closest = Some((group, alike));
+                    }
+                }
+                if let Some((group, _)) = closest {
+                    assigned[at] = group;
+                }
+            }
+        }
     }
     // A full split joins its two closest groups until it fits.
     while groups_in(&assigned) > MAX_FINE_INTERESTS {
@@ -840,6 +874,41 @@ mod tests {
         for theme in &found {
             assert_eq!(theme.len(), 1, "a group mixes kinds: {theme:?}");
         }
+    }
+
+    #[test]
+    fn a_work_the_new_interest_leaves_alone_joins_another_group() {
+        let dims = 8;
+        let unit_toward = |axis: usize, lean: usize| {
+            let mut vector = toward(dims, axis, lean, 0.15);
+            let length = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+            vector.iter_mut().for_each(|x| *x /= length);
+            vector
+        };
+        // Four old works of one kind; one old work of another kind shares
+        // a group with three of the newest works, of a third kind.
+        let mut points: Vec<Vec<f32>> = (0..4).map(|nth| unit_toward(0, 3 + nth)).collect();
+        let mut assigned = vec![0; 4];
+        let mut fresh = vec![1.0; 4];
+        // The other kind leans a little toward the first.
+        points.push(unit_toward(1, 0));
+        assigned.push(1);
+        fresh.push(1.0);
+        for nth in 0..3 {
+            points.push(unit_toward(2, 3 + nth));
+            assigned.push(1);
+            fresh.push(10.0);
+        }
+        let split = sprout(&points, &assigned, &fresh);
+        assert_eq!(
+            split[5], split[6],
+            "the newest works are one interest: {split:?}"
+        );
+        assert_eq!(split[5], split[7]);
+        assert_ne!(split[5], split[0]);
+        // The old work they left is not alone in a group of one.
+        assert_eq!(split[4], split[0], "the left work joined the old kind");
+        assert_eq!(groups_in(&split), 2);
     }
 
     #[test]

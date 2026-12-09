@@ -1006,7 +1006,10 @@ six.
    from the newest loose work, the loose works alike to it are gathered.
    A gathering becomes an interest of its own when it has at least 2
    works, sits at least 0.8 times as tightly as the median interest, and
-   its middle is loose too. When that leaves more than 30 interests, the
+   its middle is loose too. An interest left with fewer than 2 works
+   after its newest works moved out has them join the interest they are
+   most like, so an older work does not drop out of the taste. When that
+   leaves more than 30 interests, the
    two most alike are joined until it fits. A later build starts from
    the new interest like any other, so it stays.
 6. **Broad groups.** A taste of more than six interests has them joined
