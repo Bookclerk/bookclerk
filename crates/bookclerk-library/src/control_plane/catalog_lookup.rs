@@ -293,7 +293,7 @@ pub(crate) async fn is_trusted_branch(store: &LibraryStore, row: &nodes::Model) 
 
 /// The person a trusted branch acts for: the user who owns its node row,
 /// or `None` when `node_id` is not a branch this library trusts
-/// ([`is_trusted_branch`]).
+/// (`is_trusted_branch`).
 ///
 /// # Errors
 ///
