@@ -130,7 +130,8 @@ function spoken(axis: TasteRadarAxis): string {
     axis.examples.length > 0
       ? ` ${nearestHeading(axis)}: ${axis.examples.map((e) => e.title).join(", ")}.`
       : "";
-  return `${axis.name}: ${closeness(axis.score).toLowerCase()} ${yourBooks(axis)}. ${weighs(axis.strength)}.${like}`;
+  const closest = axis.interests > 1 ? ` Closest to ${axis.interest_name}.` : "";
+  return `${axis.name}: ${closeness(axis.score).toLowerCase()} ${yourBooks(axis)}. ${weighs(axis.strength)}.${closest}${like}`;
 }
 
 /** Props of {@link TasteRadarChart}. */
@@ -374,6 +375,9 @@ function AxisSummary({ axis }: { axis: TasteRadarAxis }) {
         <span className="text-ink/70"> {yourBooks(axis)}</span>
       </p>
       <p className="text-xs text-ink/70">{weighs(axis.strength)}</p>
+      {axis.interests > 1 ? (
+        <p className="text-xs text-ink/70">Closest to {axis.interest_name}</p>
+      ) : null}
       {axis.examples.length > 0 ? (
         <>
           <p className="mt-2 text-xs font-semibold uppercase tracking-wide text-ink/70">

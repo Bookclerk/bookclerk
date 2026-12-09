@@ -34,9 +34,22 @@ use sha2::{Digest, Sha256};
 use crate::embed::{bytes_to_vector, EMBED_TEXT_FORMAT};
 use crate::error::Result;
 use crate::taste_axes::{
-    cluster, name_axes, AxisBook, AxisScale, AxisSeed, AXIS_MIN_WORKS, MAX_AXIS_SEEDS,
-    MIN_TASTE_AXES,
+    name_axes, AxisBook, AxisScale, AxisSeed, AXIS_MIN_WORKS, MAX_TASTE_AXES, MIN_TASTE_AXES,
 };
+use crate::taste_interests::{broad_split, interests};
+
+/// The most seed works a profile is built from: the heaviest. Every work
+/// of a taste counts up to it; past it, the lightest are left out.
+/// Measured (`taste_eval_grouping`): a profile of 5,000 works builds in
+/// 0.7 to 1.2 seconds and ranks as well as one of 400.
+pub const MAX_PROFILE_SEEDS: usize = 10_000;
+
+/// Version of how a profile's works are grouped. Part of a taste's input
+/// digest, so a release that groups another way builds every profile
+/// again. 2: fine interests by k-means started from the stored ones,
+/// joined into broad groups, where 1 split the 400 heaviest works into at
+/// most six axes.
+const PROFILE_GROUPING: u32 = 2;
 
 /// Format of the stored profile this release writes and reads. A profile
 /// of another format does not decode and the taste is built again.
@@ -452,7 +465,7 @@ impl ProfileSpace {
 /// How many of a taste's seed works a profile could use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct SeedCoverage {
-    /// Seed works the taste offered, at most [`MAX_AXIS_SEEDS`].
+    /// Seed works the taste offered, at most [`MAX_PROFILE_SEEDS`].
     pub wanted: usize,
     /// Those with a vector in the profile's space.
     pub with_vector: usize,
@@ -476,8 +489,15 @@ pub struct SemanticProfile {
     /// own works alone, as every install's do.
     pub reference: Option<String>,
     /// The axes, the one with the most weight first; empty when fewer
-    /// than two seed works sit together.
+    /// than two seed works sit together. They are the taste's fine
+    /// interests: what a ranking, search and My Taste read.
     pub axes: Vec<ProfileAxis>,
+    /// The broad groups the axes are joined into, the one with the most
+    /// weight first: what the taste radar draws. Empty when the profile
+    /// has no more axes than a radar draws; each axis is then a group of
+    /// its own ([`SemanticProfile::broad_groups`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<ProfileGroup>,
     /// Seed works with a vector that are on no axis: nothing is known of
     /// what they are about, they sat alone, or the works they were
     /// grouped with do not sit closer to each other than unrelated books
@@ -485,6 +505,32 @@ pub struct SemanticProfile {
     pub unplaced: Vec<ProfileMember>,
     /// How many seed works had a vector.
     pub seeds: SeedCoverage,
+}
+
+/// A broad group of a profile's axes: what the taste radar draws as one
+/// spoke.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProfileGroup {
+    /// What identifies the group while its heaviest axis keeps its id:
+    /// `gr_` and ten hex digits, made from that axis's id. A group of one
+    /// axis has the axis's id ([`SemanticProfile::broad_groups`]).
+    pub id: String,
+    /// What the group's works have in common, for display.
+    pub name: String,
+    /// The work whose title `name` carries, when the group is named after
+    /// one work ([`ProfileAxis::named_after`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_after: Option<String>,
+    /// The group's axes, as positions in [`SemanticProfile::axes`],
+    /// heaviest first; never empty.
+    pub axes: Vec<usize>,
+}
+
+/// The id of the broad group whose heaviest axis has the id `axis`.
+fn group_id(axis: &str) -> String {
+    let mut hex = hex::encode(Sha256::digest(axis.as_bytes()));
+    hex.truncate(10);
+    format!("gr_{hex}")
 }
 
 /// Why a book has no fit to a profile.
@@ -761,7 +807,6 @@ impl SemanticProfile {
         seeds: SeedCoverage,
     ) -> Self {
         let measured: Vec<Measured> = drafts.into_iter().filter_map(Measured::of).collect();
-        // (group, what its scale was measured from, far)
         let mut kept: Vec<(&Measured, AxisCalibration, f32)> = Vec::new();
         for (at, group) in measured.iter().enumerate() {
             let own = group.own();
@@ -947,11 +992,74 @@ impl SemanticProfile {
             calibration_version: CALIBRATION_VERSION,
             reference: reference.map(|reference| reference.id.clone()),
             axes,
+            groups: Vec::new(),
             unplaced,
             seeds,
         };
         profile.revision = profile.digest();
         profile
+    }
+
+    /// The broad groups a radar draws: [`Self::groups`], or each axis a
+    /// group of its own (with the axis's id and name) when the profile
+    /// has no more axes than a radar draws.
+    #[must_use]
+    pub fn broad_groups(&self) -> Vec<ProfileGroup> {
+        if !self.groups.is_empty() {
+            return self.groups.clone();
+        }
+        self.axes
+            .iter()
+            .enumerate()
+            .map(|(at, axis)| ProfileGroup {
+                id: axis.id.clone(),
+                name: axis.name.clone(),
+                named_after: axis.named_after.clone(),
+                axes: vec![at],
+            })
+            .collect()
+    }
+
+    /// The profile with its axes joined into broad groups when it has
+    /// more than a radar draws ([`broad_split`] on where they point),
+    /// each group named by `name` from its axes' positions.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - The name of each group and the work it is named after,
+    ///   given each group's axes as positions in [`Self::axes`], heaviest
+    ///   first.
+    fn grouped(
+        mut self,
+        name: impl FnOnce(&[Vec<usize>]) -> Vec<(String, Option<String>)>,
+    ) -> Self {
+        self.groups = Vec::new();
+        if self.axes.len() > MAX_TASTE_AXES {
+            let centres: Vec<Vec<f32>> = self.axes.iter().map(|a| a.centroid.clone()).collect();
+            let labels = broad_split(&centres);
+            let count = labels.iter().copied().max().map_or(0, |most| most + 1);
+            let mut members: Vec<Vec<usize>> = vec![Vec::new(); count];
+            for (at, label) in labels.iter().enumerate() {
+                members[*label].push(at);
+            }
+            members.retain(|axes| !axes.is_empty());
+            let mass = |axes: &Vec<usize>| axes.iter().map(|at| self.axes[*at].mass).sum::<f64>();
+            // The axes are heaviest first already; so are the groups.
+            members.sort_by(|a, b| mass(b).total_cmp(&mass(a)));
+            let names = name(&members);
+            self.groups = members
+                .into_iter()
+                .zip(names)
+                .map(|(axes, (name, named_after))| ProfileGroup {
+                    id: group_id(&self.axes[axes[0]].id),
+                    name,
+                    named_after,
+                    axes,
+                })
+                .collect();
+        }
+        self.revision = self.digest();
+        self
     }
 
     /// A profile without axes in `space`: what a taste with too few works
@@ -1093,6 +1201,11 @@ impl SemanticProfile {
                 axis.id = axis_id(&own, nth);
             }
             taken.push(axis.id.clone());
+        }
+        for group in &mut self.groups {
+            if let Some(heaviest) = group.axes.first().and_then(|at| self.axes.get(*at)) {
+                group.id = group_id(&heaviest.id);
+            }
         }
         self.revision = self.digest();
         self
@@ -1441,46 +1554,81 @@ fn same_interest(axis: &ProfileAxis, earlier: &ProfileAxis, comparable: bool) ->
 
 /// The pairing of rows with columns that makes the summed `likeness` of
 /// the pairs largest, each row and column used once and only pairs above
-/// 0 made; the first found of equals, rows and columns tried in order.
+/// 0 made, in row order.
 ///
-/// A profile has at most a handful of axes, so every pairing is tried.
+/// A profile has up to [`crate::MAX_FINE_INTERESTS`] axes, too many to
+/// try every pairing, so the assignment is solved outright (the Hungarian
+/// method, `O(n³)`): a pair of likeness 0 costs nothing and is dropped
+/// afterwards.
 fn best_matching(likeness: &[Vec<f64>]) -> Vec<(usize, usize)> {
-    /// Tries every choice for the rows from `row` on.
-    fn search(
-        likeness: &[Vec<f64>],
-        row: usize,
-        used: &mut Vec<usize>,
-        pairs: &mut Vec<(usize, usize)>,
-        sum: f64,
-        best: &mut (f64, Vec<(usize, usize)>),
-    ) {
-        let Some(columns) = likeness.get(row) else {
-            if sum > best.0 + 1e-12 {
-                *best = (sum, pairs.clone());
+    let rows = likeness.len();
+    let columns = likeness.iter().map(Vec::len).max().unwrap_or(0);
+    let n = rows.max(columns);
+    // The likeness of a pair, 0 outside the table or when not above 0.
+    let like = |row: usize, column: usize| {
+        likeness
+            .get(row)
+            .and_then(|of_row| of_row.get(column))
+            .copied()
+            .filter(|like| *like > 0.0)
+            .unwrap_or(0.0)
+    };
+    // Positions from 1; 0 is the method's free start. `row_of[c]` is the
+    // row column `c` is given to.
+    let mut row_potential = vec![0.0_f64; n + 1];
+    let mut column_potential = vec![0.0_f64; n + 1];
+    let mut row_of = vec![0_usize; n + 1];
+    let mut came_from = vec![0_usize; n + 1];
+    for row in 1..=n {
+        row_of[0] = row;
+        let mut column = 0_usize;
+        let mut least = vec![f64::INFINITY; n + 1];
+        let mut visited = vec![false; n + 1];
+        loop {
+            visited[column] = true;
+            let from = row_of[column];
+            let mut step = f64::INFINITY;
+            let mut next = 0_usize;
+            for to in 1..=n {
+                if visited[to] {
+                    continue;
+                }
+                let reduced = -like(from - 1, to - 1) - row_potential[from] - column_potential[to];
+                if reduced < least[to] {
+                    least[to] = reduced;
+                    came_from[to] = column;
+                }
+                if least[to] < step {
+                    step = least[to];
+                    next = to;
+                }
             }
-            return;
-        };
-        for (column, like) in columns.iter().enumerate() {
-            if *like > 0.0 && !used.contains(&column) {
-                used.push(column);
-                pairs.push((row, column));
-                search(likeness, row + 1, used, pairs, sum + like, best);
-                pairs.pop();
-                used.pop();
+            for at in 0..=n {
+                if visited[at] {
+                    row_potential[row_of[at]] += step;
+                    column_potential[at] -= step;
+                } else {
+                    least[at] -= step;
+                }
+            }
+            column = next;
+            if row_of[column] == 0 {
+                break;
             }
         }
-        search(likeness, row + 1, used, pairs, sum, best);
+        while column != 0 {
+            let back = came_from[column];
+            row_of[column] = row_of[back];
+            column = back;
+        }
     }
-    let mut best = (0.0, Vec::new());
-    search(
-        likeness,
-        0,
-        &mut Vec::new(),
-        &mut Vec::new(),
-        0.0,
-        &mut best,
-    );
-    best.1
+    let mut pairs: Vec<(usize, usize)> = (1..=n)
+        .filter(|column| row_of[*column] >= 1)
+        .map(|column| (row_of[column] - 1, column - 1))
+        .filter(|(row, column)| like(*row, *column) > 0.0)
+        .collect();
+    pairs.sort_unstable();
+    pairs
 }
 
 /// The id of the axis whose middle work is `work_id`; `nth` tells apart
@@ -1502,7 +1650,8 @@ fn axis_id(work_id: &str, nth: u32) -> String {
 /// the digest names exactly what the profile was made of.
 #[derive(Debug, Clone)]
 pub(crate) struct ProfileInputs {
-    /// How many seed works the profile wants (the heaviest, capped).
+    /// How many seed works the profile wants (the heaviest, at most
+    /// [`MAX_PROFILE_SEEDS`]).
     wanted: usize,
     /// The seed works that have a current vector, heaviest first.
     axis_seeds: Vec<AxisSeed>,
@@ -1531,7 +1680,7 @@ impl ProfileInputs {
         let mut heaviest: Vec<(&String, &ProfileSeed)> =
             seeds.iter().filter(|(_, seed)| seed.weight > 0.0).collect();
         heaviest.sort_by(|a, b| b.1.weight.total_cmp(&a.1.weight).then_with(|| a.0.cmp(b.0)));
-        heaviest.truncate(MAX_AXIS_SEEDS);
+        heaviest.truncate(MAX_PROFILE_SEEDS);
         let wanted = heaviest.len();
         if wanted < MIN_TASTE_AXES * AXIS_MIN_WORKS {
             return Ok(Self {
@@ -1591,7 +1740,10 @@ impl ProfileInputs {
     /// work, the stamp of its vector and everything naming read of it.
     /// The same inputs give the same lines.
     pub(crate) fn digest_lines(&self) -> Vec<String> {
-        let mut lines = vec![format!("profile wants {}", self.wanted)];
+        let mut lines = vec![
+            format!("profile grouping {PROFILE_GROUPING}"),
+            format!("profile wants {}", self.wanted),
+        ];
         lines.extend(self.axis_seeds.iter().zip(&self.books).map(|(seed, book)| {
             format!(
                 "profile seed {} {} {:?} {:?} {:?} {:?}",
@@ -1614,10 +1766,13 @@ impl ProfileInputs {
     /// * `space` - The space the vectors belong to.
     /// * `seeds` - The seeds the inputs were read for, for what each work
     ///   is evidence of.
+    /// * `earlier` - The profile stored before, if any: its interests are
+    ///   where the grouping starts, so they stay while the works do.
     pub(crate) fn build(
         self,
         space: &VectorSpace,
         seeds: &BTreeMap<String, ProfileSeed>,
+        earlier: Option<&SemanticProfile>,
     ) -> SemanticProfile {
         if self.wanted < MIN_TASTE_AXES * AXIS_MIN_WORKS {
             return SemanticProfile::empty(
@@ -1634,6 +1789,10 @@ impl ProfileInputs {
                 .map(|seed| seed.evidence.clone())
                 .unwrap_or_default()
         };
+        // Interests of another space point somewhere else: start afresh.
+        let previous: Option<Vec<Vec<f32>>> = earlier
+            .filter(|earlier| earlier.space.is(space))
+            .map(|earlier| earlier.axes.iter().map(|a| a.centroid.clone()).collect());
         profile_of(
             space,
             self.axis_seeds,
@@ -1641,6 +1800,7 @@ impl ProfileInputs {
             &evidence,
             None,
             self.wanted,
+            previous.as_deref(),
         )
     }
 }
@@ -1657,6 +1817,8 @@ impl ProfileInputs {
 /// * `reference` - A background to measure against; `None` on an install.
 /// * `wanted` - How many seed works the taste has, with or without a
 ///   vector.
+/// * `previous` - Where the interests of the profile stored before point,
+///   in this space: the grouping starts from them ([`interests`]).
 pub(crate) fn profile_of(
     space: &VectorSpace,
     axis_seeds: Vec<AxisSeed>,
@@ -1664,21 +1826,29 @@ pub(crate) fn profile_of(
     evidence: &dyn Fn(&str) -> Vec<Evidence>,
     reference: Option<&Reference>,
     wanted: usize,
+    previous: Option<&[Vec<f32>]>,
 ) -> SemanticProfile {
     profile_of_groups(
-        space, axis_seeds, books, evidence, reference, wanted, cluster,
+        space,
+        axis_seeds,
+        books,
+        evidence,
+        reference,
+        wanted,
+        |seeds: &[AxisSeed]| interests(seeds, previous),
     )
 }
 
 /// [`profile_of`] with the seed works grouped by `group` instead of
-/// [`cluster`], so the taste harness can measure other groupings on the
-/// same scales, names and fits.
+/// [`interests`], so the taste harness can measure other groupings on the
+/// same scales, names and fits. The axes are then joined into broad
+/// groups ([`SemanticProfile::broad_groups`]).
 ///
 /// # Arguments
 ///
 /// * `group` - Splits the seed works that are grouped into axes, as
-///   [`cluster`] does: positions in its argument, each group's first work
-///   its heaviest.
+///   [`interests`] does: positions in its argument, each group's first
+///   work its heaviest.
 ///
 /// The other arguments are [`profile_of`]'s.
 pub(crate) fn profile_of_groups(
@@ -1775,7 +1945,45 @@ pub(crate) fn profile_of_groups(
                 .collect(),
         })
         .collect();
-    SemanticProfile::assemble(space, drafts, unplaced, reference, coverage)
+    let profile = SemanticProfile::assemble(space, drafts, unplaced, reference, coverage);
+    // A broad group is named from all of its axes' works, the heaviest
+    // axis's first, beside the other groups.
+    let position: HashMap<&str, usize> = axis_seeds
+        .iter()
+        .enumerate()
+        .map(|(at, seed)| (seed.work_id.as_str(), at))
+        .collect();
+    let works_of: Vec<Vec<usize>> = profile
+        .axes
+        .iter()
+        .map(|axis| {
+            axis.members
+                .iter()
+                .filter_map(|member| position.get(member.work_id.as_str()).copied())
+                .collect()
+        })
+        .collect();
+    profile.grouped(|groups| {
+        let works: Vec<Vec<usize>> = groups
+            .iter()
+            .map(|axes| axes.iter().flat_map(|at| works_of[*at].clone()).collect())
+            .collect();
+        name_axes(&works, &books)
+            .into_iter()
+            .zip(&works)
+            .map(|(name, works)| {
+                let named_after = works
+                    .first()
+                    .filter(|first| {
+                        books
+                            .get(**first)
+                            .is_some_and(|book| name == format!("Like {}", book.title.trim()))
+                    })
+                    .map(|first| axis_seeds[*first].work_id.clone());
+                (name, named_after)
+            })
+            .collect()
+    })
 }
 
 /// One subject's stored taste profile.
@@ -2475,5 +2683,126 @@ mod tests {
         assert_eq!(Spread::of(Vec::new()), None);
         assert_eq!(Spread::of(vec![f32::NAN]), None);
         assert_eq!(share_point(&[0.5], (17, 20)), Some(0.5));
+    }
+
+    /// Eight interests pointing three ways: four near x, two near y, two
+    /// near z.
+    fn eight_interests() -> SemanticProfile {
+        let ways: [[f32; 3]; 8] = [
+            [1.0, 0.05, 0.0],
+            [1.0, 0.0, 0.05],
+            [1.0, -0.05, 0.0],
+            [1.0, 0.0, -0.05],
+            [0.05, 1.0, 0.0],
+            [0.0, 1.0, 0.05],
+            [0.0, 0.05, 1.0],
+            [0.05, 0.0, 1.0],
+        ];
+        let axes: Vec<(&[f32], f32, f32, f32)> = ways
+            .iter()
+            .map(|way| (way.as_slice(), 0.9, 0.5, 1.0))
+            .collect();
+        SemanticProfile::measured(&space(), &axes)
+    }
+
+    #[test]
+    fn many_interests_are_joined_into_broad_groups_by_where_they_point() {
+        let profile = eight_interests().grouped(|groups| {
+            groups
+                .iter()
+                .map(|axes| (format!("Group of {}", axes.len()), None))
+                .collect()
+        });
+        assert_eq!(profile.groups.len(), 3, "{:?}", profile.groups);
+        let mut placed: Vec<usize> = profile.groups.iter().flat_map(|g| g.axes.clone()).collect();
+        placed.sort_unstable();
+        assert_eq!(placed, (0..8).collect::<Vec<_>>());
+        let of = |axis: usize| {
+            profile
+                .groups
+                .iter()
+                .position(|group| group.axes.contains(&axis))
+                .unwrap()
+        };
+        assert!(of(0) == of(1) && of(1) == of(2) && of(2) == of(3));
+        assert_eq!(of(4), of(5));
+        assert_eq!(of(6), of(7));
+        for group in &profile.groups {
+            assert_eq!(group.id, group_id(&profile.axes[group.axes[0]].id));
+            assert_eq!(group.name, format!("Group of {}", group.axes.len()));
+        }
+        // The groups are part of what the revision names, and read back.
+        assert_ne!(profile.revision, eight_interests().revision);
+        let read = SemanticProfile::decode(&profile.encode().unwrap()).unwrap();
+        assert_eq!(read.groups, profile.groups);
+        assert_eq!(read.broad_groups(), profile.groups);
+    }
+
+    #[test]
+    fn a_taste_of_six_interests_or_fewer_draws_each_on_its_own() {
+        let ways: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let axes: Vec<(&[f32], f32, f32, f32)> = ways
+            .iter()
+            .map(|way| (way.as_slice(), 0.9, 0.5, 1.0))
+            .collect();
+        let plain = SemanticProfile::measured(&space(), &axes);
+        let profile = plain.clone().grouped(|_| unreachable!("no group is named"));
+        assert!(profile.groups.is_empty());
+        // A profile without groups is written as it was before groups.
+        assert_eq!(profile.revision, plain.revision);
+        assert!(!profile.encode().unwrap().contains("\"groups\""));
+        let groups = profile.broad_groups();
+        assert_eq!(groups.len(), 3);
+        for (at, group) in groups.iter().enumerate() {
+            assert_eq!(group.id, profile.axes[at].id);
+            assert_eq!(group.name, profile.axes[at].name);
+            assert_eq!(group.axes, vec![at]);
+        }
+    }
+
+    #[test]
+    fn a_group_follows_the_id_its_heaviest_interest_carries() {
+        let name = |groups: &[Vec<usize>]| -> Vec<(String, Option<String>)> {
+            groups.iter().map(|_| ("G".to_string(), None)).collect()
+        };
+        let earlier = eight_interests().grouped(name);
+        let mut renamed = eight_interests();
+        for axis in &mut renamed.axes {
+            axis.id = format!("{}_new", axis.id);
+        }
+        // Without members nothing continues: the ids stay new, and each
+        // group's id follows its heaviest interest's.
+        let built = renamed.grouped(name).continuing(&earlier);
+        for group in &built.groups {
+            assert_eq!(group.id, group_id(&built.axes[group.axes[0]].id));
+        }
+        assert_eq!(
+            SemanticProfile::decode(&built.encode().unwrap()),
+            Some(built)
+        );
+    }
+
+    #[test]
+    fn thirty_interests_are_paired_with_their_earlier_selves_at_once() {
+        // Each interest is most like its own earlier self and a little like
+        // its neighbours: trying every pairing would take for ever.
+        let n: usize = 30;
+        let likeness: Vec<Vec<f64>> = (0..n)
+            .map(|row| {
+                (0..n)
+                    .map(|column| match row.abs_diff(column) {
+                        0 => 0.9,
+                        1 => 0.5,
+                        _ => 0.0,
+                    })
+                    .collect()
+            })
+            .collect();
+        let pairs = best_matching(&likeness);
+        assert_eq!(pairs, (0..n).map(|at| (at, at)).collect::<Vec<_>>());
+        // Two rows that want one column: the pairing of more likeness in
+        // all wins, and a pair of no likeness is never made.
+        let pairs = best_matching(&[vec![0.9, 0.8], vec![0.85, 0.0], vec![0.0, 0.0]]);
+        assert_eq!(pairs, vec![(0, 1), (1, 0)]);
     }
 }

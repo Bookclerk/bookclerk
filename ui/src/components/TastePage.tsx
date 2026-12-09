@@ -46,6 +46,42 @@ const IMPORTANCE: { value: TasteImportance; label: string }[] = [
  * @param state - The page's state, when it is not `ready`.
  * @returns A sentence for the patron.
  */
+/** A group of interests as the page lists it. */
+interface ShownGroup {
+  /** The group's id. */
+  id: string;
+  /** Its heading; absent when every group is one interest, so the page lists them flat. */
+  title?: string;
+  /** Its interests, heaviest first. */
+  axes: MyTasteAxis[];
+}
+
+/**
+ * The viewer's interests under the broad groups the taste radar draws, or one
+ * list without headings when no group joins more than one interest.
+ */
+function shownGroups(taste: MyTaste): ShownGroup[] {
+  const byId = new Map(taste.axes.map((axis) => [axis.id, axis]));
+  const groups = taste.groups ?? [];
+  const joined = groups.some((group) => group.axes.length > 1);
+  if (!joined) {
+    return [{ id: "all", axes: taste.axes }];
+  }
+  const listed = new Set<string>();
+  const shown: ShownGroup[] = groups.map((group) => {
+    const axes = group.axes
+      .map((id) => byId.get(id))
+      .filter((axis): axis is MyTasteAxis => axis !== undefined);
+    axes.forEach((axis) => listed.add(axis.id));
+    return { id: group.id, title: group.name, axes };
+  });
+  const rest = taste.axes.filter((axis) => !listed.has(axis.id));
+  if (rest.length > 0) {
+    shown.push({ id: "rest", title: "Other interests", axes: rest });
+  }
+  return shown.filter((group) => group.axes.length > 0);
+}
+
 function emptyMessage(state: MyTaste["state"]): string {
   switch (state) {
     case "no_model":
@@ -183,20 +219,31 @@ export function TastePage({
             ) : !ready ? (
               <p className="text-sm text-ink/70">{emptyMessage(taste.state)}</p>
             ) : (
-              <ul className="space-y-3">
-                {taste.axes.map((axis) => (
-                  <li key={axis.id}>
-                    <AxisCard
-                      axis={axis}
-                      busy={busy}
-                      onRename={(name) => change(() => updateTasteAxis(axis.id, { name }))}
-                      onImportance={(importance) =>
-                        void change(() => updateTasteAxis(axis.id, { importance }))
-                      }
-                      onLeaveOut={(work) =>
-                        void change(() => setTasteExclusion(work.work_id, true))
-                      }
-                    />
+              <ul className="space-y-5">
+                {shownGroups(taste).map((group) => (
+                  <li key={group.id} className="space-y-2">
+                    {group.title ? (
+                      <h2 className="font-display text-lg font-semibold text-ink">
+                        {group.title}
+                      </h2>
+                    ) : null}
+                    <ul className="space-y-3">
+                      {group.axes.map((axis) => (
+                        <li key={axis.id}>
+                          <AxisCard
+                            axis={axis}
+                            busy={busy}
+                            onRename={(name) => change(() => updateTasteAxis(axis.id, { name }))}
+                            onImportance={(importance) =>
+                              void change(() => updateTasteAxis(axis.id, { importance }))
+                            }
+                            onLeaveOut={(work) =>
+                              void change(() => setTasteExclusion(work.work_id, true))
+                            }
+                          />
+                        </li>
+                      ))}
+                    </ul>
                   </li>
                 ))}
               </ul>

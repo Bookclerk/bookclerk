@@ -114,7 +114,7 @@ impl Grouping {
     /// What the report calls it.
     fn name(self) -> &'static str {
         match self {
-            Self::Today => "G0 today",
+            Self::Today => "G0 six axes",
             Self::Coverage => "G1 coverage start, k-means over all",
             Self::PlusPlus => "G2 k-means++ over all",
             Self::Warm => "G3 warm start",
@@ -877,6 +877,15 @@ struct Ranked {
     /// Whether the small interest is among the ten best, when there is
     /// one.
     minority: Option<f64>,
+    /// The share of the books of the taste's kinds whose aggregate fit
+    /// passes the similar bar ([`super::SIMILAR`]).
+    own_similar: f64,
+    /// The share of the books of other kinds that pass it.
+    other_similar: f64,
+    /// The share of the books of the taste's kinds with any fit above 0.
+    own_fitting: f64,
+    /// The share of the books of other kinds with any fit above 0.
+    other_fitting: f64,
 }
 
 /// Ranks every book that is no seed for `built` and measures the ten
@@ -912,6 +921,17 @@ fn rank(fixture: &Fixture, case: &Case, built: &Built) -> Ranked {
             .then_with(|| fixture.items[a.0].id.cmp(&fixture.items[b.0].id))
     });
     let top: Vec<usize> = scored.iter().take(TOP).map(|(book, ..)| *book).collect();
+    // Of the books whose kinds are known, the share of the taste's own
+    // kinds (or of the others) whose aggregate fit is above `bar`.
+    let share = |of_taste: bool, bar: f32| {
+        let judged: Vec<&(usize, f32, f32)> = scored
+            .iter()
+            .filter(|(book, ..)| !fixture.items[*book].kinds.is_empty())
+            .filter(|(book, ..)| relevant(*book) == of_taste)
+            .collect();
+        let passing = judged.iter().filter(|(_, fit, _)| *fit > bar).count();
+        float(passing) / float(judged.len().max(1))
+    };
     let most = pool.iter().filter(|book| relevant(**book)).count().min(TOP);
     let gain = |places: &mut dyn Iterator<Item = usize>| -> f64 {
         places.map(|place| 1.0 / (float(place) + 2.0).log2()).sum()
@@ -943,6 +963,10 @@ fn rank(fixture: &Fixture, case: &Case, built: &Built) -> Ranked {
                     .any(|book| fixture.items[*book].kinds.contains(&kind)),
             ))
         }),
+        own_similar: share(true, super::SIMILAR),
+        other_similar: share(false, super::SIMILAR),
+        own_fitting: share(true, 0.0),
+        other_fitting: share(false, 0.0),
     }
 }
 
@@ -1069,8 +1093,9 @@ fn by_kind(fixture: &Fixture) -> Vec<(&'static str, Vec<usize>)> {
 fn ranked_cells(all: &[Ranked]) -> String {
     let n = float(all.len().max(1));
     let minorities: Vec<f64> = all.iter().filter_map(|m| m.minority).collect();
+    let mean = |of: fn(&Ranked) -> f64| all.iter().map(of).sum::<f64>() / n;
     format!(
-        "{:.3} | {:.3} | {:.2} | {}",
+        "{:.3} | {:.3} | {:.2} | {} | {:.2} / {:.2} | {:.2} / {:.2}",
         all.iter().map(|m| m.ndcg).sum::<f64>() / n,
         all.iter().map(|m| m.recall).sum::<f64>() / n,
         all.iter().map(|m| m.interests).sum::<f64>() / n,
@@ -1081,7 +1106,11 @@ fn ranked_cells(all: &[Ranked]) -> String {
                 "{:.2}",
                 minorities.iter().sum::<f64>() / float(minorities.len())
             )
-        }
+        },
+        mean(|m| m.own_similar),
+        mean(|m| m.other_similar),
+        mean(|m| m.own_fitting),
+        mean(|m| m.other_fitting),
     )
 }
 
@@ -1096,12 +1125,12 @@ fn ranking_table(
     writeln!(report, "\n### {title}\n").unwrap();
     writeln!(
         report,
-        "| Family | Grouping | Cases | NDCG@10 | Recall@10 | Interests | Small interest | Axes (mean) | Broad (mean) |"
+        "| Family | Grouping | Cases | NDCG@10 | Recall@10 | Interests | Small interest | Similar: own / other | Any fit: own / other | Axes (mean) | Broad (mean) |"
     )
     .unwrap();
     writeln!(
         report,
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
     )
     .unwrap();
     let all_cases = cases(fixture);
@@ -1382,12 +1411,12 @@ fn large_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping], s
     .unwrap();
     writeln!(
         report,
-        "| Seed works | Grouping | Tastes | NDCG@10 | Recall@10 | Interests | Small interest | Axes | Build (ms) |"
+        "| Seed works | Grouping | Tastes | NDCG@10 | Recall@10 | Interests | Small interest | Similar: own / other | Any fit: own / other | Axes | Build (ms) |"
     )
     .unwrap();
     writeln!(
         report,
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
     )
     .unwrap();
     let kinds = by_kind(fixture);
@@ -1604,10 +1633,14 @@ fn measure(run7: &Fixture, open: Option<Read<'_>>, sub: Option<Read<'_>>, scale:
         .unwrap();
         writeln!(
             report,
-            "| Format | Grouping | Cases | NDCG@10 | Recall@10 | Interests | Small interest |"
+            "| Format | Grouping | Cases | NDCG@10 | Recall@10 | Interests | Small interest | Similar: own / other | Any fit: own / other |"
         )
         .unwrap();
-        writeln!(report, "| --- | --- | --- | --- | --- | --- | --- |").unwrap();
+        writeln!(
+            report,
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+        )
+        .unwrap();
         for (label, fixture) in &formats {
             long_table(
                 &mut report,

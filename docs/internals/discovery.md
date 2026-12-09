@@ -951,27 +951,44 @@ row for a scope to judge, so a patron's own wish for one still counts.
 A wish for a held work their scope hides does not, nor does a wish
 that names such a book by ASIN or ISBN.
 
-**Grouping.** The 400 heaviest seed works with a vector are grouped, with
-nothing left to chance, so the same taste gives the same axes:
+**Grouping.** Every seed work with a vector is grouped, up to the 10,000
+heaviest, with nothing left to chance, so the same taste gives the same
+axes (`crates/bookclerk-discover/src/taste_interests.rs`). A taste is
+split into fine interests, up to 30, and a ranking, a search and
+[My Taste](#my-taste) read every one of them. The
+[radar](#the-taste-radar) draws broad groups of them instead, three to
+six.
 
-1. The two most alike groups are joined again and again, starting from
-   every work on its own. Two groups are as alike as their works are on
-   average. This gives one way to split the works into each number of
-   groups from two to six.
-2. Each split is settled: every work moves to the group whose centre it
-   is most like, until none moves.
-3. The split whose groups hold together best is kept, of two that hold
-   as well the one with fewer groups. A larger taste then keeps a split
-   with more groups instead, up to one group per 15 works (two to six),
-   the most groups that still hold at least 80% as well as the best. A
-   split holds together when its works sit closer to the works of their
-   own group than to those of the nearest other group (the mean
-   silhouette).
+1. **The first build** starts from a merge step on at most 400 works
+   picked for coverage: the heaviest half of them, then each time the
+   work least like any picked so far. Starting from every work on its
+   own, the two most alike groups are joined again and again. Two
+   groups are as alike as their works are on average. This gives one
+   way to split the works into each number of groups.
+2. **Each split is settled** over every seed work by spherical k-means:
+   every work moves to the group whose centre it is most like, until
+   none moves (at most 25 rounds). A group of fewer than 2 works is
+   dissolved into the others.
+3. **The split that holds together best is kept.** A larger taste keeps
+   a split with more groups instead, up to one group per 8 works, the
+   most groups that still hold at least 80% as well as the best. A split
+   holds together when its works sit closer to the works of their own
+   group than to those of the nearest other group (the mean silhouette).
+4. **Every later build** starts from where the stored interests point,
+   so an interest stays put while its works do. A first build is made
+   beside it, and replaces it only when it holds together 1.2 times as
+   well.
+5. **Broad groups.** A taste of more than six interests has them joined
+   into three to six broad groups by the merge step on where they point.
+   The split kept is the one that holds together best, with an interest
+   alone in its group counting 0. A taste of six interests or fewer is
+   drawn one interest per spoke.
 
-The number of axes so follows from the books and grows with them. A
-small taste with one clear leaning has two axes, the leaning and the
-rest, and not three made up to fill a chart, while a library of a
-hundred books shows up to six leanings when its works split that way.
+The number of interests so follows from the books and grows with them. A
+small taste with one clear leaning has two, the leaning and the rest,
+and not three made up to fill a chart. A library of a thousand books
+shows its sub-genres, such as vampires beside werewolves, as interests of
+their own under one broad group.
 
 Works are grouped by meaning alone. A model's vectors all point roughly
 the same way, which hides what tells one theme from another, so the
@@ -988,17 +1005,21 @@ the taste's one centroid.
 
 | Rule | Value |
 | --- | --- |
-| Groups tried | 2 to 6; fewer when there are not 2 works for each (4 works: 2 groups) |
-| Of two splits that hold together as well | The one with fewer groups |
-| A larger taste | Up to one group per 15 works (2 to 6), the most groups holding at least 80% as well as the best |
-| Works that do not split (best score under 0.05), or fewer than 4 works | One group |
-| Works a group needs | 2; a smaller group is dissolved into the others |
+| Seed works grouped | Every one with a vector, up to the 10,000 heaviest; the merge step of a first build reads at most 400 |
+| Fine interests | Up to 30, and up to one per 8 works; the most holding at least 80% as well as the best split |
+| Works that do not split (best score under 0.05), or fewer than 4 works | One interest |
+| Works an interest needs | 2; a smaller group is dissolved into the others |
+| A later build | Starts from the stored interests; a fresh split replaces them only when it holds 1.2 times as well |
+| Broad groups | 3 to 6 over more than 6 interests; otherwise each interest is its own |
 | Fewer than 2 seed works with a vector | No axes; a model's ranking gives no similarity points |
-| Order | The group with the most weight first |
+| Order | The interest (and the broad group) with the most weight first |
 
-Measured on the default model with the demo library, this grouping kept
-the same groups in 34 of 40 trials when every vector was moved by about
-0.01 in cosine; fixed-count k-means, used before, kept them in 8.
+Measured on both models with 7,269 Open Library works in 20 close
+sub-genres ([taste evaluation](taste-evaluation.md)), this grouping kept
+the same interests every time when every vector was moved by about 0.01
+in cosine, against 82% to 85% for the six-axis merge used before. At
+5,000 seed works it ranked as well as that one at 400 (NDCG 1.000), and
+it found a small interest 83% to 87% of the time against 59% to 65%.
 
 What the groups are depends on what the vectors tell apart. With a
 book's text alone, a member with 22 books and four wishes got a fantasy
@@ -1063,7 +1084,8 @@ profile, wherever it is shown and whatever else is shown beside it.
 | `space` | The model, its revision and language packs, and the format of the text books are embedded from. Vectors are only compared within one space |
 | `calibration_version` | The rules the scales were measured by. A profile of another version is built again |
 | `reference` | Absent on every install. The evaluation harness names a background it measured against here |
-| `axes` | Each axis: an id, its name, its works with their weight and evidence, where it points, its scale and its strength |
+| `axes` | Each fine interest: an id, its name, its works with their weight and evidence, where it points, its scale and its strength |
+| `groups` | The broad groups the radar draws, when there are more than six axes: an id (`gr_` and ten hex digits of the id of its heaviest axis), a name and its axes, heaviest first. Absent otherwise, and on a profile built before groups existed |
 | `unplaced` | Seed works with a vector that are on no axis |
 | `seeds` | How many seed works were wanted and how many had a vector |
 
@@ -1350,7 +1372,7 @@ keeps that per work in `taste_work_rows`, one row with the work's title
 record as JSON and its SHA-256, so a build reads one narrow table
 instead of every held work's works, editions, listings, holdings,
 credits and series. A work's synopsis is not in the row; the taste loads
-it with the rest of the work for its seed works only (at most 400).
+it with the rest of the work for its seed works only (at most 10,000).
 
 The rows are kept current work by work:
 
@@ -1581,8 +1603,15 @@ taste, as a radar: `POST /api/discover/taste/radar`
 [taste profile](#the-taste-profile): the same ones their shelves are
 ranked against, so the chart explains the shelves. They are the
 viewer's books and open wishes grouped by meaning, one to six of them,
-the one that weighs most first. The web app draws three or more as a
-radar and one or two as a row each.
+the one that weighs most first. A taste of more than six fine interests
+is drawn by its broad groups ([Grouping](#taste-axes)): such an axis
+carries the id of its group (`gr_` and ten hex digits), and its score,
+contribution and examples are those of the group's interest the book
+adds most to, named in `interest` and `interest_name`. `interests` says
+how many interests it joins, `books` counts the works of all of them,
+and its strength and confidence are the highest of theirs. The web app
+draws three or more axes as a radar and one or two as a row each, and
+says which interest of a group the book is closest to.
 
 **Score.** A book's score on an axis is its fit on
 [the axis's scale](#the-scale-of-an-axis), before the axis's strength.
@@ -1709,12 +1738,17 @@ The tables:
 
 | Route | Does |
 | --- | --- |
-| `GET /api/discover/taste` | The axes with up to 24 of their works each, heaviest first; each axis's strength, importance (and the `importance_factor` a ranking applies), `pull` (what a ranking multiplies a book's fit by, importance included) and name; the works left out; the library setting |
+| `GET /api/discover/taste` | The axes (the fine interests) with up to 24 of their works each, heaviest first, and `groups`: the broad groups the radar draws, each with its axes' ids, heaviest first; each axis's strength, importance (and the `importance_factor` a ranking applies), `pull` (what a ranking multiplies a book's fit by, importance included) and name; the works left out; the library setting |
 | `PATCH /api/discover/taste/axes/{axis_id}` | Renames an axis (`name`, at most 60 characters; `null` gives back the profile's) or sets its `importance` (`less`, `usual`, `more`). The axis must be on the caller's current profile |
 | `PUT /api/discover/taste/exclusions/{work_id}` | Leaves out a work on the caller's current profile that they may see |
 | `DELETE /api/discover/taste/exclusions/{work_id}` | Takes a work back |
 | `PATCH /api/discover/taste` | Sets `library_prior` (`on`, `off`) |
 | `DELETE /api/discover/taste/choices` | Forgets every choice |
+
+**Groups.** The page lists the interests under the broad groups the
+radar draws, each group headed by its name. A taste of six interests or
+fewer lists them without headings. A choice is made for an interest,
+never for a group.
 
 **Names** are applied by axis id wherever the profile is shown (this
 page and the [radar](#the-taste-radar)), never written to the profile.
