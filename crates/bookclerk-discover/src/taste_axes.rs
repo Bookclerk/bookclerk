@@ -138,7 +138,7 @@ const SALES_PARTS: [&str; 12] = [
 ];
 
 /// `vector` scaled to length 1; `None` when it has no direction.
-fn unit(vector: &[f32]) -> Option<Vec<f32>> {
+pub(crate) fn unit(vector: &[f32]) -> Option<Vec<f32>> {
     let norm = vector
         .iter()
         .map(|x| f64::from(*x) * f64::from(*x))
@@ -158,7 +158,7 @@ fn unit(vector: &[f32]) -> Option<Vec<f32>> {
 }
 
 /// The dot product of two vectors of one length.
-fn dot(a: &[f32], b: &[f32]) -> f32 {
+pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
@@ -302,7 +302,7 @@ pub struct AxisSeed {
 ///
 /// `None` when a work sits on the mean itself (all the works are one
 /// point, or there is only one): there is then nothing to take out.
-fn apart(points: &[(usize, Vec<f32>)], dims: usize) -> Option<Vec<(Vec<f32>, f64)>> {
+pub(crate) fn apart(points: &[(usize, Vec<f32>)], dims: usize) -> Option<Vec<(Vec<f32>, f64)>> {
     let mut mean = vec![0.0_f64; dims];
     for (_, vector) in points {
         for (into, x) in mean.iter_mut().zip(vector) {
@@ -335,7 +335,7 @@ fn apart(points: &[(usize, Vec<f32>)], dims: usize) -> Option<Vec<(Vec<f32>, f64
 
 /// The works of each group of `assigned` (a group number per work), in
 /// the order of the lowest work of each.
-fn groups_of(assigned: &[usize]) -> Vec<Vec<usize>> {
+pub(crate) fn groups_of(assigned: &[usize]) -> Vec<Vec<usize>> {
     let mut numbers: Vec<usize> = Vec::new();
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (at, number) in assigned.iter().enumerate() {
@@ -363,7 +363,7 @@ fn groups_of(assigned: &[usize]) -> Vec<Vec<usize>> {
 ///
 /// A group number per work for each split of two to `most` groups, the
 /// split with the fewest groups first. Empty for fewer than two works.
-fn splits(likeness: &[Vec<f64>], most: usize) -> Vec<Vec<usize>> {
+pub(crate) fn splits(likeness: &[Vec<f64>], most: usize) -> Vec<Vec<usize>> {
     let n = likeness.len();
     // Each live group's works, and the summed likeness between groups.
     let mut members: Vec<Option<Vec<usize>>> = (0..n).map(|at| Some(vec![at])).collect();
@@ -424,7 +424,7 @@ fn splits(likeness: &[Vec<f64>], most: usize) -> Vec<Vec<usize>> {
 /// # Returns
 ///
 /// The settled group number per work.
-fn settle(points: &[&[f32]], mut assigned: Vec<usize>) -> Vec<usize> {
+pub(crate) fn settle(points: &[&[f32]], mut assigned: Vec<usize>) -> Vec<usize> {
     let dims = points.first().map_or(0, |point| point.len());
     for _ in 0..CLUSTER_ROUNDS {
         let mut sizes = vec![0_usize; points.len()];
@@ -485,7 +485,7 @@ fn settle(points: &[&[f32]], mut assigned: Vec<usize>) -> Vec<usize> {
 /// closer it sits to the works of its own group than to those of the
 /// nearest other group (the silhouette), averaged over the works. 0 for
 /// one group, and for a work alone in its group.
-fn cohesion(likeness: &[Vec<f64>], groups: &[Vec<usize>]) -> f64 {
+pub(crate) fn cohesion(likeness: &[Vec<f64>], groups: &[Vec<usize>]) -> f64 {
     if groups.len() < 2 {
         return 0.0;
     }
@@ -537,7 +537,7 @@ const WORKS_PER_AXIS: usize = 15;
 
 /// How many axes a taste of `works` grouped works reads as: one per
 /// [`WORKS_PER_AXIS`] works, from two up to [`MAX_TASTE_AXES`].
-fn wanted_axes(works: usize) -> usize {
+pub(crate) fn wanted_axes(works: usize) -> usize {
     (works / WORKS_PER_AXIS).clamp(2, MAX_TASTE_AXES)
 }
 

@@ -1665,6 +1665,31 @@ pub(crate) fn profile_of(
     reference: Option<&Reference>,
     wanted: usize,
 ) -> SemanticProfile {
+    profile_of_groups(
+        space, axis_seeds, books, evidence, reference, wanted, cluster,
+    )
+}
+
+/// [`profile_of`] with the seed works grouped by `group` instead of
+/// [`cluster`], so the taste harness can measure other groupings on the
+/// same scales, names and fits.
+///
+/// # Arguments
+///
+/// * `group` - Splits the seed works that are grouped into axes, as
+///   [`cluster`] does: positions in its argument, each group's first work
+///   its heaviest.
+///
+/// The other arguments are [`profile_of`]'s.
+pub(crate) fn profile_of_groups(
+    space: &VectorSpace,
+    axis_seeds: Vec<AxisSeed>,
+    books: Vec<AxisBook>,
+    evidence: &dyn Fn(&str) -> Vec<Evidence>,
+    reference: Option<&Reference>,
+    wanted: usize,
+    group: impl FnOnce(&[AxisSeed]) -> Vec<Vec<usize>>,
+) -> SemanticProfile {
     let coverage = SeedCoverage {
         wanted,
         with_vector: axis_seeds.len(),
@@ -1697,7 +1722,7 @@ pub(crate) fn profile_of(
         } else {
             (axis_seeds, books)
         };
-    let groups = cluster(&axis_seeds);
+    let groups = group(&axis_seeds);
     let grouped: std::collections::HashSet<usize> = groups.iter().flatten().copied().collect();
     unplaced.extend(
         axis_seeds

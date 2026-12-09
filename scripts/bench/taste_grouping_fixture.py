@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Builds the Open Library fixtures for the taste grouping harness.
+
+Steps (each cached in the work folder, so a rerun skips what is done):
+  1. fetch   - Open Library works per kind (subjects API) and each work's
+               description and subjects. Generic User-Agent, 4 threads.
+  2. texts   - format 3 (first 1,200 characters), format 4 cut by the model
+               (whole description), format 4 chunked (sentence chunks of at
+               most 1,600 characters, each with the title and genre line).
+  3. embed   - runs the embedder plugin's `embed` example once per model.
+  4. export  - writes <out>/<model>/{v3,t1,t2}.tsv and long.txt in the
+               harness's six-field format, int8 hex vectors.
+
+usage: build_fixture.py <work dir> <out dir> <embed binary> <models dir> <onnxruntime lib> <model id>...
+"""
+import concurrent.futures as cf
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+
+UA = {"User-Agent": "taste-eval/0.1 (research script)"}
+# The harness's kinds (taste_eval.rs KINDS) and the words that name them.
+KINDS = [
+    ("fantasy", ["fantasy"]),
+    ("science fiction", ["science fiction", "sci-fi", "space opera"]),
+    ("mystery", ["myster", "thriller", "suspense", "crime", "detective"]),
+    ("historical fiction", ["historical fiction"]),
+    ("war", ["world war", "military", "wwii"]),
+    ("memoir", ["biograph", "memoir"]),
+    ("romance", ["romance"]),
+]
+LABEL = {
+    "fantasy": "Fantasy",
+    "science fiction": "Science Fiction",
+    "mystery": "Mystery & Detective",
+    "historical fiction": "Historical Fiction",
+    "war": "Military & War Fiction",
+    "memoir": "Biography & Memoir",
+    "romance": "Romance",
+}
+SUBJECTS = {
+    "fantasy": ["fantasy", "fantasy_fiction"],
+    "science fiction": ["science_fiction"],
+    "mystery": ["mystery_and_detective_stories", "detective_and_mystery_stories"],
+    "historical fiction": ["historical_fiction"],
+    "war": ["war_stories", "world_war_1939-1945_fiction"],
+    "memoir": ["autobiography", "biography"],
+    "romance": ["romance", "love_stories"],
+}
+PER_SUBJECT = 600
+WANT_PER_KIND = 420
+CHUNK_CHARS = 1600
+
+
+def get(url):
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=40) as r:
+                return json.load(r)
+        except Exception:
+            time.sleep(2 + attempt * 3)
+    return None
+
+
+def kinds_of(line):
+    line = line.lower()
+    return [k for k, words in KINDS if any(w in line for w in words)]
+
+
+def clean(desc):
+    if isinstance(desc, dict):
+        desc = desc.get("value")
+    if not desc:
+        return ""
+    desc = desc.replace("\r", "")
+    desc = re.split(r"\n-{3,}|\n\*{3,}|\(\[source\]|\nSource:", desc)[0]
+    desc = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", desc)
+    desc = re.sub(r"<[^>]+>", " ", desc)
+    desc = re.sub(r"\s+", " ", desc).strip()
+    return desc
+
+
+def fetch(work):
+    path = os.path.join(work, "works.json")
+    if os.path.exists(path):
+        return json.load(open(path))
+    works = {}
+    for kind, subjects in SUBJECTS.items():
+        for subject in subjects:
+            for offset in range(0, PER_SUBJECT, 200):
+                d = get(f"https://openlibrary.org/subjects/{subject}.json?limit=200&offset={offset}")
+                for w in (d or {}).get("works", []):
+                    k = w["key"]
+                    entry = works.setdefault(k, {"key": k, "title": w.get("title", ""),
+                                                 "authors": [a["name"] for a in w.get("authors", [])],
+                                                 "kinds": []})
+                    if kind not in entry["kinds"]:
+                        entry["kinds"].append(kind)
+                time.sleep(0.5)
+            print(kind, subject, len(works), file=sys.stderr)
+    single = [w for w in works.values() if len(w["kinds"]) == 1]
+
+    def detail(w):
+        d = get(f"https://openlibrary.org{w['key']}.json") or {}
+        w["description"] = clean(d.get("description"))
+        w["subjects"] = d.get("subjects", [])[:20]
+        return w
+
+    with cf.ThreadPoolExecutor(4) as ex:
+        done = list(ex.map(detail, single))
+    out = []
+    per = {}
+    for w in done:
+        kind = w["kinds"][0]
+        if len(w["description"]) < 150 or per.get(kind, 0) >= WANT_PER_KIND:
+            continue
+        others = [s for s in w["subjects"] if not kinds_of(s) and len(s) < 40 and "\t" not in s]
+        w["genre"] = "; ".join([LABEL[kind]] + others[:3])
+        if kinds_of(w["genre"]) != [kind]:
+            continue
+        per[kind] = per.get(kind, 0) + 1
+        out.append(w)
+    json.dump(out, open(path, "w"))
+    print("kept", len(out), per, file=sys.stderr)
+    return out
+
+
+def chunks(desc):
+    sentences = re.split(r"(?<=[.!?])\s+", desc)
+    parts, cur = [], ""
+    for s in sentences:
+        while len(s) > CHUNK_CHARS:
+            if cur:
+                parts.append(cur)
+                cur = ""
+            parts.append(s[:CHUNK_CHARS])
+            s = s[CHUNK_CHARS:]
+        if len(cur) + len(s) + 1 > CHUNK_CHARS and cur:
+            parts.append(cur)
+            cur = s
+        else:
+            cur = (cur + " " + s).strip()
+    if cur:
+        parts.append(cur)
+    return parts or [""]
+
+
+def unit(v):
+    n = math.sqrt(sum(x * x for x in v))
+    return [x / n for x in v] if n > 0 else v
+
+
+def add(a, b):
+    return [x + y for x, y in zip(a, b)]
+
+
+def hexed(v):
+    m = max(abs(x) for x in v) or 1.0
+    return "".join("%02x" % (round(x / m * 127) & 0xFF) for x in v)
+
+
+def main():
+    work, out, binary, models, ort, *model_ids = sys.argv[1:]
+    os.makedirs(work, exist_ok=True)
+    books = fetch(work)
+    texts = []
+    index = {}
+
+    def want(t):
+        if t not in index:
+            index[t] = len(texts)
+            texts.append(t)
+        return index[t]
+
+    plan = []
+    for b in books:
+        head = b["title"].strip() + "\n" + b["genre"]
+        desc = b["description"]
+        plan.append({
+            "v3": [want(head + "\n" + desc[:1200])],
+            "t1": [want(head + "\n" + desc)],
+            "t2": [want(head + "\n" + c) for c in chunks(desc)],
+            "kind": want(b["genre"]),
+        })
+    print("texts", len(texts), file=sys.stderr)
+    for model in model_ids:
+        cache = os.path.join(work, f"vectors-{model}.json")
+        if not os.path.exists(cache):
+            payload = json.dumps([{"text": t, "query": False} for t in texts])
+            started = time.time()
+            res = subprocess.run([binary, models, ort, model], input=payload.encode(),
+                                 capture_output=True, check=True)
+            json.dump(json.loads(res.stdout), open(cache, "w"))
+            print(model, "embedded in", round(time.time() - started), "s", file=sys.stderr)
+        vectors = json.load(open(cache))["vectors"]
+        folder = os.path.join(out, model)
+        os.makedirs(folder, exist_ok=True)
+        for fmt in ("v3", "t1", "t2"):
+            with open(os.path.join(folder, f"{fmt}.tsv"), "w") as f:
+                for b, p in zip(books, plan):
+                    text = unit([sum(xs) / len(p[fmt]) for xs in zip(*(unit(vectors[i]) for i in p[fmt]))])
+                    v = unit(add(text, unit(vectors[p["kind"]])))
+                    title = b["title"].replace("\t", " ").replace("\n", " ")
+                    authors = ", ".join(b["authors"]).replace("\t", " ")
+                    f.write(f"work\t{b['key']}\t{title}\t{authors}\t{b['genre']}\t{hexed(v)}\n")
+        with open(os.path.join(folder, "long.txt"), "w") as f:
+            for b in books:
+                if len(b["description"]) > 1200:
+                    f.write(b["key"] + "\n")
+        lens = sorted(len(b["description"]) for b in books)
+        print(model, "books", len(books), "median desc", lens[len(lens) // 2],
+              "long", sum(1 for x in lens if x > 1200), file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

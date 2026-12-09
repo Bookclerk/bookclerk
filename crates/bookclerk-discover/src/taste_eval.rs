@@ -62,6 +62,9 @@ use crate::embed::cosine;
 use crate::taste_axes::{axis_centroid, cluster, AxisBook, AxisScale, AxisSeed};
 use crate::taste_profile::{profile_of, varied_order, Evidence, Reference, SemanticProfile};
 
+#[path = "taste_eval_grouping.rs"]
+mod grouping;
+
 /// The exported vectors and tastes.
 const FIXTURE: &str = include_str!("taste_eval_run7.tsv");
 
