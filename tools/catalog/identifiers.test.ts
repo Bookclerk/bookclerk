@@ -43,6 +43,7 @@ describe("normalize", () => {
     assert.equal(normalize("olid", "/languages/eng"), undefined);
     assert.deepEqual(normalize("asin", " b00abc1234 "), { scheme: "asin", value: "B00ABC1234" });
     assert.equal(normalize("asin", "B00ABC123"), undefined);
+    assert.equal(normalize("asin", "B00\u00dfABCDE"), undefined);
   });
 });
 

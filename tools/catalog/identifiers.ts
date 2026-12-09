@@ -124,7 +124,10 @@ export function normalizeOlid(raw: string): string | undefined {
  * @returns The ASIN, or undefined.
  */
 export function normalizeAsin(raw: string): string | undefined {
-  const s = raw.trim().toUpperCase();
+  const trimmed = raw.trim();
+  // ASCII only: Unicode upper-casing can lengthen a string (ß becomes SS).
+  if (!/^[A-Za-z0-9]{10}$/.test(trimmed)) return undefined;
+  const s = trimmed.toUpperCase();
   return /^[A-Z0-9]{10}$/.test(s) ? s : undefined;
 }
 

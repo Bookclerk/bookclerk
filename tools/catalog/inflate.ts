@@ -16,6 +16,14 @@
 /** Window size DEFLATE back-references may reach. */
 export const WINDOW = 32_768;
 
+/**
+ * Most output one call may hold beyond its maxOutput. Output is cut only at
+ * block boundaries, and one DEFLATE block can expand about a thousand times,
+ * so this bounds the memory a hostile block can take; a block that goes
+ * past it is refused as invalid. Real dumps' blocks are far smaller.
+ */
+export const BLOCK_OUTPUT_LIMIT = 32 * 1024 * 1024;
+
 /** Decoding failed because the data is not valid gzip or DEFLATE. */
 export class InflateError extends Error {
   override name = "InflateError";
@@ -81,27 +89,22 @@ interface Huffman {
 }
 
 /**
- * Number of codes longer than one bit.
- *
- * @param count - Codes of each length.
- * @returns How many codes have length 2..15.
+ * Which code a table is: the code-length code of a dynamic block header,
+ * a literal/length or distance code, or the fixed distance code (30 of its
+ * 32 five-bit codes are used, so it is incomplete by design).
  */
-function countUsedLong(count: Uint16Array): number {
-  let n = 0;
-  for (let len = 2; len <= 15; len++) n += count[len] ?? 0;
-  return n;
-}
+type CodeKind = "lengths" | "symbols" | "any";
 
 /**
  * Builds a canonical Huffman code from code lengths.
  *
  * @param lengths - Code length of each symbol, 0 for unused.
- * @param allowIncomplete - Whether any incomplete code is valid (the fixed distance code only).
+ * @param mode - Which code this is, which decides when an incomplete code is valid.
  * @returns The code.
  * @throws InflateError when the lengths over-subscribe the code, or leave it
  *   incomplete where that is not allowed.
  */
-function buildHuffman(lengths: ArrayLike<number>, allowIncomplete: boolean): Huffman {
+function buildHuffman(lengths: ArrayLike<number>, mode: CodeKind): Huffman {
   const count = new Uint16Array(16);
   for (let i = 0; i < lengths.length; i++) count[lengths[i] ?? 0]! += 1;
   count[0] = 0;
@@ -110,9 +113,12 @@ function buildHuffman(lengths: ArrayLike<number>, allowIncomplete: boolean): Huf
     left = (left << 1) - (count[len] ?? 0);
     if (left < 0) throw new InflateError("over-subscribed Huffman code");
   }
-  // As in zlib's reference decoder, an incomplete code is valid only when it
-  // has a single code (a block that never uses it, or uses one distance).
-  if (left > 0 && !allowIncomplete && (count[1] ?? 0) + countUsedLong(count) > 1) {
+  // As zlib's inflate_table does: an incomplete code is valid only when its
+  // longest code is one bit (a single code), or when it has no codes at all,
+  // and never for the code-length code.
+  let maxLen = 0;
+  for (let len = 1; len <= 15; len++) if ((count[len] ?? 0) > 0) maxLen = len;
+  if (left > 0 && mode !== "any" && maxLen !== 0 && (mode === "lengths" || maxLen !== 1)) {
     throw new InflateError("incomplete Huffman code");
   }
   const offs = new Uint16Array(16);
@@ -142,10 +148,10 @@ function buildHuffman(lengths: ArrayLike<number>, allowIncomplete: boolean): Huf
 /** Fixed literal/length code. */
 const FIXED_LEN = buildHuffman(
   Array.from({ length: 288 }, (_, i) => (i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8)),
-  false,
+  "symbols",
 );
 /** Fixed distance code (30 codes, two unused symbols are never valid). */
-const FIXED_DIST = buildHuffman(new Array<number>(30).fill(5), true);
+const FIXED_DIST = buildHuffman(new Array<number>(30).fill(5), "any");
 
 /** CRC-32 table (IEEE). */
 const CRC_TABLE = (() => {
@@ -188,6 +194,8 @@ class Decoder {
   out: Uint8Array;
   /** Bytes used in out. */
   outLen: number;
+  /** Largest outLen allowed; past it the block is refused. */
+  limit = Infinity;
 
   /**
    * @param input - Input bytes.
@@ -279,7 +287,7 @@ class Decoder {
    * @param byte - The byte.
    */
   emit(byte: number): void {
-    if (this.outLen === this.out.length) this.grow(1);
+    if (this.outLen === this.out.length || this.outLen >= this.limit) this.grow(1);
     this.out[this.outLen++] = byte;
   }
 
@@ -289,6 +297,7 @@ class Decoder {
    * @param n - Bytes needed.
    */
   grow(n: number): void {
+    if (this.outLen + n > this.limit) throw new InflateError("block output over the limit");
     if (this.outLen + n <= this.out.length) return;
     const next = new Uint8Array(Math.max(this.out.length * 2, this.outLen + n));
     next.set(this.out.subarray(0, this.outLen));
@@ -357,7 +366,7 @@ class Decoder {
     if (nlen > 286 || ndist > 30) throw new InflateError("bad dynamic block counts");
     const cl = new Array<number>(19).fill(0);
     for (let k = 0; k < ncode; k++) cl[CLORDER[k] ?? 0] = this.bits(3);
-    const lencode = buildHuffman(cl, false);
+    const lencode = buildHuffman(cl, "lengths");
     const lengths: number[] = [];
     while (lengths.length < nlen + ndist) {
       const sym = this.decode(lencode);
@@ -380,7 +389,10 @@ class Decoder {
       }
     }
     if ((lengths[256] ?? 0) === 0) throw new InflateError("no end-of-block code");
-    return [buildHuffman(lengths.slice(0, nlen), false), buildHuffman(lengths.slice(nlen), false)];
+    return [
+      buildHuffman(lengths.slice(0, nlen), "symbols"),
+      buildHuffman(lengths.slice(nlen), "symbols"),
+    ];
   }
 }
 
@@ -409,12 +421,20 @@ export function gzipHeader(bytes: Uint8Array): number | undefined {
       pos++;
     }
   }
-  if (flags & 2) pos += 2;
-  return pos <= bytes.length ? pos : undefined;
+  if (flags & 2) {
+    if (bytes.length < pos + 2) return undefined;
+    const expected = (bytes[pos] ?? 0) | ((bytes[pos + 1] ?? 0) << 8);
+    if ((crc32(0, bytes.subarray(0, pos)) & 0xffff) !== expected)
+      throw new InflateError("gzip header CRC mismatch");
+    pos += 2;
+  }
+  return pos;
 }
 
 /**
- * Checks a gzip trailer against the decoded output.
+ * Checks a gzip trailer against the decoded output. Only one gzip member is
+ * decoded: callers treat any bytes after the trailer as an error rather than
+ * a second member (the Open Library dumps are single members).
  *
  * @param trailer - The 8 bytes after the final block.
  * @param checkpoint - The checkpoint with done set.
@@ -443,7 +463,9 @@ export function startCheckpoint(bit: number): Checkpoint {
  *
  * @param input - Bytes of the file starting at byte Math.floor(checkpoint.bit / 8).
  * @param checkpoint - Where to start.
- * @param maxOutput - Stop after the block that brings this call's output to at least this many bytes.
+ * @param maxOutput - Stop after the block that brings this call's output
+ *   to at least this many bytes. A block that would take the call past
+ *   maxOutput + BLOCK_OUTPUT_LIMIT is refused.
  * @returns The output and the next checkpoint. When the range ends inside
  *   a block, output stops at the last whole block and the checkpoint points
  *   at the cut block, so the caller fetches from there and calls again; no
@@ -458,6 +480,10 @@ export function inflateRange(
   if (checkpoint.done) return { output: new Uint8Array(0), checkpoint };
   const base = Math.floor(checkpoint.bit / 8);
   const d = new Decoder(input, base, checkpoint.window);
+  d.limit =
+    checkpoint.window.length +
+    Math.min(maxOutput, Number.MAX_SAFE_INTEGER / 2) +
+    BLOCK_OUTPUT_LIMIT;
   // Only the window carried over is history; a fresh stream has none.
   const floor = 0;
   const skip = checkpoint.bit % 8;

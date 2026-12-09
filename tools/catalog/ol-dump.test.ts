@@ -127,6 +127,11 @@ describe("parseDumpLine", () => {
     const result = parseDumpLine(line("/type/author", "/authors/OL1A", { name: title }));
     assert.ok(result.ok && result.record.type === "author");
     assert.equal(result.record.name, "a".repeat(1999));
+    const spaced = parseDumpLine(
+      line("/type/author", "/authors/OL1A", { name: "a".repeat(1999) + " bcd" }),
+    );
+    assert.ok(spaced.ok && spaced.record.type === "author");
+    assert.equal(spaced.record.name, "a".repeat(1999));
   });
 });
 
@@ -139,6 +144,7 @@ describe("mediaKind", () => {
     assert.equal(mediaKind("Paperback"), "print");
     assert.equal(mediaKind("Hardcover"), "print");
     assert.equal(mediaKind("Microfiche"), undefined);
+    assert.equal(mediaKind("CD-ROM"), undefined);
     assert.equal(mediaKind(undefined), undefined);
   });
 });

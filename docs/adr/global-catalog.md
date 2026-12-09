@@ -127,6 +127,18 @@ Measured on a 40 MB slice of a real editions dump (184,569 editions):
 DuckDB writes the same files about twelve times faster, but needs a job
 outside Workers; the Workflow writes them itself.
 
+### Wikidata import
+
+A second monthly import reads Wikidata's weekly JSON dump (CC0, about 130
+to 150 GB gzip) through the same resumable decoder and keeps only
+book-related items: those with an Open Library ID (P648) or an ISBN (P212,
+P957), and the people and series they link to. It adds what Open Library
+is weak on: series and their order (P179, P1545), Wikipedia articles,
+authority ids for people (VIAF P214, ISNI P213), awards (P166), genres
+(P136) and original publication dates (P577). The filtered result is a
+few hundred MB of Parquet, joined to the catalog's records by Open Library
+id and ISBN, and each value becomes a claim whose source is Wikidata.
+
 ### Contributions, trust and access
 
 Nodes send signed batches of typed claims (allowlisted fields, first-party

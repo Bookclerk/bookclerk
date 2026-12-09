@@ -102,7 +102,8 @@ export function formatId(id: CatalogId): string {
  * @returns The id, or undefined when the text is not one.
  */
 export function parseId(text: string): CatalogId | undefined {
-  if (text.length !== BODY_LENGTH + 1) return undefined;
+  // ASCII only: Unicode upper-casing can lengthen a string (ß becomes SS).
+  if (text.length !== BODY_LENGTH + 1 || !/^[\x21-\x7e]+$/.test(text)) return undefined;
   const upper = text.toUpperCase();
   const kind = LETTER_KIND.get(upper.charAt(0));
   if (kind === undefined) return undefined;

@@ -111,6 +111,9 @@ export type ParseResult =
   | { readonly ok: true; readonly record: DumpRecord }
   | { readonly ok: false; readonly reason: SkipReason };
 
+/** Id letter each key path carries. */
+const PATH_LETTER: Readonly<Record<string, string>> = { books: "M", works: "W", authors: "A" };
+
 /** Dump types the catalog reads, by the key prefix each must carry. */
 const TYPE_PREFIX: ReadonlyMap<string, string> = new Map([
   ["/type/edition", "/books/"],
@@ -134,7 +137,7 @@ function text(value: unknown): string | undefined {
     let end = MAX_TEXT;
     const last = s.charCodeAt(end - 1);
     if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-    s = s.slice(0, end);
+    s = s.slice(0, end).trimEnd();
   }
   return s === "" ? undefined : s;
 }
@@ -193,6 +196,8 @@ function ref(value: unknown, prefix: string, suffix: "M" | "W" | "A"): string | 
  */
 export function mediaKind(format: string | undefined): MediaKind | undefined {
   if (format === undefined) return undefined;
+  // A CD-ROM is software or an ebook, not audio; it says nothing certain.
+  if (/cd-?rom/i.test(format)) return undefined;
   if (/audio|\bcd\b|cassette|mp3|audible|sound ?recording/i.test(format)) return "audio";
   if (/e-?book|electronic|kindle|epub|pdf|online|digital/i.test(format)) return "ebook";
   if (
@@ -246,9 +251,11 @@ export function parseDumpLine(line: string): ParseResult {
   const [type = "", key = "", revisionText = "", , body = ""] = fields;
   const prefix = TYPE_PREFIX.get(type);
   if (prefix === undefined) return { ok: false, reason: "type" };
-  const keyMatch = /^\/(books|works|authors)\/(OL[1-9]\d{0,9}[MWA])$/.exec(key);
+  const keyMatch = /^\/(books|works|authors)\/(OL[1-9]\d{0,9}([MWA]))$/.exec(key);
   if (keyMatch === null || (prefix !== "" && `/${keyMatch[1]}/` !== prefix))
     return { ok: false, reason: "key" };
+  // The id's letter must match its path: books are M, works W, authors A.
+  if (PATH_LETTER[keyMatch[1] ?? ""] !== keyMatch[3]) return { ok: false, reason: "key" };
   const olid = keyMatch[2] ?? "";
   if (!/^[1-9]\d{0,8}$/.test(revisionText)) return { ok: false, reason: "revision" };
   const revision = Number(revisionText);

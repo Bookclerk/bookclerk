@@ -49,6 +49,10 @@ function check(line: string, label: string): void {
   const record: DumpRecord = result.record;
   const key = line.split("\t")[1] ?? "";
   assert.equal(key.slice(key.lastIndexOf("/") + 1), record.olid, `${label}: id matches the key`);
+  const letter = { "/books/": "M", "/works/": "W", "/authors/": "A" }[
+    key.slice(0, key.lastIndexOf("/") + 1)
+  ];
+  assert.equal(record.olid.slice(-1), letter, `${label}: id letter matches its path`);
   const texts: string[] = [];
   const lists: (readonly unknown[])[] = [];
   switch (record.type) {

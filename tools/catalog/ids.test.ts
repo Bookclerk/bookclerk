@@ -41,6 +41,7 @@ describe("catalog ids", () => {
       "W" + "I".repeat(26),
       "W8" + "0".repeat(25),
       "E" + "0".repeat(27),
+      "E" + "0".repeat(24) + "\u00df",
     ]) {
       assert.equal(parseId(text), undefined, text);
     }

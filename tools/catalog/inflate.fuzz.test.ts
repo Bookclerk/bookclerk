@@ -16,6 +16,7 @@ import { describe, it } from "vitest";
 
 import {
   checkGzipTrailer,
+  crc32,
   gzipHeader,
   InflateError,
   inflateRange,
@@ -97,6 +98,21 @@ describe("inflate fuzz", () => {
     }
   });
 
+  it("checks the gzip header CRC", () => {
+    const gz = Buffer.from(gzipSync(Buffer.from("header crc")));
+    // Rebuild the header with FHCRC set and its CRC-16 appended.
+    const header = Buffer.from(gz.subarray(0, 10));
+    header[3] = (header[3] ?? 0) | 2;
+    const crc = crc32(0, header) & 0xffff;
+    const good = Buffer.concat([header, Buffer.from([crc & 0xff, crc >> 8]), gz.subarray(10)]);
+    assert.equal(gzipHeader(good), 12);
+    assert.deepEqual(Buffer.from(decodeInRanges(good, rng(1))), Buffer.from("header crc"));
+    const bad = Buffer.from(good);
+    bad[10] = (bad[10] ?? 0) ^ 1;
+    assert.throws(() => gzipHeader(bad), InflateError);
+    assert.equal(gzipHeader(good.subarray(0, 11)), undefined);
+  });
+
   it("matches zlib on valid streams decoded in ranges", () => {
     const strategies = [
       constants.Z_DEFAULT_STRATEGY,
@@ -117,7 +133,7 @@ describe("inflate fuzz", () => {
   });
 
   it("agrees with zlib on corrupted streams", () => {
-    for (let s = 1; s <= 1500; s++) {
+    for (let s = 1; s <= 4000; s++) {
       const rand = rng(10_000 + s);
       const gz = Buffer.from(gzipSync(randomInput(rand), { level: Math.floor(rand() * 10) }));
       const start = gzipHeader(gz) ?? 10;
