@@ -4,9 +4,9 @@
 # writes it. Entries stay sorted and apart, so pull requests that change
 # different screenshots merge without conflicts.
 
-desktop/app--accounts--dark.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
+desktop/app--accounts--dark.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
-desktop/app--accounts--light.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
+desktop/app--accounts--light.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
 desktop/app--add-branch--dark.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
 
@@ -124,9 +124,9 @@ desktop/app--reset-password-recovery-code--dark.png 98ba8b5dd2b8269cc10f285971cb
 
 desktop/app--reset-password-recovery-code--light.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 
-desktop/app--second-factor--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/app--second-factor--dark.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
-desktop/app--second-factor--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/app--second-factor--light.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
 desktop/app--second-factor-app--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
@@ -172,9 +172,9 @@ desktop/app--settings-plugins--dark.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
 
 desktop/app--settings-plugins--light.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
 
-desktop/app--settings-recovery-codes--dark.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
+desktop/app--settings-recovery-codes--dark.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
-desktop/app--settings-recovery-codes--light.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
+desktop/app--settings-recovery-codes--light.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
 desktop/app--settings-server--dark.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
 
@@ -644,9 +644,9 @@ desktop/website--security--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/website--security--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-phone/app--accounts--dark.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
+phone/app--accounts--dark.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
-phone/app--accounts--light.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
+phone/app--accounts--light.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
 phone/app--add-branch--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
@@ -692,7 +692,7 @@ phone/app--change-picture--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
 phone/app--change-picture--full--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
-phone/app--change-picture--full--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--change-picture--full--light.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
 phone/app--change-picture--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
@@ -820,9 +820,9 @@ phone/app--reset-password-recovery-code--dark.png edcf1a0c0b31e6f1a151ab7fd294c1
 
 phone/app--reset-password-recovery-code--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
-phone/app--second-factor--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--second-factor--dark.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
-phone/app--second-factor--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--second-factor--light.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
 phone/app--second-factor-app--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
@@ -838,17 +838,17 @@ phone/app--series-page--light.png f50db2d06c63708a0b632d4861d4a5774276a784
 
 phone/app--settings-account--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
-phone/app--settings-account--full--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--settings-account--full--dark.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
-phone/app--settings-account--full--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--settings-account--full--light.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
 phone/app--settings-account--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
 phone/app--settings-account-elevated--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
-phone/app--settings-account-elevated--full--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--settings-account-elevated--full--dark.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
-phone/app--settings-account-elevated--full--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--settings-account-elevated--full--light.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
 phone/app--settings-account-elevated--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
@@ -896,13 +896,13 @@ phone/app--settings-plugins--dark.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
 
 phone/app--settings-plugins--light.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
 
-phone/app--settings-recovery-codes--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--settings-recovery-codes--dark.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
-phone/app--settings-recovery-codes--full--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--settings-recovery-codes--full--dark.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
-phone/app--settings-recovery-codes--full--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--settings-recovery-codes--full--light.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
-phone/app--settings-recovery-codes--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--settings-recovery-codes--light.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
 phone/app--settings-server--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
