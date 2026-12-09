@@ -3,8 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-09 (revised the same day: access through one
   batching Worker, a private bucket, D1 only for fast-changing data, terms
-  of service instead of CC0, and
-  vector files)
+  of service instead of CC0, and vector files)
 - **Related:** [Library data model](library-data-model.md),
   [Library catalog network](library-catalog-network.md),
   [Metadata claims and file sync](metadata-claims-and-file-sync.md),
