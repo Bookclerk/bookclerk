@@ -196,8 +196,21 @@ sees the name:
 
 The first step indexes edition titles, with and without their subtitles,
 from the editions dump. People and series join when the authors and works
-dumps are imported, and prefix search for autocomplete needs names sorted
-in plain text, a separate file layout. Both come in later pull requests.
+dumps are imported.
+
+Prefix search for autocomplete cannot use hashed keys, so it gets a second
+layout in the same bucket: Parquet files of (normalized name, kind,
+catalog id) sorted by name, split into about 1,000 files, plus a small list
+of each file's first name that the Worker caches. A keystroke costs one
+cached footer and one row group (about 74 KB). A second set sorted by
+phonetic code serves misspelled prefixes. On the sample the two take about
+90 bytes a name, 5 to 6 GB at full scale. These queries carry the typed
+text, so unlike hashed lookups the Worker sees them; they are not logged.
+
+D1, FST dictionaries, trigram indexes and static site search were
+considered and rejected: D1 would cost $7.50 to $20 a month plus about
+$130 per full load for the names alone, an FST must sit whole in memory
+(2 to 3 GB), and common trigrams sit in about a quarter of all names.
 
 ### Vectors
 
