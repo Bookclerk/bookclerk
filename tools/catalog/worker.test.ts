@@ -1,13 +1,135 @@
-// Worker routes: health, robots.txt, refusals and headers.
+// Worker routes: health, robots.txt, refusals, headers, and the batched
+// lookup against an in-memory bucket.
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import worker, { handle } from "./worker.ts";
+import { importSecret, signToken, type Tier } from "./access.ts";
+import { INDEX_SHARDS } from "./identifiers.ts";
+import { keyPrefix, prefixShard, writeIndexFile, type IndexRow } from "./parquet-index.ts";
+import { BLOCK, indexPath, MANIFEST_KEY } from "./storage.ts";
+import { rng } from "./test-support/fuzz.ts";
+import worker, { handle, LOOKUP_PATH, type Deps, type Env } from "./worker.ts";
+
+/** Signing secret used throughout. */
+const SECRET = "s".repeat(40);
+
+/** Fixed clock: 2026-12-09. */
+const NOW = 1_796_800_000;
+
+/**
+ * Random 16 bytes from a PRNG.
+ *
+ * @param rand - PRNG.
+ * @returns The bytes.
+ */
+function bytes16(rand: () => number): Uint8Array {
+  return Uint8Array.from({ length: 16 }, () => Math.floor(rand() * 256));
+}
+
+/**
+ * Bytes as lowercase hex.
+ *
+ * @param bytes - The bytes.
+ * @returns The hex text.
+ */
+function hex(bytes: Uint8Array): string {
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// One index shard (0x123) with 3,000 rows, served from memory.
+const rand = rng(7);
+const rows: IndexRow[] = Array.from({ length: 3000 }, () => {
+  const key = bytes16(rand);
+  key[0] = 0x12;
+  key[1] = (0x30 | ((key[1] ?? 0) & 0x0f)) & 0xff;
+  return { key, scheme: 1, cid: bytes16(rand) };
+});
+const shard = 0x123;
+const generation = "ol-2026-12-01";
+const file = new Uint8Array(writeIndexFile(rows, 500));
+const files = new Map([[indexPath(generation, shard), file]]);
+const sizes = Array.from({ length: INDEX_SHARDS }, (_, i) => (i === shard ? file.length : 0));
+
+/**
+ * Bindings over the in-memory files, with a limiter that refuses one key.
+ *
+ * @param manifest - Manifest JSON, or null for none.
+ * @returns The bindings.
+ */
+function env(manifest: unknown = { version: 1, generation, indexSizes: sizes }): Env {
+  const limiter = {
+    limit: async ({ key }: { key: string }) => ({ success: key !== "over" }),
+  };
+  const bucket = {
+    get: async (key: string) =>
+      key === MANIFEST_KEY && manifest !== null
+        ? { json: async () => manifest, arrayBuffer: async () => new ArrayBuffer(0) }
+        : null,
+  } as unknown as R2Bucket;
+  return {
+    CATALOG: bucket,
+    TOKEN_SECRET: SECRET,
+    LIMIT_BASIC: limiter,
+    LIMIT_CONTRIBUTOR: limiter,
+    LIMIT_STEWARD: limiter,
+  };
+}
+
+/** Block reads counted, so tests can see the cache path is used. */
+let blocksRead = 0;
+
+/** Test dependencies: blocks from memory, fixed clock. */
+const deps: Deps = {
+  readBlock: async (path, index) => {
+    blocksRead++;
+    const bytes = files.get(path);
+    if (bytes === undefined) throw new Error("missing");
+    return bytes.subarray(index * BLOCK, (index + 1) * BLOCK);
+  },
+  now: () => NOW,
+};
+
+/**
+ * A signed bearer header.
+ *
+ * @param key - Key id.
+ * @param tier - Tier.
+ * @param expires - Expiry.
+ * @returns The header value.
+ */
+async function bearer(
+  key = "plugin-1",
+  tier: Tier = "basic",
+  expires = NOW + 3600,
+): Promise<string> {
+  return `Bearer ${await signToken(await importSecret(SECRET), { key, tier, expires })}`;
+}
+
+/**
+ * A lookup request.
+ *
+ * @param body - JSON body.
+ * @param authorization - Authorization header, if any.
+ * @returns The request.
+ */
+function lookupRequest(body: unknown, authorization?: string): Request {
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (authorization !== undefined) headers["authorization"] = authorization;
+  return new Request(`https://api.bookclerk.app${LOOKUP_PATH}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  });
+}
 
 describe("worker", () => {
   it("answers health checks under the base path", async () => {
-    const response = handle(new Request("https://api.bookclerk.app/catalog/health"));
+    const response = await handle(
+      new Request("https://api.bookclerk.app/catalog/health"),
+      env(),
+      deps,
+    );
     assert.equal(response.status, 200);
     assert.equal(await response.text(), "ok\n");
     assert.equal(response.headers.get("x-content-type-options"), "nosniff");
@@ -15,16 +137,87 @@ describe("worker", () => {
   });
 
   it("keeps crawlers out", async () => {
-    const response = worker.fetch(new Request("https://api.bookclerk.app/robots.txt"));
+    const response = await worker.fetch(new Request("https://api.bookclerk.app/robots.txt"), env());
     assert.equal(await response.text(), "User-agent: *\nDisallow: /\n");
   });
 
-  it("refuses other paths and methods", () => {
-    assert.equal(handle(new Request("https://api.bookclerk.app/health")).status, 404);
-    const post = handle(
+  it("refuses other paths and methods", async () => {
+    assert.equal(
+      (await handle(new Request("https://api.bookclerk.app/health"), env(), deps)).status,
+      404,
+    );
+    const post = await handle(
       new Request("https://api.bookclerk.app/catalog/health", { method: "POST" }),
+      env(),
+      deps,
     );
     assert.equal(post.status, 405);
     assert.equal(post.headers.get("allow"), "GET, HEAD");
+    const get = await handle(new Request(`https://api.bookclerk.app${LOOKUP_PATH}`), env(), deps);
+    assert.equal(get.status, 405);
+    assert.equal(get.headers.get("allow"), "POST");
+  });
+
+  it("answers a batch with every row under each prefix", async () => {
+    const wanted = rows.slice(0, 5).map((r) => keyPrefix(r.key));
+    const missing = 0xfffff; // an empty shard
+    const response = await handle(
+      lookupRequest(
+        { prefixes: [...wanted, missing].map((p) => p.toString(16).padStart(5, "0")) },
+        await bearer(),
+      ),
+      env(),
+      deps,
+    );
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as {
+      generation: string;
+      rows: Record<string, [string, number, string][]>;
+    };
+    assert.equal(body.generation, generation);
+    for (const prefix of wanted) {
+      const expected = rows
+        .filter((r) => keyPrefix(r.key) === prefix)
+        .map((r) => hex(r.key))
+        .sort();
+      const got = (body.rows[prefix.toString(16).padStart(5, "0")] ?? []).map((r) => r[0]).sort();
+      assert.deepEqual(got, expected);
+      assert.equal(prefixShard(prefix), shard);
+    }
+    assert.deepEqual(body.rows["fffff"], []);
+    assert.ok(blocksRead > 0);
+  });
+
+  it("refuses requests without a valid token, over the limit, or malformed", async () => {
+    const body = { prefixes: ["12345"] };
+    assert.equal((await handle(lookupRequest(body), env(), deps)).status, 401);
+    assert.equal(
+      (await handle(lookupRequest(body, await bearer("plugin-1", "basic", NOW)), env(), deps))
+        .status,
+      401,
+    );
+    assert.equal(
+      (await handle(lookupRequest(body, await bearer("over", "steward")), env(), deps)).status,
+      429,
+    );
+    const bad = await handle(lookupRequest({ prefixes: ["XYZ"] }, await bearer()), env(), deps);
+    assert.equal(bad.status, 400);
+    assert.deepEqual(await bad.json(), { error: "prefix" });
+    const plain = new Request(`https://api.bookclerk.app${LOOKUP_PATH}`, {
+      method: "POST",
+      headers: { authorization: await bearer(), "content-type": "text/plain" },
+      body: "{}",
+    });
+    assert.equal((await handle(plain, env(), deps)).status, 415);
+    const large = new Request(`https://api.bookclerk.app${LOOKUP_PATH}`, {
+      method: "POST",
+      headers: {
+        authorization: await bearer("plugin-2"),
+        "content-type": "application/json",
+        "content-length": "99999",
+      },
+      body: "{}",
+    });
+    assert.equal((await handle(large, env(), deps)).status, 413);
   });
 });
