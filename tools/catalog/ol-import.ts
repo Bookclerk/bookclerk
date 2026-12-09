@@ -1,0 +1,576 @@
+// The Open Library import's steps
+// (docs/adr/global-catalog.md#open-library-import).
+//
+// The import builds one generation of identifier index files from an
+// editions dump in three phases, each a run of Workflow steps:
+//
+// 1. Decode: each step fetches the next few megabytes of the gzip dump,
+//    decodes up to MAX_OUTPUT bytes of text from the previous step's
+//    checkpoint, parses the lines, and writes the index rows as one sorted
+//    run plus its state (checkpoint and the unfinished last line), both
+//    under `import/<generation>/`. A retried step reads the same state and
+//    overwrites the same objects.
+// 2. Partition: each of 256 steps reads its slice of every run, sorts it,
+//    and writes its 16 index shards under `index/<generation>/`.
+// 3. Publish: the manifest is rewritten to name the new generation, and
+//    the scratch objects are deleted.
+//
+// Steps are plain functions over a Store and a Source, so tests drive them
+// in memory; import-workflow.ts runs them as a Workflow.
+
+import {
+  checkGzipTrailer,
+  gzipHeader,
+  inflateRange,
+  InflateError,
+  type Checkpoint,
+} from "./inflate.ts";
+import { indexKey, SCHEMES, INDEX_SHARDS } from "./identifiers.ts";
+import { openLibraryEditionId } from "./ids.ts";
+import {
+  buildRun,
+  PARTITIONS,
+  partitionShards,
+  ROW_BYTES,
+  sortPacked,
+  unpackRows,
+  validOffsets,
+} from "./index-runs.ts";
+import { parseDumpLine, type SkipReason } from "./ol-dump.ts";
+import { writeIndexFile, type IndexRow } from "./parquet-index.ts";
+import { indexPath, MANIFEST_KEY } from "./storage.ts";
+
+/** Compressed bytes a decoding step fetches. */
+export const INPUT_FETCH = 8 * 1024 * 1024;
+
+/** Text bytes a decoding step aims to decode. */
+export const MAX_OUTPUT = 16 * 1024 * 1024;
+
+/**
+ * Longest unfinished line carried to the next step, in bytes. Longer lines
+ * are longer than the parser reads (MAX_LINE code units), so the rest of
+ * such a line is skipped.
+ */
+export const MAX_CARRY = 4 * 1024 * 1024;
+
+/** Sizes a decoding step works in; tests shrink them. */
+export interface DecodeLimits {
+  /** Compressed bytes fetched per step. */
+  readonly inputFetch: number;
+  /** Text bytes decoded per step. */
+  readonly maxOutput: number;
+  /** Longest unfinished line carried to the next step. */
+  readonly maxCarry: number;
+}
+
+/** The limits a real import uses. */
+export const DEFAULT_LIMITS: DecodeLimits = {
+  inputFetch: INPUT_FETCH,
+  maxOutput: MAX_OUTPUT,
+  maxCarry: MAX_CARRY,
+};
+
+/** Most decoding steps one import takes, well under the Workflow step limit. */
+export const MAX_DECODE_STEPS = 9000;
+
+/** Run slices a partition step fetches at once. */
+const FETCH_CONCURRENCY = 16;
+
+/** The bucket as the import sees it. */
+export interface Store {
+  /**
+   * Reads an object or a byte range of one.
+   *
+   * @returns The bytes, or undefined when the object does not exist.
+   */
+  get(key: string, range?: { offset: number; length: number }): Promise<Uint8Array | undefined>;
+  /** Writes an object. */
+  put(key: string, bytes: Uint8Array): Promise<void>;
+  /** Lists up to 1,000 keys under a prefix, from a cursor. */
+  list(prefix: string, cursor?: string): Promise<{ keys: string[]; cursor?: string }>;
+  /** Deletes up to 1,000 objects. */
+  delete(keys: string[]): Promise<void>;
+}
+
+/**
+ * Reads a byte range of the dump.
+ *
+ * @param offset - First byte.
+ * @param length - Most bytes to return; fewer only at the end of the file.
+ * @returns The bytes.
+ */
+export type Source = (offset: number, length: number) => Promise<Uint8Array>;
+
+/** What an import is asked to do. */
+export interface ImportParams {
+  /** Name of the generation to build, such as `ol-2026-11-30`. */
+  readonly generation: string;
+  /**
+   * HTTPS URL of one dated editions dump, on openlibrary.org or
+   * archive.org; never a `latest` link, which moves to the next dump.
+   */
+  readonly url: string;
+}
+
+/** Hosts the dump may be fetched from: Open Library and its archive.org mirror. */
+const DUMP_HOSTS = /^(?:openlibrary\.org|archive\.org|[a-z0-9-]+\.us\.archive\.org)$/;
+
+/**
+ * Validates an import's parameters.
+ *
+ * @param value - The Workflow event's payload.
+ * @returns The parameters, or undefined when they are malformed.
+ */
+export function parseImportParams(value: unknown): ImportParams | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { generation, url } = value as Record<string, unknown>;
+  if (typeof generation !== "string" || !/^[a-z0-9-]{1,40}$/.test(generation)) return undefined;
+  if (typeof url !== "string" || !URL.canParse(url)) return undefined;
+  const parsed = new URL(url);
+  if (parsed.protocol !== "https:" || !DUMP_HOSTS.test(parsed.hostname) || parsed.port !== "")
+    return undefined;
+  if (/latest/i.test(parsed.pathname) || parsed.search !== "" || parsed.username !== "")
+    return undefined;
+  return { generation, url };
+}
+
+/** Lines skipped, by reason. */
+export type SkipCounts = Partial<Record<SkipReason | "carry", number>>;
+
+/** One decoding step's result, persisted by the Workflow. */
+export interface DecodeResult {
+  /** True once the dump's last line is read. */
+  readonly done: boolean;
+  /** Editions read in this step. */
+  readonly editions: number;
+  /** Index rows written in this step. */
+  readonly rows: number;
+  /** Partition offsets of this step's run (index-runs.ts). */
+  readonly offsets: number[];
+  /** Lines skipped in this step, by reason. */
+  readonly skipped: SkipCounts;
+}
+
+/** What one decoding step hands the next. */
+interface DecodeState {
+  /** Where decoding resumes. */
+  readonly checkpoint: Checkpoint;
+  /** Bytes after the last newline decoded so far. */
+  readonly carry: Uint8Array;
+  /** True while the rest of an over-long line is being skipped. */
+  readonly skipping: boolean;
+}
+
+/**
+ * Key of a scratch object of an import.
+ *
+ * @param generation - The generation being built.
+ * @param kind - `run` or `state`.
+ * @param step - The decoding step.
+ * @returns The object key.
+ */
+export function scratchPath(generation: string, kind: "run" | "state", step: number): string {
+  return `import/${generation}/${kind}/${step.toString().padStart(5, "0")}.bin`;
+}
+
+/**
+ * Encodes a decoding state: a JSON header's length (4 bytes), the header,
+ * the window and the carry.
+ *
+ * @param state - The state.
+ * @returns Its bytes.
+ */
+export function encodeState(state: DecodeState): Uint8Array {
+  const { bit, crc, size, done } = state.checkpoint;
+  const header = new TextEncoder().encode(
+    JSON.stringify({
+      bit,
+      crc,
+      size,
+      done,
+      skipping: state.skipping,
+      window: state.checkpoint.window.length,
+      carry: state.carry.length,
+    }),
+  );
+  const out = new Uint8Array(
+    4 + header.length + state.checkpoint.window.length + state.carry.length,
+  );
+  new DataView(out.buffer).setUint32(0, header.length);
+  out.set(header, 4);
+  out.set(state.checkpoint.window, 4 + header.length);
+  out.set(state.carry, 4 + header.length + state.checkpoint.window.length);
+  return out;
+}
+
+/**
+ * Decodes a state written by encodeState.
+ *
+ * @param bytes - The object's bytes.
+ * @returns The state.
+ * @throws Error when the object is not a valid state.
+ */
+export function decodeState(bytes: Uint8Array): DecodeState {
+  const fail = (): never => {
+    throw new Error("malformed import state");
+  };
+  if (bytes.length < 4) fail();
+  const headerLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0);
+  if (headerLength > bytes.length - 4) fail();
+  let header: unknown;
+  try {
+    header = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(
+        bytes.subarray(4, 4 + headerLength),
+      ),
+    );
+  } catch {
+    fail();
+  }
+  const h = header as Record<string, unknown>;
+  const whole = (v: unknown): v is number =>
+    typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+  if (
+    typeof h !== "object" ||
+    h === null ||
+    !whole(h["bit"]) ||
+    !whole(h["crc"]) ||
+    !whole(h["size"]) ||
+    !whole(h["window"]) ||
+    !whole(h["carry"]) ||
+    typeof h["done"] !== "boolean" ||
+    typeof h["skipping"] !== "boolean" ||
+    4 + headerLength + h["window"] + h["carry"] !== bytes.length
+  ) {
+    fail();
+  }
+  const windowStart = 4 + headerLength;
+  const carryStart = windowStart + (h["window"] as number);
+  return {
+    checkpoint: {
+      bit: h["bit"] as number,
+      crc: h["crc"] as number,
+      size: h["size"] as number,
+      done: h["done"] as boolean,
+      window: bytes.slice(windowStart, carryStart),
+    },
+    carry: bytes.slice(carryStart),
+    skipping: h["skipping"] as boolean,
+  };
+}
+
+/**
+ * Index rows of one dump line: one per identifier of an edition.
+ *
+ * @param line - The line.
+ * @param skipped - Skip counts to add to.
+ * @returns The rows, empty for a line that is not an edition.
+ */
+async function lineRows(line: string, skipped: SkipCounts): Promise<IndexRow[] | undefined> {
+  const parsed = parseDumpLine(line);
+  if (!parsed.ok) {
+    skipped[parsed.reason] = (skipped[parsed.reason] ?? 0) + 1;
+    return undefined;
+  }
+  const record = parsed.record;
+  if (record.type !== "edition") return undefined;
+  const cid = (await openLibraryEditionId(record.olid, record.works[0])).bytes;
+  return Promise.all(
+    record.identifiers.map(async (id) => ({
+      key: await indexKey(id),
+      scheme: SCHEMES[id.scheme],
+      cid,
+    })),
+  );
+}
+
+/**
+ * Concatenates two byte strings.
+ *
+ * @param a - First.
+ * @param b - Second.
+ * @returns a then b.
+ */
+function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
+  if (a.length === 0) return b;
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a);
+  out.set(b, a.length);
+  return out;
+}
+
+/**
+ * The state the first decoding step starts from: just past the gzip header.
+ *
+ * @param source - The dump.
+ * @returns The state.
+ * @throws InflateError when the dump does not start with a gzip header.
+ */
+async function firstState(source: Source): Promise<DecodeState> {
+  const head = await source(0, 65_536);
+  const start = gzipHeader(head);
+  if (start === undefined) throw new InflateError("not a gzip file");
+  return {
+    checkpoint: { bit: start * 8, window: new Uint8Array(0), crc: 0, size: 0, done: false },
+    carry: new Uint8Array(0),
+    skipping: false,
+  };
+}
+
+/**
+ * One decoding step.
+ *
+ * @param store - The bucket.
+ * @param source - The dump.
+ * @param generation - The generation being built.
+ * @param step - This step's number, from 0.
+ * @param limits - Step sizes; DEFAULT_LIMITS unless a test needs others.
+ * @returns What the step wrote.
+ * @throws InflateError when the dump is not valid gzip, and Error when a
+ *   DEFLATE block does not fit in one fetch or the previous state is missing.
+ */
+export async function decodeStep(
+  store: Store,
+  source: Source,
+  generation: string,
+  step: number,
+  limits: DecodeLimits = DEFAULT_LIMITS,
+): Promise<DecodeResult> {
+  let state: DecodeState;
+  if (step === 0) {
+    state = await firstState(source);
+  } else {
+    const saved = await store.get(scratchPath(generation, "state", step - 1));
+    if (saved === undefined) throw new Error(`state of step ${step - 1} is missing`);
+    state = decodeState(saved);
+  }
+  const base = Math.floor(state.checkpoint.bit / 8);
+  const input = await source(base, limits.inputFetch);
+  const { output, checkpoint } = inflateRange(input, state.checkpoint, limits.maxOutput);
+  if (!checkpoint.done && checkpoint.bit === state.checkpoint.bit) {
+    if (input.length < limits.inputFetch) throw new InflateError("gzip stream truncated");
+    throw new Error("a DEFLATE block is larger than one fetch");
+  }
+  if (checkpoint.done) {
+    const at = checkpoint.bit / 8 - base;
+    const trailer =
+      input.length >= at + 8 ? input.subarray(at, at + 8) : await source(checkpoint.bit / 8, 8);
+    checkGzipTrailer(trailer, checkpoint);
+  }
+
+  const skipped: SkipCounts = {};
+  const bytes = concat(state.carry, output);
+  let skipping = state.skipping;
+  const lastNewline = bytes.lastIndexOf(0x0a);
+  // Complete lines end at the last newline, or at the end of the dump.
+  const end = checkpoint.done ? bytes.length : lastNewline + 1;
+  let carry = bytes.slice(end);
+  let start = 0;
+  if (skipping) {
+    if (lastNewline >= 0) {
+      // The first line is the rest of an over-long one; skip it whole.
+      start = bytes.indexOf(0x0a) + 1;
+      skipping = false;
+    } else {
+      // Still inside it (or it ends the dump): nothing to read or carry.
+      start = end;
+      carry = new Uint8Array(0);
+      skipping = !checkpoint.done;
+    }
+  }
+  if (carry.length > limits.maxCarry) {
+    skipped.carry = (skipped.carry ?? 0) + 1;
+    carry = new Uint8Array(0);
+    skipping = true;
+  }
+
+  // Lines are decoded one at a time, so the step never holds the whole
+  // decoded text as one string.
+  const decoder = new TextDecoder();
+  const rows: IndexRow[] = [];
+  let editions = 0;
+  while (start < end) {
+    const newline = bytes.indexOf(0x0a, start);
+    const stop = newline < 0 || newline >= end ? end : newline;
+    if (stop > start) {
+      const found = await lineRows(decoder.decode(bytes.subarray(start, stop)), skipped);
+      if (found !== undefined && found.length > 0) {
+        editions++;
+        for (const row of found) rows.push(row);
+      }
+    }
+    start = stop + 1;
+  }
+  const run = buildRun(rows);
+  await store.put(scratchPath(generation, "run", step), run.bytes);
+  await store.put(
+    scratchPath(generation, "state", step),
+    encodeState({ checkpoint, carry, skipping }),
+  );
+  return {
+    done: checkpoint.done,
+    editions,
+    rows: run.bytes.length / ROW_BYTES,
+    offsets: run.offsets,
+    skipped,
+  };
+}
+
+/**
+ * One partition step: sorts the partition's rows from every run and writes
+ * its index shards.
+ *
+ * @param store - The bucket.
+ * @param generation - The generation being built.
+ * @param partition - 0 to PARTITIONS - 1.
+ * @param runs - Each decoding step's partition offsets, by step.
+ * @returns The size in bytes of each of the partition's shard files, in
+ *   shard order; 0 for an empty shard, which gets no file.
+ * @throws Error when a run's offsets are malformed or a run is missing.
+ */
+export async function partitionStep(
+  store: Store,
+  generation: string,
+  partition: number,
+  runs: readonly number[][],
+): Promise<number[]> {
+  const slices: { step: number; offset: number; length: number }[] = [];
+  runs.forEach((offsets, step) => {
+    if (!validOffsets(offsets)) throw new Error(`offsets of step ${step} are malformed`);
+    const start = offsets[partition] ?? 0;
+    const end = offsets[partition + 1] ?? 0;
+    if (end > start)
+      slices.push({ step, offset: start * ROW_BYTES, length: (end - start) * ROW_BYTES });
+  });
+  const parts: Uint8Array[] = [];
+  for (let i = 0; i < slices.length; i += FETCH_CONCURRENCY) {
+    const batch = slices.slice(i, i + FETCH_CONCURRENCY);
+    const fetched = await Promise.all(
+      batch.map(async ({ step, offset, length }) => {
+        const bytes = await store.get(scratchPath(generation, "run", step), { offset, length });
+        if (bytes === undefined || bytes.length !== length)
+          throw new Error(`run of step ${step} is missing or short`);
+        return bytes;
+      }),
+    );
+    parts.push(...fetched);
+  }
+  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    all.set(part, at);
+    at += part.length;
+  }
+  parts.length = 0;
+  const sizes: number[] = [];
+  const sorted = sortPacked(all);
+  for (const { shard, start, end } of partitionShards(sorted, partition)) {
+    if (end === start) {
+      sizes.push(0);
+      continue;
+    }
+    const file = new Uint8Array(writeIndexFile(unpackRows(sorted, start, end)));
+    await store.put(indexPath(generation, shard), file);
+    sizes.push(file.length);
+  }
+  return sizes;
+}
+
+/**
+ * Publishes a generation: writes the manifest naming it.
+ *
+ * @param store - The bucket.
+ * @param generation - The generation built.
+ * @param partitionSizes - Each partition step's shard sizes, by partition.
+ * @throws RangeError when there is not one size per shard.
+ */
+export async function publishStep(
+  store: Store,
+  generation: string,
+  partitionSizes: readonly number[][],
+): Promise<void> {
+  const indexSizes = partitionSizes.flat();
+  if (partitionSizes.length !== PARTITIONS || indexSizes.length !== INDEX_SHARDS)
+    throw new RangeError("one size per index shard is needed");
+  const manifest = { version: 1, generation, indexSizes };
+  await store.put(MANIFEST_KEY, new TextEncoder().encode(JSON.stringify(manifest)));
+}
+
+/**
+ * Deletes an import's scratch objects, up to 1,000 a call.
+ *
+ * @param store - The bucket.
+ * @param generation - The generation built.
+ * @returns True when nothing is left to delete.
+ */
+export async function cleanupStep(store: Store, generation: string): Promise<boolean> {
+  const { keys } = await store.list(`import/${generation}/`);
+  if (keys.length > 0) await store.delete(keys);
+  return keys.length === 0;
+}
+
+/** The part of a Workflow step runner the import uses. */
+export interface StepRunner {
+  /** Runs a named step once, returning its persisted result on replay. */
+  do<T>(name: string, callback: () => Promise<T>): Promise<T>;
+}
+
+/** What a finished import reports. */
+export interface ImportSummary {
+  /** The generation published. */
+  readonly generation: string;
+  /** Decoding steps taken. */
+  readonly steps: number;
+  /** Editions read. */
+  readonly editions: number;
+  /** Index rows written. */
+  readonly rows: number;
+  /** Lines skipped, by reason. */
+  readonly skipped: SkipCounts;
+}
+
+/**
+ * Runs a whole import.
+ *
+ * @param params - What to import.
+ * @param step - Runs the steps.
+ * @param store - The bucket.
+ * @param source - The dump.
+ * @param limits - Decoding step sizes; DEFAULT_LIMITS unless a test needs others.
+ * @returns A summary.
+ * @throws Error when the dump needs more than MAX_DECODE_STEPS steps.
+ */
+export async function runImport(
+  params: ImportParams,
+  step: StepRunner,
+  store: Store,
+  source: Source,
+  limits: DecodeLimits = DEFAULT_LIMITS,
+): Promise<ImportSummary> {
+  const { generation } = params;
+  const runs: number[][] = [];
+  let editions = 0;
+  let rows = 0;
+  const skipped: SkipCounts = {};
+  for (let n = 0; ; n++) {
+    if (n >= MAX_DECODE_STEPS) throw new Error("the dump needs too many decoding steps");
+    const result = await step.do(`decode ${n}`, () =>
+      decodeStep(store, source, generation, n, limits),
+    );
+    runs.push(result.offsets);
+    editions += result.editions;
+    rows += result.rows;
+    for (const [reason, count] of Object.entries(result.skipped) as [keyof SkipCounts, number][])
+      skipped[reason] = (skipped[reason] ?? 0) + count;
+    if (result.done) break;
+  }
+  const sizes: number[][] = [];
+  for (let p = 0; p < PARTITIONS; p++) {
+    sizes.push(await step.do(`partition ${p}`, () => partitionStep(store, generation, p, runs)));
+  }
+  await step.do("publish", () => publishStep(store, generation, sizes));
+  for (let n = 0; ; n++) {
+    if (await step.do(`cleanup ${n}`, () => cleanupStep(store, generation))) break;
+  }
+  return { generation, steps: runs.length, editions, rows, skipped };
+}

@@ -2213,6 +2213,12 @@ The tests and corpora live in `tools/catalog/` (see the
     `corpus/lookup_request/`.
   - Oracle: an independent validator accepts exactly the same bodies and
     yields the same distinct prefixes in order.
+- **Dump range responses** (`contentRangeStart` in `import-workflow.ts`).
+  It reads the `Content-Range` header of each range of the dump the import
+  fetches.
+  - Test and corpus: `content-range.fuzz.test.ts`, `corpus/content_range/`.
+  - Oracle: an independent reading of `bytes A-B/N` accepts exactly the
+    same headers and yields the same first byte.
 
 ### Member dashboard
 

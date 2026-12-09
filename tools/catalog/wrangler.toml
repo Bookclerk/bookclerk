@@ -29,3 +29,12 @@ namespace_id = "1003"
 simple = { limit = 1200, period = 60 }
 
 # TOKEN_SECRET is a secret (wrangler secret put), never in this file.
+
+# The Open Library import (import-workflow.ts), started by hand with
+# `wrangler workflows trigger bookclerk-catalog-ol-import '{"generation":
+# "ol-YYYY-MM-DD", "url": "<dated editions dump>"}'` once the account is
+# settled. Nothing starts it automatically.
+[[workflows]]
+name = "bookclerk-catalog-ol-import"
+binding = "OL_IMPORT"
+class_name = "OpenLibraryImport"

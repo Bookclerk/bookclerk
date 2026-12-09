@@ -44,12 +44,20 @@ account is settled, and no import runs before then.
 
 ### Catalog ids
 
-A catalog id is 128 random bits written as a type letter (`W` work, `X`
+A catalog id is 128 bits written as a type letter (`W` work, `X`
 expression, `E` edition, `P` person, `S` series) and 26 Crockford base32
 characters. Its first 12 bits name one of 4,096 buckets. A work's
 expressions and editions are minted in the work's bucket, so the records
 of one work live in the same files. Ids are minted once and kept across
 imports.
+
+Records first seen from nodes get random ids. Records an import brings in
+get ids derived from their source key: the first 16 bytes of SHA-256 over
+`bookclerk-catalog:ol:OL1M`, with an edition's bucket bits taken from its
+first work's hash. A rebuilt base therefore gives every record the id it
+had before without reading the old one. When a later import finds an
+edition moved to another work, or merged, the delta import keeps the id
+the live index already holds for it.
 
 ### Storage: stable data in R2, fast-changing data in D1
 
@@ -198,6 +206,24 @@ Measured on a 40 MB slice of a real editions dump (184,569 editions):
 
 DuckDB writes the same files about twelve times faster, but needs a job
 outside Workers; the Workflow writes them itself.
+
+The Workflow (`import-workflow.ts`, steps in `ol-import.ts`) is started
+by hand with a generation name and the URL of one dated dump, never a
+`latest` link, so every range it reads comes from the same file. It runs
+in three phases:
+
+1. **Decode.** Each step fetches 8 MB of the gzip dump from the previous
+   step's checkpoint, decodes about 16 MB of text, parses the lines, and
+   writes the index rows as one sorted run (33-byte rows) and its state
+   (the checkpoint and the unfinished last line) under
+   `import/<generation>/`. A retried step reads the same state and writes
+   the same objects. The editions dump takes about 3,500 steps, within
+   the Workflow limit of 10,000.
+2. **Partition.** Each of 256 steps reads its slice (the keys' first 8
+   bits) of every run, sorts it, and writes its 16 index files under
+   `index/<generation>/`.
+3. **Publish.** The manifest is rewritten to name the new generation and
+   list the files' sizes, then the scratch objects are deleted.
 
 A full pass is about 2 CPU-hours, mostly hashing identifiers and parsing
 JSON: cents at Workers' CPU pricing. To keep it there and to keep the CDN

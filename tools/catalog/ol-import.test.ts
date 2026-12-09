@@ -1,0 +1,390 @@
+// The Open Library import end to end over an in-memory bucket and a
+// gzip dump built here, with small step sizes so it takes many steps. The
+// oracle is the rows computed from the whole dump at once.
+
+import assert from "node:assert/strict";
+import { describe, it } from "vitest";
+
+import { indexKey, SCHEMES, INDEX_SHARDS } from "./identifiers.ts";
+import { openLibraryEditionId } from "./ids.ts";
+import { crc32, InflateError } from "./inflate.ts";
+import { packRows, sortPacked } from "./index-runs.ts";
+import { parseDumpLine } from "./ol-dump.ts";
+import {
+  cleanupStep,
+  decodeState,
+  decodeStep,
+  encodeState,
+  parseImportParams,
+  publishStep,
+  runImport,
+  scratchPath,
+  type DecodeLimits,
+  type Source,
+  type StepRunner,
+  type Store,
+} from "./ol-import.ts";
+import { readIndexFooter, type IndexRow } from "./parquet-index.ts";
+import { parquetReadObjects } from "hyparquet";
+import { indexPath, MANIFEST_KEY, parseManifest } from "./storage.ts";
+import { rng } from "./test-support/fuzz.ts";
+
+/** Step sizes small enough to spread the test dump over many steps. */
+const SMALL: DecodeLimits = { inputFetch: 65_536, maxOutput: 8_192, maxCarry: 4_096 };
+
+/** An in-memory bucket. */
+class MemoryStore implements Store {
+  /** Objects by key. */
+  readonly objects = new Map<string, Uint8Array>();
+
+  /** Reads an object or range. */
+  async get(
+    key: string,
+    range?: { offset: number; length: number },
+  ): Promise<Uint8Array | undefined> {
+    const bytes = this.objects.get(key);
+    if (bytes === undefined || range === undefined) return bytes;
+    return bytes.slice(range.offset, range.offset + range.length);
+  }
+
+  /** Writes an object. */
+  async put(key: string, bytes: Uint8Array): Promise<void> {
+    this.objects.set(key, bytes.slice());
+  }
+
+  /** Lists up to two keys at a time, to exercise paging. */
+  async list(prefix: string): Promise<{ keys: string[] }> {
+    return { keys: [...this.objects.keys()].filter((k) => k.startsWith(prefix)).slice(0, 2) };
+  }
+
+  /** Deletes objects. */
+  async delete(keys: string[]): Promise<void> {
+    for (const key of keys) this.objects.delete(key);
+  }
+}
+
+/**
+ * Gzips bytes with the runtime's compressor.
+ *
+ * @param bytes - Input.
+ * @returns The gzip file.
+ */
+async function gzip(bytes: Uint8Array): Promise<Uint8Array> {
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/**
+ * Gzips bytes as stored (uncompressed) DEFLATE blocks of a fixed size, so a
+ * test decides where the blocks fall.
+ *
+ * @param bytes - Input.
+ * @param blockSize - Bytes per block, at most 65,535.
+ * @returns The gzip file.
+ */
+function storedGzip(bytes: Uint8Array, blockSize: number): Uint8Array {
+  const parts: Uint8Array[] = [Uint8Array.of(0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255)];
+  for (let at = 0; at < bytes.length || at === 0; at += blockSize) {
+    const block = bytes.subarray(at, at + blockSize);
+    const final = at + blockSize >= bytes.length ? 1 : 0;
+    const header = new Uint8Array(5);
+    header[0] = final;
+    new DataView(header.buffer).setUint16(1, block.length, true);
+    new DataView(header.buffer).setUint16(3, ~block.length & 0xffff, true);
+    parts.push(header, block);
+  }
+  const trailer = new Uint8Array(8);
+  new DataView(trailer.buffer).setUint32(0, crc32(0, bytes), true);
+  new DataView(trailer.buffer).setUint32(4, bytes.length, true);
+  parts.push(trailer);
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+/**
+ * A source over bytes in memory.
+ *
+ * @param file - The file.
+ * @returns The source.
+ */
+function memorySource(file: Uint8Array): Source {
+  return async (offset, length) => file.slice(offset, offset + length);
+}
+
+/** Runs steps directly, recording their names. */
+function runner(names: string[] = []): StepRunner {
+  return {
+    do: async <T>(name: string, callback: () => Promise<T>): Promise<T> => {
+      names.push(name);
+      return callback();
+    },
+  };
+}
+
+/**
+ * A dump of editions, works and junk lines with random titles, so it
+ * compresses into many DEFLATE blocks.
+ *
+ * @param count - Lines.
+ * @param seed - PRNG seed.
+ * @returns The dump text.
+ */
+function dumpText(count: number, seed: number): string {
+  const rand = rng(seed);
+  const word = (): string =>
+    Array.from({ length: 3 + Math.floor(rand() * 8) }, () =>
+      String.fromCharCode(97 + Math.floor(rand() * 26)),
+    ).join("");
+  const lines: string[] = [];
+  for (let n = 1; n <= count; n++) {
+    const r = rand();
+    if (r < 0.05) {
+      lines.push(`not\ta\tdump\tline`);
+    } else if (r < 0.1) {
+      lines.push(`/type/work\t/works/OL${n}W\t1\t2020-01-01\t{"title":"${word()}"}`);
+    } else {
+      const isbn = rand() < 0.5 ? `,"isbn_13":["978030640615${7}"]` : "";
+      const body = `{"title":"${word()} ${word()} é","works":[{"key":"/works/OL${1 + Math.floor(rand() * 50)}W"}],"lccn":["${n}"]${isbn}}`;
+      lines.push(`/type/edition\t/books/OL${n}M\t2\t2020-01-01\t${body}`);
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
+/**
+ * The oracle: every index row of the dump, parsed in one go.
+ *
+ * @param text - The dump.
+ * @returns Packed, sorted rows.
+ */
+async function expectedRows(text: string): Promise<Uint8Array> {
+  const rows: IndexRow[] = [];
+  for (const line of text.split("\n")) {
+    const parsed = parseDumpLine(line);
+    if (!parsed.ok || parsed.record.type !== "edition") continue;
+    const cid = (await openLibraryEditionId(parsed.record.olid, parsed.record.works[0])).bytes;
+    for (const id of parsed.record.identifiers)
+      rows.push({ key: await indexKey(id), scheme: SCHEMES[id.scheme], cid });
+  }
+  return sortPacked(packRows(rows));
+}
+
+/**
+ * Every row of a published generation, read back from its index files.
+ *
+ * @param store - The bucket.
+ * @returns Packed rows in shard order.
+ */
+async function publishedRows(store: MemoryStore): Promise<Uint8Array> {
+  const manifestBytes = store.objects.get(MANIFEST_KEY);
+  assert.ok(manifestBytes);
+  const manifest = parseManifest(JSON.parse(new TextDecoder().decode(manifestBytes)));
+  assert.ok(manifest);
+  const rows: IndexRow[] = [];
+  for (let shard = 0; shard < INDEX_SHARDS; shard++) {
+    const size: number = manifest.indexSizes[shard] ?? 0;
+    const bytes = store.objects.get(indexPath(manifest.generation, shard));
+    if (size === 0) {
+      assert.equal(bytes, undefined);
+      continue;
+    }
+    assert.equal(bytes?.length, size);
+    const buffer = bytes!.slice().buffer;
+    const file = {
+      byteLength: size,
+      slice: async (s: number, e?: number): Promise<ArrayBuffer> => buffer.slice(s, e),
+    };
+    const metadata = await readIndexFooter(file);
+    for (const row of await parquetReadObjects({ file, metadata, utf8: false }))
+      rows.push({
+        key: row["key"] as Uint8Array,
+        scheme: row["scheme"] as number,
+        cid: row["cid"] as Uint8Array,
+      });
+  }
+  return packRows(rows);
+}
+
+describe("Open Library import", () => {
+  it("builds the same index as parsing the whole dump, over many steps", async () => {
+    const text = dumpText(1500, 11);
+    const file = storedGzip(new TextEncoder().encode(text), 5_000);
+    const store = new MemoryStore();
+    const names: string[] = [];
+    const summary = await runImport(
+      { generation: "ol-test", url: "https://archive.org/download/x/x.txt.gz" },
+      runner(names),
+      store,
+      memorySource(file),
+      SMALL,
+    );
+    assert.ok(summary.steps > 10, `only ${summary.steps} steps`);
+    assert.ok((summary.skipped.fields ?? 0) > 0);
+    assert.ok(summary.editions > 1000);
+    const expected = await expectedRows(text);
+    assert.equal(summary.rows >= expected.length / 33, true);
+    assert.deepEqual(await publishedRows(store), expected);
+    assert.ok(names.includes("publish") && names.includes("partition 255"));
+    assert.deepEqual(
+      [...store.objects.keys()].filter((k) => k.startsWith("import/")),
+      [],
+      "scratch objects are deleted",
+    );
+  });
+
+  it("reads compressed blocks the runtime's compressor wrote", async () => {
+    const text = dumpText(800, 14);
+    const store = new MemoryStore();
+    await runImport(
+      { generation: "ol-test", url: "https://archive.org/x.gz" },
+      runner(),
+      store,
+      memorySource(await gzip(new TextEncoder().encode(text))),
+      SMALL,
+    );
+    assert.deepEqual(await publishedRows(store), await expectedRows(text));
+  });
+
+  it("gives a retried step the same result", async () => {
+    const text = dumpText(300, 12);
+    const file = storedGzip(new TextEncoder().encode(text), 4_000);
+    const store = new MemoryStore();
+    const source = memorySource(file);
+    await decodeStep(store, source, "g", 0, SMALL);
+    const first = await decodeStep(store, source, "g", 1, SMALL);
+    const run = store.objects.get(scratchPath("g", "run", 1));
+    const again = await decodeStep(store, source, "g", 1, SMALL);
+    assert.deepEqual(again, first);
+    assert.deepEqual(store.objects.get(scratchPath("g", "run", 1)), run);
+  });
+
+  it("skips a line longer than the carry limit and reads the next", async () => {
+    const long = `/type/edition\t/books/OL9M\t1\t2020\t{"title":"${"x".repeat(20_000)}","lccn":["9"]}`;
+    const short = `/type/edition\t/books/OL8M\t1\t2020\t{"lccn":["8"]}`;
+    const text = `${short}\n${long}\n${short.replace("OL8M", "OL7M").replace('"8"', '"7"')}\n`;
+    const file = storedGzip(new TextEncoder().encode(text), 1_000);
+    const store = new MemoryStore();
+    const summary = await runImport(
+      { generation: "g", url: "https://openlibrary.org/data/x.txt.gz" },
+      runner(),
+      store,
+      memorySource(file),
+      { inputFetch: 65_536, maxOutput: 1_024, maxCarry: 2_048 },
+    );
+    assert.equal(summary.editions, 2);
+    assert.equal(summary.skipped.carry, 1);
+  });
+
+  it("reads a last line without a newline", async () => {
+    const text = `/type/edition\t/books/OL8M\t1\t2020\t{"isbn_13":["9780306406157"]}`;
+    const store = new MemoryStore();
+    const result = await decodeStep(
+      store,
+      memorySource(await gzip(new TextEncoder().encode(text))),
+      "g",
+      0,
+    );
+    assert.equal(result.done, true);
+    assert.equal(result.editions, 1);
+    assert.equal(result.rows, 2);
+  });
+
+  it("refuses files that are not whole gzip streams", async () => {
+    const store = new MemoryStore();
+    await assert.rejects(
+      decodeStep(store, memorySource(new Uint8Array(100)), "g", 0),
+      InflateError,
+    );
+    const file = await gzip(new TextEncoder().encode(dumpText(400, 13)));
+    await assert.rejects(
+      runImport(
+        { generation: "g", url: "https://archive.org/x" },
+        runner(),
+        new MemoryStore(),
+        memorySource(file.slice(0, file.length - 300)),
+        SMALL,
+      ),
+      InflateError,
+    );
+    const badCrc = file.slice();
+    badCrc[badCrc.length - 5] = (badCrc[badCrc.length - 5] ?? 0) ^ 1;
+    await assert.rejects(
+      runImport(
+        { generation: "g", url: "https://archive.org/x" },
+        runner(),
+        new MemoryStore(),
+        memorySource(badCrc),
+      ),
+      InflateError,
+    );
+    await assert.rejects(
+      decodeStep(store, memorySource(file), "g", 5),
+      /state of step 4 is missing/,
+    );
+    await assert.rejects(
+      decodeStep(store, memorySource(file), "g", 0, {
+        inputFetch: 64,
+        maxOutput: 10,
+        maxCarry: 10,
+      }),
+      /larger than one fetch/,
+    );
+  });
+
+  it("round-trips its state and refuses malformed state", () => {
+    const state = {
+      checkpoint: { bit: 81, window: Uint8Array.of(1, 2), crc: 7, size: 9, done: false },
+      carry: Uint8Array.of(3),
+      skipping: true,
+    };
+    assert.deepEqual(decodeState(encodeState(state)), state);
+    const bytes = encodeState(state);
+    for (const bad of [
+      bytes.subarray(0, 3),
+      bytes.subarray(0, bytes.length - 1),
+      Uint8Array.of(0, 0, 0, 200, 1),
+      Uint8Array.of(0, 0, 0, 1, 0xff),
+      Uint8Array.of(0, 0, 0, 2, 0x31, 0x32),
+    ])
+      assert.throws(() => decodeState(bad), /malformed import state/);
+  });
+
+  it("checks its parameters", () => {
+    const ok = {
+      generation: "ol-2026-11-30",
+      url: "https://archive.org/download/ol_dump_2026-11-30/ol_dump_editions_2026-11-30.txt.gz",
+    };
+    assert.deepEqual(parseImportParams(ok), ok);
+    assert.ok(parseImportParams({ ...ok, url: "https://ia800.us.archive.org/x.gz" }));
+    for (const bad of [
+      null,
+      "x",
+      { ...ok, generation: "Bad Name" },
+      { ...ok, url: 3 },
+      { ...ok, url: "not a url" },
+      { ...ok, url: "http://archive.org/x.gz" },
+      { ...ok, url: "https://example.com/x.gz" },
+      { ...ok, url: "https://archive.org:8443/x.gz" },
+      { ...ok, url: "https://openlibrary.org/data/ol_dump_editions_latest.txt.gz" },
+      { ...ok, url: "https://archive.org/x.gz?a=1" },
+      { ...ok, url: "https://u@archive.org/x.gz" },
+    ])
+      assert.equal(parseImportParams(bad), undefined);
+  });
+
+  it("publishes only a full set of shard sizes, and cleans up in pages", async () => {
+    const store = new MemoryStore();
+    await assert.rejects(publishStep(store, "g", [[1, 2]]), RangeError);
+    for (let i = 0; i < 5; i++) await store.put(`import/g/run/${i}`, Uint8Array.of(i));
+    await store.put("import/h/run/0", Uint8Array.of(1));
+    let calls = 0;
+    while (!(await cleanupStep(store, "g"))) calls++;
+    assert.equal(calls, 3);
+    assert.deepEqual([...store.objects.keys()], ["import/h/run/0"]);
+  });
+});

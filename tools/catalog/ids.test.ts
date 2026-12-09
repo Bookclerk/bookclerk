@@ -3,7 +3,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { BUCKET_COUNT, bucketOf, formatId, mintId, parseId } from "./ids.ts";
+import {
+  BUCKET_COUNT,
+  bucketOf,
+  derivedId,
+  formatId,
+  mintId,
+  openLibraryEditionId,
+  openLibraryWorkId,
+  parseId,
+} from "./ids.ts";
 
 describe("catalog ids", () => {
   it("round-trips through text for every kind", () => {
@@ -45,5 +54,32 @@ describe("catalog ids", () => {
     ]) {
       assert.equal(parseId(text), undefined, text);
     }
+  });
+});
+
+describe("derived ids", () => {
+  it("are stable and depend on the source key", async () => {
+    const a = await derivedId("edition", "ol:OL1M");
+    assert.deepEqual(await derivedId("edition", "ol:OL1M"), a);
+    assert.notDeepEqual((await derivedId("edition", "ol:OL2M")).bytes, a.bytes);
+    assert.deepEqual(parseId(formatId(a)), a);
+  });
+
+  it("put an edition in its work's bucket, and a work in its own", async () => {
+    for (let n = 1; n < 50; n++) {
+      const work = await openLibraryWorkId(`OL${n}W`);
+      const edition = await openLibraryEditionId(`OL${n}M`, `OL${n}W`);
+      assert.equal(work.kind, "work");
+      assert.equal(edition.kind, "edition");
+      assert.equal(bucketOf(edition.bytes), bucketOf(work.bytes));
+      // Only the bucket bits come from the work: the rest is the edition's own.
+      const own = await derivedId("edition", `ol:OL${n}M`);
+      assert.deepEqual(edition.bytes.subarray(2), own.bytes.subarray(2));
+      assert.equal((edition.bytes[1] ?? 0) & 0x0f, (own.bytes[1] ?? 0) & 0x0f);
+    }
+    assert.deepEqual(
+      await openLibraryEditionId("OL1M", undefined),
+      await derivedId("edition", "ol:OL1M"),
+    );
   });
 });
