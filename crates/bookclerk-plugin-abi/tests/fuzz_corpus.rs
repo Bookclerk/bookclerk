@@ -3994,6 +3994,42 @@ fn feed_reply_seeds_are_current() {
             },
         ),
         (
+            "list_ipv4_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https://192.0.2.1/lists".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+        (
+            "list_bad_ipv4_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https://999.999.999.999/".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+        (
+            "list_hex_label_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https://lists.0x1F/".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+        (
             "list_ip_literal_attribution.bin",
             FeedList {
                 feeds: vec![FeedDescriptor {

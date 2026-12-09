@@ -3603,8 +3603,9 @@ pub struct FeedAttribution {
     #[serde(default)]
     pub label: String,
     /// Absolute `https://` URL of the list's own page: a host name (no IP
-    /// literal), an optional port up to 65535, no user info. The host stores
-    /// it with the feed; Discover does not link it yet.
+    /// address, so the last label is not a number), an optional port up to
+    /// 65535, no user info. The host stores it with the feed; Discover does
+    /// not link it yet.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,

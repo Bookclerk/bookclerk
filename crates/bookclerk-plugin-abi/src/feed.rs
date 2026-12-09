@@ -267,9 +267,11 @@ pub fn validate_feed_list(list: &FeedList) -> Result<(), FeedReplyError> {
 /// a host name, optionally followed by `:` and a port of one to five
 /// digits no greater than 65535, with no user info (`@`). The host name is
 /// one or more labels separated by `.`, each 1 to 63 ASCII letters, digits
-/// and `-`. IP literals in brackets are not accepted: a list's page has a
-/// name. So `https://:443`, `https://@example.com`, `https://a..b`,
-/// `https://[::1]` and `https://example.com:99999` are refused.
+/// and `-`, whose last label is not a number (decimal, or hex after `0x`),
+/// since URL parsers read such a host as an IPv4 address. IP literals are
+/// not accepted: a list's page has a name. So `https://:443`, `https://@example.com`, `https://a..b`,
+/// `https://[::1]`, `https://192.0.2.1` and `https://example.com:99999`
+/// are refused.
 fn attribution_url_ok(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
         return false;
@@ -279,12 +281,21 @@ fn attribution_url_ok(url: &str) -> bool {
         Some((host, port)) => (host, Some(port)),
         None => (authority, None),
     };
-    let host_ok = host.split('.').all(|label| {
+    let labels_ok = host.split('.').all(|label| {
         (1..=63).contains(&label.len())
             && label
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-')
     });
+    // A host whose last label is a number (`192.0.2.1`, `999.999.999.999`,
+    // `a.0x1f`) is read by URL parsers as an IPv4 address, not a name.
+    let last = host.rsplit('.').next().unwrap_or_default();
+    let numeric = last.bytes().all(|b| b.is_ascii_digit())
+        || last
+            .strip_prefix("0x")
+            .or_else(|| last.strip_prefix("0X"))
+            .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()));
+    let host_ok = labels_ok && !numeric;
     let port_ok = port.is_none_or(|digits| {
         (1..=5).contains(&digits.len())
             && digits.bytes().all(|b| b.is_ascii_digit())
@@ -743,8 +754,9 @@ mod tests {
             "https://lists.example",
             "https://lists.example:8443/fiction?week=1#top",
             "https://lists.example:65535",
-            "https://192.0.2.1/lists",
             "https://a#b",
+            "https://lists2.example.com1",
+            "https://1.example",
         ] {
             assert!(attribution_url_ok(good), "{good}");
         }
@@ -761,6 +773,11 @@ mod tests {
             "https://lists.example:65536",
             "https://lists.example:99999/",
             "https://a..b",
+            "https://192.0.2.1/lists",
+            "https://999.999.999.999/",
+            "https://lists.0x1F",
+            "https://lists.0x",
+            "https://42",
             "https://.a",
             "https://a.",
             "https://lists.example:",

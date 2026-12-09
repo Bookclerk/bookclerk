@@ -277,7 +277,7 @@ pub async fn gather_storefront_candidates(
                             owned_product_keys,
                         );
                     }
-                    feeds.push(shelf);
+                    merge_feed_shelf(feeds, shelf);
                 }
                 continue;
             }
@@ -973,6 +973,28 @@ pub fn select_taste_seeds(
     scored.into_iter().map(|(_, b)| b.clone()).collect()
 }
 
+/// Adds `shelf` to `feeds`, merged into a shelf of the same id when one
+/// is there: two instances of one storefront that publish the same feed
+/// share its shelf, each store edition at its best rank, as the daemon's
+/// stored feed shelves do.
+///
+/// # Arguments
+///
+/// * `feeds` - The shelves gathered so far.
+/// * `shelf` - The shelf of one more feed read.
+fn merge_feed_shelf(feeds: &mut Vec<crate::shelves::FeedShelf>, shelf: crate::shelves::FeedShelf) {
+    let Some(have) = feeds.iter_mut().find(|f| f.id == shelf.id) else {
+        feeds.push(shelf);
+        return;
+    };
+    for (edition, rank) in shelf.ranks {
+        have.ranks
+            .entry(edition)
+            .and_modify(|r| *r = (*r).min(rank))
+            .or_insert(rank);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1315,5 +1337,23 @@ mod tests {
         let languages: HashSet<Option<String>> = map.values().map(|c| c.language.clone()).collect();
         assert!(languages.contains(&Some("English".into())));
         assert!(languages.contains(&Some("Spanish".into())));
+    }
+    #[test]
+    fn feed_shelves_of_one_id_merge_at_each_editions_best_rank() {
+        let shelf = |ranks: &[(&str, u32)]| crate::shelves::FeedShelf {
+            id: "feed:chirp:top".into(),
+            title: "Top".into(),
+            subtitle: None,
+            ranks: ranks
+                .iter()
+                .map(|(p, r)| (("chirp".to_string(), (*p).to_string()), *r))
+                .collect(),
+        };
+        let mut feeds = Vec::new();
+        merge_feed_shelf(&mut feeds, shelf(&[("a", 1), ("b", 2)]));
+        merge_feed_shelf(&mut feeds, shelf(&[("b", 1), ("c", 3)]));
+        assert_eq!(feeds.len(), 1);
+        let rank = |p: &str| feeds[0].ranks[&("chirp".to_string(), p.to_string())];
+        assert_eq!((rank("a"), rank("b"), rank("c")), (1, 1, 3));
     }
 }
