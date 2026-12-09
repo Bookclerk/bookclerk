@@ -537,6 +537,45 @@ async fn oauth_start_returns_the_login_url() {
     assert_eq!(body, json!({"error": "not signed in"}));
 }
 
+/// A catalog-only storefront (no sign-in) is left off the connect list,
+/// and both sign-in routes refuse it by name.
+#[tokio::test]
+async fn a_catalog_only_store_is_not_offered_and_refuses_sign_in() {
+    let mut sources = stores();
+    sources.push(Arc::new(StubSource {
+        id: "bestsellers",
+        key: "test:feeds-bestsellers",
+        mode: PortalAuthMode::None,
+        refusal: None,
+        stops_member: None,
+    }));
+    let (app, _library, cookie) = harness(sources).await;
+
+    let (status, _, body) = call(&app, "GET", "/sources", Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ids: Vec<&str> = body["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert!(!ids.contains(&"bestsellers"), "{ids:?}");
+    assert!(ids.contains(&"libro"), "{ids:?}");
+
+    for (path, body) in [
+        ("/sources/bestsellers/login", Some(credentials())),
+        ("/sources/bestsellers/oauth/start", None),
+    ] {
+        let (status, _, reply) = call(&app, "POST", path, Some(&cookie), body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(
+            reply,
+            json!({"error": "this source has no sign-in"}),
+            "{path}"
+        );
+    }
+}
+
 /// A member the operator stopped from connecting store accounts is
 /// refused on every connect route, and connects again once allowed.
 #[tokio::test]

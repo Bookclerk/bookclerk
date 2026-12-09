@@ -55,9 +55,9 @@ async fn iterate_all(db: &DatabaseBinding) -> Result<Vec<HashMap<String, DbValue
 #[tokio::test]
 async fn iterate_matches_all_under_every_profile() {
     for profile in Profile::ALL {
-        // Past every profile's inline result cap, so a streaming profile
-        // must stream and the minimum profile (1,000 rows, no stream)
-        // fails.
+        // Past every profile's inline result cap (1,000 rows on the
+        // minimum profile), so every profile must stream: BookclerkSQL v2
+        // requires a streamed budget.
         let (count, body_len) = match profile {
             Profile::FirstParty => (1_500, 400),
             Profile::Minimum => (1_500, 16),
@@ -87,10 +87,9 @@ async fn iterate_matches_all_under_every_profile() {
             }
             (all, iterated) => panic!("{profile:?}: all() {all:?} but iterate() {iterated:?}"),
         }
-        assert_eq!(
-            matches!(profile, Profile::Minimum),
-            iterate_all(&db).await.is_err(),
-            "{profile:?}: only the minimum profile refuses the read"
+        assert!(
+            iterate_all(&db).await.is_ok(),
+            "{profile:?}: every profile streams the read"
         );
 
         // One row fits every profile.

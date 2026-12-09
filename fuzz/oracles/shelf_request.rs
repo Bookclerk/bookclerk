@@ -63,7 +63,7 @@ fn expected(id: &str, query: &str) -> Result<(String, usize, usize, ShelfSort), 
         && id.len() <= 200
         && id
             .chars()
-            .all(|c| matches!(c, 'a'..='z' | '0'..='9' | ':' | '_' | '-'));
+            .all(|c| matches!(c, 'a'..='z' | '0'..='9' | ':' | '_' | '-' | '.'));
     if !id_ok {
         return Err(ShelfRequestError::ShelfId);
     }

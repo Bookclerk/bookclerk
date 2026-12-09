@@ -31,30 +31,31 @@ use crate::generated::{
     read_metadata_lookup_params, read_metadata_records_reply, read_metadata_search_params,
     read_plugin_event, read_publish_reply, read_purchase_hint_params, read_purchase_hint_reply,
     read_purchase_hints_params, read_purchase_hints_reply, read_quality_offers_params,
-    read_quality_offers_reply, read_refresh_credentials_params, read_refresh_credentials_reply,
-    read_revoke_account_params, read_scan_library_params, read_scan_params, read_scan_reply,
-    read_search_catalog_params, read_sign_in_request, read_sign_in_response_reply,
-    read_source_accounts_reply, read_sync_listening_reply, write_authenticate_user_params,
-    write_brand, write_catalog_detail_params, write_catalog_detail_reply, write_catalog_hits_reply,
-    write_cli_invoke_params, write_cli_invoke_reply, write_cli_schema, write_cli_schema_reply,
-    write_config_option, write_database_adapter_config, write_diagnose_reply,
-    write_download_results_reply, write_entity_listing_reply, write_event_poll_reply,
-    write_expand_candidates_params, write_external_user_reply, write_fetch_title_params,
-    write_invocation, write_list_contributor_params, write_list_deals_params,
-    write_list_series_params, write_login_complete_params, write_login_params, write_login_reply,
-    write_login_start_reply, write_media_download_params, write_metadata_chapters_params,
-    write_metadata_chapters_reply, write_metadata_lookup_params, write_metadata_records_reply,
-    write_metadata_search_params, write_plugin_event, write_publish_reply,
-    write_purchase_hint_params, write_purchase_hint_reply, write_purchase_hints_params,
-    write_purchase_hints_reply, write_quality_offers_params, write_quality_offers_reply,
-    write_refresh_credentials_params, write_refresh_credentials_reply, write_revoke_account_params,
-    write_scan_library_params, write_scan_params, write_scan_reply, write_search_catalog_params,
-    write_sign_in_request, write_sign_in_response_reply, write_source_accounts_reply,
-    write_sync_listening_reply, CatalogDetail, CatalogHits, DiagnoseResult, DownloadResult,
-    DownloadResults, EventPollResult, Invocation, MediaDownloadParams, MetadataChapters,
-    MetadataChaptersParams, MetadataLookupParams, MetadataRecord, MetadataRecords,
-    MetadataSearchParams, PluginEvent, PublishOk, PurchaseHintResult, PurchaseHintsResult,
-    SourceAccounts, SyncListeningResult,
+    read_quality_offers_reply, read_read_feed_params, read_refresh_credentials_params,
+    read_refresh_credentials_reply, read_revoke_account_params, read_scan_library_params,
+    read_scan_params, read_scan_reply, read_search_catalog_params, read_sign_in_request,
+    read_sign_in_response_reply, read_source_accounts_reply, read_sync_listening_reply,
+    write_authenticate_user_params, write_brand, write_catalog_detail_params,
+    write_catalog_detail_reply, write_catalog_hits_reply, write_cli_invoke_params,
+    write_cli_invoke_reply, write_cli_schema, write_cli_schema_reply, write_config_option,
+    write_database_adapter_config, write_diagnose_reply, write_download_results_reply,
+    write_entity_listing_reply, write_event_poll_reply, write_expand_candidates_params,
+    write_external_user_reply, write_feed_list_reply, write_feed_page_reply,
+    write_fetch_title_params, write_invocation, write_list_contributor_params,
+    write_list_deals_params, write_list_series_params, write_login_complete_params,
+    write_login_params, write_login_reply, write_login_start_reply, write_media_download_params,
+    write_metadata_chapters_params, write_metadata_chapters_reply, write_metadata_lookup_params,
+    write_metadata_records_reply, write_metadata_search_params, write_plugin_event,
+    write_publish_reply, write_purchase_hint_params, write_purchase_hint_reply,
+    write_purchase_hints_params, write_purchase_hints_reply, write_quality_offers_params,
+    write_quality_offers_reply, write_read_feed_params, write_refresh_credentials_params,
+    write_refresh_credentials_reply, write_revoke_account_params, write_scan_library_params,
+    write_scan_params, write_scan_reply, write_search_catalog_params, write_sign_in_request,
+    write_sign_in_response_reply, write_source_accounts_reply, write_sync_listening_reply,
+    CatalogDetail, CatalogHits, DiagnoseResult, DownloadResult, DownloadResults, EventPollResult,
+    Invocation, MediaDownloadParams, MetadataChapters, MetadataChaptersParams,
+    MetadataLookupParams, MetadataRecord, MetadataRecords, MetadataSearchParams, PluginEvent,
+    PublishOk, PurchaseHintResult, PurchaseHintsResult, SourceAccounts, SyncListeningResult,
 };
 #[cfg(feature = "host")]
 use crate::host_roles::HostAdapterDatabaseSession;
@@ -101,13 +102,14 @@ use crate::rpc_types::{
 use crate::{
     capnp_u32_len, require_plugin_migration_registration, AuthenticateUserParams,
     CatalogDetailParams, CatalogHit, CliInvokeParams, CliInvokeResult, CliSchema, EntityListing,
-    EventReadPage, EventReadRequest, ExpandCandidatesParams, ExternalUser, FetchTitleParams,
-    ListContributorParams, ListDealsParams, ListSeriesParams, ListeningProgress,
+    EventReadPage, EventReadRequest, ExpandCandidatesParams, ExternalUser, FeedList, FeedPage,
+    FetchTitleParams, ListContributorParams, ListDealsParams, ListSeriesParams, ListeningProgress,
     LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, PlainFetch, PluginError,
     PluginMigration, PluginMigrationOp, PurchaseHint, PurchaseHintParams, PurchaseHintsParams,
-    QualityOffersParams, QualityOffersResult, RefreshCredentialsParams, RefreshCredentialsResult,
-    Result, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams,
-    SignInRequest, SignInResponse, SourceAccount, MAX_PLUGIN_MIGRATION_ID_BYTES,
+    QualityOffersParams, QualityOffersResult, ReadFeedParams, RefreshCredentialsParams,
+    RefreshCredentialsResult, Result, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
+    SearchCatalogParams, SignInRequest, SignInResponse, SourceAccount,
+    MAX_PLUGIN_MIGRATION_ID_BYTES,
 };
 
 use crate::generated::RoundTripFailure;
@@ -3207,6 +3209,25 @@ impl content_source_capnp::Server for ContentSourceServer {
         write_entity_listing_reply(results.get().init_result(), &outcome)
     }
 
+    async fn list_feeds(
+        self: Rc<Self>,
+        _params: content_source_capnp::ListFeedsParams,
+        mut results: content_source_capnp::ListFeedsResults,
+    ) -> capnp::Result<()> {
+        let outcome = self.inner.list_feeds().await;
+        write_feed_list_reply(results.get().init_result(), &outcome)
+    }
+
+    async fn read_feed(
+        self: Rc<Self>,
+        params: content_source_capnp::ReadFeedParams,
+        mut results: content_source_capnp::ReadFeedResults,
+    ) -> capnp::Result<()> {
+        let params = read_read_feed_params(params.get()?.get_params()?)?;
+        let outcome = self.inner.read_feed(params).await;
+        write_feed_page_reply(results.get().init_result(), &outcome)
+    }
+
     async fn quality_offers(
         self: Rc<Self>,
         params: content_source_capnp::QualityOffersParams,
@@ -5181,6 +5202,89 @@ macro_rules! reply_result {
     };
 }
 
+/// Decodes a `listFeeds` reply, counting the feeds before reading them.
+///
+/// Each pointer is followed once: a workerd reply is read with a
+/// traversal budget the size of the message, so reading the list a second
+/// time to count it would exhaust the budget on a valid reply.
+///
+/// # Errors
+///
+/// Returns `LimitExceeded` for more than [`crate::MAX_FEEDS`] feeds, the
+/// guest's own error, or `unavailable` for a malformed message.
+fn decode_feed_list_reply(
+    reply: crate::plugin_capnp::feed_list_reply::Reader<'_>,
+) -> Result<FeedList> {
+    match reply.which().map_err(from_capnp)? {
+        crate::plugin_capnp::feed_list_reply::Ok(list) => {
+            let feeds = list.and_then(|l| l.get_feeds()).map_err(from_capnp)?;
+            let count = feeds.len();
+            if usize::try_from(count).map_or(true, |n| n > crate::MAX_FEEDS) {
+                return Err(PluginError::new(
+                    crate::PluginErrorCode::LimitExceeded,
+                    format!(
+                        "listFeeds named {count} feeds; at most {} are allowed",
+                        crate::MAX_FEEDS
+                    ),
+                ));
+            }
+            let feeds = feeds
+                .iter()
+                .map(crate::read_feed_descriptor)
+                .collect::<capnp::Result<Vec<_>>>()
+                .map_err(from_capnp)?;
+            Ok(FeedList { feeds })
+        }
+        crate::plugin_capnp::feed_list_reply::Err(err) => Err(read_error(err.map_err(from_capnp)?)),
+    }
+}
+
+/// Decodes a `readFeed` reply, counting the entries before reading them.
+///
+/// Each pointer is followed once, for the reason given on
+/// [`decode_feed_list_reply`].
+///
+/// # Errors
+///
+/// Returns `LimitExceeded` for more than [`crate::MAX_FEED_PAGE`] entries,
+/// the guest's own error, or `unavailable` for a malformed message.
+fn decode_feed_page_reply(
+    reply: crate::plugin_capnp::feed_page_reply::Reader<'_>,
+) -> Result<FeedPage> {
+    match reply.which().map_err(from_capnp)? {
+        crate::plugin_capnp::feed_page_reply::Ok(page) => {
+            let page = page.map_err(from_capnp)?;
+            let entries = page.get_entries().map_err(from_capnp)?;
+            let count = entries.len();
+            if usize::try_from(count).map_or(true, |n| n > crate::MAX_FEED_PAGE) {
+                return Err(PluginError::new(
+                    crate::PluginErrorCode::LimitExceeded,
+                    format!(
+                        "readFeed sent {count} entries; at most {} are allowed",
+                        crate::MAX_FEED_PAGE
+                    ),
+                ));
+            }
+            let entries = entries
+                .iter()
+                .map(crate::read_feed_entry)
+                .collect::<capnp::Result<Vec<_>>>()
+                .map_err(from_capnp)?;
+            // `$optional` text: empty means absent.
+            let text = |t: capnp::Result<capnp::text::Reader<'_>>| -> Result<Option<String>> {
+                let s = t.and_then(|t| Ok(t.to_str()?)).map_err(from_capnp)?;
+                Ok((!s.is_empty()).then(|| s.to_owned()))
+            };
+            Ok(FeedPage {
+                list_date: text(page.get_list_date())?,
+                entries,
+                next_cursor: text(page.get_next_cursor())?,
+            })
+        }
+        crate::plugin_capnp::feed_page_reply::Err(err) => Err(read_error(err.map_err(from_capnp)?)),
+    }
+}
+
 /// Cap'n Proto client for [`ContentSource`].
 #[derive(Clone)]
 pub struct ContentSourceClient {
@@ -5334,6 +5438,25 @@ impl ContentSource for ContentSourceClient {
             .await
             .map_err(|err| unimplemented_as("listContributor", err))?;
         read_entity_listing_reply(reply_result!(reply)).map_err(from_capnp)?
+    }
+    async fn list_feeds(&self) -> Result<FeedList> {
+        let req = self.client.list_feeds_request();
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| unimplemented_as("listFeeds", err))?;
+        decode_feed_list_reply(reply_result!(reply))
+    }
+    async fn read_feed(&self, params: ReadFeedParams) -> Result<FeedPage> {
+        let mut req = self.client.read_feed_request();
+        write_read_feed_params(req.get().init_params(), &params).map_err(from_capnp)?;
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| unimplemented_as("readFeed", err))?;
+        decode_feed_page_reply(reply_result!(reply))
     }
     async fn quality_offers(&self, params: QualityOffersParams) -> Result<QualityOffersResult> {
         let mut req = self.client.quality_offers_request();
@@ -7421,6 +7544,7 @@ mod tests {
                 series_listing: true,
                 contributor_listing: false,
                 related_listing: true,
+                feeds: true,
             },
             ..PluginDescribe::default()
         };
@@ -7443,6 +7567,7 @@ mod tests {
         assert!(back.catalog.quality_offers);
         assert!(back.catalog.series_listing);
         assert!(!back.catalog.contributor_listing);
+        assert!(back.catalog.feeds);
         assert!(back.catalog.related_listing);
         assert_eq!(back, declared);
 
@@ -8923,6 +9048,51 @@ mod tests {
             Err(PluginError::rate_limited("slow down", None))
         }
 
+        async fn list_feeds(&self) -> Result<crate::FeedList> {
+            Ok(crate::FeedList {
+                feeds: vec![crate::FeedDescriptor {
+                    feed_id: "fiction".into(),
+                    title: "Fiction bestsellers".into(),
+                    subtitle: Some("This week".into()),
+                    kind: crate::FeedKind::Bestseller,
+                    regions: vec!["us".into()],
+                    languages: vec!["en".into()],
+                    refresh_every_hours: Some(168),
+                    attribution: crate::FeedAttribution {
+                        label: "Data from Example Lists".into(),
+                        url: Some("https://lists.example/fiction".into()),
+                    },
+                    media_kinds: vec![crate::MediaKind::Print, crate::MediaKind::Ebook],
+                }],
+            })
+        }
+
+        async fn read_feed(&self, params: crate::ReadFeedParams) -> Result<crate::FeedPage> {
+            if params.feed_id != "fiction" {
+                return Err(PluginError::not_found("no such feed"));
+            }
+            Ok(crate::FeedPage {
+                list_date: Some("2026-12-06".into()),
+                entries: vec![crate::FeedEntry {
+                    rank: 1,
+                    previous_rank: Some(3),
+                    weeks_on_list: Some(12),
+                    hit: crate::CatalogHit {
+                        product_id: "9780000000001".into(),
+                        title: "Book One".into(),
+                        media_kind: crate::MediaKind::Print,
+                        identifiers: vec![crate::Identifier {
+                            scheme: crate::IdentifierScheme::Isbn,
+                            value: "9780000000001".into(),
+                            marketplace: None,
+                        }],
+                        ..crate::CatalogHit::default()
+                    },
+                }],
+                next_cursor: params.cursor.is_empty().then(|| String::from("p2")),
+            })
+        }
+
         async fn quality_offers(
             &self,
             params: crate::QualityOffersParams,
@@ -9071,6 +9241,173 @@ mod tests {
                     .await
                     .expect_err("unsupported");
                 assert_eq!(err.code, PluginErrorCode::Unsupported, "{err}");
+            })
+            .await;
+    }
+
+    /// Feeds cross the wire with every descriptor and entry field, an
+    /// unknown feed keeps its `not_found` code, and a store without the
+    /// methods answers `unsupported`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn feeds_round_trip_over_capnp() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let client = ContentSourceClient {
+                    client: capnp_rpc::new_client(ContentSourceServer {
+                        inner: Arc::new(OfferStore),
+                    }),
+                };
+                let list = client.list_feeds().await.expect("feeds");
+                let feed = &list.feeds[0];
+                assert_eq!(feed.feed_id, "fiction");
+                assert_eq!(feed.kind, crate::FeedKind::Bestseller);
+                assert_eq!(feed.refresh_every_hours, Some(168));
+                assert_eq!(
+                    feed.attribution.url.as_deref(),
+                    Some("https://lists.example/fiction")
+                );
+                assert_eq!(
+                    feed.media_kinds,
+                    vec![crate::MediaKind::Print, crate::MediaKind::Ebook]
+                );
+                let params = crate::ReadFeedParams {
+                    feed_id: "fiction".into(),
+                    region: "us".into(),
+                    cursor: String::new(),
+                    limit: 15,
+                };
+                let page = client.read_feed(params.clone()).await.expect("page");
+                assert_eq!(page.list_date.as_deref(), Some("2026-12-06"));
+                assert_eq!(page.next_cursor.as_deref(), Some("p2"));
+                let entry = &page.entries[0];
+                assert_eq!(
+                    (entry.rank, entry.previous_rank, entry.weeks_on_list),
+                    (1, Some(3), Some(12))
+                );
+                assert_eq!(entry.hit.media_kind, crate::MediaKind::Print);
+                assert_eq!(entry.hit.identifiers[0].value, "9780000000001");
+                let err = client
+                    .read_feed(crate::ReadFeedParams {
+                        feed_id: "nope".into(),
+                        ..params.clone()
+                    })
+                    .await
+                    .expect_err("unknown feed");
+                assert_eq!(err.code, PluginErrorCode::NotFound, "{err}");
+
+                let plain = ContentSourceClient {
+                    client: capnp_rpc::new_client(ContentSourceServer {
+                        inner: Arc::new(PricingStore { limited: false }),
+                    }),
+                };
+                let err = plain.list_feeds().await.expect_err("unsupported");
+                assert_eq!(err.code, PluginErrorCode::Unsupported, "{err}");
+                let err = plain.read_feed(params).await.expect_err("unsupported");
+                assert_eq!(err.code, PluginErrorCode::Unsupported, "{err}");
+            })
+            .await;
+    }
+
+    /// A storefront that answers more feeds or entries than the bounds.
+    struct FloodStore;
+
+    #[async_trait::async_trait(?Send)]
+    impl ContentSource for FloodStore {
+        async fn list_feeds(&self) -> Result<crate::FeedList> {
+            Ok(crate::FeedList {
+                feeds: vec![crate::FeedDescriptor::default(); crate::MAX_FEEDS + 1],
+            })
+        }
+
+        async fn read_feed(&self, _params: crate::ReadFeedParams) -> Result<crate::FeedPage> {
+            Ok(crate::FeedPage {
+                entries: vec![crate::FeedEntry::default(); crate::MAX_FEED_PAGE + 1],
+                ..crate::FeedPage::default()
+            })
+        }
+    }
+
+    /// A feed reply decodes under a traversal budget the size of its own
+    /// message, the budget the workerd bridge reads replies with: no
+    /// pointer is followed twice.
+    #[test]
+    fn feed_replies_decode_within_a_message_sized_traversal_budget() {
+        fn tight(bytes: &[u8]) -> capnp::message::Reader<capnp::serialize::OwnedSegments> {
+            let mut opts = capnp::message::ReaderOptions::new();
+            opts.traversal_limit_in_words(Some(bytes.len() / 8 + 16));
+            capnp::serialize::read_message(&mut std::io::Cursor::new(bytes), opts).unwrap()
+        }
+        let feed = |id: &str| crate::FeedDescriptor {
+            feed_id: id.into(),
+            title: format!("List {id}"),
+            kind: crate::FeedKind::Bestseller,
+            attribution: crate::FeedAttribution {
+                label: "Lists".into(),
+                url: Some("https://lists.example".into()),
+            },
+            ..crate::FeedDescriptor::default()
+        };
+        let list = crate::FeedList {
+            feeds: vec![feed("a"), feed("b"), feed("c")],
+        };
+        let mut message = capnp::message::Builder::new_default();
+        crate::write_feed_list_reply(
+            message.init_root::<crate::plugin_capnp::feed_list_reply::Builder<'_>>(),
+            &Ok(list.clone()),
+        )
+        .unwrap();
+        let bytes = capnp::serialize::write_message_to_words(&message);
+        let reader = tight(&bytes);
+        let decoded = decode_feed_list_reply(reader.get_root().unwrap()).unwrap();
+        assert_eq!(decoded, list);
+
+        let page = crate::FeedPage {
+            list_date: Some("2026-12-06".into()),
+            entries: (1..=20)
+                .map(|rank| crate::FeedEntry {
+                    rank,
+                    hit: crate::CatalogHit {
+                        product_id: format!("p{rank}"),
+                        title: format!("Book {rank}"),
+                        ..crate::CatalogHit::default()
+                    },
+                    ..crate::FeedEntry::default()
+                })
+                .collect(),
+            next_cursor: Some("p2".into()),
+        };
+        let mut message = capnp::message::Builder::new_default();
+        crate::write_feed_page_reply(
+            message.init_root::<crate::plugin_capnp::feed_page_reply::Builder<'_>>(),
+            &Ok(page.clone()),
+        )
+        .unwrap();
+        let bytes = capnp::serialize::write_message_to_words(&message);
+        let reader = tight(&bytes);
+        let decoded = decode_feed_page_reply(reader.get_root().unwrap()).unwrap();
+        assert_eq!(decoded, page);
+    }
+
+    /// A feed list or page over its bound is refused from its length,
+    /// before its items are decoded.
+    #[tokio::test(flavor = "current_thread")]
+    async fn feed_replies_over_their_bounds_are_refused_before_decoding() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let client = ContentSourceClient {
+                    client: capnp_rpc::new_client(ContentSourceServer {
+                        inner: Arc::new(FloodStore),
+                    }),
+                };
+                let err = client.list_feeds().await.expect_err("too many feeds");
+                assert_eq!(err.code, PluginErrorCode::LimitExceeded, "{err}");
+                let err = client
+                    .read_feed(crate::ReadFeedParams::default())
+                    .await
+                    .expect_err("too many entries");
+                assert_eq!(err.code, PluginErrorCode::LimitExceeded, "{err}");
             })
             .await;
     }

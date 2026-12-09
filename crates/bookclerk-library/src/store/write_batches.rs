@@ -435,7 +435,8 @@ mod tests {
 
     #[test]
     fn without_execute_many_nothing_folds() {
-        let caps = DbCapabilities::host_minimum();
+        let mut caps = DbCapabilities::host_minimum();
+        caps.max_parameter_sets = 0;
         let mut batches = WriteBatches::new(&caps, "test").folding_repeats(&caps);
         for text in ["a", "b"] {
             assert!(batches.push(stmt(text)).unwrap().is_none());

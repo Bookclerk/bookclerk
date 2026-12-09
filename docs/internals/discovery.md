@@ -37,7 +37,9 @@ Chirp and GraphicAudio expansion prefer seeds already owned on those sources
 series page). Series / author signals from any seed can still query Chirp or
 Magento when the catalog has a match. GraphicAudio series-set SKUs are
 **included by default**; set `exclude_graphicaudio_series_sets = true` to drop
-them. Chirp top/free deals are pulled once per recommend run (unowned only).
+them. Lists a store publishes as [feeds](#store-feed-shelves), such as
+Chirp's top and free deals, are read in the store fetch once per the
+interval each feed declares (daily at most often, 30 days at the longest).
 
 Listening taste is **optional** and **provider-agnostic**. Integrations that
 support listening sync (Audiobookshelf today; third-party plugins via capability
@@ -276,7 +278,10 @@ operator, a household user, or a portal identity) has a **subject key**
    its seed scope as the ranking saw it, authors, series and current
    prices included, shown on a card or not, in the order it merged
    them) and the wishlist queue it read (`queue`, a digest of every
-   queue entry with its store editions and prices). A
+   queue entry with its store editions and prices) and the store feed
+   shelves it read (`feeds`, a digest of each feed's heading and the
+   ranks of the store editions it lists, in shelf order, so reordered
+   feeds count as a change). A
    ranking first reads the stored feed: when
    its `inputs` equal the input revisions as they stand now (all five,
    the library's and the catalog's included), the active taste is still
@@ -288,7 +293,8 @@ operator, a household user, or a portal identity) has a **subject key**
    deleted, or any edition's offer aging out, moves it, so rows a fetch
    wrote before it stopped partway are ranked once and then count as
    read), the wishlist queue digests as `queue` says (a wish's store
-   price can move with no taste revision), and
+   price can move with no taste revision), the feed shelves digest as
+   `feeds` says (another patron's fetch can refresh a feed's ranks), and
    none of the feed's cards is a book the library
    holds now (a purchase moves none of those revisions, so the cards are
    checked by ASIN, ISBN and product id as a ranking checks them, and
@@ -1903,12 +1909,14 @@ as **Because you wishlisted**, while a sequel stays.
 
 Shelves are then built from the ranked list in page order: the wishlist
 first, then the series shelves, the person's own wishes, similar taste,
-authors, narrators, genres, starter genres, one **Picked for you on
-{Store}** shelf per store, then Chirp deals. Each stored shelf keeps up to
+authors, narrators, genres, starter genres, one shelf per store
+[feed](#store-feed-shelves) (in the feed's own list order), then one
+**Picked for you on {Store}** shelf per store. Each stored shelf keeps up to
 200 titles (`SHELF_DEPTH`) for See all, and the page shows the first 20 of
 each as a row. The **first six titles of each shelf** (`FIRST_SCREEN`)
-are ones no earlier shelf put in its first six, so the top of the page
-never repeats a title; past that a title may also sit on another shelf. A
+are ones no earlier shelf put in its first six (a store feed shelf, which
+keeps its list's order, is the exception), so the top of the page
+rarely repeats a title; past that a title may also sit on another shelf. A
 shelf with fewer than six titles no earlier shelf opened with holds only
 those. A shelf needs **eight titles** (`MIN_ROW_ITEMS`) to be stored,
 except the wishlist, finish-series and keep-listening shelves, which need
@@ -1936,7 +1944,8 @@ least 1.25 times as much (`HEADING_MARGIN`). So a small change in taste
 does not swap the rows' headings. A wish can only keep its shelf while
 it is one of the four newest wishes asked of the stores
 (`WISHLIST_SEED_LIMIT`), since only those bring titles for its row. The CLI's `discover recommend` still
-partitions, as before: each title lands on one shelf.
+partitions, as before: each title lands on one shelf, except that a store
+feed shelf keeps the titles on its list that earlier shelves took.
 
 ## Wishlist (no approval flow)
 
@@ -2425,7 +2434,7 @@ Listening sync fans out through `IntegrationRegistry` (every integration with
 
 Shelf visibility is **per-user** (SQLite `user_preferences`, not TOML). Use
 the Preferences dialog in the GUI header, or `GET` / `PATCH /api/preferences` with
-`{ "disabled_shelves": ["chirp_deals", "genre"] }`. Empty list = all shelves on.
+`{ "disabled_shelves": ["feed", "genre"] }`. Empty list = all shelves on.
 CLI `discover recommend` applies the operator prefs row.
 
 ## Catalog search vs shelves
@@ -2637,6 +2646,89 @@ identifiers, for display matching only. The global queue ranks with
 **overall / operator** taste plus `wish_count × 40`. Every viewer sees the same
 queue order; Discover personalizes the feed (including wishlist items).
 
+### Store feed shelves
+
+A storefront that declares `catalog.feeds` publishes ranked lists (see
+[Feeds](../plugins/abi.md#feeds)). The store fetch (`fetch_one_store` in
+`bookclerk-discover`) refreshes them:
+
+1. It asks `listFeeds` when the store's last answer for that region is
+   older than a day, or two days when the fetch has room for one call at
+   most, so that call can go to a feed page instead of naming the feeds on
+   every daily fetch (`store_feed_lists` keeps its time, so an answer that
+   named no feeds is not asked again either; the time is read before and
+   after the rows, which come in keyset pages, and rows that do not all
+   carry an unchanged time are a list published during the read, taken as
+   unread rather than as fresh), keeps the feeds whose
+   regions are empty or name the region, and replaces the store's rows in
+   `store_feeds` in one batch (title, subtitle, kind, attribution, refresh
+   interval and list position). Naming the feeds is a store call: it is
+   reserved against the durable allowance and counts against the fetch's
+   budget. Rows are kept per storefront instance, so two instances of one
+   plugin with different settings keep their own feeds; when both publish
+   the same feed id they share its shelf. A failed call keeps the stored
+   list. A stored list that cannot be read is not taken as empty, and a
+   store that never answered `listFeeds` has no stored list: the store is
+   asked again when the allowance permits, and while the list stays
+   unknown, or when a new answer cannot be stored (the stored list
+   is used then, the one ranking reads), the fetch counts as incomplete.
+   Descriptors are read in keyset pages within the database plugin's
+   result limits.
+2. It reads each feed through the store-call cache like any other store
+   call (one call key per feed and region), up to 100 entries. A feed's
+   answer is reused for as long as its `refreshEveryHours` says (never
+   under a day, at most 30 days); a feed that declares none is read
+   daily. Each page is a call: a feed reads no more pages than the
+   fetch's call budget has room for, every page is reserved against the
+   durable allowance before it is asked for, and new feed reads stop once
+   the store fetch's 20-second deadline has passed (checked again before
+   each later page). Each page has its own 10-second store-call timeout,
+   so a read ends within the time left plus one call. A page that fails
+   or times out fails the whole read, so a failed
+   read never stores part of a list: the last answer stays, and the fetch
+   counts as incomplete, so the feed's saved candidates are kept beside
+   the other answers. A read the fetch's call budget, the allowance or
+   the deadline stops with pages left is treated the same way: nothing is
+   stored, so the last answer stays and is read again on a later fetch.
+   The five-page cap is not such a stop; a read that reaches it, or the
+   100-entry cap, has read all of the list Discover uses. The daily
+   prune of `discover_store_calls` keeps an answer whose call key a
+   `store_feeds` row names for 32 days, the longest interval honoured
+   plus the shelf grace. A feed the budget or the deadline leaves unread
+   also leaves the fetch incomplete. A feed the store answers to its last
+   page with no audio entries is stored as an empty answer, so its old
+   entries leave the shelf at once. A store answer whose cache write fails
+   leaves the fetch incomplete too, so the saved candidates stay. Each audio entry becomes a candidate whose origin is
+   `on {feed title}` and whose `rank_hint` is its list rank. Print and
+   ebook entries are skipped until feed entries are matched as works.
+
+The `discover recommend` CLI path, which ranks without the stored pool,
+reads the same feeds straight from each store that answers them and
+builds the same shelves. It follows each feed's pages while its call
+budget lasts, within the same page and entry caps (audio entries count
+toward the 100-entry cap before compilations are left out, as on the
+daemon), leaves out a feed whose page fails or whose budget runs out with
+a cursor left, and asks the storefronts even when the library
+has no taste seeds yet (feeds and deals need none).
+
+The rank job then builds one shelf per stored feed,
+`feed:<storefront id>:<feed id>` (the storefront's plugin id, as in
+`from_<store>`, such as `feed:chirp:top-deals`), titled with the feed's
+title and subtitled with its publisher. A recommendation sits on the
+shelf when its card's edition, or any of the store editions merged into
+the card, is an entry of the feed's last answer, as long as that answer
+is no older than the feed's refresh interval plus two days; its place is the lowest rank among them. The shelf
+keeps the list's order: no series cap and no reordering for the first
+screen (the first six titles may repeat a title an earlier shelf opened
+with), also when a patron's scope drops cards and the other shelves'
+first screens are handed out again. Wished titles stay on their own shelves, an owned work never
+reaches a feed shelf, and a shelf still needs eight titles to be stored.
+Feed shelves come after the starter genres and before the **Picked for
+you on {Store}** shelves.
+
+Hide every feed shelf with the `feed` kind, or one with its id. The
+retired `chirp_deals` preference still hides Chirp's two deal feeds.
+
 ### Shelf taxonomy
 
 | Shelf | Kind id | Signal |
@@ -2652,7 +2744,7 @@ queue order; Discover personalizes the feed (including wishlist items).
 | Because you like {Genre} | `genre` | Category/subject overlap from finished titles |
 | Similar to your books and wishes | `similar_taste` | Titles that fit the taste by meaning, in order of that fit alone (a liked author or narrator does not move a title up this shelf), at most two by one author. One taste axis takes at most half of the row while titles of another axis fit at least 85% as well |
 | Popular in {Genre} | `starter_genre` (`starter_genre:fantasy`, …; a label in a non-Latin script also carries eight hex digits of its hash, so two such genres never share an id) | Genre browse: the genres the taste leans to, and the starter genres while it is thin |
-| Chirp deals right now | `chirp_deals` | Chirp top + free deals |
+| {Feed title}, subtitled with its publisher | `feed` (`feed:<storefront id>:<feed id>`, such as `feed:chirp:top-deals`) | A list a storefront publishes, in the list's own rank order; see [store feed shelves](#store-feed-shelves) |
 | Picked for you on {Store} | `from_store` (`from_audible`, …) | Titles no personal shelf took, under the store where they cost the person least, ordered by their fit to the taste by meaning (the fit the radar shows), equal fits in ranking order |
 | Top picks for you | `top_picks` | Fallback when every other shelf is empty |
 
@@ -2666,7 +2758,8 @@ recommendations endpoint applies the caller's prefs server-side; the API still
 returns `shelf_kinds` so the prefs UI knows what can be toggled.
 
 Kind matching: `author` hides every `author:…` row; `from_store` hides all
-`from_*` rows; exact ids like `finish_series` or `from_chirp` also work.
+`from_*` rows; `feed` hides every `feed:…` row; exact ids like
+`finish_series`, `from_chirp` or `feed:chirp:top-deals` also work.
 
 ## Store links and pricing
 

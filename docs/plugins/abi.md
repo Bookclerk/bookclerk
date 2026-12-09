@@ -167,8 +167,10 @@ Native plugins must be rebuilt against this SDK.
   `GuestDatabase.executeStreamed` (and the adapter-side
   `AdapterDatabaseSession.executeStreamed`) answer the same atomic batch
   as `ExecuteStreamFrame`s under `maxStreamedResultBytes` /
-  `maxStreamedResultRows`, which are at least the inline caps; an adapter
-  that advertises `0` for both does not stream and answers `unsupported`.
+  `maxStreamedResultRows`, which are at least the inline caps. Streaming
+  is required in [contract v2](sql-contract/v2.md#required-guarantees), so
+  the host refuses an adapter that advertises `0` for both; such an
+  adapter answers `unsupported`.
   The SDKs read `all()` and `iterate()` through it when the session
   streams. See [streamed results](sql-contract/v1.md#streamed-results)
   and [Working within database limits](database-limits.md).
@@ -1293,6 +1295,8 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `qualityOffers` | `{ accountId, credentials?, sourceConfig, titleIds, fetch, refreshKeptElsewhere }` → `{ offers, refreshedCredentials? }`: which stream the account would download for each title today, without downloading (see [Quality offers](#quality-offers)). The host calls it only on a store that declares `catalog.qualityOffers` |
 | `listSeries` | `{ storeSeriesId, name?, region, page, limit }` → `EntityListing`: one page of the books of a series, by the id your hits carry as `SeriesEntry.storeSeriesId` (see [Series and people listings](#series-and-people-listings)). The host calls it only on a store that declares `catalog.seriesListing` |
 | `listContributor` | `{ storeContributorId, name?, role, region, page, limit }` → `EntityListing`: one page of a person's books, by the id your hits carry as `Credit.storeContributorId`. The host calls it only on a store that declares `catalog.contributorListing` |
+| `listFeeds` | `()` → `FeedList`: the ranked lists the store publishes with its current settings, such as a bestseller list or its deals (see [Feeds](#feeds)). The host calls it only on a store that declares `catalog.feeds` |
+| `readFeed` | `{ feedId, region, cursor, limit }` → `FeedPage`: one page of a feed in rank order. The host calls it only on a store that declares `catalog.feeds` |
 | `refreshCredentials` | `{ accountId, credentials, sourceConfig, refreshWithinMs }` → `{ refreshedCredentials?, validUntilUnixMs? }`: renew the sign-in now when its access token expires within `refreshWithinMs` (`0` only an expired one; the largest value always), and say when the token now held expires. The install that keeps a single-keeper account calls it ahead of expiry (see [Refreshed credentials](#refreshed-credentials)). It must not license or download. The default in every SDK fails with `unsupported`; fail with `unauthorized` when the store refuses the sign-in |
 
 #### Browser sign-in
@@ -1608,6 +1612,10 @@ and enrichment by declaring it:
   [Catalog fill](../internals/discovery.md#catalog-fill)). A store whose
   expand answer mixes in searches by title or author leaves it off.
 
+- **Feeds.** Set `catalog.feeds` in `describe()` when `listFeeds` and
+  `readFeed` publish ranked lists (see [Feeds](#feeds)). A store that
+  leaves it off is never asked.
+
 - **Author ids from metadata providers.** A metadata provider may set
   `Credit.storeContributorId` on its records' credits to its own id for
   the person. The host attaches it to the person of that name the
@@ -1624,7 +1632,8 @@ Audible ranks its hits, prices exact ASINs and lists series (by series
 ASIN) and authors (by author ASIN), Libro.fm answers ISBN and product
 detail lookups and prices exact ISBNs, GraphicAudio answers product detail
 lookups and lists series (by the path of the series page), and Chirp lists
-series (by slug). All four answer title searches
+series (by slug) and publishes its top and free deals as two `deals`
+feeds. All four answer title searches
 with records and declare related lists.
 
 #### Series and people listings
@@ -1663,6 +1672,74 @@ catalog hit. Fail with `rate_limited` when the store throttles; the host's
 catalog fill then pauses that store until its next run (see
 [Catalog fill](../internals/discovery.md#catalog-fill)). The SDK defaults
 fail with `unsupported`.
+
+#### Feeds
+
+A feed is a named, ranked list of books: a bestseller list, a store's
+deals, an editors' list. A storefront publishes feeds by declaring
+`catalog.feeds` and answering two methods:
+
+1. `listFeeds` returns `{ feeds }`, each a `FeedDescriptor`: `feedId` (1
+   to 64 bytes of lowercase letters, digits, `-`, `_` and `.`, unique in
+   the reply), `title`, optional `subtitle`, `kind` (`bestseller`,
+   `deals`, `editorial` or `award`), the `regions` and `languages` it
+   covers (empty means any), `refreshEveryHours` (how often the list
+   changes; absent means daily; the host reads the list again after that
+   long, at least daily and at most every 30 days), `attribution` (`{ label, url? }`, shown
+   with the list, the URL `https://` with a host name (no IP address, so its last label
+   is not a number), an optional port up to 65535 and no user info; for now the host
+   stores the URL but does not link it yet, and a feed shelf shows the
+   label, not the subtitle) and `mediaKinds` (the carriers its entries
+   name, such as `print` for a newspaper list). Answer only
+   the feeds the current settings turn on.
+2. `readFeed` takes `{ feedId, region, cursor, limit }` and returns a
+   `FeedPage`: `listDate` (`YYYY-MM-DD`, the list's own date, when it has
+   one), `entries` and `nextCursor` (absent on the last page). `cursor`
+   is empty for the first page and otherwise the `nextCursor` you handed
+   back; `limit` is a page size (`0` means your default). Fail with
+   `not_found` for a feed you do not publish.
+
+Each entry is `{ rank, previousRank?, weeksOnList?, hit }`. `rank` is
+1-based and ties share a rank; `hit` is a `CatalogHit` with whatever
+identifiers the list carries (ISBN, ASIN, Open Library ids) and its
+`mediaKind` (a print list's entries are `print`). Leave `rankHint` at 0:
+the feed's own rank is the order. The shelf places an entry by its store
+edition (your storefront and `productId`). An audio entry is recorded as
+a catalog listing like any search hit, so the catalog resolver joins it
+to a work by its identifiers or, with none that match, by a unique title
+and author match. Matching print and ebook entries to audio editions goes
+by identifiers only and is not done yet.
+
+The host refuses the whole reply when a list names more than
+`MAX_FEEDS` (32) feeds, repeats a `feedId`, or has a descriptor field
+over its bound (title 256 bytes, other text 512 bytes, URLs 2,048 bytes,
+at most 64 region or language codes of 16 bytes each), and a page when it
+carries more entries than it asked for or than `MAX_FEED_PAGE` (200),
+has a rank of 0 or a rank lower than the one before it, a `listDate`
+that is not a real calendar date, or a `nextCursor` over 512 bytes or equal to the
+cursor it was sent. Each hit is then checked like any catalog hit. Fail
+with `rate_limited` when the source throttles. The SDK defaults fail
+with `unsupported`.
+
+A storefront can publish feeds and nothing else: a **catalog-only**
+storefront. It answers `portalAuthMode = none` in `describe()`, so the
+Accounts page does not offer it and the sign-in routes refuse it (it never
+holds an account to scan or fetch from), and it implements `health`,
+`listFeeds` and `readFeed`;
+the SDK defaults answer `unsupported` for the rest. `listDeals` is
+superseded by a `deals` feed.
+
+Discover reads feeds during its daily store fetch (see
+[store feed shelves](../internals/discovery.md#store-feed-shelves)): it
+asks `listFeeds` at most once a day per store and region, keeps the feeds
+whose `regions` are empty or name the library's region, and reads each
+one from its first page, up to 100 entries over at most five pages, again
+once its `refreshEveryHours` have passed. A page that fails fails the
+whole read; the last answer stays. A
+store that declares `catalog.feeds` is not asked `listDeals`. Each feed
+becomes its own shelf in rank order. For now only `audio` entries reach a
+shelf; print and ebook entries are skipped until feed entries are matched
+as works (see the [storefront feeds ADR](../adr/storefront-feeds.md)).
 
 #### Declaring media
 
@@ -1704,7 +1781,8 @@ plugins declare:
 #### Book records
 
 `scan` returns `ScanBook` records, and the catalog methods (`searchCatalog`,
-`catalogDetail`, `expandCandidates`, `listDeals`) return `CatalogHit`
+`catalogDetail`, `expandCandidates`, `listDeals`, and the entries of
+`readFeed`) return `CatalogHit`
 records. Both describe a title in structured fields, following the
 [library data model](../adr/library-data-model.md):
 
@@ -2868,9 +2946,11 @@ A read-only `executeStreamed` batch (every statement a row-returning
 transaction; any other batch commits before its first frame. An isolate
 (workerd) adapter's frames past one scalar, or made by a function on the
 host's read, travel as a `ByteSource` (the TypeScript and Python batch
-runners do both). Adapters that
-do not stream advertise `0` for both streamed caps and answer `unsupported`
-(see [Streamed results](sql-contract/v1.md#streamed-results)).
+runners do both). An adapter that
+does not stream advertises `0` for both streamed caps and answers
+`unsupported`, and since [contract v2](sql-contract/v2.md#activation) the
+host refuses it at negotiation (see
+[Streamed results](sql-contract/v1.md#streamed-results)).
 
 Some methods are host-private: never visible to plugin authors, and only
 in first-party guests built with the abi `host` feature.

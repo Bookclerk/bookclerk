@@ -38316,7 +38316,7 @@
           {
             "name": "shelf_id",
             "in": "path",
-            "description": "The shelf's id, as the feed gives it: 1 to 200 lowercase letters, digits, `:`, `_` or `-`.",
+            "description": "The shelf's id, as the feed gives it: 1 to 200 lowercase letters, digits, `:`, `_`, `-` or `.`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -58846,7 +58846,7 @@
             }
           },
           "400": {
-            "description": "No deployed source has that id, the source signs in through OAuth, or the store or the library database refused the step (the body carries its message). As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "No deployed source has that id, the source signs in through OAuth or has no sign-in, or the store or the library database refused the step (the body carries its message). As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -58857,6 +58857,12 @@
                     "summary": "The library database refused the step.",
                     "value": {
                       "error": "ORM / database plugin error: Execution Error: error returned from database: database is locked"
+                    }
+                  },
+                  "no_sign_in": {
+                    "summary": "The source is catalog-only and has no sign-in.",
+                    "value": {
+                      "error": "this source has no sign-in"
                     }
                   },
                   "oauth_source": {
@@ -59009,7 +59015,7 @@
             }
           },
           "400": {
-            "description": "No deployed source has that id, the source signs in with a password, the store produced no login URL in time, the login stopped before it produced one, or the library database refused the step.",
+            "description": "No deployed source has that id, the source signs in with a password or has no sign-in, the store produced no login URL in time, the login stopped before it produced one, or the library database refused the step.",
             "content": {
               "application/json": {
                 "schema": {
@@ -59026,6 +59032,12 @@
                     "summary": "The store login failed before it produced a URL.",
                     "value": {
                       "error": "OAuth login URL channel closed"
+                    }
+                  },
+                  "no_sign_in": {
+                    "summary": "The source is catalog-only and has no sign-in.",
+                    "value": {
+                      "error": "this source has no sign-in"
                     }
                   },
                   "password_source": {
@@ -74379,7 +74391,7 @@
             },
             "description": "Replacement hidden-shelf list when set.",
             "example": [
-              "chirp_deals",
+              "feed",
               "from_store"
             ]
           },
@@ -78020,7 +78032,7 @@
             },
             "description": "Lowercased Discover shelf ids the user has hidden.",
             "example": [
-              "chirp_deals",
+              "feed",
               "from_store"
             ]
           },
@@ -79766,7 +79778,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Stable shelf-kind tags for prefs (`finish_series`, `author`, `chirp_deals`, …).\nDynamic shelf titles stay in `build_discover_feed`; membership uses these.",
+            "description": "Stable shelf-kind tags for prefs (`finish_series`, `author`, …).\nDynamic shelf titles stay in `build_discover_feed`; membership uses these.\nStore feed shelves are the exception: a card sits on one by the\nfeed's ranks of its store editions, and carries no `feed` tag.",
             "example": [
               "finish_series",
               "author"
@@ -82579,7 +82591,7 @@
           },
           "auth": {
             "type": "string",
-            "description": "Portal auth mode (`password` or `oauth`).",
+            "description": "Portal auth mode (`password` or `oauth`; catalog-only `none` stores\nare not listed).",
             "example": "password"
           },
           "config_options": {
@@ -82607,7 +82619,7 @@
             "items": {
               "$ref": "#/components/schemas/SourceInfo"
             },
-            "description": "Enabled storefronts the SPA may offer for connect / login."
+            "description": "Enabled storefronts the SPA may offer for connect / login; a\ncatalog-only storefront (no sign-in) is left out."
           }
         }
       },

@@ -18,7 +18,7 @@ use bookclerk_plugin_host::{
     PluginSession, SearchCatalogParams, HOST_SHARED_ACCOUNT, OPERATOR_ACCOUNT,
 };
 use bookclerk_plugin_sdk::{
-    CatalogField, CatalogSort, ListDealsParams, QueueBatch, QueueMessage, QueueResult, QueueRetry,
+    CatalogField, CatalogSort, QueueBatch, QueueMessage, QueueResult, QueueRetry,
 };
 
 /// Per-plugin spawn/describe budget. A hung Cap'n Proto handshake must fail
@@ -541,30 +541,25 @@ async fn staged_first_party_plugins_describe() {
         }
 
         if plugin.manifest.id == "chirp" {
-            let deals = match tokio::time::timeout(
+            // Chirp publishes its deals as feeds; `listFeeds` needs no
+            // network, so the two feeds are always named.
+            let listed = match tokio::time::timeout(
                 STAGED_RPC_TIMEOUT,
-                session.storefront(|stub| async move {
-                    stub.list_deals(ListDealsParams { limit: Some(1) }).await
-                }),
+                session.storefront(|stub| async move { stub.list_feeds().await }),
             )
             .await
             {
                 Err(_) => {
-                    eprintln!("chirp list_deals skipped (timed out after {STAGED_RPC_TIMEOUT:?})");
+                    eprintln!("chirp list_feeds skipped (timed out after {STAGED_RPC_TIMEOUT:?})");
                     continue;
                 }
-                Ok(Ok(deals)) => deals,
-                Ok(Err(e)) if live_storefront_unavailable(&e) => {
-                    eprintln!("chirp list_deals skipped (live storefront unavailable): {e}");
-                    continue;
-                }
-                Ok(Err(e)) => panic!("chirp list_deals must succeed (empty ok): {e}"),
+                Ok(Ok(listed)) => listed,
+                Ok(Err(e)) => panic!("chirp list_feeds must succeed: {e}"),
             };
-            assert!(
-                deals.len() <= 1,
-                "chirp list_deals over limit: {}",
-                deals.len()
-            );
+            bookclerk_plugin_abi::validate_feed_list(&listed)
+                .unwrap_or_else(|e| panic!("chirp list_feeds is invalid: {e}"));
+            let ids: Vec<&str> = listed.feeds.iter().map(|f| f.feed_id.as_str()).collect();
+            assert_eq!(ids, ["top-deals", "free-deals"], "chirp feeds");
         }
     }
 

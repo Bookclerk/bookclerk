@@ -851,6 +851,42 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_discover_store_call_hits_listing ON discover_store_call_hits(listing_id)",
     ),
+    // The ranked lists (feeds) a storefront publishes in one marketplace,
+    // as its last `listFeeds` named them (docs/adr/storefront-feeds.md).
+    // Each feed's entries are the cached store call `call_key` names, one
+    // hit per entry with the feed's rank as its `rank_hint`.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS store_feeds (
+        store_key TEXT NOT NULL,
+        source TEXT NOT NULL,
+        plugin_key TEXT NOT NULL,
+        marketplace TEXT NOT NULL,
+        feed_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        subtitle TEXT,
+        kind TEXT NOT NULL,
+        attribution_label TEXT NOT NULL,
+        attribution_url TEXT,
+        refresh_hours INTEGER,
+        call_key TEXT NOT NULL,
+        listed_at TEXT NOT NULL,
+        PRIMARY KEY (store_key, marketplace, feed_id)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_store_feeds_marketplace ON store_feeds(marketplace)",
+    ),
+    // When a storefront instance last answered `listFeeds` in one
+    // marketplace, so an answer naming no feeds stays fresh too.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS store_feed_lists (
+        store_key TEXT NOT NULL,
+        marketplace TEXT NOT NULL,
+        listed_at TEXT NOT NULL,
+        PRIMARY KEY (store_key, marketplace)
+    )",
+    ),
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS discover_feeds (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

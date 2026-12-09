@@ -501,7 +501,9 @@ assert_eq!(db.refused_begins(), 0);
   host connects to (`DbCapabilities::host_minimum()`: 128 KiB results,
   64 KiB cells, 1,000 rows and 999 binds per statement, 128 KiB statement
   payloads, 100 statements and 256 KiB per request, 100 function
-  arguments, no streamed reads). Run host and plugin database code under
+  arguments, streamed reads at 16 MiB and 100,000 rows, 1,000
+  execute-many sets, and one transaction or snapshot handle with the
+  default lifetimes). Run host and plugin database code under
   both (`Profile::ALL`): what works on the shipped adapters
   has to work when a plugin advertises only the minimums.
 - **Refused `begin()`.** The connection's `begin()` is refused the way the
@@ -716,8 +718,11 @@ that returns an oversized result and leaves the refusal to the host:
 | `max_statements` / `max_binds` | Accept a batch of exactly `maxStatements` statements, and a statement with `maxBinds` binds, or with as many as `maxPayloadBytes` / `maxRequestBytes` admit when that is fewer (as on every first-party adapter) |
 | `result_rows` | Return `maxResultRows` rows, refuse one more with `limit_exceeded` (`maxResultRows`) instead of truncating or returning it, refuse a retry under the same operation id the same way, and serve that retry once the data fits |
 | `cell_bytes` / `result_bytes` | Round-trip a cell as wide as one bind can carry (up to 32 KiB), and refuse a cell built past `maxCellBytes` or a result past the inline byte caps with `limit_exceeded` |
-| `streamed` | Answer `executeStreamed` with the same rows as `execute`, and with a result past `maxResultRows`, when it advertises a streamed budget; answer `unsupported` when it does not |
+| `streamed` | Answer `executeStreamed` with the same rows as `execute`, and with a result past `maxResultRows` (an advertisement without a streamed budget already fails `capabilities`, since v2 requires one) |
 | `receipt_replay` / `receipt_conflict` | Replay a retried batch's first reply without applying it again (the retry after a lost reply), and refuse the same operation id with another request as `conflict` |
+| `transaction` | Show a transaction handle its own uncommitted writes, publish them only on `commitTransaction`, discard them on `rollbackTransaction` and `closeHandle`, and treat rolling back an ended id as success ([v2 handles](sql-contract/v2.md#read-write-transaction-handles)) |
+| `snapshot` | Read through a snapshot handle, refuse a write on it with `invalid_params`, and keep its point in time while another batch commits. Skipped when that batch cannot commit while the snapshot is open (one SQLite connection serializes it) |
+| `handle_security` | Refuse an ended, a forged and another session's handle id with `not_found` on `executeOnHandle` and `commitTransaction` |
 | `close` | Close the session cleanly |
 
 To run it against the shipped artifact rather than the adapter value,

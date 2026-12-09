@@ -114,6 +114,10 @@ a later change supersedes one, its **Status** says so.
 - [Series and contributor identity](entity-identity.md): a series or a
   person joins another record only through a store id or a work they
   share, never by name alone, and a store id merges what names made.
+- [Storefront feeds](storefront-feeds.md): storefronts publish ranked
+  lists as feeds, a catalog-only storefront has no sign-in, and each feed
+  with audiobook entries is a Discover shelf in list order (print and
+  ebook lists make no shelf until cross-format matching lands).
 - [Global catalog](global-catalog.md): a shared catalog of book facts,
   Open Library's dumps as Parquet files in a private R2 bucket plus D1
   for ratings, reviews and pending contributions, read in batches through

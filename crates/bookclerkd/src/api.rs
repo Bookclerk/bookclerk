@@ -7254,7 +7254,7 @@ struct DiscoverShelfPage {
     get,
     path = "/api/discover/shelves/{shelf_id}",
     params(
-        ("shelf_id" = String, Path, description = "The shelf's id, as the feed gives it: 1 to 200 lowercase letters, digits, `:`, `_` or `-`.", example = "author:ursula-k-le-guin"),
+        ("shelf_id" = String, Path, description = "The shelf's id, as the feed gives it: 1 to 200 lowercase letters, digits, `:`, `_`, `-` or `.`.", example = "author:ursula-k-le-guin"),
         ("offset" = Option<usize>, Query, description = "Titles to skip (default 0, at most 10000)."),
         ("limit" = Option<usize>, Query, description = "Most titles to return (default 48; 0 reads as 1, more than 96 as 96)."),
         ("sort" = inline(Option<bookclerk_discover::ShelfSort>), Query, description = "How the titles are ordered (default `best`; `price` reads as `best` for a caller who may not see prices)."),
@@ -8480,7 +8480,7 @@ struct PreferencesResponse {
     #[schema(example = "library")]
     default_view: String,
     /// Lowercased Discover shelf ids the user has hidden.
-    #[schema(example = json!(["chirp_deals", "from_store"]))]
+    #[schema(example = json!(["feed", "from_store"]))]
     disabled_shelves: Vec<String>,
     /// Discover sort key (`relevance`, `popularity`, …).
     #[schema(example = "relevance")]
@@ -8506,7 +8506,7 @@ struct PatchPreferencesBody {
     #[schema(example = "discover")]
     default_view: Option<String>,
     /// Replacement hidden-shelf list when set.
-    #[schema(example = json!(["chirp_deals", "from_store"]))]
+    #[schema(example = json!(["feed", "from_store"]))]
     disabled_shelves: Option<Vec<String>>,
     /// Replacement Discover sort key when set.
     #[schema(example = "popularity")]

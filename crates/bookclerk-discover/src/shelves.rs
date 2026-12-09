@@ -215,7 +215,7 @@ pub fn shelf_kind_catalog() -> Vec<ShelfKindInfo> {
         kind("genre", "Because you like {Genre}"),
         kind("starter_genre", "Popular in {Genre}"),
         kind("similar_taste", "Similar to your books and wishes"),
-        kind("chirp_deals", "Chirp deals"),
+        kind("feed", "Lists from {Store}"),
         kind("from_store", "Picked for you on {Store}"),
         kind("requests", "On the wishlist"),
         kind("top_picks", "Top picks for you"),
@@ -257,6 +257,12 @@ pub fn shelf_is_disabled(shelf_id: &str, disabled: &[String]) -> bool {
         if id.starts_with(&format!("{d}:")) {
             return true;
         }
+        // Chirp's deals were one shelf, `chirp_deals`, before stores
+        // published feeds; a patron who hid it keeps Chirp's deal feeds
+        // hidden.
+        if d == "chirp_deals" && (id == "feed:chirp:top-deals" || id == "feed:chirp:free-deals") {
+            return true;
+        }
         if d == "from_store" && id.starts_with("from_") {
             return true;
         }
@@ -266,6 +272,52 @@ pub fn shelf_is_disabled(shelf_id: &str, disabled: &[String]) -> bool {
         }
     }
     false
+}
+
+/// One store feed as a Discover shelf: a ranked list a storefront
+/// publishes (see `docs/adr/storefront-feeds.md`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FeedShelf {
+    /// Shelf id, `feed:<storefront id>:<feed id>`.
+    pub id: String,
+    /// The feed's title.
+    pub title: String,
+    /// The line under the title: who publishes the list.
+    pub subtitle: Option<String>,
+    /// Rank on the list (1-based) by store edition, `(source, product
+    /// id)`.
+    pub ranks: HashMap<(String, String), u32>,
+}
+
+impl FeedShelf {
+    /// The shelf id of feed `feed_id` of the storefront whose plugin id is
+    /// `source` (`chirp`), as `from_<source>` names its store shelf. Both
+    /// parts are slugs, so the id is one a See all request can name.
+    #[must_use]
+    pub fn shelf_id(source: &str, feed_id: &str) -> String {
+        format!("feed:{source}:{feed_id}")
+    }
+
+    /// The best rank on this list of any store edition of `r`, if any is
+    /// on it.
+    fn rank_of(&self, r: &Recommendation) -> Option<u32> {
+        let own = r
+            .candidate_source
+            .as_deref()
+            .zip(r.candidate_product_id.as_deref());
+        own.into_iter()
+            .chain(
+                r.store_editions
+                    .iter()
+                    .map(|e| (e.source.as_str(), e.product_id.as_str())),
+            )
+            .filter_map(|(source, product)| {
+                self.ranks
+                    .get(&(source.to_string(), product.to_string()))
+                    .copied()
+            })
+            .min()
+    }
 }
 
 /// How a shelf orders titles of equal key.
@@ -456,6 +508,7 @@ pub fn build_discover_feed(
         ShelfLayout::partitioned(per_shelf),
         &[],
         disabled_shelves,
+        &[],
     )
 }
 
@@ -463,15 +516,18 @@ pub fn build_discover_feed(
 ///
 /// Shelves come in a fixed order: the wishlist, the two series shelves,
 /// the subject's wishes, similar taste, authors, narrators, genres, the
-/// genres the stores were browsed by, one shelf per store, and deals. Each
-/// shelf takes, by its own test, the best titles up to `layout.depth`; the
-/// first `layout.first_screen` places of a row skip titles an earlier row
-/// opens with, so the top of the page never repeats a title, while further
-/// places may. A shelf with fewer than `layout.min_items` titles is left
-/// out, except the wishlist and the series shelves. A wished title shows
-/// on the wishlist shelf alone. Shelves other than the series shelves and
-/// the wishlist keep at most [`SERIES_CAP`] titles of one series; those
-/// rotate between series instead. Every title not wished appears on the
+/// genres the stores were browsed by, the store feeds (`feeds`), one shelf
+/// per store, and deals. Each shelf takes, by its own test, the best
+/// titles up to `layout.depth`; the first `layout.first_screen` places of
+/// a row skip titles an earlier row opens with, so the top of the page
+/// never repeats a title, while further places may. A shelf with fewer
+/// than `layout.min_items` titles is left out, except the wishlist and the
+/// series shelves. A wished title shows on the wishlist shelf alone.
+/// Shelves other than the series shelves and the wishlist keep at most
+/// [`SERIES_CAP`] titles of one series; those rotate between series
+/// instead. A feed shelf follows its list instead: in rank order, its
+/// first places may repeat an earlier row's, it keeps titles earlier
+/// shelves took, and no series is capped. Every title not wished appears on the
 /// shelf of the store where it costs the subject least (member price on
 /// stores they have an account with, list price elsewhere, its own store
 /// when no price is known).
@@ -499,6 +555,7 @@ pub fn build_discover_feed_with(
     layout: ShelfLayout,
     previous: &[String],
     disabled_shelves: &[String],
+    feeds: &[FeedShelf],
 ) -> DiscoverFeed {
     let previous: HashSet<&str> = previous.iter().map(String::as_str).collect();
     // Shelf id -> the works its heading is named from.
@@ -662,8 +719,9 @@ pub fn build_discover_feed_with(
         );
     }
 
-    if partitioned {
-        push_chirp_deals(&mut builder);
+    // The stores' ranked lists, each in its own order.
+    for feed in feeds {
+        builder.push_feed(feed);
     }
 
     // Every title goes under the store where it costs the subject least;
@@ -707,10 +765,6 @@ pub fn build_discover_feed_with(
             Some("Ranked by your taste, shown where it costs least"),
             items,
         );
-    }
-
-    if !partitioned {
-        push_chirp_deals(&mut builder);
     }
 
     let FeedBuilder { mut shelves, .. } = builder;
@@ -781,22 +835,12 @@ fn push_similar(builder: &mut FeedBuilder<'_>, disabled_shelves: &[String]) {
     );
 }
 
-/// Adds the "Chirp deals right now" shelf.
-fn push_chirp_deals(builder: &mut FeedBuilder<'_>) {
-    builder.push(
-        "chirp_deals",
-        "Chirp deals right now",
-        Some("Top and free deals from Chirp"),
-        |r| has_category(r, "chirp_deals"),
-        SeriesRule::Cap,
-    );
-}
-
 /// Gives the first [`FIRST_SCREEN`] places of each shelf of `feed` back to
 /// titles no earlier shelf opens with, after cards were dropped from the
 /// stored shelves (a patron's scope).
 ///
-/// Follows the rule the ranking applied: the wishlist keeps its order,
+/// Follows the rule the ranking applied: the wishlist and the store feed
+/// shelves (`feed:…`, in their list's rank order) keep their order,
 /// another shelf opens with its fresh titles and keeps the rest after
 /// them, or keeps only its fresh titles when it has fewer than a first
 /// screen of them. Shelves left empty are dropped.
@@ -807,7 +851,7 @@ fn push_chirp_deals(builder: &mut FeedBuilder<'_>) {
 pub fn reopen_first_screens(feed: &mut DiscoverFeed) {
     let mut opened: HashSet<String> = HashSet::new();
     for shelf in &mut feed.shelves {
-        if shelf.id != "requests" {
+        if shelf.id != "requests" && !shelf.id.starts_with("feed:") {
             let mut front = Vec::with_capacity(FIRST_SCREEN);
             let mut rest = Vec::new();
             for r in std::mem::take(&mut shelf.items) {
@@ -1077,6 +1121,38 @@ impl<'a> FeedBuilder<'a> {
         front.extend(rest);
         front.truncate(self.layout.depth);
         front
+    }
+
+    /// Adds the shelf of a store feed, unless it is hidden: the titles on
+    /// the list in its own rank order, at most `layout.depth`. Its first
+    /// places are not given to fresh titles, titles earlier shelves took
+    /// stay (in a partitioned layout too) and no series is capped, so the
+    /// shelf reads as the list does; wished titles still show on the
+    /// wishlist alone.
+    fn push_feed(&mut self, feed: &FeedShelf) {
+        if shelf_is_disabled(&feed.id, self.disabled) {
+            return;
+        }
+        let recs: &'a [Recommendation] = self.recs;
+        let mut ranked: Vec<(u32, &Recommendation)> = recs
+            .iter()
+            .filter(|r| {
+                let key = recommendation_map_key(r);
+                // Not `fills_up`: a feed keeps titles earlier shelves took,
+                // in the partitioned layout too.
+                !self.wished.contains(&key)
+            })
+            .filter_map(|r| feed.rank_of(r).map(|rank| (rank, r)))
+            .collect();
+        ranked.sort_by_key(|(rank, _)| *rank);
+        let mut seen = HashSet::new();
+        let items: Vec<Recommendation> = ranked
+            .into_iter()
+            .filter(|(_, r)| seen.insert(recommendation_map_key(r)))
+            .take(self.layout.depth)
+            .map(|(_, r)| r.clone())
+            .collect();
+        self.push_items(&feed.id, &feed.title, feed.subtitle.as_deref(), items);
     }
 
     /// Adds the shelf of the best titles that satisfy `pred`, unless it is
@@ -2236,7 +2312,7 @@ mod tests {
             min_items: 1,
             first_screen: 0,
         };
-        let feed = build_discover_feed_with(&recs, &taste, layout, &[], &[]);
+        let feed = build_discover_feed_with(&recs, &taste, layout, &[], &[], &[]);
         assert!(feed.shelves.iter().any(|s| s.id == "finish_series"));
         assert!(feed
             .shelves
@@ -2326,7 +2402,7 @@ mod tests {
             Recommendation {
                 seed_categories: Some("Science Fiction".into()),
                 candidate_source: Some("chirp".into()),
-                categories: vec!["genre".into(), "from_store".into(), "chirp_deals".into()],
+                categories: vec!["genre".into(), "from_store".into()],
                 ..rec("DealBook", 12.0, &[])
             },
         ];
@@ -2353,6 +2429,147 @@ mod tests {
         assert!(!feed.shelves.iter().any(|s| s.id == "chirp_deals"));
     }
 
+    /// A store edition of `source` with product id `product`.
+    fn edition(source: &str, product: &str) -> crate::identity::StoreEdition {
+        crate::identity::StoreEdition::new(source, product)
+    }
+
+    /// A feed shelf of `chirp` listing `products` in that order.
+    fn chirp_feed(feed_id: &str, products: &[&str]) -> FeedShelf {
+        FeedShelf {
+            id: FeedShelf::shelf_id("chirp", feed_id),
+            title: "Top deals".into(),
+            subtitle: Some("Chirp".into()),
+            ranks: products
+                .iter()
+                .zip(1..)
+                .map(|(p, rank)| (("chirp".to_string(), (*p).to_string()), rank))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_feed_shelf_keeps_list_rank_order() {
+        let mut recs: Vec<Recommendation> = (0..4_u8)
+            .map(|n| Recommendation {
+                candidate_source: Some("chirp".into()),
+                candidate_product_id: Some(format!("p{n}")),
+                // The best-scoring title is last on the list.
+                ..rec(&format!("Deal {n}"), f64::from(n), &[])
+            })
+            .collect();
+        // One title is on the list through another edition of its card.
+        recs.push(Recommendation {
+            candidate_source: Some("audible".into()),
+            candidate_product_id: Some("B000".into()),
+            store_editions: vec![edition("chirp", "p9")],
+            ..rec("Other edition", 50.0, &[])
+        });
+        // A wished title stays on the wishlist alone.
+        recs.push(Recommendation {
+            candidate_source: Some("chirp".into()),
+            candidate_product_id: Some("wished".into()),
+            from_request: true,
+            ..rec("Wished", 1.0, &[])
+        });
+        let feed = chirp_feed("top-deals", &["p3", "wished", "p9", "p0", "p2", "p1"]);
+        let built = build_discover_feed_with(
+            &recs,
+            &ShelfTaste::default(),
+            ShelfLayout::DISCOVER,
+            &[],
+            &[],
+            std::slice::from_ref(&feed),
+        );
+        let shelf = built
+            .shelves
+            .iter()
+            .find(|s| s.id == "feed:chirp:top-deals");
+        // DISCOVER needs more titles than five.
+        assert!(shelf.is_none());
+
+        let built = build_discover_feed_with(
+            &recs,
+            &ShelfTaste::default(),
+            ShelfLayout {
+                min_items: 1,
+                ..ShelfLayout::DISCOVER
+            },
+            &[],
+            &[],
+            std::slice::from_ref(&feed),
+        );
+        assert_eq!(
+            titles(&built, "feed:chirp:top-deals"),
+            ["Deal 3", "Other edition", "Deal 0", "Deal 2", "Deal 1"]
+        );
+        let shelf = built
+            .shelves
+            .iter()
+            .find(|s| s.id == "feed:chirp:top-deals")
+            .unwrap();
+        assert_eq!(shelf.title, "Top deals");
+        assert_eq!(shelf.subtitle.as_deref(), Some("Chirp"));
+    }
+
+    #[test]
+    fn partitioned_feed_shelves_keep_titles_earlier_shelves_took() {
+        let recs: Vec<Recommendation> = (0..4_u8)
+            .map(|n| Recommendation {
+                candidate_source: Some("chirp".into()),
+                candidate_product_id: Some(format!("p{n}")),
+                ..rec(&format!("Deal {n}"), f64::from(n), &["author"])
+            })
+            .collect();
+        let top = chirp_feed("top-deals", &["p0", "p1", "p2", "p3"]);
+        let free = chirp_feed("free-deals", &["p3", "p2"]);
+        let built = build_discover_feed_with(
+            &recs,
+            &ShelfTaste::default(),
+            ShelfLayout {
+                min_items: 1,
+                ..ShelfLayout::partitioned(5)
+            },
+            &[],
+            &[],
+            &[top, free],
+        );
+        // The author shelf took every title first; both lists keep theirs.
+        assert_eq!(
+            titles(&built, "feed:chirp:top-deals"),
+            ["Deal 0", "Deal 1", "Deal 2", "Deal 3"]
+        );
+        assert_eq!(
+            titles(&built, "feed:chirp:free-deals"),
+            ["Deal 3", "Deal 2"]
+        );
+    }
+
+    #[test]
+    fn feed_shelves_hide_by_kind_by_id_and_by_the_old_deals_shelf() {
+        assert!(shelf_is_disabled("feed:chirp:top-deals", &["feed".into()]));
+        assert!(shelf_is_disabled(
+            "feed:chirp:top-deals",
+            &["feed:chirp:top-deals".into()]
+        ));
+        assert!(shelf_is_disabled(
+            "feed:chirp:free-deals",
+            &["chirp_deals".into()]
+        ));
+        assert!(!shelf_is_disabled(
+            "feed:chirp:bestsellers",
+            &["chirp_deals".into()]
+        ));
+        assert!(!shelf_is_disabled(
+            "feed:chirp:top-deals",
+            &["feed:chirp:free-deals".into()]
+        ));
+        assert!(
+            !shelf_is_disabled("feed:chirp_books:top-deals", &["chirp_deals".into()]),
+            "another storefront whose id starts with chirp keeps its deals"
+        );
+    }
+
     /// Titles with no series, so the series rule does not limit them.
     fn loose(prefix: &str, n: usize, categories: &[&str]) -> Vec<Recommendation> {
         (0..n)
@@ -2372,7 +2589,8 @@ mod tests {
     #[test]
     fn rows_may_repeat_titles_but_their_first_screens_do_not() {
         let recs = loose("T", 30, &["author", "from_store"]);
-        let feed = build_discover_feed_with(&recs, &ada_taste(), ShelfLayout::DISCOVER, &[], &[]);
+        let feed =
+            build_discover_feed_with(&recs, &ada_taste(), ShelfLayout::DISCOVER, &[], &[], &[]);
         assert_eq!(ids(&feed), vec!["author:ada-author", "from_audible"]);
         let author = titles(&feed, "author:ada-author");
         let store = titles(&feed, "from_audible");
@@ -2403,7 +2621,7 @@ mod tests {
         taste
             .categories
             .insert("mystery".into(), ("Mystery".into(), 3.0));
-        let feed = build_discover_feed_with(&recs, &taste, ShelfLayout::DISCOVER, &[], &[]);
+        let feed = build_discover_feed_with(&recs, &taste, ShelfLayout::DISCOVER, &[], &[], &[]);
         assert!(
             !feed.shelves.iter().any(|s| s.id.starts_with("genre:")),
             "{:?}",
@@ -2423,6 +2641,7 @@ mod tests {
             &short,
             &ShelfTaste::default(),
             ShelfLayout::DISCOVER,
+            &[],
             &[],
             &[],
         );
@@ -2477,6 +2696,7 @@ mod tests {
             ShelfLayout::DISCOVER,
             &[],
             &[],
+            &[],
         );
         assert_eq!(titles(&feed, "requests").len(), SHELF_DEPTH);
         assert!(titles(&feed, "from_audible")
@@ -2518,6 +2738,40 @@ mod tests {
         // The second shelf has only four titles the first does not open
         // with, so it keeps those alone.
         assert_eq!(titles(&feed, "from_audible"), ["T8", "T9", "T0", "T1"]);
+    }
+
+    #[test]
+    fn a_feed_shelf_keeps_its_list_order_when_first_screens_are_handed_out_again() {
+        let shared = loose("T", 10, &[]);
+        let list = shared.clone();
+        let mut feed = DiscoverFeed {
+            shelves: vec![
+                DiscoverShelf {
+                    id: "author:a".into(),
+                    title: "A".into(),
+                    subtitle: None,
+                    total: shared.len(),
+                    items: shared,
+                    seeds: Vec::new(),
+                },
+                DiscoverShelf {
+                    id: "feed:test:top".into(),
+                    title: "Top".into(),
+                    subtitle: None,
+                    total: list.len(),
+                    items: list,
+                    seeds: Vec::new(),
+                },
+            ],
+            ..Default::default()
+        };
+        reopen_first_screens(&mut feed);
+        // Every title of the list opens an earlier shelf, yet the list
+        // keeps all of them, number 1 first.
+        assert_eq!(
+            titles(&feed, "feed:test:top"),
+            ["T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9"]
+        );
     }
 
     #[test]

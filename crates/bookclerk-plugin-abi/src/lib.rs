@@ -86,6 +86,7 @@ pub mod entity_listing;
 pub mod error;
 pub mod event_read;
 mod features;
+pub mod feed;
 pub mod fetch_format;
 pub mod fetch_resume;
 pub mod fetch_stream;
@@ -189,9 +190,10 @@ pub use db_execute::{
     HOST_MAX_STREAMED_RESULT_BYTES, HOST_MAX_STREAMED_RESULT_ROWS, HOST_MIN_BINDS,
     HOST_MIN_CELL_BYTES, HOST_MIN_FUNCTION_ARGS, HOST_MIN_PATTERN_BYTES, HOST_MIN_PAYLOAD_BYTES,
     HOST_MIN_REQUEST_BYTES, HOST_MIN_RESULT_BYTES, HOST_MIN_RESULT_ROWS, HOST_MIN_SCHEMA_COLUMNS,
-    HOST_MIN_STATEMENTS, POSTGRES_MAX_BINDS, POSTGRES_MAX_FUNCTION_ARGS,
-    POSTGRES_MAX_SCHEMA_COLUMNS, SQLITE_MAX_BINDS, SQLITE_MAX_FUNCTION_ARGS,
-    SQLITE_MAX_PATTERN_BYTES, SQLITE_MAX_SCHEMA_COLUMNS, SQL_CONTRACT_VERSION,
+    HOST_MIN_STATEMENTS, HOST_MIN_STREAMED_RESULT_BYTES, HOST_MIN_STREAMED_RESULT_ROWS,
+    POSTGRES_MAX_BINDS, POSTGRES_MAX_FUNCTION_ARGS, POSTGRES_MAX_SCHEMA_COLUMNS, SQLITE_MAX_BINDS,
+    SQLITE_MAX_FUNCTION_ARGS, SQLITE_MAX_PATTERN_BYTES, SQLITE_MAX_SCHEMA_COLUMNS,
+    SQL_CONTRACT_VERSION,
 };
 pub use db_execute_many::{
     bind_type_template, merge_bind_template, validate_execute_many_shape,
@@ -201,7 +203,7 @@ pub use db_handles::{
     granted_lifetime, validate_handle_id, SnapshotOptions, TransactionOptions,
     DEFAULT_SNAPSHOT_MILLIS, DEFAULT_TRANSACTION_MILLIS, FIRST_PARTY_MAX_ADAPTER_HANDLES,
     FIRST_PARTY_MAX_SESSION_HANDLES, HOST_MAX_SNAPSHOT_MILLIS, HOST_MAX_TRANSACTION_MILLIS,
-    MAX_HANDLE_ID_BYTES,
+    HOST_MIN_SNAPSHOT_MILLIS, HOST_MIN_TRANSACTION_MILLIS, MAX_HANDLE_ID_BYTES,
 };
 pub use db_locks::TxnLockName;
 pub use db_notify::{DbCommitNotice, DbNotifications, DbSubscriptionId, SubscriptionChannel};
@@ -313,6 +315,12 @@ pub use features::{
     FEATURE_STORAGE_DELETE_MANY, FEATURE_STORAGE_HEAD_MANY, FEATURE_STORAGE_MOVE,
     FEATURE_STORAGE_MOVE_MANY, FEATURE_STORAGE_TRANSLATE_KEYS, FEATURE_STREAMS,
     STORAGE_OPERATION_FEATURES,
+};
+pub use feed::{
+    decode_feed_list_bytes, decode_feed_page_bytes, encode_feed_list_bytes, encode_feed_page_bytes,
+    is_valid_feed_id, validate_feed_list, validate_feed_page, FeedField, FeedReplyError, MAX_FEEDS,
+    MAX_FEED_CODES, MAX_FEED_CODE_BYTES, MAX_FEED_CURSOR_BYTES, MAX_FEED_ID_BYTES, MAX_FEED_PAGE,
+    MAX_FEED_TEXT_BYTES, MAX_FEED_TITLE_BYTES, MAX_FEED_URL_BYTES,
 };
 pub use host_values::{
     bound_host_env, bound_host_files, HostValues, MAX_HOST_ENV_ENTRIES, MAX_HOST_ENV_VALUE_BYTES,

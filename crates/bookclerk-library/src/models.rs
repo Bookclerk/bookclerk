@@ -1404,7 +1404,7 @@ pub struct UserPreferences {
     pub identity_id: Option<i64>,
     /// Preferred library SPA view identifier (for example `grid` or `list`).
     pub default_view: String,
-    /// Shelf kind ids to hide (`author`, `chirp_deals`, …). Empty = all on.
+    /// Shelf kind ids to hide (`author`, `feed`, …). Empty = all on.
     pub disabled_shelves: Vec<String>,
     /// Preferred Discover sort column (for example `title` or `added`).
     pub discover_sort: String,
