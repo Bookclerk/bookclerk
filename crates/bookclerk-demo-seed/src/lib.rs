@@ -1255,8 +1255,15 @@ pub fn parse_mode(mut args: impl Iterator<Item = String>) -> anyhow::Result<Mode
 }
 
 /// SQLite side files next to `library.db` that a finished bake must not
-/// carry with data in them.
-const SQLITE_SIDE_FILES: [&str; 3] = ["library.db-journal", "library.db-wal", "library.db-shm"];
+/// carry with data in them: each holds writes `library.db` may not have yet.
+const SQLITE_SIDE_FILES: [&str; 2] = ["library.db-journal", "library.db-wal"];
+
+/// SQLite's shared-memory index of the WAL next to `library.db`.
+///
+/// It only indexes `library.db-wal` and never holds a write of its own, so
+/// it is removed whatever its size once the WAL is empty. The SQLite guest
+/// keeps it, at its full size, when its last connection closes.
+const SQLITE_WAL_INDEX: &str = "library.db-shm";
 
 /// Deletes the files a seeded files dir holds that every demo container
 /// must make for itself, so the dir can be baked into the image.
@@ -1265,7 +1272,8 @@ const SQLITE_SIDE_FILES: [&str; 3] = ["library.db-journal", "library.db-wal", "l
 /// its own), the URL-signing keys of the covers and samples caches
 /// (`covers/token.key` and `samples/token.key` under the cache dir), `logs/`, each plugin's `session-*` dirs under
 /// `plugin-state/`, any joined library's plugin state
-/// (`plugin-state/link-*`), and empty SQLite side files. Anything already absent
+/// (`plugin-state/link-*`), empty SQLite side files, and the WAL index
+/// (`library.db-shm`, which is meaningless without a WAL). Anything already absent
 /// counts as removed.
 ///
 /// # Arguments
@@ -1275,9 +1283,9 @@ const SQLITE_SIDE_FILES: [&str; 3] = ["library.db-journal", "library.db-wal", "l
 ///
 /// # Errors
 ///
-/// Returns an error when a file cannot be removed, or when a SQLite side
-/// file still holds data: it would carry writes the copied `library.db`
-/// cannot see, so bookclerkd must stop first.
+/// Returns an error when a file cannot be removed, or when the rollback
+/// journal or the WAL still holds data: it would carry writes the copied
+/// `library.db` cannot see, so bookclerkd must stop first.
 pub fn clear_install_files(files_dir: &Path, cache_dir: &Path) -> anyhow::Result<()> {
     remove_file_if_present(&bookclerk_library::master_key_path(files_dir))?;
     for cache in ["covers", "samples"] {
@@ -1312,6 +1320,46 @@ pub fn clear_install_files(files_dir: &Path, cache_dir: &Path) -> anyhow::Result
             bail!("{side} still holds data; stop bookclerkd before finishing the bake");
         }
         remove_file_if_present(&path)?;
+    }
+    remove_file_if_present(&files_dir.join(SQLITE_WAL_INDEX))?;
+    Ok(())
+}
+
+/// Stops every plugin guest this process started, then clears the
+/// per-install files ([`clear_install_files`]).
+///
+/// The database guest checkpoints its WAL and closes the library only when
+/// it is stopped, so the SQLite side files are checked after that.
+///
+/// # Arguments
+///
+/// * `files_dir` - The seeded `$BOOKCLERK_FILES_DIR`.
+/// * `cache_dir` - Its cache dir (`paths.cache_dir`).
+/// * `grace` - Longest to wait for the guests to stop.
+///
+/// # Errors
+///
+/// Returns an error when a guest is still running once `grace` has passed,
+/// or when [`clear_install_files`] fails.
+pub async fn finish_install_files(
+    files_dir: &Path,
+    cache_dir: &Path,
+    grace: std::time::Duration,
+) -> anyhow::Result<()> {
+    let left = bookclerk_plugin_host::stop_all_vats(grace).await;
+    ensure_guests_stopped(left)?;
+    clear_install_files(files_dir, cache_dir)
+}
+
+/// Fails when `left` guests were still running after the stop.
+///
+/// # Errors
+///
+/// Returns an error when `left` is not zero: the library may still have
+/// writes in its WAL.
+fn ensure_guests_stopped(left: usize) -> anyhow::Result<()> {
+    if left > 0 {
+        bail!("{left} plugin guest(s) did not stop; the library may still have writes in its WAL");
     }
     Ok(())
 }
@@ -1394,5 +1442,17 @@ pub async fn deploy_on_node(store: &LibraryStore, node_id: &str, key: &str) -> a
         DeploymentReplace::Conflict { current_revision } => {
             bail!("deployment of {key} changed concurrently (revision {current_revision})")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_guests_stopped;
+
+    #[test]
+    fn a_guest_left_running_fails_the_bake() {
+        assert!(ensure_guests_stopped(0).is_ok());
+        let err = ensure_guests_stopped(2).unwrap_err();
+        assert!(err.to_string().contains("2 plugin guest(s)"), "{err}");
     }
 }

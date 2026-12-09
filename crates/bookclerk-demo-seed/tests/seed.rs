@@ -660,7 +660,10 @@ fn baked_dir(root: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf)
     std::fs::write(files.join("logs/bookclerkd.log"), b"line").unwrap();
     std::fs::write(files.join("plugin-state/libro/session-1/tmp/x"), b"x").unwrap();
     std::fs::write(files.join("library.db"), b"db").unwrap();
-    std::fs::write(files.join("library.db-shm"), b"").unwrap();
+    // The SQLite guest keeps the WAL index, full size, and an empty WAL
+    // when its last connection closes.
+    std::fs::write(files.join("library.db-wal"), b"").unwrap();
+    std::fs::write(files.join("library.db-shm"), vec![0u8; 32 * 1024]).unwrap();
     (files, cache)
 }
 
@@ -677,6 +680,7 @@ fn finishing_a_bake_clears_the_per_install_files() {
     assert!(!files.join("logs").exists());
     assert!(!files.join("plugin-state/libro/session-1").exists());
     assert!(!files.join("plugin-state/covers/session-2").exists());
+    assert!(!files.join("library.db-wal").exists());
     assert!(!files.join("library.db-shm").exists());
     // The library and each plugin's own state stay.
     assert!(files.join("library.db").exists());
@@ -694,6 +698,8 @@ fn finishing_a_bake_refuses_a_side_file_with_data() {
     let err = clear_install_files(&files, &cache).unwrap_err();
     assert!(err.to_string().contains("library.db-wal"), "{err}");
     assert!(files.join("library.db-wal").exists());
+    // The index of that WAL stays with it.
+    assert!(files.join("library.db-shm").exists());
 }
 
 #[test]
