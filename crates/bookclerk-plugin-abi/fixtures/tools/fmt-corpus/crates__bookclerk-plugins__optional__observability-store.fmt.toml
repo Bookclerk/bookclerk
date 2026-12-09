@@ -1,0 +1,64 @@
+api_version = 3
+id = "store"
+name = "Observability store"
+version = "0.1.0"
+runtime = "native"
+command = "./bookclerk-plugin-observability-store"
+entrypoints = ["observabilityDestination"]
+
+[vars]
+
+[[settings]]
+key = "page_out_seconds"
+label = "Seconds in memory"
+type = "integer"
+default = 300
+description = "Longest new records wait in memory before they are written to a file (10 to 3600). Queries see them either way."
+
+[[settings]]
+key = "memory_mib"
+label = "Memory per signal (MiB)"
+type = "integer"
+default = 32
+description = "Memory logs, spans and metrics may each hold before they are written early (1 to 1024). If files cannot be written, the oldest records past this are dropped."
+
+[[settings]]
+key = "logs_retention_days"
+label = "Keep logs (days)"
+type = "integer"
+default = 7
+description = "Days log records are kept before their files are deleted."
+
+[[settings]]
+key = "traces_retention_days"
+label = "Keep traces (days)"
+type = "integer"
+default = 7
+description = "Days spans are kept before their files are deleted."
+
+[[settings]]
+key = "metrics_retention_days"
+label = "Keep metrics (days)"
+type = "integer"
+default = 90
+description = "Days metric data points are kept before their files are deleted."
+
+[[buckets]]
+binding = "FILES"
+
+[observability]
+signals = [
+    "logs",
+    "traces",
+    "metrics",
+]
+encoding = "otlp-protobuf"
+temporality = "cumulative"
+max_batch_bytes = 491520
+max_batch_records = 10000
+max_record_bytes = 262144
+flush_interval = 10
+store = true
+
+[capabilities.network]
+mode = "deny"

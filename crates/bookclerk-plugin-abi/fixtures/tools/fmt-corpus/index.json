@@ -15,6 +15,7 @@
   "crates__bookclerk-plugins__optional__notifier-email.fmt.toml": "crates/bookclerk-plugins/optional/notifier-email/plugin.toml",
   "crates__bookclerk-plugins__optional__notifier-webhook.fmt.toml": "crates/bookclerk-plugins/optional/notifier-webhook/plugin.toml",
   "crates__bookclerk-plugins__optional__observability-otlp.fmt.toml": "crates/bookclerk-plugins/optional/observability-otlp/plugin.toml",
+  "crates__bookclerk-plugins__optional__observability-store.fmt.toml": "crates/bookclerk-plugins/optional/observability-store/plugin.toml",
   "crates__bookclerk-plugins__optional__source-audible.fmt.toml": "crates/bookclerk-plugins/optional/source-audible/plugin.toml",
   "crates__bookclerk-plugins__optional__source-chirp.fmt.toml": "crates/bookclerk-plugins/optional/source-chirp/plugin.toml",
   "crates__bookclerk-plugins__optional__source-graphicaudio.fmt.toml": "crates/bookclerk-plugins/optional/source-graphicaudio/plugin.toml",

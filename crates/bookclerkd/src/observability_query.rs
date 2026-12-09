@@ -82,10 +82,11 @@ pub(crate) struct QueryAnswer {
     columns: Vec<String>,
     /// The rows, one string, number, boolean or null per column.
     /// Timestamps are RFC 3339 text in UTC.
-    #[schema(value_type = Vec<Vec<Object>>, example = json!([["2026-12-09T09:41:07.120000000Z", "ERROR", "scan failed"]]))]
+    #[schema(value_type = Vec<Vec<serde_json::Value>>, example = json!([["2026-12-09T09:41:07.120000000Z", "ERROR", "scan failed"]]))]
     rows: Vec<Vec<serde_json::Value>>,
     /// Whether rows were left out (more matched than `max_rows`, or the
     /// answer did not fit the store's reply).
+    #[schema(example = false)]
     truncated: bool,
 }
 

@@ -79550,9 +79550,7 @@
             "type": "array",
             "items": {
               "type": "array",
-              "items": {
-                "type": "object"
-              }
+              "items": {}
             },
             "description": "The rows, one string, number, boolean or null per column.\nTimestamps are RFC 3339 text in UTC.",
             "example": [
@@ -79565,7 +79563,8 @@
           },
           "truncated": {
             "type": "boolean",
-            "description": "Whether rows were left out (more matched than `max_rows`, or the\nanswer did not fit the store's reply)."
+            "description": "Whether rows were left out (more matched than `max_rows`, or the\nanswer did not fit the store's reply).",
+            "example": false
           }
         }
       },

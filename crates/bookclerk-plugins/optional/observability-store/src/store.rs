@@ -16,8 +16,8 @@ use async_trait::async_trait;
 use bookclerk_plugin_sdk::{
     Destination, HealthOk, ListOptions, ObservabilityBatch, ObservabilityDestination,
     ObservabilityEncoding, ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
-    PluginError, WriteOptions, MAX_OBSERVABILITY_MESSAGE_BYTES, MAX_OBSERVABILITY_QUERY_ROWS,
-    MAX_OBSERVABILITY_QUERY_SQL_BYTES,
+    PluginError, PluginErrorCode, WriteOptions, MAX_OBSERVABILITY_MESSAGE_BYTES,
+    MAX_OBSERVABILITY_QUERY_ROWS, MAX_OBSERVABILITY_QUERY_SQL_BYTES,
 };
 use bytes::Bytes;
 use datafusion::arrow::record_batch::RecordBatch;
@@ -39,6 +39,9 @@ pub const TICK: Duration = Duration::from_secs(30);
 const RETENTION_EVERY_MS: u64 = 3_600_000;
 /// Most compressed file bytes one query may read.
 pub const MAX_QUERY_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// Longest a query may run, inside the host's 30-second call deadline, so
+/// a runaway query stops rather than hold up the batches behind it.
+pub const QUERY_DEADLINE: Duration = Duration::from_secs(25);
 /// Keys asked for per list call.
 const LIST_PAGE: u32 = 1_000;
 /// The content type of every file.
@@ -296,7 +299,14 @@ impl Store {
             tables.insert(table, rows);
         }
         let max_rows = usize::try_from(request.max_rows).unwrap_or(usize::MAX);
-        query::run(&request.sql, tables, max_rows).await
+        tokio::time::timeout(QUERY_DEADLINE, query::run(&request.sql, tables, max_rows))
+            .await
+            .unwrap_or_else(|_| {
+                Err(PluginError::new(
+                    PluginErrorCode::DeadlineExceeded,
+                    "the query ran past its deadline; narrow it",
+                ))
+            })
     }
 
     /// The rows of `table` in `[start, end)`, from memory and files.
