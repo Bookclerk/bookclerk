@@ -16,6 +16,12 @@ tools or tests. The runtime is built without Abseil and without
 `SPM_LITE_ENABLE_UTF8_RANGE=OFF`), so it needs a C++20 compiler and nothing
 else.
 
+`crates/bookclerk-sentencepiece/cpp/lite.cc` compiles
+`sentencepiece_lite.cc` through a wrapper that first includes what the
+vendored files leave out (`<cstdint>`, which `sentencepiece_lite.h` uses
+without including and which GCC 16's standard library no longer brings in
+by itself). Fixes for upstream's files go there, never into the files here.
+
 ## Updating
 
 Never edit these files by hand. To move to newer upstream commits, change
