@@ -129,7 +129,8 @@ pub(crate) struct RadarAxis {
     /// What identifies the axis in the caller's profile, and across
     /// revisions of it while the interest it is made of (for a broad
     /// group, its heaviest interest) keeps its id: `gr_` and ten hex
-    /// digits for a group, an interest's `ax_` id for an axis of one.
+    /// digits for a broad group (any taste of more than six interests,
+    /// even a group of one), an interest's `ax_` id otherwise.
     #[schema(example = "ax_3f9c1d2e4a")]
     id: String,
     /// The id of the fine interest of the axis the book adds most to, as
@@ -846,7 +847,9 @@ fn grouped(
                 .map(ProfileAxis::confidence)
                 .fold(0.0_f32, f32::max);
             let mut axis = interests.get_mut(lead)?.take()?;
-            if group.axes.len() > 1 {
+            // A stored group keeps its own id and name, as My Taste lists
+            // it, even when it holds one interest.
+            if !profile.groups.is_empty() {
                 axis.interest = std::mem::take(&mut axis.id);
                 axis.interest_name = axis.name.clone();
                 axis.id.clone_from(&group.id);
@@ -1574,6 +1577,88 @@ pub(crate) mod tests {
                 with_vector: 2,
             },
         )
+    }
+
+    /// A radar axis for the interest `id` that the book adds
+    /// `contribution` to.
+    fn placed_on(id: &str, contribution: f32) -> RadarAxis {
+        RadarAxis {
+            id: id.into(),
+            interest: id.into(),
+            interest_name: format!("{id} books"),
+            interests: 1,
+            name: format!("{id} books"),
+            score: contribution,
+            importance_factor: 1.0,
+            contribution,
+            strength: 0.5,
+            confidence: 0.5,
+            books: 2,
+            provenance: AxisProvenance::Own,
+            examples: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_stored_group_of_one_interest_keeps_the_id_and_name_my_taste_lists() {
+        let space = VectorSpace {
+            model: "@embedder/test".into(),
+            revision: "r0".into(),
+            packs: String::new(),
+        };
+        let mut profile = dragon_profile(&space, "Dragons", ["a", "b"]);
+        let mut spies = dragon_profile(&space, "Spies", ["c", "d"]).axes;
+        let mut heists = dragon_profile(&space, "Heists", ["e", "f"]).axes;
+        spies[0].id = "ax_spies".into();
+        heists[0].id = "ax_heists".into();
+        profile.axes[0].id = "ax_dragons".into();
+        profile.axes.append(&mut spies);
+        profile.axes.append(&mut heists);
+        profile.groups = vec![
+            ProfileGroup {
+                id: "gr_crime".into(),
+                name: "Crime".into(),
+                named_after: None,
+                axes: vec![1, 2],
+            },
+            ProfileGroup {
+                id: "gr_dragons".into(),
+                name: "Fire and scales".into(),
+                named_after: None,
+                axes: vec![0],
+            },
+        ];
+        let interests = vec![
+            placed_on("ax_dragons", 0.2),
+            placed_on("ax_spies", 0.1),
+            placed_on("ax_heists", 0.3),
+        ];
+
+        let axes = grouped(&profile, interests, &HashSet::new(), &HashMap::new());
+
+        let shown: Vec<(&str, &str, &str, usize)> = axes
+            .iter()
+            .map(|axis| {
+                (
+                    axis.id.as_str(),
+                    axis.name.as_str(),
+                    axis.interest.as_str(),
+                    axis.interests,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("gr_crime", "Crime", "ax_heists", 2),
+                ("gr_dragons", "Fire and scales", "ax_dragons", 1),
+            ]
+        );
+        assert_eq!(axes[1].interest_name, "ax_dragons books");
+        assert_eq!(
+            axes[0].books,
+            profile.axes[1].support() + profile.axes[2].support()
+        );
     }
 
     #[tokio::test]
