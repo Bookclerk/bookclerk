@@ -148,7 +148,9 @@ export function TastePage({
   // The chart is read on arrival and again whenever Preferences closes,
   // where it can also be changed. A choice made here while a read is
   // pending wins over that read.
-  const preferencesOpen = useContext(PreferencesContext)?.preferencesOpen ?? false;
+  const preferences = useContext(PreferencesContext);
+  const preferencesOpen = preferences?.preferencesOpen ?? false;
+  const savedTasteChart = preferences?.savedTasteChart ?? null;
   const choseChart = useRef(false);
   useEffect(() => {
     if (preferencesOpen) return;
@@ -165,6 +167,16 @@ export function TastePage({
       current = false;
     };
   }, [preferencesOpen]);
+  // A save in Preferences that finishes after the dialog closed, and so
+  // after the read above, still shows here. A save from before this page
+  // opened is the read's to judge.
+  const seenSave = useRef(savedTasteChart);
+  useEffect(() => {
+    if (!savedTasteChart || savedTasteChart === seenSave.current) return;
+    seenSave.current = savedTasteChart;
+    choseChart.current = true;
+    setChart(savedTasteChart.chart);
+  }, [savedTasteChart]);
 
   /** Shows `next` at once and saves it as the viewer's chart. */
   async function chooseChart(next: TasteChartKind) {

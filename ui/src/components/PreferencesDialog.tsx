@@ -49,6 +49,7 @@ export function PreferencesProvider({
   onDefaultViewChange?: (view: AppView) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [savedTasteChart, setSavedTasteChart] = useState<{ chart: TasteChart } | null>(null);
   const shelvesListener = useRef<ShelvesListener | null>(null);
 
   const setOnShelvesChange = useCallback((fn: ShelvesListener | null) => {
@@ -60,6 +61,7 @@ export function PreferencesProvider({
       value={{
         openPreferences: () => setOpen(true),
         preferencesOpen: open,
+        savedTasteChart,
       }}
     >
       <ShelvesChangeRegistrationContext.Provider value={setOnShelvesChange}>
@@ -71,6 +73,7 @@ export function PreferencesProvider({
         defaultView={defaultView}
         onDefaultViewChange={onDefaultViewChange}
         onDisabledShelvesChange={() => shelvesListener.current?.()}
+        onTasteChartSaved={(chart) => setSavedTasteChart({ chart })}
       />
     </PreferencesContext.Provider>
   );
@@ -82,12 +85,14 @@ function PreferencesDialog({
   defaultView,
   onDefaultViewChange,
   onDisabledShelvesChange,
+  onTasteChartSaved,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   defaultView: AppView;
   onDefaultViewChange?: (view: AppView) => void;
   onDisabledShelvesChange?: () => void;
+  onTasteChartSaved?: (chart: TasteChart) => void;
 }) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -186,7 +191,9 @@ function PreferencesDialog({
     setBusy(true);
     setError(null);
     try {
-      setTasteChart((await patchPreferences({ taste_chart: next })).taste_chart);
+      const saved = (await patchPreferences({ taste_chart: next })).taste_chart;
+      setTasteChart(saved);
+      onTasteChartSaved?.(saved);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save the chart");
       setTasteChart(prev);
