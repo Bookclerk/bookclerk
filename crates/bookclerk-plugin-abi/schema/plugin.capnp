@@ -140,6 +140,16 @@ const maxObservabilityMessageBytes :UInt32 = 1024;
 # Longest wait an `ObservabilityOutcome.retry` may ask for, in milliseconds;
 # a longer `retryAfterMs` is cut to it.
 const maxObservabilityRetryAfterMs :UInt32 = 300000;
+# Largest `ObservabilityQuery.sql`, in UTF-8 bytes.
+const maxObservabilityQuerySqlBytes :UInt32 = 16384;
+# Most rows one `ObservabilityDestination.query` answer carries.
+const maxObservabilityQueryRows :UInt32 = 10000;
+# Largest `ObservabilityRows.rows`, in bytes (480 KiB), so the answer
+# fits the 512 KiB a call to a workerd guest may hold; a store cuts the
+# rows to fit and sets `truncated`.
+const maxObservabilityQueryReplyBytes :UInt32 = 491520;
+# Most columns one `ObservabilityDestination.query` answer carries.
+const maxObservabilityQueryColumns :UInt32 = 256;
 # Most `GenreLabel` paths one title record carries; the host keeps the first
 # this many.
 const maxGenreLabels :UInt32 = 64;
@@ -1817,6 +1827,12 @@ interface ObservabilityDestination {
   metrics @3 (
       batch :ObservabilityBatch  # OTLP metrics and their attempt.
   ) -> (result :ObservabilityReply);
+  # Answer a read-only SQL query over what a local store keeps
+  # (`[observability] store = true`); other destinations answer
+  # `unsupported`.
+  query @4 (
+      request :ObservabilityQuery  # The SQL and the time range it reads.
+  ) -> (result :ObservabilityQueryReply);
 }
 
 # Host-served inbound webhooks, granted through `Bindings.webhooks`.
@@ -5337,6 +5353,46 @@ struct ObservabilityReply {
     # Typed failure of the plugin itself (the host treats `unavailable`,
     # `rate_limited`, `deadline_exceeded` and `cancelled` as a retry, any
     # other code as `failed`).
+    err @1 :PluginError;
+  }
+}
+
+# One read-only query of a local store's logs, spans and metrics.
+struct ObservabilityQuery {
+  # One SQL `SELECT` (or `WITH ... SELECT`) over the `logs`, `spans` and
+  # `metrics` tables, at most `maxObservabilityQuerySqlBytes`.
+  sql @0 :Text;
+  # Oldest record time the query reads, in nanoseconds since the Unix
+  # epoch; the store skips files wholly older.
+  startTimeUnixNano @1 :UInt64;
+  # Record time the query reads up to (exclusive), in nanoseconds since the
+  # Unix epoch; the store skips files wholly newer.
+  endTimeUnixNano @2 :UInt64;
+  # Most rows to answer, 1 to `maxObservabilityQueryRows`.
+  maxRows @3 :UInt32;
+}
+
+# The rows a query answered.
+struct ObservabilityRows {
+  # Column names in result order, at most `maxObservabilityQueryColumns`.
+  columns @0 :List(Text);
+  # The rows as one UTF-8 JSON array of arrays, one value per column (a
+  # string, number, boolean or null), at most
+  # `maxObservabilityQueryReplyBytes`.
+  rows @1 :Data;
+  # Whether rows were left out (more matched than `maxRows`, or the rows
+  # did not fit `maxObservabilityQueryReplyBytes`).
+  truncated @2 :Bool;
+}
+
+# What a query answered.
+struct ObservabilityQueryReply {
+  union {
+    # The rows.
+    ok @0 :ObservabilityRows;
+    # Why the query was refused or failed (`invalid_params` for SQL the
+    # store does not run, `unsupported` for a destination that is not a
+    # store).
     err @1 :PluginError;
   }
 }

@@ -170,6 +170,21 @@ MAX_OBSERVABILITY_RETRY_AFTER_MS: int = 300000
 a longer `retryAfterMs` is cut to it.
 """
 
+MAX_OBSERVABILITY_QUERY_SQL_BYTES: int = 16384
+"""Largest `ObservabilityQuery.sql`, in UTF-8 bytes."""
+
+MAX_OBSERVABILITY_QUERY_ROWS: int = 10000
+"""Most rows one `ObservabilityDestination.query` answer carries."""
+
+MAX_OBSERVABILITY_QUERY_REPLY_BYTES: int = 491520
+"""Largest `ObservabilityRows.rows`, in bytes (480 KiB), so the answer
+fits the 512 KiB a call to a workerd guest may hold; a store cuts the
+rows to fit and sets `truncated`.
+"""
+
+MAX_OBSERVABILITY_QUERY_COLUMNS: int = 256
+"""Most columns one `ObservabilityDestination.query` answer carries."""
+
 MAX_GENRE_LABELS: int = 64
 """Most `GenreLabel` paths one title record carries; the host keeps the first
 this many.
@@ -756,6 +771,10 @@ __all__ = [
     "OBSERVABILITY_CALL_DEADLINE_MS",
     "MAX_OBSERVABILITY_MESSAGE_BYTES",
     "MAX_OBSERVABILITY_RETRY_AFTER_MS",
+    "MAX_OBSERVABILITY_QUERY_SQL_BYTES",
+    "MAX_OBSERVABILITY_QUERY_ROWS",
+    "MAX_OBSERVABILITY_QUERY_REPLY_BYTES",
+    "MAX_OBSERVABILITY_QUERY_COLUMNS",
     "MAX_GENRE_LABELS",
     "MAX_GENRE_LABEL_PIECES",
     "MAX_GENRE_LABEL_PIECE_BYTES",

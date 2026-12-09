@@ -228,6 +228,21 @@ pub const MAX_OBSERVABILITY_MESSAGE_BYTES: u32 =
 pub const MAX_OBSERVABILITY_RETRY_AFTER_MS: u32 =
     crate::plugin_capnp::MAX_OBSERVABILITY_RETRY_AFTER_MS;
 
+/// Largest observability query SQL text, in UTF-8 bytes.
+pub const MAX_OBSERVABILITY_QUERY_SQL_BYTES: u32 =
+    crate::plugin_capnp::MAX_OBSERVABILITY_QUERY_SQL_BYTES;
+
+/// Most rows one observability query answer carries.
+pub const MAX_OBSERVABILITY_QUERY_ROWS: u32 = crate::plugin_capnp::MAX_OBSERVABILITY_QUERY_ROWS;
+
+/// Largest JSON rows body of one observability query answer, in bytes.
+pub const MAX_OBSERVABILITY_QUERY_REPLY_BYTES: u32 =
+    crate::plugin_capnp::MAX_OBSERVABILITY_QUERY_REPLY_BYTES;
+
+/// Most columns one observability query answer carries.
+pub const MAX_OBSERVABILITY_QUERY_COLUMNS: u32 =
+    crate::plugin_capnp::MAX_OBSERVABILITY_QUERY_COLUMNS;
+
 /// Most checks one notifier deliverability report lists.
 pub const MAX_DELIVERABILITY_CHECKS: u32 = crate::plugin_capnp::MAX_DELIVERABILITY_CHECKS;
 

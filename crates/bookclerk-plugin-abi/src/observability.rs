@@ -8,8 +8,12 @@
 
 use std::time::Duration;
 
-use crate::generated::ObservabilityOutcome;
-use crate::limits::{MAX_OBSERVABILITY_MESSAGE_BYTES, MAX_OBSERVABILITY_RETRY_AFTER_MS};
+use crate::generated::{ObservabilityOutcome, ObservabilityRows};
+use crate::limits::{
+    MAX_OBSERVABILITY_MESSAGE_BYTES, MAX_OBSERVABILITY_QUERY_COLUMNS,
+    MAX_OBSERVABILITY_QUERY_REPLY_BYTES, MAX_OBSERVABILITY_QUERY_ROWS,
+    MAX_OBSERVABILITY_RETRY_AFTER_MS,
+};
 use crate::{PluginError, PluginErrorCode};
 
 /// What the host does with a batch after one handler call.
@@ -146,6 +150,191 @@ pub fn encode_observability_reply_bytes(
     Ok(capnp::serialize::write_message_to_words(&message))
 }
 
+/// Longest column name a query answer may carry, in UTF-8 bytes.
+pub const MAX_OBSERVABILITY_QUERY_COLUMN_BYTES: usize = 256;
+
+/// One scalar cell of a checked query answer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum QueryCell {
+    /// SQL `NULL`.
+    Null,
+    /// A boolean.
+    Bool(bool),
+    /// A finite number.
+    Number(serde_json::Number),
+    /// Text, with control characters other than tab and newline replaced.
+    Text(String),
+}
+
+/// A query answer after the host's checks: every row has one scalar cell
+/// per column.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckedQueryRows {
+    /// Column names in result order, each 1 to
+    /// [`MAX_OBSERVABILITY_QUERY_COLUMN_BYTES`] bytes without control
+    /// characters.
+    pub columns: Vec<String>,
+    /// The rows, at most the requested `max_rows`.
+    pub rows: Vec<Vec<QueryCell>>,
+    /// Whether the store left rows out, or the host cut the answer to
+    /// `max_rows`.
+    pub truncated: bool,
+}
+
+/// Why a store's query answer was refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum QueryReplyError {
+    /// More columns than the ABI allows, or none.
+    #[error("the answer has {0} columns; 1 to {MAX_OBSERVABILITY_QUERY_COLUMNS} are allowed")]
+    Columns(usize),
+    /// A column name is empty, too long or holds a control character.
+    #[error("column {0} has an unusable name")]
+    ColumnName(usize),
+    /// The rows body is larger than the ABI allows.
+    #[error("the rows are {0} bytes; at most {MAX_OBSERVABILITY_QUERY_REPLY_BYTES} are allowed")]
+    TooLarge(usize),
+    /// The rows body is not a JSON array of arrays of scalars.
+    #[error("the rows are not a JSON array of arrays of scalars")]
+    Shape,
+    /// A row has a different number of cells than there are columns.
+    #[error("row {0} does not have one cell per column")]
+    Width(usize),
+}
+
+/// Checks what a store answered to a query before the host shows it.
+///
+/// # Arguments
+///
+/// * `rows` - The plugin's answer.
+/// * `max_rows` - The `maxRows` the host asked for; rows past it are
+///   dropped and the answer marked truncated.
+///
+/// # Returns
+///
+/// The columns and rows as scalars, with text cleaned of control
+/// characters so a stored log line cannot forge terminal output.
+///
+/// # Errors
+///
+/// Returns [`QueryReplyError`] when the answer breaks the ABI's shape or
+/// size limits.
+pub fn checked_query_rows(
+    rows: &ObservabilityRows,
+    max_rows: u32,
+) -> Result<CheckedQueryRows, QueryReplyError> {
+    let column_cap = usize::try_from(MAX_OBSERVABILITY_QUERY_COLUMNS).unwrap_or(usize::MAX);
+    if rows.columns.is_empty() || rows.columns.len() > column_cap {
+        return Err(QueryReplyError::Columns(rows.columns.len()));
+    }
+    for (i, name) in rows.columns.iter().enumerate() {
+        if name.is_empty()
+            || name.len() > MAX_OBSERVABILITY_QUERY_COLUMN_BYTES
+            || name.chars().any(char::is_control)
+        {
+            return Err(QueryReplyError::ColumnName(i));
+        }
+    }
+    let byte_cap = usize::try_from(MAX_OBSERVABILITY_QUERY_REPLY_BYTES).unwrap_or(usize::MAX);
+    if rows.rows.len() > byte_cap {
+        return Err(QueryReplyError::TooLarge(rows.rows.len()));
+    }
+    let parsed: Vec<Vec<serde_json::Value>> =
+        serde_json::from_slice(&rows.rows).map_err(|_| QueryReplyError::Shape)?;
+    let row_cap = usize::try_from(max_rows.min(MAX_OBSERVABILITY_QUERY_ROWS)).unwrap_or(0);
+    let truncated = rows.truncated || parsed.len() > row_cap;
+    let mut out = Vec::with_capacity(parsed.len().min(row_cap));
+    for (i, row) in parsed.into_iter().take(row_cap).enumerate() {
+        if row.len() != rows.columns.len() {
+            return Err(QueryReplyError::Width(i));
+        }
+        let cells = row
+            .into_iter()
+            .map(|value| match value {
+                serde_json::Value::Null => Ok(QueryCell::Null),
+                serde_json::Value::Bool(b) => Ok(QueryCell::Bool(b)),
+                serde_json::Value::Number(n) => Ok(QueryCell::Number(n)),
+                serde_json::Value::String(text) => Ok(QueryCell::Text(clean_cell(&text))),
+                serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
+                    Err(QueryReplyError::Shape)
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        out.push(cells);
+    }
+    Ok(CheckedQueryRows {
+        columns: rows.columns.clone(),
+        rows: out,
+        truncated,
+    })
+}
+
+/// `text` with control characters other than tab and newline replaced by
+/// U+FFFD.
+fn clean_cell(text: &str) -> String {
+    text.chars()
+        .map(|ch| {
+            if ch.is_control() && ch != '\t' && ch != '\n' {
+                '\u{fffd}'
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+/// Decodes an `ObservabilityQueryReply` message, as the host reads what a
+/// store answered: the decoding half of the `observability_query_reply`
+/// fuzz target.
+///
+/// # Arguments
+///
+/// * `bytes` - The message bytes.
+///
+/// # Returns
+///
+/// The store's rows, or its typed error.
+///
+/// # Errors
+///
+/// Returns the Cap'n Proto error the reader reports.
+pub fn decode_observability_query_reply_bytes(
+    bytes: &[u8],
+) -> capnp::Result<Result<ObservabilityRows, PluginError>> {
+    let words = (bytes.len() / 8).saturating_add(16);
+    let mut opts = capnp::message::ReaderOptions::new();
+    opts.traversal_limit_in_words(Some(words));
+    opts.nesting_limit(32);
+    let reader = capnp::serialize::read_message(&mut std::io::Cursor::new(bytes), opts)?;
+    crate::read_observability_query_reply(
+        reader.get_root::<crate::plugin_capnp::observability_query_reply::Reader<'_>>()?,
+    )
+}
+
+/// Encodes an `ObservabilityQueryReply`, the inverse of
+/// [`decode_observability_query_reply_bytes`].
+///
+/// # Arguments
+///
+/// * `reply` - The rows or error to encode.
+///
+/// # Returns
+///
+/// The unpacked message bytes.
+///
+/// # Errors
+///
+/// Returns the Cap'n Proto error the builder reports.
+pub fn encode_observability_query_reply_bytes(
+    reply: &Result<ObservabilityRows, PluginError>,
+) -> capnp::Result<Vec<u8>> {
+    let mut message = capnp::message::Builder::new_default();
+    crate::write_observability_query_reply(
+        message.init_root::<crate::plugin_capnp::observability_query_reply::Builder<'_>>(),
+        reply,
+    )?;
+    Ok(capnp::serialize::write_message_to_words(&message))
+}
+
 /// A platform's requested wait, cut to the cap; `None` for none or zero.
 fn retry_after(ms: Option<u64>) -> Option<Duration> {
     let ms = ms.filter(|ms| *ms > 0)?;
@@ -264,5 +453,85 @@ mod tests {
         };
         assert!(message.len() <= MAX_OBSERVABILITY_MESSAGE_BYTES as usize);
         assert!(message.chars().all(|c| c == 'é'));
+    }
+
+    /// Rows with `columns` and the JSON `body`.
+    fn rows(columns: &[&str], body: &str) -> ObservabilityRows {
+        ObservabilityRows {
+            columns: columns.iter().map(|c| (*c).to_string()).collect(),
+            rows: body.as_bytes().to_vec(),
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn query_rows_are_checked_and_cleaned() {
+        let checked = checked_query_rows(
+            &rows(
+                &["level", "n", "ok", "body"],
+                r#"[["INFO",1,true,"a\u001b[31mb"],[null,2.5,false,"x\ty"]]"#,
+            ),
+            10,
+        )
+        .expect("valid");
+        assert_eq!(checked.rows.len(), 2);
+        assert!(!checked.truncated);
+        assert_eq!(checked.rows[0][3], QueryCell::Text("a\u{fffd}[31mb".into()));
+        assert_eq!(checked.rows[1][3], QueryCell::Text("x\ty".into()));
+        assert_eq!(checked.rows[1][0], QueryCell::Null);
+
+        let cut = checked_query_rows(&rows(&["n"], "[[1],[2],[3]]"), 2).expect("valid");
+        assert_eq!(cut.rows.len(), 2);
+        assert!(cut.truncated);
+    }
+
+    #[test]
+    fn malformed_query_rows_are_refused() {
+        for (columns, body, want) in [
+            (&[][..], "[]", QueryReplyError::Columns(0)),
+            (&[""][..], "[]", QueryReplyError::ColumnName(0)),
+            (&["a\u{7}"][..], "[]", QueryReplyError::ColumnName(0)),
+            (&["a"][..], "{}", QueryReplyError::Shape),
+            (&["a"][..], "[[[1]]]", QueryReplyError::Shape),
+            (&["a"][..], r#"[[{"k":1}]]"#, QueryReplyError::Shape),
+            (&["a", "b"][..], "[[1]]", QueryReplyError::Width(0)),
+        ] {
+            assert_eq!(
+                checked_query_rows(&rows(columns, body), 10),
+                Err(want),
+                "{body}"
+            );
+        }
+        let wide: Vec<String> = (0..=MAX_OBSERVABILITY_QUERY_COLUMNS)
+            .map(|i| format!("c{i}"))
+            .collect();
+        let wide: Vec<&str> = wide.iter().map(String::as_str).collect();
+        assert!(matches!(
+            checked_query_rows(&rows(&wide, "[]"), 1),
+            Err(QueryReplyError::Columns(_))
+        ));
+        let mut big = rows(&["a"], "[]");
+        big.rows = vec![b' '; MAX_OBSERVABILITY_QUERY_REPLY_BYTES as usize + 1];
+        assert!(matches!(
+            checked_query_rows(&big, 1),
+            Err(QueryReplyError::TooLarge(_))
+        ));
+    }
+
+    #[test]
+    fn query_replies_round_trip_through_bytes() {
+        let ok: Result<ObservabilityRows, PluginError> = Ok(rows(&["a"], "[[1]]"));
+        let bytes = encode_observability_query_reply_bytes(&ok).expect("encode");
+        assert_eq!(
+            decode_observability_query_reply_bytes(&bytes).expect("decode"),
+            ok
+        );
+        let err: Result<ObservabilityRows, PluginError> =
+            Err(PluginError::invalid_params("bad sql"));
+        let bytes = encode_observability_query_reply_bytes(&err).expect("encode");
+        assert_eq!(
+            decode_observability_query_reply_bytes(&bytes).expect("decode"),
+            err
+        );
     }
 }

@@ -10,8 +10,10 @@ use std::sync::Arc;
 
 use super::from_capnp;
 use crate::generated::{
-    read_observability_batch, read_observability_reply, write_observability_batch,
-    write_observability_reply, ObservabilityBatch, ObservabilityOutcome,
+    read_observability_batch, read_observability_query, read_observability_query_reply,
+    read_observability_reply, write_observability_batch, write_observability_query,
+    write_observability_query_reply, write_observability_reply, ObservabilityBatch,
+    ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
 };
 use crate::plugin_capnp::observability_destination as destination_capnp;
 use crate::roles::ObservabilityDestination;
@@ -63,6 +65,16 @@ impl destination_capnp::Server for ObservabilityDestinationServer {
         let batch = read_observability_batch(params.get()?.get_batch()?)?;
         let outcome = self.inner.metrics(batch).await;
         write_observability_reply(results.get().init_result(), &outcome)
+    }
+
+    async fn query(
+        self: Rc<Self>,
+        params: destination_capnp::QueryParams,
+        mut results: destination_capnp::QueryResults,
+    ) -> capnp::Result<()> {
+        let request = read_observability_query(params.get()?.get_request()?)?;
+        let rows = self.inner.query(request).await;
+        write_observability_query_reply(results.get().init_result(), &rows)
     }
 }
 
@@ -161,6 +173,27 @@ impl ObservabilityDestination for ObservabilityDestinationClient {
         )
         .map_err(from_capnp)?
     }
+
+    /// Runs one read-only query on a local store. The rows are the
+    /// plugin's: the host checks them with
+    /// [`crate::observability::checked_query_rows`] before using them.
+    ///
+    /// # Errors
+    ///
+    /// The plugin's error or the RPC error.
+    async fn query(&self, request: ObservabilityQuery) -> Result<ObservabilityRows> {
+        let mut call = self.client.query_request();
+        write_observability_query(call.get().init_request(), &request).map_err(from_capnp)?;
+        let reply = call.send().promise.await.map_err(from_capnp)?;
+        read_observability_query_reply(
+            reply
+                .get()
+                .map_err(from_capnp)?
+                .get_result()
+                .map_err(from_capnp)?,
+        )
+        .map_err(from_capnp)?
+    }
 }
 
 #[cfg(test)]
@@ -189,6 +222,14 @@ mod tests {
                 rejected_records: u64::from(batch.record_count),
                 message: None,
             }))
+        }
+
+        async fn query(&self, request: ObservabilityQuery) -> Result<ObservabilityRows> {
+            Ok(ObservabilityRows {
+                columns: vec!["sql".into(), "max".into()],
+                rows: format!("[[{:?},{}]]", request.sql, request.max_rows).into_bytes(),
+                truncated: true,
+            })
         }
     }
 
@@ -249,8 +290,27 @@ mod tests {
                     .expect_err("no metrics handler");
                 assert_eq!(unsupported.code, PluginErrorCode::Unsupported);
 
+                let rows = client
+                    .query(ObservabilityQuery {
+                        sql: "SELECT 1".into(),
+                        max_rows: 5,
+                        ..ObservabilityQuery::default()
+                    })
+                    .await
+                    .expect("rows");
+                assert_eq!(rows.rows, br#"[["SELECT 1",5]]"#);
+                assert!(rows.truncated);
+
                 let defaults = client_for(Arc::new(Defaults));
                 assert!(defaults.health().await.expect("healthy").ok);
+                assert_eq!(
+                    defaults
+                        .query(ObservabilityQuery::default())
+                        .await
+                        .expect_err("not a store")
+                        .code,
+                    PluginErrorCode::Unsupported
+                );
                 for (signal, result) in [
                     (
                         ObservabilitySignal::Logs,

@@ -992,6 +992,24 @@ export interface ObservabilityDestinationMetricsResults {
 }
 
 /**
+ * Params envelope of `ObservabilityDestination.query`.
+ *
+ * @internal
+ */
+export interface ObservabilityDestinationQueryParams {
+  request: T.ObservabilityQuery;
+}
+
+/**
+ * Results envelope of `ObservabilityDestination.query`.
+ *
+ * @internal
+ */
+export interface ObservabilityDestinationQueryResults {
+  result: T.ObservabilityQueryReply;
+}
+
+/**
  * Params envelope of `Webhooks.url`.
  *
  * @internal
@@ -12639,6 +12657,95 @@ export const ObservabilityReplyCodec: StructCodec<T.ObservabilityReply> = {
 };
 
 /**
+ * Wire codec for `ObservabilityQuery` (3 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityQueryCodec: StructCodec<T.ObservabilityQuery> = {
+  dataWords: 3,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.sql ?? "");
+    s.setUint64(0, BigInt(v.startTimeUnixNano ?? 0));
+    s.setUint64(1, BigInt(v.endTimeUnixNano ?? 0));
+    s.setUint32(4, v.maxRows ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      sql: s.getText(0),
+      startTimeUnixNano: Number(s.getUint64(0)),
+      endTimeUnixNano: Number(s.getUint64(1)),
+      maxRows: s.getUint32(4),
+    };
+  },
+};
+
+/**
+ * Wire codec for `ObservabilityRows` (1 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityRowsCodec: StructCodec<T.ObservabilityRows> = {
+  dataWords: 1,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setTextList(0, v.columns ?? []);
+    s.setData(1, v.rows ?? EMPTY_BYTES);
+    s.setBool(0, v.truncated ?? false);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      columns: s.getTextList(0),
+      rows: s.getData(1),
+      truncated: s.getBool(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for `ObservabilityQueryReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityQueryReplyCodec: StructCodec<T.ObservabilityQueryReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          ObservabilityRowsCodec.write(s.initStruct(0, 1, 2), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("ObservabilityQueryReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: ObservabilityRowsCodec.read(s.getStruct(0, 1, 2), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("ObservabilityQueryReply", disc);
+    }
+  },
+};
+
+/**
  * Wire codec for `FetchedStream` (4 data words, 5 pointers).
  *
  * @internal
@@ -16536,6 +16643,46 @@ export const ObservabilityDestinationMetricsResultsCodec: StructCodec<Observabil
   read(s, caps) {
     return {
       result: ObservabilityReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ObservabilityDestination.query` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityDestinationQueryParamsCodec: StructCodec<ObservabilityDestinationQueryParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.request != null) {
+      ObservabilityQueryCodec.write(s.initStruct(0, 3, 1), v.request, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      request: ObservabilityQueryCodec.read(s.getStruct(0, 3, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ObservabilityDestination.query` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityDestinationQueryResultsCodec: StructCodec<ObservabilityDestinationQueryResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ObservabilityQueryReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ObservabilityQueryReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

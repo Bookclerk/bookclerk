@@ -1859,6 +1859,15 @@ export interface ObservabilityDestination {
    * @returns {@link ObservabilityReply}
    */
   metrics(batch: ObservabilityBatch): Promise<ObservabilityReply>;
+  /**
+   * Answer a read-only SQL query over what a local store keeps
+   * (`[observability] store = true`); other destinations answer
+   * `unsupported`.
+   *
+   * @param request - The SQL and the time range it reads.
+   * @returns {@link ObservabilityQueryReply}
+   */
+  query(request: ObservabilityQuery): Promise<ObservabilityQueryReply>;
 }
 
 /**
@@ -5596,6 +5605,49 @@ export type ObservabilityOutcome =
 export type ObservabilityReply =
   | { kind: "ok"; value: ObservabilityOutcome } // The batch's outcome.
   | { kind: "err"; value: PluginError }; // Typed failure of the plugin itself (the host treats `unavailable`, `rate_limited`, `deadline_exceeded` and `cancelled` as a retry, any other code as `failed`).
+
+/** One read-only query of a local store's logs, spans and metrics. */
+export interface ObservabilityQuery {
+  /**
+   * One SQL `SELECT` (or `WITH ... SELECT`) over the `logs`, `spans` and
+   * `metrics` tables, at most `maxObservabilityQuerySqlBytes`.
+   */
+  sql: string;
+  /**
+   * Oldest record time the query reads, in nanoseconds since the Unix
+   * epoch; the store skips files wholly older.
+   */
+  startTimeUnixNano: number;
+  /**
+   * Record time the query reads up to (exclusive), in nanoseconds since the
+   * Unix epoch; the store skips files wholly newer.
+   */
+  endTimeUnixNano: number;
+  /** Most rows to answer, 1 to `maxObservabilityQueryRows`. */
+  maxRows: number;
+}
+
+/** The rows a query answered. */
+export interface ObservabilityRows {
+  /** Column names in result order, at most `maxObservabilityQueryColumns`. */
+  columns: string[];
+  /**
+   * The rows as one UTF-8 JSON array of arrays, one value per column (a
+   * string, number, boolean or null), at most
+   * `maxObservabilityQueryReplyBytes`.
+   */
+  rows: Uint8Array;
+  /**
+   * Whether rows were left out (more matched than `maxRows`, or the rows
+   * did not fit `maxObservabilityQueryReplyBytes`).
+   */
+  truncated: boolean;
+}
+
+/** What a query answered. */
+export type ObservabilityQueryReply =
+  | { kind: "ok"; value: ObservabilityRows } // The rows.
+  | { kind: "err"; value: PluginError }; // Why the query was refused or failed (`invalid_params` for SQL the store does not run, `unsupported` for a destination that is not a store).
 
 /**
  * One file of a fetched title, streamed to the host. The host drains the

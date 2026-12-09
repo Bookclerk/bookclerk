@@ -15,12 +15,13 @@ use crate::generated::{
     MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered,
     MetadataLookupParams, MetadataRecord, MetadataSearchParams, NotifyRaiseParams, NotifyRaised,
     NotifySendParams, NotifySent, NotifyValidateParams, NotifyValidated, ObservabilityBatch,
-    ObservabilityOutcome, OriginHeader, PluginEvent, ProvisionRequest, Provisioned, PublishOk,
-    PurchaseHint, PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
-    QualityOffersResult, RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams,
-    ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse,
-    SocketClosed, SocketConnectRequest, SocketFrame, SocketInfo, SocketMessage, SocketMessageOk,
-    SourceAccount, WebhookAckRequest, WebhookDelivered, WebhookPullPage, WebhookPullRequest,
+    ObservabilityOutcome, ObservabilityQuery, ObservabilityRows, OriginHeader, PluginEvent,
+    ProvisionRequest, Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
+    PurchaseHintsParams, QualityOffersParams, QualityOffersResult, RefreshCredentialsParams,
+    RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
+    SearchCatalogParams, SignInRequest, SignInResponse, SocketClosed, SocketConnectRequest,
+    SocketFrame, SocketInfo, SocketMessage, SocketMessageOk, SourceAccount, WebhookAckRequest,
+    WebhookDelivered, WebhookPullPage, WebhookPullRequest,
 };
 use crate::rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, JobInvocation, JobOutcome, ListOptions,
@@ -709,6 +710,12 @@ pub trait ObservabilityDestination {
     /// Sends one batch of metric data points.
     async fn metrics(&self, _batch: ObservabilityBatch) -> Result<ObservabilityOutcome> {
         Err(PluginError::unsupported("metrics"))
+    }
+
+    /// Answers a read-only query over what a local store keeps; a
+    /// destination that is not a store keeps this default.
+    async fn query(&self, _request: ObservabilityQuery) -> Result<ObservabilityRows> {
+        Err(PluginError::unsupported("query"))
     }
 }
 
