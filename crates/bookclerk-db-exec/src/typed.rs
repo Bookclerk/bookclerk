@@ -3993,8 +3993,13 @@ where
     let skip_guest_on_prior = !guest_receipt.is_absent();
     let mut budget = BatchByteBudget::new(caps);
     // Inside the open transaction (and the savepoint, on a handle), before
-    // the batch's first statement; held until the transaction ends.
-    crate::locks::acquire_txn_locks(txn, hints.locks).await?;
+    // the batch's first statement; held until the transaction ends. The
+    // wait is bounded by this request's deadline like any statement.
+    if !hints.locks.is_empty() {
+        session.check(AtomicInterruptPhase::BetweenStatements)?;
+        bound_statement_by_deadline(txn, backend, &session).await?;
+        crate::locks::acquire_txn_locks(txn, hints.locks).await?;
+    }
     for (idx, (stmt, proof)) in req.statements.iter().zip(proofs.iter()).enumerate() {
         session.check(AtomicInterruptPhase::BetweenStatements)?;
         bound_statement_by_deadline(txn, backend, &session).await?;

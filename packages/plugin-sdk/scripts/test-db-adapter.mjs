@@ -867,11 +867,16 @@ async function readFrames(answer) {
     calls.slice(1, 4).map((c) => c[1]),
     [false, true, false],
   );
-  // A single-writer adapter without `lock` still runs the batch.
+  // An adapter without `lock` refuses a request with locks before running it.
   engine.db.exec("BEGIN");
-  const reply = await runAdapterBatch(req, { run: async (s) => engine.run(s) }, OPTIONS);
+  const before = engine.ran.length;
+  await rejectsWith(
+    runAdapterBatch(req, { run: async (s) => engine.run(s) }, OPTIONS),
+    "unsupported",
+    /no transaction locks/,
+  );
   engine.db.exec("ROLLBACK");
-  assert.equal(reply.statements.length, 4);
+  assert.equal(engine.ran.length, before);
   const read = {
     operationId: "r",
     statements: [

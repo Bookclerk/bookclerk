@@ -139,7 +139,9 @@ export interface AdapterTransaction {
    * adapter whose engine lets two transactions write at once implements it
    * (one engine lock per name, taken in a fixed order); an adapter whose
    * transactions already exclude every other writer (one writer, as on
-   * SQLite or D1) may leave it out, since its writer lock meets every name.
+   * SQLite) implements it as a no-op, since its writer lock meets every
+   * name. Without it a request that names locks is refused with
+   * `unsupported` rather than run unlocked.
    *
    * @param names - The lock names, as the host sent them.
    * @returns Resolves once every lock is held.
@@ -565,7 +567,8 @@ async function inTransaction<T>(
  * transaction, without committing.
  *
  * The request's transaction locks are taken first, through
- * {@link AdapterTransaction.lock} when the adapter offers it, and each
+ * {@link AdapterTransaction.lock} (a request with locks is refused with
+ * `unsupported` when the adapter does not offer it), and each
  * skip-locked claim runs through {@link AdapterTransaction.runSkipLocked}
  * when the adapter offers it.
  *
@@ -593,7 +596,13 @@ export async function runAdapterBatch(
   const guestHash = request.receipt.guestHash;
   const statements: StatementResult[] = [];
   const locks = request.locks ?? [];
-  if (locks.length > 0 && txn.lock !== undefined) {
+  if (locks.length > 0) {
+    if (txn.lock === undefined) {
+      throw PluginError.fromWire(
+        "unsupported",
+        "this adapter takes no transaction locks (AdapterTransaction.lock)",
+      );
+    }
     await txn.lock(locks);
   }
   const skipLocked = new Set(request.skipLockedStatements ?? []);

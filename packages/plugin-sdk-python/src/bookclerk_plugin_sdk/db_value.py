@@ -1801,7 +1801,8 @@ class AdapterTransaction(Protocol):
       before the first statement. An adapter whose engine lets two
       transactions write at once implements it (one engine lock per name, in
       a fixed order); one whose transactions already exclude every other
-      writer (SQLite, D1) may leave it out.
+      writer (SQLite) implements it as a no-op. Without it a request that
+      names locks is refused with ``unsupported`` rather than run unlocked.
     * ``async def run_skip_locked(statement) -> StatementResult`` runs one
       skip-locked claim, letting its candidate subquery pass over rows
       another transaction holds (PostgreSQL ``FOR UPDATE SKIP LOCKED``).
@@ -2202,7 +2203,8 @@ async def run_adapter_batch(
     skips the remaining guest work (its results are padded so the wrap shape
     stays intact) and the host replays the stored reply. The request's
     transaction locks are taken first, through the transaction's optional
-    ``lock``, and each skip-locked claim runs through its optional
+    ``lock`` (a request with locks is refused with ``unsupported`` without
+    it), and each skip-locked claim runs through its optional
     ``run_skip_locked`` (see :class:`AdapterTransaction`).
 
     Args:
@@ -2226,7 +2228,11 @@ async def run_adapter_batch(
     statements: list[StatementResult] = []
     locks = list(request.get("locks") or [])
     lock = getattr(txn, "lock", None)
-    if locks and lock is not None:
+    if locks:
+        if lock is None:
+            raise _plugin_error().from_wire(
+                "unsupported", "this adapter takes no transaction locks (AdapterTransaction.lock)"
+            )
         await lock(locks)
     skip_locked = set(request.get("skipLockedStatements") or [])
     run_skip_locked = getattr(txn, "run_skip_locked", None)

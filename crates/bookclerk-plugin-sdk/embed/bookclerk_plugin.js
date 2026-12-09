@@ -14336,7 +14336,10 @@ async function runAdapterBatch(request, txn, options) {
   const guestHash = request.receipt.guestHash;
   const statements = [];
   const locks = request.locks ?? [];
-  if (locks.length > 0 && txn.lock !== void 0) {
+  if (locks.length > 0) {
+    if (txn.lock === void 0) {
+      throw PluginError.fromWire("unsupported", "this adapter takes no transaction locks (AdapterTransaction.lock)");
+    }
     await txn.lock(locks);
   }
   const skipLocked = new Set(request.skipLockedStatements ?? []);

@@ -704,11 +704,13 @@ class BatchTest(unittest.TestCase):
         self.assertEqual(calls[0], ("lock", ["job-queue", "event-inflight:ab"]))
         self.assertEqual(sum(1 for c in calls if c[0] == "lock"), 1)
         self.assertEqual([c[1] for c in calls[1:4]], [False, True, False])
-        # A single-writer adapter without `lock` still runs the batch.
+        # An adapter without `lock` refuses a request with locks before running it.
         engine.db.execute("BEGIN")
-        reply = _run(run_adapter_batch(request, _Txn(engine), SOURCE))
+        before = len(engine.ran)
+        with self.assertRaisesRegex(PluginError, "no transaction locks"):
+            _run(run_adapter_batch(request, _Txn(engine), SOURCE))
         engine.db.execute("ROLLBACK")
-        self.assertEqual(len(reply["statements"]), 4)
+        self.assertEqual(len(engine.ran), before)
 
     def test_a_batch_with_locks_never_streams(self) -> None:
         read = {

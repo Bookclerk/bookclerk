@@ -2827,8 +2827,9 @@ in first-party guests built with the abi `host` feature.
   [Locks and claims](sql-contract/v2.md#locks-and-claims)). The batch
   runners take the locks through the transaction's optional `lock`
   method and run claims through its optional `runSkipLocked`
-  (`run_skip_locked` in Python); an adapter whose engine has one writer
-  may leave both out.
+  (`run_skip_locked` in Python). Without `lock` a request that names locks
+  is refused with `unsupported`; an adapter whose engine has one writer
+  implements it as a no-op.
 The built-in ids are `sqlite` and `postgres` (matching
 `[database].plugin`).
 
