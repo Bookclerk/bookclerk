@@ -194,6 +194,11 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/database/migrate", "deny"],
   ["GET", "/api/settings", "allow"],
   ["PATCH", "/api/settings", "deny"],
+  // Read-only SQL over the visitor's own copy's local observability store
+  // (the demo image stages no store, so these answer that none runs).
+  ["POST", "/api/observability/query", "allow"],
+  ["GET", "/api/observability/traces/{trace_id}", "allow"],
+
   // The visitor's own copy's sent diagnostics reports: read-only. Reading
   // one back asks the collector for that report with the copy's own access
   // code, which shows only what the copy sent. Deleting it would remove the
