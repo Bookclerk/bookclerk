@@ -1222,8 +1222,7 @@ export interface GrantedContext {
  * rebuilds the {@link PluginError}.
  */
 export type GrantedReply =
-  | { ok: unknown }
-  | { err: { code: string; message: string; details?: string } };
+  { ok: unknown } | { err: { code: string; message: string; details?: string } };
 
 /**
  * A granted binding (`EVENTS`, `NOTIFY`, `AI`, a queue producer or a KV
@@ -2017,8 +2016,7 @@ export interface QueueRetryOptions {
 
 /** Recorded per-message outcome of a `queue()` handler (bridge projection of `QueueResult`). */
 export type QueueOutcome =
-  | { kind: "ack" }
-  | { kind: "retry"; delaySeconds: number; reason: string };
+  { kind: "ack" } | { kind: "retry"; delaySeconds: number; reason: string };
 
 /**
  * One delivered queue message (`QueueMessage` struct), Workers `Message`-shaped.
@@ -5363,8 +5361,7 @@ class GrantedSockets extends RpcTarget implements SocketsTransport {
       return { err: { code: "unavailable", message: `sockets ${op}: ${errorMessage(err)}` } };
     }
     const value = (await resp.json().catch(() => null)) as
-      | (Record<string, unknown> & { error?: GrantedErrorBody })
-      | null;
+      (Record<string, unknown> & { error?: GrantedErrorBody }) | null;
     if (value && value.error) {
       return {
         err: { code: value.error.code || "internal", message: value.error.message || "" },
@@ -5469,8 +5466,7 @@ class GrantedWebhooks extends RpcTarget implements WebhooksTransport {
       return { err: { code: "unavailable", message: `webhooks ${op}: ${errorMessage(err)}` } };
     }
     const value = (await resp.json().catch(() => null)) as
-      | (Record<string, unknown> & { error?: GrantedErrorBody })
-      | null;
+      (Record<string, unknown> & { error?: GrantedErrorBody }) | null;
     if (value && value.error) {
       return {
         err: { code: value.error.code || "internal", message: value.error.message || "" },
