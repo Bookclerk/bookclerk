@@ -361,6 +361,8 @@ pub struct ExternalSource {
     contributor_listing: bool,
     /// Declared `CatalogCapabilities.relatedListing` from `describe()`.
     related_listing: bool,
+    /// Declared `CatalogCapabilities.feeds` from `describe()`.
+    feeds: bool,
     /// Declared `[acquire]` download pace from the manifest.
     acquire_pace: bookclerk_library::pacing::AcquirePace,
     /// Scoped data directory for this plugin only.
@@ -640,6 +642,7 @@ impl ExternalSource {
             bookclerk_plugin_sdk::PortalAuthMode::Oauth => PortalAuthMode::Oauth,
             bookclerk_plugin_sdk::PortalAuthMode::Password
             | bookclerk_plugin_sdk::PortalAuthMode::Unspecified => PortalAuthMode::Password,
+            bookclerk_plugin_sdk::PortalAuthMode::None => PortalAuthMode::None,
         };
         let mut alias_list = describe.aliases.clone();
         if !alias_list
@@ -662,6 +665,7 @@ impl ExternalSource {
         let series_listing = describe.catalog.series_listing;
         let contributor_listing = describe.catalog.contributor_listing;
         let related_listing = describe.catalog.related_listing;
+        let feeds = describe.catalog.feeds;
         let acquire_pace = plugin.manifest.acquire.as_ref().map_or_else(
             bookclerk_library::pacing::AcquirePace::default,
             |declared| {
@@ -691,6 +695,7 @@ impl ExternalSource {
             series_listing,
             contributor_listing,
             related_listing,
+            feeds,
             acquire_pace,
             plugin_data_dir,
             source_config,
@@ -1291,6 +1296,75 @@ impl ContentSource for ExternalSource {
                 .collect(),
             next_page: listing.next_page.filter(|n| *n != 0),
             total: listing.total,
+        }))
+    }
+
+    fn answers_feeds(&self) -> bool {
+        self.feeds
+    }
+
+    async fn list_feeds(
+        &self,
+    ) -> bookclerk_source::Result<Vec<bookclerk_plugin_abi::FeedDescriptor>> {
+        if !self.feeds {
+            return Ok(Vec::new());
+        }
+        let list = match self
+            .session
+            .storefront(move |src| async move { src.list_feeds().await })
+            .await
+        {
+            Ok(list) => list,
+            Err(crate::PluginError::RateLimited { retry_after, .. }) => {
+                return Err(bookclerk_source::SourceError::RateLimited(retry_after));
+            }
+            Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),
+        };
+        bookclerk_plugin_abi::validate_feed_list(&list)
+            .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
+        Ok(list.feeds)
+    }
+
+    async fn read_feed(
+        &self,
+        query: &bookclerk_source::FeedQuery,
+    ) -> bookclerk_source::Result<Option<bookclerk_source::FeedHits>> {
+        if !self.feeds || !bookclerk_plugin_abi::is_valid_feed_id(&query.feed_id) {
+            return Ok(None);
+        }
+        let params = bookclerk_plugin_sdk::ReadFeedParams {
+            feed_id: query.feed_id.clone(),
+            region: query.region.clone(),
+            cursor: query.cursor.clone(),
+            limit: query.limit,
+        };
+        let page = match self
+            .session
+            .storefront(move |src| async move { src.read_feed(params).await })
+            .await
+        {
+            Ok(page) => page,
+            Err(crate::PluginError::RateLimited { retry_after, .. }) => {
+                return Err(bookclerk_source::SourceError::RateLimited(retry_after));
+            }
+            Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),
+        };
+        bookclerk_plugin_abi::validate_feed_page(&page, &query.cursor, query.limit)
+            .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
+        Ok(Some(bookclerk_source::FeedHits {
+            list_date: page.list_date,
+            entries: page
+                .entries
+                .into_iter()
+                .filter(|entry| self.declared_hit(&entry.hit))
+                .map(|entry| bookclerk_source::FeedHit {
+                    rank: entry.rank,
+                    previous_rank: entry.previous_rank,
+                    weeks_on_list: entry.weeks_on_list,
+                    hit: catalog_hit_from_abi(entry.hit),
+                })
+                .collect(),
+            next_cursor: page.next_cursor.filter(|cursor| !cursor.is_empty()),
         }))
     }
 

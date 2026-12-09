@@ -2250,6 +2250,15 @@
             "kind": "bool"
           },
           "offset": 7
+        },
+        {
+          "name": "feeds",
+          "codeOrder": 8,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 8
         }
       ]
     },
@@ -3559,6 +3568,35 @@
         }
       ]
     },
+    "ContentSource.listFeeds$Params": {
+      "name": "ContentSource.listFeeds$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 0,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": []
+    },
+    "ContentSource.listFeeds$Results": {
+      "name": "ContentSource.listFeeds$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "FeedListReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "ContentSource.listSeries$Params": {
       "name": "ContentSource.listSeries$Params",
       "file": "plugin.capnp",
@@ -3874,6 +3912,46 @@
           "type": {
             "kind": "struct",
             "name": "QualityOffersReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ContentSource.readFeed$Params": {
+      "name": "ContentSource.readFeed$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ReadFeedParams"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ContentSource.readFeed$Results": {
+      "name": "ContentSource.readFeed$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "FeedPageReply"
           },
           "offset": 0
         }
@@ -7960,6 +8038,308 @@
           "type": {
             "kind": "struct",
             "name": "ExternalUser"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "FeedAttribution": {
+      "name": "FeedAttribution",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "label",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "url",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "FeedDescriptor": {
+      "name": "FeedDescriptor",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 7,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "feedId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "title",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "subtitle",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "kind",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "FeedKind"
+          },
+          "offset": 0
+        },
+        {
+          "name": "regions",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 3
+        },
+        {
+          "name": "languages",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 4
+        },
+        {
+          "name": "refreshEveryHours",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 1
+        },
+        {
+          "name": "attribution",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "FeedAttribution"
+          },
+          "offset": 5
+        },
+        {
+          "name": "mediaKinds",
+          "codeOrder": 8,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "enum",
+              "name": "MediaKind"
+            }
+          },
+          "offset": 6
+        }
+      ]
+    },
+    "FeedEntry": {
+      "name": "FeedEntry",
+      "file": "plugin.capnp",
+      "dataWords": 2,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "rank",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
+        },
+        {
+          "name": "previousRank",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 1
+        },
+        {
+          "name": "weeksOnList",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 2
+        },
+        {
+          "name": "hit",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "CatalogHit"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "FeedList": {
+      "name": "FeedList",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "feeds",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "FeedDescriptor"
+            }
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "FeedListReply": {
+      "name": "FeedListReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "FeedList"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "FeedPage": {
+      "name": "FeedPage",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "listDate",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "entries",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "FeedEntry"
+            }
+          },
+          "offset": 1
+        },
+        {
+          "name": "nextCursor",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        }
+      ]
+    },
+    "FeedPageReply": {
+      "name": "FeedPageReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "FeedPage"
           },
           "offset": 0
         },
@@ -17351,6 +17731,52 @@
         }
       ]
     },
+    "ReadFeedParams": {
+      "name": "ReadFeedParams",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "feedId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "region",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "cursor",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "limit",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "ReadOptions": {
       "name": "ReadOptions",
       "file": "plugin.capnp",
@@ -20931,6 +21357,17 @@
         "originalAudio"
       ]
     },
+    "FeedKind": {
+      "name": "FeedKind",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "unspecified",
+        "bestseller",
+        "deals",
+        "editorial",
+        "award"
+      ]
+    },
     "FetchedFileRole": {
       "name": "FetchedFileRole",
       "file": "plugin.capnp",
@@ -21147,7 +21584,8 @@
       "enumerants": [
         "unspecified",
         "password",
-        "oauth"
+        "oauth",
+        "none"
       ]
     },
     "PriceLookup": {
@@ -21564,6 +22002,18 @@
           "ordinal": 19,
           "params": "ContentSource.listContributor$Params",
           "results": "ContentSource.listContributor$Results"
+        },
+        {
+          "name": "listFeeds",
+          "ordinal": 20,
+          "params": "ContentSource.listFeeds$Params",
+          "results": "ContentSource.listFeeds$Results"
+        },
+        {
+          "name": "readFeed",
+          "ordinal": 21,
+          "params": "ContentSource.readFeed$Params",
+          "results": "ContentSource.readFeed$Results"
         }
       ]
     },

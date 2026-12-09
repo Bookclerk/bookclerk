@@ -428,6 +428,10 @@ async fn sources(State(state): State<PortalState>) -> Json<SourcesResponse> {
     let sources = state.sources.read().await;
     let mut list = Vec::new();
     for s in sources.routed() {
+        // A catalog-only storefront (feeds, no sign-in) has nothing to connect.
+        if !s.portal_auth_mode().connects_accounts() {
+            continue;
+        }
         let brand = Brand::from(s.portal_brand());
         let config_options: Vec<SourceConfigOptionInfo> = s
             .config_options()
@@ -464,7 +468,8 @@ async fn sources(State(state): State<PortalState>) -> Json<SourcesResponse> {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 /// JSON body for `GET /sources`.
 struct SourcesResponse {
-    /// Enabled storefronts the SPA may offer for connect / login.
+    /// Enabled storefronts the SPA may offer for connect / login; a
+    /// catalog-only storefront (no sign-in) is left out.
     sources: Vec<SourceInfo>,
 }
 
@@ -477,7 +482,8 @@ struct SourceInfo {
     /// Operator-facing storefront name.
     #[schema(example = "Libro.fm")]
     name: String,
-    /// Portal auth mode (`password` or `oauth`).
+    /// Portal auth mode (`password` or `oauth`; catalog-only `none` stores
+    /// are not listed).
     #[schema(example = "password")]
     auth: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -552,9 +558,10 @@ struct PasswordLoginBody {
     security(("portalSession" = [])),
     responses(
         (status = 200, description = "The account was connected.", body = SourceConnected),
-        (status = 400, description = "No deployed source has that id, the source signs in through OAuth, or the store or the library database refused the step (the body carries its message).", body = PortalErrorBody, examples(
+        (status = 400, description = "No deployed source has that id, the source signs in through OAuth or has no sign-in, or the store or the library database refused the step (the body carries its message).", body = PortalErrorBody, examples(
             ("unknown_source" = (summary = "No deployed source has that id or alias.", value = json!({"error": "unknown source"}))),
             ("oauth_source" = (summary = "The source signs in through OAuth.", value = json!({"error": "this source uses OAuth; call /oauth/start instead"}))),
+            ("no_sign_in" = (summary = "The source is catalog-only and has no sign-in.", value = json!({"error": "this source has no sign-in"}))),
             ("store_refused" = (summary = "The store rejected the email or password.", value = json!({"error": "internal: authentication error: oauth/token failed (401 Unauthorized): {\"error\":\"invalid_grant\"}"}))),
             ("library_failed" = (summary = "The library database refused the step.", value = json!({"error": "ORM / database plugin error: Execution Error: error returned from database: database is locked"}))),
         )),
@@ -578,10 +585,16 @@ async fn source_password_login(
         .await
         .ok_or_else(|| PortalError::bad("unknown source"))?;
     require_source_enabled(&state, source.id()).await?;
-    if source.portal_auth_mode() != PortalAuthMode::Password {
-        return Err(PortalError::bad(
-            "this source uses OAuth; call /oauth/start instead",
-        ));
+    match source.portal_auth_mode() {
+        PortalAuthMode::Password => {}
+        PortalAuthMode::Oauth => {
+            return Err(PortalError::bad(
+                "this source uses OAuth; call /oauth/start instead",
+            ));
+        }
+        PortalAuthMode::None => {
+            return Err(PortalError::bad("this source has no sign-in"));
+        }
     }
 
     let source_id = source.id();
@@ -644,9 +657,10 @@ async fn source_password_login(
     security(("portalSession" = [])),
     responses(
         (status = 200, description = "The browser login URL.", body = OAuthStartUrl),
-        (status = 400, description = "No deployed source has that id, the source signs in with a password, the store produced no login URL in time, the login stopped before it produced one, or the library database refused the step.", body = PortalErrorBody, examples(
+        (status = 400, description = "No deployed source has that id, the source signs in with a password or has no sign-in, the store produced no login URL in time, the login stopped before it produced one, or the library database refused the step.", body = PortalErrorBody, examples(
             ("unknown_source" = (summary = "No deployed source has that id or alias.", value = json!({"error": "unknown source"}))),
             ("password_source" = (summary = "The source signs in with a password.", value = json!({"error": "this source uses password login; call /login instead"}))),
+            ("no_sign_in" = (summary = "The source is catalog-only and has no sign-in.", value = json!({"error": "this source has no sign-in"}))),
             ("url_timeout" = (summary = "The store produced no login URL within five seconds.", value = json!({"error": "timed out waiting for OAuth login URL"}))),
             ("login_stopped" = (summary = "The store login failed before it produced a URL.", value = json!({"error": "OAuth login URL channel closed"}))),
             ("library_failed" = (summary = "The library database refused the step.", value = json!({"error": "ORM / database plugin error: Execution Error: error returned from database: database is locked"}))),
@@ -669,10 +683,16 @@ async fn source_oauth_start(
         .await
         .ok_or_else(|| PortalError::bad("unknown source"))?;
     require_source_enabled(&state, source.id()).await?;
-    if source.portal_auth_mode() != PortalAuthMode::Oauth {
-        return Err(PortalError::bad(
-            "this source uses password login; call /login instead",
-        ));
+    match source.portal_auth_mode() {
+        PortalAuthMode::Oauth => {}
+        PortalAuthMode::Password => {
+            return Err(PortalError::bad(
+                "this source uses password login; call /login instead",
+            ));
+        }
+        PortalAuthMode::None => {
+            return Err(PortalError::bad("this source has no sign-in"));
+        }
     }
     let url = start_source_oauth_session(&state, source, identity.id).await?;
     Ok(Json(OAuthStartUrl { url }))

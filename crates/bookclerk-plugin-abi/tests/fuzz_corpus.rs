@@ -1,5 +1,5 @@
 //! Replays the checked-in `sql_parse`, `abi_decode`, `abi_roundtrip`,
-//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply` and `observability_query_reply` fuzz corpora in PR CI
+//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply` and `observability_query_reply` fuzz corpora in PR CI
 //! (no libFuzzer required), so an input that once crashed a decoder stays
 //! fixed (`docs/adr/untrusted-input-fuzzing.md`).
 // Test code: a failed assertion or a missing corpus file is the test failing,
@@ -428,13 +428,13 @@ const SCAN_PAGE_SELECTOR: u8 = 37;
 /// See [`SCAN_PAGE_SELECTOR`].
 const CATALOG_HITS_SELECTOR: u8 = 52;
 /// See [`SCAN_PAGE_SELECTOR`].
-const METADATA_RECORDS_SELECTOR: u8 = 111;
+const METADATA_RECORDS_SELECTOR: u8 = 119;
 /// See [`SCAN_PAGE_SELECTOR`].
-const METADATA_CHAPTERS_SELECTOR: u8 = 114;
+const METADATA_CHAPTERS_SELECTOR: u8 = 122;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_FETCH_PARAMS_SELECTOR: u8 = 116;
+const COVER_FETCH_PARAMS_SELECTOR: u8 = 124;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_IMAGES_SELECTOR: u8 = 119;
+const COVER_IMAGES_SELECTOR: u8 = 127;
 
 /// A scan page with every structured book record and paging field filled.
 fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
@@ -876,11 +876,11 @@ fn structured_book_record_seeds_are_current() {
 
 /// `read_any_message` selectors of `ContentSource.refreshCredentials`, whose
 /// seeds live in `fuzz/corpus/{abi_decode,abi_roundtrip}/refresh_credentials_*.bin`.
-const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u8 = 192;
+const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u8 = 200;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_RESULT_SELECTOR: u8 = 193;
+const REFRESH_CREDENTIALS_RESULT_SELECTOR: u8 = 201;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_REPLY_SELECTOR: u8 = 194;
+const REFRESH_CREDENTIALS_REPLY_SELECTOR: u8 = 202;
 
 /// The committed `refreshCredentials` seeds (the host's params, a guest's
 /// result with refreshed credentials and an expiry, an empty result, and the
@@ -3904,6 +3904,294 @@ fn observability_query_reply_seeds_are_current() {
         let mut seed = max_rows.to_le_bytes().to_vec();
         seed.extend(encode_observability_query_reply_bytes(&reply).expect("encode"));
         assert_notify_seed("observability_query_reply", name, &seed);
+    }
+}
+
+#[path = "../../../fuzz/oracles/feed_reply.rs"]
+mod feed_reply_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/feed_reply.rs` with the shared oracle.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_feed_reply_holds_invariants() {
+    let mut checked = 0;
+    for path in corpus_files("feed_reply") {
+        feed_reply_oracle::check(&std::fs::read(&path).expect("read"));
+        checked += 1;
+    }
+    assert!(checked > 0, "no feed_reply seed");
+}
+
+/// Seeds for `feed_reply`: an accepted list, first and last page, and one
+/// reply breaking each rule. Refresh with `UPDATE_FUZZ_SEEDS=1`.
+// Test code: failed I/O or encoding is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn feed_reply_seeds_are_current() {
+    use bookclerk_plugin_abi::{
+        encode_feed_list_bytes, encode_feed_page_bytes, CatalogHit, FeedAttribution,
+        FeedDescriptor, FeedEntry, FeedKind, FeedList, FeedPage, Identifier, IdentifierScheme,
+        MediaKind,
+    };
+
+    let feed = |id: &str| FeedDescriptor {
+        feed_id: id.into(),
+        title: "Hardcover Fiction".into(),
+        subtitle: Some("Weekly sales".into()),
+        kind: FeedKind::Bestseller,
+        regions: vec!["us".into()],
+        languages: vec!["en".into()],
+        refresh_every_hours: Some(168),
+        attribution: FeedAttribution {
+            label: "Data from Example Lists".into(),
+            url: Some("https://lists.example/hardcover-fiction".into()),
+        },
+        media_kinds: vec![MediaKind::Print, MediaKind::Ebook],
+    };
+    let entry = |rank: u32| FeedEntry {
+        rank,
+        previous_rank: Some(rank + 1),
+        weeks_on_list: Some(3),
+        hit: CatalogHit {
+            product_id: format!("97800000000{rank:02}"),
+            title: format!("Book {rank}"),
+            media_kind: MediaKind::Print,
+            identifiers: vec![Identifier {
+                scheme: IdentifierScheme::Isbn,
+                value: format!("97800000000{rank:02}"),
+                marketplace: None,
+            }],
+            ..CatalogHit::default()
+        },
+    };
+    let first = FeedPage {
+        list_date: Some("2026-12-06".into()),
+        entries: vec![entry(1), entry(2)],
+        next_cursor: Some("p2".into()),
+    };
+    let list = FeedList {
+        feeds: vec![feed("hardcover-fiction"), feed("audio-fiction")],
+    };
+    let lists: Vec<(&str, FeedList)> = vec![
+        ("list_two_feeds.bin", list.clone()),
+        (
+            "list_duplicate_id.bin",
+            FeedList {
+                feeds: vec![feed("a"), feed("a")],
+            },
+        ),
+        (
+            "list_plain_http_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("http://lists.example".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+        (
+            "list_hostless_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https:///lists".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+        (
+            "list_port_only_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https://:443/lists".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+        (
+            "list_userinfo_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https://user@lists.example".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+        (
+            "list_port_over_range_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https://lists.example:99999/".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+        (
+            "list_port_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https://lists.example:8443/fiction".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+        (
+            "list_bad_ip_literal_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https://[::::]/".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+        (
+            "list_ipv4_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https://192.0.2.1/lists".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+        (
+            "list_bad_ipv4_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https://999.999.999.999/".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+        (
+            "list_hex_label_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https://lists.0x1F/".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+        (
+            "list_ip_literal_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https://[2001:db8::1]:8443/lists".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+    ];
+    let pages: Vec<(&str, u8, &str, FeedPage)> = vec![
+        ("page_first.bin", 2, "", first.clone()),
+        (
+            "page_last.bin",
+            2,
+            "p2",
+            FeedPage {
+                entries: vec![entry(3), entry(4)],
+                next_cursor: None,
+                ..first.clone()
+            },
+        ),
+        ("page_too_many.bin", 1, "", first.clone()),
+        (
+            "page_rank_down.bin",
+            0,
+            "",
+            FeedPage {
+                entries: vec![entry(2), entry(1)],
+                ..first.clone()
+            },
+        ),
+        (
+            "page_bad_date.bin",
+            0,
+            "",
+            FeedPage {
+                list_date: Some("2026-13-40".into()),
+                ..first.clone()
+            },
+        ),
+        (
+            "page_not_a_leap_day.bin",
+            0,
+            "",
+            FeedPage {
+                list_date: Some("2026-02-29".into()),
+                ..first.clone()
+            },
+        ),
+        (
+            "page_leap_day.bin",
+            0,
+            "",
+            FeedPage {
+                list_date: Some("2024-02-29".into()),
+                ..first.clone()
+            },
+        ),
+        ("page_cursor_repeats.bin", 0, "p2", first.clone()),
+    ];
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/feed_reply");
+    let mut seeds: Vec<(&str, Vec<u8>)> = Vec::new();
+    for (name, list) in lists {
+        let mut seed = vec![0];
+        seed.extend(encode_feed_list_bytes(&list).expect("encode list"));
+        seeds.push((name, seed));
+    }
+    for (name, limit, cursor, page) in pages {
+        let mut seed = vec![1, limit, u8::try_from(cursor.len()).expect("short cursor")];
+        seed.extend(cursor.as_bytes());
+        seed.extend(encode_feed_page_bytes(&page).expect("encode page"));
+        seeds.push((name, seed));
+    }
+    if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+        std::fs::create_dir_all(&dir).expect("corpus dir");
+    }
+    for (name, seed) in seeds {
+        let path = dir.join(name);
+        if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+            std::fs::write(&path, &seed).expect("write seed");
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("read seed"),
+            seed,
+            "{} is stale; rerun with UPDATE_FUZZ_SEEDS=1",
+            path.display()
+        );
     }
 }
 

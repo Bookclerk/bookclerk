@@ -2238,6 +2238,7 @@ def _write_catalog_capabilities(s: _CapnpStruct, v: Any, caps: _CapTable) -> Non
     s.set_bool(5, v["seriesListing"])
     s.set_bool(6, v["contributorListing"])
     s.set_bool(7, v["relatedListing"])
+    s.set_bool(8, v["feeds"])
 
 
 def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
@@ -2250,6 +2251,7 @@ def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
         "seriesListing": s.get_bool(5),
         "contributorListing": s.get_bool(6),
         "relatedListing": s.get_bool(7),
+        "feeds": s.get_bool(8),
     }
 
 
@@ -3870,6 +3872,205 @@ def _read_entity_listing_reply(s: _StructReader, caps: _CapTable) -> Any:
 
 _entity_listing_reply_codec = _Codec(1, 1, _write_entity_listing_reply, _read_entity_listing_reply)
 """Wire codec for ``EntityListingReply`` (1 data words, 1 pointers)."""
+
+
+def _write_feed_attribution(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["label"])
+    if v.get("url") is not None:
+        s.set_text(1, v["url"])
+
+
+def _read_feed_attribution(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "label": s.get_text(0),
+    }
+    url = s.get_text(1)
+    if not (url == ""):
+        out["url"] = url
+    return out
+
+
+_feed_attribution_codec = _Codec(0, 2, _write_feed_attribution, _read_feed_attribution)
+"""Wire codec for ``FeedAttribution`` (0 data words, 2 pointers)."""
+
+
+def _write_feed_descriptor(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["feedId"])
+    s.set_text(1, v["title"])
+    if v.get("subtitle") is not None:
+        s.set_text(2, v["subtitle"])
+    s.set_u16(0, _ord(A.FEED_KINDS, v["kind"], "FeedKind"))
+    s.set_text_list(3, v["regions"])
+    s.set_text_list(4, v["languages"])
+    if v.get("refreshEveryHours") is not None:
+        s.set_u32(1, v["refreshEveryHours"])
+    if v.get("attribution") is not None:
+        _feed_attribution_codec.write(s.init_struct(5, 0, 2), v["attribution"], caps)
+    s.set_u16_list(6, [_ord(A.MEDIA_KINDS, v, "MediaKind") for v in v["mediaKinds"]])
+
+
+def _read_feed_descriptor(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "feedId": s.get_text(0),
+        "title": s.get_text(1),
+        "kind": _from_ord(A.FEED_KINDS, s.get_u16(0), "FeedKind"),
+        "regions": s.get_text_list(3),
+        "languages": s.get_text_list(4),
+        "attribution": _feed_attribution_codec.read(s.get_struct(5, 0, 2), caps),
+        "mediaKinds": [_from_ord(A.MEDIA_KINDS, v, "MediaKind") for v in s.get_u16_list(6)],
+    }
+    subtitle = s.get_text(2)
+    if not (subtitle == ""):
+        out["subtitle"] = subtitle
+    refresh_every_hours = s.get_u32(1)
+    if not (refresh_every_hours == 0):
+        out["refreshEveryHours"] = refresh_every_hours
+    return out
+
+
+_feed_descriptor_codec = _Codec(1, 7, _write_feed_descriptor, _read_feed_descriptor)
+"""Wire codec for ``FeedDescriptor`` (1 data words, 7 pointers)."""
+
+
+def _write_feed_list(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["feeds"]), 1, 7)
+    for item, elem in zip(items, v["feeds"], strict=True):
+        _feed_descriptor_codec.write(item, elem, caps)
+
+
+def _read_feed_list(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "feeds": [_feed_descriptor_codec.read(item, caps) for item in s.get_struct_list(0, 1, 7)],
+    }
+
+
+_feed_list_codec = _Codec(0, 1, _write_feed_list, _read_feed_list)
+"""Wire codec for ``FeedList`` (0 data words, 1 pointers)."""
+
+
+def _write_feed_list_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _feed_list_codec.write(s.init_struct(0, 0, 1), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown FeedListReply union member: {kind}")
+
+
+def _read_feed_list_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _feed_list_codec.read(s.get_struct(0, 0, 1), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown FeedListReply union member: {disc}")
+
+
+_feed_list_reply_codec = _Codec(1, 1, _write_feed_list_reply, _read_feed_list_reply)
+"""Wire codec for ``FeedListReply`` (1 data words, 1 pointers)."""
+
+
+def _write_read_feed_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["feedId"])
+    s.set_text(1, v["region"])
+    s.set_text(2, v["cursor"])
+    s.set_u32(0, v["limit"])
+
+
+def _read_read_feed_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "feedId": s.get_text(0),
+        "region": s.get_text(1),
+        "cursor": s.get_text(2),
+        "limit": s.get_u32(0),
+    }
+
+
+_read_feed_params_codec = _Codec(1, 3, _write_read_feed_params, _read_read_feed_params)
+"""Wire codec for ``ReadFeedParams`` (1 data words, 3 pointers)."""
+
+
+def _write_feed_entry(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u32(0, v["rank"])
+    if v.get("previousRank") is not None:
+        s.set_u32(1, v["previousRank"])
+    if v.get("weeksOnList") is not None:
+        s.set_u32(2, v["weeksOnList"])
+    if v.get("hit") is not None:
+        _catalog_hit_codec.write(s.init_struct(0, 6, 18), v["hit"], caps)
+
+
+def _read_feed_entry(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "rank": s.get_u32(0),
+        "hit": _catalog_hit_codec.read(s.get_struct(0, 6, 18), caps),
+    }
+    previous_rank = s.get_u32(1)
+    if not (previous_rank == 0):
+        out["previousRank"] = previous_rank
+    weeks_on_list = s.get_u32(2)
+    if not (weeks_on_list == 0):
+        out["weeksOnList"] = weeks_on_list
+    return out
+
+
+_feed_entry_codec = _Codec(2, 1, _write_feed_entry, _read_feed_entry)
+"""Wire codec for ``FeedEntry`` (2 data words, 1 pointers)."""
+
+
+def _write_feed_page(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("listDate") is not None:
+        s.set_text(0, v["listDate"])
+    items = s.init_struct_list(1, len(v["entries"]), 2, 1)
+    for item, elem in zip(items, v["entries"], strict=True):
+        _feed_entry_codec.write(item, elem, caps)
+    if v.get("nextCursor") is not None:
+        s.set_text(2, v["nextCursor"])
+
+
+def _read_feed_page(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "entries": [_feed_entry_codec.read(item, caps) for item in s.get_struct_list(1, 2, 1)],
+    }
+    list_date = s.get_text(0)
+    if not (list_date == ""):
+        out["listDate"] = list_date
+    next_cursor = s.get_text(2)
+    if not (next_cursor == ""):
+        out["nextCursor"] = next_cursor
+    return out
+
+
+_feed_page_codec = _Codec(0, 3, _write_feed_page, _read_feed_page)
+"""Wire codec for ``FeedPage`` (0 data words, 3 pointers)."""
+
+
+def _write_feed_page_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _feed_page_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown FeedPageReply union member: {kind}")
+
+
+def _read_feed_page_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _feed_page_codec.read(s.get_struct(0, 0, 3), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown FeedPageReply union member: {disc}")
+
+
+_feed_page_reply_codec = _Codec(1, 1, _write_feed_page_reply, _read_feed_page_reply)
+"""Wire codec for ``FeedPageReply`` (1 data words, 1 pointers)."""
 
 
 def _write_purchase_hint(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -10812,6 +11013,63 @@ def _read_content_source_list_contributor_results(s: _StructReader, caps: _CapTa
 
 _content_source_list_contributor_results_codec = _Codec(0, 1, _write_content_source_list_contributor_results, _read_content_source_list_contributor_results)
 """Wire codec for ``ContentSourceListContributorResults`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_list_feeds_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    pass
+
+
+def _read_content_source_list_feeds_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {}
+
+
+_content_source_list_feeds_params_codec = _Codec(0, 0, _write_content_source_list_feeds_params, _read_content_source_list_feeds_params)
+"""Wire codec for ``ContentSourceListFeedsParams`` (0 data words, 0 pointers)."""
+
+
+def _write_content_source_list_feeds_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _feed_list_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_content_source_list_feeds_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _feed_list_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_content_source_list_feeds_results_codec = _Codec(0, 1, _write_content_source_list_feeds_results, _read_content_source_list_feeds_results)
+"""Wire codec for ``ContentSourceListFeedsResults`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_read_feed_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _read_feed_params_codec.write(s.init_struct(0, 1, 3), v["params"], caps)
+
+
+def _read_content_source_read_feed_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _read_feed_params_codec.read(s.get_struct(0, 1, 3), caps),
+    }
+
+
+_content_source_read_feed_params_codec = _Codec(0, 1, _write_content_source_read_feed_params, _read_content_source_read_feed_params)
+"""Wire codec for ``ContentSourceReadFeedParams`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_read_feed_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _feed_page_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_content_source_read_feed_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _feed_page_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_content_source_read_feed_results_codec = _Codec(0, 1, _write_content_source_read_feed_results, _read_content_source_read_feed_results)
+"""Wire codec for ``ContentSourceReadFeedResults`` (0 data words, 1 pointers)."""
 
 
 def _write_remote_library_health_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

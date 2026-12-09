@@ -111,6 +111,13 @@ pub struct ScoringContext {
     /// feed stored before feeds recorded it, which is then ranked again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<String>,
+    /// A digest of the store feed shelves the ranking read
+    /// (`feed_shelves_digest`): each feed's heading and the ranks of the
+    /// store editions it lists. A feed another patron's fetch refreshed
+    /// with new ranks moves it. `None` for a feed stored before feeds
+    /// recorded it, which is then ranked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feeds: Option<String>,
 }
 
 impl ScoringContext {
@@ -149,6 +156,17 @@ impl ScoringContext {
             shown: None,
             candidates: None,
             queue: None,
+            feeds: None,
+        }
+    }
+
+    /// This context, of a ranking that read the store feed shelves
+    /// `feeds` digests (`feed_shelves_digest`).
+    #[must_use]
+    pub fn listing(self, feeds: String) -> Self {
+        Self {
+            feeds: Some(feeds),
+            ..self
         }
     }
 
@@ -535,6 +553,50 @@ pub fn queue_digest(queue: &[bookclerk_library::GlobalQueueEntry]) -> String {
     out
 }
 
+/// A digest of the store feed shelves a ranking read: 16 hex characters
+/// over each shelf's id, title and subtitle and its ranks by store
+/// edition. Shelves count in the order given (the order they are shown
+/// in); each shelf's ranks count in edition order, so the map's own order
+/// does not matter.
+///
+/// # Arguments
+///
+/// * `feeds` - The feed shelves, as `feed_shelves` built them.
+///
+/// # Returns
+///
+/// The digest.
+#[must_use]
+pub fn feed_shelves_digest(feeds: &[crate::shelves::FeedShelf]) -> String {
+    use sha2::Digest as _;
+    let mut digest = sha2::Sha256::new();
+    // Shelves are hashed in the order given, the order they are shown in,
+    // so a store that reorders its feeds moves the digest.
+    for shelf in feeds {
+        for part in [
+            shelf.id.as_str(),
+            shelf.title.as_str(),
+            shelf.subtitle.as_deref().unwrap_or(""),
+        ] {
+            digest.update(part.as_bytes());
+            digest.update([0]);
+        }
+        let mut ranks: Vec<(&(String, String), &u32)> = shelf.ranks.iter().collect();
+        ranks.sort();
+        for ((source, product), rank) in ranks {
+            digest.update(source.as_bytes());
+            digest.update([0]);
+            digest.update(product.as_bytes());
+            digest.update([0]);
+            digest.update(rank.to_le_bytes());
+        }
+        digest.update([1]);
+    }
+    let mut out = hex::encode(digest.finalize());
+    out.truncate(16);
+    out
+}
+
 /// Leaves out of `card` each metadata field the pool gives back unchanged.
 ///
 /// # Arguments
@@ -908,6 +970,50 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    /// The feed shelves digest moves with a rank or a heading and not with
+    /// the order shelves were read in.
+    #[test]
+    fn the_feed_shelves_digest_moves_with_ranks_and_shelf_order() {
+        let shelf = |id: &str, ranks: &[(&str, u32)]| crate::shelves::FeedShelf {
+            id: id.into(),
+            title: format!("List {id}"),
+            subtitle: Some("Chirp".into()),
+            ranks: ranks
+                .iter()
+                .map(|(p, r)| (("chirp".to_string(), (*p).to_string()), *r))
+                .collect(),
+        };
+        let a = shelf("feed:chirp:a", &[("p1", 1), ("p2", 2)]);
+        let b = shelf("feed:chirp:b", &[("p3", 1)]);
+        let digest = feed_shelves_digest(&[a.clone(), b.clone()]);
+        assert_ne!(
+            feed_shelves_digest(&[b.clone(), a.clone()]),
+            digest,
+            "reordered shelves are shown in another order"
+        );
+        let reordered_ranks = crate::shelves::FeedShelf {
+            ranks: {
+                let mut entries: Vec<_> = a.ranks.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                entries.reverse();
+                entries.into_iter().collect()
+            },
+            ..a.clone()
+        };
+        assert_eq!(
+            feed_shelves_digest(&[reordered_ranks, b.clone()]),
+            digest,
+            "the rank map's own order does not matter"
+        );
+        let swapped = shelf("feed:chirp:a", &[("p1", 2), ("p2", 1)]);
+        assert_ne!(feed_shelves_digest(&[swapped, b.clone()]), digest);
+        let renamed = crate::shelves::FeedShelf {
+            title: "Other".into(),
+            ..a.clone()
+        };
+        assert_ne!(feed_shelves_digest(&[renamed, b]), digest);
+        assert_ne!(feed_shelves_digest(&[a]), digest);
     }
 
     /// Cards round-trip through the stored form exactly, and the stored

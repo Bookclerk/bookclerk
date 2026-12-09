@@ -21,17 +21,22 @@ Discover shows rows of suggestions, each with its reason, for example:
 - **Popular in** a genre your books and wishes lean to (or a few common
   genres while Discover is still learning your taste), ranked for you.
 - **Picked for you on** a store: the rest of your matches, each under the
-  store where it costs you least, and **Chirp deals**.
+  store where it costs you least. When no store has a price for a book
+  yet, it sits under the store Discover found it at.
+- **Store lists**: a list a store publishes, such as Chirp's deals, in the
+  store's own order (number 1 first) rather than ordered for you.
 
 Each row shows up to 20 books. When a row has more, **See all** at its
 end (and beside its heading) opens every book on it, up to 200, in pages
 you can sort by best match, newest, lowest price, shortest or longest.
 No book is among the first six of two rows, so the top of the page
 never repeats itself; further along a row, a book may also appear on
-another. Most rows show no more than two books of the same
-series, so one long series cannot crowd out the rest. **Finish these
-series**, **Pick up where you left off** and **Wishlist** may show more,
-taking turns between series, and so may **Top picks for you**. A row
+another. Store lists are the exception: they show the list as the store
+ranks it, so their first books may repeat another row's. Most rows show
+no more than two books of the same series, so one long series cannot
+crowd out the rest. **Finish these series**, **Pick up where you left
+off** and **Wishlist** may show more, taking turns between series, and so
+may **Top picks for you** and store lists. A row
 needs at least eight books to appear, except those three, and **Top
 picks for you**, which shows when no other row can.
 

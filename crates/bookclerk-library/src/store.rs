@@ -7877,6 +7877,7 @@ pub(crate) mod scan_state;
 pub(crate) mod series_siblings;
 pub(crate) mod storage_scan;
 pub(crate) mod store_entities;
+pub(crate) mod store_feeds;
 pub(crate) mod taste_choices;
 pub(crate) mod taste_inputs;
 mod taste_request;
@@ -7932,6 +7933,7 @@ pub use recovery_requests::{
     RECOVERY_NOTICE_INTERVAL,
 };
 pub use request_queue::{QueueRank, StoredQueueRank, MAX_QUEUE_REASONS};
+pub use store_feeds::StoreFeed;
 pub use taste_choices::{
     LibraryPrior, TasteAxisChange, TasteAxisChoice, TasteAxisId, TasteChoices, TasteImportance,
     TasteWorkId, MAX_TASTE_AXIS_CHOICES, MAX_TASTE_AXIS_NAME_CHARS, MAX_TASTE_EXCLUSIONS,

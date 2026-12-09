@@ -34,6 +34,8 @@ proptest.workspace = true
 # The socket_request corpus oracle compares accepted URLs with a WHATWG parse.
 url.workspace = true
 toml.workspace = true
+# The feed_reply corpus oracle restates the attribution URL rule as a pattern.
+regex.workspace = true
 tokio = { workspace = true, features = ["io-util", "io-std", "macros", "rt", "sync", "time", "rt-multi-thread"] }
 
 [build-dependencies]

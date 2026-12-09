@@ -195,6 +195,41 @@ impl ContentSource for FakeSource {
         self.answered();
         Ok(Vec::new())
     }
+
+    fn answers_feeds(&self) -> bool {
+        true
+    }
+
+    async fn list_feeds(
+        &self,
+    ) -> bookclerk_source::Result<Vec<bookclerk_plugin_abi::FeedDescriptor>> {
+        self.answered();
+        Ok(vec![bookclerk_plugin_abi::FeedDescriptor {
+            feed_id: "top".into(),
+            title: "Top".into(),
+            ..Default::default()
+        }])
+    }
+
+    async fn read_feed(
+        &self,
+        query: &bookclerk_source::FeedQuery,
+    ) -> bookclerk_source::Result<Option<bookclerk_source::FeedHits>> {
+        self.answered();
+        Ok(Some(bookclerk_source::FeedHits {
+            list_date: Some("2026-12-06".into()),
+            entries: vec![bookclerk_source::FeedHit {
+                rank: 1,
+                previous_rank: None,
+                weeks_on_list: None,
+                hit: CatalogHit {
+                    product_id: query.feed_id.clone(),
+                    ..CatalogHit::default()
+                },
+            }],
+            next_cursor: None,
+        }))
+    }
 }
 
 #[async_trait]
@@ -290,6 +325,7 @@ async fn a_sleeping_storefront_keeps_its_identity_and_lists_accounts_without_wak
     assert!(proxy.answers_catalog_detail_by_product_id());
     assert!(proxy.answers_price_by_isbn());
     assert!(!proxy.answers_price_by_asin());
+    assert!(proxy.answers_feeds());
     assert!(proxy.config_options().is_empty());
     assert_eq!(ContentSource::guest_pid(proxy.as_ref()), None);
     assert!(proxy
@@ -378,11 +414,23 @@ async fn storefront_calls_wake_one_guest_and_reach_it() {
     assert_eq!(answers.len(), 1);
     assert!(answers[0].hint.is_none() && answers[0].records.is_empty());
     assert!(proxy.list_deals(5).await.expect("deals").is_empty());
+    assert_eq!(proxy.list_feeds().await.expect("feeds")[0].feed_id, "top");
+    let page = proxy
+        .read_feed(&bookclerk_source::FeedQuery {
+            feed_id: "top".into(),
+            region: String::new(),
+            cursor: String::new(),
+            limit: 0,
+        })
+        .await
+        .expect("feed page")
+        .expect("feeds answered");
+    assert_eq!(page.entries[0].hit.product_id, "top");
 
     assert_eq!(proxy.wakes(), 1);
     let guests = started.lock().expect("started").clone();
     assert_eq!(guests.len(), 1);
-    assert_eq!(guests[0].calls.load(Ordering::SeqCst), 14);
+    assert_eq!(guests[0].calls.load(Ordering::SeqCst), 16);
     assert_eq!(ContentSource::guest_pid(proxy.as_ref()), Some(5150));
     assert_eq!(proxy.idle_timeout(), Duration::from_millis(30));
 }

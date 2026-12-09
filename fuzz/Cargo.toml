@@ -190,6 +190,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "feed_reply"
+path = "fuzz_targets/feed_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "quality_offers"
 path = "fuzz_targets/quality_offers.rs"
 test = false

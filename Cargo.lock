@@ -2030,6 +2030,7 @@ dependencies = [
  "hex",
  "html-escape",
  "proptest",
+ "regex",
  "sea-query",
  "semver",
  "serde",

@@ -259,6 +259,7 @@ export const NAV: NavSpec[] = [
       "adr/diagnostics-mcp",
       "adr/entity-identity",
       "adr/observability-destinations",
+      "adr/storefront-feeds",
       "adr/global-catalog",
     ],
   },
