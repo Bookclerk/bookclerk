@@ -148,8 +148,11 @@ describe("startImport", () => {
       ),
       /not a gzip file/,
     );
-    assert.deepEqual(configs, [
-      { retries: { limit: 5, delay: "30 seconds", backoff: "exponential" }, timeout: "10 minutes" },
-    ]);
+    const config = {
+      retries: { limit: 5, delay: "30 seconds", backoff: "exponential" },
+      timeout: "10 minutes",
+    };
+    // The generation check, then the first decoding step.
+    assert.deepEqual(configs, [config, config]);
   });
 });

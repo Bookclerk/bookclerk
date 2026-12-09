@@ -7,6 +7,12 @@ main = "worker.ts"
 compatibility_date = "2026-12-01"
 workers_dev = false
 
+# A Workflow instance shares one subrequest budget across its steps; the
+# import makes about 80,000 (docs/adr/global-catalog.md#open-library-import).
+# A lookup makes a few dozen at most.
+[limits]
+subrequests = 200_000
+
 # The private catalog bucket: no public access, read only by this Worker.
 [[r2_buckets]]
 binding = "CATALOG"

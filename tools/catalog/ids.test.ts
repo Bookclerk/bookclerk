@@ -65,21 +65,21 @@ describe("derived ids", () => {
     assert.deepEqual(parseId(formatId(a)), a);
   });
 
-  it("put an edition in its work's bucket, and a work in its own", async () => {
+  it("take a bucket from another key only when asked", async () => {
     for (let n = 1; n < 50; n++) {
-      const work = await openLibraryWorkId(`OL${n}W`);
-      const edition = await openLibraryEditionId(`OL${n}M`, `OL${n}W`);
-      assert.equal(work.kind, "work");
-      assert.equal(edition.kind, "edition");
+      const work = await derivedId("work", `ol:OL${n}W`);
+      const edition = await derivedId("edition", `ol:OL${n}M`, `ol:OL${n}W`);
       assert.equal(bucketOf(edition.bytes), bucketOf(work.bytes));
-      // Only the bucket bits come from the work: the rest is the edition's own.
+      // Only the bucket bits come from the other key: the rest is its own.
       const own = await derivedId("edition", `ol:OL${n}M`);
       assert.deepEqual(edition.bytes.subarray(2), own.bytes.subarray(2));
       assert.equal((edition.bytes[1] ?? 0) & 0x0f, (own.bytes[1] ?? 0) & 0x0f);
     }
-    assert.deepEqual(
-      await openLibraryEditionId("OL1M", undefined),
-      await derivedId("edition", "ol:OL1M"),
-    );
+  });
+
+  it("give Open Library records ids from their own keys alone", async () => {
+    assert.deepEqual(await openLibraryEditionId("OL1M"), await derivedId("edition", "ol:OL1M"));
+    assert.deepEqual(await openLibraryWorkId("OL1W"), await derivedId("work", "ol:OL1W"));
+    assert.equal((await openLibraryWorkId("OL1W")).kind, "work");
   });
 });

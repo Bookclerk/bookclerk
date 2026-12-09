@@ -132,7 +132,8 @@ export async function verifyToken(
   now: number,
 ): Promise<AccessToken | undefined> {
   if (header === null || header.length > MAX_HEADER) return undefined;
-  if (!header.startsWith("Bearer ")) return undefined;
+  // The auth scheme's name is case-insensitive (RFC 9110).
+  if (header.slice(0, 7).toLowerCase() !== "bearer ") return undefined;
   const parts = header.slice("Bearer ".length).split(".");
   if (parts.length !== 3) return undefined;
   const [version, payload, mac] = parts as [string, string, string];

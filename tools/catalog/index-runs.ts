@@ -98,7 +98,18 @@ export function sortPacked(packed: Uint8Array): Uint8Array {
  * @returns The sorted run and its partition offsets.
  */
 export function buildRun(rows: readonly IndexRow[]): Run {
-  const bytes = sortPacked(packRows(rows));
+  return runFromPacked(packRows(rows));
+}
+
+/**
+ * Builds a run from packed rows, such as several runs put end to end.
+ *
+ * @param packed - Packed rows, in any order.
+ * @returns The sorted run and its partition offsets.
+ * @throws RangeError when the length is not a whole number of rows.
+ */
+export function runFromPacked(packed: Uint8Array): Run {
+  const bytes = sortPacked(packed);
   const offsets = new Array<number>(PARTITIONS + 1).fill(0);
   const count = bytes.length / ROW_BYTES;
   // Count rows per partition, then turn the counts into starting offsets.

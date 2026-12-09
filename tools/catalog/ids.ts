@@ -5,8 +5,9 @@
 // 4,096 buckets; records of one bucket live in the same files, and a work's
 // expressions and editions are minted in the work's bucket so they stay
 // together. Records first seen from nodes get random ids (mintId); records
-// an import brings in get ids derived from their source key (derivedId), so
-// a rebuilt base gives every record the id it had before.
+// an import brings in get ids derived from their own source key alone
+// (derivedId), so a rebuilt base gives every record the id it had before,
+// even when Open Library has moved an edition to another work.
 
 /** The kind of record a catalog id names, by its type letter. */
 export type CatalogKind = "work" | "expression" | "edition" | "person" | "series";
@@ -168,22 +169,23 @@ export async function derivedId(
 }
 
 /**
- * Id of an Open Library edition, in its first work's bucket.
+ * Id of an Open Library edition, in a bucket of its own: Open Library moves
+ * editions between works and merges works, and the id must not change when
+ * it does.
  *
  * @param olid - The edition's id, such as `OL1M`.
- * @param work - Its first work's id, such as `OL1W`, when it has one.
  * @returns The id.
  */
-export function openLibraryEditionId(olid: string, work: string | undefined): Promise<CatalogId> {
-  return derivedId("edition", `ol:${olid}`, work === undefined ? undefined : `ol:${work}`);
+export function openLibraryEditionId(olid: string): Promise<CatalogId> {
+  return derivedId("edition", `ol:${olid}`);
 }
 
 /**
  * Id of an Open Library work.
  *
  * @param olid - The work's id, such as `OL1W`.
- * @returns The id, in the bucket its editions share.
+ * @returns The id.
  */
 export function openLibraryWorkId(olid: string): Promise<CatalogId> {
-  return derivedId("work", `ol:${olid}`, `ol:${olid}`);
+  return derivedId("work", `ol:${olid}`);
 }

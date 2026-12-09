@@ -19,7 +19,22 @@ const FUZZ_SECRET = "fuzz-secret-".padEnd(40, "x");
 const NOW = 1_796_800_000;
 
 /** Fragments the mutator splices in. */
-const FRAGMENTS = [".", "Bearer ", "v1", "v2", "=", "-", "_", "A", "eyJ", "%", " "];
+const FRAGMENTS = [
+  ".",
+  "Bearer ",
+  "bearer ",
+  "B",
+  "b",
+  "v1",
+  "v2",
+  "=",
+  "-",
+  "_",
+  "A",
+  "eyJ",
+  "%",
+  " ",
+];
 
 /**
  * Decodes base64url, independently of access.ts.
@@ -44,6 +59,7 @@ async function check(header: string, label: string): Promise<AccessToken | undef
   const secret = await importSecret(FUZZ_SECRET);
   const token = await verifyToken(secret, header, NOW);
   if (token === undefined) return undefined;
+  assert.equal(header.slice(0, 7).toLowerCase(), "bearer ", `${label}: scheme`);
   const [version, payload, mac] = header.slice("Bearer ".length).split(".") as [
     string,
     string,

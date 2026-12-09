@@ -118,18 +118,32 @@ const secrets = new Map<string, Promise<CryptoKey>>();
 const footers = new FooterCache();
 
 /** The manifest last read, and when. */
-let manifestCache: { manifest: Manifest; at: number } | undefined;
+let manifestCache: { manifest: Manifest | undefined; at: number } | undefined;
 
 /**
  * The live manifest, read again after MANIFEST_TTL seconds.
  *
  * @param env - Bindings.
  * @param now - Current time in seconds.
- * @returns The manifest, or undefined when there is none or it is malformed.
+ * @returns The manifest, or undefined when there is none or it is malformed;
+ *   either answer is kept for MANIFEST_TTL seconds, so a missing manifest
+ *   does not cost a bucket read per request.
  */
 async function liveManifest(env: Env, now: number): Promise<Manifest | undefined> {
   if (manifestCache !== undefined && now - manifestCache.at < MANIFEST_TTL)
     return manifestCache.manifest;
+  const manifest = await readManifest(env);
+  manifestCache = { manifest, at: now };
+  return manifest;
+}
+
+/**
+ * Reads and validates the manifest.
+ *
+ * @param env - Bindings.
+ * @returns The manifest, or undefined when there is none or it is malformed.
+ */
+async function readManifest(env: Env): Promise<Manifest | undefined> {
   const object = await env.CATALOG.get(MANIFEST_KEY);
   if (object === null) return undefined;
   let parsed: unknown;
@@ -138,9 +152,7 @@ async function liveManifest(env: Env, now: number): Promise<Manifest | undefined
   } catch {
     return undefined;
   }
-  const manifest = parseManifest(parsed);
-  if (manifest !== undefined) manifestCache = { manifest, at: now };
-  return manifest;
+  return parseManifest(parsed);
 }
 
 /**
@@ -167,7 +179,9 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
     return reply("expected application/json\n", 415);
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (declared > MAX_BODY) return reply("body too large\n", 413);
-  const parsed = parseLookupRequest(await request.text());
+  const body = await readCapped(request, MAX_BODY);
+  if (body === undefined) return reply("body too large\n", 413);
+  const parsed = parseLookupRequest(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
   const manifest = await liveManifest(env, now);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
@@ -176,6 +190,38 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
   for (const [prefix, found] of results)
     rows[formatPrefix(prefix)] = found.map((r) => [hex(r.key), r.scheme, hex(r.cid)]);
   return json({ generation: manifest.generation, rows }, 200);
+}
+
+/**
+ * Reads a request body as text, stopping once it passes a cap, so a body
+ * without a Content-Length is never buffered whole.
+ *
+ * @param request - The request.
+ * @param cap - Most bytes read.
+ * @returns The body, or undefined when it is longer than cap.
+ */
+export async function readCapped(request: Request, cap: number): Promise<string | undefined> {
+  if (request.body === null) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.length;
+    if (length > cap) {
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(length);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 /**

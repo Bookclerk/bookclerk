@@ -9,7 +9,7 @@ import { INDEX_SHARDS } from "./identifiers.ts";
 import { keyPrefix, prefixShard, writeIndexFile, type IndexRow } from "./parquet-index.ts";
 import { BLOCK, indexPath, MANIFEST_KEY } from "./storage.ts";
 import { rng } from "./test-support/fuzz.ts";
-import worker, { handle, LOOKUP_PATH, type Deps, type Env } from "./worker.ts";
+import worker, { handle, LOOKUP_PATH, readCapped, type Deps, type Env } from "./worker.ts";
 
 /** Signing secret used throughout. */
 const SECRET = "s".repeat(40);
@@ -219,5 +219,34 @@ describe("worker", () => {
       body: "{}",
     });
     assert.equal((await handle(large, env(), deps)).status, 413);
+    // A streamed body without a Content-Length stops at the cap too.
+    const chunk = new TextEncoder().encode(" ".repeat(1024));
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent++;
+        if (sent > 100) controller.close();
+        else controller.enqueue(chunk);
+      },
+    });
+    const streamed = new Request(`https://api.bookclerk.app${LOOKUP_PATH}`, {
+      method: "POST",
+      headers: { authorization: await bearer("plugin-3"), "content-type": "application/json" },
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    assert.equal(streamed.headers.get("content-length"), null);
+    assert.equal((await handle(streamed, env(), deps)).status, 413);
+    assert.ok(sent < 100, `read ${sent} chunks`);
+  });
+
+  it("reads an empty body as empty text", async () => {
+    assert.equal(await readCapped(new Request("https://x/", { method: "POST" }), 10), "");
+  });
+
+  it("accepts the auth scheme in any case", async () => {
+    const lower = (await bearer()).replace("Bearer ", "bearer ");
+    const response = await handle(lookupRequest({ prefixes: ["00000"] }, lower), env(), deps);
+    assert.equal(response.status, 200);
   });
 });

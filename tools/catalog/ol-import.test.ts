@@ -11,11 +11,14 @@ import { crc32, InflateError } from "./inflate.ts";
 import { packRows, sortPacked } from "./index-runs.ts";
 import { parseDumpLine } from "./ol-dump.ts";
 import {
+  checkGenerationStep,
   cleanupStep,
   decodeState,
   decodeStep,
   encodeState,
+  mergeStep,
   parseImportParams,
+  partitionStep,
   publishStep,
   runImport,
   scratchPath,
@@ -167,7 +170,7 @@ async function expectedRows(text: string): Promise<Uint8Array> {
   for (const line of text.split("\n")) {
     const parsed = parseDumpLine(line);
     if (!parsed.ok || parsed.record.type !== "edition") continue;
-    const cid = (await openLibraryEditionId(parsed.record.olid, parsed.record.works[0])).bytes;
+    const cid = (await openLibraryEditionId(parsed.record.olid)).bytes;
     for (const id of parsed.record.identifiers)
       rows.push({ key: await indexKey(id), scheme: SCHEMES[id.scheme], cid });
   }
@@ -230,6 +233,8 @@ describe("Open Library import", () => {
     assert.equal(summary.rows >= expected.length / 33, true);
     assert.deepEqual(await publishedRows(store), expected);
     assert.ok(names.includes("publish") && names.includes("partition 255"));
+    // More runs than one merge group, so partitions read several merged runs.
+    assert.ok(names.includes("merge 1"), `${summary.steps} steps`);
     assert.deepEqual(
       [...store.objects.keys()].filter((k) => k.startsWith("import/")),
       [],
@@ -375,6 +380,54 @@ describe("Open Library import", () => {
       { ...ok, url: "https://u@archive.org/x.gz" },
     ])
       assert.equal(parseImportParams(bad), undefined);
+  });
+
+  it("refuses a generation that is live or has index files", async () => {
+    const text = dumpText(200, 15);
+    const file = storedGzip(new TextEncoder().encode(text), 4_000);
+    const store = new MemoryStore();
+    const params = { generation: "ol-a", url: "https://archive.org/x.gz" };
+    await runImport(params, runner(), store, memorySource(file), SMALL);
+    await assert.rejects(
+      runImport(params, runner(), store, memorySource(file), SMALL),
+      /ol-a is live/,
+    );
+    await store.put(indexPath("ol-b", 0), Uint8Array.of(1));
+    await assert.rejects(
+      runImport({ ...params, generation: "ol-b" }, runner(), store, memorySource(file), SMALL),
+      /already has index files/,
+    );
+    await store.put(MANIFEST_KEY, new TextEncoder().encode("not json"));
+    await checkGenerationStep(store, "ol-c");
+  });
+
+  it("refuses data after the gzip trailer", async () => {
+    const one = storedGzip(new TextEncoder().encode(dumpText(50, 16)), 4_000);
+    const two = new Uint8Array(one.length * 2);
+    two.set(one);
+    two.set(one, one.length);
+    await assert.rejects(
+      decodeStep(new MemoryStore(), memorySource(two), "g", 0),
+      /after the gzip trailer/,
+    );
+    // The same when the trailer ends the fetched range exactly.
+    const limits = { inputFetch: one.length - 10, maxOutput: 1 << 20, maxCarry: 1 << 20 };
+    await assert.rejects(
+      decodeStep(new MemoryStore(), memorySource(two), "g", 0, limits),
+      /after the gzip trailer/,
+    );
+  });
+
+  it("refuses merges of missing or wrong-length runs", async () => {
+    const store = new MemoryStore();
+    const offsets = new Array<number>(257).fill(1);
+    offsets[0] = 0;
+    await assert.rejects(mergeStep(store, "g", 0, [offsets]), /missing or the wrong length/);
+    await store.put(scratchPath("g", "run", 0), new Uint8Array(66));
+    await assert.rejects(mergeStep(store, "g", 0, [offsets]), /missing or the wrong length/);
+    await assert.rejects(mergeStep(store, "g", 0, [[1]]), /malformed/);
+    await assert.rejects(partitionStep(store, "g", 0, [[1]]), /malformed/);
+    await assert.rejects(partitionStep(store, "g", 0, [offsets]), /missing or short/);
   });
 
   it("publishes only a full set of shard sizes, and cleans up in pages", async () => {

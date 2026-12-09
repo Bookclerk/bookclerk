@@ -10,10 +10,16 @@
 //    run plus its state (checkpoint and the unfinished last line), both
 //    under `import/<generation>/`. A retried step reads the same state and
 //    overwrites the same objects.
-// 2. Partition: each of 256 steps reads its slice of every run, sorts it,
-//    and writes its 16 index shards under `index/<generation>/`.
-// 3. Publish: the manifest is rewritten to name the new generation, and
+// 2. Merge: each step merges MERGE_GROUP runs into one, so the next phase
+//    reads a few hundred objects per partition rather than thousands.
+// 3. Partition: each of 256 steps reads its slice of every merged run,
+//    sorts it, and writes its 16 index shards under `index/<generation>/`.
+// 4. Publish: the manifest is rewritten to name the new generation, and
 //    the scratch objects are deleted.
+//
+// A first step refuses a generation that is live or already has index
+// files: those files are cached as immutable by path, so a generation's
+// files are written once.
 //
 // Steps are plain functions over a Store and a Source, so tests drive them
 // in memory; import-workflow.ts runs them as a Workflow.
@@ -32,6 +38,7 @@ import {
   PARTITIONS,
   partitionShards,
   ROW_BYTES,
+  runFromPacked,
   sortPacked,
   unpackRows,
   validOffsets,
@@ -72,6 +79,9 @@ export const DEFAULT_LIMITS: DecodeLimits = {
 
 /** Most decoding steps one import takes, well under the Workflow step limit. */
 export const MAX_DECODE_STEPS = 9000;
+
+/** Runs merged into one by a merge step. */
+export const MERGE_GROUP = 16;
 
 /** Run slices a partition step fetches at once. */
 const FETCH_CONCURRENCY = 16;
@@ -165,11 +175,16 @@ interface DecodeState {
  * Key of a scratch object of an import.
  *
  * @param generation - The generation being built.
- * @param kind - `run` or `state`.
- * @param step - The decoding step.
+ * @param kind - `run` or `state` of a decoding step, or `merged` run of a
+ *   merge step.
+ * @param step - The step's number.
  * @returns The object key.
  */
-export function scratchPath(generation: string, kind: "run" | "state", step: number): string {
+export function scratchPath(
+  generation: string,
+  kind: "run" | "merged" | "state",
+  step: number,
+): string {
   return `import/${generation}/${kind}/${step.toString().padStart(5, "0")}.bin`;
 }
 
@@ -274,7 +289,7 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<IndexRow[] |
   }
   const record = parsed.record;
   if (record.type !== "edition") return undefined;
-  const cid = (await openLibraryEditionId(record.olid, record.works[0])).bytes;
+  const cid = (await openLibraryEditionId(record.olid)).bytes;
   return Promise.all(
     record.identifiers.map(async (id) => ({
       key: await indexKey(id),
@@ -356,6 +371,13 @@ export async function decodeStep(
     const trailer =
       input.length >= at + 8 ? input.subarray(at, at + 8) : await source(checkpoint.bit / 8, 8);
     checkGzipTrailer(trailer, checkpoint);
+    // A second gzip member, or anything else after the trailer, would be
+    // silently left out of the index; refuse it.
+    const after =
+      input.length > at + 8
+        ? input.length - at - 8
+        : (await source(checkpoint.bit / 8 + 8, 1)).length;
+    if (after > 0) throw new InflateError("data after the gzip trailer");
   }
 
   const skipped: SkipCounts = {};
@@ -394,7 +416,7 @@ export async function decodeStep(
     const stop = newline < 0 || newline >= end ? end : newline;
     if (stop > start) {
       const found = await lineRows(decoder.decode(bytes.subarray(start, stop)), skipped);
-      if (found !== undefined && found.length > 0) {
+      if (found !== undefined) {
         editions++;
         for (const row of found) rows.push(row);
       }
@@ -417,13 +439,86 @@ export async function decodeStep(
 }
 
 /**
- * One partition step: sorts the partition's rows from every run and writes
- * its index shards.
+ * Refuses to build a generation whose files may already be served: the
+ * live one, or one with index files from an earlier attempt.
+ *
+ * @param store - The bucket.
+ * @param generation - The generation to build.
+ * @throws Error when the generation is live or has index files.
+ */
+export async function checkGenerationStep(store: Store, generation: string): Promise<void> {
+  const manifest = await store.get(MANIFEST_KEY);
+  if (manifest !== undefined) {
+    let live: unknown;
+    try {
+      live = (JSON.parse(new TextDecoder().decode(manifest)) as { generation?: unknown })
+        .generation;
+    } catch {
+      live = undefined;
+    }
+    if (live === generation) throw new Error(`generation ${generation} is live; pick a new name`);
+  }
+  if ((await store.list(`index/${generation}/`)).keys.length > 0)
+    throw new Error(`generation ${generation} already has index files; pick a new name`);
+}
+
+/**
+ * One merge step: merges up to MERGE_GROUP decoding runs into one.
+ *
+ * @param store - The bucket.
+ * @param generation - The generation being built.
+ * @param group - The merge step's number; it merges runs
+ *   [group * MERGE_GROUP, group * MERGE_GROUP + runs.length).
+ * @param runs - Those runs' partition offsets.
+ * @returns The merged run's partition offsets.
+ * @throws Error when a run's offsets are malformed or a run is missing or
+ *   not the length its offsets say.
+ */
+export async function mergeStep(
+  store: Store,
+  generation: string,
+  group: number,
+  runs: readonly number[][],
+): Promise<number[]> {
+  const parts = await Promise.all(
+    runs.map(async (offsets, i) => {
+      const step = group * MERGE_GROUP + i;
+      if (!validOffsets(offsets)) throw new Error(`offsets of step ${step} are malformed`);
+      const bytes = await store.get(scratchPath(generation, "run", step));
+      if (bytes === undefined || bytes.length !== (offsets[PARTITIONS] ?? 0) * ROW_BYTES)
+        throw new Error(`run of step ${step} is missing or the wrong length`);
+      return bytes;
+    }),
+  );
+  const run = runFromPacked(concatAll(parts));
+  await store.put(scratchPath(generation, "merged", group), run.bytes);
+  return run.offsets;
+}
+
+/**
+ * Concatenates byte strings.
+ *
+ * @param parts - The parts.
+ * @returns One buffer.
+ */
+function concatAll(parts: readonly Uint8Array[]): Uint8Array {
+  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    all.set(part, at);
+    at += part.length;
+  }
+  return all;
+}
+
+/**
+ * One partition step: sorts the partition's rows from every merged run and
+ * writes its index shards.
  *
  * @param store - The bucket.
  * @param generation - The generation being built.
  * @param partition - 0 to PARTITIONS - 1.
- * @param runs - Each decoding step's partition offsets, by step.
+ * @param runs - Each merge step's partition offsets, by merge step.
  * @returns The size in bytes of each of the partition's shard files, in
  *   shard order; 0 for an empty shard, which gets no file.
  * @throws Error when a run's offsets are malformed or a run is missing.
@@ -436,7 +531,7 @@ export async function partitionStep(
 ): Promise<number[]> {
   const slices: { step: number; offset: number; length: number }[] = [];
   runs.forEach((offsets, step) => {
-    if (!validOffsets(offsets)) throw new Error(`offsets of step ${step} are malformed`);
+    if (!validOffsets(offsets)) throw new Error(`offsets of merged run ${step} are malformed`);
     const start = offsets[partition] ?? 0;
     const end = offsets[partition + 1] ?? 0;
     if (end > start)
@@ -447,20 +542,15 @@ export async function partitionStep(
     const batch = slices.slice(i, i + FETCH_CONCURRENCY);
     const fetched = await Promise.all(
       batch.map(async ({ step, offset, length }) => {
-        const bytes = await store.get(scratchPath(generation, "run", step), { offset, length });
+        const bytes = await store.get(scratchPath(generation, "merged", step), { offset, length });
         if (bytes === undefined || bytes.length !== length)
-          throw new Error(`run of step ${step} is missing or short`);
+          throw new Error(`merged run ${step} is missing or short`);
         return bytes;
       }),
     );
     parts.push(...fetched);
   }
-  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const part of parts) {
-    all.set(part, at);
-    at += part.length;
-  }
+  const all = concatAll(parts);
   parts.length = 0;
   const sizes: number[] = [];
   const sorted = sortPacked(all);
@@ -548,6 +638,7 @@ export async function runImport(
   limits: DecodeLimits = DEFAULT_LIMITS,
 ): Promise<ImportSummary> {
   const { generation } = params;
+  await step.do("check generation", () => checkGenerationStep(store, generation));
   const runs: number[][] = [];
   let editions = 0;
   let rows = 0;
@@ -564,9 +655,14 @@ export async function runImport(
       skipped[reason] = (skipped[reason] ?? 0) + count;
     if (result.done) break;
   }
+  const merged: number[][] = [];
+  for (let g = 0; g * MERGE_GROUP < runs.length; g++) {
+    const group = runs.slice(g * MERGE_GROUP, (g + 1) * MERGE_GROUP);
+    merged.push(await step.do(`merge ${g}`, () => mergeStep(store, generation, g, group)));
+  }
   const sizes: number[][] = [];
   for (let p = 0; p < PARTITIONS; p++) {
-    sizes.push(await step.do(`partition ${p}`, () => partitionStep(store, generation, p, runs)));
+    sizes.push(await step.do(`partition ${p}`, () => partitionStep(store, generation, p, merged)));
   }
   await step.do("publish", () => publishStep(store, generation, sizes));
   for (let n = 0; ; n++) {

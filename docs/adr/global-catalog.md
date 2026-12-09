@@ -52,12 +52,13 @@ of one work live in the same files. Ids are minted once and kept across
 imports.
 
 Records first seen from nodes get random ids. Records an import brings in
-get ids derived from their source key: the first 16 bytes of SHA-256 over
-`bookclerk-catalog:ol:OL1M`, with an edition's bucket bits taken from its
-first work's hash. A rebuilt base therefore gives every record the id it
-had before without reading the old one. When a later import finds an
-edition moved to another work, or merged, the delta import keeps the id
-the live index already holds for it.
+get ids derived from their own source key alone: the first 16 bytes of
+SHA-256 over `bookclerk-catalog:ol:OL1M`. A rebuilt base therefore gives
+every record the id it had before without reading the old one, even when
+Open Library has moved an edition to another work. Such an edition keeps
+a bucket of its own rather than its work's, and its work's record lists
+it, so reading a work with its imported editions can touch more than one
+bucket's files.
 
 ### Storage: stable data in R2, fast-changing data in D1
 
@@ -218,12 +219,21 @@ in three phases:
    (the checkpoint and the unfinished last line) under
    `import/<generation>/`. A retried step reads the same state and writes
    the same objects. The editions dump takes about 3,500 steps, within
-   the Workflow limit of 10,000.
-2. **Partition.** Each of 256 steps reads its slice (the keys' first 8
-   bits) of every run, sorts it, and writes its 16 index files under
-   `index/<generation>/`.
-3. **Publish.** The manifest is rewritten to name the new generation and
+   the Workflow limit of 10,000. Data after the gzip trailer is refused,
+   so a dump with a second gzip member cannot be half imported.
+2. **Merge.** Each step merges 16 runs into one, so the next phase reads
+   about 220 objects per partition rather than 3,500.
+3. **Partition.** Each of 256 steps reads its slice (the keys' first 8
+   bits) of every merged run, sorts it, and writes its 16 index files
+   under `index/<generation>/`.
+4. **Publish.** The manifest is rewritten to name the new generation and
    list the files' sizes, then the scratch objects are deleted.
+
+A first step refuses a generation that is live or already has index
+files, because the Worker caches a generation's files as immutable by
+path. The whole import makes about 80,000 bucket and fetch requests,
+within the Worker's raised subrequest limit, and stays near 4,000
+steps.
 
 A full pass is about 2 CPU-hours, mostly hashing identifiers and parsing
 JSON: cents at Workers' CPU pricing. To keep it there and to keep the CDN
