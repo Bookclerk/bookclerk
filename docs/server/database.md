@@ -1066,8 +1066,8 @@ There is no production freeze yet:
   `MigrationOp`s in `unreleased_ops` until a **release cut** copies them
   into a `HostMigrationStep`. See
   [ADR: Schema versioning](../adr/schema-versioning.md).
-- SQL-v1 (`SQL_CONTRACT_VERSION = 1`) is the SQL grammar and ABI, not a
-  library schema freeze.
+- The SQL contract version (`SQL_CONTRACT_VERSION = 2`, BookclerkSQL v2)
+  is the SQL grammar and ABI, not a library schema freeze.
 
 Opening the library compares the explicit
 [`SchemaState`](../../crates/bookclerk-library/src/schema_state.rs).

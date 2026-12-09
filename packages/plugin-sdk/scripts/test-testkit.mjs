@@ -76,7 +76,7 @@ for (const profile of TEST_DATABASE_PROFILES) {
   try {
     assert.equal(db.profile, profile);
     const limits = await db.limits();
-    assert.equal(limits.sqlContractVersion, 1);
+    assert.equal(limits.sqlContractVersion, 2);
     assert.ok(limits.maxCellBytes >= 1024, `${profile}: maxCellBytes ${limits.maxCellBytes}`);
 
     const run = await db.binding
@@ -138,17 +138,18 @@ for (const profile of TEST_DATABASE_PROFILES) {
         err.limit?.limit === "maxCellBytes" &&
         err.limit?.cap === limits.maxCellBytes,
     );
-    // `all()` cannot stream under minimum; the inline cap still answers typed.
+    // Past the inline byte cap, `all()` streams: BookclerkSQL v2 requires a
+    // streamed budget even of the minimum profile.
     const wide = Array.from({ length: 8 }, (_, i) =>
       db.binding
         .prepare("INSERT INTO notes (id, body) VALUES (?, ?)")
         .bind(i64(10 + i), text(body)),
     );
     for (const stmt of wide) await stmt.run();
-    await assert.rejects(
-      db.binding.prepare("SELECT id, body FROM notes").all(),
-      (err) => err instanceof PluginError && err.code === "limit_exceeded",
-    );
+    assert.ok(limits.maxStreamedResultBytes >= 16 * 1024 * 1024);
+    const all = await db.binding.prepare("SELECT id, body FROM notes").all();
+    assert.equal(all.results.length, 9);
+    assert.ok(9 * body.length > limits.maxResultBytes);
   } finally {
     await db.close();
   }

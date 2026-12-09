@@ -36,6 +36,15 @@ pub const DEFAULT_SNAPSHOT_MILLIS: u32 = 30_000;
 /// versions. (Backup capture uses the separate maintenance read view.)
 pub const HOST_MAX_SNAPSHOT_MILLIS: u32 = 300_000;
 
+/// Shortest transaction lifetime a BookclerkSQL v2 adapter may advertise
+/// (`maxTransactionMillis`): the host's default lifetime, so a default
+/// request is never clamped.
+pub const HOST_MIN_TRANSACTION_MILLIS: u32 = DEFAULT_TRANSACTION_MILLIS;
+
+/// Shortest snapshot lifetime a BookclerkSQL v2 adapter may advertise
+/// (`maxSnapshotMillis`): the host's default snapshot lifetime.
+pub const HOST_MIN_SNAPSHOT_MILLIS: u32 = DEFAULT_SNAPSHOT_MILLIS;
+
 /// Handles one session of a first-party adapter may hold at once.
 pub const FIRST_PARTY_MAX_SESSION_HANDLES: u32 = 8;
 
