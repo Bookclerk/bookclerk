@@ -1299,7 +1299,9 @@ mod tests {
             .capability_failure_reason()
             .contains("sqlContractVersion 1 is below host minimum 2"));
 
-        let cases: [(&str, fn(&mut DbCapabilities)); 7] = [
+        /// Breaks one guarantee of an advertisement.
+        type Break = fn(&mut DbCapabilities);
+        let cases: [(&str, Break); 7] = [
             ("maxStreamedResultBytes", |c| {
                 c.max_streamed_result_bytes = HOST_MIN_STREAMED_RESULT_BYTES - 1;
             }),
