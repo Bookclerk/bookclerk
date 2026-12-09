@@ -222,10 +222,10 @@ function editionIdentifiers(json: Record<string, unknown>, olid: string): Identi
   const out: Identifier[] = [{ scheme: "olid", value: olid }];
   const add = (scheme: Scheme, values: unknown): void => {
     for (const raw of list(values, text)) {
+      if (out.length >= MAX_ITEMS) return;
       const id = normalize(scheme, raw);
       if (id !== undefined && !out.some((o) => o.scheme === id.scheme && o.value === id.value))
         out.push(id);
-      if (out.length >= MAX_ITEMS) return;
     }
   };
   add("isbn", json["isbn_13"]);

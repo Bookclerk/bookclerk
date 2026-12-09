@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { mediaKind, parseDumpLine } from "./ol-dump.ts";
+import { MAX_ITEMS, mediaKind, parseDumpLine } from "./ol-dump.ts";
 import { seed } from "./test-support/fuzz.ts";
 
 /**
@@ -120,6 +120,28 @@ describe("parseDumpLine", () => {
         reason: "json",
       },
     );
+  });
+
+  it("caps identifiers across all identifier fields", () => {
+    // 63 valid ISBN-13s fill the list with the edition's own id; later
+    // fields must not push it past the cap.
+    const isbns = Array.from({ length: 63 }, (_, i) => {
+      const body = `978${String(i).padStart(9, "0")}`;
+      const sum = [...body].reduce((acc, d, j) => acc + Number(d) * (j % 2 === 0 ? 1 : 3), 0);
+      return body + String((10 - (sum % 10)) % 10);
+    });
+    const result = parseDumpLine(
+      line("/type/edition", "/books/OL1M", {
+        title: "T",
+        isbn_13: isbns,
+        isbn_10: ["0306406152"],
+        oclc_numbers: ["42"],
+        lccn: ["85-2"],
+        identifiers: { amazon: ["B00ABC1234"] },
+      }),
+    );
+    assert.ok(result.ok && result.record.type === "edition");
+    assert.equal(result.record.identifiers.length, MAX_ITEMS);
   });
 
   it("cuts long text without splitting a surrogate pair", () => {
