@@ -13,8 +13,6 @@
 //! other twelve characters (60 bits) are the secret, stored only as an
 //! Argon2id hash.
 
-use rand::RngCore;
-
 use crate::error::{LibraryError, Result};
 
 /// How many codes a set holds.
@@ -54,7 +52,10 @@ impl RecoveryCode {
     #[must_use]
     pub fn generate() -> Self {
         let mut bytes = zeroize::Zeroizing::new([0u8; SELECTOR_CHARS + SECRET_CHARS]);
-        rand::rngs::OsRng.fill_bytes(bytes.as_mut());
+        rand::Rng::fill_bytes(
+            &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+            bytes.as_mut(),
+        );
         // 256 is a multiple of 32, so masking keeps every symbol equally
         // likely.
         let symbols: zeroize::Zeroizing<String> = zeroize::Zeroizing::new(

@@ -25,7 +25,7 @@ use bookclerk_library::{
     LibraryError, SecretStore, UserRecord, UserRole, UserStatus,
 };
 use chrono::{Duration as ChronoDuration, Utc};
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -2190,7 +2190,7 @@ fn pkce_challenge(verifier: &str) -> String {
 /// Cryptographic random bytes encoded as unpadded URL-safe Base64.
 fn random_b64url(nbytes: usize) -> String {
     let mut buf = vec![0u8; nbytes];
-    rand::thread_rng().fill_bytes(&mut buf);
+    rand::rng().fill_bytes(&mut buf);
     URL_SAFE_NO_PAD.encode(buf)
 }
 

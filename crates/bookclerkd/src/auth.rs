@@ -24,7 +24,6 @@ use bookclerk_library::{
     OPERATOR_PREFS_KEY,
 };
 use chrono::{Duration as ChronoDuration, Utc};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tokio::time::timeout;
@@ -1153,7 +1152,10 @@ async fn mint_tray_handoff(state: &AppState) -> (String, u64) {
 /// 32-byte CSPRNG code, lowercase hex (URL-safe; registered for log redaction).
 fn generate_tray_handoff_code() -> String {
     let mut bytes = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    rand::Rng::fill_bytes(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        &mut bytes,
+    );
     const HEX: &[u8] = b"0123456789abcdef";
     let mut out = String::with_capacity(64);
     for &b in &bytes {

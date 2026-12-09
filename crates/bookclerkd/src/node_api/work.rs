@@ -54,7 +54,6 @@ use bookclerk_node_proto::{
     SecretEntry, SecretRef, SecretValue, WorkJob, ITEM_JOB, MAX_FRAME_BYTES,
     MAX_SCAN_SYNC_TOKEN_BYTES, MAX_SCAN_TOKENS, REFRESH_KEPT_ELSEWHERE,
 };
-use rand::RngCore as _;
 use zeroize::{Zeroize as _, Zeroizing};
 
 /// Seconds a host waits before claiming again after `none`.
@@ -837,7 +836,10 @@ async fn claim(
             })
             .collect();
         let mut ephemeral = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut ephemeral);
+        rand::Rng::fill_bytes(
+            &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+            &mut ephemeral,
+        );
         let sealed = seal_secrets(
             &host.box_public_key,
             &ephemeral,
@@ -1282,7 +1284,10 @@ async fn instance_config(
     let trusted = instance.trust == NodeTrust::All && current.trust == NodeTrust::All;
     let sealed = if has_secrets && trusted {
         let mut ephemeral = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut ephemeral);
+        rand::Rng::fill_bytes(
+            &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+            &mut ephemeral,
+        );
         let sealed = seal_instance_secrets(
             &host.box_public_key,
             &ephemeral,

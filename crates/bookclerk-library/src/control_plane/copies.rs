@@ -28,7 +28,6 @@ use bookclerk_node_proto::{
     MAX_PROBE_BITRATE_KBPS,
 };
 use chrono::{DateTime, Duration, Utc};
-use rand::RngCore as _;
 use sea_orm::sea_query::Query;
 use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
 use zeroize::Zeroizing;
@@ -733,7 +732,10 @@ impl std::fmt::Debug for OpenedCopy {
 fn mint_token() -> Zeroizing<String> {
     use base64::Engine as _;
     let mut bytes = Zeroizing::new([0u8; 32]);
-    rand::rngs::OsRng.fill_bytes(bytes.as_mut_slice());
+    rand::Rng::fill_bytes(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        bytes.as_mut_slice(),
+    );
     Zeroizing::new(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes.as_slice()))
 }
 

@@ -77,7 +77,6 @@ use bookclerk_node_proto::{
 };
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt as _, StreamExt as _};
-use rand::{Rng as _, RngCore as _};
 use serde_json::json;
 use tokio::sync::{mpsc, watch, Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
@@ -659,7 +658,8 @@ async fn handshake(
         Ok(Some(row)) => row.library_id,
         Ok(None) | Err(_) => return Err(Refusal::auth("library_unavailable", Some(&node_id))),
     };
-    let nonce: [u8; NONCE_LEN] = rand::rngs::OsRng.gen();
+    let nonce: [u8; NONCE_LEN] =
+        rand::RngExt::random(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng));
     let challenge = Frame::new(
         hello.id,
         Body::Challenge {
@@ -712,7 +712,10 @@ async fn handshake(
     // A fresh owner box key per connection: the host seals token
     // write-backs to it.
     let mut owner_box_secret = Zeroizing::new([0u8; 32]);
-    rand::rngs::OsRng.fill_bytes(owner_box_secret.as_mut_slice());
+    rand::Rng::fill_bytes(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        owner_box_secret.as_mut_slice(),
+    );
     let box_key =
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(box_public_key(&owner_box_secret));
     // The welcome answers the auth frame, so it echoes its id.

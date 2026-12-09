@@ -75,9 +75,11 @@ export default defineConfig({
       use: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
     },
   ],
+  // The two `vite preview` servers below run from the same project, which
+  // Vite's command lock (8.4+) refuses unless each passes --bypass-lock.
   webServer: [
     {
-      command: `npx vite preview --outDir storybook-static --host 127.0.0.1 --port ${STORYBOOK_PORT} --strictPort`,
+      command: `npx vite preview --bypass-lock --outDir storybook-static --host 127.0.0.1 --port ${STORYBOOK_PORT} --strictPort`,
       cwd: path.join(import.meta.dirname, ".."),
       url: `http://127.0.0.1:${STORYBOOK_PORT}/index.json`,
       reuseExistingServer: !process.env.CI,
@@ -87,7 +89,7 @@ export default defineConfig({
     // answers its API requests from sample data. Needs `npm run
     // build:visual` first.
     {
-      command: `npx vite preview --outDir visual-dist --host 127.0.0.1 --port ${APP_PORT} --strictPort`,
+      command: `npx vite preview --bypass-lock --outDir visual-dist --host 127.0.0.1 --port ${APP_PORT} --strictPort`,
       cwd: path.join(import.meta.dirname, ".."),
       url: `http://127.0.0.1:${APP_PORT}/`,
       reuseExistingServer: !process.env.CI,
