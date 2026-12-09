@@ -436,7 +436,7 @@ pub fn interests(seeds: &[AxisSeed], previous: Option<&[Vec<f32>]>) -> Vec<Vec<u
 }
 
 /// Joins fine interests into broad groups: the merge step on where they
-/// point, the split of [`BROAD_LEAST`] to [`MAX_TASTE_AXES`] groups that
+/// point, the split of `BROAD_LEAST` (3) to [`MAX_TASTE_AXES`] groups that
 /// holds together best (the silhouette, an interest alone counting 0). Three interests or fewer are each a group.
 ///
 /// # Arguments

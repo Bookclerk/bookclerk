@@ -64,7 +64,7 @@ pub const SEMANTIC_PROFILE_FORMAT: u32 = 1;
 /// further book of their kind is expected, where 2 measured it from the
 /// works alone. 4: the works of sibling interests (whose centre reads as
 /// a further book of the axis's kind) no longer set the lower end
-/// ([`ScaleFloor::NotSiblings`]).
+/// (`ScaleFloor::NotSiblings`).
 pub const CALIBRATION_VERSION: u32 = 4;
 
 /// The share of a background (numerator, denominator) that sits
@@ -809,7 +809,7 @@ impl SemanticProfile {
     /// halfway between its own works and where a further book of its kind
     /// is expected. A sibling interest, one whose centre sits as close to
     /// the axis as a further book of its kind is expected to, does not
-    /// count among the other interests ([`ScaleFloor::NotSiblings`]): two
+    /// count among the other interests (`ScaleFloor::NotSiblings`): two
     /// interests split out of one kind of book must not make each other's
     /// books read as unrelated. With one, an axis
     /// whose own works, held out, sit no closer to it than the books of
