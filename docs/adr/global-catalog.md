@@ -186,20 +186,27 @@ sees the name:
   their spelling.
 - Kinds are `title`, `person` and `series`, stored as scheme codes 16, 18
   and 20 (one more for the phonetic key), above the identifier schemes.
+- People and series get folds of their own before hashing. A person's
+  life dates are dropped, `Last, First` becomes `First Last`, and runs of
+  initials join, so "Tolkien, J. R. R., 1892-1973", "J.R.R. Tolkien" and
+  "JRR Tolkien" are one name. A series loses the numbering after it
+  ("Discworld ; 12", "Harry Potter #3") and a last word "series"; a list
+  item that is only numbering ("v. 3") gets no key.
 - A node hashes the name itself and sends the 20-bit prefixes of both
   keys. It ranks what comes back exact before phonetic, then checks the
   candidates against their records.
 - A name key's rows hold work ids (titles and series) or person ids
-  (people), so the scheme alone says what an id names. Title keys point at
-  the edition's work, and the import keeps one row per title and work
-  however many editions share it; an edition that names no work gets no
-  title keys. A name
+  (people), so the scheme alone says what an id names. Title and series
+  keys point at the edition's work, and the import keeps one row per name
+  and work however many editions share it; an edition that names no work
+  gets no name keys. A name
   key keeps at most 256 rows, so a title as common as "Poems" cannot put
   thousands of rows behind one lookup.
 
-The first step indexes edition titles, with and without their subtitles,
-from the editions dump. People and series join when the authors and works
-dumps are imported.
+The import keys edition titles, with and without their subtitles, and up
+to 8 series statements of each edition from the editions dump, and each
+author's name and up to 8 alternate names (pen names, other spellings)
+from the authors dump, pointing at the author's person id.
 
 Prefix search for autocomplete cannot use hashed keys, so it gets a second
 layout in the same bucket: Parquet files of (normalized name, kind,
@@ -250,6 +257,7 @@ Measured on a 40 MB slice of a real editions dump (184,569 editions):
 | Identifiers | 2.26 per edition |
 | Index size | 36.9 bytes a row (about 4.8 GB for the full dump's identifiers) |
 | Title keys | 2.8 rows an edition on the sample, against 2.3 identifier rows; the index roughly doubles before titles fold into works |
+| Series keys | 16% of editions carry a series; 0.39 rows an edition after folding into works |
 | Records | about 115 bytes an edition (about 6.3 GB) |
 | Index write | 2 s per 416,000 rows with hyparquet-writer |
 | Lookup | 55 KB read after the footer, about 5 ms to decode |
@@ -258,9 +266,11 @@ DuckDB writes the same files about twelve times faster, but needs a job
 outside Workers; the Workflow writes them itself.
 
 The Workflow (`import-workflow.ts`, steps in `ol-import.ts`) is started
-by hand with a generation name and the URL of one dated dump, never a
-`latest` link, so every range it reads comes from the same file. It runs
-in three phases:
+by hand with a generation name, the URL of one dated editions dump and,
+optionally, the authors dump of the same date; never a `latest` link, so
+every range it reads comes from the same file. The authors dump is decoded
+after the editions dump, its steps numbered on from theirs, and its runs
+merge with the editions' runs. It runs in three phases:
 
 1. **Decode.** Each step fetches 8 MB of the gzip dump from the previous
    step's checkpoint, decodes about 16 MB of text, parses the lines, and

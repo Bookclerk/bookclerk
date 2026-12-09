@@ -6,12 +6,14 @@
 // second implementation: only letters, digits and single spaces, no
 // combining marks, lowercase, at most MAX_NAME long, and a fixed point.
 // The phonetic form keeps the word count and codes ASCII words in a small
-// alphabet.
+// alphabet. kindName's person and series spellings keep the same charset
+// and length, and a person's spelling leaves no single-letter words side
+// by side (initials are joined).
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { MAX_NAME, normalizeName, phoneticName } from "./names.ts";
+import { kindName, MAX_NAME, normalizeName, phoneticName } from "./names.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 
 /** Fragments the mutator splices in. */
@@ -33,6 +35,10 @@ const FRAGMENTS = [
   "\ud83d",
   "ﬁ",
   "①",
+  ",",
+  ", 1900-1980",
+  " ; v. 3",
+  "J. ",
   "٣",
 ];
 
@@ -61,6 +67,15 @@ function check(raw: string, label: string): void {
       assert.ok(/^[a-z0X]+$/.test(codes[i] ?? ""), `${label}: code of ${word}`);
     else assert.equal(codes[i], word, `${label}: ${word} kept`);
   });
+  for (const kind of ["person", "series"] as const) {
+    const k = kindName(kind, raw);
+    if (k === undefined) continue;
+    assert.ok(k.length > 0 && k.length <= MAX_NAME, `${label}: ${kind} length`);
+    assert.ok(/^[\p{L}\p{N}]+( [\p{L}\p{N}]+)*$/u.test(k), `${label}: ${kind} charset`);
+    assert.equal(k.toLowerCase(), k, `${label}: ${kind} lowercase`);
+    if (kind === "person")
+      assert.ok(!/(^| )[a-z] [a-z]( |$)/.test(k), `${label}: initials joined in ${k}`);
+  }
 }
 
 describe("normalizeName fuzz", () => {

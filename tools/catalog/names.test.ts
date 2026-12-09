@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { indexKey } from "./identifiers.ts";
-import { NAME_KINDS, nameKeys, normalizeName, phoneticName } from "./names.ts";
+import { kindName, NAME_KINDS, nameKeys, normalizeName, phoneticName } from "./names.ts";
 
 describe("normalizeName", () => {
   it("folds case, accents, punctuation and leading articles", () => {
@@ -55,6 +55,42 @@ describe("phoneticName", () => {
   it("keeps words with digits or other scripts", () => {
     assert.equal(phoneticName("catch 22"), "ktX 22");
     assert.equal(phoneticName("шерлок"), "шерлок");
+  });
+});
+
+describe("kindName", () => {
+  it("keys a person's usual spellings alike", () => {
+    for (const name of [
+      "Tolkien, J. R. R., 1892-1973",
+      "J.R.R. Tolkien",
+      "JRR Tolkien",
+      "j r r tolkien",
+    ])
+      assert.equal(kindName("person", name), "jrr tolkien", name);
+    assert.equal(kindName("person", "Twain, Mark, 1835-1910."), "mark twain");
+    assert.equal(kindName("person", "Smith, John, b. 1950"), "john smith");
+    assert.equal(kindName("person", "Le Guin, Ursula K."), "ursula k le guin");
+    // A single letter inside another script's word is not an initial.
+    assert.equal(kindName("person", "жa b"), "жa b");
+    assert.equal(kindName("person", "1900-1980"), "1900 1980");
+    assert.equal(kindName("person", ", "), undefined);
+  });
+
+  it("drops a series' numbering and a last word series", () => {
+    assert.equal(kindName("series", "Discworld ; 12"), "discworld");
+    assert.equal(kindName("series", "Discworld series"), "discworld");
+    assert.equal(kindName("series", "Harry Potter #3"), "harry potter");
+    assert.equal(
+      kindName("series", "East European monographs ; no. 468"),
+      "east european monographs",
+    );
+    assert.equal(kindName("series", "Series"), "series");
+    for (const numbering of ["v. 3", "1981", "no. 468", "(Book 2)"])
+      assert.equal(kindName("series", numbering), undefined, numbering);
+  });
+
+  it("leaves titles as normalizeName spells them", () => {
+    assert.equal(kindName("title", "The Hobbit, 2"), normalizeName("The Hobbit, 2"));
   });
 });
 

@@ -46,6 +46,8 @@ export interface EditionRecord {
   readonly works: readonly string[];
   /** Author ids (`OL1A`). */
   readonly authors: readonly string[];
+  /** Series statements as written, numbering included (`Discworld ; 12`). */
+  readonly series: readonly string[];
   /** Language codes (`eng`). */
   readonly languages: readonly string[];
   /** Open Library cover ids. */
@@ -80,6 +82,8 @@ export interface AuthorRecord {
   readonly revision: number;
   /** Name, possibly empty. */
   readonly name: string;
+  /** Other names the author is known by (pen names, other spellings). */
+  readonly alternateNames: readonly string[];
 }
 
 /** A merged record pointing at its survivor. */
@@ -279,7 +283,13 @@ export function parseDumpLine(line: string): ParseResult {
     case "/type/author":
       return {
         ok: true,
-        record: { type: "author", olid, revision, name: text(json["name"]) ?? "" },
+        record: {
+          type: "author",
+          olid,
+          revision,
+          name: text(json["name"]) ?? "",
+          alternateNames: list(json["alternate_names"], text),
+        },
       };
     case "/type/work":
       return {
@@ -324,6 +334,7 @@ export function parseDumpLine(line: string): ParseResult {
           ...(pages === undefined ? {} : { pages }),
           works: list(json["works"], (w) => ref(w, "/works/", "W")),
           authors: list(json["authors"], (a) => ref(a, "/authors/", "A")),
+          series: list(json["series"], text),
           languages: list(json["languages"], (l) => ref(l, "/languages/", "M")),
           covers: list(json["covers"], (c) =>
             Number.isInteger(c) && (c as number) > 0 ? (c as number) : undefined,

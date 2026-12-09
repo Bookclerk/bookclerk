@@ -27,7 +27,7 @@ plugin. The design is in the
 | `inflate.ts` | Resumable gzip decoder that stops at DEFLATE block boundaries |
 | `parquet-index.ts` | The identifier index as Parquet files: writing and lookups by row group |
 | `index-runs.ts` | Packed, sorted index rows the import writes between steps |
-| `ol-import.ts` | The Open Library import's steps: decode, partition, publish |
+| `ol-import.ts` | The Open Library import's steps: decode (editions, then authors), merge, partition, publish |
 | `import-workflow.ts` | The import as a Workflow, over the bucket and HTTP range reads |
 | `scripts/measure-dump.ts` | Measures decoding, parsing and the index on a dump sample |
 

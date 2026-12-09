@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { indexKey, SCHEMES, INDEX_SHARDS } from "./identifiers.ts";
-import { openLibraryEditionId, openLibraryWorkId } from "./ids.ts";
+import { openLibraryEditionId, openLibraryPersonId, openLibraryWorkId } from "./ids.ts";
 import { crc32, InflateError } from "./inflate.ts";
 import { capNameRows, packRows, sortPacked } from "./index-runs.ts";
 import { nameKeys } from "./names.ts";
@@ -18,6 +18,8 @@ import {
   decodeState,
   decodeStep,
   encodeState,
+  MAX_ALTERNATE_NAMES,
+  MAX_SERIES,
   MERGE_GROUP,
   mergeGroups,
   mergeStep,
@@ -166,10 +168,48 @@ function dumpText(count: number, seed: number): string {
       // A shared title folds into one row per work.
       const title = rand() < 0.2 ? "The Common Title" : `${word()} ${word()} é`;
       const subtitle = rand() < 0.2 ? `,"subtitle":"${word()}"` : "";
+      // Series statements as Open Library writes them, numbering and all.
+      const series =
+        rand() < 0.2
+          ? `,"series":["${rand() < 0.5 ? "Common Series ;" : word()}","v. ${n % 9}"]`
+          : "";
       const works =
         rand() < 0.1 ? "" : `"works":[{"key":"/works/OL${1 + Math.floor(rand() * 50)}W"}],`;
-      const body = `{"title":"${title}"${subtitle},${works}"lccn":["${n}"]${isbn}}`;
+      const body = `{"title":"${title}"${subtitle}${series},${works}"lccn":["${n}"]${isbn}}`;
       lines.push(`/type/edition\t/books/OL${n}M\t2\t2020-01-01\t${body}`);
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
+/**
+ * An authors dump: authors with random names, some with alternate names
+ * (more than are keyed), plus a few redirects and junk lines.
+ *
+ * @param count - Lines.
+ * @param seed - PRNG seed.
+ * @returns The dump text.
+ */
+function authorsText(count: number, seed: number): string {
+  const rand = rng(seed);
+  const word = (): string =>
+    Array.from({ length: 3 + Math.floor(rand() * 8) }, () =>
+      String.fromCharCode(97 + Math.floor(rand() * 26)),
+    ).join("");
+  const lines: string[] = [];
+  for (let n = 1; n <= count; n++) {
+    const r = rand();
+    if (r < 0.05) lines.push("junk");
+    else if (r < 0.1)
+      lines.push(`/type/redirect\t/authors/OL${n}A\t1\t2020-01-01\t{"location":"/authors/OL1A"}`);
+    else {
+      const alternates =
+        rand() < 0.2
+          ? `,"alternate_names":[${Array.from({ length: 12 }, () => `"${word()}, ${word()}"`).join(",")}]`
+          : "";
+      lines.push(
+        `/type/author\t/authors/OL${n}A\t3\t2020-01-01\t{"name":"${word()} ${word()}"${alternates}}`,
+      );
     }
   }
   return lines.join("\n") + "\n";
@@ -185,6 +225,16 @@ async function expectedRows(text: string): Promise<Uint8Array> {
   const rows: IndexRow[] = [];
   for (const line of text.split("\n")) {
     const parsed = parseDumpLine(line);
+    if (parsed.ok && parsed.record.type === "author") {
+      const person = (await openLibraryPersonId(parsed.record.olid)).bytes;
+      for (const name of [
+        parsed.record.name,
+        ...parsed.record.alternateNames.slice(0, MAX_ALTERNATE_NAMES),
+      ])
+        for (const { key, scheme } of await nameKeys("person", name))
+          rows.push({ key, scheme, cid: person });
+      continue;
+    }
     if (!parsed.ok || parsed.record.type !== "edition") continue;
     const record = parsed.record;
     const cid = (await openLibraryEditionId(record.olid)).bytes;
@@ -198,6 +248,9 @@ async function expectedRows(text: string): Promise<Uint8Array> {
       ...(record.subtitle === undefined ? [] : [`${record.title} ${record.subtitle}`]),
     ]))
       for (const { key, scheme } of await nameKeys("title", title))
+        rows.push({ key, scheme, cid: workCid });
+    for (const series of record.series.slice(0, MAX_SERIES))
+      for (const { key, scheme } of await nameKeys("series", series))
         rows.push({ key, scheme, cid: workCid });
   }
   return capNameRows(sortPacked(packRows(rows)));
@@ -242,6 +295,7 @@ async function publishedRows(store: MemoryStore): Promise<Uint8Array> {
 describe("Open Library import", () => {
   it("builds the same index as parsing the whole dump, over many steps", async () => {
     const text = dumpText(1500, 11);
+    const authors = authorsText(400, 12);
     const file = storedGzip(new TextEncoder().encode(text), 5_000);
     const store = new MemoryStore();
     const names: string[] = [];
@@ -251,11 +305,15 @@ describe("Open Library import", () => {
       store,
       memorySource(file),
       SMALL,
+      "import",
+      memorySource(storedGzip(new TextEncoder().encode(authors), 3_000)),
     );
     assert.ok(summary.steps > 10, `only ${summary.steps} steps`);
     assert.ok((summary.skipped.fields ?? 0) > 0);
     assert.ok(summary.editions > 1000);
-    const expected = await expectedRows(text);
+    assert.ok(summary.people > 300);
+    assert.ok(names.some((n) => n.startsWith("decode authors ")));
+    const expected = await expectedRows(text + authors);
     assert.equal(summary.rows >= expected.length / 33, true);
     assert.deepEqual(await publishedRows(store), expected);
     assert.ok(names.includes("publish") && names.includes("partition 255"));
@@ -392,6 +450,8 @@ describe("Open Library import", () => {
     };
     assert.deepEqual(parseImportParams(ok), ok);
     assert.ok(parseImportParams({ ...ok, url: "https://ia800.us.archive.org/x.gz" }));
+    const withAuthors = { ...ok, authorsUrl: "https://archive.org/authors.txt.gz" };
+    assert.deepEqual(parseImportParams(withAuthors), withAuthors);
     for (const bad of [
       null,
       "x",
@@ -404,6 +464,9 @@ describe("Open Library import", () => {
       { ...ok, url: "https://openlibrary.org/data/ol_dump_editions_latest.txt.gz" },
       { ...ok, url: "https://archive.org/x.gz?a=1" },
       { ...ok, url: "https://u@archive.org/x.gz" },
+      { ...ok, authorsUrl: 3 },
+      { ...ok, authorsUrl: "https://example.com/authors.txt.gz" },
+      { ...ok, authorsUrl: ok.url },
     ])
       assert.equal(parseImportParams(bad), undefined);
   });

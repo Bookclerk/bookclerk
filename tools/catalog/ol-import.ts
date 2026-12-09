@@ -34,7 +34,7 @@ import {
   type Checkpoint,
 } from "./inflate.ts";
 import { indexKey, SCHEMES, INDEX_SHARDS } from "./identifiers.ts";
-import { openLibraryEditionId, openLibraryWorkId } from "./ids.ts";
+import { openLibraryEditionId, openLibraryPersonId, openLibraryWorkId } from "./ids.ts";
 import {
   buildRun,
   PARTITIONS,
@@ -46,7 +46,7 @@ import {
   unpackRows,
   validOffsets,
 } from "./index-runs.ts";
-import { nameKeys } from "./names.ts";
+import { nameKeys, type NameKind } from "./names.ts";
 import { parseDumpLine, type SkipReason } from "./ol-dump.ts";
 import { writeIndexFile, type IndexRow } from "./parquet-index.ts";
 import { indexPath, MANIFEST_KEY } from "./storage.ts";
@@ -179,6 +179,12 @@ export interface ImportParams {
    * archive.org; never a `latest` link, which moves to the next dump.
    */
   readonly url: string;
+  /**
+   * HTTPS URL of the authors dump of the same date, under the same rules;
+   * its names become person keys. Optional: without it the generation has
+   * no person keys.
+   */
+  readonly authorsUrl?: string;
 }
 
 /** Hosts the dump may be fetched from: Open Library and its archive.org mirror. */
@@ -192,15 +198,32 @@ const DUMP_HOSTS = /^(?:openlibrary\.org|archive\.org|[a-z0-9-]+\.us\.archive\.o
  */
 export function parseImportParams(value: unknown): ImportParams | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { generation, url } = value as Record<string, unknown>;
+  const { generation, url, authorsUrl } = value as Record<string, unknown>;
   if (typeof generation !== "string" || !/^[a-z0-9-]{1,40}$/.test(generation)) return undefined;
-  if (typeof url !== "string" || !URL.canParse(url)) return undefined;
+  if (!dumpUrl(url)) return undefined;
+  if (authorsUrl === undefined) return { generation, url };
+  if (!dumpUrl(authorsUrl) || authorsUrl === url) return undefined;
+  return { generation, url, authorsUrl };
+}
+
+/**
+ * Whether a value is a URL a dump may be fetched from: HTTPS on an allowed
+ * host, no port, query or user, and not a `latest` link.
+ *
+ * @param url - Untrusted value.
+ * @returns True when it is.
+ */
+function dumpUrl(url: unknown): url is string {
+  if (typeof url !== "string" || !URL.canParse(url)) return false;
   const parsed = new URL(url);
-  if (parsed.protocol !== "https:" || !DUMP_HOSTS.test(parsed.hostname) || parsed.port !== "")
-    return undefined;
-  if (/latest/i.test(parsed.pathname) || parsed.search !== "" || parsed.username !== "")
-    return undefined;
-  return { generation, url };
+  return (
+    parsed.protocol === "https:" &&
+    DUMP_HOSTS.test(parsed.hostname) &&
+    parsed.port === "" &&
+    !/latest/i.test(parsed.pathname) &&
+    parsed.search === "" &&
+    parsed.username === ""
+  );
 }
 
 /** Lines skipped, by reason. */
@@ -212,6 +235,8 @@ export interface DecodeResult {
   readonly done: boolean;
   /** Editions read in this step. */
   readonly editions: number;
+  /** Authors read in this step. */
+  readonly people: number;
   /** Index rows written in this step. */
   readonly rows: number;
   /** Partition offsets of this step's run (index-runs.ts). */
@@ -333,44 +358,98 @@ export function decodeState(bytes: Uint8Array): DecodeState {
   };
 }
 
+/** Most alternate names of one author that get keys. */
+export const MAX_ALTERNATE_NAMES = 8;
+
+/** Most series statements of one edition that get keys. */
+export const MAX_SERIES = 8;
+
 /**
- * Index rows of one dump line: one per identifier of an edition, plus the
- * exact and phonetic keys of its title (and of its title with its
- * subtitle). Title keys point at the edition's work, so the partition sort
- * folds the editions of a work into one row per title; an edition that
- * names no work gets no title keys.
+ * Pushes the name keys of some names onto rows, all pointing at one id.
+ *
+ * @param rows - Rows to add to.
+ * @param kind - What the names name.
+ * @param names - The names; duplicates add duplicate rows, which the run
+ *   sort folds.
+ * @param cid - The id the rows point at.
+ */
+async function pushNames(
+  rows: IndexRow[],
+  kind: NameKind,
+  names: Iterable<string>,
+  cid: Uint8Array,
+): Promise<void> {
+  for (const name of new Set(names))
+    for (const { key, scheme } of await nameKeys(kind, name)) rows.push({ key, scheme, cid });
+}
+
+/** What one dump line gave the index. */
+interface LineRows {
+  /** What the line was. */
+  readonly kind: "edition" | "person";
+  /** Its rows. */
+  readonly rows: IndexRow[];
+}
+
+/**
+ * Index rows of one dump line.
+ *
+ * - An edition gets one row per identifier, pointing at itself, and the
+ *   exact and phonetic keys of its title (and of its title with its
+ *   subtitle) and of its series, pointing at its work, so the partition
+ *   sort folds the editions of a work into one row per name. An edition
+ *   that names no work gets no name keys: name rows hold work or person
+ *   ids only, so a row's scheme alone says what its id names.
+ * - An author gets the keys of its name and of up to MAX_ALTERNATE_NAMES
+ *   other names, pointing at its person id.
  *
  * @param line - The line.
  * @param skipped - Skip counts to add to.
- * @returns The rows, empty for a line that is not an edition.
+ * @returns The rows, or undefined for a line that is neither.
  */
-async function lineRows(line: string, skipped: SkipCounts): Promise<IndexRow[] | undefined> {
+async function lineRows(line: string, skipped: SkipCounts): Promise<LineRows | undefined> {
   const parsed = parseDumpLine(line);
   if (!parsed.ok) {
     skipped[parsed.reason] = (skipped[parsed.reason] ?? 0) + 1;
     return undefined;
   }
   const record = parsed.record;
-  if (record.type !== "edition") return undefined;
+  const rows: IndexRow[] = [];
+  switch (record.type) {
+    case "author": {
+      const cid = (await openLibraryPersonId(record.olid)).bytes;
+      await pushNames(
+        rows,
+        "person",
+        [record.name, ...record.alternateNames.slice(0, MAX_ALTERNATE_NAMES)],
+        cid,
+      );
+      return { kind: "person", rows };
+    }
+    case "edition":
+      break;
+    case "work":
+    case "redirect":
+    case "delete":
+      return undefined;
+  }
   const cid = (await openLibraryEditionId(record.olid)).bytes;
-  const rows: IndexRow[] = await Promise.all(
+  for (const row of await Promise.all(
     record.identifiers.map(async (id) => ({
       key: await indexKey(id),
       scheme: SCHEMES[id.scheme],
       cid,
     })),
-  );
-  // Title rows hold work ids only, so a row's scheme alone says what its id
-  // names; an edition without a work gets none.
+  ))
+    rows.push(row);
   const work = record.works[0];
-  if (work === undefined) return rows;
+  if (work === undefined) return { kind: "edition", rows };
   const workCid = (await openLibraryWorkId(work)).bytes;
-  const titles = new Set([record.title]);
-  if (record.subtitle !== undefined) titles.add(`${record.title} ${record.subtitle}`);
-  for (const title of titles)
-    for (const { key, scheme } of await nameKeys("title", title))
-      rows.push({ key, scheme, cid: workCid });
-  return rows;
+  const titles = [record.title];
+  if (record.subtitle !== undefined) titles.push(`${record.title} ${record.subtitle}`);
+  await pushNames(rows, "title", titles, workCid);
+  await pushNames(rows, "series", record.series.slice(0, MAX_SERIES), workCid);
+  return { kind: "edition", rows };
 }
 
 /**
@@ -414,6 +493,8 @@ async function firstState(source: Source): Promise<DecodeState> {
  * @param generation - The generation being built.
  * @param step - This step's number, from 0.
  * @param limits - Step sizes; DEFAULT_LIMITS unless a test needs others.
+ * @param first - The step that starts this dump: it decodes from the gzip
+ *   header, and later steps from the state the step before saved.
  * @returns What the step wrote.
  * @throws InflateError when the dump is not valid gzip, and Error when a
  *   DEFLATE block does not fit in one fetch or the previous state is missing.
@@ -424,9 +505,10 @@ export async function decodeStep(
   generation: string,
   step: number,
   limits: DecodeLimits = DEFAULT_LIMITS,
+  first = 0,
 ): Promise<DecodeResult> {
   let state: DecodeState;
-  if (step === 0) {
+  if (step === first) {
     state = await firstState(source);
   } else {
     const saved = await store.get(scratchPath(generation, "state", step - 1));
@@ -485,14 +567,16 @@ export async function decodeStep(
   const decoder = new TextDecoder();
   const rows: IndexRow[] = [];
   let editions = 0;
+  let people = 0;
   while (start < end) {
     const newline = bytes.indexOf(0x0a, start);
     const stop = newline < 0 || newline >= end ? end : newline;
     if (stop > start) {
       const found = await lineRows(decoder.decode(bytes.subarray(start, stop)), skipped);
       if (found !== undefined) {
-        editions++;
-        for (const row of found) rows.push(row);
+        if (found.kind === "edition") editions++;
+        else people++;
+        for (const row of found.rows) rows.push(row);
       }
     }
     start = stop + 1;
@@ -506,6 +590,7 @@ export async function decodeStep(
   return {
     done: checkpoint.done,
     editions,
+    people,
     rows: run.bytes.length / ROW_BYTES,
     offsets: run.offsets,
     skipped,
@@ -707,6 +792,8 @@ export interface ImportSummary {
   readonly steps: number;
   /** Editions read. */
   readonly editions: number;
+  /** Authors read. */
+  readonly people: number;
   /** Index rows written. */
   readonly rows: number;
   /** Lines skipped, by reason. */
@@ -719,12 +806,14 @@ export interface ImportSummary {
  * @param params - What to import.
  * @param step - Runs the steps.
  * @param store - The bucket.
- * @param source - The dump.
+ * @param source - The editions dump.
  * @param limits - Decoding step sizes; DEFAULT_LIMITS unless a test needs others.
  * @param owner - Who is importing (the Workflow instance id); only that
  *   owner may build the generation.
+ * @param authors - The authors dump, decoded after the editions; none when
+ *   the import has no authorsUrl.
  * @returns A summary.
- * @throws Error when the dump needs more than MAX_DECODE_STEPS steps.
+ * @throws Error when the dumps need more than MAX_DECODE_STEPS steps.
  */
 export async function runImport(
   params: ImportParams,
@@ -733,24 +822,34 @@ export async function runImport(
   source: Source,
   limits: DecodeLimits = DEFAULT_LIMITS,
   owner = "import",
+  authors?: Source,
 ): Promise<ImportSummary> {
   const { generation } = params;
   await step.do("check generation", () => checkGenerationStep(store, generation, owner));
   const runs: number[][] = [];
   let editions = 0;
+  let people = 0;
   let rows = 0;
   const skipped: SkipCounts = {};
-  for (let n = 0; ; n++) {
-    if (n >= MAX_DECODE_STEPS) throw new Error("the dump needs too many decoding steps");
-    const result = await step.do(`decode ${n}`, () =>
-      decodeStep(store, source, generation, n, limits),
-    );
-    runs.push(result.offsets);
-    editions += result.editions;
-    rows += result.rows;
-    for (const [reason, count] of Object.entries(result.skipped) as [keyof SkipCounts, number][])
-      skipped[reason] = (skipped[reason] ?? 0) + count;
-    if (result.done) break;
+  // Each dump's steps continue the numbering, so every run and state has
+  // its own scratch object; a dump's first step starts from its header.
+  const dumps: [string, Source][] = [["decode", source]];
+  if (authors !== undefined) dumps.push(["decode authors", authors]);
+  for (const [label, dump] of dumps) {
+    const first = runs.length;
+    for (let n = first; ; n++) {
+      if (n >= MAX_DECODE_STEPS) throw new Error("the dumps need too many decoding steps");
+      const result = await step.do(`${label} ${n}`, () =>
+        decodeStep(store, dump, generation, n, limits, first),
+      );
+      runs.push(result.offsets);
+      editions += result.editions;
+      people += result.people;
+      rows += result.rows;
+      for (const [reason, count] of Object.entries(result.skipped) as [keyof SkipCounts, number][])
+        skipped[reason] = (skipped[reason] ?? 0) + count;
+      if (result.done) break;
+    }
   }
   const merged: number[][] = [];
   for (const [g, { first, runs: group }] of mergeGroups(runs).entries()) {
@@ -764,5 +863,5 @@ export async function runImport(
   for (let n = 0; ; n++) {
     if (await step.do(`cleanup ${n}`, () => cleanupStep(store, generation))) break;
   }
-  return { generation, steps: runs.length, editions, rows, skipped };
+  return { generation, steps: runs.length, editions, people, rows, skipped };
 }

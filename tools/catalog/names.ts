@@ -181,6 +181,51 @@ export function phoneticName(normalized: string): string {
     .join(" ");
 }
 
+/** A person's life dates after the name, such as `, 1892-1973`. */
+const LIFE_DATES = /,\s*(?:b\.\s*|d\.\s*|ca\.\s*)?\d{3,4}\??\s*-?\s*(?:\d{3,4}\??)?\.?\s*$/i;
+
+/**
+ * Numbering after a series name, such as ` ; v. 3`, ` #12` or `, no. 468`,
+ * or a list item that is only numbering, such as `v. 3` or `1981`.
+ */
+const SERIES_NUMBER =
+  /[\s;,:.#(]*(?:(?:v|vol|volume|no|nr|number|bk|book|bd|band|t|tome|pt|part)\.?\s*)?\d+[a-z]?\)?\.?\s*$/i;
+
+/**
+ * A name in the one spelling its kind is keyed under: normalizeName, plus
+ * folds that only make sense for that kind.
+ *
+ * - People: life dates are dropped, `Last, First` becomes `First Last`, and
+ *   runs of single-letter words join, so `Tolkien, J. R. R., 1892-1973`,
+ *   `J.R.R. Tolkien` and `JRR Tolkien` share one key.
+ * - Series: numbering after the name is dropped, and so is a last word
+ *   `series`, so `Discworld ; 12` and `Discworld series` key as `discworld`;
+ *   an item that is only numbering keys as nothing.
+ *
+ * @param kind - What the name names.
+ * @param text - Untrusted text.
+ * @returns The keyed spelling, or undefined when nothing is left.
+ */
+export function kindName(kind: NameKind, text: string): string | undefined {
+  switch (kind) {
+    case "title":
+      return normalizeName(text);
+    case "person": {
+      let raw = cap(text, MAX_INPUT).replace(LIFE_DATES, "");
+      const parts = raw.split(",");
+      if (parts.length === 2) raw = `${parts[1] ?? ""} ${parts[0] ?? ""}`;
+      const normalized = normalizeName(raw);
+      if (normalized === undefined) return undefined;
+      return normalized.replace(/(?<=^| )([a-z]) (?=[a-z](?: |$))/g, "$1");
+    }
+    case "series": {
+      const normalized = normalizeName(cap(text, MAX_INPUT).replace(SERIES_NUMBER, ""));
+      if (normalized === undefined) return undefined;
+      return normalized.endsWith(" series") ? normalized.slice(0, -" series".length) : normalized;
+    }
+  }
+}
+
 /**
  * 16-byte SHA-256 prefix of a label, as identifiers.ts indexKey makes.
  *
@@ -204,7 +249,7 @@ async function hashKey(label: string): Promise<Uint8Array> {
  * @returns The keys, exact first; empty when the name normalizes to nothing.
  */
 export async function nameKeys(kind: NameKind, text: string): Promise<NameKey[]> {
-  const normalized = normalizeName(text);
+  const normalized = kindName(kind, text);
   if (normalized === undefined) return [];
   const code = NAME_KINDS[kind];
   return [
