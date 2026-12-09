@@ -14,7 +14,10 @@
 
 use bookclerk_plugin_abi::db_locks::{ordered_lock_keys, postgres_skip_locked_claim};
 use bookclerk_plugin_abi::TxnLockName;
-use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, Statement};
+use sea_orm::{
+    ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr,
+    IsolationLevel, Statement, TransactionTrait,
+};
 
 /// The statement that takes `locks` on PostgreSQL, or `None` when there is
 /// nothing to take or the engine needs no statement.
@@ -53,6 +56,26 @@ pub async fn acquire_txn_locks<C: ConnectionTrait>(
             .await?;
     }
     Ok(())
+}
+
+/// Begins a transaction on `db` that may take named locks after reads: on
+/// PostgreSQL it runs `READ COMMITTED` whatever the database's default, so
+/// every statement after a lock reads what committed before it started;
+/// other engines begin as usual.
+///
+/// For the host's in-process fallbacks, which take their locks partway
+/// through a transaction they began themselves.
+///
+/// # Errors
+///
+/// Returns the engine's error when the transaction cannot begin.
+pub async fn begin_for_locks(db: &DatabaseConnection) -> Result<DatabaseTransaction, DbErr> {
+    if db.get_database_backend() == DatabaseBackend::Postgres {
+        db.begin_with_config(Some(IsolationLevel::ReadCommitted), None)
+            .await
+    } else {
+        db.begin().await
+    }
 }
 
 /// `lowered` with the skip-locked clause a claim gets on `backend`: the

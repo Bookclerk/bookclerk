@@ -86,7 +86,27 @@ async fn postgres_planned_reserves_respect_quota() {
 #[tokio::test]
 #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
 async fn postgres_a_reservation_that_waited_counts_the_holders_bytes_under_repeatable_read() {
-    let store = planned_store_with_default_isolation(Some("repeatable read")).await;
+    waiting_reservation_counts_the_holders_bytes(
+        planned_store_with_default_isolation(Some("repeatable read")).await,
+    )
+    .await;
+}
+
+/// The in-process fallback (no atomic backend) begins `READ COMMITTED` too,
+/// so its reservation also counts bytes committed while it waited.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_an_in_process_reservation_that_waited_counts_the_holders_bytes() {
+    waiting_reservation_counts_the_holders_bytes(Arc::new(
+        postgres_test_store_with_default_isolation(Some("repeatable read")).await,
+    ))
+    .await;
+}
+
+/// Holds the job-queue lock while a reservation of 80 of 100 bytes waits,
+/// commits 80 bytes on another path, and asserts that the waiter fails on
+/// the quota.
+async fn waiting_reservation_counts_the_holders_bytes(store: Arc<LibraryStore>) {
     let EnqueueOutcome::Created { id } = store
         .enqueue_job(acquire_spec(None, None, 8))
         .await

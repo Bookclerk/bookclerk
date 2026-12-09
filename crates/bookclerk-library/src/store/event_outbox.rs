@@ -869,8 +869,11 @@ impl LibraryStore {
         // In-process fallback for a store opened without an atomic backend
         // (local tools and tests). Hosts attach the database plugin's named
         // atomic operation above; an external adapter refuses this `begin()`.
-        #[allow(clippy::disallowed_methods)]
-        let txn = self.db.begin().await.map_err(LibraryError::Orm)?;
+        // It runs `READ COMMITTED` on PostgreSQL, so reads after the named
+        // lock it takes see what committed while it waited.
+        let txn = bookclerk_db_exec::begin_for_locks(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
         match lease_next_event_delivery_on(
             &txn,
             self.leftover_in_process(),

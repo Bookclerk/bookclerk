@@ -6,7 +6,7 @@ use sea_orm::{
     ActiveModelTrait,
     ActiveValue::{NotSet, Set},
     ColumnTrait, Condition, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, StreamTrait, TransactionTrait,
+    QuerySelect, StreamTrait,
 };
 use uuid::Uuid;
 
@@ -84,8 +84,11 @@ impl LibraryStore {
         // In-process fallback for a store opened without an atomic backend
         // (local tools and tests). Hosts attach the database plugin's named
         // atomic operation above; an external adapter refuses this `begin()`.
-        #[allow(clippy::disallowed_methods)]
-        let txn = self.db.begin().await.map_err(LibraryError::Orm)?;
+        // It runs `READ COMMITTED` on PostgreSQL, so reads after the named
+        // lock it takes see what committed while it waited.
+        let txn = bookclerk_db_exec::begin_for_locks(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
         match enqueue_job_on(&txn, self.leftover_in_process(), spec).await {
             Ok(outcome) => {
                 txn.commit().await.map_err(LibraryError::Orm)?;
@@ -1458,8 +1461,11 @@ impl LibraryStore {
         // In-process fallback for a store opened without an atomic backend
         // (local tools and tests). Hosts attach the database plugin's named
         // atomic operation above; an external adapter refuses this `begin()`.
-        #[allow(clippy::disallowed_methods)]
-        let txn = self.db.begin().await.map_err(LibraryError::Orm)?;
+        // It runs `READ COMMITTED` on PostgreSQL, so reads after the named
+        // lock it takes see what committed while it waited.
+        let txn = bookclerk_db_exec::begin_for_locks(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
         match reserve_job_temp_path_on(
             &txn,
             self.leftover_in_process(),

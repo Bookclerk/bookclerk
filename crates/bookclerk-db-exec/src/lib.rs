@@ -90,7 +90,7 @@ pub use guest_receipt::{
     GUEST_RECEIPT_STATUS_OK, GUEST_RECEIPT_STUB_SUFFIX, GUEST_RECEIPT_WRAP_PREFIX,
     GUEST_RECEIPT_WRITE_GATE, GUEST_TYPED_REPLAY_PAYLOAD_MAX_BYTES,
 };
-pub use locks::acquire_txn_locks;
+pub use locks::{acquire_txn_locks, begin_for_locks};
 pub use lower::{
     lower_canonical_ddl_to_postgres, lower_canonical_ddl_to_postgres_with, lower_canonical_sql,
     lower_canonical_sql_typed, lower_canonical_to_postgres,
