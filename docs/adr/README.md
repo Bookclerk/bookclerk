@@ -115,8 +115,9 @@ a later change supersedes one, its **Status** says so.
   person joins another record only through a store id or a work they
   share, never by name alone, and a store id merges what names made.
 - [Global catalog](global-catalog.md): a shared catalog of book facts,
-  Open Library's dumps as Parquet files in R2 plus a D1 overlay of node
-  contributions, read by identifier in batches through one Worker.
+  Open Library's dumps as Parquet files in a private R2 bucket plus D1
+  for ratings, reviews and pending contributions, read in batches through
+  one Worker.
 
 ## Adding a record
 

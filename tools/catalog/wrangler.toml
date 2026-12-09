@@ -6,3 +6,26 @@ name = "bookclerk-catalog"
 main = "worker.ts"
 compatibility_date = "2026-12-01"
 workers_dev = false
+
+# The private catalog bucket: no public access, read only by this Worker.
+[[r2_buckets]]
+binding = "CATALOG"
+bucket_name = "bookclerk-catalog"
+
+# Per-key rate limits by access tier (lookup requests per minute).
+[[ratelimits]]
+name = "LIMIT_BASIC"
+namespace_id = "1001"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_CONTRIBUTOR"
+namespace_id = "1002"
+simple = { limit = 300, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_STEWARD"
+namespace_id = "1003"
+simple = { limit = 1200, period = 60 }
+
+# TOKEN_SECRET is a secret (wrangler secret put), never in this file.

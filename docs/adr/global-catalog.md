@@ -2,7 +2,8 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-09 (revised the same day: access through one
-  batching Worker, a private bucket, terms of service instead of CC0, and
+  batching Worker, a private bucket, D1 only for fast-changing data, terms
+  of service instead of CC0, and
   vector files)
 - **Related:** [Library data model](library-data-model.md),
   [Library catalog network](library-catalog-network.md),
@@ -51,18 +52,57 @@ expressions and editions are minted in the work's bucket, so the records
 of one work live in the same files. Ids are minted once and kept across
 imports.
 
-### Storage: Parquet bases in a private R2 bucket, a D1 overlay
+### Storage: stable data in R2, fast-changing data in D1
 
-The read-only bases, Open Library and Podcast Index, are Apache Parquet
-files in an R2 bucket that has no public access. The Worker reads them
-with range requests through
+Data goes to R2 when it is read far more than written and can wait an
+hour to change, and to D1 when it must change or disappear at once.
+
+R2 holds Apache Parquet files in a bucket with no public access, as
+immutable generations plus hourly delta files:
+
+- the bases imported from Open Library, Wikidata and Podcast Index
+  (works, expressions, editions, people, series and their relations);
+- the identifier and name indexes, vectors and descriptions;
+- contributed facts once they vest (vesting takes days of corroboration);
+- taste-signal neighbours, recomputed in batch from an R2 inbox.
+
+The Worker reads them with range requests through
 [hyparquet](https://github.com/hyparam/hyparquet), a dependency-free
 JavaScript reader, and keeps what it reads in Cloudflare's cache, so a
 repeated read costs neither a bucket operation nor egress.
 
-D1 holds only the mutable overlay: node contributions, merges, reviews
-and the credit ledger. The Worker exports overlay changes to R2 every hour
-as small Parquet delta files and reads the base plus recent deltas.
+One D1 database holds what changes often and needs transactions:
+
+- ratings (one row per patron token and edition) with running totals per
+  edition, expression and work, updated in the same transaction;
+- reviews, their moderation state, reports and takedowns, which must
+  vanish at once;
+- contribution intake: pending claims, corroboration counts, account
+  weights and slashing. A vested claim moves to the R2 deltas and is
+  deleted from D1;
+- the credit ledger: tiers, token issuance and, later, paid accounts.
+
+A lookup answers from R2 and adds ratings totals with one D1 query per
+batch, cached for a few minutes; reviews have their own paged route. At
+10 million ratings the database is about 1 to 2 GB, far under D1's 10 GB
+limit, and its writes stay inside the included allowance.
+
+Alternatives considered:
+
+- **All of it in D1.** A full identifier index is about 80 to 100
+  million rows across one or two databases near the 10 GB limit, and a
+  full load writes about 100 million rows (about $100).
+- **Nothing in D1.** Ratings, reviews and claims as R2 inbox files folded
+  in every hour. Cheap, but a takedown or a changed rating would wait for
+  the next fold, and counters need transactions.
+- **SQLite files read over HTTP** (sqlite-wasm-http). Standard indexes,
+  but three to five sequential requests per lookup, SQLite WASM on every
+  node, and a library with few users.
+- **A format of our own** (per-bucket files plus 65,536 hash-prefix
+  files). Works, but is code to write and maintain that Parquet already
+  provides.
+- **A managed database** (Turso, Neon) or a VPS. About $40 to $60 a month
+  at launch, or an operations burden, against a few dollars for R2.
 
 ### Access: one batching Worker
 
@@ -95,22 +135,6 @@ Alternatives considered:
 - **Vectorize** for embeddings. It counts every stored vector again each
   month as query usage, about $40 a month for one model at 10 million
   works, against cents for files.
-
-Alternatives considered:
-
-- **All of it in D1.** A full identifier index is about 80 to 100 million
-  rows (one or two databases), but every lookup then runs the Worker
-  (about $15 to $20 a month at 10,000 nodes instead of near zero), a full
-  load writes about 100 million rows (about $100), and the Worker would
-  see each exact identifier.
-- **SQLite files read over HTTP** (sqlite-wasm-http). Standard indexes,
-  but three to five sequential requests per lookup, SQLite WASM on every
-  node, and a library with few users.
-- **A format of our own** (per-bucket files plus 65,536 hash-prefix
-  files). Works, but is code to write and maintain that Parquet already
-  provides.
-- **A managed database** (Turso, Neon) or a VPS. About $40 to $60 a month
-  at launch, or an operations burden, against a few dollars for R2.
 
 ### Identifier index
 
@@ -186,7 +210,7 @@ cache warm:
   parsed or hashed; its key is only read to find deleted records. Most
   of the CPU goes only to the few percent of records that changed.
 - Changed records are published as delta files, the same format as the
-  hourly overlay deltas, so the base files and their cached copies stay
+  hourly delta files, so the base files and their cached copies stay
   as they are. The base is rewritten (compacted) every four months, or
   sooner if the deltas outgrow a tenth of it.
 - The previous generation of base files is deleted a week after a
@@ -288,7 +312,7 @@ in the plugin contract and all three SDKs together.
   $5 to $10 a month with storage and imports, and every read is counted
   against a key.
 - Updates to the base wait for the next import; node contributions
-  appear within an hour through the overlay deltas.
+  appear within an hour of vesting through the delta files; ratings and reviews at once through D1.
 - Every untrusted boundary here (dump lines, gzip data, identifiers, and
   later contribution batches and the plugin's reads) ships with fuzz
   tests in the Worker's own language, checked against an independent

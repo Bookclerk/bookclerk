@@ -2200,6 +2200,19 @@ The tests and corpora live in `tools/catalog/` (see the
   - Oracle: an accepted value is a fixed point of normalization and passes
     an independent check of its scheme (ISBN-13s recompute their check
     digit by the weighted sum; the rest match their published patterns).
+- **Access tokens** (`verifyToken` in `access.ts`). It reads a catalog
+  plugin's `Authorization` header.
+  - Test and corpus: `access.fuzz.test.ts`, `corpus/access_token/` (seeds
+    signed with `node:crypto`, outside the code under test).
+  - Oracle: an accepted header's MAC is reproduced by an independent
+    HMAC-SHA256 over its signed part, and its payload's JSON holds exactly
+    the fields returned, unexpired.
+- **Lookup bodies** (`parseLookupRequest` in `lookup-request.ts`). It reads
+  the body of a batched lookup.
+  - Test and corpus: `lookup-request.fuzz.test.ts`,
+    `corpus/lookup_request/`.
+  - Oracle: an independent validator accepts exactly the same bodies and
+    yields the same distinct prefixes in order.
 
 ### Member dashboard
 
