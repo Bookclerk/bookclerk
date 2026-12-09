@@ -8092,6 +8092,77 @@ var ObservabilityReplyCodec = {
     }
   }
 };
+var ObservabilityQueryCodec = {
+  dataWords: 3,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.sql ?? "");
+    s.setUint64(0, BigInt(v.startTimeUnixNano ?? 0));
+    s.setUint64(1, BigInt(v.endTimeUnixNano ?? 0));
+    s.setUint32(4, v.maxRows ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      sql: s.getText(0),
+      startTimeUnixNano: Number(s.getUint64(0)),
+      endTimeUnixNano: Number(s.getUint64(1)),
+      maxRows: s.getUint32(4)
+    };
+  }
+};
+var ObservabilityRowsCodec = {
+  dataWords: 1,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setTextList(0, v.columns ?? []);
+    s.setData(1, v.rows ?? EMPTY_BYTES);
+    s.setBool(0, v.truncated ?? false);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      columns: s.getTextList(0),
+      rows: s.getData(1),
+      truncated: s.getBool(0)
+    };
+  }
+};
+var ObservabilityQueryReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          ObservabilityRowsCodec.write(s.initStruct(0, 1, 2), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("ObservabilityQueryReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: ObservabilityRowsCodec.read(s.getStruct(0, 1, 2), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("ObservabilityQueryReply", disc);
+    }
+  }
+};
 var FetchedStreamCodec = {
   dataWords: 4,
   pointerCount: 5,
@@ -10391,6 +10462,34 @@ var ObservabilityDestinationMetricsResultsCodec = {
   read(s, caps) {
     return {
       result: ObservabilityReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationQueryParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.request != null) {
+      ObservabilityQueryCodec.write(s.initStruct(0, 3, 1), v.request, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      request: ObservabilityQueryCodec.read(s.getStruct(0, 3, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationQueryResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ObservabilityQueryReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ObservabilityQueryReplyCodec.read(s.getStruct(0, 1, 1), caps)
     };
   }
 };
@@ -14878,6 +14977,15 @@ function observabilitySpec(method, params, results) {
     ok: okObservabilityOutcome
   });
 }
+var okObservabilityRows = (value) => {
+  const v = value ?? {};
+  const rows = v.rows instanceof Uint8Array ? v.rows : new TextEncoder().encode(typeof v.rows === "string" ? v.rows : JSON.stringify(v.rows ?? []));
+  return okValue({
+    columns: asList(v.columns).map((c) => String(c)),
+    rows,
+    truncated: Boolean(v.truncated)
+  });
+};
 function queueResult(outcome) {
   switch (outcome.kind) {
     case "ack":
@@ -15411,7 +15519,14 @@ var METHODS = {
     health: withoutParams("observabilityDestination", "health", ObservabilityDestinationHealthParamsCodec, ObservabilityDestinationHealthResultsCodec, okHealth),
     logs: observabilitySpec("logs", ObservabilityDestinationLogsParamsCodec, ObservabilityDestinationLogsResultsCodec),
     traces: observabilitySpec("traces", ObservabilityDestinationTracesParamsCodec, ObservabilityDestinationTracesResultsCodec),
-    metrics: observabilitySpec("metrics", ObservabilityDestinationMetricsParamsCodec, ObservabilityDestinationMetricsResultsCodec)
+    metrics: observabilitySpec("metrics", ObservabilityDestinationMetricsParamsCodec, ObservabilityDestinationMetricsResultsCodec),
+    query: spec({
+      params: ObservabilityDestinationQueryParamsCodec,
+      results: ObservabilityDestinationQueryResultsCodec,
+      stub: "observabilityDestination",
+      call: (s, p, cx) => named(s, cx.host.bindContext(cx.ctx), "query", [p.request]),
+      ok: okObservabilityRows
+    })
   },
   MetadataFiles: {
     health: withoutParams("metadataFiles", "health", MetadataFilesHealthParamsCodec, MetadataFilesHealthResultsCodec, okHealth),
@@ -18564,7 +18679,13 @@ var NotifierEntrypoint = class extends NamedEntrypoint {
   }
 };
 var ObservabilityDestinationEntrypoint = class extends NamedEntrypoint {
-  static bookclerkMethods = Object.freeze(["health", "logs", "traces", "metrics"]);
+  static bookclerkMethods = Object.freeze([
+    "health",
+    "logs",
+    "traces",
+    "metrics",
+    "query"
+  ]);
   /**
    * Reports whether the platform can be reached with the current settings.
    *
@@ -18599,6 +18720,18 @@ var ObservabilityDestinationEntrypoint = class extends NamedEntrypoint {
    */
   metrics(_batch) {
     return Promise.reject(unsupported("metrics"));
+  }
+  /**
+   * Answers a read-only SQL query over what a local store keeps
+   * (`[observability] store = true`). Other destinations keep this default,
+   * which answers `unsupported`.
+   *
+   * @param _request - The SQL, the time range it reads and the row cap.
+   * @returns The column names, the rows as a JSON array of arrays, and
+   *   whether rows were left out.
+   */
+  query(_request) {
+    return Promise.reject(unsupported("query"));
   }
 };
 var observabilityOutcome = Object.freeze({

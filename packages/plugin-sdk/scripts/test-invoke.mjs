@@ -644,6 +644,15 @@ class ObservabilityDestination extends ObservabilityDestinationEntrypoint {
     if (text === "garbage") return { kind: "maybe" };
     return observabilityOutcome.ok();
   }
+
+  async query(request) {
+    if (request.sql === "refuse") throw new PluginError("invalid_params", "only SELECT");
+    return {
+      columns: ["sql", "max"],
+      rows: request.sql === "text" ? "[[1,2]]" : [[request.sql, request.maxRows]],
+      truncated: request.maxRows < 2,
+    };
+  }
 }
 
 class Notifier extends NotifierEntrypoint {
@@ -2742,6 +2751,30 @@ const jobParams = (commandType) => ({
   );
   assert.equal(traces.kind, "err");
   assert.equal(traces.value.code, "unsupported");
+
+  const query = async (sql, maxRows) =>
+    decodeReply(
+      await invoke(
+        "ObservabilityDestination",
+        "query",
+        W.ObservabilityDestinationQueryParamsCodec,
+        {
+          request: { sql, startTimeUnixNano: 0, endTimeUnixNano: 10, maxRows },
+        },
+      ),
+      W.ObservabilityDestinationQueryResultsCodec,
+    );
+  const rows = await query("SELECT 1", 1);
+  assert.equal(rows.kind, "ok");
+  assert.deepEqual(rows.value.columns, ["sql", "max"]);
+  assert.equal(new TextDecoder().decode(rows.value.rows), '[["SELECT 1",1]]');
+  assert.equal(rows.value.truncated, true);
+  const text = await query("text", 5);
+  assert.equal(new TextDecoder().decode(text.value.rows), "[[1,2]]");
+  assert.equal(text.value.truncated, false);
+  const refused = await query("refuse", 5);
+  assert.equal(refused.kind, "err");
+  assert.equal(refused.value.code, "invalid_params");
 }
 
 // --- Notifier -------------------------------------------------------------

@@ -171,6 +171,8 @@ import type {
   NotifyDeliverabilityReport,
   ObservabilityBatch,
   ObservabilityOutcome,
+  ObservabilityQuery,
+  ObservabilityRows,
   OidcClientTemplate,
   OriginRequest,
   IngressHealth,
@@ -302,6 +304,8 @@ export type {
   NotifyDeliverabilityReport,
   ObservabilityBatch,
   ObservabilityOutcome,
+  ObservabilityQuery,
+  ObservabilityRows,
   OidcClientTemplate,
   PluginCapabilities,
   PluginMigration,
@@ -1218,7 +1222,8 @@ export interface GrantedContext {
  * rebuilds the {@link PluginError}.
  */
 export type GrantedReply =
-  { ok: unknown } | { err: { code: string; message: string; details?: string } };
+  | { ok: unknown }
+  | { err: { code: string; message: string; details?: string } };
 
 /**
  * A granted binding (`EVENTS`, `NOTIFY`, `AI`, a queue producer or a KV
@@ -2012,7 +2017,8 @@ export interface QueueRetryOptions {
 
 /** Recorded per-message outcome of a `queue()` handler (bridge projection of `QueueResult`). */
 export type QueueOutcome =
-  { kind: "ack" } | { kind: "retry"; delaySeconds: number; reason: string };
+  | { kind: "ack" }
+  | { kind: "retry"; delaySeconds: number; reason: string };
 
 /**
  * One delivered queue message (`QueueMessage` struct), Workers `Message`-shaped.
@@ -4019,7 +4025,13 @@ export class NotifierEntrypoint<
 export class ObservabilityDestinationEntrypoint<
   Env extends BookclerkEnv = BookclerkEnv,
 > extends NamedEntrypoint<Env> {
-  static override bookclerkMethods = Object.freeze(["health", "logs", "traces", "metrics"]);
+  static override bookclerkMethods = Object.freeze([
+    "health",
+    "logs",
+    "traces",
+    "metrics",
+    "query",
+  ]);
 
   /**
    * Reports whether the platform can be reached with the current settings.
@@ -4055,6 +4067,18 @@ export class ObservabilityDestinationEntrypoint<
    */
   metrics(_batch: ObservabilityBatch): Promise<ObservabilityOutcome> {
     return Promise.reject(unsupported("metrics"));
+  }
+  /**
+   * Answers a read-only SQL query over what a local store keeps
+   * (`[observability] store = true`). Other destinations keep this default,
+   * which answers `unsupported`.
+   *
+   * @param _request - The SQL, the time range it reads and the row cap.
+   * @returns The column names, the rows as a JSON array of arrays, and
+   *   whether rows were left out.
+   */
+  query(_request: ObservabilityQuery): Promise<ObservabilityRows> {
+    return Promise.reject(unsupported("query"));
   }
 }
 
@@ -5339,7 +5363,8 @@ class GrantedSockets extends RpcTarget implements SocketsTransport {
       return { err: { code: "unavailable", message: `sockets ${op}: ${errorMessage(err)}` } };
     }
     const value = (await resp.json().catch(() => null)) as
-      (Record<string, unknown> & { error?: GrantedErrorBody }) | null;
+      | (Record<string, unknown> & { error?: GrantedErrorBody })
+      | null;
     if (value && value.error) {
       return {
         err: { code: value.error.code || "internal", message: value.error.message || "" },
@@ -5444,7 +5469,8 @@ class GrantedWebhooks extends RpcTarget implements WebhooksTransport {
       return { err: { code: "unavailable", message: `webhooks ${op}: ${errorMessage(err)}` } };
     }
     const value = (await resp.json().catch(() => null)) as
-      (Record<string, unknown> & { error?: GrantedErrorBody }) | null;
+      | (Record<string, unknown> & { error?: GrantedErrorBody })
+      | null;
     if (value && value.error) {
       return {
         err: { code: value.error.code || "internal", message: value.error.message || "" },

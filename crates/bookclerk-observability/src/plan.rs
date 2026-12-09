@@ -270,8 +270,10 @@ mod tests {
 
     #[test]
     fn persisted_signals_reach_a_store_without_being_named() {
-        let mut settings = ObservabilitySettingsV1::default();
-        settings.enabled = true;
+        let mut settings = ObservabilitySettingsV1 {
+            enabled: true,
+            ..ObservabilitySettingsV1::default()
+        };
         settings.traces.persist = false;
         let (plan, notes) = Plan::resolve(&settings, ResourceBase::default(), find, &[store()]);
         assert!(notes.is_empty(), "{notes:?}");
@@ -285,8 +287,10 @@ mod tests {
 
     #[test]
     fn a_store_named_in_the_document_is_planned_once() {
-        let mut settings = ObservabilitySettingsV1::default();
-        settings.enabled = true;
+        let mut settings = ObservabilitySettingsV1 {
+            enabled: true,
+            ..ObservabilitySettingsV1::default()
+        };
         settings.logs.persist = false;
         settings.logs.destinations = vec!["store".into()];
         settings.traces.enabled = true;
@@ -307,8 +311,10 @@ mod tests {
 
     #[test]
     fn nothing_persisted_leaves_a_store_out() {
-        let mut settings = ObservabilitySettingsV1::default();
-        settings.enabled = true;
+        let mut settings = ObservabilitySettingsV1 {
+            enabled: true,
+            ..ObservabilitySettingsV1::default()
+        };
         settings.logs.persist = false;
         settings.traces.persist = false;
         settings.metrics.persist = false;
