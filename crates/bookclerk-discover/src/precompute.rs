@@ -897,6 +897,19 @@ pub async fn load_subject_taste(
                 || listened.contains(b.work_id.as_str())
                 || stated.contains(b.work_id.as_str())
         });
+    // Their books are dated by their own purchases: another patron's
+    // newer purchase of the same work does not make it recent for them.
+    // A book on no linked account (listened or stated) carries no
+    // purchase date of theirs. The household's books keep the
+    // household's dates.
+    for book in &mut own {
+        book.purchased_at = book
+            .holders
+            .iter()
+            .filter(|h| held.contains(&(h.plugin_key.clone(), h.account_id.clone())))
+            .filter_map(|h| h.purchased_at)
+            .max();
+    }
     // The rest of the household's books carry the household's state, as
     // they do in a household taste.
     bookclerk_library::apply_user_states(&mut rest, &states, &[]);
@@ -4811,6 +4824,64 @@ mod tests {
         // One axis, or none: the order stays.
         profile.axes.truncate(1);
         assert_eq!(by_interest(books.clone(), work, &profile), books);
+    }
+
+    #[tokio::test]
+    async fn a_member_dates_a_shared_book_by_their_own_purchase() {
+        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+            .await
+            .unwrap();
+        for (account, product, bought) in [
+            ("alice@example.com", "a1", "2020-01-01T00:00:00Z"),
+            ("bob@example.com", "b1", "2026-01-01T00:00:00Z"),
+        ] {
+            library
+                .upsert_account("libro", account, "us", None, true, "libro")
+                .await
+                .unwrap();
+            let mut book =
+                bookclerk_library::NewBook::minimal(product, account, "us", "Shared Book");
+            book.source = "libro".into();
+            book.plugin_key = "libro".into();
+            book.asin = None;
+            book.isbn = Some("9780000000011".into());
+            book.authors = Some("Ann Author".into());
+            book.purchased_at = Some(bought.parse().unwrap());
+            library.upsert_book(&book).await.unwrap();
+        }
+        let alice = library
+            .upsert_portal_identity("oidc", "alice", Some("Alice"))
+            .await
+            .unwrap();
+        library
+            .link_account(alice.id, "libro", "alice@example.com", "libro")
+            .await
+            .unwrap();
+        let household = library.taste_titles().await.unwrap();
+        assert_eq!(household.len(), 1, "one work on both accounts");
+        let bob_bought = Some("2026-01-01T00:00:00Z".parse().unwrap());
+        assert_eq!(household[0].purchased_at, bob_bought);
+
+        let opts = RecommendOptions::default();
+        let user = alice.user_id.unwrap();
+        let own = load_subject_taste(&library, &DiscoverSubject::User(user), &opts)
+            .await
+            .unwrap();
+        let shared = own
+            .books
+            .iter()
+            .find(|book| book.work_id == household[0].work_id)
+            .unwrap();
+        // Bob's newer purchase does not make it recent for Alice.
+        assert_eq!(
+            shared.purchased_at,
+            Some("2020-01-01T00:00:00Z".parse().unwrap())
+        );
+        // The household's taste dates it by anyone's purchase.
+        let operator = load_subject_taste(&library, &DiscoverSubject::Operator, &opts)
+            .await
+            .unwrap();
+        assert_eq!(operator.books[0].purchased_at, bob_bought);
     }
 
     #[tokio::test]

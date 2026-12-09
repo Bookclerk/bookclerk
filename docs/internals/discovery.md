@@ -911,8 +911,11 @@ The weights add up: a finished book in the library counts 3.5.
 weight is multiplied by `1 / log2(2 + n)`, where `n` is the number of
 seed works with a newer signal (`recency` in `taste_interests.rs`). A
 work's signal is its newest purchase (of any of its listings), listen
-or open wish (`profile_seeds` in `precompute.rs`); a patron's wishes are
-dated by their own wishing alone. Works of one moment share a place, and
+or open wish (`profile_seeds` in `precompute.rs`); a patron's books are
+dated by purchases on their own linked accounts and their wishes by
+their own wishing alone, so another patron's newer purchase of the same
+work does not make it recent for them. The household's books, and the
+operator's taste, keep everyone's dates. Works of one moment share a place, and
 works with no date share the oldest. The newest work counts in full,
 the third newest half, and one a thousand signals back about a tenth.
 There is no fixed window of "recent": a person who reads a book a year

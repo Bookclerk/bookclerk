@@ -499,7 +499,9 @@ impl LibraryStore {
 
         // Group held listings by work.
         let mut by_work: BTreeMap<String, Vec<HeldListing>> = BTreeMap::new();
-        let mut holders_of: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
+        // Each work's holders, with each holder's newest purchase of it.
+        let mut holders_of: BTreeMap<String, BTreeMap<(String, String), Option<String>>> =
+            BTreeMap::new();
         for listing in listings {
             let Some(place) = places.get(&listing.edition_id) else {
                 continue;
@@ -509,7 +511,10 @@ impl LibraryStore {
             let holders = holders_of.entry(place.work_id.clone()).or_default();
             for row in rows {
                 if let (Some(plugin_key), Some(account_id)) = (&row.plugin_key, &row.account_id) {
-                    holders.insert((plugin_key.clone(), account_id.clone()));
+                    let bought = holders
+                        .entry((plugin_key.clone(), account_id.clone()))
+                        .or_default();
+                    *bought = (*bought).clone().max(row.purchased_at.clone());
                 }
             }
             by_work
@@ -567,13 +572,14 @@ impl LibraryStore {
                 .remove(&work_id)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|(plugin_key, account_id)| TasteHolder {
+                .map(|((plugin_key, account_id), bought)| TasteHolder {
                     source: sources
                         .get(&(plugin_key.clone(), account_id.clone()))
                         .cloned()
                         .unwrap_or_else(|| plugin_key.clone()),
                     plugin_key,
                     account_id,
+                    purchased_at: bought.as_deref().map(parse_dt),
                 })
                 .collect();
             let source = holders

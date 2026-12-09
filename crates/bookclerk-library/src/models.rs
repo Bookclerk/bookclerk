@@ -624,6 +624,11 @@ pub struct TasteHolder {
     pub account_id: String,
     /// The account's storefront id (`accounts.source`), lowercase.
     pub source: String,
+    /// The newest purchase date of any listing of the work on this
+    /// account, so a patron's taste dates a work by their own purchase
+    /// rather than another patron's.
+    #[serde(default)]
+    pub purchased_at: Option<DateTime<Utc>>,
 }
 
 /// One work the library holds, as Discover reads it for taste and seeds.
