@@ -2173,6 +2173,34 @@ The tests and corpora live in `tools/diagnostics-collector/`.
     the start and a day after the hard stop, and one of the demo's six end
     reasons.
 
+### Global catalog Worker
+
+The tests and corpora live in `tools/catalog/` (see the
+[global catalog ADR](../adr/global-catalog.md)).
+
+- **Resumable gzip decoder** (`inflateRange`, `gzipHeader` and
+  `checkGzipTrailer` in `inflate.ts`). It decodes the Open Library dumps a
+  byte range at a time.
+  - Test and corpus: `inflate.fuzz.test.ts` (Node project),
+    `corpus/inflate/`.
+  - Oracle: `node:zlib`. Valid streams, compressed at random levels and
+    strategies and decoded in random-sized ranges with checkpoints in
+    between, match zlib byte for byte and pass the trailer check.
+    Corrupted streams either raise `InflateError` or decode to exactly what
+    zlib decodes, and are accepted exactly when zlib accepts them.
+- **Dump line parser** (`parseDumpLine` in `ol-dump.ts`). It reads one
+  line of an Open Library dump into a record or a skip reason.
+  - Test and corpus: `ol-dump.fuzz.test.ts`, `corpus/ol_dump/`.
+  - Oracle: an independent reading of the result. The id matches the
+    line's key, text is trimmed and within its cap without a cut surrogate
+    pair, lists are within their cap without duplicates, and every
+    identifier is already in its normalized spelling.
+- **Identifier normalization** (`normalize` in `identifiers.ts`).
+  - Test and corpus: `identifiers.fuzz.test.ts`, `corpus/identifiers/`.
+  - Oracle: an accepted value is a fixed point of normalization and passes
+    an independent check of its scheme (ISBN-13s recompute their check
+    digit by the weighted sum; the rest match their published patterns).
+
 ### Member dashboard
 
 The member dashboard's readers of untrusted text share one test,

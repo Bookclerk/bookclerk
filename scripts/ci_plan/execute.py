@@ -1437,6 +1437,16 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             *_worker_bundle("demo", "tools/demo", demo, "--containers-rollout=none"),
             *_worker_startup("demo"),
         ]
+    if check == "catalog_test":
+        catalog = str(ctx.workspace / "tools" / "catalog")
+        return [
+            Command("npm ci (tools/catalog)", ["npm", "ci"], cwd=catalog),
+            Command("tsc (tools/catalog)", ["npm", "run", "typecheck"], cwd=catalog),
+            Command("oxlint (tools/catalog)", ["npm", "run", "lint"], cwd=catalog),
+            _worker_test("catalog", "tools/catalog", catalog),
+            *_worker_bundle("catalog", "tools/catalog", catalog),
+            *_worker_startup("catalog"),
+        ]
     if check == "lint":
         # Repository-wide: Prettier formatting and markdownlint, both run from
         # the root so their root configuration and ignore files apply.

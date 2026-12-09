@@ -114,6 +114,9 @@ a later change supersedes one, its **Status** says so.
 - [Series and contributor identity](entity-identity.md): a series or a
   person joins another record only through a store id or a work they
   share, never by name alone, and a store id merges what names made.
+- [Global catalog](global-catalog.md): a shared catalog of book facts,
+  Open Library's dumps as Parquet files in R2 plus a D1 overlay of node
+  contributions, read by identifier through the CDN.
 
 ## Adding a record
 
