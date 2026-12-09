@@ -533,6 +533,23 @@ fn group_id(axis: &str) -> String {
     format!("gr_{hex}")
 }
 
+/// Where an axis's scale, measured from the taste's own works, ends at
+/// the bottom: what fits it not at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScaleFloor {
+    /// Where the works of each of the taste's other interests sit, at
+    /// their upper end, or `SEED_AXIS_BAND` below the axis's own band if
+    /// that is higher.
+    Others,
+    /// As [`Self::Others`], without the works of sibling interests: one
+    /// whose centre sits at least as close to the axis as a further book
+    /// of the axis's kind is expected to.
+    NotSiblings,
+    /// The axis's own band alone: `SEED_AXIS_BAND` below halfway between
+    /// its works and where a further book of their kind is expected.
+    OwnBand,
+}
+
 /// Why a book has no fit to a profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FitUnavailable {
@@ -802,9 +819,29 @@ impl SemanticProfile {
     pub fn assemble(
         space: &VectorSpace,
         drafts: Vec<AxisDraft<'_>>,
+        unplaced: Vec<ProfileMember>,
+        reference: Option<&Reference>,
+        seeds: SeedCoverage,
+    ) -> Self {
+        Self::assemble_floored(
+            space,
+            drafts,
+            unplaced,
+            reference,
+            seeds,
+            ScaleFloor::Others,
+        )
+    }
+
+    /// [`Self::assemble`] with each axis's scale ending at `floor` when
+    /// there is no `reference`, so the taste harness can compare floors.
+    pub(crate) fn assemble_floored(
+        space: &VectorSpace,
+        drafts: Vec<AxisDraft<'_>>,
         mut unplaced: Vec<ProfileMember>,
         reference: Option<&Reference>,
         seeds: SeedCoverage,
+        floor: ScaleFloor,
     ) -> Self {
         let measured: Vec<Measured> = drafts.into_iter().filter_map(Measured::of).collect();
         let mut kept: Vec<(&Measured, AxisCalibration, f32)> = Vec::new();
@@ -850,10 +887,19 @@ impl SemanticProfile {
                     // Where the works of the taste's other interests sit
                     // on this axis, at their upper end: books of another
                     // kind that the person is known to like.
+                    // A sibling's centre reads as a further book of this
+                    // axis's own kind.
+                    let counted = |other: &Measured| match floor {
+                        ScaleFloor::Others => true,
+                        ScaleFloor::NotSiblings => {
+                            narrow(cosine(&group.sum, &other.sum)) < expected
+                        }
+                        ScaleFloor::OwnBand => false,
+                    };
                     let mut cosines: Vec<f32> = measured
                         .iter()
                         .enumerate()
-                        .filter(|(other, _)| *other != at)
+                        .filter(|(other, measured)| *other != at && counted(measured))
                         .flat_map(|(_, other)| &other.members)
                         .filter(|(_, unit)| unit.len() == group.sum.len())
                         .map(|(_, unit)| narrow(cosine(&group.sum, unit)))
@@ -1860,6 +1906,31 @@ pub(crate) fn profile_of_groups(
     wanted: usize,
     group: impl FnOnce(&[AxisSeed]) -> Vec<Vec<usize>>,
 ) -> SemanticProfile {
+    profile_of_floored(
+        space,
+        axis_seeds,
+        books,
+        evidence,
+        reference,
+        wanted,
+        group,
+        ScaleFloor::Others,
+    )
+}
+
+/// [`profile_of_groups`] with each axis's scale ending at `floor`
+/// ([`SemanticProfile::assemble_floored`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn profile_of_floored(
+    space: &VectorSpace,
+    axis_seeds: Vec<AxisSeed>,
+    books: Vec<AxisBook>,
+    evidence: &dyn Fn(&str) -> Vec<Evidence>,
+    reference: Option<&Reference>,
+    wanted: usize,
+    group: impl FnOnce(&[AxisSeed]) -> Vec<Vec<usize>>,
+    floor: ScaleFloor,
+) -> SemanticProfile {
     let coverage = SeedCoverage {
         wanted,
         with_vector: axis_seeds.len(),
@@ -1945,7 +2016,8 @@ pub(crate) fn profile_of_groups(
                 .collect(),
         })
         .collect();
-    let profile = SemanticProfile::assemble(space, drafts, unplaced, reference, coverage);
+    let profile =
+        SemanticProfile::assemble_floored(space, drafts, unplaced, reference, coverage, floor);
     // A broad group is named from all of its axes' works, the heaviest
     // axis's first, beside the other groups.
     let position: HashMap<&str, usize> = axis_seeds
